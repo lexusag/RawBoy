@@ -164,7 +164,8 @@ shows them.
   How profiles are built, what each value does and how to add a phone: [Camera phone profiles](camera-platforms.md).
 - **Phones:** tuned on the **Pixel 9 Pro** (Google Tensor; other Tensor Pixels get the same values) and measured on
   the **OnePlus 11** (all its features checked, with the limits below). **Samsung** phones keep exactly what they did
-  before phones were told apart (the Pixel's preview colour path and extra black plus the +25 look), unchecked since.
+  before phones were told apart (the Pixel's preview colour path and extra black plus the +25 look), unchecked since;
+  the **Galaxy Z Fold7** has a layer of its own from a first tuning zip (even-point preview curve, no +25 look, own calibration; unconfirmed on the phone).
   Every other phone, Pixels before the Pixel 6 included, gets the neutral profile (Snapdragon phones also the normal
   develop priority): photos, video and the viewfinder work wherever the camera offers RAW, but the viewfinder may differ
   from the photo until each lens has learned its calibration over a few shots, and nobody has checked those phones.
