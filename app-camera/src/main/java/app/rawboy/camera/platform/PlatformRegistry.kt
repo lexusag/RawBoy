@@ -4,6 +4,7 @@ import app.rawboy.camera.platform.generic.neutralPlatform
 import app.rawboy.camera.platform.oem.oneplus.cph2447Layer
 import app.rawboy.camera.platform.oem.oneplus.onePlusLayer
 import app.rawboy.camera.platform.oem.samsung.samsungLayer
+import app.rawboy.camera.platform.oem.samsung.smF966Layer
 import app.rawboy.camera.platform.qualcomm.qualcommLayer
 import app.rawboy.camera.platform.tensor.tensorLayer
 
@@ -14,6 +15,7 @@ object PlatformRegistry {
         tensorLayer,
         qualcommLayer,
         samsungLayer,
+        smF966Layer,
         onePlusLayer,
         cph2447Layer,
     )

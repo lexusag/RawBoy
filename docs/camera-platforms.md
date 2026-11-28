@@ -222,8 +222,25 @@ or held on the OnePlus 11 too; a phone that breaks one needs a field.
 | Other Tensor Pixels (6 and later) | Tensor | `neutral+tensor` | Same values as the Pixel 9 Pro, as before profiles; not measured |
 | OnePlus 11 (CPH2447) | Snapdragon 8 Gen 2 (SM8550) | `neutral+qualcomm+oneplus+cph2447` | Measured and accepted 2026-11-18 (Android 16, `CPH2447_16.0.5.1301(EX01)`) |
 | Samsung (Galaxy S25: Snapdragon; Galaxy Tab S11 Ultra: MediaTek) | any | S25 `neutral+qualcomm+samsung`, Tab `neutral+samsung` | Pinned to what they did before profiles (extra black, preview colour path, low develop priority, +25 look); not measured since |
+| Galaxy Z Fold7 (SM-F966*) | Snapdragon 8 Elite (SM8750) | `neutral+qualcomm+samsung+sm-f966` | First tuning zip 2026-11-28 (one SM-F966B): preview curve at even points, no extra +25 look, own calibration. Unconfirmed on the phone: needs a second tuning zip |
 | Pixels before the Pixel 6 | Snapdragon | `neutral+qualcomm` | Got the Pixel 9 Pro's numbers before profiles, the neutral profile + Qualcomm now; not measured |
 | Any other phone | — | `neutral` (+ `qualcomm` on Snapdragon) | Neutral profile: preview taken as sRGB, no extra black. Viewfinder calibration learned before profiles settles again over a few shots per lens |
+
+### Galaxy Z Fold7 (SM-F966*)
+
+First data 2026-11-28: one SM-F966B's device report and tuning zip (10 shots, W/T/UW, indoor and night). The model
+layer is `oem/samsung/SmF966.kt` (numbers in its KDoc).
+
+- **Cameras:** all found: back W (camera 0, 22 mm), UW (2, 13.6 mm), T (0/6, 66 mm), selfie UW (1) and W (3); RAW
+  4080x3060 / 4000x3000 / 3648x2736, no max-resolution RAW, black 64 of 1023, `maxCurvePoints` 512, boost range 100..100.
+- **Preview tone:** the viewfinder was about twice as contrasty as the raw (log-log slope 1.6-1.95, vf/raw 0.33 at -3 EV
+  to 1.9 at +1 EV) and its key at night 3-27x below the raw's, so the learned scales ran to the clamp (32). Same
+  symptom as the OnePlus 11 (points read as evenly spaced; our packed curve then squares the raw): `curveAtEvenPoints`.
+- **Look:** the Samsung layer's +25 contrast / saturation was fitted to a contrasty viewfinder; this model takes it off
+  until a second zip shows the viewfinder still punchier than the photo.
+- **Calibration:** own slot (`sm-f966`): what the phone learned under the old curve is wrong.
+- **Not decided yet:** colour path (per-channel viewfinder/raw 0.83-1.49 mixes tone and colour), extra black, noise
+  scales, flash, video (HEVC/AVC hardware encoders present, probe not run), selfie noise.
 
 ### OnePlus 11
 
