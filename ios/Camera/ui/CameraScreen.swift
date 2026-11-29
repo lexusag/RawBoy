@@ -1037,6 +1037,8 @@ private struct StockTray: View {
 private struct SettingsSheet: View {
     @ObservedObject var vm: CameraViewModel
     @State private var confirmReset = false
+    @State private var sharedFile: SharedFile?
+    @State private var preparingShare = false
 
     /** A switch with a one-line hint; same rows and wording as Android's Settings. */
     private func row(_ title: String, _ hint: String?, _ isOn: Binding<Bool>) -> some View {
@@ -1142,6 +1144,7 @@ private struct SettingsSheet: View {
                 Section {
                     Button("Reset settings to defaults", role: .destructive) { confirmReset = true }
                 }
+                tuningSection
                 Section {
                     ForEach(Edition.credits, id: \.self) { line in
                         Text(line).font(.caption).foregroundStyle(.secondary)
@@ -1151,6 +1154,7 @@ private struct SettingsSheet: View {
             }
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
+            .sheet(item: $sharedFile) { ActivityView(items: [$0.url]) }
             .confirmationDialog("Reset settings to defaults?", isPresented: $confirmReset, titleVisibility: .visible) {
                 Button("Reset", role: .destructive) { vm.resetSettings() }
                 Button("Cancel", role: .cancel) {}
@@ -1160,6 +1164,64 @@ private struct SettingsSheet: View {
         }
         .presentationDetents([.medium, .large])
     }
+}
+
+extension SettingsSheet {
+    /**
+     * Collect tuning data (TuningData): copies and numbers from the next shots plus a device report, zipped for the
+     * share sheet, so someone with an iPhone nobody here has (TestFlight) can send what tuning the camera to it needs.
+     */
+    @ViewBuilder var tuningSection: some View {
+        Section {
+            if vm.tuning.remaining > 0 {
+                Text("Collecting tuning data: \(vm.tuning.remaining) more shots.")
+                Button("Stop collecting") { vm.stopTuning() }
+            } else {
+                Button("Collect tuning data") { vm.startTuning() }
+            }
+            if vm.tuning.shots > 0 {
+                Button {
+                    preparingShare = true
+                    Task {
+                        let url = await vm.makeTuningBundle()
+                        preparingShare = false
+                        if let url { sharedFile = SharedFile(url: url) }
+                    }
+                } label: {
+                    HStack {
+                        Text("Share tuning data (\(vm.tuning.shots))")
+                        if preparingShare { Spacer(); ProgressView() }
+                    }
+                }
+                .disabled(preparingShare)
+                Button("Delete tuning data", role: .destructive) { vm.clearTuning() }
+            }
+        } header: {
+            Text("Tuning")
+        } footer: {
+            Text("This iPhone: \(DeviceReport.modelIdentifier). Collect tuning data keeps a small copy of the viewfinder and of "
+                 + "the photo for the next \(TuningData.shotCount) shots, with the camera's log and timings. Take a few "
+                 + "ordinary scenes on each lens, two with a finger over the lens and two of a plain, evenly lit wall. "
+                 + "Share tuning data sends them with a report on the phone's cameras as one file; it goes only where you send it.")
+        }
+    }
+}
+
+/** A file handed to the share sheet. */
+private struct SharedFile: Identifiable {
+    let id = UUID()
+    let url: URL
+}
+
+/** The system share sheet. */
+private struct ActivityView: UIViewControllerRepresentable {
+    let items: [Any]
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: items, applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }
 
 private struct FramesSettingsView: View {

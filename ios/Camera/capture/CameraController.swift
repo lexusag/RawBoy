@@ -246,6 +246,27 @@ final class CameraController: NSObject, @unchecked Sendable {
         }
     }
 
+    /**
+     * The tuning data's device report: the current lens's raw formats as the photo output lists them, ProRAW support
+     * and the still size in use (they're only known with a session configured).
+     */
+    func outputReport() async -> [String] {
+        await withCheckedContinuation { (c: CheckedContinuation<[String], Never>) in
+            queue.async {
+                let types = self.photoOutput.availableRawPhotoPixelFormatTypes.map { t in
+                    DeviceReport.fourcc(t) + (AVCapturePhotoOutput.isAppleProRAWPixelFormat(t) ? " (ProRAW)" : "")
+                }
+                let d = self.photoOutput.maxPhotoDimensions
+                c.resume(returning: [
+                    "currentLens: \(self.current?.label ?? "none")\(self.current?.isFront == true ? " front" : "")",
+                    "rawTypes: \(types.joined(separator: ", "))",
+                    "proRawSupported: \(self.photoOutput.isAppleProRAWSupported)",
+                    "stillSize: \(d.width)x\(d.height)",
+                ])
+            }
+        }
+    }
+
     /** Starts (or switches to) [lens], recording [format] (falling back to the other raw format, then failing). */
     func start(_ lens: Info, format: RawFormat, video: Bool = false) async throws -> RawFormat {
         try await withCheckedThrowingContinuation { (c: CheckedContinuation<RawFormat, Error>) in

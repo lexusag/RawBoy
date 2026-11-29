@@ -28,6 +28,8 @@ final class CameraViewModel: ObservableObject {
     @Published private(set) var status = CameraStatus.needsPermission
     /** Shots captured but not yet saved as JPEG. */
     @Published private(set) var pending = 0
+    /** Settings › Collect tuning data (TuningData): shots still to collect and shots collected. */
+    @Published private(set) var tuning = TuningData.state()
     /** The newest saved photo, for the thumbnail next to the shutter. */
     @Published private(set) var lastShot: UIImage?
     @Published var message: String?
@@ -143,6 +145,11 @@ final class CameraViewModel: ObservableObject {
         let spotMetered: Bool
         /** Auto-develop exposure (EV) held while AE/WB lock is active; nil when unlocked. */
         let lockedExposureEv: Float?
+        /** The raw format the camera recorded (ProRAW falls back to Bayer on phones without it). */
+        let rawFormat: RawFormat
+        /** The shot's number in a tuning data collection (TuningData), with the viewfinder's note; nil when not collecting. */
+        let tuning: Int?
+        let tuningNote: String
     }
     private var shots: [Shot] = []
     private var developing = false
@@ -150,10 +157,14 @@ final class CameraViewModel: ObservableObject {
     private let developQueue = DispatchQueue(label: "RawBoy-develop", qos: .userInitiated)
     private let exportGpu = ExportGpu()
 
-    /** A phone sensor is roughly as noisy as the camera raws the auto denoise was tuned on at ~4x its ISO. */
-    private static let phoneNoiseIsoScale: Float = 4
-    /** Selfie sensors are smaller still: a first guess, to tune on photos. */
-    private static let frontNoiseIsoScale: Float = 8
+    /**
+     * A phone sensor is roughly as noisy as the camera raws the auto denoise was tuned on at ~4x its ISO (selfie
+     * sensors, smaller still, 8x): NoiseSelfTuning's defaults. Bayer RAW on iPhones nobody here has tuned learns its own
+     * per lens from the shots' measured noise.
+     */
+    private nonisolated static func noiseIsoScale(lensKey: String, front: Bool, proRaw: Bool) -> Float {
+        NoiseSelfTuning.scale(lensKey: lensKey, front: front, model: DeviceReport.modelIdentifier, proRaw: proRaw)
+    }
     /** Exposure is metered on the middle half of the frame's width and height (owner's choice), unless tapped. */
     private static let meterCentre = MeterArea.centre(0.5)
     /**
@@ -188,6 +199,10 @@ final class CameraViewModel: ObservableObject {
         }
         renderer.onBase = { [weak self] base in
             Task { @MainActor in self?.onViewfinderBase(base) }
+        }
+        // An older iPhone's GPU can't draw the full develop at 30 fps: the viewfinder drops its colour denoise first.
+        renderer.onQualityChange = { [weak self] _ in
+            Task { @MainActor in self?.publish() }
         }
         controller.onQr = { [weak self] text in
             Task { @MainActor in self?.qrSeen(text) }
@@ -563,8 +578,9 @@ final class CameraViewModel: ObservableObject {
         p.denoise = 0
         p.sharpening = 0
         p.skinRetouch = 0
-        // Video also drops the colour denoise: its coarse stages are many taps per pixel, drawn twice a frame (screen and file).
-        if videoMode { p.colorDenoise = 0 }
+        // Video also drops the colour denoise: its coarse stages are many taps per pixel, drawn twice a frame (screen and
+        // file). So does a GPU that can't keep up (ViewfinderQuality, e.g. an iPhone 11): photos keep it.
+        if videoMode || renderer.quality.dropsColorDenoise { p.colorDenoise = 0 }
         let params = p
         let lutId = p.lut
         let filmId = p.film
@@ -1182,6 +1198,45 @@ final class CameraViewModel: ObservableObject {
         }
     }
 
+    // MARK: - Tuning data
+
+    func startTuning() {
+        TuningData.start()
+        tuning = TuningData.state()
+    }
+
+    func stopTuning() {
+        TuningData.stop()
+        tuning = TuningData.state()
+    }
+
+    func clearTuning() {
+        TuningData.clear()
+        tuning = TuningData.state()
+    }
+
+    /**
+     * Settings › Share tuning data: the collected shots, the log and the device report, zipped into a temporary file
+     * for the share sheet; nil (with a message) when it can't be made.
+     */
+    func makeTuningBundle() async -> URL? {
+        let output = await controller.outputReport()
+        let learned = DeviceReport.Learned(previewScales: settings.previewScales, noiseScales: NoiseSelfTuning.load(),
+                                           viewfinderQuality: "\(renderer.quality)", viewfinderGpuMs: renderer.meanGpuMs,
+                                           output: output)
+        let report = DeviceReport.render(learned)
+        let model = DeviceReport.modelIdentifier
+        do {
+            return try await Task.detached(priority: .userInitiated) {
+                try TuningData.writeBundle(report: report, model: model)
+            }.value
+        } catch {
+            Self.log.error("tuning data: \(error.localizedDescription, privacy: .public)")
+            message = "Could not make the tuning data file"
+            return nil
+        }
+    }
+
     // MARK: - Capture
 
     /** Takes a raw now; it is developed into a JPEG in the background. */
@@ -1206,6 +1261,17 @@ final class CameraViewModel: ObservableObject {
         let name = "IMG_" + Self.timestamp()
         let gps = s.geotag ? location.current.map(LocationTracker.gpsMetadata) : nil
         let lockedEv = (exposureLocked && flash == .off) ? lockedExposureEv : nil
+        let rawFormat = recording
+        // Tuning data: numbered at the shutter (the count is of shutters), with what the viewfinder showed then.
+        let tuningNumber = s.pureRaw ? nil : TuningData.claim()
+        var tuningNote = ""
+        if tuningNumber != nil {
+            let f = controller.frames
+            tuningNote = "lens \(CameraSettings.lensKey(s.front, s.lens, rawFormat)) scale \(s.previewScale) key \(live?.stats.key ?? 0) "
+                + "colour null ccm iso \(f.iso) exposure \(f.exposureSeconds) live exposure \(live?.auto.exposure ?? 0) "
+                + "gpu \(String(format: "%.1f", renderer.meanGpuMs)) quality \(renderer.quality)"
+            tuning = TuningData.state()
+        }
         pending += 1
         Task {
             do {
@@ -1215,7 +1281,8 @@ final class CameraViewModel: ObservableObject {
                     Task { @MainActor in self?.shutterCount += 1 }
                 }
                 shots.append(Shot(dng: result.dng, name: name, settings: s, viewfinderKey: viewfinderKey,
-                                  iso: result.iso, exposureSeconds: result.exposureSeconds, compensationEv: result.compensationEv, mayHaveFace: mayHaveFace, viewfinder: live?.base, viewfinderExposure: live?.auto.exposure ?? 0, meter: meter, date: Date(), frameNumber: frameNumber, spotMetered: spotMetered, lockedExposureEv: lockedEv))
+                                  iso: result.iso, exposureSeconds: result.exposureSeconds, compensationEv: result.compensationEv, mayHaveFace: mayHaveFace, viewfinder: live?.base, viewfinderExposure: live?.auto.exposure ?? 0, meter: meter, date: Date(), frameNumber: frameNumber, spotMetered: spotMetered, lockedExposureEv: lockedEv,
+                                  rawFormat: rawFormat, tuning: tuningNumber, tuningNote: tuningNote))
                 developNext()
             } catch {
                 Self.log.error("capture: \(error.localizedDescription)")
@@ -1288,15 +1355,19 @@ final class CameraViewModel: ObservableObject {
                     let img = try RawImage.open(data: shot.dng)
                     defer { img.close() }
                     let decodeMs = Int(Date().timeIntervalSince(decodeStart) * 1000)
-                    let noiseScale = s.front ? Self.frontNoiseIsoScale : Self.phoneNoiseIsoScale
+                    let proRaw = shot.rawFormat == .proRaw
+                    let noiseKey = CameraSettings.lensKey(s.front, s.lens, shot.rawFormat)
+                    let noiseScale = Self.noiseIsoScale(lensKey: noiseKey, front: s.front, proRaw: proRaw)
                     // The phone's auto exposure already metered the raw (ProRAW's or Bayer's BaselineExposure carries
                     // its boost): keep it, but lift it where the AE protected a highlight and took the scene down
                     // (AutoTone.phoneKey). Re-metering it to Auto's camera-raw target put ordinary rooms 1-2 EV under
                     // the phone's camera. Flash shots too: unlike the Pixel's manual flash, the iPhone's flash is
                     // exposed by its own AE.
+                    let analysisStart = Date()
                     let a = AutoAnalysis.analyze(img, label: shot.name, noiseIsoScale: noiseScale, fallbackIso: shot.iso,
                                                  detectSkin: shot.mayHaveFace, meter: shot.meter, phoneAe: true,
                                                  captureEv: shot.compensationEv, splitLuma: false)
+                    let analysisMs = Int(Date().timeIntervalSince(analysisStart) * 1000)
                     let exifExp = img.shotInfo.exposureTime
                     let exposureSeconds: Float = shot.exposureSeconds > 0
                         ? shot.exposureSeconds
@@ -1314,8 +1385,15 @@ final class CameraViewModel: ObservableObject {
                     var params = s.develop(autoBase, hasFace: a.stats.hasFace)
                     // High ISO: more denoise than the auto develop's table, up to the coarse stage (denoise > 65).
                     params.denoise = max(params.denoise, Self.highIsoDenoise(a.stats.iso * noiseScale))
-                    params.colorDenoise = max(Self.measuredColorDenoise(img, exposure: params.exposure, denoise: params.denoise) ?? params.denoise,
+                    let noise = img.measureNoise()
+                    params.colorDenoise = max(Self.measuredColorDenoise(noise, exposure: params.exposure, denoise: params.denoise) ?? params.denoise,
                                               params.colorDenoise ?? 0)
+                    // This shot's noise teaches the lens's scale for the next ones (untested iPhones' Bayer RAW only).
+                    let learned = NoiseSelfTuning.learn(lensKey: noiseKey, front: s.front, model: DeviceReport.modelIdentifier,
+                                                        proRaw: proRaw, noise: noise, iso: a.stats.iso)
+                    let noiseLine = "noise luma \(noise.luma) chroma \(noise.chroma) iso \(a.stats.iso) scale \(noiseScale) -> "
+                        + "\(learned.map { "\($0.scale) (\($0.shots) shots)" } ?? "unchanged"), denoise \(params.denoise) colour \(params.colorDenoise ?? -1)"
+                    Self.log.notice("\(shot.name, privacy: .public) \(noiseKey, privacy: .public): \(noiseLine, privacy: .public)")
                     params.shadows = max(params.shadows, Self.backlightShadows(a.stats))
                     // Random light leak: one generated leak on saved JPEGs/previews, as on Android (the DNG raw stays clean).
                     if s.randomLightLeak, CameraSettingsStore.nextLightLeak(rate: s.randomLightLeakRate) {
@@ -1381,7 +1459,22 @@ final class CameraViewModel: ObservableObject {
                     } else if s.embedDngPreview {
                         previewData = try Exporter().exportJpegData(img, params: shader, settings: previewSettings, gpu: gpu, dngOrientation: dngOrientation)
                     }
-                    Self.log.notice("\(shot.name): decode \(decodeMs) ms, develop + JPEG \(Int(Date().timeIntervalSince(exportStart) * 1000)) ms")
+                    let developMs = Int(Date().timeIntervalSince(exportStart) * 1000)
+                    Self.log.notice("\(shot.name): decode \(decodeMs) ms, analysis \(analysisMs) ms, develop + JPEG \(developMs) ms")
+                    if let n = shot.tuning {
+                        if let vf = shot.viewfinder { TuningData.writeCopy("\(n)-vf", vf, note: shot.tuningNote) }
+                        TuningData.writeCopy("\(n)-raw", a.base, note: "lens \(noiseKey) key \(a.stats.key) iso \(a.stats.iso) frames 1 "
+                                             + "make \(img.make) exposure \(a.autoBase.exposure)")
+                        TuningData.writeCrop(n, img)
+                        TuningData.writeText("\(n)-shot.txt", [
+                            "lens \(noiseKey) format \(shot.rawFormat.rawValue) size \(img.width)x\(img.height) make \(img.make)",
+                            "iso \(a.stats.iso) exposure \(exposureSeconds) s compensation \(shot.compensationEv) EV baseline \(img.baselineExposure) clip \(img.clipLevel)",
+                            "key \(a.stats.key) p5 \(a.stats.p5) p98 \(a.stats.p98) range \(a.stats.dynamicRange) face \(a.stats.hasFace)",
+                            "noise luma \(noise.luma) chroma \(noise.chroma) noiseScale \(noiseScale) learned \(learned.map { "\($0.scale)/\($0.shots)" } ?? "-")",
+                            "develop exposure \(params.exposure) denoise \(params.denoise) colorDenoise \(params.colorDenoise ?? -1) sharpening \(params.sharpening) look \(s.look.id)",
+                            "timing decode \(decodeMs) ms analysis \(analysisMs) ms develop+jpeg \(developMs) ms thermal \(ProcessInfo.processInfo.thermalState.rawValue)",
+                        ].joined(separator: "\n") + "\n")
+                    }
 
                     var dngData: Data?
                     if s.keepDng {
@@ -1418,6 +1511,10 @@ final class CameraViewModel: ObservableObject {
             try await PhotoLibraryOutput.save(dngURL, naming: Self.rawNaming)
         }
         Self.log.notice("saved \(shot.name) in \(Int(Date().timeIntervalSince(started) * 1000)) ms")
+        if shot.tuning != nil {
+            await Task.detached(priority: .utility) { TuningData.appendLog() }.value
+            tuning = TuningData.state()
+        }
         if let key = shot.viewfinderKey { calibrate(rawKey: outcome.rawKey, viewfinderKey: key, lens: s.lensKey, scaleAtShutter: s.previewScale) }
     }
 
@@ -1561,8 +1658,7 @@ final class CameraViewModel: ObservableObject {
      * measured. See ShotSaver.measuredColorDenoise (Android): the ISO table gave low-ISO night shots no colour denoise.
      * Luma stays on the ISO table. The shader scales this towards the corners by the lens shading gain.
      */
-    private nonisolated static func measuredColorDenoise(_ img: RawImage, exposure: Float, denoise: Float) -> Float? {
-        let noise = img.measureNoise()
+    private nonisolated static func measuredColorDenoise(_ noise: NoiseLevel, exposure: Float, denoise: Float) -> Float? {
         guard noise.measured else { return nil }
         return max(AutoTone.measuredNoiseSettings(noise, exposure: exposure).1, denoise)
     }

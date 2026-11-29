@@ -628,6 +628,15 @@ Gradle modules: `:engine` (Android library, namespace `app.rawboy.engine`; Kotli
   `startRunning` only after `commitConfiguration` (else an exception). As-shot white from `deviceWhiteBalanceGains` →
   `chromaticityValues`. None of the Pixel workarounds (YUV matrix, tone curve, EXTRA_BLACK, manual flash) is ported;
   the camera's own flash exposure works on the iPhone.
+- Camera on iPhones nobody here has (2026-11-29): `Camera/report/TuningData.swift` (Settings › Tuning › Collect tuning
+  data, port of Android's: `<n>-vf/-raw.f16` copies for `tools/camera_fit/fit.py`, plus `<n>-crop.f16` (256 px full-res
+  middle, for noise; testers take 2 dark + 2 grey frames) and `<n>-shot.txt` (noise, denoise, timings); `log.txt` from
+  `OSLogStore(scope: .currentProcessIdentifier)`, so tuning log lines need `privacy: .public` on strings; zipped by
+  `NSFileCoordinator` `.forUploading`) + `report/DeviceReport.swift` (model identifier, formats' ISO/shutter ranges,
+  `CameraController.outputReport`). `metal/ViewfinderQuality.swift` (engine, pure): GPU time per frame from the command
+  buffer → colour denoise off, then `contentScaleFactor` 75% / 50% (iPhone 11-class GPUs); photos untouched.
+  `Camera/capture/NoiseSelfTuning.swift`: Bayer RAW on models outside `tunedModels` (iPhone18,2) learns the noise ISO
+  scale per lens (`camera.noiseScales`) from `measureNoise` via the inverted ISO table; ProRAW keeps 4 / 8.
 - Camera QR codes (`CameraSettings.scanQr`, on by default): Android `ViewfinderRenderer.onLuma` (set only while on) draws a
   ≤1280 px grey copy (`LumaProgram`: y/(y+0.06) of raw units, 4 pixels per RGBA8 texel, textureLod at the copy's
   scale) and reads it back asynchronously like the base, every 300 ms → `qr/QrReader` (ZXing core, TRY_HARDER: needed
