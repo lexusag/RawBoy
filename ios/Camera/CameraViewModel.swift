@@ -296,7 +296,7 @@ final class CameraViewModel: ObservableObject {
                 if lens.label != settings.lens { change { $0.lens = lens.label } }
                 scheduleNeighborPreload()
             } catch let failure as CameraController.Failure where failure.noRaw && info.map({ $0.isFront || $0.label != "W" }) == true {
-                // A lens without any raw format (an iPhone 11 Pro's ultra-wide): leave it out from now on and start
+                // A lens without any raw format (an iPhone 11 Pro's ultra-wide or selfie camera): leave it out from now on and start
                 // the side's wide camera (or the back's, for a selfie camera without raw) instead.
                 if let lens = info {
                     Self.log.notice("camera start: \(lens.label, privacy: .public)\(lens.isFront ? " (front)" : "", privacy: .public) has no RAW, left out")

@@ -639,8 +639,8 @@ Gradle modules: `:engine` (Android library, namespace `app.rawboy.engine`; Kotli
   scale per lens (`camera.noiseScales`) from `measureNoise` via the inverted ISO table; ProRAW keeps 4 / 8. Models fitted
   from a zip start from `NoiseSelfTuning.fitted` (`fit.py --noise` prints the per-lens numbers; the iPhone's zip has one
   folder inside, which fit.py finds). First phone (2026-11-29): iPhone12,3 = **iPhone 11 Pro** (the zip's name says
-  "iPhone12", the identifier, not the iPhone 12): W 16, T 24; its ultra-wide has no RAW (`CameraController.lensesWithoutRaw`,
-  learned on the phone, then left out of the lens list). What its zip showed: the governor stepped down during each shot's
+  "iPhone12", the identifier, not the iPhone 12): W 16, T 24; its ultra-wide and selfie cameras have no RAW (`CameraController.lensesWithoutRaw`,
+  learned on the phone, then left out of the lens list; a selfie camera without RAW hides the flip button and falls back to the back W). What its zip showed: the governor stepped down during each shot's
   develop (the photo shares the GPU; `ViewfinderRenderer.holdQuality` while `pending > 0` now) and never came back (only
   the screen pass scales: it is timed in its own command buffer, `ViewfinderQuality.frame(scalableMs:)`); `appendLog`'s
   OSLogStore read took 10-20 s and held the lock `claim()` needs, so a shutter press froze the viewfinder (own queue and

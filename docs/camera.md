@@ -210,9 +210,10 @@ shows them.
   so far the **iPhone 11 Pro** (`iPhone12,3`, and the 11 Pro Max with the same cameras): wide 16x, telephoto 24x.
   The governor ignores the viewfinder's frames while a shot develops (they wait for the photo on the same GPU), and when
   stepping back up counts only the part that grows with the resolution (the screen's develop, timed on its own).
-- **Lenses without RAW** (iOS): a lens that offers no raw format at all (the iPhone 11 and 11 Pro's ultra-wide) is left
-  out of the lens buttons once the camera has found that out, and the camera falls back to the wide lens instead of
-  failing with "this camera has no RAW".
+- **Lenses without RAW** (iOS): a lens that offers no raw format at all (the iPhone 11 and 11 Pro's ultra-wide and selfie cameras) is
+  left out of the lens buttons once the camera has found that out, and the camera falls back to the wide lens instead of
+  failing with "this camera has no RAW". A selfie camera without RAW also hides the flip button; the first try at it
+  restarts the viewfinder on the back wide lens.
 
 ## Black and white
 

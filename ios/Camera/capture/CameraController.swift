@@ -163,14 +163,14 @@ final class CameraController: NSObject, @unchecked Sendable {
 
     struct Failure: LocalizedError {
         let message: String
-        /** The lens offers no raw format at all (an iPhone 11 Pro's ultra-wide): the view model drops it. */
+        /** The lens offers no raw format at all (an iPhone 11 Pro's ultra-wide or selfie camera): the view model drops it. */
         var noRaw = false
         var errorDescription: String? { message }
     }
 
     /**
      * Lenses (device unique IDs) found to have no raw format on this phone, so `lenses` leaves them out: the iPhone 11
-     * and 11 Pro's ultra-wide cameras, whose button failed with "this camera has no RAW" (and, remembered as the last
+     * and 11 Pro's ultra-wide and selfie cameras, whose button failed with "this camera has no RAW" (and, remembered as the last
      * lens, failed the next launch too). Learned on the phone, not listed by model.
      */
     private static let noRawKey = "camera.noRawLenses"
