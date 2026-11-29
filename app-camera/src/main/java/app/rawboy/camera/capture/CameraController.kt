@@ -233,6 +233,25 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
             cameraToSrgb, hasFlash, maxResSize, maxResFormat, hiRes, fNumber, depthSize, dualPixel,
         )
 
+        /** The same lens streaming a viewfinder of [size] (the 4K video session; the raw stays the photo mode's). */
+        fun withPreview(size: Size) = Info(
+            openId, physicalId, label, facing, equivalentFocal, characteristics, regionArray, rawSize, size,
+            sensorOrientation, previewGamma, toneMapModes, shadingMapModes, faceModes, activeArray, xyzToCamera,
+            cameraToSrgb, hasFlash, maxResSize, maxResFormat, hiRes, fNumber, depthSize, dualPixel,
+        )
+
+        /**
+         * The lens's 4K (3840 x 2160) viewfinder stream if its stream map offers one at 30 fps or faster, else null
+         * (docs/video-4k30.md, check 1). A lens streamed from a logical camera has its own (physical) map here.
+         */
+        val uhdPreviewSize: Size? get() {
+            val map = characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return null
+            val size = map.getOutputSizes(SurfaceTexture::class.java)?.firstOrNull { it.width == 3840 && it.height == 2160 }
+                ?: return null
+            val minFrameNs = runCatching { map.getOutputMinFrameDuration(SurfaceTexture::class.java, size) }.getOrDefault(0L)
+            return size.takeIf { minFrameNs <= UHD_MAX_FRAME_NS && previewFpsRange != null }
+        }
+
         /**
          * Share of the sensor's width / height (sensor orientation) the preview shows. 1 when the preview has the
          * raw's aspect; less when none does (Pixel 9 Pro selfie raw is 1.40:1, its previews 4:3), and the ISP
@@ -294,6 +313,14 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
         private set
 
     private var info: Info? = null
+
+    /**
+     * The 4K video session (debug spike, docs/video-4k30.md): the viewfinder stream alone at 3840 x 2160, no RAW,
+     * depth or raw viewfinder. Set by [start].
+     */
+    @Volatile
+    var uhdSession = false
+        private set
     private var device: CameraDevice? = null
     private var session: CameraCaptureSession? = null
     private var previewSurface: Surface? = null
@@ -711,10 +738,13 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
      * synchronous `isSessionConfigurationSupported` IPC on startup; still falls back if session creation fails).
      * Returns whether a physical lens streamed from its logical camera (for updating [FastLensCache]).
      */
-    suspend fun start(info: Info, surfaceTexture: SurfaceTexture, knownPhysicalFromLogical: Boolean? = null): Boolean {
+    suspend fun start(
+        info: Info, surfaceTexture: SurfaceTexture, knownPhysicalFromLogical: Boolean? = null, uhd: Boolean = false,
+    ): Boolean {
         val keepPreopen = if (info.physicalId != null && knownPhysicalFromLogical == false) info.physicalId else info.openId
         captureLock.withLock { stop(alreadyLocked = true, keepPreopenId = keepPreopen) }
         this.info = info
+        uhdSession = uhd
         handler.post { compensationTracker.reset() }
         surfaceTexture.setDefaultBufferSize(info.previewSize.width, info.previewSize.height)
         val preview = Surface(surfaceTexture).also { previewSurface = it }
@@ -743,7 +773,7 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
         rawReader = reader
         // The source asked for, or the next best this lens has (Settings shows which).
         val depthSource = depthWanted?.usable(info.hasHardwareDepth, dualPixelUsable(info))
-        depthReader = if (info.hiRes) null else when (depthSource) {
+        depthReader = if (info.hiRes || uhd) null else when (depthSource) {
             DepthSource.SENSOR -> info.depthSize?.let { newDepthReader(it, ImageFormat.DEPTH16) }
             DepthSource.DUAL_PIXEL -> info.dualPixel?.let { dp -> runCatching { newDepthReader(dp.size, dp.format) }
                 .onFailure { Log.w(TAG, "${info.label}: no dual-pixel reader", it) }.getOrNull() }
@@ -837,6 +867,9 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
      * combination would fail the whole session, so then there is no depth (and the reader goes).
      */
     private fun sessionOutputs(camera: CameraDevice, preview: Surface, reader: ImageReader, physicalId: String?, inf: Info): List<OutputConfiguration> {
+        // 4K video: the viewfinder stream alone. RAW is only guaranteed next to preview-sized streams, and a still is
+        // never taken in video mode.
+        if (uhdSession) return listOf(OutputConfiguration(preview).also { o -> physicalId?.let { o.setPhysicalCameraId(it) } })
         val depth = depthReader ?: return outputs(preview, reader, physicalId, inf.hiRes)
         // Opened on its own (the fallback), the stream's camera is the device itself.
         for (candidate in depthCameras.map { it?.takeIf { id -> id != camera.id } }.distinct()) {
@@ -1063,9 +1096,9 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
     }
 
     /** Whether [inf] builds the live viewfinder itself from the streamed RAW_SENSOR target (not merely ZSL ring). */
-    fun rawViewfinderStreams(inf: Info): Boolean = rawViewfinder && rawFrames != null && !inf.hiRes
+    fun rawViewfinderStreams(inf: Info): Boolean = rawViewfinder && rawFrames != null && !inf.hiRes && !uhdSession
 
-    private fun rawRingStreams(inf: Info): Boolean = rawRingWanted && !inf.hiRes
+    private fun rawRingStreams(inf: Info): Boolean = rawRingWanted && !inf.hiRes && !uhdSession
 
     /**
      * Whether [inf] streams raw on the repeating request (for the raw viewfinder, the ZSL ring buffer, or both);
@@ -3026,6 +3059,9 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
         private const val METER_TIMEOUT_MS = 2_000L
 
         private const val MAX_PREVIEW_WIDTH = 1920
+
+        /** 30 fps, with a little slack for HALs that round 33,333,333 ns up. */
+        private const val UHD_MAX_FRAME_NS = 33_400_000L
 
         /**
          * The lens's largest RAW size in the maximum-resolution sensor mode (Android 12+), if larger than [defaultRaw]

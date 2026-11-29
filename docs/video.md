@@ -4,6 +4,8 @@
 > (Stage 1 and the flat file of Stage 1.5) has shipped since and runs on the Pixel 9 Pro and the OnePlus 11; how it
 > works today, including the per-phone probe for the encoder's surface, is in [RawBoy Camera](camera.md#video-android)
 > and [Camera phone profiles](camera-platforms.md#video-a-probe-not-a-profile). The numbers below are estimates.
+>
+> The plan for 4K30 on Android is in [video-4k30.md](video-4k30.md).
 
 Scope: basic video (1080p/30 default) in RawBoy Camera on Android and iOS, then shooting log and grading with LUTs and film stocks in real time.
 Method: read the current code (`ViewfinderRenderer.kt`, `CameraController.kt`, `film_form.glsl`, iOS `CameraController.swift` and the Metal viewfinder). **Nothing here was run on a device**: GPU and thermal numbers are estimates from the shader structure and must be measured on the Pixel 9 Pro (the log line `RawBoyViewfinder: N fps, GL thread X ms/frame` already exists) before committing to Stage 2.

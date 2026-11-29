@@ -31,6 +31,8 @@ import app.rawboy.camera.depth.DualPixelCalibrations
 import app.rawboy.camera.capture.CameraController
 import app.rawboy.camera.capture.FastLensCache
 import app.rawboy.camera.capture.FastLensEntry
+import app.rawboy.camera.capture.RecordingVitals
+import app.rawboy.camera.capture.Video4kFacts
 import app.rawboy.camera.capture.MotionRecording
 import app.rawboy.camera.capture.MotionSensors
 import app.rawboy.camera.capture.SnapFocus
@@ -487,6 +489,43 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         applyStabilization()
         syncRawRing()
         republish() // the video viewfinder drops the colour denoise (see publish)
+        syncUhdSession()
+    }
+
+    // ---- 4K spike (debug builds, `video4k=1` in video-debug.txt; docs/video-4k30.md) ----
+
+    /** Whether the 4K facts were logged in this process ([Video4kFacts]). */
+    private var uhdFactsLogged = false
+
+    /** Video mode should stream 4K: the debug switch is on and motion data (a 4:3 1080p recording) is off. */
+    private fun uhdWanted(): Boolean {
+        if (!_videoMode.value || current.videoMotionData) return false
+        val on = DebugProbe.videoDebug(app)?.video4k == true
+        if (on && !uhdFactsLogged) {
+            uhdFactsLogged = true
+            viewModelScope.launch(Dispatchers.Default) { runCatching { Video4kFacts.log(app) }.onFailure { Log.w(TAG, "4K facts", it) } }
+        }
+        return on
+    }
+
+    /** The lens as the 4K session streams it, or null for the usual session (not wanted, or the lens has no 4K stream). */
+    private fun uhdStreamOf(inf: CameraController.Info): CameraController.Info? {
+        if (!uhdWanted()) return null
+        val size = inf.uhdPreviewSize
+        if (size == null) {
+            Log.i(TAG, "4K: ${inf.label} offers no 3840x2160 stream at 30 fps; recording 1080p")
+            _message.value = tr("4K isn't available on this lens: recording 1080p")
+            return null
+        }
+        return inf.withPreview(size)
+    }
+
+    /** Restarts the camera when video mode's 4K session should start or end. */
+    private fun syncUhdSession() {
+        val wanted = uhdWanted() && info?.uhdPreviewSize != null
+        if (wanted == controller.uhdSession || surfaceTexture == null || _status.value != CameraStatus.READY) return
+        Log.i(TAG, "4K: ${if (wanted) "starting" else "leaving"} the 4K video session")
+        if (activeCaptures == 0) restartCamera() else restartAfterCapture = true
     }
 
     private val _exposureLocked = MutableStateFlow(false)
@@ -529,6 +568,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         if (_recordingMs.value != null) return
         change { it.copy(videoMotionData = on) }
         applyStabilization()
+        syncUhdSession() // motion data records 1080p (4K spike)
     }
 
     /** Experimental: a stabilized copy after each recording with motion data ([VideoStabilizer]). */
@@ -622,14 +662,15 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val withAudio = audioGranted
         val flat = current.flatVideo
         val quality = current.videoQuality
-        val motionData = current.videoMotionData
+        val uhd = controller.uhdSession
+        val motionData = current.videoMotionData && !uhd
         stopRequested = false
         _recordingMs.value = 0
         recordingJob = viewModelScope.launch {
             val probe = videoProbe(debug)
             probing = true
             val result = try {
-                probe.run(_recordableViewfinder.value) { variant -> attemptRecording(variant, turns, withAudio, flat, quality, debug, motionData) }
+                probe.run(_recordableViewfinder.value) { variant -> attemptRecording(variant, turns, withAudio, flat, quality, debug, motionData, uhd) }
             } catch (e: Exception) {
                 probing = false
                 // The file couldn't be made (not the encoder's doing).
@@ -674,11 +715,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private suspend fun attemptRecording(
         variant: VideoVariant, turns: Int, withAudio: Boolean, flat: Boolean, quality: VideoQuality, debug: VideoDebug?,
         motionData: Boolean = false,
+        uhd: Boolean = false,
     ): VideoProbe.Attempt<VideoRecorder> {
         if (stopRequested) return VideoProbe.Attempt.Aborted
         val r = try {
             withContext(Dispatchers.IO) {
-                VideoRecorder.create(app, turns, withAudio, flat, variant, debug, quality, fullFrame = motionData)
+                VideoRecorder.create(app, turns, withAudio, flat, variant, debug, quality, fullFrame = motionData, uhd = uhd)
             }
         } catch (e: NoEncoderException) {
             Log.w(TAG, "video: $variant has no encoder", e)
@@ -750,8 +792,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             stopRecording()
             return
         }
+        val vitals = RecordingVitals(app, r)
         while (recorder === r) {
             _recordingMs.value = r.elapsedMs
+            vitals.tick()
             val p = r.progress()
             if (p is VideoProgress.Broken) {
                 val why = if (p.failure == VideoFailure.EGL_SURFACE) tr("the encoder's surface was lost") else tr("the video encoder failed")
@@ -1183,7 +1227,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 syncSnapFocus()
                 applyStabilization()
                 val physicalFromLogical = try {
-                    controller.start(inf, st, knownPhysicalFromLogical = usedFastCache?.physicalFromLogical)
+                    val uhd = uhdStreamOf(inf)
+                    controller.start(uhd ?: inf, st, knownPhysicalFromLogical = usedFastCache?.physicalFromLogical, uhd = uhd != null)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -1197,13 +1242,16 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     inf = discovered
                     publishLensCapabilities(discovered)
                     controller.setCaptureDepth(depthStream(_settings.value))
-                    controller.start(discovered, st)
+                    val uhd = uhdStreamOf(discovered)
+                    controller.start(uhd ?: discovered, st, uhd = uhd != null)
                 }
                 if (inf.physicalId != null) {
                     FastLensCache.updatePhysicalStream(app, inf, maxRes, physicalFromLogical)
                 }
                 scaleFromStart = true
                 rawFrames.clear()
+                // The viewfinder follows the stream actually started (4K in the 4K video session).
+                val streamed = if (controller.uhdSession) inf.uhdPreviewSize?.let { inf.withPreview(it) } ?: inf else inf
                 _frame.value = if (controller.rawViewfinderStreams(inf)) ViewfinderRenderer.Frame(
                     // Prototype: the raw stream, binned 2x2 and cropped to the preview's aspect as the ISP's preview is.
                     bufferWidth = (inf.rawSize.width * inf.previewCropX / 2f).toInt().coerceAtLeast(1),
@@ -1216,11 +1264,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     rawCropX = inf.previewCropX,
                     rawCropY = inf.previewCropY,
                 ) else ViewfinderRenderer.Frame(
-                    bufferWidth = inf.previewSize.width,
-                    bufferHeight = inf.previewSize.height,
+                    bufferWidth = streamed.previewSize.width,
+                    bufferHeight = streamed.previewSize.height,
                     rotation = inf.sensorOrientation,
-                    fullWidth = inf.viewfinderWidth,
-                    fullHeight = inf.viewfinderHeight,
+                    fullWidth = streamed.viewfinderWidth,
+                    fullHeight = streamed.viewfinderHeight,
                     gamma = inf.previewGamma,
                     linearToe = controller.previewLinearToe(inf),
                     // STILL_WHITE_BALANCED: from the last frame's neutral floor (any lens: the same light), not twice the target.
@@ -1624,6 +1672,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val settings = _settings.value
         val key = settings.lensKey(lens.hiRes)
         if (lens.hiRes || key in settings.previewScales || key in rawMetered || meterJob?.isActive == true) return
+        // The 4K video session has no raw stream to meter.
+        if (controller.uhdSession) return
         // The raw viewfinder meters the raw itself: nothing to calibrate.
         if (_frame.value?.raw == true) return
         // There the calibration is ~1 on every lens, the default, while a raw frame this soon after a lens starts can
