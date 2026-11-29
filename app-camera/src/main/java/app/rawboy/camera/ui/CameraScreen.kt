@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -119,6 +120,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -1004,7 +1006,9 @@ fun CameraScreen(
     }
 
     if (showSettings) {
-        ModalBottomSheet(onDismissRequest = { showSettings = false }) {
+        // Fully open at once (as Help's sheet): a half-open sheet on a tall or folded screen left the last settings
+        // under the screen's edge, and the navigation bar is padded below, inside the scroll.
+        ModalBottomSheet(onDismissRequest = { showSettings = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
             SettingsContent(settings, vm, recordingMs != null, requestLocation, shareDeviceReport, shareTuningData)
         }
     }
@@ -1847,6 +1851,7 @@ private fun SettingsContent(settings: CameraSettings, vm: CameraViewModel, recor
     Column(
         Modifier
             .verticalScroll(rememberScrollState())
+            .navigationBarsPadding()
             .padding(horizontal = 24.dp)
             .padding(bottom = 32.dp),
     ) {
@@ -2470,6 +2475,7 @@ private fun FramesSettingsContent(settings: CameraSettings, vm: CameraViewModel,
     Column(
         Modifier
             .verticalScroll(rememberScrollState())
+            .navigationBarsPadding()
             .padding(horizontal = 24.dp)
             .padding(bottom = 32.dp),
     ) {
