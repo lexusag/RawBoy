@@ -150,7 +150,8 @@ object DebugProbe {
      * Debug builds: the video overrides in `video-debug.txt` in the app's external files directory
      * (`/sdcard/Android/data/<package>/files`, pushed with adb), read at each recording's start, `key=value` lines:
      * `variants=OWN_CONTEXT,SOFTWARE_AVC` (the probe's list), `avc=1` (hardware H.264), `turns=1` (landscape file),
-     * `fail=codec|egl|silent`, `failVariant=STANDARD`, `failAfterMs=2000` (an injected encoder failure). Null in
+     * `fail=codec|egl|silent`, `failVariant=STANDARD`, `failAfterMs=2000` (an injected encoder failure),
+     * `video4k=1` (the 4K spike: video mode streams 3840 x 2160 without RAW and records 4K, docs/video-4k30.md). Null in
      * release builds or without the file.
      */
     fun videoDebug(context: Context): VideoDebug? {
@@ -165,6 +166,7 @@ object DebugProbe {
                 order = v["variants"]?.split(',')?.map { VideoVariant.valueOf(it.trim()) },
                 forceAvc = v["avc"] == "1",
                 turns = v["turns"]?.toInt(),
+                video4k = v["video4k"] == "1",
                 fault = v["fail"]?.let { kind ->
                     VideoDebug.Fault(
                         VideoDebug.Kind.valueOf(kind.uppercase()),

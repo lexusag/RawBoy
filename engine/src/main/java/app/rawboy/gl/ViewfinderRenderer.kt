@@ -284,6 +284,7 @@ class ViewfinderRenderer(
         track.reset()
         screen.reset()
         videoTurned.reset()
+        gpuTimer = null // its queries went with the old context
         // Drop lazily compiled programs bound to the previous EGL context.
         rawLinearize = null
         lumaProgram = null
@@ -392,6 +393,10 @@ class ViewfinderRenderer(
         GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
         val f = frame ?: return
 
+        // While recording: GPU time per stage (the 4K spike's numbers, docs/video-4k30.md).
+        val timer = if (sink != null && !sink.closing) gpuTimer ?: GpuTimer(GPU_STAGES, "RawBoyViewfinder").also { gpuTimer = it } else null
+        timer?.begin(GPU_LINEAR)
+
         // Pass 1: camera frame -> upright linear Rec.2020 in raw units.
         val w = f.uprightWidth
         val h = f.uprightHeight
@@ -419,6 +424,7 @@ class ViewfinderRenderer(
         val tw = max(1, (sw * tailScale).toInt())
         val th = max(1, (sh * tailScale).toInt())
         makeCopies(sw, sh, tw, th)
+        timer?.end()
         drops.mark(DropLog.COPIES)
 
         // Every so often the 512 px copy is read back for the auto develop. The readback is asynchronous
@@ -489,13 +495,20 @@ class ViewfinderRenderer(
             dev.bind(p, geometry, 1f, 1f, flipY = true)
             dev.bindLiveCopies(p, sw, sh, tw, th * BloomTail.BANDS)
             dev.setGrainFrame(grainFrame)
+            timer?.begin(GPU_DEVELOP)
             quad!!.draw()
+            timer?.end()
 
             GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
             GLES30.glViewport(0, 0, this.viewWidth, this.viewHeight)
+            timer?.begin(GPU_SCREEN)
             ensureTurn().draw(quad!!, videoTurned.texture, k, r[2] / viewWidth, r[3] / viewHeight)
+            timer?.end()
             drops.mark(DropLog.DEVELOP)
+            timer?.begin(GPU_ENCODER)
             drawVideoFromTexture(activeSink, videoTurned.texture, vk, outW * cover / pw, outH * cover / ph, frameNs)
+            timer?.end()
+            timer?.endFrame()
             drops.mark(DropLog.VIDEO)
             drops.end()
             stats.frame(SystemClock.uptimeMillis() - now)
@@ -539,7 +552,10 @@ class ViewfinderRenderer(
             onFirstFrame?.invoke(true)
         }
         drops.mark(DropLog.DEVELOP)
+        timer?.begin(GPU_ENCODER)
         drawVideo(p, f, w, h, sw, sh, tw, th, frameNs, grainFrame)
+        timer?.end()
+        timer?.endFrame()
         drops.mark(DropLog.VIDEO)
         drops.end()
         stats.frame(SystemClock.uptimeMillis() - now)
@@ -907,6 +923,9 @@ class ViewfinderRenderer(
     }
 
     private val stats = FrameStats()
+
+    /** GPU time per stage while recording ([GpuTimer]); made in the current context, dropped with it. */
+    private var gpuTimer: GpuTimer? = null
     private val drops = DropLog()
 
     /**
@@ -1564,6 +1583,13 @@ void main() {
 
         /** The frame counter wraps here (it goes into the shader as a float seed). */
         private const val GRAIN_FRAME_PERIOD = 100_000
+
+        /** [GpuTimer] stages while recording. */
+        private val GPU_STAGES = arrayOf("linear+copies", "develop", "screen", "encoder")
+        private const val GPU_LINEAR = 0
+        private const val GPU_DEVELOP = 1
+        private const val GPU_SCREEN = 2
+        private const val GPU_ENCODER = 3
 
         /** 2^ShaderParams.BASE_EXPOSURE_EV: the lift AgX gets, which the film pipeline's input does not include. */
         private const val BASE_EXPOSURE_GAIN = 1.6245f
