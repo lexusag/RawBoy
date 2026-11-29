@@ -50,3 +50,7 @@ Actions → **Publish to TestFlight** → **Run workflow**:
 
 - **`Cloud signing permission error` during `-exportArchive`:** verify the key's role in App Store Connect is **Admin** (neither **Developer** nor **App Manager** is sufficient for cloud-managed distribution signing), and that `APP_STORE_CONNECT_*` secrets are set if `APPLE_NOTARY_*` uses a lower-privilege key.
 - **Duplicate build number:** if you uploaded a higher build number manually from Xcode for the same marketing version, pass a higher **Build number** in the workflow input (or bump the marketing version).
+
+## Xcode version
+
+All workflows select Xcode with `tools/ci/select-xcode.sh`: the newest stable one by default, or the one named by the `XCODE_VERSION` repository variable (Settings › Secrets and variables › Actions › Variables; `27`, or `26.6`). Apple rejects App Store Connect uploads built with an older SDK than iOS 27 from April 2027 (ITMS-90725), so set `XCODE_VERSION=27` once the runner image has it, and check the "iOS SDK" line in the step's log.

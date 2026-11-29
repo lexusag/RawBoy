@@ -309,11 +309,10 @@ jobs:
 
       # The project is built with Xcode 26+ (macOS 26 / iOS 26 SDKs, Metal toolchain as a component); runner
       # images keep older Xcodes as the default, so pick the newest one installed.
-      - name: Select the newest Xcode
-        run: |
-          xcode=$(ls -d /Applications/Xcode_*.app | grep -iv -e beta -e rc | sort -V | tail -1)
-          sudo xcode-select -s "$xcode/Contents/Developer"
-          xcodebuild -version
+      - name: Select Xcode (tools/ci/select-xcode.sh; pin it with the XCODE_VERSION repo variable)
+        env:
+          XCODE_VERSION: ${{ vars.XCODE_VERSION }}
+        run: tools/ci/select-xcode.sh
 
       - name: Tools
         env:
