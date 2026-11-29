@@ -90,11 +90,10 @@ jobs:
           [ -f dng_sdk_1_7_1.zip ] || curl -fsSLO https://download.adobe.com/pub/adobe/dng/dng_sdk_1_7_1.zip
           unzip -q dng_sdk_1_7_1.zip && mv dng_sdk_1_7_1 dng_sdk
 
-      - name: Select the newest Xcode
-        run: |
-          xcode=$(ls -d /Applications/Xcode_*.app | grep -iv -e beta -e rc | sort -V | tail -1)
-          sudo xcode-select -s "$xcode/Contents/Developer"
-          xcodebuild -version
+      - name: Select Xcode (tools/ci/select-xcode.sh; pin it with the XCODE_VERSION repo variable)
+        env:
+          XCODE_VERSION: ${{ vars.XCODE_VERSION }}
+        run: tools/ci/select-xcode.sh
 
       - name: Tools
         env:
