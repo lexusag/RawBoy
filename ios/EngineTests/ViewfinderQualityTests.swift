@@ -62,6 +62,34 @@ final class ViewfinderQualityTests: XCTestCase {
         XCTAssertEqual(q.level, .noColorDenoise)
     }
 
+    func testOnlyTheScalablePartCountsWhenSteppingUp() {
+        var q = ViewfinderQuality()
+        var t = run(&q, gpuMs: 40, seconds: 30, from: 0)
+        XCTAssertEqual(q.level, .scale50)
+        // An iPhone 11 Pro at half size: 12 ms, of which the develop (the scalable part) 4 ms. All scalable, 12 x 2.25 =
+        // 27 ms didn't fit; 8 + 4 x 2.25 = 17 ms does.
+        for _ in 0..<(8 * 30) {
+            t += 1.0 / 30
+            _ = q.frame(gpuMs: 12, scalableMs: 4, now: t)
+        }
+        XCTAssertEqual(q.level, .scale75)
+        XCTAssertEqual(q.meanScalableMs, 4, accuracy: 0.01)
+    }
+
+    func testSkippedFramesDontStepDown() {
+        var q = ViewfinderQuality()
+        var t = 0.0
+        // A shot develops for 3 s: the viewfinder's frames wait for it and are skipped.
+        for _ in 0..<(3 * 30) {
+            t += 1.0 / 30
+            _ = q.frame(gpuMs: 60, now: t)
+            q.skip()
+        }
+        XCTAssertEqual(q.level, .full)
+        run(&q, gpuMs: 15, seconds: 10, from: t)
+        XCTAssertEqual(q.level, .full)
+    }
+
     func testBadTimesAreIgnored() {
         var q = ViewfinderQuality()
         XCTAssertFalse(q.frame(gpuMs: .nan, now: 0))

@@ -26,8 +26,13 @@ final class CameraViewModel: ObservableObject {
 
     @Published private(set) var settings = CameraSettingsStore.load()
     @Published private(set) var status = CameraStatus.needsPermission
-    /** Shots captured but not yet saved as JPEG. */
-    @Published private(set) var pending = 0
+    /**
+     * Shots captured but not yet saved as JPEG. Meanwhile the viewfinder's GPU governor looks away: the photo's develop
+     * shares the GPU, and on an iPhone 11 Pro every viewfinder frame waited for it, which read as a slow viewfinder.
+     */
+    @Published private(set) var pending = 0 {
+        didSet { renderer.holdQuality = pending > 0 }
+    }
     /** Settings › Collect tuning data (TuningData): shots still to collect and shots collected. */
     @Published private(set) var tuning = TuningData.state()
     /** The newest saved photo, for the thumbnail next to the shutter. */
@@ -290,8 +295,18 @@ final class CameraViewModel: ObservableObject {
                 status = .ready
                 if lens.label != settings.lens { change { $0.lens = lens.label } }
                 scheduleNeighborPreload()
+            } catch let failure as CameraController.Failure where failure.noRaw && info.map({ $0.isFront || $0.label != "W" }) == true {
+                // A lens without any raw format (an iPhone 11 Pro's ultra-wide or selfie camera): leave it out from now on and start
+                // the side's wide camera (or the back's, for a selfie camera without raw) instead.
+                if let lens = info {
+                    Self.log.notice("camera start: \(lens.label, privacy: .public)\(lens.isFront ? " (front)" : "", privacy: .public) has no RAW, left out")
+                    CameraController.markWithoutRaw(lens)
+                }
+                info = nil
+                startTask = nil
+                startIfReady()
             } catch {
-                Self.log.error("camera start: \(error.localizedDescription)")
+                Self.log.error("camera start: \(error.localizedDescription, privacy: .public)")
                 message = "Camera: \(error.localizedDescription)"
                 status = .failed
                 startTask = nil
@@ -1460,7 +1475,7 @@ final class CameraViewModel: ObservableObject {
                         previewData = try Exporter().exportJpegData(img, params: shader, settings: previewSettings, gpu: gpu, dngOrientation: dngOrientation)
                     }
                     let developMs = Int(Date().timeIntervalSince(exportStart) * 1000)
-                    Self.log.notice("\(shot.name): decode \(decodeMs) ms, analysis \(analysisMs) ms, develop + JPEG \(developMs) ms")
+                    Self.log.notice("\(shot.name, privacy: .public): decode \(decodeMs) ms, analysis \(analysisMs) ms, develop + JPEG \(developMs) ms")
                     if let n = shot.tuning {
                         if let vf = shot.viewfinder { TuningData.writeCopy("\(n)-vf", vf, note: shot.tuningNote) }
                         TuningData.writeCopy("\(n)-raw", a.base, note: "lens \(noiseKey) key \(a.stats.key) iso \(a.stats.iso) frames 1 "
@@ -1510,9 +1525,11 @@ final class CameraViewModel: ObservableObject {
             try dngData.write(to: dngURL)
             try await PhotoLibraryOutput.save(dngURL, naming: Self.rawNaming)
         }
-        Self.log.notice("saved \(shot.name) in \(Int(Date().timeIntervalSince(started) * 1000)) ms")
+        Self.log.notice("saved \(shot.name, privacy: .public) in \(Int(Date().timeIntervalSince(started) * 1000)) ms")
         if shot.tuning != nil {
-            await Task.detached(priority: .utility) { TuningData.appendLog() }.value
+            // Reading the log takes seconds (10-20 s on an iPhone 11 Pro): in the background, never holding up the next
+            // shot's develop or the shutter.
+            TuningData.appendLogLater()
             tuning = TuningData.state()
         }
         if let key = shot.viewfinderKey { calibrate(rawKey: outcome.rawKey, viewfinderKey: key, lens: s.lensKey, scaleAtShutter: s.previewScale) }
@@ -1612,7 +1629,7 @@ final class CameraViewModel: ObservableObject {
         let known = settings.previewScales[lens]
         let scale = known.map { $0 * (estimate / $0).squareRoot() } ?? estimate  // halfway in stops
         let clamped = min(max(scale, CameraSettings.minScale), CameraSettings.maxScale)
-        Self.log.notice("calibrate \(lens): raw key \(rawKey), viewfinder key \(viewfinderKey) -> preview scale \(clamped)")
+        Self.log.notice("calibrate \(lens, privacy: .public): raw key \(rawKey), viewfinder key \(viewfinderKey) -> preview scale \(clamped)")
         change { $0.previewScales[lens] = clamped }
     }
 

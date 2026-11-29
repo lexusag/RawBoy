@@ -163,7 +163,24 @@ final class CameraController: NSObject, @unchecked Sendable {
 
     struct Failure: LocalizedError {
         let message: String
+        /** The lens offers no raw format at all (an iPhone 11 Pro's ultra-wide or selfie camera): the view model drops it. */
+        var noRaw = false
         var errorDescription: String? { message }
+    }
+
+    /**
+     * Lenses (device unique IDs) found to have no raw format on this phone, so `lenses` leaves them out: the iPhone 11
+     * and 11 Pro's ultra-wide and selfie cameras, whose button failed with "this camera has no RAW" (and, remembered as the last
+     * lens, failed the next launch too). Learned on the phone, not listed by model.
+     */
+    private static let noRawKey = "camera.noRawLenses"
+
+    static var lensesWithoutRaw: Set<String> { Set(UserDefaults.standard.stringArray(forKey: noRawKey) ?? []) }
+
+    /** Remembers that [lens] has no raw format. Never the back wide camera, which every iPhone records raw on. */
+    static func markWithoutRaw(_ lens: Info) {
+        guard lens.isFront || lens.label != "W" else { return }
+        UserDefaults.standard.set(Array(lensesWithoutRaw.union([lens.deviceId])).sorted(), forKey: noRawKey)
     }
 
     private static let log = Logger(subsystem: "app.rawboy", category: "RawBoyCamera")
@@ -229,8 +246,10 @@ final class CameraController: NSObject, @unchecked Sendable {
         let types: [AVCaptureDevice.DeviceType] = front
             ? [.builtInWideAngleCamera]
             : [.builtInUltraWideCamera, .builtInWideAngleCamera, .builtInTelephotoCamera]
+        let withoutRaw = lensesWithoutRaw
         let devices = AVCaptureDevice.DiscoverySession(deviceTypes: types, mediaType: .video,
                                                       position: front ? .front : .back).devices
+            .filter { !withoutRaw.contains($0.uniqueID) }
         let sorted = devices.map { d -> (AVCaptureDevice, Double) in
             // Approximate 35 mm equivalents, only for ordering (iPhone 17 Pro: 13, 24, 100 mm).
             let focal: Double = switch d.deviceType {
@@ -273,7 +292,14 @@ final class CameraController: NSObject, @unchecked Sendable {
             queue.async {
                 do {
                     self.videoFormat = video
-                    let used = try self.configure(lens, format)
+                    let used: RawFormat
+                    do {
+                        used = try self.configure(lens, format)
+                    } catch let failure as Failure where failure.noRaw {
+                        // Once more, with the session's configuration committed: the photo output lists its raw
+                        // formats only once it is part of a committed session, which on the first start it isn't yet.
+                        used = try self.configure(lens, format)
+                    }
                     // After the commit: it rebuilds the connections for a new input, dropping their settings
                     // (the selfie camera came out sideways and stretched).
                     self.orientConnection(front: lens.isFront)
@@ -338,7 +364,7 @@ final class CameraController: NSObject, @unchecked Sendable {
             rawSize = CGSize(width: 1080, height: 1920)
             current = lens
             logNextFrame = true
-            Self.log.notice("camera \(lens.label) (\(device.localizedName)): video format")
+            Self.log.notice("camera \(lens.label, privacy: .public) (\(device.localizedName, privacy: .public)): video format")
             return format
         }
 
@@ -354,7 +380,7 @@ final class CameraController: NSObject, @unchecked Sendable {
             photoOutput.isAppleProRAWEnabled = true
             rawType = photoOutput.availableRawPhotoPixelFormatTypes.first { AVCapturePhotoOutput.isAppleProRAWPixelFormat($0) }
         }
-        guard let rawType else { throw Failure(message: "this camera has no RAW") }
+        guard let rawType else { throw Failure(message: "this camera has no RAW", noRaw: true) }
         used = AVCapturePhotoOutput.isAppleProRAWPixelFormat(rawType) ? .proRaw : .bayer
         if used == .bayer && photoOutput.isAppleProRAWEnabled { photoOutput.isAppleProRAWEnabled = false }
         // 12 MP stills in both formats (see RawFormat.proRaw); Bayer raws on the 48 MP sensors come binned anyway.
@@ -369,7 +395,7 @@ final class CameraController: NSObject, @unchecked Sendable {
         }
         current = lens
         logNextFrame = true
-        Self.log.notice("camera \(lens.label) (\(device.localizedName)): \(used.rawValue), raw \(Int(self.rawSize.width))x\(Int(self.rawSize.height))")
+        Self.log.notice("camera \(lens.label, privacy: .public) (\(device.localizedName, privacy: .public)): \(used.rawValue, privacy: .public), raw \(Int(self.rawSize.width))x\(Int(self.rawSize.height))")
         return used
     }
 

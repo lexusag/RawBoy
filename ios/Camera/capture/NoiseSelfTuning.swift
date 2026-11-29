@@ -13,7 +13,8 @@ import RawBoyEngine
  *
  * Only Bayer RAW is tuned (an iPhone 11 has nothing else); ProRAW is the camera's own multi-frame merge, already
  * clean, and keeps the defaults on every phone. The owner's phone (`tunedModels`) keeps them in both formats, so its
- * photos don't move. Pure (UserDefaults aside): tests in NoiseSelfTuningTests.
+ * photos don't move. Phones fitted from a tester's tuning zip (`fitted`) start from the fitted scale instead of the
+ * guess, counted as `Seed.shots` shots, and keep learning. Pure (UserDefaults aside): tests in NoiseSelfTuningTests.
  */
 enum NoiseSelfTuning {
     static let backDefault: Float = 4
@@ -26,6 +27,30 @@ enum NoiseSelfTuning {
      * device report's first line shows a phone's identifier).
      */
     static let tunedModels: Set<String> = ["iPhone18,2"]
+
+    /** A lens's starting scale fitted from a tuning zip, and how many shots it counts as. */
+    struct Seed: Equatable {
+        var scale: Float
+        var shots: Int
+    }
+
+    /**
+     * Bayer RAW scales fitted from testers' tuning zips (`tools/camera_fit/fit.py --noise`), by model identifier, then
+     * lens key (CameraSettings.lensKey of the recorded format). A lens not listed starts from the guess.
+     * - iPhone12,3 = iPhone 11 Pro (zip of 2026-11-29, 10 shots): W 16 (four shots at ISO 32-320, estimates 10-24;
+     *   the phone had self-tuned to 16.1 over 8 shots), T 24 (the plain wall at ISO 64 gave 25.7; self-tuned 24.0
+     *   over 7). Its ultra-wide has no RAW; no selfie shots. iPhone12,5 (11 Pro Max) has the same three back cameras.
+     */
+    static let fitted: [String: [String: Seed]] = {
+        let iPhone11Pro = ["W": Seed(scale: 16, shots: 8), "T": Seed(scale: 24, shots: 7)]
+        return ["iPhone12,3": iPhone11Pro, "iPhone12,5": iPhone11Pro]
+    }()
+
+    /** Where [lensKey] of [model] starts: its fitted seed, else the guess as one shot that hasn't happened yet. */
+    static func seed(lensKey: String, front: Bool, model: String) -> Entry {
+        if let s = fitted[model]?[lensKey] { return Entry(scale: s.scale, shots: s.shots) }
+        return Entry(scale: defaultScale(front: front), shots: 0)
+    }
 
     /** A lens's learned scale and how many shots it has seen. */
     struct Entry: Equatable {
@@ -68,7 +93,12 @@ enum NoiseSelfTuning {
 
     /** [known] (nil = none yet: the default counts as one shot) moved towards [estimate], in stops. */
     static func update(_ known: Entry?, estimate: Float, defaultScale: Float) -> Entry {
-        let start = known ?? Entry(scale: defaultScale, shots: 0)
+        update(known, estimate: estimate, start: Entry(scale: defaultScale, shots: 0))
+    }
+
+    /** [known] (nil = none yet: [start], the lens's seed) moved towards [estimate], in stops. */
+    static func update(_ known: Entry?, estimate: Float, start seed: Entry) -> Entry {
+        let start = known ?? seed
         let w = max(1 / Float(start.shots + 2), minWeight)
         let stops = log2f(start.scale) * (1 - w) + log2f(estimate) * w
         return Entry(scale: min(max(exp2f(stops), minScale), maxScale), shots: start.shots + 1)
@@ -81,7 +111,7 @@ enum NoiseSelfTuning {
     /** The scale a shot on [lensKey] develops with. */
     static func scale(lensKey: String, front: Bool, model: String, proRaw: Bool) -> Float {
         guard applies(model: model, proRaw: proRaw) else { return defaultScale(front: front) }
-        return load()[lensKey]?.scale ?? defaultScale(front: front)
+        return load()[lensKey]?.scale ?? seed(lensKey: lensKey, front: front, model: model).scale
     }
 
     /** Learns from one shot; returns the new entry, or nil when the shot taught nothing. */
@@ -89,7 +119,7 @@ enum NoiseSelfTuning {
     static func learn(lensKey: String, front: Bool, model: String, proRaw: Bool, noise: NoiseLevel, iso: Float) -> Entry? {
         guard applies(model: model, proRaw: proRaw), let e = estimate(noise, iso: iso) else { return nil }
         var all = load()
-        let entry = update(all[lensKey], estimate: e, defaultScale: defaultScale(front: front))
+        let entry = update(all[lensKey], estimate: e, start: seed(lensKey: lensKey, front: front, model: model))
         all[lensKey] = entry
         save(all)
         return entry
