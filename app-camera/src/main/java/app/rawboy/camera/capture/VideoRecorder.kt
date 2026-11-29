@@ -535,7 +535,7 @@ class VideoRecorder private constructor(
                 // HEVC first: the Pixel's player stalled for seconds on this app's grainy H.264 High files (the same
                 // frames re-muxed with exact 30 fps times stalled too), while the camera's own videos play fine.
                 // H.264 stays as the fallback for a device without an HEVC encoder.
-                video = if (uhd) {
+                video = (if (uhd) {
                     // 4K: hardware only (never the software encoder). A portrait size some encoders refuse (they cap
                     // width and height separately) is recorded landscape with a rotation the players apply instead:
                     // the picture is drawn one quarter turn less, the file says turn 90 degrees.
@@ -564,7 +564,7 @@ class VideoRecorder private constructor(
                     debug?.forceAvc == true -> videoCodecOf(width, height, MediaFormat.MIMETYPE_VIDEO_AVC, flat, bitrate)
                     else -> videoCodecOf(width, height, MediaFormat.MIMETYPE_VIDEO_HEVC, flat, bitrate)
                         ?: videoCodecOf(width, height, MediaFormat.MIMETYPE_VIDEO_AVC, flat, bitrate)
-                } ?: throw NoEncoderException(
+                }) ?: throw NoEncoderException(
                     if (uhd) "No 4K encoder" else if (variant.softwareAvc) "No software H.264 encoder" else "No video encoder",
                 )
                 if (orientationHint != 0) muxer.setOrientationHint(orientationHint)
