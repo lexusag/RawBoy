@@ -48,4 +48,18 @@ final class NoiseSelfTuningTests: XCTestCase {
         XCTAssertEqual(NoiseSelfTuning.scale(lensKey: "PW", front: false, model: "iPhone12,1", proRaw: true), 4)
         XCTAssertEqual(NoiseSelfTuning.scale(lensKey: "FW", front: true, model: "iPhone18,2", proRaw: false), 8)
     }
+
+    func testAFittedPhoneStartsFromItsZipAndKeepsLearning() {
+        // iPhone 11 Pro (iPhone12,3): W and T fitted from its tuning zip; the selfie camera wasn't in it.
+        XCTAssertEqual(NoiseSelfTuning.seed(lensKey: "W", front: false, model: "iPhone12,3"), .init(scale: 16, shots: 8))
+        XCTAssertEqual(NoiseSelfTuning.seed(lensKey: "T", front: false, model: "iPhone12,3").scale, 24)
+        XCTAssertEqual(NoiseSelfTuning.seed(lensKey: "FW", front: true, model: "iPhone12,3"), .init(scale: 8, shots: 0))
+        XCTAssertEqual(NoiseSelfTuning.seed(lensKey: "W", front: false, model: "iPhone12,1"), .init(scale: 4, shots: 0))
+        XCTAssertTrue(NoiseSelfTuning.applies(model: "iPhone12,3", proRaw: false))
+        // A shot moves a seeded lens by a fifth (it counts as 8 shots already), not halfway.
+        let seed = NoiseSelfTuning.seed(lensKey: "W", front: false, model: "iPhone12,3")
+        let e = NoiseSelfTuning.update(nil, estimate: 32, start: seed)
+        XCTAssertEqual(log2f(e.scale), 4 * 0.8 + 5 * 0.2, accuracy: 0.01)
+        XCTAssertEqual(e.shots, 9)
+    }
 }

@@ -110,6 +110,11 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
     /** The GPU governor (guarded by lock): fed each frame's GPU time from the command buffer's completion. */
     private var qualityValue = ViewfinderQuality()
     private var qualityCallback: ((ViewfinderQuality.Level) -> Void)?
+    /** GPU time (ms) of the last camera frame's linearisation and copies, until the screen pass that follows it reports. */
+    private var fixedGpuMs = 0.0
+    private var holdValue = false
+    /** Frames finishing before this (system uptime) are skipped too: the GPU work queued during a hold drains first. */
+    private var holdUntil: TimeInterval = 0
 
     /**
      * How much of the develop the viewfinder draws (ViewfinderQuality): older iPhones step down by themselves when
@@ -119,6 +124,20 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
     public var quality: ViewfinderQuality.Level { lock.withLock { qualityValue.level } }
     /** The last two seconds' mean GPU time per drawn frame (ms), for the tuning data. */
     public var meanGpuMs: Double { lock.withLock { qualityValue.meanGpuMs } }
+    /**
+     * While true (a shot is being developed on the same GPU), the governor ignores the viewfinder's GPU times: its frames
+     * wait for the photo's passes, which says nothing about what the viewfinder costs. Also for a second after.
+     */
+    public var holdQuality: Bool {
+        get { lock.withLock { holdValue } }
+        set {
+            lock.withLock {
+                if holdValue && !newValue { holdUntil = ProcessInfo.processInfo.systemUptime + 1 }
+                holdValue = newValue
+            }
+        }
+    }
+
     /** Called on the main thread when [quality] changes. */
     public var onQualityChange: ((ViewfinderQuality.Level) -> Void)? {
         get { lock.withLock { qualityCallback } }
@@ -239,17 +258,26 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
         if level != .full { DispatchQueue.main.async { [weak self] in self?.applyRenderScale(level) } }
     }
 
-    /** One drawn frame's GPU time (any thread): steps the quality, and applies a change on the main thread. */
-    private func gpuFrame(_ ms: Double) {
+    /**
+     * One drawn frame's GPU time (any thread): [developMs] of the screen pass plus the camera frame's own passes before
+     * it ([fixedGpuMs]); steps the quality, and applies a change on the main thread.
+     */
+    private func gpuFrame(developMs: Double) {
         let now = ProcessInfo.processInfo.systemUptime
-        let changed: (ViewfinderQuality.Level, Double)? = lock.withLock {
-            guard qualityValue.frame(gpuMs: ms, now: now) else { return nil }
-            return (qualityValue.level, qualityValue.meanGpuMs)
+        let changed: (ViewfinderQuality.Level, Double, Double)? = lock.withLock {
+            let fixed = fixedGpuMs
+            fixedGpuMs = 0
+            if holdValue || now < holdUntil {
+                qualityValue.skip()
+                return nil
+            }
+            guard qualityValue.frame(gpuMs: fixed + developMs, scalableMs: developMs, now: now) else { return nil }
+            return (qualityValue.level, qualityValue.meanGpuMs, qualityValue.meanScalableMs)
         }
         guard let c = changed else { return }
-        let (level, mean) = c
-        let gpu = String(format: "%.1f", mean)
-        Self.log.notice("viewfinder quality \(String(describing: level)) (GPU \(gpu) ms/frame)")
+        let (level, mean, scalable) = c
+        let gpu = String(format: "%.1f ms/frame, develop %.1f", mean, scalable)
+        Self.log.notice("viewfinder quality \(String(describing: level), privacy: .public) (GPU \(gpu, privacy: .public))")
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.applyRenderScale(level)
@@ -308,16 +336,21 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
             return (b, pendingTime, frameValue, paramsValue, loupeValue, videoSinkValue, animateGrainValue, pausedValue)
         }
         if isPaused && sink == nil { return }
-        guard let commands = ctx.queue.makeCommandBuffer() else { return }
-        if let buffer, let f, let camera = cameraTexture(buffer) {
-            linearizeFrame(commands, camera, f)
+        // The camera frame's own passes (and the video's develop) go in a buffer of their own, timed apart from the
+        // screen's develop: only the latter grows with the viewfinder's quality level (ViewfinderQuality).
+        if let buffer, let f, let camera = cameraTexture(buffer), let frameCommands = ctx.queue.makeCommandBuffer() {
+            linearizeFrame(frameCommands, camera, f)
             // Only a new camera frame goes into the video, once.
-            if let sink, let p, time.isValid { encodeVideo(commands, sink, p, f, time: time, grain: Float(frameIndex & 0xFFFF)) }
+            if let sink, let p, time.isValid { encodeVideo(frameCommands, sink, p, f, time: time, grain: Float(frameIndex & 0xFFFF)) }
+            frameCommands.addCompletedHandler { [weak self] cb in
+                let gpu = cb.gpuEndTime - cb.gpuStartTime
+                guard let self, gpu > 0 else { return }
+                self.lock.withLock { self.fixedGpuMs += gpu * 1000 }
+            }
+            frameCommands.commit()
         }
-        if isPaused {
-            commands.commit()
-            return
-        }
+        if isPaused { return }
+        guard let commands = ctx.queue.makeCommandBuffer() else { return }
         let grainFrame: Float = (animate || sink != nil) ? Float(frameIndex & 0xFFFF) : 0
         guard let pass = view.currentRenderPassDescriptor, let drawable = view.currentDrawable else {
             commands.commit()
@@ -367,7 +400,7 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
         commands.present(drawable)
         commands.addCompletedHandler { [weak self] cb in
             let gpu = cb.gpuEndTime - cb.gpuStartTime
-            if gpu > 0 { self?.gpuFrame(gpu * 1000) }
+            if gpu > 0 { self?.gpuFrame(developMs: gpu * 1000) }
         }
         commands.commit()
         let (gpuMs, level) = lock.withLock { (qualityValue.meanGpuMs, qualityValue.level) }
@@ -577,7 +610,7 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
                 let line = String(format: "%.1f fps, render thread %.1f ms/frame (worst %.1f), GPU %.1f ms/frame",
                                   Double(frames) / elapsed, cpu / Double(frames) * 1000, worst * 1000, gpuMs)
                     + ", quality \(level)"
-                ViewfinderRenderer.log.notice("\(line)")
+                ViewfinderRenderer.log.notice("\(line, privacy: .public)")
                 frames = 0
                 cpu = 0
                 worst = 0

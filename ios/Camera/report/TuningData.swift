@@ -16,7 +16,9 @@ import RawBoyEngine
  *   decode and develop timings (the speed of an older phone).
  * The testers are asked for a few ordinary scenes, two shots with a finger over the lens (dark frames: read noise and
  * black level) and two of a plain evenly lit wall (grey frames: noise against brightness, shading). RawBoy's own log
- * lines (OSLogStore, this process only) are appended to `log.txt` after each shot and before zipping.
+ * lines (OSLogStore, this process only) are appended to `log.txt` after each shot (in the background: reading the store
+ * took 10-20 s on an iPhone 11 Pro, and while it held the settings lock the shutter froze the viewfinder) and before
+ * zipping.
  * [writeBundle] zips it all with the device report (DeviceReport) for the share sheet. Nothing leaves the phone otherwise.
  */
 enum TuningData {
@@ -33,8 +35,14 @@ enum TuningData {
     private static let defaults = UserDefaults.standard
     private static let remainingKey = "tuning.remaining"
     private static let nextKey = "tuning.next"
-    private static let lastLogKey = "tuning.lastLogDate"
+    /** The newest log line appended, as Date's own reference-date seconds (exact, so no line is appended twice). */
+    private static let lastLogKey = "tuning.lastLogReference"
+    private static let oldLastLogKey = "tuning.lastLogDate"
+    /** Guards the counters only; never held while reading the log. */
     private static let lock = NSLock()
+    /** Log appends, one at a time (logLock: between an append and a clear or zip). */
+    private static let logQueue = DispatchQueue(label: "RawBoy-tuning-log", qos: .utility)
+    private static let logLock = NSLock()
     private static let log = Logger(subsystem: "app.rawboy", category: "RawBoyCamera")
 
     static var dir: URL {
@@ -57,10 +65,13 @@ enum TuningData {
 
     /** Deletes everything collected and stops. */
     static func clear() {
-        lock.withLock {
-            try? FileManager.default.removeItem(at: dir)
-            defaults.set(0, forKey: remainingKey)
-            defaults.removeObject(forKey: lastLogKey)
+        logLock.withLock {
+            lock.withLock {
+                try? FileManager.default.removeItem(at: dir)
+                defaults.set(0, forKey: remainingKey)
+                defaults.removeObject(forKey: lastLogKey)
+                defaults.removeObject(forKey: oldLastLogKey)
+            }
         }
     }
 
@@ -111,16 +122,34 @@ enum TuningData {
         try? text.write(to: dir.appendingPathComponent(name), atomically: true, encoding: .utf8)
     }
 
+    /** [appendLog] on a background queue; returns at once. Appends queued behind a running one are folded into one. */
+    static func appendLogLater() {
+        let queued = lock.withLock { () -> Bool in
+            if logAppendQueued { return false }
+            logAppendQueued = true
+            return true
+        }
+        guard queued else { return }
+        logQueue.async {
+            lock.withLock { logAppendQueued = false }
+            appendLog()
+        }
+    }
+
+    private nonisolated(unsafe) static var logAppendQueued = false
+
     /**
      * Appends RawBoy's log lines written since the last append to `log.txt`. OSLogStore sees only this process, so
      * lines from before a restart are lost (as logcat's few minutes are on Android); after each shot and before zipping.
+     * Slow (seconds): never on the main thread.
      */
     static func appendLog() {
-        lock.withLock {
+        logLock.withLock {
             do {
                 let store = try OSLogStore(scope: .currentProcessIdentifier)
                 let last = defaults.object(forKey: lastLogKey) as? Double
-                let from = last.map { Date(timeIntervalSince1970: $0) }
+                    ?? (defaults.object(forKey: oldLastLogKey) as? Double).map { Date(timeIntervalSince1970: $0).timeIntervalSinceReferenceDate }
+                let from = last.map { Date(timeIntervalSinceReferenceDate: $0) }
                 let position = from.map { store.position(date: $0) } ?? store.position(timeIntervalSinceLatestBoot: 0)
                 let entries = try store.getEntries(at: position, matching: NSPredicate(format: "subsystem == %@", "app.rawboy"))
                 var lines: [String] = []
@@ -143,7 +172,8 @@ enum TuningData {
                 } else {
                     try text.write(to: url)
                 }
-                defaults.set(newest.timeIntervalSince1970, forKey: lastLogKey)
+                defaults.set(newest.timeIntervalSinceReferenceDate, forKey: lastLogKey)
+                defaults.removeObject(forKey: oldLastLogKey)
             } catch {
                 log.error("tuning data: log: \(error.localizedDescription, privacy: .public)")
             }

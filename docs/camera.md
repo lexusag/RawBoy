@@ -205,7 +205,14 @@ shows them.
   steps back up when there is room (`ViewfinderQuality`; logged as `viewfinder quality …` and in the fps line). Photos
   are developed as before. On **Bayer RAW** (the only raw an iPhone 11 has), phones other than the iPhone 17 Pro Max
   learn their own denoise strength per lens from each shot's measured noise (`NoiseSelfTuning`: the ISO at which the ISO
-  table gives that noise, over the shot's ISO); ProRAW keeps the hand-set 4x (selfie 8x).
+  table gives that noise, over the shot's ISO); ProRAW keeps the hand-set 4x (selfie 8x). Phones fitted from a tester's
+  zip start from the fitted strength (`NoiseSelfTuning.fitted`, from `tools/camera_fit/fit.py --noise`) and keep learning:
+  so far the **iPhone 11 Pro** (`iPhone12,3`, and the 11 Pro Max with the same cameras): wide 16x, telephoto 24x.
+  The governor ignores the viewfinder's frames while a shot develops (they wait for the photo on the same GPU), and when
+  stepping back up counts only the part that grows with the resolution (the screen's develop, timed on its own).
+- **Lenses without RAW** (iOS): a lens that offers no raw format at all (the iPhone 11 and 11 Pro's ultra-wide) is left
+  out of the lens buttons once the camera has found that out, and the camera falls back to the wide lens instead of
+  failing with "this camera has no RAW".
 
 ## Black and white
 
