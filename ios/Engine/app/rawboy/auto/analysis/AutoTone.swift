@@ -202,7 +202,7 @@ public enum AutoTone {
      * (follows denoise) and luma is the table's value, as before. This is what photos get without a noise measurement
      * (Auto's "As is" with Auto denoise); the measured path has its own split.
      */
-    static func noiseSettings(_ iso: Float, splitLuma: Bool = true) -> (Float, Float?, Float) {
+    public static func noiseSettings(_ iso: Float, splitLuma: Bool = true) -> (Float, Float?, Float) {
         if iso <= 0 { return (0, nil, 15) }
         let points: [[Float]] = [[400, 0, 15], [1600, 20, 15], [6400, 45, 10], [25600, 65, 5]]
         let value: Float

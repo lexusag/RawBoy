@@ -192,6 +192,20 @@ shows them.
   the phone until you share it, and the camera has no network access. The file holds no full-size photos, locations or
   sound; the log may show the photos' file names. This is how a phone is tuned without having it in hand
   ([phone profiles](camera-platforms.md#adding-a-phone)).
+- **Collect tuning data** (iOS; Settings › Tuning, for TestFlight testers on iPhones nobody here has): the same for the
+  next 10 shots, plus a 256 px full-resolution crop from the middle of each raw and a `<n>-shot.txt` (ISO, shutter speed,
+  measured noise, the denoise it got, decode / analysis / develop timings, the viewfinder's GPU time). Testers are asked
+  for a few ordinary scenes on each lens, **two dark frames** (a finger over the lens) and **two grey frames** (a plain,
+  evenly lit wall). **Share tuning data** zips them with a device report (model identifier such as `iPhone12,1`, iOS,
+  memory, GPU, every camera's formats with their ISO and shutter ranges, the raw formats the lens offers, and the preview
+  and noise scales learned on the phone) and the camera's own log lines. `tools/camera_fit/fit.py` reads the zip as it
+  reads Android's.
+- **Older iPhones** (iOS): the viewfinder measures each frame's GPU time; when it can't keep 30 fps it first leaves out
+  its colour denoise (as video already does), then draws the develop at 75%, then 50% of the screen's resolution, and
+  steps back up when there is room (`ViewfinderQuality`; logged as `viewfinder quality …` and in the fps line). Photos
+  are developed as before. On **Bayer RAW** (the only raw an iPhone 11 has), phones other than the iPhone 17 Pro Max
+  learn their own denoise strength per lens from each shot's measured noise (`NoiseSelfTuning`: the ISO at which the ISO
+  table gives that noise, over the shot's ISO); ProRAW keeps the hand-set 4x (selfie 8x).
 
 ## Black and white
 

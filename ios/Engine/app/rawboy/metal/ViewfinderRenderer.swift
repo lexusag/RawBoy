@@ -4,6 +4,7 @@ import Foundation
 import Metal
 import MetalKit
 import os
+import UIKit
 
 /**
  * A live camera preview developed by the same shader as a raw: each camera frame is turned back into
@@ -106,6 +107,23 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
     private var lastBase = Date.distantPast
     private var readbackInFlight = false
     private var stats = FrameStats()
+    /** The GPU governor (guarded by lock): fed each frame's GPU time from the command buffer's completion. */
+    private var qualityValue = ViewfinderQuality()
+    private var qualityCallback: ((ViewfinderQuality.Level) -> Void)?
+
+    /**
+     * How much of the develop the viewfinder draws (ViewfinderQuality): older iPhones step down by themselves when
+     * the GPU can't keep up. The view model drops the viewfinder's colour denoise from `noColorDenoise`; the drawable
+     * shrinks from `scale75` here.
+     */
+    public var quality: ViewfinderQuality.Level { lock.withLock { qualityValue.level } }
+    /** The last two seconds' mean GPU time per drawn frame (ms), for the tuning data. */
+    public var meanGpuMs: Double { lock.withLock { qualityValue.meanGpuMs } }
+    /** Called on the main thread when [quality] changes. */
+    public var onQualityChange: ((ViewfinderQuality.Level) -> Void)? {
+        get { lock.withLock { qualityCallback } }
+        set { lock.withLock { qualityCallback = newValue } }
+    }
 
     public var baseInterval: TimeInterval = 0.3
     /**
@@ -217,6 +235,39 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
         view.delegate = self
         lock.withLock { attachedView = view }
         updateViewPause()
+        let level = quality
+        if level != .full { DispatchQueue.main.async { [weak self] in self?.applyRenderScale(level) } }
+    }
+
+    /** One drawn frame's GPU time (any thread): steps the quality, and applies a change on the main thread. */
+    private func gpuFrame(_ ms: Double) {
+        let now = ProcessInfo.processInfo.systemUptime
+        let changed: (ViewfinderQuality.Level, Double)? = lock.withLock {
+            guard qualityValue.frame(gpuMs: ms, now: now) else { return nil }
+            return (qualityValue.level, qualityValue.meanGpuMs)
+        }
+        guard let c = changed else { return }
+        let (level, mean) = c
+        let gpu = String(format: "%.1f", mean)
+        Self.log.notice("viewfinder quality \(String(describing: level)) (GPU \(gpu) ms/frame)")
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.applyRenderScale(level)
+            self.onQualityChange?(level)
+        }
+    }
+
+    /** Draws the develop at [level]'s share of the screen's pixels (main thread); Core Animation scales it up. */
+    private func applyRenderScale(_ level: ViewfinderQuality.Level) {
+        guard let view = lock.withLock({ attachedView }) else { return }
+        let display = view.traitCollection.displayScale
+        let native = display > 0 ? display : (view.window?.windowScene?.screen.scale ?? 0)
+        guard native > 0 else { return }
+        let scale = native * CGFloat(level.renderScale)
+        if abs(view.contentScaleFactor - scale) > 0.01 {
+            view.contentScaleFactor = scale
+            view.setNeedsLayout()
+        }
     }
 
     private func updateViewPause() {
@@ -314,8 +365,13 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
         }
         encoder.endEncoding()
         commands.present(drawable)
+        commands.addCompletedHandler { [weak self] cb in
+            let gpu = cb.gpuEndTime - cb.gpuStartTime
+            if gpu > 0 { self?.gpuFrame(gpu * 1000) }
+        }
         commands.commit()
-        stats.frame(Date().timeIntervalSince(start))
+        let (gpuMs, level) = lock.withLock { (qualityValue.meanGpuMs, qualityValue.level) }
+        stats.frame(Date().timeIntervalSince(start), gpuMs: gpuMs, level: level)
     }
 
     /**
@@ -512,14 +568,15 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
         var worst = 0.0
         var since = Date()
 
-        mutating func frame(_ seconds: TimeInterval) {
+        mutating func frame(_ seconds: TimeInterval, gpuMs: Double, level: ViewfinderQuality.Level) {
             frames += 1
             cpu += seconds
             worst = max(worst, seconds)
             let elapsed = Date().timeIntervalSince(since)
             if elapsed >= 5 {
-                let line = String(format: "%.1f fps, render thread %.1f ms/frame (worst %.1f)", Double(frames) / elapsed,
-                                  cpu / Double(frames) * 1000, worst * 1000)
+                let line = String(format: "%.1f fps, render thread %.1f ms/frame (worst %.1f), GPU %.1f ms/frame",
+                                  Double(frames) / elapsed, cpu / Double(frames) * 1000, worst * 1000, gpuMs)
+                    + ", quality \(level)"
                 ViewfinderRenderer.log.notice("\(line)")
                 frames = 0
                 cpu = 0

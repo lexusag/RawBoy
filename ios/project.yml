@@ -226,6 +226,8 @@ targets:
       - path: Camera/capture/CameraOrientation.swift
       # Camera's Exposure program line (pure Foundation).
       - path: Camera/capture/ExposureProgram.swift
+      # Camera's self-tuned noise scale for untested iPhones (pure, on the engine's AutoTone).
+      - path: Camera/capture/NoiseSelfTuning.swift
     dependencies:
       - package: RawBoyViewerPackages
         product: RawBoyBrowseKit
@@ -407,6 +409,8 @@ targets:
       - path: Camera/capture/CameraOrientation.swift
       # Camera's Exposure program line (pure Foundation).
       - path: Camera/capture/ExposureProgram.swift
+      # Camera's self-tuned noise scale for untested iPhones (pure, on the engine's AutoTone).
+      - path: Camera/capture/NoiseSelfTuning.swift
     dependencies:
       - package: RawBoyViewerPackages
         product: ViewerImaging

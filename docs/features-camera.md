@@ -57,7 +57,9 @@ lenses, burst merge), iOS drives AVFoundation (**ProRAW at 12 MP by default**, o
 | Samsung tablets / phones match the viewfinder better | 1.8.11; 1.10.8 | ✓ | n/a | |
 | **Phone profiles** detected at start (chip, maker, model layers; *Phone profile* line in Settings) | unreleased (branch `camera-device-compat`) | ✓ | n/a | Pixel 9 Pro (Tensor) and OnePlus 11 measured; others neutral. See [camera-platforms.md](camera-platforms.md) |
 | Share device report (Settings) | unreleased (same) | ✓ | — | Plain text through the share sheet, for tuning a new phone |
-| Collect tuning data (Settings) | unreleased (same) | ✓ | — | Viewfinder/photo 512 px copies of the next 10 shots + the camera's log, zipped with the device report for the share sheet |
+| Collect tuning data (Settings) | unreleased (same); iOS unreleased | ✓ | ✓ | Viewfinder/photo 512 px copies of the next 10 shots + the camera's log, zipped with the device report for the share sheet. iOS also keeps a 256 px full-resolution crop and a `<n>-shot.txt` (ISO, shutter, measured noise, denoise, decode/develop timings) per shot, and its report lists every camera format's ISO and shutter range |
+| Viewfinder steps down when the GPU can't keep up (colour denoise off, then 75% / 50% resolution) | iOS unreleased | — | ✓ | `ViewfinderQuality`, from each frame's GPU time; for older iPhones (iPhone 11). Photos unchanged |
+| Denoise self-tunes to an untested phone's sensor (Bayer RAW) | iOS unreleased | n/a (phone profiles) | ✓ | `NoiseSelfTuning`: the ISO table's noise scale learned per lens from each shot's measured noise; ProRAW and the iPhone 17 Pro Max keep the hand-set 4 / 8 |
 | Video motion data + **Stabilize after recording** (experimental, `-stab.mp4` copy) | unreleased | ✓ | — | Gyro/OIS capture and a software stabilizer; Settings › Experimental. Optical stabilization switch for video |
 | **Save depth map in DNG** + **Generate portrait in camera** (experimental) | unreleased | ✓ | — | Settings › Experimental. **Depth from**: the lens's depth sensor (`DEPTH16`), its dual-pixel autofocus data (Pixel 9 Pro back lenses) or an AI estimate (Depth Anything V2 Small, any lens; also the fallback). Appended to the DNG as an `RBDP` trailer (kept by the lossy JPEG XL re-save); with the second switch the saved JPEG gets portrait blur from it. **Calibrate dual-pixel distances** (once, with ARCore): the main lens's maps then carry millimetres (trailer v2). Top bar **Portrait** button: toggles both switches on and off together |
 | **Viewfinder from RAW** (Settings › Viewfinder, off by default) | unreleased | ✓ | — | The viewfinder is developed from the RAW_SENSOR stream instead of the ISP's preview; offered where the phone profile allows (Tensor). AVFoundation has no raw video stream, so iOS can't have it |
@@ -97,7 +99,7 @@ In order of how much it changes the photo: **burst merge** (iOS is single-frame 
 "far less grain than a single Bayer frame in low light"), **video motion data and stabilized copies** (iOS records video, with the camera's own stabilization only, no flat video), the **viewfinder from RAW** prototype (AVFoundation offers no raw video stream),
 **HDR gain map** (Ultra HDR JPEG), **lock-screen and power-button launch**, **digital zoom up to 10×**, **selfie
 screen flash**, **self-timer and long exposure**, **lossy JXL DNG**, **full-resolution (remosaic) raw** (iOS follows the
-system 48 MP option, unchecked), **phone profiles, Share device report and Collect tuning data** (n/a on iOS: one hardware family),
+system 48 MP option, unchecked), **phone profiles and a separate Share device report** (iOS self-tunes instead, and its tuning zip holds the device report),
 **Pixel workarounds** (YUV matrix, tone curve, extra black, manual flash exposure: iOS uses the camera's own flash AE).
 **Ukrainian translation and the language setting** (Android only: iOS needs its own String Catalog).
 **Easy mode** (Android prototype, 2026-11-22).
