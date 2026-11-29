@@ -50,8 +50,12 @@ final class ViewfinderQualityTests: XCTestCase {
         var t = run(&q, gpuMs: 40, seconds: 2.1, from: 0)
         t = run(&q, gpuMs: 8, seconds: 12, from: t)
         XCTAssertEqual(q.level, .full)
-        // The full develop turns out too slow again: down, and it stays down.
-        t = run(&q, gpuMs: 30, seconds: 4.1, from: t)
+        // The full develop turns out too slow again: one step down (which brings it to 14 ms), and it stays down.
+        for _ in 0..<300 where q.level == .full {
+            t += 1.0 / 30
+            _ = q.frame(gpuMs: 30, now: t)
+        }
+        t = run(&q, gpuMs: 14, seconds: 4, from: t)
         XCTAssertEqual(q.level, .noColorDenoise)
         XCTAssertEqual(q.floor, .noColorDenoise)
         run(&q, gpuMs: 5, seconds: 60, from: t)
