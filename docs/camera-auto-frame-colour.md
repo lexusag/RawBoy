@@ -6,7 +6,7 @@ Status: proposal, nothing built. Android first, iOS in the same change (as `docs
 
 Camera's **Frames** (Pentax 645 / Contax 645 rebate with shoot info) imprint their text in an LED colour chosen in
 Settings › Frames › Colour: Amber (default), Slide, Red, Green (`FilmFrameColor`). **Auto** would pick that colour per
-photo so it suits the picture: the complement of the picture's main colour, snapped to the nearest real LED colour, with
+photo so it suits the picture: the complement of the picture's main colour, taken from the whole spectrum (not snapped to the four LED colours), with
 a plain Amber fallback when the picture has no clear colour.
 
 Not to be confused with Pro's and Auto's *photo view* frame colour (the neutral surround behind the photo, key `D`;
@@ -29,14 +29,14 @@ the viewer will see.
    **Confidence** = share of the weight inside ±45° of the peak × mean C of the kept pixels.
 4. **Low colour fallback:** if fewer than 3% of pixels survive step 1, or confidence < 0.015, return Amber (today's
    default). B&W mode and `monochromeImprint` never run it (the imprint is already neutral).
-5. **Target hue** = peak + 180°. Candidate LED colours are converted to Oklab hue (Amber ≈ 55°, Red ≈ 30°, Slide ≈ 115°,
-   Green ≈ 145°); pick the one with the smallest circular distance to the target. A cyan or blue LED is not offered
-   (no film data back had one), so blue-green pictures resolve to Red or Amber, orange/red pictures to Green/Slide.
-6. **Legibility guard:** Pentax / Contax text sits on the black rebate, so contrast is always high; Contax keeps its
-   info on the top strip too. No guard needed there. (For Date stamp, which sits on the photo, see open question 4.)
-7. Ties and near-ties (two candidates within 10°): keep the one nearer Amber, the family's signature colour.
+5. **Target hue** = peak + 180° (complement, decided). The colour is any hue on the spectrum: build it in Oklch at a
+   fixed lightness and chroma tuned so it reads like the existing LEDs (L ≈ 0.75, C ≈ 0.17, the Amber/Red/Green entries
+   sit near this), convert to linear sRGB, and gamut-clip by lowering chroma. That RGB replaces `ledRgb(color)` for the
+   shot, so the same emulsion response (`1 - exp(-GAIN * E * c)`) and halation apply and the imprint still glows like film.
+6. **Legibility guard:** Pentax / Contax text sits on the black rebate, so contrast is always high; no guard needed.
+   Blues are the one worry (dim at equal chroma): raise L to 0.8 for hues 230-290° so they stay readable.
 
-Pure function `pick(pixels: ShortArray|FloatArray, w, h): FilmFrameColor`, deterministic, no allocation beyond 36 + 1 k
+Pure function `pick(pixels: ShortArray|FloatArray, w, h): Triple<Float,Float,Float>?` (null = fallback to the chosen colour), deterministic, no allocation beyond 36 + 1 k
 floats. Same code in Swift (`ios/Engine/app/rawboy/export/`), same unit tests; the web does not need it yet.
 
 ## Where it hooks in
@@ -50,7 +50,9 @@ floats. Same code in Swift (`ios/Engine/app/rawboy/export/`), same unit tests; t
   2. `FrameColorPicker.pick(buf)`,
   3. `p.export.copy(pentax645 = info.copy(color = picked))` and carry on. The embedded DNG preview and the saved JPEG use
      the same copy, so they agree.
-- `frameColor` stays what Settings holds; the picked colour is per shot and never written back.
+- `Pentax645Info` gains `ledOverride: Triple<Float,Float,Float>?` (iOS `SIMD3<Float>?`); `ledRgb()` returns it when set,
+  else the `color` enum as today. `frameColor` stays what Settings holds; the picked colour is per shot, never written back.
+- The colour may differ from shot to shot (decided: no roll lock, no hysteresis, so the picker stays stateless).
 
 **iOS** (`CameraViewModel.swift` ~l.1505, where `Pentax645Info(color: s.frameColor)` is built): same, using the Metal
 `OffscreenDeveloper.renderPreview`/`ThumbnailRenderer` at 128 px, then the Swift `FrameColorPicker`.
@@ -66,6 +68,7 @@ Street/Easy mode: Easy forces a plain shot (no frame), unchanged.
 - `CameraSettings.frameColorAuto: Boolean` (pref `frameColorAuto`, iOS `camera.frameColorAuto`). Not part of
   `lastPhotoFrame` logic.
 - Optional readout: the shot's JPEG description is untouched; no viewfinder preview (the frame isn't drawn live).
+- Date stamp keeps its two styles and is not affected (decided).
 - Strings: add to `StringsUk.kt` and keep `StringsTest` passing; iOS has no catalogue yet.
 - Docs in the same change: `docs/camera.md` (Frames paragraph), `docs/features-camera.md` (new row, Android/iOS marks),
   Camera help text, a `changelog/YYYY-MM-DD-camera-auto-frame-colour.md` fragment.
@@ -82,20 +85,19 @@ change to the viewfinder or to shutter-to-DNG time. Zero cost when the switch is
   Green/Slide, grey / near-black / near-white → Amber, two-colour split picks the larger weight, hue wrap at 0°/360°,
   low-chroma noise doesn't flip the result).
 - Contact sheet over the project's raws (`DSCF*.RAF`, `DSC09*.ARW`, the Pixel DNGs) developed with a few looks and Film
-  stocks: expected colour per photo reviewed by the owner before any thresholds are frozen. Thresholds above (3%,
+  stocks: expected colour per photo reviewed by the owner (any-hue output makes the thresholds and the L/C pair the main thing to tune) before any thresholds are frozen. Thresholds above (3%,
   0.015, 0.12/0.95, centre weight 0.4) are starting values, not measured ones.
+
+## Decisions (2026-11-30)
+
+1. Complement, not match.
+2. Whole spectrum, not only the four LED colours.
+3. Colours may change from shot to shot (no roll lock).
+4. Date stamp stays as it is.
 
 ## Open questions
 
-1. **Complement or analogous?** Complement (default here) stands out; analogous (nearest LED to the dominant hue) looks
-   calmer. Could be a second choice under the switch ("Contrast" / "Match").
-2. **Colour set.** Auto is limited to Amber, Red, Slide, Green so it still looks like a film data back. Add Cyan / White
-   for Auto only?
-3. **Consistency across a roll.** A real data back keeps one colour for the whole roll; Auto may change colour from shot
-   to shot. Option: lock the colour for the session, or only change when the picture's dominant hue clearly differs
-   (hysteresis, needs state across shots).
-4. **Date stamp.** Its two styles (Classic orange, Red LED) are drawn on the photo's corner, so legibility there matters:
-   pick the style whose colour differs most from the corner patch, or leave it out of v1.
-5. **Pro / Auto / web exports.** They share `Pentax645Frame` and `ExportSettings.frameColor`; the picker lives in the
-   engine, so adding Auto there later is a UI-only change, but the web needs a TS port.
-6. **Default.** Off, as proposed, or on for new installs?
+1. **Default.** Auto colour off, as proposed, or on for new installs?
+2. **Pro / Auto / web exports.** They share `Pentax645Frame` and `ExportSettings.frameColor`; the picker and `ledOverride`
+   live in the engine, so adding Auto there later is a UI change, but the web needs a TS port.
+3. **Blue and violet legibility.** The L bump for 230-290° is a guess; check on real rebates.
