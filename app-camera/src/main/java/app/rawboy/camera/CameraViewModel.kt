@@ -495,15 +495,35 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         syncUhdSession()
     }
 
-    // ---- 4K spike (debug builds, `video4k=1` in video-debug.txt; docs/video-4k30.md) ----
+    // ---- 4K video (experimental, Settings › Experimental › 4K video; debug builds also `video4k=1`; docs/video-4k30.md) ----
+
+    private val _video4kAvailable = MutableStateFlow(false)
+
+    /** Settings offers 4K video: a lens of this phone streams 4K at 30 fps and a hardware encoder takes 4K30. */
+    val video4kAvailable = _video4kAvailable.asStateFlow()
+
+    /** Experimental: 4K video (docs/video-4k30.md). Not in the middle of a recording; video mode restarts the camera. */
+    fun setVideo4k(on: Boolean) {
+        if (_recordingMs.value != null) return
+        change { it.copy(video4k = on) }
+        syncUhdSession()
+    }
+
+    /** Updates [video4kAvailable] from the lenses known so far (the encoder check is made once, off the main thread). */
+    private fun updateVideo4kAvailable(vararg extra: CameraController.Info) {
+        val lenses = (lensesBySide?.values?.flatten().orEmpty() + _lenses.value + extra)
+        if (lenses.none { it.uhdPreviewSize != null }) return
+        if (_video4kAvailable.value) return
+        viewModelScope.launch(Dispatchers.Default) { if (Video4kFacts.hardwareEncoderTakes4k()) _video4kAvailable.value = true }
+    }
 
     /** Whether the 4K facts were logged in this process ([Video4kFacts]). */
     private var uhdFactsLogged = false
 
-    /** Video mode should stream 4K: the debug switch is on and motion data (a 4:3 1080p recording) is off. */
+    /** Video mode should stream 4K: the setting (or the debug switch) is on and motion data (a 4:3 1080p recording) is off. */
     private fun uhdWanted(): Boolean {
         if (!_videoMode.value || current.videoMotionData) return false
-        val on = DebugProbe.videoDebug(app)?.video4k == true
+        val on = current.video4k || DebugProbe.videoDebug(app)?.video4k == true
         if (on && !uhdFactsLogged) {
             uhdFactsLogged = true
             viewModelScope.launch(Dispatchers.Default) { runCatching { Video4kFacts.log(app) }.onFailure { Log.w(TAG, "4K facts", it) } }
@@ -1334,6 +1354,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun publishLensCapabilities(inf: CameraController.Info) {
+        updateVideo4kAvailable(inf)
         _screenFlashCamera.value = inf.isFront && !inf.hasFlash
         _flashAvailable.value = inf.hasFlash || _screenFlashCamera.value
         _hiRes.value = inf.hiRes

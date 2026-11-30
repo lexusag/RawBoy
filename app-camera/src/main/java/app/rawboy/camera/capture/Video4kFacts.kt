@@ -14,8 +14,8 @@ import android.os.Build
 import android.util.Log
 
 /**
- * The 4K spike's capability facts (docs/video-4k30.md, "Capability detection"), logged once per process under tag
- * `RawBoy4K` when `video4k=1` is set: per camera (logical and physical) the 3840 x 2160 viewfinder stream and its
+ * 4K video's capability facts (docs/video-4k30.md, "Capability detection"), logged once per process under tag
+ * `RawBoy4K` when 4K video is first wanted and listed in the device report: per camera (logical and physical) the 3840 x 2160 viewfinder stream and its
  * minimum frame duration, the AE frame-rate ranges, the hardware level, the 2160p camcorder profile, whether the
  * session can be queried without opening the camera; per H.264/HEVC encoder whether it takes 4K30 landscape and
  * portrait and its performance points; the phone's memory. Read-only: the input for the detection rules.
@@ -23,29 +23,60 @@ import android.util.Log
 object Video4kFacts {
     private const val TAG = "RawBoy4K"
 
+    /** Logs [lines] (tag `RawBoy4K`). */
     fun log(context: Context) {
+        for (line in lines(context)) Log.i(TAG, line)
+    }
+
+    @Volatile
+    private var encoderAnswer: Boolean? = null
+
+    /**
+     * A hardware HEVC (else H.264) encoder takes 3840 x 2160 at 30 fps from a surface, by its own performance points
+     * where it lists them, else by its size and rate limits (docs/video-4k30.md, check 2). Worked out once.
+     */
+    fun hardwareEncoderTakes4k(): Boolean = encoderAnswer ?: runCatching {
+        MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.any { info ->
+            info.isEncoder && info.isHardwareAccelerated && listOf(MediaFormat.MIMETYPE_VIDEO_HEVC, MediaFormat.MIMETYPE_VIDEO_AVC).any { mime ->
+                mime in info.supportedTypes && runCatching {
+                    val caps = info.getCapabilitiesForType(mime)
+                    val v = caps.videoCapabilities
+                    val points = v.supportedPerformancePoints
+                    MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface in caps.colorFormats &&
+                        v.areSizeAndRateSupported(3840, 2160, 30.0) &&
+                        (points.isNullOrEmpty() || points.any { it.covers(MediaCodecInfo.VideoCapabilities.PerformancePoint(3840, 2160, 30)) })
+                }.getOrDefault(false)
+            }
+        }
+    }.getOrDefault(false).also { encoderAnswer = it; Log.i(TAG, "hardware encoder takes 4K30: $it") }
+
+    /** The facts as text lines, for the log and the device report's "4K video" section. */
+    fun lines(context: Context): List<String> {
+        val out = ArrayList<String>()
         val manager = context.getSystemService(CameraManager::class.java)
         val am = context.getSystemService(ActivityManager::class.java)
         val mem = ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }
-        Log.i(TAG, "phone ${Build.MANUFACTURER} ${Build.MODEL} (${socModel()}) SDK ${Build.VERSION.SDK_INT}, " +
+        out += ("phone ${Build.MANUFACTURER} ${Build.MODEL} (${socModel()}) SDK ${Build.VERSION.SDK_INT}, " +
             "memory ${mem.totalMem / (1 shl 20)} MB, lowRam ${am.isLowRamDevice}")
         val seen = HashSet<String>()
         for (id in manager.cameraIdList) {
             val c = manager.getCameraCharacteristics(id)
-            logCamera(manager, id, c, logical = true)
+            out += camera(manager, id, c, logical = true)
             seen += id
             for (physical in c.physicalCameraIds) {
                 if (!seen.add(physical)) continue
-                runCatching { logCamera(manager, physical, manager.getCameraCharacteristics(physical), logical = false) }
-                    .onFailure { Log.i(TAG, "camera $id/$physical: no characteristics (${it.message})") }
+                out += runCatching { camera(manager, physical, manager.getCameraCharacteristics(physical), logical = false) }
+                    .getOrElse { "camera $id/$physical: no characteristics (${it.message})" }
             }
         }
-        logEncoders()
+        out += encoders()
+        out += "hardware encoder takes 4K30: ${hardwareEncoderTakes4k()}"
+        return out
     }
 
     private fun socModel(): String = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) Build.SOC_MODEL else Build.HARDWARE
 
-    private fun logCamera(manager: CameraManager, id: String, c: CameraCharacteristics, logical: Boolean) {
+    private fun camera(manager: CameraManager, id: String, c: CameraCharacteristics, logical: Boolean): String {
         val level = when (c.get(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL)) {
             CameraMetadata.INFO_SUPPORTED_HARDWARE_LEVEL_LEGACY -> "LEGACY"
             CameraMetadata.INFO_SUPPORTED_HARDWARE_LEVEL_LIMITED -> "LIMITED"
@@ -67,11 +98,10 @@ object Video4kFacts {
         val setup = if (Build.VERSION.SDK_INT >= 35) {
             runCatching { manager.isCameraDeviceSetupSupported(id).toString() }.getOrElse { "error ${it.message}" }
         } else "n/a (SDK < 35)"
-        Log.i(
-            TAG,
+        return (
             "camera $id (${if (logical) "listed" else "physical"}, $facing, $level, raw $raw): PRIV >= 3840: $big; " +
-                "AE fps $fps; camcorder 2160p: $profile; device setup query: $setup",
-        )
+                "AE fps $fps; camcorder 2160p: $profile; device setup query: $setup"
+            )
     }
 
     /** The maker's 2160p camcorder profile for a numeric camera id: frame rate, size, codec, bitrate; or why none. */
@@ -85,7 +115,8 @@ object Video4kFacts {
         }.ifEmpty { "yes (no video profiles)" }
     }
 
-    private fun logEncoders() {
+    private fun encoders(): List<String> {
+        val out = ArrayList<String>()
         for (info in MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos) {
             if (!info.isEncoder) continue
             for (mime in listOf(MediaFormat.MIMETYPE_VIDEO_HEVC, MediaFormat.MIMETYPE_VIDEO_AVC)) {
@@ -97,14 +128,14 @@ object Video4kFacts {
                 val points = v.supportedPerformancePoints
                 val covers = points?.any { it.covers(MediaCodecInfo.VideoCapabilities.PerformancePoint(3840, 2160, 30)) }
                 val surface = MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface in caps.colorFormats
-                Log.i(
-                    TAG,
+                out += (
                     "encoder ${info.name} ($mime, ${if (info.isHardwareAccelerated) "hardware" else "software"}, " +
                         "surface $surface): 4K30 landscape $landscape portrait $portrait; widths ${v.supportedWidths} " +
                         "heights ${v.supportedHeights}; bitrate ${v.bitrateRange}; performance points covering 4K30: " +
-                        "${covers ?: "none listed"} (${points?.joinToString(" ") ?: "-"})",
-                )
+                        "${covers ?: "none listed"} (${points?.joinToString(" ") ?: "-"})"
+                    )
             }
         }
+        return out
     }
 }

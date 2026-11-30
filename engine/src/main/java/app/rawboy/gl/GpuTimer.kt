@@ -27,6 +27,7 @@ internal class GpuTimer(private val stages: Array<String>, private val tag: Stri
 
     init {
         if (available) GLES30.glGenQueries(ids.size, ids, 0) else Log.i(tag, "GPU timing: no GL_EXT_disjoint_timer_query")
+        if (!available) GpuStats.last = "GPU timing: no GL_EXT_disjoint_timer_query"
     }
 
     /** Starts timing [stage] of this frame; skipped while that slot's result from [FRAMES] frames ago isn't in yet. */
@@ -60,7 +61,9 @@ internal class GpuTimer(private val stages: Array<String>, private val tag: Stri
         val parts = stages.indices.joinToString(", ") { s ->
             if (counts[s] == 0) "${stages[s]} -" else "${stages[s]} %.2f (worst %.2f)".format(sums[s] / counts[s] / 1e6, worst[s] / 1e6)
         }
-        Log.d(tag, "GPU ms/frame: $parts; sum of averages %.2f${if (disjoint > 0) ", $disjoint disjoint" else ""}".format(total / 1e6))
+        val line = "GPU ms/frame: $parts; sum of averages %.2f${if (disjoint > 0) ", $disjoint disjoint" else ""}".format(total / 1e6)
+        Log.d(tag, line)
+        GpuStats.last = line
         sums.fill(0)
         worst.fill(0)
         counts.fill(0)
@@ -96,4 +99,10 @@ internal class GpuTimer(private val stages: Array<String>, private val tag: Stri
         private const val GL_TIME_ELAPSED_EXT = 0x88BF
         private const val GL_GPU_DISJOINT_EXT = 0x8FBB
     }
+}
+
+/** The last [GpuTimer] line (or why there is none), for the camera's recording vitals; null before any. */
+object GpuStats {
+    @Volatile
+    var last: String? = null
 }

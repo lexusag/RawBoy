@@ -301,6 +301,17 @@ In both photo and video modes (outside Easy and Street modes on Android), **AE/W
 
 If the chosen stream brings no frame (the phone refused it, a long exposure), the AI estimate stands in. A tap to focus sets the focus depth; otherwise it is the middle (sensor), the focus plane (dual pixel) or the person (AI). **Generate portrait in camera** (under it; also the **Portrait** button in the top bar, which toggles both switches on and off together) blurs the saved JPEG's background from the map with the same lens blur as Pro's masks. RawBoy Pro on the web shows the map under **Detail › Portrait blur**. iOS not ported.
 
+## 4K video (Android, experimental)
+
+**Settings › Experimental › 4K video** (off by default) records 3840 × 2160 at 30 fps instead of 1080p. It is offered only
+where a lens streams 3840 × 2160 at 30 fps and a hardware HEVC (else H.264) encoder takes 4K30 from a surface. Video
+mode then runs the camera on one 4K stream with no RAW beside it (the developed viewfinder and the recording come from
+it), so the camera restarts when you switch PHOTO / VIDEO or turn the switch. A lens without a 4K stream records 1080p
+and says so; with **Save motion data with videos** on, videos stay 1080p. Bitrates: Low 25, Optimal 45, High 70 Mbit/s
+(Flat 40 / 70 / 100). Every 10 s of a recording the drawn and encoded frame rates, bitrate, heat, battery and the GPU's
+time per stage are kept, and **Share device report** includes them with the phone's 4K capabilities. It is a test: no
+free-space or heat limits yet (the plan is `docs/video-4k30.md`). iOS not ported.
+
 ## Motion data with videos (Android, experimental)
 
 Under **Settings › Experimental**, **Save motion data with videos** (off by default) prepares videos for stabilizing afterwards, the first step of the software stabilization plan:

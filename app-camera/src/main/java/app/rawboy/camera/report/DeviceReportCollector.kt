@@ -15,6 +15,8 @@ import android.os.Build
 import app.rawboy.camera.CameraSettingsStore
 import app.rawboy.camera.capture.CameraController
 import app.rawboy.camera.capture.PrefsVideoProbeStore
+import app.rawboy.camera.capture.RecordingVitals
+import app.rawboy.camera.capture.Video4kFacts
 import app.rawboy.camera.capture.VideoProbe
 import app.rawboy.camera.platform.ResolvedPlatform
 import java.text.SimpleDateFormat
@@ -59,6 +61,9 @@ object DeviceReportCollector {
         val encoders = part("video encoders", emptyList()) { encoders() }
         val calibration = part("calibration", emptyList()) { CameraSettingsStore.calibration(context) }
         val video = part("video probe", null) { PrefsVideoProbeStore(context).read() }
+        val video4k = part("4K video", emptyList()) { Video4kFacts.lines(context) }
+        val video4kOn = part("settings", null) { CameraSettingsStore.load(context, "").video4k }
+        val vitals = part("recording vitals", emptyList()) { RecordingVitals.history(context) }
         val info = context.packageManager.getPackageInfo(context.packageName, 0)
         val code = info.longVersionCode
         return DeviceReportData(
@@ -76,6 +81,9 @@ object DeviceReportCollector {
             calibration = calibration,
             video = video,
             videoForThisBuild = video?.buildKey == VideoProbe.buildKey(context),
+            video4k = video4k,
+            video4kOn = video4kOn,
+            vitals = vitals,
             failures = failures,
         )
     }

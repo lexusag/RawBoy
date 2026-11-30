@@ -181,6 +181,11 @@ data class CameraSettings(
      */
     val videoMotionData: Boolean = false,
     /**
+     * Experimental (Android): video mode records 4K (3840 x 2160) at 30 fps from a 4K viewfinder stream without RAW
+     * (docs/video-4k30.md). Offered where a lens streams 4K and a hardware encoder takes it; motion data keeps 1080p.
+     */
+    val video4k: Boolean = false,
+    /**
      * Experimental prototype: the viewfinder is built from the camera's RAW_SENSOR stream instead of the ISP's preview
      * (`ViewfinderRenderer.Frame.raw`), so it shows the photo's own sensor data and colours. Offered only where the
      * phone profile allows it (`PreviewProfile.rawViewfinder`).
@@ -369,6 +374,7 @@ data class CameraSettings(
             trackFocus = false,
             flatVideo = false,
             videoMotionData = false,
+            video4k = false,
             rawViewfinder = false,
             zslBurst = false,
             saveDepth = false,
@@ -393,6 +399,7 @@ data class CameraSettings(
             trackFocus = false,
             flatVideo = false,
             videoMotionData = false,
+            video4k = false,
             zslBurst = false,
             saveDepth = false,
             depthPortrait = false,
@@ -571,6 +578,7 @@ object CameraSettingsStore {
             streetTapToShoot = p.getBoolean("streetTapToShoot", d.streetTapToShoot),
             streetZsl = p.getBoolean("streetZsl", d.streetZsl),
             videoMotionData = p.getBoolean("videoMotionData", d.videoMotionData),
+            video4k = p.getBoolean("video4k", d.video4k),
             rawViewfinder = p.getBoolean("rawViewfinder", d.rawViewfinder),
             zslBurst = p.getBoolean("zslBurst", d.zslBurst),
             videoStabilizeAfter = p.getBoolean("videoStabilizeAfter", d.videoStabilizeAfter),
@@ -698,6 +706,7 @@ object CameraSettingsStore {
             .putBoolean("streetTapToShoot", s.streetTapToShoot)
             .putBoolean("streetZsl", s.streetZsl)
             .putBoolean("videoMotionData", s.videoMotionData)
+            .putBoolean("video4k", s.video4k)
             .putBoolean("rawViewfinder", s.rawViewfinder)
             .putBoolean("zslBurst", s.zslBurst)
             .putBoolean("videoStabilizeAfter", s.videoStabilizeAfter)

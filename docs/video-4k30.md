@@ -223,27 +223,25 @@ performance points, the camcorder profile, the session query's answer, the remem
   `docs/features-camera.md` (row, Android mark, "What iOS lacks"); `docs/camera-platforms.md` (the new profile field
   and report lines); a `changelog/` fragment when it ships.
 
-## Running the spike (step 0)
+## Testing it on the phone (Settings › Experimental › 4K video)
 
-The spike's code is in debug builds only and changes nothing without its switch.
+Since 2026-11-30 the spike is a normal Experimental switch in every build (Play included), so a test needs no computer.
 
-1. Build and install a debug Camera: `./gradlew -Prawboy.debugIdSuffix=.dev :app-camera:installDebug` (installs next to
-   the Play version as `app.rawboy.camera.dev`; drop the suffix to replace the debug build you have).
-2. Switch it on: `echo video4k=1 > video-debug.txt && adb push video-debug.txt /sdcard/Android/data/app.rawboy.camera.dev/files/`
-   (other `video-debug.txt` keys still work beside it; delete the file to go back to 1080p).
-3. Stream the log to a file before recording: `adb logcat -v time -s RawBoyVideo RawBoyViewfinder RawBoy4K RawBoyCamera > 4k.log`.
-4. Switch to VIDEO: the camera restarts on a 3840 × 2160 stream with no RAW (`4K: starting the 4K video session`), and
-   `RawBoy4K` lists every camera's 4K stream, the 2160p camcorder profiles and each encoder's 4K30 support once.
-   Motion data on = the usual 1080p session.
-5. Record. While recording, every 5 s `RawBoyViewfinder` logs `GPU ms/frame: linear+copies …, develop …, screen …,
-   encoder …` (or `no GL_EXT_disjoint_timer_query`) next to its fps line, and every 10 s `RawBoyVideo` logs
-   `vitals t=…: drawn … fps, encoded … fps, … Mbit/s, thermal … headroom(10s) …, battery …`.
-6. The runs: 10 min each with a Film stock, a LUT look, B&W and Flat, phone upright and sideways; one 15 min take at
-   High (~7.9 GB) for the 4 GB question (`ffprobe` the file); the same scene at 1080p and 4K for framing and brightness;
-   and a Google Camera 4K30 file for its bitrate (`ffprobe`).
+1. **Settings › Experimental › 4K video** (shown only where a lens streams 3840 × 2160 at 30 fps and a hardware HEVC/H.264
+   encoder takes 4K30 from a surface; off by default). With **Save motion data with videos** on, video stays 1080p.
+2. Switch to VIDEO: the camera restarts on a 3840 × 2160 stream with no RAW. A lens without a 4K stream records 1080p
+   and says so. Switching it off (or back to PHOTO) restarts on the usual session.
+3. Record. Every 10 s the recording's vitals (`drawn … fps, encoded … fps, … Mbit/s, thermal … headroom(10s) …,
+   battery …`, plus the viewfinder's last `GPU ms/frame: linear+copies …, develop …, screen …, encoder …`) are kept in
+   `files/video-vitals.txt` (the last 400 lines) as well as logged (`RawBoyVideo`, `RawBoyViewfinder`).
+4. **Settings › Share device report**: its **4K video** section lists the switch, every camera's 4K streams, AE frame
+   rates, 2160p camcorder profiles, each encoder's 4K30 support and performance points; **Recording vitals** follows.
+5. The runs: 10 min each with a Film stock, a LUT look, B&W and Flat, phone upright and sideways; one 15 min take at
+   High (~7.9 GB) for the 4 GB question; the same scene at 1080p and 4K for framing and brightness.
 
-What the spike leaves out: the screen downsample is not mipmapped (it may shimmer), no free-space or thermal ladder,
-no Settings row. A portrait recording the encoder refuses is stored landscape with a 90° rotation (logged).
+Debug builds still take `video4k=1` in `video-debug.txt` (same effect as the switch) and log the facts once under
+`RawBoy4K`. Still left out: the screen downsample is not mipmapped (it may shimmer), no free-space or thermal ladder.
+A portrait recording the encoder refuses is stored landscape with a 90° rotation (logged).
 
 ## Steps and effort
 
