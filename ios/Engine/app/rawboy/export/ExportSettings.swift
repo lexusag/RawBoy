@@ -1057,7 +1057,7 @@ public enum Pentax645Frame {
         return ContaxCounterStamp(
             u0: u0, v0: v0, totalU: totalU, charH: charH, charW: charW, ht: ht, charGap: charGap,
             triLen: triLen, triHalfBase: triHalfBase, triCornerR: triCornerR, triGap: triGap,
-            soft: soft, reach: reach, haloInv: haloInv, flipped: info.flipped, chars: chars
+            soft: soft, reach: reach, haloInv: haloInv, flipped: false /* the counter stays upright; only the data imprint flips */, chars: chars
         )
     }
 

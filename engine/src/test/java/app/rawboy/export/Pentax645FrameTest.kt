@@ -82,6 +82,19 @@ class Pentax645FrameTest {
     }
 
     @Test
+    fun contaxCounterStaysUprightWhenInfoIsFlipped() {
+        val layout = Pentax645Frame.layout(600, 800, FilmFrameStyle.CONTAX_645)
+        val normal = Pentax645Info(frameNumber = 9, flipped = false, style = FilmFrameStyle.CONTAX_645)
+        val flipped = normal.copy(flipped = true)
+        val a = ShortArray(layout.outWidth * layout.bottomPad * 3)
+        val b = ShortArray(layout.outWidth * layout.bottomPad * 3)
+        val y = layout.topPad + layout.photoHeight
+        Pentax645Frame.renderBorderBand(a, layout, y, layout.bottomPad, false, normal)
+        Pentax645Frame.renderBorderBand(b, layout, y, layout.bottomPad, false, flipped)
+        assertTrue("Contax counter must not change when the info is flipped", a.contentEquals(b))
+    }
+
+    @Test
     fun topBarRendersOrangeLedOnDarkRebateAndWrapsPhoto() {
         val layout = Pentax645Frame.layout(600, 800)
         assertTrue(layout.border >= 3)

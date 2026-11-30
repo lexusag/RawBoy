@@ -481,7 +481,8 @@ object Pentax645Frame {
             soft = soft,
             reach = reach,
             haloInv = haloInv,
-            flipped = info.flipped,
+            // The counter below the picture stays upright in flipped mode; only the data imprint flips.
+            flipped = false,
             text = text,
         )
     }
