@@ -79,6 +79,10 @@ export interface Pentax645Info {
   flipped?: boolean;
   fieldOrder?: string[] | null;
   color?: FilmFrameColor;
+  /** Auto frame colour: LED linear RGB picked for this shot (see FrameColorPicker); replaces [color] when set. */
+  ledOverride?: [number, number, number] | null;
+  /** Pick [ledOverride] from the developed picture at export time; ignored in B&W. */
+  autoColor?: boolean;
   style?: FilmFrameStyle;
 }
 
@@ -115,6 +119,10 @@ function pad2(n: number): string {
 function trimOneDecimal(v: number): string {
   const s = v.toFixed(1);
   return s.endsWith('.0') ? s.slice(0, -2) : s;
+}
+
+function ledOf(info: Pentax645Info | null | undefined): [number, number, number] {
+  return info?.ledOverride ?? ledRgb(info?.color ?? 'AMBER');
 }
 
 function ledRgb(color: FilmFrameColor): [number, number, number] {
@@ -332,7 +340,7 @@ export const Pentax645Frame = {
       const outW = layout.outWidth;
       const grainCell = Math.max(1, layout.infoBar * 0.03);
       const dots = buildStampDots(layout, info);
-      const color = info.color ?? 'AMBER';
+      const color = ledOf(info);
       for (let py = bandY; py < bandY + bandRows; py++) {
         const rowOffset = (py - bandY) * outW;
         for (let px = 0; px < outW; px++) {
@@ -358,7 +366,7 @@ export const Pentax645Frame = {
     const bottomStart = layout.topPad + layout.photoHeight;
     const isContaxBottom = layout.style === 'CONTAX_645' && !layout.infoOnLeft && bandY >= bottomStart;
     const counter = isContaxBottom && info ? buildContaxCounter(layout, info) : null;
-    const color = info?.color ?? 'AMBER';
+    const color = ledOf(info);
     for (let py = bandY; py < bandY + bandRows; py++) {
       const rowOffset = (py - bandY) * outW;
       const v = isContaxBottom ? py - bottomStart + 0.5 : 0;
@@ -386,7 +394,7 @@ export const Pentax645Frame = {
     const onLeft = layout.infoOnLeft;
     const infoBar = layout.infoBar;
     const grainCell = Math.max(1, infoBar * 0.03);
-    const color = info?.color ?? 'AMBER';
+    const color = ledOf(info);
     const isPentax = layout.style === 'PENTAX_645';
     const isContaxVertical = !isPentax && onLeft;
     const dots = (isPentax || isContaxVertical) && info ? buildStampDots(layout, info) : null;
@@ -765,7 +773,7 @@ function sampleRebatePixel(
   dots: StampDots | null,
   grainCell: number,
   monochrome: boolean,
-  color: FilmFrameColor,
+  led: [number, number, number],
   out: Uint16Array,
   idx: number,
   counter: ContaxCounterStamp | null = null,
@@ -807,7 +815,7 @@ function sampleRebatePixel(
           g = 1 - (1 - g) * (1 - l);
           b = 1 - (1 - b) * (1 - l);
         } else {
-          const [ledR, ledG, ledB] = ledRgb(color);
+          const [ledR, ledG, ledB] = led;
           const lr = 1 - Math.exp(-GAIN * e * ledR);
           const lg = 1 - Math.exp(-GAIN * e * ledG);
           const lb = 1 - Math.exp(-GAIN * e * ledB);
@@ -845,7 +853,7 @@ function sampleRebatePixel(
           g = 1 - (1 - g) * (1 - l);
           b = 1 - (1 - b) * (1 - l);
         } else {
-          const [ledR, ledG, ledB] = ledRgb(color);
+          const [ledR, ledG, ledB] = led;
           const lr = 1 - Math.exp(-GAIN * e * ledR);
           const lg = 1 - Math.exp(-GAIN * e * ledG);
           const lb = 1 - Math.exp(-GAIN * e * ledB);

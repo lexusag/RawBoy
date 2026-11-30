@@ -1,6 +1,6 @@
 # Camera: Auto frame colour (plan)
 
-Status: proposal, nothing built. Android first, iOS in the same change (as `docs/features-camera.md` requires).
+Status: implemented in the same PR for Camera, Pro and Auto on Android, iOS/Desktop and web (2026-11-30), off by default. The pick runs in the shared `Exporter` (all ports), so Camera needs no `ShotSaver` hook. Written without a Gradle, Swift or browser build available: only the TypeScript picker was run (Node).
 
 ## What it is
 

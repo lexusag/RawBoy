@@ -133,6 +133,21 @@ export function ExportFrameControls({
 
           <label className="switch-row">
             <span>
+              Auto colour
+              <small className="muted" style={{ display: 'block' }}>
+                Complement each photo's main colour; Color above is the fallback
+              </small>
+            </span>
+            <input
+              type="checkbox"
+              checked={Boolean(settings.frameColorAuto)}
+              disabled={disabled}
+              onChange={(e) => onChange({ ...settings, frameColorAuto: e.target.checked })}
+            />
+          </label>
+
+          <label className="switch-row">
+            <span>
               Flip info upside down
               <small className="muted" style={{ display: 'block' }}>
                 Rotate shoot info 180° like on real film
