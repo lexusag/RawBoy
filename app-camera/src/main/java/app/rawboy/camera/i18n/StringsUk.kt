@@ -167,6 +167,22 @@ internal val UKRAINIAN: Map<String, String> = mapOf(
         "Менші фото",
     "Full sensor size: slower, no merging, viewfinder pauses" to
         "Повний розмір сенсора: повільніше, без об’єднання, видошукач зупиняється",
+    "Cameras without RAW" to
+        "Камери без RAW",
+    "Shown; photos from them are lower quality" to
+        "Показано; фото з них нижчої якості",
+    "Hidden; only cameras with RAW are listed" to
+        "Приховано; показано лише камери з RAW",
+    "Show cameras without RAW?" to
+        "Показати камери без RAW?",
+    "Some cameras (often the ultra-wide or the selfie camera) give no RAW, only the phone's processed JPEG. RawBoy develops that JPEG instead: lower quality than RAW, with less room in highlights and shadows, and the phone's noise reduction and sharpening already baked in. Burst merging, depth and flash are off on those cameras, and no DNG is kept." to
+        "Деякі камери (часто ширококутна або фронтальна) не дають RAW, лише оброблений телефоном JPEG. RawBoy проявляє цей JPEG: якість нижча, ніж з RAW, менше запасу у світлах і тінях, а шумозаглушення й різкість телефона вже вбудовані. Об’єднання серії, глибина й спалах на цих камерах вимкнені, DNG не зберігається.",
+    "Show them" to
+        "Показати",
+    "Settings › Cameras without RAW (off by default) also lists the cameras that give no RAW, often the ultra-wide or the selfie camera. They save the phone's own JPEG, developed with the look like a JPEG in Auto: lower quality than RAW, with less room in highlights and shadows, and the phone's noise reduction and sharpening baked in. No DNG is kept for them, and burst merging, depth and flash are off." to
+        "Налаштування › Камери без RAW (типово вимкнено) показує й камери, що не дають RAW, часто ширококутну або фронтальну. Вони зберігають власний JPEG телефона, проявлений зі стилем, як JPEG в Auto: якість нижча, ніж з RAW, менше запасу у світлах і тінях, а шумозаглушення й різкість телефона вже вбудовані. DNG для них не зберігається, а об’єднання серії, глибина й спалах вимкнені.",
+    "%s has no RAW: photos are developed from the phone's JPEG, lower quality than RAW" to
+        "%s не має RAW: фото проявляються з JPEG телефона, якість нижча, ніж з RAW",
     "Keep raw (DNG)" to
         "Зберігати RAW (DNG)",
     "Also save JPEG" to

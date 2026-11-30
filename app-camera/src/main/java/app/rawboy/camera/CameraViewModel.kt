@@ -373,9 +373,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private var lensPrefetch: Deferred<Map<Boolean, List<CameraController.Info>>>? = null
 
     private fun discoverLenses(maxRes: Boolean): Map<Boolean, List<CameraController.Info>> = mapOf(
-        false to controller.lenses(CameraMetadata.LENS_FACING_BACK, maxRes),
-        true to controller.lenses(CameraMetadata.LENS_FACING_FRONT, maxRes),
+        false to controller.lenses(CameraMetadata.LENS_FACING_BACK, maxRes, nonRaw),
+        true to controller.lenses(CameraMetadata.LENS_FACING_FRONT, maxRes, nonRaw),
     )
+
+    /** Settings › Cameras without RAW: the lens list (and its fast-start cache) includes cameras that shoot only JPEG. */
+    private val nonRaw: Boolean get() = _settings.value.nonRawLenses
 
     /** Whether the front camera can deliver RAW (the selfie flip button shows only then). */
     private val _frontAvailable = MutableStateFlow(false)
@@ -925,7 +928,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         // Only start eager full multi-camera discovery if we don't have a cached fast-start lens entry.
         val target = _settings.value
         val maxRes = target.effectiveFor(isStreetActive).maxRes
-        if (FastLensCache.load(app, target.front, target.lens, maxRes) == null) {
+        if (FastLensCache.load(app, target.front, target.lens, maxRes, nonRaw) == null) {
             lensPrefetch = viewModelScope.async(Dispatchers.Default) { discoverLenses(maxRes) }
         }
         viewModelScope.launch(Dispatchers.Main.immediate) {
@@ -955,8 +958,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         if (!hasCameraPermission || info != null) return
         val s = _settings.value
         val maxRes = s.effectiveFor(isStreetActive).maxRes
-        val cached = FastLensCache.load(app, s.front, s.lens, maxRes)
-            ?: FastLensCache.load(app, false, "W", maxRes)
+        val cached = FastLensCache.load(app, s.front, s.lens, maxRes, nonRaw)
+            ?: FastLensCache.load(app, false, "W", maxRes, nonRaw)
         if (cached != null) {
             controller.preopen(cached.targetOpenId)
         } else if (lensPrefetch == null && lensesBySide == null) {
@@ -1204,8 +1207,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 var usedFastCache: FastLensEntry? = null
                 var inf = info
                 if (inf == null && lensesBySide == null) {
-                    val cached = FastLensCache.load(app, _settings.value.front, _settings.value.lens, maxRes)
-                        ?: FastLensCache.load(app, false, "W", maxRes)
+                    val cached = FastLensCache.load(app, _settings.value.front, _settings.value.lens, maxRes, nonRaw)
+                        ?: FastLensCache.load(app, false, "W", maxRes, nonRaw)
                     if (cached != null) {
                         val hydrated = withContext(Dispatchers.Default) { controller.fastInfo(cached) }
                         if (hydrated != null) {
@@ -1246,7 +1249,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     controller.start(uhd ?: discovered, st, uhd = uhd != null)
                 }
                 if (inf.physicalId != null) {
-                    FastLensCache.updatePhysicalStream(app, inf, maxRes, physicalFromLogical)
+                    FastLensCache.updatePhysicalStream(app, inf, maxRes, physicalFromLogical, nonRaw)
                 }
                 scaleFromStart = true
                 rawFrames.clear()
@@ -1314,7 +1317,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val sides = lensesBySide ?: (prefetch?.let { runCatching { it.await() }.getOrNull() }
             ?: withContext(Dispatchers.Default) { discoverLenses(maxRes) }).also {
             lensesBySide = it
-            FastLensCache.saveAll(app, it, maxRes)
+            FastLensCache.saveAll(app, it, maxRes, nonRaw)
             StartupTrace.mark("lensDiscoveryDone", "sync")
         }
         publishAvailablePowerLenses(sides)
@@ -1347,11 +1350,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private fun refreshLensesInBackground(maxRes: Boolean, opened: CameraController.Info) {
         if (backgroundLensJob?.isActive == true) return
         backgroundLensJob = viewModelScope.launch(Dispatchers.Default) {
+            val listedNonRaw = nonRaw
             val sides = runCatching { discoverLenses(maxRes) }.getOrNull() ?: return@launch
-            FastLensCache.saveAll(app, sides, maxRes)
+            FastLensCache.saveAll(app, sides, maxRes, listedNonRaw)
             StartupTrace.mark("lensDiscoveryDone", "background")
             withContext(Dispatchers.Main) {
-                if (current.maxRes != maxRes) return@withContext
+                if (current.maxRes != maxRes || nonRaw != listedNonRaw) return@withContext
                 lensesBySide = sides
                 publishAvailablePowerLenses(sides)
                 _frontAvailable.value = sides[true].orEmpty().isNotEmpty()
@@ -1527,6 +1531,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private fun switchTo(lens: CameraController.Info) {
         info = lens
         publishLensCapabilities(lens)
+        if (!lens.raw) _message.value = tr(NON_RAW_LENS_NOTE, lens.label)
         setExposureLock(false) // a new lens must converge AE/AWB fresh
         stopTracking(clearPoint = true) // the restart ends any focus lock
         _dragPoint.value = null
@@ -1672,6 +1677,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val settings = _settings.value
         val key = settings.lensKey(lens.hiRes)
         if (lens.hiRes || key in settings.previewScales || key in rawMetered || meterJob?.isActive == true) return
+        // A lens without RAW has no raw frame to meter.
+        if (!lens.raw) return
         // The 4K video session has no raw stream to meter.
         if (controller.uhdSession) return
         // The raw viewfinder meters the raw itself: nothing to calibrate.
@@ -1855,6 +1862,21 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     fun setMaxRes(on: Boolean) {
         if (on == _settings.value.maxRes) return
         change { it.copy(maxRes = on) }
+        lensesBySide = null
+        lensPrefetch = null
+        info = null
+        live = null
+        _shaderParams.value = null
+        if (activeCaptures == 0) restartCamera() else restartAfterCapture = true
+    }
+
+    /**
+     * Lists cameras without RAW too (or hides them again): they shoot the phone's JPEG, developed like a JPEG in Auto
+     * (Settings warns before turning it on). The lenses are listed again and the camera restarts.
+     */
+    fun setNonRawLenses(on: Boolean) {
+        if (on == _settings.value.nonRawLenses) return
+        change { it.copy(nonRawLenses = on) }
         lensesBySide = null
         lensPrefetch = null
         info = null
@@ -2084,7 +2106,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         change { next }
         syncSnapFocus()
         if (!recording) {
-            if (prev.maxRes != next.maxRes) {
+            if (prev.maxRes != next.maxRes || prev.nonRawLenses != next.nonRawLenses) {
                 lensesBySide = null
                 lensPrefetch = null
                 info = null
@@ -2232,15 +2254,17 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val street = isStreetActive
         val settings = current
         val hiRes = info?.hiRes == true
+        // A lens without RAW (Settings › Cameras without RAW): one JPEG frame exposed by AE, nothing raw-only.
+        val jpegLens = info?.raw == false
         val flash = settings.flash.takeIf { info?.hasFlash == true } ?: FlashMode.OFF
         // The selfie camera: the screen's frame is the light, the shot itself is an ordinary one exposed by AE.
         val screenFlash = settings.flash != FlashMode.OFF && _screenFlashCamera.value
         // Flash and maximum-resolution shots are single frames (CameraController.captureDng).
-        val longExposure = settings.longExposureSpec(sceneKey(), platform.preview.level, neutralFloor(controller.frames.value)).takeIf { !hiRes && !screenFlash && flash == FlashMode.OFF }
-        val burstFrames = if (hiRes || screenFlash || longExposure != null) 1 else settings.burstFrames(lowLight.value)
+        val longExposure = settings.longExposureSpec(sceneKey(), platform.preview.level, neutralFloor(controller.frames.value)).takeIf { !hiRes && !screenFlash && flash == FlashMode.OFF && !jpegLens }
+        val burstFrames = if (hiRes || screenFlash || longExposure != null || jpegLens) 1 else settings.burstFrames(lowLight.value)
         // A long exposure holds the shutter like a merging burst does (the stack and its DNG write).
         val burst = (burstFrames > 1 || longExposure != null) && flash == FlashMode.OFF
-        val preferRing = if (street) {
+        val preferRing = !jpegLens && if (street) {
             streetZslOn(_settings.value) && flash == FlashMode.OFF && !screenFlash && !hiRes && longExposure == null
         } else {
             zslBurstOn(settings, lowLight.value) && burstFrames > 1 && flash == FlashMode.OFF && !screenFlash && !hiRes && longExposure == null
@@ -2252,6 +2276,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             (if (street) " street=1" else "") +
             when {
                 burstFrames > 1 -> ""
+                jpegLens -> " reason=jpeg"
                 settings.burstMode == BurstMode.OFF -> " reason=mode-off"
                 hiRes -> " reason=max-res"
                 screenFlash -> " reason=screen-flash"
@@ -2263,7 +2288,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         // The raw viewfinder needs no preview calibration (its learned scale would mean nothing for the ISP's preview).
         // A ZSL ring shot comes from TEMPLATE_PREVIEW frames, not TEMPLATE_STILL_CAPTURE, so don't calibrate previewScale from it.
         // A shot at Exposure != 0 is exposed by hand away from the metered exposure the viewfinder shows: no calibration.
-        val viewfinderKey = if (flash == FlashMode.OFF && !screenFlash && longExposure == null && !preferRing && _frame.value?.raw != true &&
+        // A JPEG lens's photo is the phone's render taken back to light, not a raw: it doesn't calibrate either.
+        val viewfinderKey = if (!jpegLens && flash == FlashMode.OFF && !screenFlash && longExposure == null && !preferRing && _frame.value?.raw != true &&
             settings.exposureEv == 0f) live?.let { calibrationKey(it, settings.previewScale(hiRes)) } else null
         val mayHaveFace = info?.hasFaceDetection != true || controller.frames.value?.faces?.isNotEmpty() != false
         controller.frames.value?.let { f ->
@@ -2301,7 +2327,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     _screenFlashLit.value = true
                     delay(SCREEN_FLASH_SETTLE_MS)
                 }
-                val pureRawThumb = if (settings.pureRaw) live?.let { viewfinderThumbnail(it.base.base, it.auto.exposure) } else null
+                val pureRawThumb = if (settings.pureRaw && !jpegLens) live?.let { viewfinderThumbnail(it.base.base, it.auto.exposure) } else null
                 val lockedEv = if (_exposureLocked.value && flash == FlashMode.OFF && !screenFlash && longExposure == null) lockedExposureEv else null
                 val shot = capture(
                     shotId, settings, hiRes, viewfinderKey, flash, burstFrames, preferRing, screenFlash,
@@ -2379,7 +2405,29 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val cameraId = info?.let { it.physicalId ?: it.openId }
         // A failed capture never reports its exposure: let a waiting screen flash go dark now, not up to 2 s later.
         return try {
-            if (settings.keepDng) {
+            if (info?.raw == false) {
+                // A lens without RAW: the phone's JPEG into a temporary file, developed like a JPEG in Auto; a JPEG
+                // is always saved (there is no raw to keep, so "Keep raw" and Pure RAW don't apply).
+                val file = File(app.cacheDir, "$baseName-$shotId.jpg")
+                val result = try {
+                    withContext(Dispatchers.IO) {
+                        val result = file.outputStream().buffered(1 shl 20).use {
+                            controller.captureDng(
+                                orientation, it, location = fix, note = mergeNote,
+                                onExposed = { exposed.complete(Unit) },
+                            ) { onShutter(screenFlash, exposed, shutterStartMs) }
+                        }
+                        tagJpeg(file, orientation, fix)
+                        result
+                    }
+                } catch (t: Throwable) {
+                    file.delete()
+                    throw t
+                }
+                val exposureNs = result.result.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 0L
+                val postRawBoost = (result.result.get(CaptureResult.CONTROL_POST_RAW_SENSITIVITY_BOOST) ?: 100) / 100f
+                Shot(shotId, Uri.fromFile(file), "$baseName.jpg", file, settings.copy(keepDng = false), platform = platform, viewfinderKey = null, iso = isoOf(result.result), exposureNs = exposureNs, postRawBoost = postRawBoost, meter = meter, description = result.description, frameNumber = frameNumber, cameraId = cameraId)
+            } else if (settings.keepDng) {
                 val (uri, name) = withContext(Dispatchers.IO) {
                     MediaStoreOutput.create(resolver, baseName, "dng", DNG_MIME, RAW_NAMING)
                 }
@@ -2436,6 +2484,17 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         } finally {
             exposed.complete(Unit)
         }
+    }
+
+    /**
+     * Tags a lens without RAW's JPEG (still in sensor orientation, see CameraController.jpegStill) with the photo's
+     * EXIF orientation, mirrored selfies included, and the location, as DngCreator tags a DNG. IO thread.
+     */
+    private fun tagJpeg(file: File, exifOrientation: Int, fix: Location?) {
+        val exif = androidx.exifinterface.media.ExifInterface(file)
+        exif.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_ORIENTATION, exifOrientation.toString())
+        fix?.let { exif.setGpsInfo(it) }
+        exif.saveAttributes()
     }
 
     /**
@@ -2543,6 +2602,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         internal const val TILT_ALPHA = 0.3f
         internal const val TILT_DEADBAND = 0.4f
         private const val DNG_MIME = "image/x-adobe-dng"
+        /** Shown on switching to a lens without RAW (Settings › Cameras without RAW). */
+        private const val NON_RAW_LENS_NOTE = "%s has no RAW: photos are developed from the phone's JPEG, lower quality than RAW"
         private const val SAVE_DELAY_MS = 500L
         /** How long a queued early shutter waits for the first AE frame after READY, and max age before expiring. */
         private const val EARLY_SHUTTER_FRAME_WAIT_MS = 350L

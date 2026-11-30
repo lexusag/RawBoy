@@ -214,6 +214,18 @@ shows them.
   left out of the lens buttons once the camera has found that out, and the camera falls back to the wide lens instead of
   failing with "this camera has no RAW". A selfie camera without RAW also hides the flip button; the first try at it
   restarts the viewfinder on the back wide lens.
+- **Cameras without RAW** (Settings, Android and iOS, off by default): lists the cameras that give no raw as well (an
+  iPhone 11 Pro's ultra-wide and selfie camera; a phone's lens whose Camera2 camera lacks the RAW capability). Turning it
+  on asks first, with what their photos lose; switching to such a lens shows a short "lower quality than RAW" note. They
+  shoot the phone's own full-size JPEG (Android: a `JPEG` reader at the lens's largest size, quality 100, the camera's
+  own tone mapping rather than the viewfinder's sRGB curve; iOS: `AVCapturePhotoSettings` with the JPEG codec), which is
+  developed like a JPEG in Auto: the decoder takes it back to scene light (`displaySource`), and the shot gets the look,
+  grain, leaks and frames but none of the raw-only extras (no ISO-table, measured or LUT-floor denoise, no backlight
+  shadow lift, no phone ISP look, no scene recognition). A RAW lens of the same focal length always wins, and W stays a
+  RAW lens. There is no raw to keep, so these shots always save a JPEG (Keep raw and Pure RAW don't apply). Android also
+  turns off burst merging, the ZSL ring, the raw viewfinder, maximum resolution, depth, long exposure and the flash on them
+  (the selfie camera keeps the screen flash); iOS keeps the iPhone's own flash. They don't calibrate the viewfinder
+  (it may read a little brighter or darker than their photos), and Exposure is added in the develop, not by hand.
 
 ## Black and white
 

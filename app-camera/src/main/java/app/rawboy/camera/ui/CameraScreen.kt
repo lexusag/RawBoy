@@ -2022,6 +2022,7 @@ private fun SettingsContent(settings: CameraSettings, vm: CameraViewModel, recor
                     onChange = vm::setMaxRes,
                 )
             }
+            NonRawLensesSetting(settings, vm)
             SettingSwitch(
                 title = "Keep raw (DNG)",
                 subtitle = if (settings.rawWithJpeg) {
@@ -3011,6 +3012,46 @@ private fun SettingSwitch(
             onCheckedChange = null,
             enabled = enabled,
             colors = if (accent == null) SwitchDefaults.colors() else SwitchDefaults.colors(checkedTrackColor = accent, checkedThumbColor = Color.White),
+        )
+    }
+}
+
+/**
+ * Settings › Cameras without RAW: off by default. Turning it on asks first, with what those cameras' photos lose
+ * (they're developed from the phone's JPEG, like a JPEG in Auto); turning it off doesn't.
+ */
+@Composable
+private fun NonRawLensesSetting(settings: CameraSettings, vm: CameraViewModel) {
+    var confirm by remember { mutableStateOf(false) }
+    SettingSwitch(
+        title = "Cameras without RAW",
+        subtitle = if (settings.nonRawLenses) "Shown; photos from them are lower quality" else "Hidden; only cameras with RAW are listed",
+        checked = settings.nonRawLenses,
+        onChange = { on -> if (on) confirm = true else vm.setNonRawLenses(false) },
+    )
+    if (confirm) {
+        AlertDialog(
+            onDismissRequest = { confirm = false },
+            title = { Text(tr("Show cameras without RAW?")) },
+            text = {
+                Text(
+                    tr(
+                        "Some cameras (often the ultra-wide or the selfie camera) give no RAW, only the phone's processed " +
+                            "JPEG. RawBoy develops that JPEG instead: lower quality than RAW, with less room in highlights " +
+                            "and shadows, and the phone's noise reduction and sharpening already baked in. Burst merging, " +
+                            "depth and flash are off on those cameras, and no DNG is kept.",
+                    ),
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirm = false
+                    vm.setNonRawLenses(true)
+                }) { Text(tr("Show them")) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirm = false }) { Text(tr("Cancel")) }
+            },
         )
     }
 }

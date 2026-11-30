@@ -95,5 +95,12 @@ class StreetCaptureTest {
         assertNull(FastLensEntry.parse(""))
         assertNull(FastLensEntry.parse("corrupted|only|three"))
         assertNull(FastLensEntry.parse(entry.serialize().replace("|4080|", "|0|")))
+
+        // A lens without RAW (Settings › Cameras without RAW) keeps its flag; entries from before the flag are RAW.
+        val jpeg = entry.copy(raw = false, label = "UW")
+        assertEquals(jpeg, FastLensEntry.parse(jpeg.serialize()))
+        assertEquals(entry, FastLensEntry.parse(entry.serialize().substringBeforeLast('|')))
+        assertEquals("lens_B_UW_NJ", FastLensCache.slotKey(false, "UW", maxRes = false, nonRaw = true))
+        assertEquals("lens_B_UW_N", FastLensCache.slotKey(false, "UW", maxRes = false))
     }
 }

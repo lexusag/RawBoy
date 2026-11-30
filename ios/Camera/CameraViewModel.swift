@@ -38,6 +38,8 @@ final class CameraViewModel: ObservableObject {
     /** The newest saved photo, for the thumbnail next to the shutter. */
     @Published private(set) var lastShot: UIImage?
     @Published var message: String?
+    /** The lens without RAW whose "lower quality" note was shown last (Settings › Cameras without RAW). */
+    private var notedJpegLens: String?
     /** Press and hold: show the auto develop without the look. */
     @Published private(set) var compare = false
     /** The current side's lenses (UW / W / T). */
@@ -271,8 +273,8 @@ final class CameraViewModel: ObservableObject {
         status = .opening
         startTask = Task {
             do {
-                let back = CameraController.lenses(front: false)
-                let front = CameraController.lenses(front: true)
+                let back = CameraController.lenses(front: false, nonRaw: settings.nonRawLenses)
+                let front = CameraController.lenses(front: true, nonRaw: settings.nonRawLenses)
                 frontAvailable = !front.isEmpty
                 guard !back.isEmpty else { throw CameraController.Failure(message: "no back camera") }
                 let useFront = settings.front && frontAvailable
@@ -282,8 +284,20 @@ final class CameraViewModel: ObservableObject {
                 let lens = info ?? all.first { $0.label == settings.lens } ?? all.first { $0.label == "W" } ?? all[0]
                 info = lens
                 flashAvailable = lens.hasFlash
-                recording = try await controller.start(lens, format: settings.rawFormat, video: videoMode)
+                recording = try await controller.start(lens, format: settings.rawFormat, video: videoMode,
+                                                       nonRaw: settings.nonRawLenses)
                 guard !Task.isCancelled else { return }
+                if controller.shootsJpeg && !videoMode {
+                    // Remembered, so it is known without RAW if the setting goes off again (and then left out).
+                    CameraController.markWithoutRaw(lens)
+                    // Once per lens switch, not again on every return to the app.
+                    if notedJpegLens != lens.deviceId {
+                        notedJpegLens = lens.deviceId
+                        message = "\(lens.label) has no RAW: photos are developed from the phone's JPEG, lower quality than RAW"
+                    }
+                } else {
+                    notedJpegLens = nil
+                }
                 shutterSoundRequired = controller.shutterSoundRequired
                 let size = controller.rawSize
                 aspect = size.width / size.height
@@ -473,7 +487,7 @@ final class CameraViewModel: ObservableObject {
     func switchFacing() {
         guard recorder == nil else { return }
         let front = !settings.front
-        let all = CameraController.lenses(front: front)
+        let all = CameraController.lenses(front: front, nonRaw: settings.nonRawLenses)
         guard let lens = all.first(where: { $0.label == "W" }) ?? all.first else { return }
         lenses = all
         switchTo(lens)
@@ -735,6 +749,32 @@ final class CameraViewModel: ObservableObject {
     func setRawWithJpeg(_ on: Bool) { change { $0.rawWithJpeg = on } }
     func setRawPreview(_ preview: RawPreview) { change { $0.rawPreview = preview } }
     func setSmallExport(_ on: Bool) { change { $0.smallExport = on } }
+
+    /**
+     * Lists cameras without RAW too (or hides them again): they shoot the phone's JPEG, developed like a JPEG in Auto
+     * (Settings warns before turning it on). The lenses are listed again and the camera restarts.
+     */
+    func setNonRawLenses(_ on: Bool) {
+        guard recorder == nil, on != settings.nonRawLenses else { return }
+        change { $0.nonRawLenses = on }
+        relistLenses()
+    }
+
+    /** The current side's lenses again (Cameras without RAW changed): the same lens if still listed, else W. */
+    private func relistLenses() {
+        let front = CameraController.lenses(front: true, nonRaw: settings.nonRawLenses)
+        frontAvailable = !front.isEmpty
+        let useFront = settings.front && frontAvailable
+        let all = useFront ? front : CameraController.lenses(front: false, nonRaw: settings.nonRawLenses)
+        guard let target = all.first(where: { $0.label == settings.lens }) ?? all.first(where: { $0.label == "W" }) ?? all.first
+        else { return }
+        lenses = all
+        switchTo(target)
+        change {
+            $0.front = useFront
+            $0.lens = target.label
+        }
+    }
     func setRememberLast(_ on: Bool) { change { $0.rememberLast = on } }
     func setShutterSound(_ on: Bool) { change { $0.shutterSound = on } }
     func setShowGrid(_ on: Bool) { change { $0.showGrid = on } }
@@ -966,12 +1006,14 @@ final class CameraViewModel: ObservableObject {
         let next = prev.resetToDefaults()
         change { $0 = next }
         if prev.front != next.front {
-            let all = CameraController.lenses(front: next.front)
+            let all = CameraController.lenses(front: next.front, nonRaw: next.nonRawLenses)
             if let target = all.first(where: { $0.label == next.lens }) ?? all.first {
                 lenses = all
                 switchTo(target)
                 if target.label != next.lens { change { $0.lens = target.label } }
             }
+        } else if prev.nonRawLenses != next.nonRawLenses {
+            relistLenses()
         } else if prev.lens != next.lens || prev.rawFormat != next.rawFormat {
             if let target = lenses.first(where: { $0.label == next.lens }) ?? lenses.first {
                 if target != info || prev.rawFormat != next.rawFormat { switchTo(target) }
@@ -1262,11 +1304,18 @@ final class CameraViewModel: ObservableObject {
             return
         }
         guard status == .ready else { return }
-        let s = settings
+        // A lens without RAW (Settings › Cameras without RAW): the phone's JPEG; there is no raw to keep, so a JPEG is
+        // always saved, and it doesn't calibrate the viewfinder (it is the phone's render, not a raw).
+        let jpegLens = controller.shootsJpeg
+        let s: CameraSettings = {
+            var v = settings
+            if jpegLens { v.keepDng = false }
+            return v
+        }()
         let flash = info?.hasFlash == true ? s.flash : .off
         // A flash shot's raw is lit by the flash, the viewfinder wasn't: no calibration from it. Nor from a shot exposed
         // by hand (Exposure != 0): its raw isn't at the viewfinder's metering.
-        let viewfinderKey = flash == .off && s.exposureEv == 0 ? live?.stats.key : nil
+        let viewfinderKey = flash == .off && s.exposureEv == 0 && !jpegLens ? live?.stats.key : nil
         let mayHaveFace = !controller.frames.faces.isEmpty
         // The photo is level with the horizon; the tap was on the (portrait) viewfinder.
         let degrees = currentDeviceDegrees()
@@ -1388,8 +1437,13 @@ final class CameraViewModel: ObservableObject {
                         ? shot.exposureSeconds
                         : (exifExp.isFinite && exifExp > 0 ? Float(exifExp) : 0)
                     let sceneLight = SceneLight(exposureSeconds: exposureSeconds, postRawBoost: 1, captureEv: shot.compensationEv)
+                    // A lens without RAW: the phone's JPEG taken back to light, already exposed, toned, denoised and
+                    // sharpened by the phone (as Android's ShotDevelop.lookedDisplaySource).
+                    let displaySource = img.displayReferred
                     let autoBase: DevelopParams
-                    if let lockedEv = shot.lockedExposureEv {
+                    if displaySource {
+                        autoBase = a.autoBase
+                    } else if let lockedEv = shot.lockedExposureEv {
                         var fixed = a.autoBase
                         // The held exposure is for the metered raw; a manual exposure (Exposure) put more or less light in.
                         fixed.exposure = lockedEv - shot.compensationEv
@@ -1398,18 +1452,26 @@ final class CameraViewModel: ObservableObject {
                         autoBase = SceneRecognition.apply(a.autoBase, stats: a.stats, light: sceneLight)
                     }
                     var params = s.develop(autoBase, hasFace: a.stats.hasFace)
-                    // High ISO: more denoise than the auto develop's table, up to the coarse stage (denoise > 65).
-                    params.denoise = max(params.denoise, Self.highIsoDenoise(a.stats.iso * noiseScale))
                     let noise = img.measureNoise()
-                    params.colorDenoise = max(Self.measuredColorDenoise(noise, exposure: params.exposure, denoise: params.denoise) ?? params.denoise,
-                                              params.colorDenoise ?? 0)
-                    // This shot's noise teaches the lens's scale for the next ones (untested iPhones' Bayer RAW only).
-                    let learned = NoiseSelfTuning.learn(lensKey: noiseKey, front: s.front, model: DeviceReport.modelIdentifier,
+                    var learned: NoiseSelfTuning.Entry?
+                    if displaySource {
+                        // The look alone: no LUT noise floors, no high-ISO or measured denoise on the phone's JPEG.
+                        params.denoise = autoBase.denoise
+                        params.colorDenoise = autoBase.colorDenoise
+                        params.sharpening = autoBase.sharpening
+                    } else {
+                        // High ISO: more denoise than the auto develop's table, up to the coarse stage (denoise > 65).
+                        params.denoise = max(params.denoise, Self.highIsoDenoise(a.stats.iso * noiseScale))
+                        params.colorDenoise = max(Self.measuredColorDenoise(noise, exposure: params.exposure, denoise: params.denoise) ?? params.denoise,
+                                                  params.colorDenoise ?? 0)
+                        // This shot's noise teaches the lens's scale for the next ones (untested iPhones' Bayer RAW only).
+                        learned = NoiseSelfTuning.learn(lensKey: noiseKey, front: s.front, model: DeviceReport.modelIdentifier,
                                                         proRaw: proRaw, noise: noise, iso: a.stats.iso)
+                    }
                     let noiseLine = "noise luma \(noise.luma) chroma \(noise.chroma) iso \(a.stats.iso) scale \(noiseScale) -> "
                         + "\(learned.map { "\($0.scale) (\($0.shots) shots)" } ?? "unchanged"), denoise \(params.denoise) colour \(params.colorDenoise ?? -1)"
                     Self.log.notice("\(shot.name, privacy: .public) \(noiseKey, privacy: .public): \(noiseLine, privacy: .public)")
-                    params.shadows = max(params.shadows, Self.backlightShadows(a.stats))
+                    if !displaySource { params.shadows = max(params.shadows, Self.backlightShadows(a.stats)) }
                     // Random light leak: one generated leak on saved JPEGs/previews, as on Android (the DNG raw stays clean).
                     if s.randomLightLeak, CameraSettingsStore.nextLightLeak(rate: s.randomLightLeakRate) {
                         let aspect = Float(a.base.width) / Float(max(a.base.height, 1))

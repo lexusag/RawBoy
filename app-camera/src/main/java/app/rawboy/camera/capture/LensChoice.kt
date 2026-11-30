@@ -7,7 +7,7 @@ import kotlin.math.abs
  * [CameraController.lenses] on plain numbers, so they can be checked on the JVM against known phones.
  */
 object LensChoice {
-    /** A camera with RAW as [CameraController.lenses] found it. */
+    /** A camera as [CameraController.lenses] found it: with RAW, or without where Settings lists those too. */
     data class Candidate(
         /** "2", or "0/3" for physical lens 3 of logical camera 0. */
         val name: String,
@@ -17,6 +17,8 @@ object LensChoice {
         val logical: Boolean,
         /** 35 mm-equivalent focal length. */
         val focal: Float,
+        /** Delivers RAW; false = only the phone's JPEG ([app.rawboy.camera.CameraSettings.nonRawLenses]). */
+        val raw: Boolean = true,
     )
 
     /** A listed lens and its label (W = main; UW, UW2... wider; T, T2... longer). */
@@ -34,10 +36,12 @@ object LensChoice {
      * this order wins: the cameras that open on their own in [found]'s order (with [standaloneOverLogical], stand-alone
      * ones before logical ones), then physical lenses. The main lens is the logical camera if exactly one is listed (the
      * lens it starts on), else the only camera that opens on its own, else the one nearest 26 mm.
+     * Cameras without RAW come after all those with it, so a RAW camera of the same focal length always wins, and the
+     * main lens (W) is picked among the RAW ones.
      */
     fun choose(found: List<Candidate>, standaloneOverLogical: Boolean): Result {
         val order = found.sortedBy {
-            when {
+            (if (it.raw) 0 else 3) + when {
                 it.physical -> 2
                 standaloneOverLogical && it.logical -> 1
                 else -> 0
@@ -52,9 +56,10 @@ object LensChoice {
         }
         if (kept.isEmpty()) return Result(emptyList(), skipped)
         kept.sortBy { it.focal }
-        val main = kept.filter { it.logical }.singleOrNull()
-            ?: kept.filter { !it.physical }.singleOrNull()
-            ?: kept.minBy { abs(it.focal - 26f) }
+        val pool = kept.filter { it.raw }.ifEmpty { kept }
+        val main = pool.filter { it.logical }.singleOrNull()
+            ?: pool.filter { !it.physical }.singleOrNull()
+            ?: pool.minBy { abs(it.focal - 26f) }
         val mainIndex = kept.indexOf(main)
         val lenses = kept.mapIndexed { i, c ->
             val label = when {
