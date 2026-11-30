@@ -256,9 +256,13 @@ public final class Exporter {
      */
     private func renderOutput(_ image: RawImage, _ params: ShaderParams, _ size: (Int, Int), _ sharpen: Float,
                               _ dateStamp: String = "", _ dateStampStyle: DateStampStyle = .classic,
-                              _ pentax645: Pentax645Info? = nil, _ monochrome: Bool = false,
+                              _ pentax645Requested: Pentax645Info? = nil, _ monochrome: Bool = false,
                               _ onProgress: (Float) -> Void,
                               _ consume: @escaping (Int, Int, UnsafeMutablePointer<UInt16>) throws -> Void) throws {
+        var pentax645 = pentax645Requested
+        if let info = pentax645Requested, info.autoColor, info.ledOverride == nil, !monochrome {
+            pentax645 = info.with(led: autoLed(image, params))
+        }
         let w = params.lens.outputWidth
         let h = params.lens.outputHeight
         let layout = pentax645.map { Pentax645Frame.layout(photoWidth: size.0, photoHeight: size.1, style: $0.style) }
@@ -296,6 +300,34 @@ public final class Exporter {
         let minGrain = Float(max(w, h)) / Float(max(size.0, size.1))
         try renderBands(image, params, minGrain, onProgress) { _, rows, band in try scaler.push(rows, band) }
         try scaler.finish()
+    }
+
+    static let frameColorDimension = 128
+
+    /// Auto frame colour: develops a 128 px copy with `params` and lets `FrameColorPicker` choose (nil: no clear colour).
+    private func autoLed(_ image: RawImage, _ params: ShaderParams) -> [Float]? {
+        let outW = params.lens.outputWidth
+        let outH = params.lens.outputHeight
+        let scale = Double(Self.frameColorDimension) / Double(max(outW, outH))
+        let w = max(1, Int((Double(outW) * scale).rounded()))
+        let h = max(1, Int((Double(outH) * scale).rounded()))
+        let preview = image.createPreview(maxDimension: 512)
+        let developer = gpu?.developer(image.width, image.height)
+            ?? OffscreenDeveloper(imageWidth: image.width, imageHeight: image.height)
+        developer.setImageSize(image.width, image.height)
+        var samples = [UInt16](repeating: 0, count: w * h * 4)
+        do {
+            try samples.withUnsafeMutableBufferPointer {
+                try developer.renderPreview(params, preview: preview, width: w, height: h, output: $0.baseAddress!)
+            }
+        } catch {
+            return nil
+        }
+        var rgb = [Float](repeating: 0, count: w * h * 3)
+        for i in 0..<(w * h) {
+            for c in 0..<3 { rgb[i * 3 + c] = Float(samples[i * 4 + c]) / 65535 }
+        }
+        return FrameColorPicker.pick(rgb: rgb, width: w, height: h)
     }
 
     /**

@@ -148,6 +148,10 @@ data class Pentax645Info(
     val flipped: Boolean = false,
     val fieldOrder: List<String>? = null,
     val color: FilmFrameColor = FilmFrameColor.AMBER,
+    /** Auto frame colour: LED linear RGB picked for this shot (see [FrameColorPicker]); replaces [color] when set. */
+    val ledOverride: Triple<Float, Float, Float>? = null,
+    /** Pick [ledOverride] from the developed picture at export time ([FrameColorPicker]); ignored in B&W. */
+    val autoColor: Boolean = false,
     val style: FilmFrameStyle = FilmFrameStyle.PENTAX_645,
 )
 
@@ -337,6 +341,8 @@ object Pentax645Frame {
         val s = String.format(Locale.ROOT, "%.1f", v)
         return if (s.endsWith(".0")) s.dropLast(2) else s
     }
+
+    internal fun ledOf(info: Pentax645Info?): Triple<Float, Float, Float> = info?.ledOverride ?: ledRgb(info?.color ?: FilmFrameColor.AMBER)
 
     private fun ledRgb(color: FilmFrameColor): Triple<Float, Float, Float> = when (color) {
         FilmFrameColor.AMBER -> Triple(1.0f, 0.44f, 0.04f)
@@ -609,7 +615,7 @@ object Pentax645Frame {
         dots: StampDots?,
         grainCell: Float,
         monochrome: Boolean,
-        color: FilmFrameColor,
+        led: Triple<Float, Float, Float>,
         out: ShortArray,
         idx: Int,
         counter: ContaxCounterStamp? = null,
@@ -655,7 +661,7 @@ object Pentax645Frame {
                         g = 1f - (1f - g) * (1f - l)
                         b = 1f - (1f - b) * (1f - l)
                     } else {
-                        val (ledR, ledG, ledB) = ledRgb(color)
+                        val (ledR, ledG, ledB) = led
                         val lr = 1f - exp(-GAIN * e * ledR)
                         val lg = 1f - exp(-GAIN * e * ledG)
                         val lb = 1f - exp(-GAIN * e * ledB)
@@ -693,7 +699,7 @@ object Pentax645Frame {
                         g = 1f - (1f - g) * (1f - l)
                         b = 1f - (1f - b) * (1f - l)
                     } else {
-                        val (ledR, ledG, ledB) = ledRgb(color)
+                        val (ledR, ledG, ledB) = led
                         val lr = 1f - exp(-GAIN * e * ledR)
                         val lg = 1f - exp(-GAIN * e * ledG)
                         val lb = 1f - exp(-GAIN * e * ledB)
@@ -731,7 +737,7 @@ object Pentax645Frame {
                 val rowOffset = (py - bandY) * outW
                 for (px in 0 until outW) {
                     val idx = (rowOffset + px) * 3
-                    sampleRebatePixel(px, py, px + 0.5f, py + 0.5f, dots, grainCell, monochrome, info.color, band, idx)
+                    sampleRebatePixel(px, py, px + 0.5f, py + 0.5f, dots, grainCell, monochrome, ledOf(info), band, idx)
                 }
             }
         } else {
@@ -753,7 +759,7 @@ object Pentax645Frame {
         val bottomStart = layout.topPad + layout.photoHeight
         val isContaxBottom = layout.style == FilmFrameStyle.CONTAX_645 && !layout.infoOnLeft && bandY >= bottomStart
         val counter = if (isContaxBottom && info != null) buildContaxCounter(layout, info) else null
-        val color = info?.color ?: FilmFrameColor.AMBER
+        val color = ledOf(info)
         for (py in bandY until bandY + bandRows) {
             val rowOffset = (py - bandY) * outW
             val v = if (isContaxBottom) (py - bottomStart) + 0.5f else 0f
@@ -787,7 +793,7 @@ object Pentax645Frame {
         val onLeft = layout.infoOnLeft
         val infoBar = layout.infoBar.toFloat()
         val grainCell = maxOf(1f, infoBar * 0.03f)
-        val color = info?.color ?: FilmFrameColor.AMBER
+        val color = ledOf(info)
         val isPentax = layout.style == FilmFrameStyle.PENTAX_645
         val isContaxVertical = !isPentax && onLeft
         val dots = if (isPentax || isContaxVertical) info?.let { buildStampDots(layout, it) } else null

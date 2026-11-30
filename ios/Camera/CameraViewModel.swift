@@ -944,6 +944,7 @@ final class CameraViewModel: ObservableObject {
     func setDateStampStyle(_ style: DateStampStyle) { change { $0.dateStampStyle = style } }
     func setTimeStampFormat(_ format: TimeStampFormat) { change { $0.timeStampFormat = format } }
     func setFrameColor(_ color: FilmFrameColor) { change { $0.frameColor = color } }
+    func setFrameColorAuto(_ on: Bool) { change { $0.frameColorAuto = on } }
     func setPentax645Flip(_ on: Bool) { change { $0.pentax645Flip = on } }
     func setPentax645Field(_ field: Pentax645Field, _ on: Bool) {
         change {
@@ -1503,6 +1504,7 @@ final class CameraViewModel: ObservableObject {
                             flipped: s.pentax645Flip,
                             fieldOrder: s.pentax645Order.map(\.rawValue),
                             color: s.frameColor,
+                            autoColor: s.frameColorAuto,
                             style: s.photoFrame == .contax645 ? .contax645 : .pentax645)
                     }() : nil
                     let export = ExportSettings(format: .jpeg, jpegQuality: s.jpegQuality, jpegEncoder: .jpegli,

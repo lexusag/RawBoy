@@ -635,6 +635,7 @@ internal object ShotSaver {
                         flipped = s.pentax645Flip,
                         fieldOrder = s.pentax645Order.map { it.key },
                         color = s.frameColor,
+                        autoColor = s.frameColorAuto,
                         style = if (s.photoFrame == PhotoFrame.CONTAX_645) FilmFrameStyle.CONTAX_645 else FilmFrameStyle.PENTAX_645,
                     )
                 } else {

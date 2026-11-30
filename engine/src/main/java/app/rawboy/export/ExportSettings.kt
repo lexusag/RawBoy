@@ -45,6 +45,8 @@ data class ExportSettings(
     val pentax645Order: List<Pentax645Field> = Pentax645Field.EXPORT_FIELDS,
     val pentax645Flip: Boolean = false,
     val frameColor: FilmFrameColor = FilmFrameColor.AMBER,
+    /** Pentax / Contax 645 imprint in the complement of the picture's dominant hue (off by default); [frameColor] is the fallback. */
+    val frameColorAuto: Boolean = false,
     /** 1-based frame counter for Pentax 645 / Contax 645 exports (in Auto: the photo's batch index). */
     val frameNumber: Int = 1,
     /** Optional EXIF capture date (`"YYYY:MM:DD HH:MM:SS"`) for [resolveFrame] when already known by the caller. */
@@ -117,6 +119,7 @@ data class ExportSettings(
                         flipped = pentax645Flip,
                         fieldOrder = pentax645Order.map { it.key },
                         color = frameColor,
+                        autoColor = frameColorAuto,
                         style = if (photoFrame == PhotoFrame.CONTAX_645) FilmFrameStyle.CONTAX_645 else FilmFrameStyle.PENTAX_645,
                     ),
                     monochromeImprint = mono,
@@ -146,6 +149,7 @@ object ExportSettingsStore {
             pentax645Order = Pentax645Field.parseExportOrder(p.getString("pentax645Order", null)),
             pentax645Flip = p.getBoolean("pentax645Flip", defaults.pentax645Flip),
             frameColor = runCatching { FilmFrameColor.valueOf(p.getString("frameColor", null)!!) }.getOrDefault(defaults.frameColor),
+            frameColorAuto = p.getBoolean("frameColorAuto", defaults.frameColorAuto),
         )
     }
 
@@ -164,6 +168,7 @@ object ExportSettingsStore {
             .putString("pentax645Order", settings.pentax645Order.joinToString(",") { it.name })
             .putBoolean("pentax645Flip", settings.pentax645Flip)
             .putString("frameColor", settings.frameColor.name)
+            .putBoolean("frameColorAuto", settings.frameColorAuto)
             .apply()
     }
 }

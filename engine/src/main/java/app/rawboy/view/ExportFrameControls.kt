@@ -110,6 +110,29 @@ fun ExportFrameControls(
                     .fillMaxWidth()
                     .padding(start = 12.dp, top = 6.dp, bottom = 4.dp)
                     .toggleable(
+                        value = settings.frameColorAuto,
+                        enabled = enabled,
+                        role = Role.Switch,
+                        onValueChange = { onChange(settings.copy(frameColorAuto = it)) },
+                    ),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("Auto colour", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        "Complement each photo's main colour; Color above is the fallback",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                Switch(checked = settings.frameColorAuto, onCheckedChange = null, enabled = enabled)
+            }
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(start = 12.dp, top = 6.dp, bottom = 4.dp)
+                    .toggleable(
                         value = settings.pentax645Flip,
                         enabled = enabled,
                         role = Role.Switch,

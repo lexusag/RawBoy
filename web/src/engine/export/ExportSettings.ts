@@ -66,6 +66,8 @@ export interface ExportSettings {
   pentax645Flip?: boolean;
   /** LED imprint color for Pentax 645 and Contax 645. */
   frameColor?: FilmFrameColor;
+  /** Pentax / Contax 645 imprint in the complement of the picture's dominant hue (off by default); frameColor is the fallback. */
+  frameColorAuto?: boolean;
   /** Optional 1-based frame counter for Pentax645Field 'frame' (e.g. batch index in Auto, 1 in Pro). */
   frameNumber?: number;
   /** Optional EXIF date string ('YYYY:MM:DD HH:MM:SS') pre-read for the photo. */
@@ -89,6 +91,7 @@ export const DEFAULT_EXPORT: ExportSettings = {
   pentax645Order: [...EXPORT_PENTAX645_FIELDS],
   pentax645Flip: false,
   frameColor: 'AMBER',
+  frameColorAuto: false,
 };
 
 /** Pixel dimensions a [width] x [height] image will be saved at: the size setting's (a film rebate frame covers the photo's edges and adds nothing). */
@@ -145,6 +148,7 @@ export function resolveExportFrame(
       flipped: Boolean(settings.pentax645Flip),
       fieldOrder: [...order],
       color: settings.frameColor ?? 'AMBER',
+      autoColor: settings.frameColorAuto === true,
       style: photoFrame === 'CONTAX_645' ? 'CONTAX_645' : 'PENTAX_645',
     },
     monochromeImprint: mono,
@@ -180,6 +184,7 @@ export const ExportSettingsStore = {
         pentax645Order: parseExportOrder(s.pentax645Order),
         pentax645Flip: s.pentax645Flip === true,
         frameColor,
+        frameColorAuto: s.frameColorAuto === true,
       };
     } catch {
       return {

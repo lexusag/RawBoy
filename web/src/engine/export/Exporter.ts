@@ -7,6 +7,7 @@ import type { RawImage } from '../raw/RawImage';
 import { rawWorker } from '../raw/RawWorker';
 import { BandDownscaler } from './BandDownscaler';
 import { DateStamp, type DateStampStyle } from './DateStamp';
+import { pickFrameColor } from './FrameColorPicker';
 import { exifSegment, insertExif } from './ExifWriter';
 import { MIME_TYPES, resolveExportFrame, type ExportSettings } from './ExportSettings';
 import { Pentax645Frame, type Pentax645Info } from './Pentax645Frame';
@@ -93,11 +94,14 @@ async function renderOutput(
   scan: boolean,
   dateStamp: string,
   dateStampStyle: DateStampStyle,
-  pentax645: Pentax645Info | null,
+  pentax645Requested: Pentax645Info | null,
   monochrome: boolean,
   onProgress: (f: number) => void,
   consume: Consume,
 ) {
+  const pentax645 = pentax645Requested && pentax645Requested.autoColor && !pentax645Requested.ledOverride && !monochrome
+    ? { ...pentax645Requested, ledOverride: await autoLed(image, params) }
+    : pentax645Requested;
   const w = params.lens.outputWidth;
   const h = params.lens.outputHeight;
   // The frame covers the photo's edges: same size out as in.
@@ -141,6 +145,29 @@ async function renderOutput(
  * Renders the image top to bottom in bands of TILE_HEIGHT rows; [consume] gets RGB 16-bit samples. [scale] > 1 (film
  * scan): the tiles are in output pixels, [scale] times the photo's; each one's source region is upscaled first.
  */
+const FRAME_COLOR_DIMENSION = 128;
+
+/** Auto frame colour: develops a 128 px copy with [params] and lets the picker choose (null: no clear colour). */
+async function autoLed(image: RawImage, params: ShaderParams): Promise<[number, number, number] | null> {
+  try {
+    const outW = params.lens.outputWidth;
+    const outH = params.lens.outputHeight;
+    const scale = FRAME_COLOR_DIMENSION / Math.max(outW, outH);
+    const w = Math.max(1, Math.round(outW * scale));
+    const h = Math.max(1, Math.round(outH * scale));
+    const preview = await image.createPreview(512);
+    const developer = sharedDeveloper();
+    developer.setImageSize(image.width, image.height);
+    const samples = developer.renderPreview(params, preview, w, h);
+    const rgb = new Float32Array(w * h * 3);
+    for (let i = 0; i < w * h; i++) for (let c = 0; c < 3; c++) rgb[i * 3 + c] = Math.min(65535, samples[i * 4 + c]) / 65535;
+    return pickFrameColor(rgb, w, h);
+  } catch (e) {
+    console.warn('auto frame colour failed', e);
+    return null;
+  }
+}
+
 async function renderBands(image: RawImage, params: ShaderParams, minGrainPx: number, onProgress: (f: number) => void, consume: Consume, scale = 1) {
   // Output size: rotation by 90 degrees swaps width and height.
   const [w, h] = scale > 1 ? scanSize(params.lens.outputWidth, params.lens.outputHeight) : [params.lens.outputWidth, params.lens.outputHeight];

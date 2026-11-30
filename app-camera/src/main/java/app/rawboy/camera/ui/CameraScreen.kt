@@ -2537,6 +2537,12 @@ private fun FramesSettingsContent(settings: CameraSettings, vm: CameraViewModel,
                 indent = true,
             )
             SettingSwitch(
+                title = "Auto colour",
+                subtitle = "Pick the imprint colour to complement each photo; Color above is used when the picture has no clear colour",
+                checked = settings.frameColorAuto,
+                onChange = vm::setFrameColorAuto,
+            )
+            SettingSwitch(
                 title = "Flip info upside down",
                 subtitle = "Rotate shoot info 180° like on real film",
                 checked = settings.pentax645Flip,

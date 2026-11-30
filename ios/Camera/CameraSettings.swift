@@ -140,6 +140,8 @@ struct CameraSettings: Equatable {
     var pentax645Flip = false
     /** LED imprint color for PhotoFrame.pentax645 and PhotoFrame.contax645 (Amber, Slide, or Red). */
     var frameColor = FilmFrameColor.amber
+    /// Imprint in the complement of the picture's dominant hue (`FrameColorPicker`); `frameColor` is the fallback.
+    var frameColorAuto = false
     /** Play the camera shutter click on each shot. Where the law requires it, iOS plays it regardless. */
     var shutterSound = false
     /** Video recording quality (bitrate); fixed when a recording starts. */
@@ -309,6 +311,7 @@ enum CameraSettingsStore {
         s.pentax645Order = Pentax645Field.parseOrder(d.string(forKey: "camera.pentax645Order"))
         s.pentax645Flip = d.object(forKey: "camera.pentax645Flip") as? Bool ?? def.pentax645Flip
         s.frameColor = d.string(forKey: "camera.frameColor").flatMap(FilmFrameColor.init(rawValue:)) ?? def.frameColor
+        s.frameColorAuto = d.object(forKey: "camera.frameColorAuto") as? Bool ?? def.frameColorAuto
         s.shutterSound = d.object(forKey: "camera.shutterSound") as? Bool ?? def.shutterSound
         s.scanQr = d.object(forKey: "camera.scanQr") as? Bool ?? def.scanQr
         s.videoQuality = d.string(forKey: "camera.videoQuality").flatMap(VideoQuality.init(rawValue:)) ?? def.videoQuality
@@ -381,6 +384,7 @@ enum CameraSettingsStore {
         d.set(Pentax645Field.serializeOrder(s.pentax645Order), forKey: "camera.pentax645Order")
         d.set(s.pentax645Flip, forKey: "camera.pentax645Flip")
         d.set(s.frameColor.rawValue, forKey: "camera.frameColor")
+        d.set(s.frameColorAuto, forKey: "camera.frameColorAuto")
         d.set(s.shutterSound, forKey: "camera.shutterSound")
         d.set(s.scanQr, forKey: "camera.scanQr")
         d.set(s.videoQuality.rawValue, forKey: "camera.videoQuality")

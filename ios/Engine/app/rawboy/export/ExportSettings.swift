@@ -67,6 +67,8 @@ public struct ExportSettings: Equatable, Sendable {
     public var pentax645Flip: Bool = false
     /** LED imprint color for [PhotoFrame.pentax645] and [PhotoFrame.contax645]. */
     public var frameColor: FilmFrameColor = .amber
+    /// Imprint in the complement of the picture's dominant hue (`FrameColorPicker`); `frameColor` is the fallback.
+    public var frameColorAuto: Bool = false
     /** Optional 1-based frame counter for [Pentax645Field.frameNumber] (e.g. batch index in Auto, 1 in Pro). */
     public var frameNumber: Int?
     /** Optional EXIF date string (`YYYY:MM:DD HH:MM:SS`) pre-read for the photo. */
@@ -81,7 +83,7 @@ public struct ExportSettings: Equatable, Sendable {
                 timeStampFormat: TimeStampFormat = .h24,
                 pentax645Fields: Set<Pentax645Field> = Pentax645Field.exportDefaultSet,
                 pentax645Order: [Pentax645Field] = Pentax645Field.exportFields,
-                pentax645Flip: Bool = false, frameColor: FilmFrameColor = .amber,
+                pentax645Flip: Bool = false, frameColor: FilmFrameColor = .amber, frameColorAuto: Bool = false,
                 frameNumber: Int? = nil, captureDate: String? = nil) {
         self.format = format
         self.jpegQuality = jpegQuality
@@ -101,6 +103,7 @@ public struct ExportSettings: Equatable, Sendable {
         self.pentax645Order = pentax645Order
         self.pentax645Flip = pentax645Flip
         self.frameColor = frameColor
+        self.frameColorAuto = frameColorAuto
         self.frameNumber = frameNumber
         self.captureDate = captureDate
     }
@@ -149,6 +152,7 @@ public struct ExportSettings: Equatable, Sendable {
                 flipped: pentax645Flip,
                 fieldOrder: pentax645Order.map(\.rawValue),
                 color: frameColor,
+                autoColor: frameColorAuto,
                 style: photoFrame == .contax645 ? .contax645 : .pentax645
             )
             copy.monochromeImprint = mono
@@ -718,13 +722,18 @@ public struct Pentax645Info: Equatable, Sendable {
     public let flipped: Bool
     public let fieldOrder: [String]?
     public let color: FilmFrameColor
+    /// Auto frame colour: LED linear RGB picked for this shot (`FrameColorPicker`); replaces `color` when set.
+    public let ledOverride: [Float]?
+    /// Pick `ledOverride` from the developed picture at export time; ignored in B&W.
+    public let autoColor: Bool
     public let style: FilmFrameStyle
 
     public init(frameNumber: Int? = nil, mode: String? = nil, exposureTime: Double? = nil, fNumber: Double? = nil,
                 compensationEv: Float? = nil, spotMetered: Bool? = nil, focalLengthMm: Double? = nil,
                 iso: Double? = nil, date: String? = nil, time: String? = nil, dateTime: String? = nil,
                 flipped: Bool = false, fieldOrder: [String]? = nil,
-                color: FilmFrameColor = .amber, style: FilmFrameStyle = .pentax645) {
+                color: FilmFrameColor = .amber, ledOverride: [Float]? = nil, autoColor: Bool = false,
+                style: FilmFrameStyle = .pentax645) {
         self.frameNumber = frameNumber
         self.mode = mode
         self.exposureTime = exposureTime
@@ -739,7 +748,17 @@ public struct Pentax645Info: Equatable, Sendable {
         self.flipped = flipped
         self.fieldOrder = fieldOrder
         self.color = color
+        self.ledOverride = ledOverride
+        self.autoColor = autoColor
         self.style = style
+    }
+
+    /// This info with the picked LED colour.
+    func with(led: [Float]?) -> Pentax645Info {
+        Pentax645Info(frameNumber: frameNumber, mode: mode, exposureTime: exposureTime, fNumber: fNumber,
+                      compensationEv: compensationEv, spotMetered: spotMetered, focalLengthMm: focalLengthMm,
+                      iso: iso, date: date, time: time, dateTime: dateTime, flipped: flipped, fieldOrder: fieldOrder,
+                      color: color, ledOverride: led, autoColor: autoColor, style: style)
     }
 }
 
@@ -902,6 +921,11 @@ public enum Pentax645Frame {
     private static func trimOneDecimal(_ v: Double) -> String {
         let s = String(format: "%.1f", v)
         return s.hasSuffix(".0") ? String(s.dropLast(2)) : s
+    }
+
+    static func ledOf(_ info: Pentax645Info?) -> (Float, Float, Float) {
+        if let led = info?.ledOverride, led.count == 3 { return (led[0], led[1], led[2]) }
+        return ledRgb(info?.color ?? .amber)
     }
 
     private static func ledRgb(_ color: FilmFrameColor) -> (Float, Float, Float) {
@@ -1146,7 +1170,7 @@ public enum Pentax645Frame {
 
     private static func sampleRebatePixel(
         px: Int, py: Int, u: Float, v: Float, dots: StampDots?,
-        grainCell: Float, monochrome: Bool, color: FilmFrameColor,
+        grainCell: Float, monochrome: Bool, led: (Float, Float, Float),
         out: UnsafeMutablePointer<UInt16>, idx: Int,
         counter: ContaxCounterStamp? = nil
     ) {
@@ -1187,7 +1211,7 @@ public enum Pentax645Frame {
                         g = 1 - (1 - g) * (1 - l)
                         b = 1 - (1 - b) * (1 - l)
                     } else {
-                        let (ledR, ledG, ledB) = ledRgb(color)
+                        let (ledR, ledG, ledB) = led
                         let lr = 1 - exp(-gain * e * ledR)
                         let lg = 1 - exp(-gain * e * ledG)
                         let lb = 1 - exp(-gain * e * ledB)
@@ -1226,7 +1250,7 @@ public enum Pentax645Frame {
                         g = 1 - (1 - g) * (1 - l)
                         b = 1 - (1 - b) * (1 - l)
                     } else {
-                        let (ledR, ledG, ledB) = ledRgb(color)
+                        let (ledR, ledG, ledB) = led
                         let lr = 1 - exp(-gain * e * ledR)
                         let lg = 1 - exp(-gain * e * ledG)
                         let lb = 1 - exp(-gain * e * ledB)
@@ -1256,7 +1280,7 @@ public enum Pentax645Frame {
                     let idx = (rowOffset + px) * 3
                     sampleRebatePixel(px: px, py: py, u: Float(px) + 0.5, v: Float(py) + 0.5,
                                       dots: dots, grainCell: grainCell, monochrome: monochrome,
-                                      color: info.color, out: band, idx: idx)
+                                      led: ledOf(info), out: band, idx: idx)
                 }
             }
         } else {
@@ -1272,14 +1296,14 @@ public enum Pentax645Frame {
         let bottomStart = layout.topPad + layout.photoHeight
         let isContaxBottom = layout.style == .contax645 && !layout.infoOnLeft && bandY >= bottomStart
         let counter: ContaxCounterStamp? = (isContaxBottom && info != nil) ? buildContaxCounter(layout: layout, info: info!) : nil
-        let color = info?.color ?? .amber
+        let color = ledOf(info)
         for py in bandY..<(bandY + bandRows) {
             let rowOffset = (py - bandY) * outW
             let v: Float = isContaxBottom ? Float(py - bottomStart) + 0.5 : 0
             for px in 0..<outW {
                 let idx = (rowOffset + px) * 3
                 sampleRebatePixel(px: px, py: py, u: Float(px) + 0.5, v: v, dots: nil,
-                                  grainCell: grainCell, monochrome: monochrome, color: color, out: band, idx: idx,
+                                  grainCell: grainCell, monochrome: monochrome, led: color, out: band, idx: idx,
                                   counter: counter)
             }
         }
@@ -1296,7 +1320,7 @@ public enum Pentax645Frame {
         let onLeft = layout.infoOnLeft
         let infoBar = Float(layout.infoBar)
         let grainCell = max(1, infoBar * 0.03)
-        let color = info?.color ?? .amber
+        let color = ledOf(info)
         let isPentax = layout.style == .pentax645
         let isContaxVertical = !isPentax && onLeft
         let dots: StampDots? = (isPentax || isContaxVertical) ? info.map { buildStampDots(layout: layout, info: $0) } : nil
@@ -1311,13 +1335,13 @@ public enum Pentax645Frame {
             for px in 0..<leftPad {
                 let u: Float = isContaxVertical ? Float(oh - 1 - py) + 0.5 : 0
                 let v: Float = isContaxVertical ? Float(px) + 0.5 : 0
-                sampleRebatePixel(px: px, py: py, u: u, v: v, dots: isContaxVertical ? dots : nil, grainCell: grainCell, monochrome: monochrome, color: color, out: dst, idx: (dstRow + px) * 3)
+                sampleRebatePixel(px: px, py: py, u: u, v: v, dots: isContaxVertical ? dots : nil, grainCell: grainCell, monochrome: monochrome, led: color, out: dst, idx: (dstRow + px) * 3)
             }
             dst.advanced(by: (dstRow + leftPad) * 3).update(from: src.advanced(by: r * pw * 3), count: pw * 3)
             for px in (leftPad + pw)..<ow {
                 let u: Float = isContaxVertical ? Float(oh - 1 - py) + 0.5 : 0
                 let v: Float = isContaxVertical ? Float(px - (leftPad + pw)) + 0.5 : 0
-                sampleRebatePixel(px: px, py: py, u: u, v: v, dots: nil, grainCell: grainCell, monochrome: monochrome, color: color, out: dst, idx: (dstRow + px) * 3, counter: contaxRightCounter)
+                sampleRebatePixel(px: px, py: py, u: u, v: v, dots: nil, grainCell: grainCell, monochrome: monochrome, led: color, out: dst, idx: (dstRow + px) * 3, counter: contaxRightCounter)
             }
 
             if !isPentax {
@@ -1389,7 +1413,7 @@ public enum Pentax645Frame {
                         let px = leftPad + x
                         let idx = (dstRow + px) * 3
                         tmp.withUnsafeMutableBufferPointer { buf in
-                            sampleRebatePixel(px: px, py: py, u: 0, v: 0, dots: nil, grainCell: grainCell, monochrome: monochrome, color: color, out: buf.baseAddress!, idx: 0)
+                            sampleRebatePixel(px: px, py: py, u: 0, v: 0, dots: nil, grainCell: grainCell, monochrome: monochrome, led: color, out: buf.baseAddress!, idx: 0)
                         }
                         blendPixel(dst: dst, idx: idx, stripe: tmp, mask: mask)
                     }
@@ -1400,7 +1424,7 @@ public enum Pentax645Frame {
                             let px = leftPad + x
                             let idx = (dstRow + px) * 3
                             tmp.withUnsafeMutableBufferPointer { buf in
-                                sampleRebatePixel(px: px, py: py, u: 0, v: 0, dots: nil, grainCell: grainCell, monochrome: monochrome, color: color, out: buf.baseAddress!, idx: 0)
+                                sampleRebatePixel(px: px, py: py, u: 0, v: 0, dots: nil, grainCell: grainCell, monochrome: monochrome, led: color, out: buf.baseAddress!, idx: 0)
                             }
                             blendPixel(dst: dst, idx: idx, stripe: tmp, mask: mask)
                         }
@@ -1411,7 +1435,7 @@ public enum Pentax645Frame {
                             let px = leftPad + x
                             let idx = (dstRow + px) * 3
                             tmp.withUnsafeMutableBufferPointer { buf in
-                                sampleRebatePixel(px: px, py: py, u: 0, v: 0, dots: nil, grainCell: grainCell, monochrome: monochrome, color: color, out: buf.baseAddress!, idx: 0)
+                                sampleRebatePixel(px: px, py: py, u: 0, v: 0, dots: nil, grainCell: grainCell, monochrome: monochrome, led: color, out: buf.baseAddress!, idx: 0)
                             }
                             blendPixel(dst: dst, idx: idx, stripe: tmp, mask: mask)
                         }
@@ -1432,7 +1456,7 @@ public enum Pentax645Frame {
                     let px = leftPad + x
                     let idx = (dstRow + px) * 3
                     tmp.withUnsafeMutableBufferPointer { buf in
-                        sampleRebatePixel(px: px, py: py, u: Float(px) + 0.5, v: Float(py) + 0.5, dots: dots, grainCell: grainCell, monochrome: monochrome, color: color, out: buf.baseAddress!, idx: 0)
+                        sampleRebatePixel(px: px, py: py, u: Float(px) + 0.5, v: Float(py) + 0.5, dots: dots, grainCell: grainCell, monochrome: monochrome, led: color, out: buf.baseAddress!, idx: 0)
                     }
                     blendPixel(dst: dst, idx: idx, stripe: tmp, mask: mask)
                 }
@@ -1447,7 +1471,7 @@ public enum Pentax645Frame {
                     let px = leftPad + x
                     let idx = (dstRow + px) * 3
                     tmp.withUnsafeMutableBufferPointer { buf in
-                        sampleRebatePixel(px: px, py: py, u: Float(oh - 1 - py) + 0.5, v: Float(px) + 0.5, dots: dots, grainCell: grainCell, monochrome: monochrome, color: color, out: buf.baseAddress!, idx: 0)
+                        sampleRebatePixel(px: px, py: py, u: Float(oh - 1 - py) + 0.5, v: Float(px) + 0.5, dots: dots, grainCell: grainCell, monochrome: monochrome, led: color, out: buf.baseAddress!, idx: 0)
                     }
                     blendPixel(dst: dst, idx: idx, stripe: tmp, mask: mask)
                 }
@@ -1777,7 +1801,8 @@ public enum ExportSettingsStore {
             pentax645Fields: Pentax645Field.parseExportFields(defaults.string(forKey: "export.pentax645Fields")),
             pentax645Order: Pentax645Field.parseExportOrder(defaults.string(forKey: "export.pentax645Order")),
             pentax645Flip: defaults.object(forKey: "export.pentax645Flip") as? Bool ?? d.pentax645Flip,
-            frameColor: defaults.string(forKey: "export.frameColor").flatMap(FilmFrameColor.init(rawValue:)) ?? d.frameColor)
+            frameColor: defaults.string(forKey: "export.frameColor").flatMap(FilmFrameColor.init(rawValue:)) ?? d.frameColor,
+            frameColorAuto: defaults.object(forKey: "export.frameColorAuto") as? Bool ?? d.frameColorAuto)
     }
 
     public static func save(_ settings: ExportSettings) {
@@ -1793,5 +1818,6 @@ public enum ExportSettingsStore {
         defaults.set(Pentax645Field.serializeOrder(settings.pentax645Order), forKey: "export.pentax645Order")
         defaults.set(settings.pentax645Flip, forKey: "export.pentax645Flip")
         defaults.set(settings.frameColor.rawValue, forKey: "export.frameColor")
+        defaults.set(settings.frameColorAuto, forKey: "export.frameColorAuto")
     }
 }

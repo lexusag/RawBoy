@@ -131,6 +131,8 @@ data class CameraSettings(
     val pentax645Flip: Boolean = false,
     /** LED imprint color for [PhotoFrame.PENTAX_645] and [PhotoFrame.CONTAX_645] (`Amber`, `Slide`, or `Red`). */
     val frameColor: FilmFrameColor = FilmFrameColor.AMBER,
+    /** Imprint in the complement of the picture's dominant hue ([app.rawboy.export.FrameColorPicker]); [frameColor] is the fallback. */
+    val frameColorAuto: Boolean = false,
     /** Look for QR codes in the viewfinder and offer to open them, as the phone's own camera does. */
     val scanQr: Boolean = true,
     /** Film grain on the viewfinder and the saved photos; off = a clean picture (no look's grain, Film's included). */
@@ -563,6 +565,7 @@ object CameraSettingsStore {
             pentax645Order = Pentax645Field.parseOrder(p.getString("pentax645Order", null)),
             pentax645Flip = p.getBoolean("pentax645Flip", d.pentax645Flip),
             frameColor = runCatching { FilmFrameColor.valueOf(p.getString("frameColor", null)!!) }.getOrDefault(d.frameColor),
+            frameColorAuto = p.getBoolean("frameColorAuto", d.frameColorAuto),
             scanQr = p.getBoolean("scanQr", d.scanQr),
             grain = p.getBoolean("grain", d.grain),
             trackFocus = p.getBoolean("trackFocus", d.trackFocus),
@@ -691,6 +694,7 @@ object CameraSettingsStore {
             .putString("pentax645Order", Pentax645Field.serializeOrder(s.pentax645Order))
             .putBoolean("pentax645Flip", s.pentax645Flip)
             .putString("frameColor", s.frameColor.name)
+            .putBoolean("frameColorAuto", s.frameColorAuto)
             .putBoolean("scanQr", s.scanQr)
             .putBoolean("grain", s.grain)
             .putBoolean("trackFocus", s.trackFocus)

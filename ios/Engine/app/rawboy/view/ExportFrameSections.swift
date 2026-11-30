@@ -48,6 +48,12 @@ public struct ExportFrameSections: View {
                         Text(color.label).tag(color)
                     }
                 }
+                Toggle(isOn: $settings.frameColorAuto) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Auto colour")
+                        Text("Complement each photo's main colour; Colour above is the fallback").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
                 Toggle(isOn: $settings.pentax645Flip) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Flip info upside down")

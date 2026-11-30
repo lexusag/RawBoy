@@ -18,6 +18,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.ceil
 import kotlin.math.floor
+import kotlin.math.roundToInt
 
 /**
  * A GL context for exports, kept between exports made on one thread (the camera develops shot after
@@ -348,11 +349,14 @@ class Exporter(private val context: Context) {
         sharpen: Float,
         dateStamp: String = "",
         dateStampStyle: DateStampStyle = DateStampStyle.CLASSIC,
-        pentax645: Pentax645Info? = null,
+        pentax645Requested: Pentax645Info? = null,
         monochrome: Boolean = false,
         onProgress: (Float) -> Unit,
         consume: (y: Int, rows: Int, band: ShortArray) -> Unit,
     ) {
+        val pentax645 = pentax645Requested?.let {
+            if (it.autoColor && it.ledOverride == null && !monochrome) it.copy(ledOverride = autoLed(image, params)) else it
+        }
         val w = params.lens.outputWidth
         val h = params.lens.outputHeight
         // The frame covers the photo's edges: same size out as in.
@@ -398,6 +402,37 @@ class Exporter(private val context: Context) {
             scaleNs += System.nanoTime() - t
         }
         Log.d(TAG, "export to ${size.first}x${size.second}: downscale ${(scaleNs - encodeNs) / 1_000_000} ms, encode ${encodeNs / 1_000_000} ms")
+    }
+
+    /** Auto frame colour: develops a 128 px copy with [params] and lets [FrameColorPicker] choose (null: no clear colour). */
+    private fun autoLed(image: RawImage, params: ShaderParams): Triple<Float, Float, Float>? = try {
+        val outW = params.lens.outputWidth
+        val outH = params.lens.outputHeight
+        val scale = FRAME_COLOR_DIMENSION.toDouble() / maxOf(outW, outH)
+        val w = maxOf(1, (outW * scale).roundToInt())
+        val h = maxOf(1, (outH * scale).roundToInt())
+        val shared = gpu?.developer(image.width, image.height)
+        val developer = shared ?: OffscreenDeveloper(image.width, image.height)
+        try {
+            val preview = image.createPreview(512)
+            val out = ByteBuffer.allocateDirect(w * h * 16).order(ByteOrder.nativeOrder())
+            developer.renderPreview(params, preview, w, h, out)
+            out.position(0)
+            val rgb = FloatArray(w * h * 3)
+            if (developer.bytesPerSample == 2) {
+                val s = out.asShortBuffer()
+                for (i in 0 until w * h) for (c in 0 until 3) rgb[i * 3 + c] = (s.get(i * 4 + c).toInt() and 0xffff) / 65535f
+            } else {
+                val s = out.asIntBuffer()
+                for (i in 0 until w * h) for (c in 0 until 3) rgb[i * 3 + c] = (s.get(i * 4 + c).coerceIn(0, 65535)) / 65535f
+            }
+            FrameColorPicker.pick(rgb, w, h)
+        } finally {
+            if (shared == null) developer.close()
+        }
+    } catch (t: Throwable) {
+        Log.w(TAG, "auto frame colour failed: $t")
+        null
     }
 
     /**
@@ -532,6 +567,7 @@ class Exporter(private val context: Context) {
         const val TAG = "RawBoy"
         const val TILE_WIDTH = 1024
         const val TILE_HEIGHT = 512
+        const val FRAME_COLOR_DIMENSION = 128
         const val HALO = 16 // >= the largest denoise radius (9 px)
 
         fun to8(v: Short): Int = ((v.toInt() and 0xffff) * 255 + 32767) / 65535
