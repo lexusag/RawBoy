@@ -640,7 +640,7 @@ function buildContaxCounter(layout: Pentax645Layout, info: Pentax645Info): Conta
     soft,
     reach,
     haloInv,
-    flipped: info.flipped ?? false,
+    flipped: false, // the counter stays upright; only the data imprint flips
     text,
   };
 }
