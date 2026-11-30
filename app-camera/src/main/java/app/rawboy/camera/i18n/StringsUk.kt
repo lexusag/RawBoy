@@ -321,6 +321,9 @@ internal val UKRAINIAN: Map<String, String> = mapOf(
         "Світліше (сліди)",
     "Average (water)" to
         "Усереднення (вода)",
+    "4K video" to "Відео 4K",
+    "3840 × 2160 at 30 fps; no RAW meanwhile; with motion data videos stay 1080p" to
+        "3840 × 2160, 30 кадр/с; RAW тим часом недоступний; з даними руху відео лишається 1080p",
     "Save motion data with videos" to
         "Зберігати дані руху з відео",
     "Whole 4:3 frame + a gyro file, to stabilize later" to

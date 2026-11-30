@@ -34,6 +34,12 @@ data class DeviceReportData(
     val video: VideoProbeState? = null,
     /** Whether [video] was stored under this build (another build's is forgotten at the next recording). */
     val videoForThisBuild: Boolean = false,
+    /** 4K video's capability facts (`Video4kFacts.lines`); empty = not read (the section is left out). */
+    val video4k: List<String> = emptyList(),
+    /** Whether Settings › Experimental › 4K video is on (null = not read). */
+    val video4kOn: Boolean? = null,
+    /** The kept recording vitals lines (`RecordingVitals.history`), oldest first. */
+    val vitals: List<String> = emptyList(),
     /** Parts that couldn't be read, one line each ("cameras: SecurityException"). */
     val failures: List<String> = emptyList(),
 )
@@ -271,6 +277,15 @@ object DeviceReport {
             val entries = value.split(';').filter { it.isNotBlank() }
             if (entries.isEmpty()) field(key, null)
             for (e in entries.sorted()) field(key, e)
+        }
+
+        if (d.video4k.isNotEmpty() || d.vitals.isNotEmpty()) {
+            section("4K video")
+            field("switched on", d.video4kOn?.let(::yesNo))
+            for (l in d.video4k) line(l)
+            section("Recording vitals")
+            if (d.vitals.isEmpty()) line("none recorded")
+            for (l in d.vitals) line(l)
         }
 
         if (d.failures.isNotEmpty()) {

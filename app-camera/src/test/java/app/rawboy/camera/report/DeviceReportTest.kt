@@ -137,6 +137,17 @@ class DeviceReportTest {
     }
 
     @Test
+    fun video4kSectionOnlyWhenRead() {
+        assertFalse("== 4K video ==" in DeviceReport.render(data))
+        val lines = DeviceReport.render(
+            data.copy(video4k = listOf("hardware encoder takes 4K30: true"), video4kOn = true, vitals = emptyList()),
+        ).lines()
+        for (expected in listOf("== 4K video ==", "switched on: yes", "hardware encoder takes 4K30: true", "== Recording vitals ==", "none recorded")) {
+            assertTrue("missing line: $expected", expected in lines)
+        }
+    }
+
+    @Test
     fun numbersReadTheSameInEveryLocale() {
         val before = Locale.getDefault()
         try {

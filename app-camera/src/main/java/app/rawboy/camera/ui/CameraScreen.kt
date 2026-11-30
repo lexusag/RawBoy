@@ -1834,6 +1834,7 @@ private fun SettingsContent(settings: CameraSettings, vm: CameraViewModel, recor
     val maxResMp by vm.maxResMp.collectAsState()
     val hardwareDepth by vm.hardwareDepthAvailable.collectAsState()
     val dualPixel by vm.dualPixelAvailable.collectAsState()
+    val video4k by vm.video4kAvailable.collectAsState()
     val street by vm.streetActive.collectAsState()
     val focusCalibrated by vm.focusCalibrated.collectAsState()
     val powerLaunchLenses by vm.powerLaunchLenses.collectAsState()
@@ -2252,6 +2253,17 @@ private fun SettingsContent(settings: CameraSettings, vm: CameraViewModel, recor
                     enabled = !recording,
                     accent = EXPERIMENTAL_ORANGE,
                     onChange = vm::setZslBurst,
+                )
+            }
+            // Only where a lens streams 3840 x 2160 at 30 fps and a hardware encoder takes it (docs/video-4k30.md).
+            if (video4k) {
+                SettingSwitch(
+                    title = "4K video",
+                    subtitle = "3840 × 2160 at 30 fps; no RAW meanwhile; with motion data videos stay 1080p",
+                    checked = settings.video4k,
+                    enabled = !recording,
+                    accent = EXPERIMENTAL_ORANGE,
+                    onChange = vm::setVideo4k,
                 )
             }
             SettingSwitch(
