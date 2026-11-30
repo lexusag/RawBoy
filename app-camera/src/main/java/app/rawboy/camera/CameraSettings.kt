@@ -68,6 +68,12 @@ data class CameraSettings(
      */
     val maxRes: Boolean = false,
     /**
+     * List the cameras that give no raw (an ultra-wide or selfie camera on many phones) as well: they shoot the phone's
+     * own JPEG, which is developed like Auto develops a JPEG (lower quality than a raw). Off by default: those cameras
+     * stay hidden.
+     */
+    val nonRawLenses: Boolean = false,
+    /**
      * Keep the camera (facing, lens), look and sliders between launches. Off: each launch starts on the back
      * W lens with the default look and sliders. Output settings and calibration are always kept.
      */
@@ -514,6 +520,7 @@ object CameraSettingsStore {
             lossyDng = p.getBoolean("lossyDng", d.lossyDng),
             smallExport = p.getBoolean("smallExport", d.smallExport),
             maxRes = p.getBoolean("maxRes", d.maxRes),
+            nonRawLenses = p.getBoolean("nonRawLenses", d.nonRawLenses),
             rememberLast = p.getBoolean("rememberLast", d.rememberLast),
             showHistogram = p.getBoolean("showHistogram", d.showHistogram),
             showExposureInfo = p.getBoolean("showExposureInfo", d.showExposureInfo),
@@ -648,6 +655,7 @@ object CameraSettingsStore {
             .putBoolean("lossyDng", s.lossyDng)
             .putBoolean("smallExport", s.smallExport)
             .putBoolean("maxRes", s.maxRes)
+            .putBoolean("nonRawLenses", s.nonRawLenses)
             .putBoolean("rememberLast", s.rememberLast)
             .putBoolean("showHistogram", s.showHistogram)
             .putBoolean("showExposureInfo", s.showExposureInfo)

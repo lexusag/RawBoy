@@ -29,6 +29,8 @@ data class FastLensEntry(
     val maxResFormat: Int,
     val hiRes: Boolean,
     val fNumber: Float,
+    /** The lens delivers RAW; false = a lens without RAW that shoots JPEG ([CameraController.Info.raw]). */
+    val raw: Boolean = true,
 ) {
     /** Camera ID passed to `CameraManager.openCamera` for this lens. */
     val targetOpenId: String get() = if (physicalId != null && !physicalFromLogical) physicalId else openId
@@ -52,13 +54,15 @@ data class FastLensEntry(
         maxResFormat.toString(),
         if (hiRes) "1" else "0",
         fNumber.toString(),
+        if (raw) "1" else "0",
     ).joinToString("|")
 
     companion object {
         fun parse(text: String?): FastLensEntry? {
             if (text.isNullOrEmpty()) return null
             val p = text.split('|')
-            if (p.size != 18) return null
+            // 19 fields since the raw flag; entries written before it (18) are RAW lenses.
+            if (p.size != 18 && p.size != 19) return null
             val openId = p[0].takeIf { it.isNotEmpty() } ?: return null
             val physicalId = p[1].takeIf { it.isNotEmpty() }
             val rawW = p[6].toIntOrNull()?.takeIf { it > 0 } ?: return null
@@ -84,6 +88,7 @@ data class FastLensEntry(
                 maxResFormat = p[15].toIntOrNull() ?: 0,
                 hiRes = p[16] == "1",
                 fNumber = p[17].toFloatOrNull()?.takeIf { it > 0f } ?: return null,
+                raw = p.getOrNull(18) != "0",
             )
         }
     }
@@ -95,24 +100,30 @@ object FastLensCache {
     private const val KEY_FINGERPRINT = "fp"
     private const val KEY_SCHEMA = "v"
 
-    internal fun slotKey(front: Boolean, lens: String, maxRes: Boolean): String =
-        "lens_${if (front) "F" else "B"}_${lens}_${if (maxRes) "H" else "N"}"
+    /**
+     * [nonRaw]: the lens list with cameras without RAW ([app.rawboy.camera.CameraSettings.nonRawLenses]) is kept apart
+     * (a "J" after the size mode), so switching the setting never opens a lens from the other list.
+     */
+    internal fun slotKey(front: Boolean, lens: String, maxRes: Boolean, nonRaw: Boolean = false): String =
+        "lens_${if (front) "F" else "B"}_${lens}_${modeSuffix(maxRes, nonRaw)}"
+
+    private fun modeSuffix(maxRes: Boolean, nonRaw: Boolean) = (if (maxRes) "H" else "N") + if (nonRaw) "J" else ""
 
     private fun currentFingerprint(): String = Build.FINGERPRINT ?: "unknown"
 
-    fun load(context: Context, front: Boolean, lens: String, maxRes: Boolean): FastLensEntry? {
+    fun load(context: Context, front: Boolean, lens: String, maxRes: Boolean, nonRaw: Boolean = false): FastLensEntry? {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         if (prefs.getInt(KEY_SCHEMA, 0) != SCHEMA_VERSION) return null
         if (prefs.getString(KEY_FINGERPRINT, null) != currentFingerprint()) return null
-        return FastLensEntry.parse(prefs.getString(slotKey(front, lens, maxRes), null))
+        return FastLensEntry.parse(prefs.getString(slotKey(front, lens, maxRes, nonRaw), null))
     }
 
     /** Returns all cached lenses for [maxRes] grouped by `front` (widest first), or empty if cache is cold/stale. */
-    fun loadAll(context: Context, maxRes: Boolean): Map<Boolean, List<FastLensEntry>> {
+    fun loadAll(context: Context, maxRes: Boolean, nonRaw: Boolean = false): Map<Boolean, List<FastLensEntry>> {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         if (prefs.getInt(KEY_SCHEMA, 0) != SCHEMA_VERSION) return emptyMap()
         if (prefs.getString(KEY_FINGERPRINT, null) != currentFingerprint()) return emptyMap()
-        val suffix = "_${if (maxRes) "H" else "N"}"
+        val suffix = "_${modeSuffix(maxRes, nonRaw)}"
         val back = mutableListOf<FastLensEntry>()
         val front = mutableListOf<FastLensEntry>()
         for ((key, value) in prefs.all) {
@@ -129,6 +140,7 @@ object FastLensCache {
         context: Context,
         sides: Map<Boolean, List<CameraController.Info>>,
         maxRes: Boolean,
+        nonRaw: Boolean = false,
         physicalFromLogical: Map<String, Boolean> = emptyMap(),
     ) {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -156,19 +168,20 @@ object FastLensCache {
                     maxResFormat = inf.maxResFormat,
                     hiRes = inf.hiRes,
                     fNumber = inf.fNumber,
+                    raw = inf.raw,
                 )
-                edit.putString(slotKey(front, inf.label, maxRes), entry.serialize())
+                edit.putString(slotKey(front, inf.label, maxRes, nonRaw), entry.serialize())
             }
         }
         edit.apply()
     }
 
     /** Records whether [inf]'s physical stream succeeded from its logical camera, avoiding the probe on future starts. */
-    fun updatePhysicalStream(context: Context, inf: CameraController.Info, maxRes: Boolean, fromLogical: Boolean) {
-        val existing = load(context, inf.isFront, inf.label, maxRes) ?: return
+    fun updatePhysicalStream(context: Context, inf: CameraController.Info, maxRes: Boolean, fromLogical: Boolean, nonRaw: Boolean = false) {
+        val existing = load(context, inf.isFront, inf.label, maxRes, nonRaw) ?: return
         if (existing.physicalFromLogical == fromLogical) return
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putString(slotKey(inf.isFront, inf.label, maxRes), existing.copy(physicalFromLogical = fromLogical).serialize())
+            .putString(slotKey(inf.isFront, inf.label, maxRes, nonRaw), existing.copy(physicalFromLogical = fromLogical).serialize())
             .apply()
     }
 

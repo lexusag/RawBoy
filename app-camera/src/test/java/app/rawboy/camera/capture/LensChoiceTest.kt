@@ -116,4 +116,34 @@ class LensChoiceTest {
         }
         assertEquals(former(pixelBack), labels(pixelBack))
     }
+
+    // Cameras without RAW (Settings › Cameras without RAW): an iPhone 11 Pro-like back (RAW W and T, JPEG-only UW).
+    @Test
+    fun jpegOnlyLensJoinsWithoutMovingTheMainLens() {
+        val back = listOf(
+            Candidate("0", physical = false, logical = false, focal = 26f),
+            Candidate("2", physical = false, logical = false, focal = 52f),
+            Candidate("4", physical = false, logical = false, focal = 13f, raw = false),
+        )
+        assertEquals(listOf("UW=4", "W=0", "T=2"), labels(back))
+        // Without them, as before.
+        assertEquals(listOf("W=0", "T=2"), labels(back.filter { it.raw }))
+    }
+
+    @Test
+    fun rawWinsOverJpegOfTheSameFocal() {
+        val found = listOf(
+            Candidate("5", physical = false, logical = false, focal = 24f, raw = false),
+            Candidate("0", physical = false, logical = true, focal = 24f),
+            Candidate("0/3", physical = true, logical = false, focal = 13f),
+        )
+        assertEquals(listOf("UW=0/3", "W=0"), labels(found))
+        assertEquals(listOf("5"), LensChoice.choose(found, false).skipped.map { it.first.name })
+    }
+
+    @Test
+    fun jpegOnlySideStillGetsAMainLens() {
+        // A selfie camera without RAW: the side's only camera is its W.
+        assertEquals(listOf("W=1"), labels(listOf(Candidate("1", physical = false, logical = false, focal = 22f, raw = false))))
+    }
 }

@@ -1037,6 +1037,8 @@ private struct StockTray: View {
 private struct SettingsSheet: View {
     @ObservedObject var vm: CameraViewModel
     @State private var confirmReset = false
+    /** Cameras without RAW asks before it turns on (what their photos lose). */
+    @State private var confirmNonRaw = false
     @State private var sharedFile: SharedFile?
     @State private var preparingShare = false
 
@@ -1068,6 +1070,11 @@ private struct SettingsSheet: View {
                     slider("Look strength", value: Double(vm.settings.strength), range: 0...100) { vm.setStrength(Float($0)) }
                     row("Smaller photos", "\(CameraSettings.smallLongSide) px long side; off saves full size",
                         Binding(get: { vm.settings.smallExport }, set: vm.setSmallExport))
+                    row("Cameras without RAW",
+                        vm.settings.nonRawLenses ? "Shown; photos from them are lower quality" : "Hidden; only cameras with RAW are listed",
+                        Binding(get: { vm.settings.nonRawLenses }, set: { on in
+                            if on { confirmNonRaw = true } else { vm.setNonRawLenses(false) }
+                        }))
                     row("Keep raw (DNG)",
                         vm.settings.rawWithJpeg
                             ? "Saved to Photos › RawBoy Camera RAW (with JPEG)"
@@ -1160,6 +1167,14 @@ private struct SettingsSheet: View {
                 Button("Cancel", role: .cancel) {}
             } message: {
                 Text("Photo, capture, viewfinder and look settings return to their defaults. Learned camera calibration is kept.")
+            }
+            .alert("Show cameras without RAW?", isPresented: $confirmNonRaw) {
+                Button("Show them") { vm.setNonRawLenses(true) }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Some cameras (often the ultra-wide or the selfie camera) give no RAW, only the phone's processed JPEG. "
+                    + "RawBoy develops that JPEG instead: lower quality than RAW, with less room in highlights and shadows, "
+                    + "and the phone's noise reduction and sharpening already baked in. No DNG is kept for them.")
             }
         }
         .presentationDetents([.medium, .large])

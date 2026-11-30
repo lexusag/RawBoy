@@ -553,10 +553,14 @@ internal object ShotSaver {
             val exposureSeconds = if (shot.exposureNs > 0L) shot.exposureNs / 1e9f
             else img.shotInfo.exposureTime.takeIf { it.isFinite() && it > 0.0 }?.toFloat() ?: 0f
             val sceneLight = SceneLight(exposureSeconds, shot.postRawBoost, shot.compensationEv)
-            val autoBase = ShotDevelop.autoBase(a.autoBase, a.stats, sceneLight, shot.flashGuide != null, shot.lockedExposureEv)
-            val looked = ShotDevelop.looked(s, autoBase, a.stats.hasFace, shot.platform)
+            // A lens without RAW: the phone's JPEG, already exposed and cleaned by the phone (ShotDevelop.lookedDisplaySource).
+            val displaySource = img.displayReferred
+            val autoBase = if (displaySource) a.autoBase
+            else ShotDevelop.autoBase(a.autoBase, a.stats, sceneLight, shot.flashGuide != null, shot.lockedExposureEv)
+            val looked = if (displaySource) ShotDevelop.lookedDisplaySource(s, autoBase, a.stats.hasFace, shot.platform)
+            else ShotDevelop.looked(s, autoBase, a.stats.hasFace, shot.platform)
             // High ISO: more denoise than the auto develop's table, up to the coarse stage (denoise > 65).
-            val denoise = maxOf(looked.denoise, highIsoDenoise(a.stats.iso * noiseScale))
+            val denoise = if (displaySource) looked.denoise else maxOf(looked.denoise, highIsoDenoise(a.stats.iso * noiseScale))
             val noise = img.measureNoise()
             val aspect = a.base.width.toFloat() / a.base.height.coerceAtLeast(1)
             val filmLeaks = if (s.randomLightLeak && CameraSettingsStore.nextLightLeak(app, s.randomLightLeakRate)) {
@@ -564,7 +568,7 @@ internal object ShotSaver {
             } else {
                 emptyList()
             }
-            val params = looked.copy(
+            val params = if (displaySource) looked.copy(filmLeaks = filmLeaks) else looked.copy(
                 denoise = denoise,
                 colorDenoise = maxOf(measuredColorDenoise(noise, looked.exposure, denoise) ?: denoise, looked.colorDenoise ?: 0f),
                 shadows = maxOf(looked.shadows, ShotDevelop.backlightShadows(a.stats)),

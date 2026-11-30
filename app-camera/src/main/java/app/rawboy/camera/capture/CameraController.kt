@@ -176,6 +176,12 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
         val depthSize: Size? = null,
         /** The lens's dual-pixel raw depth stream ([DualPixelStream]), or null. */
         val dualPixel: DualPixelStream? = null,
+        /**
+         * The lens delivers RAW_SENSOR. False: a lens without RAW, listed only under
+         * [app.rawboy.camera.CameraSettings.nonRawLenses]; it shoots the phone's own JPEG ([rawSize] = its largest JPEG
+         * size), developed like a JPEG in Auto, with no burst, ring buffer, raw viewfinder, depth or flash.
+         */
+        val raw: Boolean = true,
     ) {
         /** The lens offers a hardware `ImageFormat.DEPTH16` depth sensor output. */
         val hasHardwareDepth: Boolean get() = depthSize != null
@@ -230,14 +236,14 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
         fun labelled(label: String) = Info(
             openId, physicalId, label, facing, equivalentFocal, characteristics, regionArray, rawSize, previewSize,
             sensorOrientation, previewGamma, toneMapModes, shadingMapModes, faceModes, activeArray, xyzToCamera,
-            cameraToSrgb, hasFlash, maxResSize, maxResFormat, hiRes, fNumber, depthSize, dualPixel,
+            cameraToSrgb, hasFlash, maxResSize, maxResFormat, hiRes, fNumber, depthSize, dualPixel, raw,
         )
 
         /** The same lens streaming a viewfinder of [size] (the 4K video session; the raw stays the photo mode's). */
         fun withPreview(size: Size) = Info(
             openId, physicalId, label, facing, equivalentFocal, characteristics, regionArray, rawSize, size,
             sensorOrientation, previewGamma, toneMapModes, shadingMapModes, faceModes, activeArray, xyzToCamera,
-            cameraToSrgb, hasFlash, maxResSize, maxResFormat, hiRes, fNumber, depthSize, dualPixel,
+            cameraToSrgb, hasFlash, maxResSize, maxResFormat, hiRes, fNumber, depthSize, dualPixel, raw,
         )
 
         /**
@@ -502,6 +508,8 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
     fun lenses(
         facing: Int = CameraMetadata.LENS_FACING_BACK,
         preferMaxRes: Boolean = false,
+        /** Also list cameras without RAW, shooting JPEG ([CameraSettings.nonRawLenses]); a RAW camera of the same focal wins. */
+        nonRaw: Boolean = false,
         onSkip: ((camera: String, why: String) -> Unit)? = null,
     ): List<Info> {
         val found = ArrayList<Info>()
@@ -512,17 +520,17 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
             val region = c.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE) ?: Rect()
             val caps = c.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: IntArray(0)
             val logical = CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_LOGICAL_MULTI_CAMERA in caps
-            infoFor(id, null, c, region, preferMaxRes, onSkip)?.let {
+            infoFor(id, null, c, region, preferMaxRes, nonRaw, onSkip)?.let {
                 found += it
-                candidates += LensChoice.Candidate(it.name, physical = false, logical = logical, focal = it.equivalentFocal)
+                candidates += LensChoice.Candidate(it.name, physical = false, logical = logical, focal = it.equivalentFocal, raw = it.raw)
             }
             if (logical) {
                 for (physical in c.physicalCameraIds) {
                     val pc = runCatching { manager.getCameraCharacteristics(physical) }.getOrNull() ?: continue
-                    val lens = infoFor(id, physical, pc, region, preferMaxRes, onSkip) ?: continue
-                    Log.d(TAG, "camera $id/$physical: RAW ${lens.rawSize}, preview ${lens.previewSize}, ${lens.equivalentFocal.toInt()} mm")
+                    val lens = infoFor(id, physical, pc, region, preferMaxRes, nonRaw, onSkip) ?: continue
+                    Log.d(TAG, "camera $id/$physical: ${if (lens.raw) "RAW" else "JPEG"} ${lens.rawSize}, preview ${lens.previewSize}, ${lens.equivalentFocal.toInt()} mm")
                     found += lens
-                    candidates += LensChoice.Candidate(lens.name, physical = true, logical = false, focal = lens.equivalentFocal)
+                    candidates += LensChoice.Candidate(lens.name, physical = true, logical = false, focal = lens.equivalentFocal, raw = lens.raw)
                 }
             }
         }
@@ -534,13 +542,13 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
         }
         val byName = found.associateBy { it.name }
         return choice.lenses.map { byName.getValue(it.candidate.name).labelled(it.label) }.also { list ->
-            Log.d(TAG, "lenses (facing $facing): " + list.joinToString { "${it.label}=${it.openId}/${it.physicalId ?: "-"} ${it.equivalentFocal.toInt()}mm ${it.rawSize}" })
+            Log.d(TAG, "lenses (facing $facing): " + list.joinToString { "${it.label}=${it.openId}/${it.physicalId ?: "-"} ${it.equivalentFocal.toInt()}mm ${it.rawSize}${if (it.raw) "" else " JPEG"}" })
         }
     }
 
     private fun infoFor(
         openId: String, physicalId: String?, c: CameraCharacteristics, regionArray: Rect, preferMaxRes: Boolean,
-        onSkip: ((String, String) -> Unit)?,
+        nonRaw: Boolean, onSkip: ((String, String) -> Unit)?,
     ): Info? {
         val name = physicalId?.let { "$openId/$it" } ?: openId
         fun reject(why: String): Info? {
@@ -549,11 +557,20 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
             return null
         }
         val caps = c.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: return reject("no capabilities")
-        if (CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_RAW !in caps) return reject("no RAW")
+        val hasRawCapability = CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_RAW in caps
+        if (!hasRawCapability && !nonRaw) return reject("no RAW")
         val map = c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return reject("no stream map")
-        val defaultRaw = map.getOutputSizes(ImageFormat.RAW_SENSOR)?.maxByOrNull { it.width.toLong() * it.height }
-            ?: return reject("no RAW_SENSOR size")
-        val maxRes = maxResRaw(c, defaultRaw)
+        val rawSize = if (hasRawCapability) {
+            map.getOutputSizes(ImageFormat.RAW_SENSOR)?.maxByOrNull { it.width.toLong() * it.height }
+        } else null
+        // Without RAW: the phone's own JPEG at its largest size, where Settings lists such cameras ([nonRaw]).
+        val jpegSize = if (rawSize == null && nonRaw) {
+            map.getOutputSizes(ImageFormat.JPEG)?.maxByOrNull { it.width.toLong() * it.height }
+        } else null
+        val defaultRaw = rawSize ?: jpegSize
+            ?: return reject(if (!hasRawCapability) "no RAW, no JPEG size" else "no RAW_SENSOR size")
+        val hasRaw = rawSize != null
+        val maxRes = if (hasRaw) maxResRaw(c, defaultRaw) else null
         val maxResFormat = maxRes?.second ?: ImageFormat.RAW_SENSOR
         val hiRes = preferMaxRes && maxRes != null
         val raw = if (hiRes) maxRes!!.first else defaultRaw
@@ -576,12 +593,12 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
         }
         // The flash belongs to the camera the requests go to: the logical one for a physical lens.
         val opened = if (physicalId != null) runCatching { manager.getCameraCharacteristics(openId) }.getOrNull() ?: c else c
-        val depthSize = if (CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_DEPTH_OUTPUT in caps) {
+        val depthSize = if (hasRaw && CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_DEPTH_OUTPUT in caps) {
             runCatching {
                 map.getOutputSizes(ImageFormat.DEPTH16)?.maxByOrNull { it.width.toLong() * it.height }
             }.getOrNull()
         } else null
-        val dualPixel = DualPixelStream.find(manager, physicalId ?: openId, c)
+        val dualPixel = if (hasRaw) DualPixelStream.find(manager, physicalId ?: openId, c) else null
         return Info(
             openId = openId,
             physicalId = physicalId,
@@ -600,13 +617,16 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
             activeArray = c.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE) ?: Rect(0, 0, raw.width, raw.height),
             xyzToCamera = d65ColorMatrix(c),
             cameraToSrgb = rawCameraToSrgb(c),
-            hasFlash = opened.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true,
+            // A JPEG lens's flash would need the camera's flash AE, which gives third-party apps no pre-flash (see
+            // flashExposure): no flash there; a selfie camera gets the screen flash instead.
+            hasFlash = hasRaw && opened.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true,
             maxResSize = maxRes?.first,
             maxResFormat = maxResFormat,
             hiRes = hiRes,
             fNumber = c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_APERTURES)?.firstOrNull()?.takeIf { it > 0f } ?: platform.flash.referenceFNumber,
             depthSize = depthSize,
             dualPixel = dualPixel,
+            raw = hasRaw,
         )
     }
 
@@ -645,6 +665,7 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
             fNumber = entry.fNumber,
             depthSize = null,
             dualPixel = null,
+            raw = entry.raw,
         )
     }.onFailure { Log.w(TAG, "fastInfo failed for ${entry.openId}/${entry.physicalId}", it) }.getOrNull()
 
@@ -749,10 +770,15 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
         surfaceTexture.setDefaultBufferSize(info.previewSize.width, info.previewSize.height)
         val preview = Surface(surfaceTexture).also { previewSurface = it }
         val reader = ImageReader.newInstance(
-            info.rawSize.width, info.rawSize.height, if (info.hiRes) info.maxResFormat else ImageFormat.RAW_SENSOR,
+            info.rawSize.width, info.rawSize.height,
+            when {
+                !info.raw -> ImageFormat.JPEG
+                info.hiRes -> info.maxResFormat
+                else -> ImageFormat.RAW_SENSOR
+            },
             // The raw viewfinder and ZSL ring copy each streamed frame out at once, but a still may hold one while
             // frames go on and up to MAX_PARKED wait to be claimed ([parked]).
-            if (info.hiRes) 1 else if (rawViewfinder || rawRingWanted) 2 + MAX_PARKED else 2,
+            if (info.hiRes) 1 else if (info.raw && (rawViewfinder || rawRingWanted)) 2 + MAX_PARKED else 2,
         )
         reader.setOnImageAvailableListener({ r ->
             val image = r.acquireNextImage() ?: return@setOnImageAvailableListener
@@ -773,7 +799,7 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
         rawReader = reader
         // The source asked for, or the next best this lens has (Settings shows which).
         val depthSource = depthWanted?.usable(info.hasHardwareDepth, dualPixelUsable(info))
-        depthReader = if (info.hiRes || uhd) null else when (depthSource) {
+        depthReader = if (info.hiRes || uhd || !info.raw) null else when (depthSource) {
             DepthSource.SENSOR -> info.depthSize?.let { newDepthReader(it, ImageFormat.DEPTH16) }
             DepthSource.DUAL_PIXEL -> info.dualPixel?.let { dp -> runCatching { newDepthReader(dp.size, dp.format) }
                 .onFailure { Log.w(TAG, "${info.label}: no dual-pixel reader", it) }.getOrNull() }
@@ -1096,9 +1122,9 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
     }
 
     /** Whether [inf] builds the live viewfinder itself from the streamed RAW_SENSOR target (not merely ZSL ring). */
-    fun rawViewfinderStreams(inf: Info): Boolean = rawViewfinder && rawFrames != null && !inf.hiRes && !uhdSession
+    fun rawViewfinderStreams(inf: Info): Boolean = rawViewfinder && rawFrames != null && inf.raw && !inf.hiRes && !uhdSession
 
-    private fun rawRingStreams(inf: Info): Boolean = rawRingWanted && !inf.hiRes && !uhdSession
+    private fun rawRingStreams(inf: Info): Boolean = rawRingWanted && inf.raw && !inf.hiRes && !uhdSession
 
     /**
      * Whether [inf] streams raw on the repeating request (for the raw viewfinder, the ZSL ring buffer, or both);
@@ -1463,6 +1489,8 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
                 val s = session ?: throw IOException("Camera not ready")
                 val inf = info ?: throw IOException("Camera not ready")
                 val reader = rawReader ?: throw IOException("Camera not ready")
+                // A lens without RAW: the phone's JPEG, one frame exposed by AE (the develop adds Exposure).
+                if (!inf.raw) return@withLock jpegStill(s, inf, reader, note, out, onExposed, onSubmitted)
                 val mode = if (inf.hasFlash) flash else FlashMode.OFF
                 // What reached the raw, judged on the frame at the shutter (a burst's or long exposure's AE moves on meanwhile).
                 // The Pixel's model keeps judging on the frame after the capture, as it was tuned.
@@ -1719,6 +1747,44 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
         }
     }
 
+    /**
+     * A lens without RAW ([Info.raw] false): one JPEG still, exposed by AE, written to [out] as the camera made it. The
+     * request leaves out the preview: the preview's known sRGB curve ([setCommon]) would clip the JPEG's highlights,
+     * so the still gets the camera's own tone mapping, which the decoder takes back to scene light (as Auto opens a
+     * phone's JPEG). The pixels stay in sensor orientation (JPEG_ORIENTATION 0): the caller writes the EXIF
+     * orientation, mirrored selfies included, as for a DNG.
+     */
+    private suspend fun jpegStill(
+        s: CameraCaptureSession,
+        inf: Info,
+        reader: ImageReader,
+        note: String,
+        out: OutputStream,
+        onExposed: () -> Unit,
+        onSubmitted: () -> Unit,
+    ): Still {
+        val request = request(s, CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
+            addTarget(reader.surface)
+            setCommon(inf)
+            inf.stillFpsRange?.let { set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it) }
+            setForLens(CaptureRequest.TONEMAP_MODE, CameraMetadata.TONEMAP_MODE_HIGH_QUALITY)
+            set(CaptureRequest.JPEG_QUALITY, JPEG_STILL_QUALITY)
+            set(CaptureRequest.JPEG_ORIENTATION, 0)
+        }.build()
+        val description = "RawBoy source=jpeg frames=1 $note".trim()
+        val result = captureOne(s, request, onSubmitted, onExposed) { captureResult, img ->
+            Log.d(TAG, "JPEG still ${img.width}x${img.height}: ${(captureResult.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 0L) / 1000} µs, " +
+                "ISO ${captureResult.get(CaptureResult.SENSOR_SENSITIVITY)}, boost ${captureResult.get(CaptureResult.CONTROL_POST_RAW_SENSITIVITY_BOOST)}")
+            val buffer = img.planes[0].buffer.duplicate()
+            val bytes = ByteArray(buffer.remaining()).also { buffer.get(it) }
+            captureResult to bytes
+        }
+        // Written after the image is closed; the file is small (a few MB).
+        out.write(result.second)
+        out.flush()
+        return Still(result.first, null, effectiveFrames = 1f, compensationEv = 0f, description = description)
+    }
+
     /** Copies a 16-bit `RAW_SENSOR` [Image] into a tightly packed direct [ByteBuffer] so [Image] can close immediately. */
     private fun copyRawPlane(img: Image): ByteBuffer {
         val w = img.width
@@ -1856,7 +1922,7 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
             val s = session ?: return@withLock null
             val inf = info ?: return@withLock null
             val reader = rawReader ?: return@withLock null
-            if (inf.hiRes) return@withLock null
+            if (inf.hiRes || !inf.raw) return@withLock null
             withTimeoutOrNull(METER_TIMEOUT_MS) {
                 captureOne(s, stillRequest(s, inf, reader, FlashMode.OFF, null), {}) { r, img -> rawKey(inf, r, img, meter) }
             }
@@ -3054,6 +3120,9 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
          */
         const val FOCUS_SIZE = 0.05f
 
+
+        /** JPEG quality asked of a lens without RAW ([jpegStill]): the develop starts from it, so as little loss as possible. */
+        private const val JPEG_STILL_QUALITY: Byte = 100
 
         /** How long [meterRaw] waits for its frame (a low-light still frame plus the pipeline, with room to spare). */
         private const val METER_TIMEOUT_MS = 2_000L

@@ -49,6 +49,7 @@ final class CameraController: NSObject, @unchecked Sendable {
     }
 
     struct CaptureResult {
+        /** The DNG, or the phone's JPEG on a lens without RAW (shootsJpeg). */
         let dng: Data
         let iso: Float
         /** Exposure duration in seconds at the shutter (0 = unknown, falls back to DNG EXIF). */
@@ -177,6 +178,14 @@ final class CameraController: NSObject, @unchecked Sendable {
 
     static var lensesWithoutRaw: Set<String> { Set(UserDefaults.standard.stringArray(forKey: noRawKey) ?? []) }
 
+    /**
+     * The current lens has no raw format and shoots the phone's JPEG instead (Settings › Cameras without RAW, see
+     * start's nonRaw): one frame at AE's exposure, developed like a JPEG in Auto. Set by start.
+     */
+    var shootsJpeg: Bool { stateLock.withLock { jpegOnly } }
+    /** Guarded by stateLock; written on the queue. */
+    private var jpegOnly = false
+
     /** Remembers that [lens] has no raw format. Never the back wide camera, which every iPhone records raw on. */
     static func markWithoutRaw(_ lens: Info) {
         guard lens.isFront || lens.label != "W" else { return }
@@ -241,12 +250,15 @@ final class CameraController: NSObject, @unchecked Sendable {
     /** The raw stills' full upright size for the current lens (sizes grain like the final), set by [start]. */
     private(set) var rawSize = CGSize(width: 3024, height: 4032)
 
-    /** Lenses with a raw format, per side, in UW, W, T order. */
-    static func lenses(front: Bool) -> [Info] {
+    /**
+     * Lenses with a raw format, per side, in UW, W, T order. [nonRaw] (Settings › Cameras without RAW): those found
+     * to have none are listed too; they shoot JPEG.
+     */
+    static func lenses(front: Bool, nonRaw: Bool = false) -> [Info] {
         let types: [AVCaptureDevice.DeviceType] = front
             ? [.builtInWideAngleCamera]
             : [.builtInUltraWideCamera, .builtInWideAngleCamera, .builtInTelephotoCamera]
-        let withoutRaw = lensesWithoutRaw
+        let withoutRaw = nonRaw ? Set<String>() : lensesWithoutRaw
         let devices = AVCaptureDevice.DiscoverySession(deviceTypes: types, mediaType: .video,
                                                       position: front ? .front : .back).devices
             .filter { !withoutRaw.contains($0.uniqueID) }
@@ -286,8 +298,11 @@ final class CameraController: NSObject, @unchecked Sendable {
         }
     }
 
-    /** Starts (or switches to) [lens], recording [format] (falling back to the other raw format, then failing). */
-    func start(_ lens: Info, format: RawFormat, video: Bool = false) async throws -> RawFormat {
+    /**
+     * Starts (or switches to) [lens], recording [format] (falling back to the other raw format, then failing; with
+     * [nonRaw], a lens without any raw format shoots JPEG instead: shootsJpeg).
+     */
+    func start(_ lens: Info, format: RawFormat, video: Bool = false, nonRaw: Bool = false) async throws -> RawFormat {
         try await withCheckedThrowingContinuation { (c: CheckedContinuation<RawFormat, Error>) in
             queue.async {
                 do {
@@ -298,7 +313,12 @@ final class CameraController: NSObject, @unchecked Sendable {
                     } catch let failure as Failure where failure.noRaw {
                         // Once more, with the session's configuration committed: the photo output lists its raw
                         // formats only once it is part of a committed session, which on the first start it isn't yet.
-                        used = try self.configure(lens, format)
+                        do {
+                            used = try self.configure(lens, format)
+                        } catch let again as Failure where again.noRaw && nonRaw {
+                            // Really none (Settings › Cameras without RAW): the phone's JPEG.
+                            used = try self.configure(lens, format, jpeg: true)
+                        }
                     }
                     // After the commit: it rebuilds the connections for a new input, dropping their settings
                     // (the selfie camera came out sideways and stretched).
@@ -314,7 +334,8 @@ final class CameraController: NSObject, @unchecked Sendable {
         }
     }
 
-    private func configure(_ lens: Info, _ format: RawFormat) throws -> RawFormat {
+    /** [jpeg]: the lens has no raw format; shoot the phone's JPEG (shootsJpeg). */
+    private func configure(_ lens: Info, _ format: RawFormat, jpeg: Bool = false) throws -> RawFormat {
         guard let device = AVCaptureDevice(uniqueID: lens.deviceId) else { throw Failure(message: "camera not found") }
         session.beginConfiguration()
         defer { session.commitConfiguration() }
@@ -354,6 +375,7 @@ final class CameraController: NSObject, @unchecked Sendable {
         manual = nil
         stateLock.withLock {
             state.compensationEv = 0
+            jpegOnly = false
         }
         clearExposureBias(device)
         applyExposureLock(device)
@@ -380,9 +402,15 @@ final class CameraController: NSObject, @unchecked Sendable {
             photoOutput.isAppleProRAWEnabled = true
             rawType = photoOutput.availableRawPhotoPixelFormatTypes.first { AVCapturePhotoOutput.isAppleProRAWPixelFormat($0) }
         }
-        guard let rawType else { throw Failure(message: "this camera has no RAW", noRaw: true) }
-        used = AVCapturePhotoOutput.isAppleProRAWPixelFormat(rawType) ? .proRaw : .bayer
-        if used == .bayer && photoOutput.isAppleProRAWEnabled { photoOutput.isAppleProRAWEnabled = false }
+        if let rawType {
+            used = AVCapturePhotoOutput.isAppleProRAWPixelFormat(rawType) ? .proRaw : .bayer
+            if used == .bayer && photoOutput.isAppleProRAWEnabled { photoOutput.isAppleProRAWEnabled = false }
+        } else if jpeg && photoOutput.availablePhotoCodecTypes.contains(.jpeg) {
+            if photoOutput.isAppleProRAWEnabled { photoOutput.isAppleProRAWEnabled = false }
+            stateLock.withLock { jpegOnly = true }
+        } else {
+            throw Failure(message: "this camera has no RAW", noRaw: true)
+        }
         // 12 MP stills in both formats (see RawFormat.proRaw); Bayer raws on the 48 MP sensors come binned anyway.
         if let largest = device.activeFormat.supportedMaxPhotoDimensions.max(by: { $0.width * $0.height < $1.width * $1.height }) {
             photoOutput.maxPhotoDimensions = device.activeFormat.supportedMaxPhotoDimensions
@@ -395,7 +423,7 @@ final class CameraController: NSObject, @unchecked Sendable {
         }
         current = lens
         logNextFrame = true
-        Self.log.notice("camera \(lens.label, privacy: .public) (\(device.localizedName, privacy: .public)): \(used.rawValue, privacy: .public), raw \(Int(self.rawSize.width))x\(Int(self.rawSize.height))")
+        Self.log.notice("camera \(lens.label, privacy: .public) (\(device.localizedName, privacy: .public)): \(self.rawType == nil ? "JPEG" : used.rawValue, privacy: .public), raw \(Int(self.rawSize.width))x\(Int(self.rawSize.height))")
         return used
     }
 
@@ -678,12 +706,14 @@ final class CameraController: NSObject, @unchecked Sendable {
                     exposureEv: Float = 0, onShutter: @escaping @Sendable () -> Void) async throws -> CaptureResult {
         try await withCheckedThrowingContinuation { (c: CheckedContinuation<CaptureResult, Error>) in
             queue.async {
-                guard self.rawType != nil else {
+                let jpeg = self.shootsJpeg
+                guard self.rawType != nil || jpeg else {
                     c.resume(throwing: Failure(message: "camera not ready"))
                     return
                 }
-                // A shot in flight still holds a manual exposure: this one goes through it too (at its own EV).
-                if (exposureEv != 0 || self.manual != nil) && flash == .off {
+                // A shot in flight still holds a manual exposure: this one goes through it too (at its own EV). A JPEG
+                // lens keeps AE's exposure; the develop adds the Exposure setting.
+                if (exposureEv != 0 || self.manual != nil) && flash == .off && !jpeg {
                     self.beginManualExposure(ev: exposureEv) { applied in
                         self.shoot(flash: flash, shutterSound: shutterSound, deviceDegrees: deviceDegrees, gps: gps,
                                    manualEv: applied, onShutter: onShutter, c)
@@ -702,12 +732,19 @@ final class CameraController: NSObject, @unchecked Sendable {
      */
     private func shoot(flash: FlashMode, shutterSound: Bool, deviceDegrees: Int, gps: [String: Any]?, manualEv: Float?,
                        onShutter: @escaping @Sendable () -> Void, _ c: CheckedContinuation<CaptureResult, Error>) {
-        guard let rawType = self.rawType else {
+        let jpeg = self.shootsJpeg
+        let settings: AVCapturePhotoSettings
+        if let rawType = self.rawType {
+            settings = AVCapturePhotoSettings(rawPixelFormatType: rawType)
+        } else if jpeg {
+            // A lens without RAW: the phone's own processed photo, as JPEG (decoded by our own JPEG reader, as Auto's).
+            settings = AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.jpeg])
+            settings.photoQualityPrioritization = self.photoOutput.maxPhotoQualityPrioritization
+        } else {
             if manualEv != nil { self.endManualExposure() }
             c.resume(throwing: Failure(message: "camera not ready"))
             return
         }
-        let settings = AVCapturePhotoSettings(rawPixelFormatType: rawType)
         settings.maxPhotoDimensions = self.photoOutput.maxPhotoDimensions
         if self.current?.hasFlash == true, self.photoOutput.supportedFlashModes.contains(.on) {
             settings.flashMode = flash == .on ? .on : .off
@@ -732,7 +769,7 @@ final class CameraController: NSObject, @unchecked Sendable {
         let rawDur = self.input?.device.exposureDuration.seconds ?? 0
         let exposureSeconds: Float = rawDur.isFinite && rawDur > 0 ? Float(rawDur) : 0
         let compensation = manualEv ?? 0
-        let delegate = PhotoDelegate(gps: gps, onShutter: onShutter) { [weak self] result in
+        let delegate = PhotoDelegate(gps: gps, processed: jpeg, onShutter: onShutter) { [weak self] result in
             self?.queue.async {
                 self?.captures[settings.uniqueID] = nil
                 if manualEv != nil { self?.endManualExposure() }
@@ -757,15 +794,18 @@ final class CameraController: NSObject, @unchecked Sendable {
         }
     }
 
-    /** One still: the DNG data, or why it failed. */
+    /** One still: the DNG data (or, [processed], the JPEG of a lens without RAW), or why it failed. */
     private final class PhotoDelegate: NSObject, AVCapturePhotoCaptureDelegate, AVCapturePhotoFileDataRepresentationCustomizer {
         private let gps: [String: Any]?
+        private let processed: Bool
         private let onShutter: @Sendable () -> Void
         private let done: (Result<Data, Error>) -> Void
         private var data: Data?
 
-        init(gps: [String: Any]?, onShutter: @escaping @Sendable () -> Void, done: @escaping (Result<Data, Error>) -> Void) {
+        init(gps: [String: Any]?, processed: Bool = false, onShutter: @escaping @Sendable () -> Void,
+             done: @escaping (Result<Data, Error>) -> Void) {
             self.gps = gps
+            self.processed = processed
             self.onShutter = onShutter
             self.done = done
         }
@@ -783,7 +823,9 @@ final class CameraController: NSObject, @unchecked Sendable {
         }
 
         func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {
-            if photo.isRawPhoto { data = gps == nil ? photo.fileDataRepresentation() : photo.fileDataRepresentation(with: self) }
+            if photo.isRawPhoto || processed {
+                data = gps == nil ? photo.fileDataRepresentation() : photo.fileDataRepresentation(with: self)
+            }
         }
 
         func photoOutput(_ output: AVCapturePhotoOutput, didFinishCaptureFor resolvedSettings: AVCaptureResolvedPhotoSettings,

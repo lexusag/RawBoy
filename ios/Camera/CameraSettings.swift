@@ -102,6 +102,12 @@ struct CameraSettings: Equatable {
     /** Save photos at smallLongSide px on the long side instead of full size. */
     var smallExport = true
     /**
+     * List the cameras that give no raw (an iPhone 11 Pro's ultra-wide and selfie cameras) as well: they shoot the
+     * phone's own JPEG, developed like a JPEG in Auto (lower quality than a raw). Off by default: those cameras stay
+     * hidden. Port of Android's CameraSettings.nonRawLenses.
+     */
+    var nonRawLenses = false
+    /**
      * Keep the camera (facing, lens), look and sliders between launches. Off: each launch starts on the back
      * W lens with the default look and sliders. Output settings and calibration are always kept.
      */
@@ -284,6 +290,7 @@ enum CameraSettingsStore {
         s.rawWithJpeg = d.object(forKey: "camera.rawWithJpeg") as? Bool ?? def.rawWithJpeg
         s.rawPreview = d.string(forKey: "camera.rawPreview").flatMap(RawPreview.init(rawValue:)) ?? def.rawPreview
         s.smallExport = d.object(forKey: "camera.smallExport") as? Bool ?? def.smallExport
+        s.nonRawLenses = d.object(forKey: "camera.nonRawLenses") as? Bool ?? def.nonRawLenses
         s.rememberLast = d.bool(forKey: "camera.rememberLast")
         s.showHistogram = d.object(forKey: "camera.showHistogram") as? Bool ?? def.showHistogram
         s.showGrid = d.object(forKey: "camera.showGrid") as? Bool ?? def.showGrid
@@ -357,6 +364,7 @@ enum CameraSettingsStore {
         d.set(s.rawWithJpeg, forKey: "camera.rawWithJpeg")
         d.set(s.rawPreview.rawValue, forKey: "camera.rawPreview")
         d.set(s.smallExport, forKey: "camera.smallExport")
+        d.set(s.nonRawLenses, forKey: "camera.nonRawLenses")
         d.set(s.rememberLast, forKey: "camera.rememberLast")
         d.set(s.showHistogram, forKey: "camera.showHistogram")
         d.set(s.showGrid, forKey: "camera.showGrid")

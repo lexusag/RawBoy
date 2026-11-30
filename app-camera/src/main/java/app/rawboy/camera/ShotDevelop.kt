@@ -60,6 +60,19 @@ internal object ShotDevelop {
         return (lift * (1f - t * t * (3f - 2f * t))).roundToInt().toFloat()
     }
 
+    /**
+     * A lens without RAW ([app.rawboy.camera.capture.CameraController.Info.raw] false): the shot is the phone's JPEG
+     * taken back to light ([DevelopParams.displaySource], as Auto opens a JPEG). The phone already exposed, toned,
+     * denoised and sharpened it, so it gets the look alone: [autoBase]'s denoise and sharpening (none), not the LUT
+     * looks' noise floors, and no ISP look on top of the ISP's own.
+     */
+    fun lookedDisplaySource(settings: CameraSettings, autoBase: DevelopParams, hasFace: Boolean, platform: CameraPlatform): DevelopParams =
+        settings.develop(autoBase, hasFace, platform.noise).copy(
+            denoise = autoBase.denoise,
+            colorDenoise = autoBase.colorDenoise,
+            sharpening = autoBase.sharpening,
+        )
+
     /** The shot's develop before the high-ISO and backlight floors: the look on [autoBase], then the ISP look. */
     fun looked(settings: CameraSettings, autoBase: DevelopParams, hasFace: Boolean, platform: CameraPlatform): DevelopParams =
         withIspLook(settings.develop(autoBase, hasFace, platform.noise), platform.still)
