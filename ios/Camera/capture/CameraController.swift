@@ -636,12 +636,16 @@ final class CameraController: NSObject, @unchecked Sendable {
                     device.focusPointOfInterest = point
                 }
                 // Faces would pull focus away from the tapped point (iOS 15.4+); back to automatic on release.
-                device.automaticallyAdjustsFaceDrivenAutoFocusEnabled = false
-                device.isFaceDrivenAutoFocusEnabled = false
+                // Only on a lens that focuses: fixed-focus ones (iPhone 12 Pro's ultra-wide and selfie, listed under
+                // Settings › Cameras without RAW) raise an exception for these, which crashed the app on a tap.
+                if Self.canFocus(device) {
+                    device.automaticallyAdjustsFaceDrivenAutoFocusEnabled = false
+                    device.isFaceDrivenAutoFocusEnabled = false
+                }
                 // Setting the mode is also what applies a new point or rectangle of interest.
                 let mode: AVCaptureDevice.FocusMode = follow ? .continuousAutoFocus : .autoFocus
                 if device.isFocusModeSupported(mode) { device.focusMode = mode }
-                if device.isExposurePointOfInterestSupported, !self.exposureLocked {
+                if device.isExposurePointOfInterestSupported, device.isExposureModeSupported(.continuousAutoExposure), !self.exposureLocked {
                     device.exposurePointOfInterest = meter ? point : CGPoint(x: 0.5, y: 0.5)
                     device.exposureMode = .continuousAutoExposure
                 }
@@ -671,6 +675,11 @@ final class CameraController: NSObject, @unchecked Sendable {
         max(Double(rect.width) * landscapeAspect(device), Double(rect.height))
     }
 
+    /** Whether the lens can focus at all (a fixed-focus lens offers only `.locked`). */
+    private static func canFocus(_ device: AVCaptureDevice) -> Bool {
+        device.isFocusModeSupported(.autoFocus) || device.isFocusModeSupported(.continuousAutoFocus)
+    }
+
     /** Long side over short side of the device's frames. */
     private static func landscapeAspect(_ device: AVCaptureDevice) -> Double {
         let d = CMVideoFormatDescriptionGetDimensions(device.activeFormat.formatDescription)
@@ -685,7 +694,7 @@ final class CameraController: NSObject, @unchecked Sendable {
                 let centre = CGPoint(x: 0.5, y: 0.5)
                 // Also resets a focus rectangle to the default one around the centre.
                 if device.isFocusPointOfInterestSupported { device.focusPointOfInterest = centre }
-                device.automaticallyAdjustsFaceDrivenAutoFocusEnabled = true
+                if Self.canFocus(device) { device.automaticallyAdjustsFaceDrivenAutoFocusEnabled = true }
                 if device.isExposurePointOfInterestSupported, !self.exposureLocked { device.exposurePointOfInterest = centre }
                 if device.isFocusModeSupported(.continuousAutoFocus) { device.focusMode = .continuousAutoFocus }
                 device.unlockForConfiguration()
