@@ -152,6 +152,8 @@ struct CameraSettings: Equatable {
     var videoStabilization = true
     /** Look for QR codes in the viewfinder and offer to open them, as the system camera does. */
     var scanQr = true
+    /** The shutter never waits for the previous photo: responsive capture where the iPhone supports it. */
+    var instantCapture = true
     /** Film grain on the viewfinder and the saved photos; off = a clean picture (no look's grain, Film's included). */
     var grain = true
     /** Add one random procedural film light leak (edge burn, blob, sprocket holes, rebate glow, flare, start of roll) to saved JPEGs. */
@@ -320,6 +322,7 @@ enum CameraSettingsStore {
         s.frameColorAuto = d.object(forKey: "camera.frameColorAuto") as? Bool ?? def.frameColorAuto
         s.shutterSound = d.object(forKey: "camera.shutterSound") as? Bool ?? def.shutterSound
         s.scanQr = d.object(forKey: "camera.scanQr") as? Bool ?? def.scanQr
+        s.instantCapture = d.object(forKey: "camera.instantCapture") as? Bool ?? def.instantCapture
         s.videoQuality = d.string(forKey: "camera.videoQuality").flatMap(VideoQuality.init(rawValue:)) ?? def.videoQuality
         s.videoStabilization = d.object(forKey: "camera.videoStabilization") as? Bool ?? def.videoStabilization
         s.grain = d.object(forKey: "camera.grain") as? Bool ?? def.grain
@@ -394,6 +397,7 @@ enum CameraSettingsStore {
         d.set(s.frameColorAuto, forKey: "camera.frameColorAuto")
         d.set(s.shutterSound, forKey: "camera.shutterSound")
         d.set(s.scanQr, forKey: "camera.scanQr")
+        d.set(s.instantCapture, forKey: "camera.instantCapture")
         d.set(s.videoQuality.rawValue, forKey: "camera.videoQuality")
         d.set(s.videoStabilization, forKey: "camera.videoStabilization")
         d.set(s.grain, forKey: "camera.grain")
