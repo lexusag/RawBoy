@@ -147,7 +147,7 @@ enum VideoFormatSelection {
         }
         guard !matching.isEmpty else { return nil }
 
-        // Rank descending: higher tuple wins.
+        // Rank descending: higher FormatRank wins.
         let best = matching.max { a, b in
             rank(a, tier: tier, wantStabilization: wantStabilization)
                 < rank(b, tier: tier, wantStabilization: wantStabilization)
@@ -166,11 +166,18 @@ enum VideoFormatSelection {
         )
     }
 
+    private struct FormatRank: Comparable {
+        let fields: [Int]
+        static func < (lhs: FormatRank, rhs: FormatRank) -> Bool {
+            lhs.fields.lexicographicallyPrecedes(rhs.fields)
+        }
+    }
+
     private static func rank(
         _ c: VideoFormatCandidate,
         tier: VideoTier,
         wantStabilization: Bool
-    ) -> (Int, Int, Int, Int, Int, Int, Int) {
+    ) -> FormatRank {
         let fpsScore = c.supportsTargetFps ? 1 : 0
         let aspectScore = c.isSixteenByNine ? 1 : 0
         let stabScore = (!wantStabilization || c.supportsStabilization) ? 1 : 0
@@ -181,7 +188,7 @@ enum VideoFormatSelection {
         let gamutScore = (tier == .sdr && c.colorSpaces.contains(.p3D65)) ? 1 : 0
         // Prefer non-binned sensor readout when resolution & capabilities tie.
         let binnedScore = c.isBinned ? 0 : 1
-        return (fpsScore, aspectScore, stabScore, exact1080, sizePenalty, gamutScore, binnedScore)
+        return FormatRank(fields: [fpsScore, aspectScore, stabScore, exact1080, sizePenalty, gamutScore, binnedScore])
     }
 }
 
