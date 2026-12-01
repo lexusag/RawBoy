@@ -1134,6 +1134,11 @@ private struct SettingsSheet: View {
                         Binding(get: { vm.settings.scanQr }, set: vm.setScanQr))
                 }
                 Section("Video") {
+                    Picker("Frame rate", selection: Binding(get: { vm.settings.videoFrameRate }, set: vm.setVideoFrameRate)) {
+                        ForEach(VideoFrameRate.allCases, id: \.self) { rate in
+                            Text(rate.label).tag(rate)
+                        }
+                    }
                     Picker("Video quality", selection: Binding(get: { vm.settings.videoQuality }, set: vm.setVideoQuality)) {
                         ForEach(VideoQuality.allCases, id: \.self) { q in
                             Text("\(q.label) · \(q.bitrate / 1_000_000) Mbit/s").tag(q)
@@ -1141,6 +1146,18 @@ private struct SettingsSheet: View {
                     }
                     row("Video stabilization", "The camera's own: crops the picture a little, only in video mode",
                         Binding(get: { vm.settings.videoStabilization }, set: vm.setVideoStabilization))
+                    #if DEBUG
+                    Picker("Capture tier (Debug)", selection: Binding(get: { vm.settings.videoTierPreference }, set: vm.setVideoTierPreference)) {
+                        ForEach(VideoTierPreference.allCases, id: \.self) { pref in
+                            Text(pref.label).tag(pref)
+                        }
+                    }
+                    if !vm.activeVideoSummary.isEmpty {
+                        Text("Active: \(vm.activeVideoSummary)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    #endif
                 }
                 Section("Viewfinder") {
                     row("Grid", nil, Binding(get: { vm.settings.showGrid }, set: vm.setShowGrid))

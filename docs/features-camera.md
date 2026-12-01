@@ -33,7 +33,7 @@ lenses, burst merge), iOS drives AVFoundation (**ProRAW at 12 MP by default**, o
 | **AE/WB LOCK** (exposure + white balance lock in photo and video modes, independent of focus lock) | 1.10.7 (video AE); unreleased (WB + photo mode) | ✓ | ✓ | Locks camera AE + AWB (`CONTROL_AE_LOCK` + `CONTROL_AWB_LOCK` on Android; `exposureMode` + `whiteBalanceMode` `.locked` on iOS) and holds the live/shot develop exposure so recomposing does not re-meter it |
 | **Track the subject after a tap** (off by default) | 1.6.0 | ✓ | ✓ | `PatternTracker` shared; iOS untested on the phone when added |
 | Brightness slider that also sets exposure compensation | 1.6.2 | — | — | Brightness holds in low light: 1.7.3; replaced by Exposure (below) on both |
-| **Exposure** slider as in P mode: −3..+3 EV in thirds, AE meters at 0, the viewfinder adds it in the develop, stills (and bursts) exposed by hand along a program line (time to 1/30 s, ISO, time to the still limit; flicker-safe), the rest digital | unreleased | ✓ | ✓ | `ExposureProgram` (iOS: `setExposureModeCustom` per still, no bursts); ring-buffer, flash, long exposure and video frames: develop only |
+| **Exposure** slider as in P mode: −3..+3 EV in thirds, AE meters at 0, the viewfinder adds it in the develop, stills (and bursts) exposed by hand along a program line (time to 1/30 s, ISO, time to the still limit; flicker-safe), the rest digital | unreleased | ✓ | ✓ | `ExposureProgram` (iOS: `setExposureModeCustom` per still, no bursts; iOS video uses hardware `exposureTargetBias`); Android ring-buffer, flash, long exposure and video frames: develop only |
 | Shutter speed and ISO readout over the viewfinder (Settings, off by default; always in Street mode) | unreleased | ✓ | ✓ | Shows the program's exposure for the next photo |
 | Warmth slider | ≤1.1.1 | ✓ | ✓ | Becomes the filter in B&W mode |
 | Look strength | ≤1.1.1 | ✓ (in Settings since 1.14.8) | ✓ | |
@@ -41,8 +41,8 @@ lenses, burst merge), iOS drives AVFoundation (**ProRAW at 12 MP by default**, o
 | Selfie flash (screen flash with a lit frame) | 1.10.0 | ✓ | — | |
 | Self-timer (2 / 5 / 10 s), experimental | 1.14.3 | ✓ | — | Behind Settings › Experimental |
 | Long exposure (5–60 s), experimental | 1.14.3 | ✓ | — | Gathers light in dark scenes 1.14.5 |
-| **Video** (PHOTO / VIDEO pill; HEVC; look baked in; AE/WB LOCK; quality Low / Optimal / High) | 1.10.1 prototype; 1.14.7 not experimental | ✓ | ✓ | HEVC 1.10.3; stabilization 1.10.5 / 1.10.7; AE lock 1.10.7 (extended with WB lock and photo mode). iOS ported 2026-11-22 (1080p30 HEVC, AAC stereo where offered, saved to Photos › RawBoy Camera; the camera's own stabilization; not compiled or tried on a phone yet) |
-| Video: flat video for grading (Apple Log) | 1.10.8 | ✓ | — | Not planned for iOS |
+| **Video** (PHOTO / VIDEO pill; HEVC; look baked in; AE/WB LOCK; quality Low / Optimal / High) | 1.10.1 prototype; 1.14.7 not experimental | ✓ | ✓ | Android: 1080p30 HEVC (8 / 16 / 24 Mbit/s), OIS toggle. iOS: tiered 10-bit Apple Log (Pro) → 10-bit HLG BT.2020 (iPhone 12+) → SDR DisplayInverse (P3/sRGB), 24 or 30 fps, 10-bit HEVC Main10 BT.709 (12 / 22 / 35 Mbit/s), camera-driven single-pass GPU pipeline, real-camera develop (no AutoTone pumping, hardware AE bias, decoupled grain), AAC stereo where offered |
+| Video: flat video for grading (Apple Log) | 1.10.8 | ✓ | — | Not planned for iOS (iOS grades Apple Log live into 10-bit HEVC) |
 | Volume buttons take a photo | ≤1.1.1 | ✓ | ✓ volume + Camera Control click | Launching from Camera Control would need a LockedCameraCapture extension: not done |
 | Shutter sound (optional) | 1.3.0 | ✓ | ✓ 1.4.7 | iOS 18: `isShutterSoundSuppressionEnabled`; always on where the law requires |
 | Level and Grid options | 1.10.0 | ✓ | ✓ | Level follows the horizon 1.15.12, moves smoothly 1.15.1 |
@@ -116,7 +116,7 @@ Random light leak and video recording are no longer on this list (ported 2026-11
 
 ## Other platform gaps worth knowing
 
-- iOS-only in Camera: ProRAW as the default raw and the Camera Control click.
+- iOS-only in Camera: ProRAW as the default raw, Camera Control click, and tiered 10-bit Apple Log / HLG live-graded video at 24/30 fps encoded as 10-bit HEVC Main10.
 - Android has no Lensfun port (Pro on web, Desktop and iOS have it) and no `healStroke` JNI binding (healing brush on web and Desktop).
 - Android's Pro light leak overlay has no outline dots (web, iOS and Desktop do). Camera's random leaks are not shown in the viewfinder on either platform.
 - There is no web or Desktop camera (see top).
@@ -127,4 +127,4 @@ Random light leak and video recording are no longer on this list (ported 2026-11
   tried and not adopted; the next step noted is a same-scene Pixel vs iPhone comparison.
 - iOS lacks the Pixel workarounds (YUV matrix, tone curve, extra black, manual flash exposure); the iPhone's own flash AE is used.
 - Subject tracking and focus-lock changes were marked "untested on the phones when added".
-- Video: no 4K, no log capture beyond "flat" (Android only); see `docs/video.md` for the staged plan. iOS video is untried: stabilization may not be offered on the photo preset's format (the log line `video stabilization:` shows what the camera reports).
+- Video: Android has 4K experimental and flat Apple Log; iOS now captures 10-bit Apple Log / HLG graded live to 10-bit HEVC at 1080p 24/30 fps (pending on-device check on iPhone 17 Pro Max).

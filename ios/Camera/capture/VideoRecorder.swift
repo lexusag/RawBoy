@@ -3,11 +3,12 @@ import CoreMedia
 import Foundation
 import os
 import RawBoyEngine
+import VideoToolbox
 
 /**
- * One video file: the viewfinder's developed frames ([sink], drawn by the renderer) as HEVC (H.264 where HEVC isn't
- * offered) plus the microphone's AAC, written to a temporary MP4 by AVAssetWriter. The picture already carries the
- * look; nothing here knows about colour except that the frames are tagged BT.709. Port of Android's VideoRecorder.
+ * One video file: the developed frames ([sink], rendered once per camera frame on the GPU) encoded as 10-bit HEVC
+ * Main10 where supported (falling back to 8-bit HEVC, then H.264) plus the microphone's AAC, written to a temporary
+ * MP4 by AVAssetWriter. Output frames are tagged BT.709.
  *
  * Time: video frames carry the camera's presentation time and the audio comes from the same capture session's clock,
  * so the writer's session starts at the first video frame and audio before it is dropped.
@@ -26,6 +27,11 @@ final class VideoRecorder: @unchecked Sendable {
     let url: URL
     /** The file's name without extension (`VID_<date>_<time>-camera`). */
     let name: String
+    /** True when encoding 10-bit HEVC Main10 from `x420` buffers, false for 8-bit BGRA. */
+    let isTenBit: Bool
+    /** Human-readable codec summary for logs (`HEVC 10-bit`, `HEVC 8-bit`, `H.264 8-bit`). */
+    let codecLabel: String
+    let fps: Int
     private let writer: AVAssetWriter
     private let videoInput: AVAssetWriterInput
     private let adaptor: AVAssetWriterInputPixelBufferAdaptor
@@ -48,28 +54,35 @@ final class VideoRecorder: @unchecked Sendable {
     /**
      * [degrees] is the phone's rotation (clockwise from portrait) when recording starts: frames are rotated upright on
      * the GPU into portrait 1080 x 1920 or landscape 1920 x 1080 so the file carries upright pixels with an identity
-     * transform. [bitrate] in bit/s (VideoQuality). [audioSettings]: the microphone output's recommended writer
-     * settings, or nil for a silent video.
+     * transform. [bitrate] in bit/s (VideoQuality). [fps]: 24 or 30. [preferTenBit]: tries HEVC Main10 (`x420`) first.
+     * [audioSettings]: the microphone output's recommended writer settings, or nil for a silent video.
      */
-    init(name: String, bitrate: Int, degrees: Int, audioSettings: [String: Any]?) throws {
+    init(name: String, bitrate: Int, fps: Int = 30, degrees: Int, preferTenBit: Bool = true,
+         audioSettings: [String: Any]?) throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("RawBoyVideo", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         url = folder.appendingPathComponent(name + ".mp4")
         try? FileManager.default.removeItem(at: url)
         self.name = name
+        self.fps = fps
         let turns = CameraOrientation.videoTurns(deviceDegrees: degrees)
         let (width, height) = CameraOrientation.videoSize(turns: turns, long: Self.size.long, short: Self.size.short)
-        sink = VideoSink(width: width, height: height, turns: turns)
         writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
 
-        func settings(_ codec: AVVideoCodecType) -> [String: Any] {
+        func settings(_ codec: AVVideoCodecType, tenBit: Bool) -> [String: Any] {
             var compression: [String: Any] = [
                 AVVideoAverageBitRateKey: bitrate,
-                AVVideoExpectedSourceFrameRateKey: 30,
-                AVVideoMaxKeyFrameIntervalKey: 60,
-                AVVideoAllowFrameReorderingKey: true,
+                AVVideoExpectedSourceFrameRateKey: fps,
+                AVVideoMaxKeyFrameIntervalKey: fps * 2,
+                // Real-time recording: disabling B-frame reordering prevents VideoToolbox from hoarding input
+                // buffers in flight and starving the pixel buffer pool.
+                AVVideoAllowFrameReorderingKey: false,
             ]
-            if codec == .h264 { compression[AVVideoProfileLevelKey] = AVVideoProfileLevelH264HighAutoLevel }
+            if codec == .hevc && tenBit {
+                compression[AVVideoProfileLevelKey] = kVTProfileLevel_HEVC_Main10_AutoLevel as String
+            } else if codec == .h264 {
+                compression[AVVideoProfileLevelKey] = AVVideoProfileLevelH264HighAutoLevel
+            }
             return [
                 AVVideoCodecKey: codec,
                 AVVideoWidthKey: width,
@@ -82,15 +95,33 @@ final class VideoRecorder: @unchecked Sendable {
                 AVVideoCompressionPropertiesKey: compression,
             ]
         }
-        let hevc = settings(.hevc)
-        let chosen = writer.canApply(outputSettings: hevc, forMediaType: .video) ? hevc : settings(.h264)
+
+        let hevc10 = settings(.hevc, tenBit: true)
+        let hevc8 = settings(.hevc, tenBit: false)
+        let h264 = settings(.h264, tenBit: false)
+        let chosen: [String: Any]
+        if preferTenBit, writer.canApply(outputSettings: hevc10, forMediaType: .video) {
+            chosen = hevc10
+            isTenBit = true
+            codecLabel = "HEVC 10-bit"
+        } else if writer.canApply(outputSettings: hevc8, forMediaType: .video) {
+            chosen = hevc8
+            isTenBit = false
+            codecLabel = "HEVC 8-bit"
+        } else {
+            chosen = h264
+            isTenBit = false
+            codecLabel = "H.264 8-bit"
+        }
+
+        sink = VideoSink(width: width, height: height, turns: turns, tenBit: isTenBit)
         videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: chosen)
         videoInput.expectsMediaDataInRealTime = true
         videoInput.transform = .identity
         adaptor = AVAssetWriterInputPixelBufferAdaptor(
             assetWriterInput: videoInput,
             sourcePixelBufferAttributes: [
-                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+                kCVPixelBufferPixelFormatTypeKey as String: sink.pixelFormat,
                 kCVPixelBufferWidthKey as String: width,
                 kCVPixelBufferHeightKey as String: height,
             ])
@@ -113,7 +144,7 @@ final class VideoRecorder: @unchecked Sendable {
             throw Failure(message: writer.error?.localizedDescription ?? "the file can't be written")
         }
         sink.onFrame = { [weak self] buffer, time in self?.appendVideo(buffer, time) }
-        Self.log.notice("recording \(name): \(width)x\(height) turns \(turns), status \(self.writer.status.rawValue), audio \(self.audioInput != nil), \(bitrate / 1_000_000) Mbit/s")
+        Self.log.notice("recording \(name, privacy: .public): \(width)x\(height) @ \(fps) fps, \(self.codecLabel, privacy: .public), turns \(turns), audio \(self.audioInput != nil), \(bitrate / 1_000_000) Mbit/s")
     }
 
     private func appendVideo(_ buffer: CVPixelBuffer, _ time: CMTime) {
@@ -154,11 +185,12 @@ final class VideoRecorder: @unchecked Sendable {
      * Ends the file. Returns its URL, or nil when nothing was recorded (the file is deleted). A recording the writer
      * lost part of through a failure is still finished, and kept when it has frames.
      */
-    func stop() async -> URL? {
+    func stop(gpuDropped: Int = 0, meanGpuMs: Double = 0) async -> URL? {
         let wrote: Bool = lock.withLock {
             stopped = true
             sink.onFrame = nil
-            Self.log.notice("recording ended: \(self.framesWritten) frames written, \(self.sink.framesSent) sent, \(self.sink.framesDropped) dropped (no free buffer), \(self.notReady) skipped (encoder busy), \(self.outOfOrder) out of order")
+            let gpuLine = String(format: "%.1f ms/frame, %d GPU dropped", meanGpuMs, gpuDropped)
+            Self.log.notice("recording ended (\(self.codecLabel, privacy: .public)): \(self.framesWritten) written, \(self.sink.framesSent) sent, \(self.sink.framesDropped) pool dropped, \(self.notReady) encoder busy, \(self.outOfOrder) out of order, GPU \(gpuLine, privacy: .public)")
             return sessionStarted && framesWritten > 0
         }
         guard wrote else {
@@ -172,7 +204,7 @@ final class VideoRecorder: @unchecked Sendable {
         }
         await writer.finishWriting()
         if writer.status == .completed { return url }
-        Self.log.error("video not finished: \(self.writer.error?.localizedDescription ?? "unknown")")
+        Self.log.error("video not finished: \(self.writer.error?.localizedDescription ?? "unknown", privacy: .public)")
         try? FileManager.default.removeItem(at: url)
         return nil
     }

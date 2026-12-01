@@ -52,6 +52,10 @@ final class CameraViewModel: ObservableObject {
     @Published private(set) var focusPoint: CGPoint?
     /** Photo / Video switch; not remembered between starts. */
     @Published private(set) var videoMode = false
+    /** Active video capture tier (Apple Log, 10-bit HLG, or SDR) for the current lens in video mode. */
+    @Published private(set) var activeVideoTier = VideoTier.sdr
+    /** Human-readable active video format summary (tier, resolution, FourCC, fps). */
+    @Published private(set) var activeVideoSummary = ""
     /** Elapsed recording time in whole seconds, nil when not recording. */
     @Published private(set) var recordingSeconds: Int?
     /** Exposure and white balance lock (AE/WB LOCK), available in photo and video modes, separate from focus lock. */
@@ -105,7 +109,7 @@ final class CameraViewModel: ObservableObject {
     /** The phone's position while geotagging is on and the app is in front. */
     private let location = LocationTracker()
 
-    /** The latest analysed viewfinder frame. */
+    /** The latest analysed viewfinder frame (photo mode). */
     private struct Live {
         let base: PreviewImage
         let stats: SceneStats
@@ -115,6 +119,9 @@ final class CameraViewModel: ObservableObject {
         var captureEv: Float = 0
     }
     private var live: Live?
+    /** Smoothed as-shot white balance and latest 512 px copy (for optional histogram) in video mode. */
+    private var videoDefaults = DevelopParams()
+    private var videoBase: PreviewImage?
     private var analysing = false
     private var luts: [String: LutData] = [:]
     private var films: [String: FilmData] = [:]
@@ -286,7 +293,10 @@ final class CameraViewModel: ObservableObject {
                 info = lens
                 flashAvailable = lens.hasFlash
                 controller.setJpegExposure(settings.exposureEv)
+                controller.setVideoExposure(settings.exposureEv)
                 recording = try await controller.start(lens, format: settings.rawFormat, video: videoMode,
+                                                       videoFps: settings.videoFrameRate.rawValue,
+                                                       videoTier: settings.effectiveVideoTier,
                                                        nonRaw: settings.nonRawLenses)
                 guard !Task.isCancelled else { return }
                 if controller.shootsJpeg && !videoMode {
@@ -303,14 +313,51 @@ final class CameraViewModel: ObservableObject {
                 shutterSoundRequired = controller.shutterSoundRequired
                 let size = controller.rawSize
                 aspect = size.width / size.height
-                renderer.frame = ViewfinderRenderer.Frame(fullWidth: Int(size.width), fullHeight: Int(size.height),
-                                                          scale: settings.previewScale,
-                                                          rotation: CameraController.viewfinderRotation,
-                                                          mirror: lens.isFront, toneCurve: true,
-                                                          saturation: Self.frameSaturation,
-                                                          displayP3: controller.framesDisplayP3)
+                if videoMode {
+                    let tier = controller.activeVideoTier
+                    activeVideoTier = tier
+                    activeVideoSummary = controller.activeVideoSummary
+                    let transfer: ViewfinderRenderer.Frame.InputTransfer
+                    let scale: Float
+                    switch tier {
+                    case .appleLog:
+                        transfer = .appleLog
+                        scale = Float(VideoTransferMath.rawUnitScale)
+                    case .hlg:
+                        transfer = .hlg
+                        scale = Float(VideoTransferMath.hlgRawScale)
+                    case .sdr:
+                        transfer = .displayInverse
+                        scale = 1
+                    }
+                    renderer.frame = ViewfinderRenderer.Frame(
+                        fullWidth: Int(size.width), fullHeight: Int(size.height),
+                        scale: scale,
+                        rotation: CameraController.viewfinderRotation,
+                        mirror: lens.isFront,
+                        toneCurve: false,
+                        saturation: 1,
+                        displayP3: tier == .sdr && controller.framesDisplayP3,
+                        transfer: transfer,
+                        videoPipeline: true)
+                    videoDefaults = DevelopParams()
+                    videoBase = nil
+                } else {
+                    activeVideoSummary = ""
+                    renderer.frame = ViewfinderRenderer.Frame(
+                        fullWidth: Int(size.width), fullHeight: Int(size.height),
+                        scale: settings.previewScale,
+                        rotation: CameraController.viewfinderRotation,
+                        mirror: lens.isFront,
+                        toneCurve: true,
+                        saturation: Self.frameSaturation,
+                        displayP3: controller.framesDisplayP3,
+                        transfer: .srgb,
+                        videoPipeline: false)
+                }
                 status = .ready
                 if lens.label != settings.lens { change { $0.lens = lens.label } }
+                if videoMode { publish() }
                 scheduleNeighborPreload()
             } catch let failure as CameraController.Failure where failure.noRaw && info.map({ $0.isFront || $0.label != "W" }) == true {
                 // A lens without any raw format (an iPhone 11 Pro's ultra-wide or selfie camera): leave it out from now on and start
@@ -514,6 +561,7 @@ final class CameraViewModel: ObservableObject {
         endDrag()
         // The live develop belongs to the old lens: start the new one fresh.
         live = nil
+        videoBase = nil
         renderer.params = nil
         clearQr()
         startTask?.cancel()
@@ -523,12 +571,37 @@ final class CameraViewModel: ObservableObject {
 
     // MARK: - Live develop
 
-    /** A small copy of the viewfinder frame: analyse it unless the last one is still running. */
+    /** A small copy of the viewfinder frame: analyse it in photo mode; track WB / optional histogram in video mode. */
     private func onViewfinderBase(_ base: PreviewImage) {
         // The QR detector reports only codes it sees: these few frames a second let a code that left the view go.
         qrSeen(nil)
-        guard !analysing, status == .ready else { return }
-        // The frame's scale follows the lens's calibration.
+        guard status == .ready else { return }
+
+        if videoMode {
+            // Video runs like a real camera: no per-frame AutoTone or SceneRecognition pumping. Keep as-shot white
+            // gently synced for the Warmth dial and feed the optional histogram when enabled.
+            let state = controller.frames
+            var changed = renderer.params == nil
+            if !exposureLocked, let xy = state.whiteXY {
+                let tt = WhiteBalance.tempTintFromXY(xy[0], xy[1])
+                let newTemp = Float(tt[0])
+                let newTint = Float(tt[1])
+                let nextTemp = videoBase == nil ? newTemp : videoDefaults.temperature + 0.2 * (newTemp - videoDefaults.temperature)
+                let nextTint = videoBase == nil ? newTint : videoDefaults.tint + 0.2 * (newTint - videoDefaults.tint)
+                if abs(nextTemp - videoDefaults.temperature) > 5 || abs(nextTint - videoDefaults.tint) > 0.2 {
+                    videoDefaults.temperature = nextTemp
+                    videoDefaults.tint = nextTint
+                    changed = true
+                }
+            }
+            if videoBase == nil { changed = true }
+            videoBase = base
+            if changed || settings.showHistogram { publish() }
+            return
+        }
+
+        guard !analysing else { return }
+        // Photo mode: the frame's scale follows the lens's calibration.
         let scale = settings.previewScale
         if var f = renderer.frame, f.scale != scale {
             f.scale = scale
@@ -557,41 +630,23 @@ final class CameraViewModel: ObservableObject {
             await MainActor.run {
                 guard let self else { return }
                 self.analysing = false
+                // Photo mode ended while analysis was in flight: ignore stale result.
+                guard !self.videoMode else { return }
                 // A new metering area (a tap, a release, a tracked subject hiding) can move the exposure by a stop at
                 // once; the viewfinder eases there over a few updates instead of snapping. A manual exposure's EV isn't
                 // eased (see easedExposure). While AE/WB lock is active, hold the locked exposure without re-metering.
                 var eased = auto
-                var shownCaptureEv = captureEv
                 if self.exposureLocked {
                     let held = self.lockedExposureEv ?? auto.exposure
                     if self.lockedExposureEv == nil { self.lockedExposureEv = held }
                     eased.exposure = held
                 } else {
-                    // Video: the compensation the develop takes back out follows with a lag, else the picture swings up
-                    // and down (video takes no stills, so it is 0 there anyway).
-                    if self.videoMode, let last = self.live {
-                        shownCaptureEv = last.captureEv + 0.3 * (captureEv - last.captureEv)
-                        eased.exposure = auto.exposure + captureEv - shownCaptureEv
-                    }
                     eased.exposure = Self.easedExposure(
                         last: self.live?.auto.exposure, lastCaptureEv: self.live?.captureEv ?? 0,
-                        exposure: eased.exposure, captureEv: shownCaptureEv,
-                        step: self.videoMode ? Self.videoEvStep : Self.maxEvStep)
+                        exposure: eased.exposure, captureEv: captureEv,
+                        step: Self.maxEvStep)
                 }
-                // Video: the auto tone (rounded to whole slider steps) and the as-shot white also glide, else each
-                // 300 ms analysis shows as a jump in gamma or colour.
-                var shownDefaults = defaults
-                if self.videoMode, let last = self.live {
-                    func glide(_ last: Float, _ new: Float, _ step: Float) -> Float { last + min(max(new - last, -step), step) }
-                    eased.highlights = glide(last.auto.highlights, eased.highlights, 1)
-                    eased.shadows = glide(last.auto.shadows, eased.shadows, 1)
-                    eased.contrast = glide(last.auto.contrast, eased.contrast, 1)
-                    if !self.exposureLocked {
-                        shownDefaults.temperature = last.defaults.temperature + 0.2 * (defaults.temperature - last.defaults.temperature)
-                        shownDefaults.tint = last.defaults.tint + 0.2 * (defaults.tint - last.defaults.tint)
-                    }
-                }
-                self.live = Live(base: base, stats: stats, defaults: shownDefaults, auto: eased, captureEv: shownCaptureEv)
+                self.live = Live(base: base, stats: stats, defaults: defaults, auto: eased, captureEv: captureEv)
                 self.updateStillExposure()
                 self.publish()
             }
@@ -603,16 +658,53 @@ final class CameraViewModel: ObservableObject {
 
     /** Viewfinder uniforms for the latest frame and the current controls. */
     private func publish() {
-        guard let l = live, let f = renderer.frame else { return }
+        guard let f = renderer.frame else { return }
         let s = settings
+
+        if videoMode {
+            var asShot = videoDefaults
+            asShot.displaySource = activeVideoTier == .sdr
+            let isFilmLook = s.look.film != nil && !s.monoMode
+            let base = VideoDevelopPolicy.baseParams(
+                tier: activeVideoTier,
+                asShot: asShot,
+                isFilmLook: isFilmLook,
+                appliedHardwareBiasEv: controller.frames.compensationEv)
+            var p = compare ? base : s.develop(base, hasFace: false)
+            if compare { p.exposure = 0 }
+            p.denoise = 0
+            p.colorDenoise = 0
+            p.sharpening = 0
+            p.skinRetouch = 0
+            let params = p
+            let lutId = p.lut
+            let filmId = p.film
+            let grainStrength = VideoDevelopPolicy.grainStrength(tier: activeVideoTier, monoMode: s.monoMode, filmMono: s.filmMono)
+            let histBase = videoBase
+            publishTask?.cancel()
+            publishTask = Task {
+                let lut = await lutId.asyncMap { try? await loadLut($0) } ?? nil
+                let film = await filmId.asyncMap { try? await loadFilm($0) } ?? nil
+                guard !Task.isCancelled else { return }
+                let lens = LensTransform(info: LensInfo.none(width: f.fullWidth, height: f.fullHeight), params: params)
+                let shader = ShaderParams.from(params, asShot: asShot, lut: lut, lens: lens, base: histBase,
+                                               bloomSources: nil, skinMask: nil,
+                                               grainSizeScale: VideoDevelopPolicy.grainSizeScale,
+                                               grainStrength: grainStrength, film: film)
+                renderer.params = shader
+                if let histBase { updateHistogram(shader, histBase) }
+            }
+            return
+        }
+
+        guard let l = live else { return }
         var p = compare ? l.auto : s.develop(l.auto, hasFace: l.stats.hasFace)
         // The camera has already denoised and sharpened the preview stream.
         p.denoise = 0
         p.sharpening = 0
         p.skinRetouch = 0
-        // Video also drops the colour denoise: its coarse stages are many taps per pixel, drawn twice a frame (screen and
-        // file). So does a GPU that can't keep up (ViewfinderQuality, e.g. an iPhone 11): photos keep it.
-        if videoMode || renderer.quality.dropsColorDenoise { p.colorDenoise = 0 }
+        // Drop colour denoise when a GPU can't keep up (ViewfinderQuality, e.g. an iPhone 11): photos keep it.
+        if renderer.quality.dropsColorDenoise { p.colorDenoise = 0 }
         let params = p
         let lutId = p.lut
         let filmId = p.film
@@ -1024,9 +1116,11 @@ final class CameraViewModel: ObservableObject {
             }
         } else if prev.nonRawLenses != next.nonRawLenses {
             relistLenses()
-        } else if prev.lens != next.lens || prev.rawFormat != next.rawFormat {
+        } else if prev.lens != next.lens || prev.rawFormat != next.rawFormat
+            || (videoMode && (prev.videoFrameRate != next.videoFrameRate || prev.effectiveVideoTier != next.effectiveVideoTier)) {
             if let target = lenses.first(where: { $0.label == next.lens }) ?? lenses.first {
-                if target != info || prev.rawFormat != next.rawFormat { switchTo(target) }
+                let videoChanged = videoMode && (prev.videoFrameRate != next.videoFrameRate || prev.effectiveVideoTier != next.effectiveVideoTier)
+                if target != info || prev.rawFormat != next.rawFormat || videoChanged { switchTo(target) }
                 if target.label != next.lens { change { $0.lens = target.label } }
             }
         }
@@ -1130,8 +1224,11 @@ final class CameraViewModel: ObservableObject {
     private func change(_ edit: (inout CameraSettings) -> Void) {
         var s = settings
         edit(&s)
-        // A lens without RAW takes the Exposure as AE's bias (CameraController.setJpegExposure).
-        if s.exposureEv != settings.exposureEv { controller.setJpegExposure(s.exposureEv) }
+        // A lens without RAW and video mode both take Exposure as hardware AE target bias.
+        if s.exposureEv != settings.exposureEv {
+            controller.setJpegExposure(s.exposureEv)
+            controller.setVideoExposure(s.exposureEv)
+        }
         settings = s
         // A slider drag changes settings every frame: save once it rests.
         saveTask?.cancel()
@@ -1156,10 +1253,10 @@ final class CameraViewModel: ObservableObject {
             if on, !audioGranted { audioGranted = await Self.requestMicrophone() }
             microphoneIn = await controller.setVideoMode(on, audio: audioGranted, stabilization: stabilization)
             if on && !microphoneIn { message = "No microphone access: videos will have no sound" }
-            // The camera runs its video format in video mode (it offers stabilization; the photo format doesn't), so it restarts.
+            // Video mode uses an explicit 10-bit Apple Log / HLG / SDR format, so the camera restarts on mode switch.
             if let info { switchTo(info) }
         }
-        publish()  // the video viewfinder drops the colour denoise (see publish)
+        publish()
     }
 
     private static func requestMicrophone() async -> Bool {
@@ -1181,6 +1278,22 @@ final class CameraViewModel: ObservableObject {
         if recorder == nil { change { $0.videoQuality = quality } }
     }
 
+    /** 24 fps or 30 fps; restarts the video format when changed in video mode. */
+    func setVideoFrameRate(_ rate: VideoFrameRate) {
+        guard recorder == nil, rate != settings.videoFrameRate else { return }
+        change { $0.videoFrameRate = rate }
+        if videoMode, let info { switchTo(info) }
+    }
+
+    #if DEBUG
+    /** Debug A/B switch between Auto, Apple Log, 10-bit HLG, and SDR capture tiers on one phone. */
+    func setVideoTierPreference(_ pref: VideoTierPreference) {
+        guard recorder == nil, pref != settings.videoTierPreference else { return }
+        change { $0.videoTierPreference = pref }
+        if videoMode, let info { switchTo(info) }
+    }
+    #endif
+
     func setVideoStabilization(_ on: Bool) {
         change { $0.videoStabilization = on }
         // Changing it moves the viewfinder's framing: not in the middle of a recording.
@@ -1194,8 +1307,11 @@ final class CameraViewModel: ObservableObject {
         let degrees = currentDeviceDegrees()
         let name = "VID_" + Self.timestamp() + "-" + Edition.jpegSuffix
         let audio = microphoneIn ? controller.audioSettings() : nil
+        let fps = controller.activeVideoFps
         do {
-            let r = try VideoRecorder(name: name, bitrate: s.videoQuality.bitrate, degrees: degrees, audioSettings: audio)
+            renderer.resetVideoStats()
+            let r = try VideoRecorder(name: name, bitrate: s.videoQuality.bitrate, fps: fps,
+                                      degrees: degrees, preferTenBit: true, audioSettings: audio)
             controller.onAudio = { [weak r] sample in r?.appendAudio(sample) }
             recorder = r
             renderer.videoSink = r.sink
@@ -1236,6 +1352,8 @@ final class CameraViewModel: ObservableObject {
         recorder = nil
         recordingTask?.cancel()
         recordingTask = nil
+        let gpuDropped = renderer.videoGpuDropped
+        let meanGpuMs = renderer.meanVideoGpuMs
         renderer.videoSink = nil
         controller.onAudio = nil
         recordingSeconds = nil
@@ -1248,7 +1366,7 @@ final class CameraViewModel: ObservableObject {
         }
         Task {
             var saved = false
-            if let url = await r.stop() {
+            if let url = await r.stop(gpuDropped: gpuDropped, meanGpuMs: meanGpuMs) {
                 do {
                     try await PhotoLibraryOutput.save(url, naming: Self.jpegNaming, video: true)
                     saved = true

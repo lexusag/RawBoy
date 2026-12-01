@@ -11,15 +11,32 @@ import UIKit
  * scene-linear Rec.2020 (pass 1, into a half-float texture), then developed with [params] (pass 2) and drawn
  * aspect-fit. Port of Android's ViewfinderRenderer.
  *
- * AVFoundation delivers the frames upright (and mirrored for the selfie camera) in sRGB, so pass 1 only undoes the
- * sRGB curve and primaries; [Frame.scale] brings the result to raw units (1.0 = sensor clip), learned per lens from
- * shots. The whole-image effects (high-pass contrast, bloom) sample small copies made on the GPU from every frame;
- * every [baseInterval] the 512 px one is also read back (without waiting for the GPU) for analysis, see [onBase].
+ * Two modes:
+ * - Photo mode (`Frame.videoPipeline == false`): driven by `MTKView.draw(in:)` at 30 fps; BGRA sRGB/P3 frames are
+ *   linearised with `kCameraCurve` + `scale` (learned per lens from shots), and the 512 px copy is read back every
+ *   `baseInterval` for `AutoTone` (`onBase`).
+ * - Video mode (`Frame.videoPipeline == true`): driven directly by camera frame arrival on a dedicated serial GPU
+ *   queue (decoupled from `MTKView` and main-thread UI stalls). Supports 10-bit bi-planar YUV (`x420` Apple Log or
+ *   HLG BT.2020) and 8-bit SDR (`DisplayInverse`). Runs the full develop shader ONCE per frame into a half-float
+ *   1080p texture, writes directly to `VideoSink` (10-bit `x420` or 8-bit BGRA) when recording, and `MTKView` simply
+ *   blits the finished texture to screen.
  */
 public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
     /** How camera frames map to the developed image. */
     public struct Frame: Equatable, Sendable {
-        /** Full-resolution (raw) size of the upright image, which sizes grain and denoise like the final. */
+        /** Input transfer curve and pixel layout delivered by AVFoundation. */
+        public enum InputTransfer: Equatable, Sendable {
+            /** Photo viewfinder: 8-bit BGRA sRGB/P3 with optional kCameraCurve + saturation undo. */
+            case srgb
+            /** Video Tier 1: 10-bit BT.2020 Apple Log (`x420`), decoded directly to scene-linear Rec.2020. */
+            case appleLog
+            /** Video Tier 2: 10-bit BT.2020 HLG (`x420`), decoded directly to scene-linear Rec.2020. */
+            case hlg
+            /** Video Tier 3: 8-bit SDR BGRA (P3/sRGB), decoded via DisplayInverse (`uDisplaySource = 1`). */
+            case displayInverse
+        }
+
+        /** Full-resolution size of the upright image, which sizes grain and denoise like the final. */
         public var fullWidth: Int
         public var fullHeight: Int
         /** Gain from linearised preview values to raw units (1.0 = sensor clip). */
@@ -35,13 +52,18 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
         public var toneCurve: Bool
         public var saturation: Float
         /**
-         * The frames are Display P3 (sRGB curve, P3 primaries), not sRGB: a lens without RAW captures in P3 so its
-         * photo keeps colours past sRGB (CameraController.framesDisplayP3).
+         * The frames are Display P3 (sRGB curve, P3 primaries), not sRGB: a lens without RAW or Tier 3 SDR video
+         * keeps colours past sRGB instead of the ISP clipping them.
          */
         public var displayP3: Bool
+        /** Input transfer curve and buffer format. */
+        public var transfer: InputTransfer
+        /** True in video mode: camera-driven single-pass develop on a background queue, screen blits the result. */
+        public var videoPipeline: Bool
 
         public init(fullWidth: Int, fullHeight: Int, scale: Float, rotation: Int = 0, mirror: Bool = false,
-                    toneCurve: Bool = false, saturation: Float = 1, displayP3: Bool = false) {
+                    toneCurve: Bool = false, saturation: Float = 1, displayP3: Bool = false,
+                    transfer: InputTransfer = .srgb, videoPipeline: Bool = false) {
             self.fullWidth = fullWidth
             self.fullHeight = fullHeight
             self.scale = scale
@@ -50,6 +72,8 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
             self.toneCurve = toneCurve
             self.saturation = saturation
             self.displayP3 = displayP3
+            self.transfer = transfer
+            self.videoPipeline = videoPipeline
         }
     }
 
@@ -83,15 +107,27 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
 
     private let ctx = MetalContext.shared
     private let textures = DevelopTextures()
+    private let texturesLock = NSLock()
     private let lock = NSLock()
+    private let cacheLock = NSLock()
     private var cache: CVMetalTextureCache?
+
     private let linearizePipeline: MTLRenderPipelineState
+    private let linearizeYuv10Pipeline: MTLRenderPipelineState
     private let copyPipeline: MTLRenderPipelineState
     private let boostPipeline: MTLRenderPipelineState
     private let boxDownPipeline: MTLRenderPipelineState
     private let tailScatterPipeline: MTLRenderPipelineState
     private let turnPipeline: MTLRenderPipelineState
+    private let encodeYuv10LumaPipeline: MTLRenderPipelineState
+    private let encodeYuv10ChromaPipeline: MTLRenderPipelineState
+    private let blitFitPipeline: MTLRenderPipelineState
     private let mipSampler: MTLSamplerState
+
+    /** Camera-driven serial queue for video mode so recording never drops frames on main-thread UI stalls. */
+    private let videoQueue = DispatchQueue(label: "RawBoy-video-gpu", qos: .userInteractive)
+    /** At most 2 video command buffers in flight: keeps GPU busy without starving AVFoundation's buffer pool. */
+    private let videoInFlight = DispatchSemaphore(value: 2)
 
     private weak var attachedView: MTKView?
     private var pendingBuffer: CVPixelBuffer?
@@ -109,10 +145,15 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
     private var halo: MTLTexture?
     private var tailRaw: MTLTexture?
     private var tail: MTLTexture?
+    private var videoDeveloped: MTLTexture?
+    private var latestVideoTexture: MTLTexture?
     private var videoTurned: MTLTexture?
     private var lastBase = Date.distantPast
     private var readbackInFlight = false
     private var stats = FrameStats()
+    private var videoGpuDroppedValue = 0
+    private var videoGpuSumMs = 0.0
+    private var videoGpuCount = 0
     /** The GPU governor (guarded by lock): fed each frame's GPU time from the command buffer's completion. */
     private var qualityValue = ViewfinderQuality()
     private var qualityCallback: ((ViewfinderQuality.Level) -> Void)?
@@ -130,6 +171,21 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
     public var quality: ViewfinderQuality.Level { lock.withLock { qualityValue.level } }
     /** The last two seconds' mean GPU time per drawn frame (ms), for the tuning data. */
     public var meanGpuMs: Double { lock.withLock { qualityValue.meanGpuMs } }
+    /** Frames skipped by the video GPU pipeline because 2 frames were already in flight. */
+    public var videoGpuDropped: Int { lock.withLock { videoGpuDroppedValue } }
+    /** Resets per-recording GPU counters (called when starting a recording). */
+    public func resetVideoStats() {
+        lock.withLock {
+            videoGpuDroppedValue = 0
+            videoGpuSumMs = 0
+            videoGpuCount = 0
+        }
+    }
+    /** Mean GPU time per video frame during the current/last recording (ms), or 0 if none. */
+    public var meanVideoGpuMs: Double {
+        lock.withLock { videoGpuCount > 0 ? videoGpuSumMs / Double(videoGpuCount) : 0 }
+    }
+
     /**
      * While true (a shot is being developed on the same GPU), the governor ignores the viewfinder's GPU times: its frames
      * wait for the photo's passes, which says nothing about what the viewfinder costs. Also for a second after.
@@ -153,13 +209,28 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
     public var baseInterval: TimeInterval = 0.3
     /**
      * A ~512 px linear copy of the current frame (RGB half floats, row 0 = top) with the full size it stands for;
-     * called on a Metal completion thread. Hand it off quickly.
+     * called on a Metal completion thread. Hand it off quickly. Nil disables readbacks.
      */
-    public var onBase: ((PreviewImage) -> Void)?
+    public var onBase: ((PreviewImage) -> Void)? {
+        get { lock.withLock { onBaseValue } }
+        set { lock.withLock { onBaseValue = newValue } }
+    }
+    private var onBaseValue: ((PreviewImage) -> Void)?
 
     public var frame: Frame? {
         get { lock.withLock { frameValue } }
-        set { lock.withLock { frameValue = newValue } }
+        set {
+            let video = lock.withLock { () -> Bool in
+                let changed = frameValue?.videoPipeline != newValue?.videoPipeline
+                    || frameValue?.fullWidth != newValue?.fullWidth
+                    || frameValue?.fullHeight != newValue?.fullHeight
+                    || frameValue?.transfer != newValue?.transfer
+                frameValue = newValue
+                if changed { latestVideoTexture = nil }
+                return newValue?.videoPipeline == true
+            }
+            updateViewFrameRate(video: video)
+        }
     }
 
     public var params: ShaderParams? {
@@ -173,7 +244,7 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
     }
 
     /**
-     * While set, every new camera frame's develop is drawn a second time into the sink's buffers (the video file),
+     * While set, every new camera frame's develop is written into the sink's buffers (the video file),
      * cropped to the file's aspect, and the grain moves with the frame counter (it is position-only for photos, a
      * frozen pattern in a video).
      */
@@ -225,19 +296,23 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
 
     public override init() {
         let context = MetalContext.shared
-        func pipeline(_ fragment: String, _ format: MTLPixelFormat) -> MTLRenderPipelineState {
+        func pipeline(_ fragment: String, _ format: MTLPixelFormat, vertex: String = "passVertex") -> MTLRenderPipelineState {
             let d = MTLRenderPipelineDescriptor()
-            d.vertexFunction = context.library.makeFunction(name: "passVertex")
+            d.vertexFunction = context.library.makeFunction(name: vertex)
             d.fragmentFunction = context.library.makeFunction(name: fragment)
             d.colorAttachments[0].pixelFormat = format
             return try! context.device.makeRenderPipelineState(descriptor: d)
         }
         linearizePipeline = pipeline("linearizeFragment", .rgba16Float)
+        linearizeYuv10Pipeline = pipeline("linearizeYuv10Fragment", .rgba16Float)
         copyPipeline = pipeline("copyFragment", .rgba16Float)
         boostPipeline = pipeline("boostFragment", .rgba16Float)
         boxDownPipeline = pipeline("boxDownFragment", .rgba16Float)
         tailScatterPipeline = pipeline("tailScatterFragment", .rgba16Float)
         turnPipeline = pipeline("turnFragment", MetalContext.previewPixelFormat)
+        encodeYuv10LumaPipeline = pipeline("encodeYuv10LumaFragment", .r16Unorm)
+        encodeYuv10ChromaPipeline = pipeline("encodeYuv10ChromaFragment", .rg16Unorm)
+        blitFitPipeline = pipeline("blitFitFragment", MetalContext.previewPixelFormat, vertex: "blitFitVertex")
         let s = MTLSamplerDescriptor()
         s.minFilter = .linear
         s.magFilter = .linear
@@ -254,14 +329,35 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
         view.device = ctx.device
         view.colorPixelFormat = MetalContext.previewPixelFormat
         view.framebufferOnly = true
-        view.preferredFramesPerSecond = 30
+        let video = lock.withLock { frameValue?.videoPipeline == true }
+        view.preferredFramesPerSecond = video ? 60 : 30
         view.clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
         view.enableSetNeedsDisplay = false
         view.delegate = self
         lock.withLock { attachedView = view }
         updateViewPause()
         let level = quality
-        if level != .full { DispatchQueue.main.async { [weak self] in self?.applyRenderScale(level) } }
+        if level != .full && !video { DispatchQueue.main.async { [weak self] in self?.applyRenderScale(level) } }
+    }
+
+    private func updateViewFrameRate(video: Bool) {
+        let apply = { [weak self] in
+            guard let self, let view = self.lock.withLock({ self.attachedView }) else { return }
+            let fps = video ? 60 : 30
+            if view.preferredFramesPerSecond != fps { view.preferredFramesPerSecond = fps }
+            if video {
+                // Video blits an already-developed 1080p texture: always show at full display sharpness.
+                let display = view.traitCollection.displayScale
+                let native = display > 0 ? display : (view.window?.windowScene?.screen.scale ?? 0)
+                if native > 0 && abs(view.contentScaleFactor - native) > 0.01 {
+                    view.contentScaleFactor = native
+                    view.setNeedsLayout()
+                }
+            } else {
+                self.applyRenderScale(self.quality)
+            }
+        }
+        if Thread.isMainThread { apply() } else { DispatchQueue.main.async(execute: apply) }
     }
 
     /**
@@ -286,7 +382,9 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
         Self.log.notice("viewfinder quality \(String(describing: level), privacy: .public) (GPU \(gpu, privacy: .public))")
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            self.applyRenderScale(level)
+            if self.lock.withLock({ self.frameValue?.videoPipeline != true }) {
+                self.applyRenderScale(level)
+            }
             self.onQualityChange?(level)
         }
     }
@@ -317,19 +415,181 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
         }
     }
 
-    /** A new camera frame (any thread): drawn with the next display refresh; older undrawn frames are dropped. */
+    /**
+     * A new camera frame (any thread).
+     * - Video mode: processed immediately on `videoQueue` (camera-clocked, never dropped by main-thread display beat).
+     * - Photo mode: queued for the next `MTKView` refresh; older undrawn frames are dropped.
+     */
     public func enqueue(_ buffer: CVPixelBuffer, time: CMTime = .invalid) {
-        lock.withLock {
-            if pausedValue && videoSinkValue == nil { return }
+        let routeToVideo: Bool = lock.withLock {
+            if pausedValue && videoSinkValue == nil { return false }
+            if frameValue?.videoPipeline == true { return true }
             pendingBuffer = buffer
             pendingTime = time
+            return false
+        }
+        guard routeToVideo else { return }
+        guard videoInFlight.wait(timeout: .now()) == .success else {
+            lock.withLock { videoGpuDroppedValue += 1 }
+            return
+        }
+        let sem = videoInFlight
+        videoQueue.async { [weak self] in
+            guard let self else {
+                sem.signal()
+                return
+            }
+            self.processVideoFrame(buffer, time: time)
         }
     }
 
     public func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
 
+    // MARK: - Video mode (camera-driven single-pass develop)
+
+    private enum CameraInput {
+        case bgra(MTLTexture, CVMetalTexture)
+        case yuv10(luma: MTLTexture, chroma: MTLTexture, keepLuma: CVMetalTexture, keepChroma: CVMetalTexture)
+
+        var width: Int {
+            switch self {
+            case let .bgra(t, _): t.width
+            case let .yuv10(luma, _, _, _): luma.width
+            }
+        }
+
+        var height: Int {
+            switch self {
+            case let .bgra(t, _): t.height
+            case let .yuv10(luma, _, _, _): luma.height
+            }
+        }
+
+        var isYuv10: Bool {
+            if case .yuv10 = self { return true }
+            return false
+        }
+    }
+
+    /**
+     * Video mode: runs on `videoQueue` once per incoming camera frame.
+     * Linearises (10-bit YUV Apple Log / HLG or 8-bit SDR DisplayInverse) -> whole-image copies -> single develop pass
+     * into half-float 1080p -> writes directly into `VideoSink` (10-bit `x420` or 8-bit BGRA) when recording.
+     */
+    private func processVideoFrame(_ buffer: CVPixelBuffer, time: CMTime) {
+        var committed = false
+        defer { if !committed { videoInFlight.signal() } }
+
+        let (f, p, sink, animate, idx): (Frame?, ShaderParams?, VideoSink?, Bool, UInt32) = lock.withLock {
+            if pausedValue && videoSinkValue == nil { return (nil, nil, nil, false, 0) }
+            frameIndex &+= 1
+            return (frameValue, paramsValue, videoSinkValue, animateGrainValue, frameIndex)
+        }
+        guard let f, f.videoPipeline else { return }
+        guard let input = cameraInput(buffer) else { return }
+        // Ignore a transient frame from the previous session format during a Photo <-> Video or tier switch.
+        let expectsYuv10 = f.transfer == .appleLog || f.transfer == .hlg
+        guard input.isYuv10 == expectsYuv10 else { return }
+        guard let commands = ctx.queue.makeCommandBuffer() else { return }
+
+        linearizeFrame(commands, input, f, allowReadback: true)
+
+        var encodedFrame: (sink: VideoSink, buffer: CVPixelBuffer, keepA: CVMetalTexture, keepB: CVMetalTexture?)?
+        if let p, let linear, let small, let halo, let tail {
+            let pw = max(1, f.fullWidth)
+            let ph = max(1, f.fullHeight)
+            let developed = videoDevelopedTarget(pw, ph)
+            let outW = p.lens.outputWidth
+            let outH = p.lens.outputHeight
+            let imageAspect = Float(outW) / Float(max(1, outH))
+            let targetAspect = Float(pw) / Float(max(1, ph))
+            let uw = min(1, targetAspect / imageAspect)
+            let uh = min(1, imageAspect / targetAspect)
+            let uv = [(1 - uw) / 2, (1 - uh) / 2, uw, uh]
+            let geometry = SampleGeometry(
+                textureWidth: linear.width, textureHeight: linear.height,
+                input: PixelRect(x: 0, y: 0, width: f.fullWidth, height: f.fullHeight),
+                output: PixelRect(x: 0, y: 0, width: outW, height: outH),
+                imageWidth: f.fullWidth, imageHeight: f.fullHeight)
+            let grainFrame: Float = (animate || sink != nil) ? Float(idx & 0xFFFF) : 0
+
+            let pass = MTLRenderPassDescriptor()
+            pass.colorAttachments[0].texture = developed
+            pass.colorAttachments[0].loadAction = .dontCare
+            pass.colorAttachments[0].storeAction = .store
+            if let e = commands.makeRenderCommandEncoder(descriptor: pass) {
+                texturesLock.withLock {
+                    textures.bind(p)
+                    DevelopProgram.draw(
+                        e, pipeline: ctx.develop16Pipeline, params: p, geometry: geometry, image: linear,
+                        inputs: textures, flipY: true, uvRect: uv,
+                        overrides: ["uBase": small, "uBloomHalo": halo, "uBloomTail": tail]
+                    ) { u in
+                        DevelopProgram.liveCopies(&u, p, baseWidth: small.width, baseHeight: small.height,
+                                                  tailWidth: tail.width, tailHeight: tail.height)
+                        u.float("uGrainFrame", grainFrame)
+                    }
+                }
+                e.endEncoding()
+            }
+            lock.withLock { latestVideoTexture = developed }
+
+            if let sink, time.isValid, let outBuffer = sink.makeBuffer() {
+                var turns = Int32(((sink.turns % 4) + 4) % 4)
+                if sink.tenBit {
+                    if let (yTex, cbcrTex, keepY, keepCbCr) = makeYuv10OutputTextures(outBuffer) {
+                        draw(commands, encodeYuv10LumaPipeline, into: yTex, from: developed) { encoder in
+                            encoder.setFragmentBytes(&turns, length: MemoryLayout<Int32>.stride, index: 0)
+                        }
+                        draw(commands, encodeYuv10ChromaPipeline, into: cbcrTex, from: developed) { encoder in
+                            encoder.setFragmentBytes(&turns, length: MemoryLayout<Int32>.stride, index: 0)
+                        }
+                        encodedFrame = (sink, outBuffer, keepY, keepCbCr)
+                    }
+                } else if let (bgraTex, keepBgra) = makeBgraOutputTexture(outBuffer, width: sink.width, height: sink.height) {
+                    draw(commands, turnPipeline, into: bgraTex, from: developed) { encoder in
+                        encoder.setFragmentBytes(&turns, length: MemoryLayout<Int32>.stride, index: 0)
+                    }
+                    encodedFrame = (sink, outBuffer, keepBgra, nil)
+                }
+            }
+        }
+
+        let sem = videoInFlight
+        let delivered = encodedFrame
+        commands.addCompletedHandler { [weak self] cb in
+            sem.signal()
+            // Keep input camera buffer & CVMetalTexture wrappers alive until the GPU has finished reading them.
+            withExtendedLifetime((buffer, input)) {}
+            if let encoded = delivered {
+                withExtendedLifetime((encoded.keepA, encoded.keepB)) {
+                    encoded.sink.deliver(encoded.buffer, time)
+                }
+            }
+            guard let self else { return }
+            self.flushTextureCache()
+            let gpuMs = (cb.gpuEndTime - cb.gpuStartTime) * 1000
+            if gpuMs > 0 {
+                self.lock.withLock {
+                    self.videoGpuSumMs += gpuMs
+                    self.videoGpuCount += 1
+                }
+            }
+        }
+        commands.commit()
+        committed = true
+    }
+
+    // MARK: - MTKView display
+
     public func draw(in view: MTKView) {
         let start = Date()
+        let isVideo: Bool = lock.withLock { frameValue?.videoPipeline == true }
+        if isVideo {
+            drawVideoBlit(in: view)
+            return
+        }
+
         let (buffer, time, f, p, loupe, sink, animate, isPaused): (CVPixelBuffer?, CMTime, Frame?, ShaderParams?, Loupe?, VideoSink?, Bool, Bool) = lock.withLock {
             if pausedValue && videoSinkValue == nil {
                 pendingBuffer = nil
@@ -342,13 +602,13 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
             return (b, pendingTime, frameValue, paramsValue, loupeValue, videoSinkValue, animateGrainValue, pausedValue)
         }
         if isPaused && sink == nil { return }
-        // The camera frame's own passes (and the video's develop) go in a buffer of their own, timed apart from the
-        // screen's develop: only the latter grows with the viewfinder's quality level (ViewfinderQuality).
-        if let buffer, let f, let camera = cameraTexture(buffer), let frameCommands = ctx.queue.makeCommandBuffer() {
-            linearizeFrame(frameCommands, camera, f)
-            // Only a new camera frame goes into the video, once.
-            if let sink, let p, time.isValid { encodeVideo(frameCommands, sink, p, f, time: time, grain: Float(frameIndex & 0xFFFF)) }
+        // Photo mode: the camera frame's own passes go in a buffer of their own, timed apart from the screen's develop.
+        if let buffer, let f, let input = cameraInput(buffer), let frameCommands = ctx.queue.makeCommandBuffer() {
+            linearizeFrame(frameCommands, input, f, allowReadback: true)
+            if let sink, let p, time.isValid { encodeLegacyVideo(frameCommands, sink, p, f, time: time, grain: Float(frameIndex & 0xFFFF)) }
             frameCommands.addCompletedHandler { [weak self] cb in
+                withExtendedLifetime((buffer, input)) {}
+                self?.flushTextureCache()
                 let gpu = cb.gpuEndTime - cb.gpuStartTime
                 guard let self, gpu > 0 else { return }
                 self.lock.withLock { self.fixedGpuMs += gpu * 1000 }
@@ -365,41 +625,41 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
         let encoder = commands.makeRenderCommandEncoder(descriptor: pass)!
         // Pass 2: develop to the screen, aspect-fit. The first params come from the first readback.
         if let p, let f, let linear, let small, let halo, let tail {
-            textures.bind(p)
-            let viewW = max(1, Int(view.drawableSize.width))
-            let viewH = max(1, Int(view.drawableSize.height))
-            let outW = p.lens.outputWidth
-            let outH = p.lens.outputHeight
-            let r = ZoomMath.fitRect(viewW: viewW, viewH: viewH, imgW: outW, imgH: outH, frame: 0)
-            let geometry = SampleGeometry(
-                textureWidth: linear.width, textureHeight: linear.height,
-                input: PixelRect(x: 0, y: 0, width: f.fullWidth, height: f.fullHeight),
-                output: PixelRect(x: 0, y: 0, width: outW, height: outH),
-                imageWidth: f.fullWidth, imageHeight: f.fullHeight)
-            let liveCopies: (inout UniformBlock) -> Void = { u in
-                DevelopProgram.liveCopies(&u, p, baseWidth: small.width, baseHeight: small.height,
-                                          tailWidth: tail.width, tailHeight: tail.height)
-                u.float("uGrainFrame", grainFrame)
-            }
-            let overrides = ["uBase": small, "uBloomHalo": halo, "uBloomTail": tail]
-            DevelopProgram.draw(
-                encoder, pipeline: ctx.previewPipeline, params: p, geometry: geometry, image: linear, inputs: textures,
-                scaleX: r[2] / Float(viewW), scaleY: r[3] / Float(viewH), flipY: true, overrides: overrides,
-                configure: liveCopies)
-            if let l = loupe {
-                // The same develop again, into a square viewport, sampling only the region around the point.
-                let side = min(max(1, (l.size * Float(viewW)).rounded()), Float(min(viewW, viewH)))
-                let x0 = min(max(0, l.centerX * Float(viewW) - side / 2), Float(viewW) - side)
-                let y0 = min(max(0, l.centerY * Float(viewH) - side / 2), Float(viewH) - side)
-                let uw = min(1, side / (l.zoom * r[2]))
-                let uh = min(1, side / (l.zoom * r[3]))
-                let uv = [min(max(0, l.x - uw / 2), 1 - uw), min(max(0, l.y - uh / 2), 1 - uh), uw, uh]
-                // Metal's viewport origin is the top left.
-                encoder.setViewport(MTLViewport(originX: Double(x0), originY: Double(y0), width: Double(side),
-                                                height: Double(side), znear: 0, zfar: 1))
+            texturesLock.withLock {
+                textures.bind(p)
+                let viewW = max(1, Int(view.drawableSize.width))
+                let viewH = max(1, Int(view.drawableSize.height))
+                let outW = p.lens.outputWidth
+                let outH = p.lens.outputHeight
+                let r = ZoomMath.fitRect(viewW: viewW, viewH: viewH, imgW: outW, imgH: outH, frame: 0)
+                let geometry = SampleGeometry(
+                    textureWidth: linear.width, textureHeight: linear.height,
+                    input: PixelRect(x: 0, y: 0, width: f.fullWidth, height: f.fullHeight),
+                    output: PixelRect(x: 0, y: 0, width: outW, height: outH),
+                    imageWidth: f.fullWidth, imageHeight: f.fullHeight)
+                let liveCopies: (inout UniformBlock) -> Void = { u in
+                    DevelopProgram.liveCopies(&u, p, baseWidth: small.width, baseHeight: small.height,
+                                              tailWidth: tail.width, tailHeight: tail.height)
+                    u.float("uGrainFrame", grainFrame)
+                }
+                let overrides = ["uBase": small, "uBloomHalo": halo, "uBloomTail": tail]
                 DevelopProgram.draw(
                     encoder, pipeline: ctx.previewPipeline, params: p, geometry: geometry, image: linear, inputs: textures,
-                    flipY: true, uvRect: uv, overrides: overrides, configure: liveCopies)
+                    scaleX: r[2] / Float(viewW), scaleY: r[3] / Float(viewH), flipY: true, overrides: overrides,
+                    configure: liveCopies)
+                if let l = loupe {
+                    let side = min(max(1, (l.size * Float(viewW)).rounded()), Float(min(viewW, viewH)))
+                    let x0 = min(max(0, l.centerX * Float(viewW) - side / 2), Float(viewW) - side)
+                    let y0 = min(max(0, l.centerY * Float(viewH) - side / 2), Float(viewH) - side)
+                    let uw = min(1, side / (l.zoom * r[2]))
+                    let uh = min(1, side / (l.zoom * r[3]))
+                    let uv = [min(max(0, l.x - uw / 2), 1 - uw), min(max(0, l.y - uh / 2), 1 - uh), uw, uh]
+                    encoder.setViewport(MTLViewport(originX: Double(x0), originY: Double(y0), width: Double(side),
+                                                    height: Double(side), znear: 0, zfar: 1))
+                    DevelopProgram.draw(
+                        encoder, pipeline: ctx.previewPipeline, params: p, geometry: geometry, image: linear, inputs: textures,
+                        flipY: true, uvRect: uv, overrides: overrides, configure: liveCopies)
+                }
             }
         }
         encoder.endEncoding()
@@ -413,27 +673,60 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
         stats.frame(Date().timeIntervalSince(start), gpuMs: gpuMs, level: level)
     }
 
-    /**
-     * The develop again, into a buffer of [sink]: the picture fills it (cover fit, centred crop), upright and mirrored as
-     * on the screen, then rotated clockwise by [VideoSink.turns] quarter turns when recording sideways or upside down.
-     * Handed over when the GPU has finished it. Skipped when the sink has no free buffer.
-     */
-    private func encodeVideo(_ commands: MTLCommandBuffer, _ sink: VideoSink, _ p: ShaderParams, _ f: Frame,
-                             time: CMTime, grain: Float) {
-        guard let cache, let linear, let small, let halo, let tail, let buffer = sink.makeBuffer() else { return }
-        var cv: CVMetalTexture?
-        CVMetalTextureCacheCreateTextureFromImage(nil, cache, buffer, nil, MetalContext.previewPixelFormat,
-                                                  sink.width, sink.height, 0, &cv)
-        guard let keep = cv, let target = CVMetalTextureGetTexture(keep) else { return }
-        textures.bind(p)
+    /** Video mode display pass: blits the latest already-developed 1080p frame to screen (<0.2 ms on main thread). */
+    private func drawVideoBlit(in view: MTKView) {
+        let (tex, loupe, isPaused) = lock.withLock { (latestVideoTexture, loupeValue, pausedValue) }
+        guard !isPaused else { return }
+        guard let commands = ctx.queue.makeCommandBuffer() else { return }
+        guard let pass = view.currentRenderPassDescriptor, let drawable = view.currentDrawable else {
+            commands.commit()
+            return
+        }
+        let encoder = commands.makeRenderCommandEncoder(descriptor: pass)!
+        if let tex {
+            let viewW = max(1, Int(view.drawableSize.width))
+            let viewH = max(1, Int(view.drawableSize.height))
+            let r = ZoomMath.fitRect(viewW: viewW, viewH: viewH, imgW: tex.width, imgH: tex.height, frame: 0)
+            var fit = BlitFitParams(uvRect: SIMD4<Float>(0, 0, 1, 1),
+                                    scale: SIMD2<Float>(r[2] / Float(viewW), r[3] / Float(viewH)))
+            encoder.setRenderPipelineState(blitFitPipeline)
+            encoder.setVertexBytes(&fit, length: MemoryLayout<BlitFitParams>.stride, index: 0)
+            encoder.setFragmentTexture(tex, index: 0)
+            encoder.setFragmentSamplerState(mipSampler, index: 0)
+            encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+
+            if let l = loupe {
+                let side = min(max(1, (l.size * Float(viewW)).rounded()), Float(min(viewW, viewH)))
+                let x0 = min(max(0, l.centerX * Float(viewW) - side / 2), Float(viewW) - side)
+                let y0 = min(max(0, l.centerY * Float(viewH) - side / 2), Float(viewH) - side)
+                let uw = min(1, side / (l.zoom * r[2]))
+                let uh = min(1, side / (l.zoom * r[3]))
+                var loupeFit = BlitFitParams(
+                    uvRect: SIMD4<Float>(min(max(0, l.x - uw / 2), 1 - uw),
+                                         min(max(0, l.y - uh / 2), 1 - uh), uw, uh),
+                    scale: SIMD2<Float>(1, 1))
+                encoder.setViewport(MTLViewport(originX: Double(x0), originY: Double(y0), width: Double(side),
+                                                height: Double(side), znear: 0, zfar: 1))
+                encoder.setVertexBytes(&loupeFit, length: MemoryLayout<BlitFitParams>.stride, index: 0)
+                encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+            }
+        }
+        encoder.endEncoding()
+        commands.present(drawable)
+        commands.commit()
+    }
+
+    /** Fallback video encode path if `videoSink` is ever attached outside `videoPipeline` mode. */
+    private func encodeLegacyVideo(_ commands: MTLCommandBuffer, _ sink: VideoSink, _ p: ShaderParams, _ f: Frame,
+                                   time: CMTime, grain: Float) {
+        guard let linear, let small, let halo, let tail, let buffer = sink.makeBuffer() else { return }
+        guard let (target, keep) = makeBgraOutputTexture(buffer, width: sink.width, height: sink.height) else { return }
         let turns = ((sink.turns % 4) + 4) % 4
         let odd = turns % 2 == 1
-        // Upright (portrait) draw dimensions before any quarter-turn rotation into the sink's coded size.
         let pw = odd ? sink.height : sink.width
         let ph = odd ? sink.width : sink.height
         let outW = p.lens.outputWidth
         let outH = p.lens.outputHeight
-        // Cover fit: the part of the developed image the file shows, as fractions of it.
         let imageAspect = Float(outW) / Float(max(1, outH))
         let fileAspect = Float(pw) / Float(max(1, ph))
         let uw = min(1, fileAspect / imageAspect)
@@ -450,13 +743,16 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
         pass.colorAttachments[0].loadAction = .dontCare
         pass.colorAttachments[0].storeAction = .store
         guard let e = commands.makeRenderCommandEncoder(descriptor: pass) else { return }
-        DevelopProgram.draw(
-            e, pipeline: ctx.previewPipeline, params: p, geometry: geometry, image: linear, inputs: textures,
-            flipY: true, uvRect: uv, overrides: ["uBase": small, "uBloomHalo": halo, "uBloomTail": tail]
-        ) { u in
-            DevelopProgram.liveCopies(&u, p, baseWidth: small.width, baseHeight: small.height,
-                                      tailWidth: tail.width, tailHeight: tail.height)
-            u.float("uGrainFrame", grain)
+        texturesLock.withLock {
+            textures.bind(p)
+            DevelopProgram.draw(
+                e, pipeline: ctx.previewPipeline, params: p, geometry: geometry, image: linear, inputs: textures,
+                flipY: true, uvRect: uv, overrides: ["uBase": small, "uBloomHalo": halo, "uBloomTail": tail]
+            ) { u in
+                DevelopProgram.liveCopies(&u, p, baseWidth: small.width, baseHeight: small.height,
+                                          tailWidth: tail.width, tailHeight: tail.height)
+                u.float("uGrainFrame", grain)
+            }
         }
         e.endEncoding()
         if turns != 0 {
@@ -466,33 +762,119 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
             }
         }
         commands.addCompletedHandler { _ in
-            // Keeps the texture cache's reference alive until the GPU is done with the buffer.
             withExtendedLifetime(keep) { sink.deliver(buffer, time) }
         }
     }
 
-    private func cameraTexture(_ buffer: CVPixelBuffer) -> MTLTexture? {
-        guard let cache else { return nil }
-        var texture: CVMetalTexture?
-        CVMetalTextureCacheCreateTextureFromImage(nil, cache, buffer, nil, .bgra8Unorm,
-                                                  CVPixelBufferGetWidth(buffer), CVPixelBufferGetHeight(buffer), 0, &texture)
-        return texture.flatMap(CVMetalTextureGetTexture)
+    // MARK: - CoreVideo <-> Metal texture helpers
+
+    private func cameraInput(_ buffer: CVPixelBuffer) -> CameraInput? {
+        cacheLock.withLock {
+            guard let cache else { return nil }
+            let fmt = CVPixelBufferGetPixelFormatType(buffer)
+            if fmt == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange {
+                var cvY: CVMetalTexture?
+                var cvCbCr: CVMetalTexture?
+                let yW = CVPixelBufferGetWidthOfPlane(buffer, 0)
+                let yH = CVPixelBufferGetHeightOfPlane(buffer, 0)
+                let cW = CVPixelBufferGetWidthOfPlane(buffer, 1)
+                let cH = CVPixelBufferGetHeightOfPlane(buffer, 1)
+                CVMetalTextureCacheCreateTextureFromImage(nil, cache, buffer, nil, .r16Unorm, yW, yH, 0, &cvY)
+                CVMetalTextureCacheCreateTextureFromImage(nil, cache, buffer, nil, .rg16Unorm, cW, cH, 1, &cvCbCr)
+                guard let keepY = cvY, let keepC = cvCbCr,
+                      let texY = CVMetalTextureGetTexture(keepY),
+                      let texC = CVMetalTextureGetTexture(keepC) else { return nil }
+                return .yuv10(luma: texY, chroma: texC, keepLuma: keepY, keepChroma: keepC)
+            } else {
+                var cv: CVMetalTexture?
+                CVMetalTextureCacheCreateTextureFromImage(nil, cache, buffer, nil, .bgra8Unorm,
+                                                          CVPixelBufferGetWidth(buffer), CVPixelBufferGetHeight(buffer), 0, &cv)
+                guard let keep = cv, let tex = CVMetalTextureGetTexture(keep) else { return nil }
+                return .bgra(tex, keep)
+            }
+        }
     }
 
-    /** Pass 1 and the small copies, from [camera]; starts a base readback when one is due. */
-    private func linearizeFrame(_ commands: MTLCommandBuffer, _ camera: MTLTexture, _ f: Frame) {
-        let scale = min(1, Double(Self.linearMaxDimension) / Double(max(camera.width, camera.height)))
+    private func makeYuv10OutputTextures(_ buffer: CVPixelBuffer) -> (MTLTexture, MTLTexture, CVMetalTexture, CVMetalTexture)? {
+        cacheLock.withLock {
+            guard let cache else { return nil }
+            var cvY: CVMetalTexture?
+            var cvCbCr: CVMetalTexture?
+            let yW = CVPixelBufferGetWidthOfPlane(buffer, 0)
+            let yH = CVPixelBufferGetHeightOfPlane(buffer, 0)
+            let cW = CVPixelBufferGetWidthOfPlane(buffer, 1)
+            let cH = CVPixelBufferGetHeightOfPlane(buffer, 1)
+            CVMetalTextureCacheCreateTextureFromImage(nil, cache, buffer, nil, .r16Unorm, yW, yH, 0, &cvY)
+            CVMetalTextureCacheCreateTextureFromImage(nil, cache, buffer, nil, .rg16Unorm, cW, cH, 1, &cvCbCr)
+            guard let keepY = cvY, let keepC = cvCbCr,
+                  let texY = CVMetalTextureGetTexture(keepY),
+                  let texC = CVMetalTextureGetTexture(keepC) else { return nil }
+            return (texY, texC, keepY, keepC)
+        }
+    }
+
+    private func makeBgraOutputTexture(_ buffer: CVPixelBuffer, width: Int, height: Int) -> (MTLTexture, CVMetalTexture)? {
+        cacheLock.withLock {
+            guard let cache else { return nil }
+            var cv: CVMetalTexture?
+            CVMetalTextureCacheCreateTextureFromImage(nil, cache, buffer, nil, MetalContext.previewPixelFormat,
+                                                      width, height, 0, &cv)
+            guard let keep = cv, let tex = CVMetalTextureGetTexture(keep) else { return nil }
+            return (tex, keep)
+        }
+    }
+
+    private func flushTextureCache() {
+        cacheLock.withLock {
+            if let cache { CVMetalTextureCacheFlush(cache, 0) }
+        }
+    }
+
+    // MARK: - Pass 1 (linearise) & whole-image copies
+
+    /** Pass 1 and the small copies, from [input]; starts a base readback when one is due and [onBase] is set. */
+    private func linearizeFrame(_ commands: MTLCommandBuffer, _ input: CameraInput, _ f: Frame, allowReadback: Bool) {
+        let scale = min(1, Double(Self.linearMaxDimension) / Double(max(input.width, input.height)))
         // Turn only landscape buffers: the back lenses' frames come in the sensor's landscape orientation, the selfie
         // camera's already upright (measured on the iPhone 17 Pro Max against the saved photos).
-        let rotation = camera.width > camera.height ? f.rotation : 0
+        let rotation = input.width > input.height ? f.rotation : 0
         let turned = rotation % 2 == 1
-        let w = max(1, Int((Double(turned ? camera.height : camera.width) * scale).rounded()))
-        let h = max(1, Int((Double(turned ? camera.width : camera.height) * scale).rounded()))
-        let linear = target(&self.linear, w, h, mipmapped: true)
-        var params = LinearizeParams(scale: f.scale, rotation: Int32(rotation), mirror: f.mirror ? 1 : 0,
-                                     toneCurve: f.toneCurve ? 1 : 0, saturation: f.saturation, displayP3: f.displayP3)
-        draw(commands, linearizePipeline, into: linear, from: camera) { e in
-            e.setFragmentBytes(&params, length: MemoryLayout<LinearizeParams>.stride, index: 0)
+        let w = max(1, Int((Double(turned ? input.height : input.width) * scale).rounded()))
+        let h = max(1, Int((Double(turned ? input.width : input.height) * scale).rounded()))
+        let linear = target(&self.linear, w, h, mipmapped: true, shared: false)
+
+        switch input {
+        case let .yuv10(luma, chroma, _, _):
+            var params = LinearizeYuv10Params(
+                scale: f.scale,
+                rotation: Int32(rotation),
+                mirror: f.mirror ? 1 : 0,
+                transfer: f.transfer == .hlg ? 1 : 0)
+            let pass = MTLRenderPassDescriptor()
+            pass.colorAttachments[0].texture = linear
+            pass.colorAttachments[0].loadAction = .dontCare
+            pass.colorAttachments[0].storeAction = .store
+            if let e = commands.makeRenderCommandEncoder(descriptor: pass) {
+                e.setRenderPipelineState(linearizeYuv10Pipeline)
+                e.setFragmentTexture(luma, index: 0)
+                e.setFragmentTexture(chroma, index: 1)
+                e.setFragmentSamplerState(mipSampler, index: 0)
+                e.setFragmentBytes(&params, length: MemoryLayout<LinearizeYuv10Params>.stride, index: 0)
+                e.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+                e.endEncoding()
+            }
+        case let .bgra(camera, _):
+            var params = LinearizeParams(
+                scale: f.scale,
+                rotation: Int32(rotation),
+                mirror: f.mirror ? 1 : 0,
+                toneCurve: f.toneCurve ? 1 : 0,
+                saturation: f.saturation,
+                displayP3: f.displayP3,
+                displayInverse: f.transfer == .displayInverse ? 1 : 0)
+            draw(commands, linearizePipeline, into: linear, from: camera) { e in
+                e.setFragmentBytes(&params, length: MemoryLayout<LinearizeParams>.stride, index: 0)
+            }
         }
 
         // The whole-image copies, from this frame: built from a readback instead, they lagged the image by
@@ -507,41 +889,52 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
             blit.generateMipmaps(for: linear)
             blit.endEncoding()
         }
-        let small = target(&self.small, sw, sh, mipmapped: false)
+        let baseCallback = allowReadback ? lock.withLock({ onBaseValue }) : nil
+        // `small` only needs shared CPU storage when a readback callback is installed (photo mode or video histogram).
+        let small = target(&self.small, sw, sh, mipmapped: false, shared: true)
         draw(commands, copyPipeline, into: small, from: linear)
-        let halo = target(&self.halo, sw, sh, mipmapped: false)
-        draw(commands, boostPipeline, into: halo, from: small)
-        let tailRaw = target(&self.tailRaw, tw, th, mipmapped: false)
+        let halo = target(&self.halo, sw, sh, mipmapped: false, shared: false)
+        var scatterUnit: Float = f.transfer == .displayInverse ? 2.5 : 1.0
+        draw(commands, boostPipeline, into: halo, from: small) { e in
+            e.setFragmentBytes(&scatterUnit, length: MemoryLayout<Float>.stride, index: 0)
+        }
+        let tailRaw = target(&self.tailRaw, tw, th, mipmapped: false, shared: false)
         var texel = SIMD2<Float>(1 / Float(sw), 1 / Float(sh))
         draw(commands, boxDownPipeline, into: tailRaw, from: halo) { e in
             e.setFragmentBytes(&texel, length: MemoryLayout<SIMD2<Float>>.stride, index: 0)
         }
-        let tail = target(&self.tail, tw, th * BloomTail.bands, mipmapped: false)
+        let tail = target(&self.tail, tw, th * BloomTail.bands, mipmapped: false, shared: false)
         var tailTexel = SIMD2<Float>(1 / Float(tw), 1 / Float(th))
         draw(commands, tailScatterPipeline, into: tail, from: tailRaw) { e in
             e.setFragmentBytes(&tailTexel, length: MemoryLayout<SIMD2<Float>>.stride, index: 0)
         }
 
-        // Every so often the 512 px copy is read back for the auto develop, once the GPU has finished it: the
-        // render thread never waits (a blocking read here dropped frames on Android).
-        let now = Date()
-        if !readbackInFlight && now.timeIntervalSince(lastBase) >= baseInterval, let onBase {
-            lastBase = now
-            readbackInFlight = true
-            let full = (f.fullWidth, f.fullHeight)
-            commands.addCompletedHandler { [weak self] _ in
-                var rgba = [UInt16](repeating: 0, count: sw * sh * 4)
-                small.getBytes(&rgba, bytesPerRow: sw * 8, from: MTLRegionMake2D(0, 0, sw, sh), mipmapLevel: 0)
-                var rgb = [UInt16](repeating: 0, count: sw * sh * 3)
-                for i in 0..<(sw * sh) {
-                    // Negative values (from the sRGB -> Rec.2020 matrix) are clamped, as Android's ViewfinderBase does.
-                    for c in 0..<3 { rgb[i * 3 + c] = rgba[i * 4 + c] & 0x8000 != 0 ? 0 : rgba[i * 4 + c] }
+        // Every so often the 512 px copy is read back when a consumer (`onBase`) wants it.
+        if let onBase = baseCallback {
+            let now = Date()
+            let shouldRead: Bool = lock.withLock {
+                guard !readbackInFlight && now.timeIntervalSince(lastBase) >= baseInterval else { return false }
+                lastBase = now
+                readbackInFlight = true
+                return true
+            }
+            if shouldRead {
+                let full = (f.fullWidth, f.fullHeight)
+                commands.addCompletedHandler { [weak self] _ in
+                    var rgba = [UInt16](repeating: 0, count: sw * sh * 4)
+                    small.getBytes(&rgba, bytesPerRow: sw * 8, from: MTLRegionMake2D(0, 0, sw, sh), mipmapLevel: 0)
+                    var rgb = [UInt16](repeating: 0, count: sw * sh * 3)
+                    for i in 0..<(sw * sh) {
+                        for c in 0..<3 { rgb[i * 3 + c] = rgba[i * 4 + c] & 0x8000 != 0 ? 0 : rgba[i * 4 + c] }
+                    }
+                    onBase(PreviewImage(width: sw, height: sh, pixels: rgb, fullWidth: full.0, fullHeight: full.1))
+                    self?.lock.withLock { self?.readbackInFlight = false }
                 }
-                onBase(PreviewImage(width: sw, height: sh, pixels: rgb, fullWidth: full.0, fullHeight: full.1))
-                self?.lock.withLock { self?.readbackInFlight = false }
             }
         }
     }
+
+    // MARK: - Uniform structs (matching Helpers.metal layout exactly)
 
     private struct LinearizeParams {
         /** Plain sRGB (or, displayP3, P3) -> Rec.2020 primaries (columns, each padded to 16 bytes as in MSL's float3x3). */
@@ -553,8 +946,10 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
         var mirror: Float
         var toneCurve: Float
         var saturation: Float
+        var displayInverse: Float
 
-        init(scale: Float, rotation: Int32, mirror: Float, toneCurve: Float, saturation: Float, displayP3: Bool = false) {
+        init(scale: Float, rotation: Int32, mirror: Float, toneCurve: Float, saturation: Float,
+             displayP3: Bool = false, displayInverse: Float = 0) {
             if displayP3 {
                 // Display P3 -> Rec.2020 primaries (both D65).
                 color = (SIMD4<Float>(0.7538330, 0.0457438, -0.0012103, 0),
@@ -566,21 +961,48 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
             self.mirror = mirror
             self.toneCurve = toneCurve
             self.saturation = saturation
+            self.displayInverse = displayInverse
         }
     }
 
-    /** A half-float target, reallocated when its size changes; shared storage so the base can be read back. */
-    private func target(_ slot: inout MTLTexture?, _ w: Int, _ h: Int, mipmapped: Bool) -> MTLTexture {
+    private struct LinearizeYuv10Params {
+        var scale: Float
+        var rotation: Int32
+        var mirror: Float
+        var transfer: Int32
+    }
+
+    private struct BlitFitParams {
+        var uvRect: SIMD4<Float>
+        var scale: SIMD2<Float>
+        var pad: SIMD2<Float> = .zero
+    }
+
+    // MARK: - Targets & draw helper
+
+    /** A half-float target, reallocated when its size changes. */
+    private func target(_ slot: inout MTLTexture?, _ w: Int, _ h: Int, mipmapped: Bool, shared: Bool) -> MTLTexture {
         if let t = slot, t.width == w, t.height == h { return t }
         let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: w, height: h, mipmapped: mipmapped)
         d.usage = [.renderTarget, .shaderRead]
-        d.storageMode = .shared
+        d.storageMode = shared ? .shared : .private
         let t = ctx.device.makeTexture(descriptor: d)!
         slot = t
         return t
     }
 
-    /** A BGRA target for the upright video frame before [turnPipeline] turns it into the sink's buffer. */
+    /** Half-float upright developed frame in video mode (written once by DevelopProgram, read by screen blit & encoder). */
+    private func videoDevelopedTarget(_ w: Int, _ h: Int) -> MTLTexture {
+        if let t = videoDeveloped, t.width == w, t.height == h { return t }
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: w, height: h, mipmapped: false)
+        d.usage = [.renderTarget, .shaderRead]
+        d.storageMode = .private
+        let t = ctx.device.makeTexture(descriptor: d)!
+        videoDeveloped = t
+        return t
+    }
+
+    /** A BGRA target for the upright video frame before [turnPipeline] turns it into the sink's buffer (legacy path). */
     private func videoTarget(_ w: Int, _ h: Int) -> MTLTexture {
         if let t = videoTurned, t.width == w, t.height == h { return t }
         let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: MetalContext.previewPixelFormat, width: w, height: h, mipmapped: false)
