@@ -3,17 +3,23 @@ import CoreVideo
 import Foundation
 
 /**
- * Where the viewfinder's develop is drawn a second time while a video records: a pool of BGRA pixel buffers of the
- * file's size, each filled by the renderer (the 4:3 picture cropped to the file's aspect, cover fit) and handed to
- * [onFrame] with the camera frame's own presentation time. Port of the role of Android's `VideoSink`; the encoder
- * (AVAssetWriter) lives in the Camera app.
+ * Where the developed video frame is written while a video records: a pool of 10-bit bi-planar YUV (`x420`, when
+ * [tenBit]) or 8-bit BGRA pixel buffers of the file's coded size, filled directly by the renderer on the GPU and
+ * handed to [onFrame] with the camera frame's own presentation time. Port of the role of Android's `VideoSink`; the
+ * encoder (`AVAssetWriter`) lives in the Camera app.
  */
 public final class VideoSink: @unchecked Sendable {
     public let width: Int
     public let height: Int
     /** Clockwise quarter turns applied to the upright portrait develop frame into this sink's buffers (0..3). */
     public let turns: Int
-    /** A developed frame, from a Metal completion thread: append it and let go quickly (the pool is small). */
+    /** True when the pool allocates 10-bit 4:2:0 video-range YUV (`x420`) buffers for HEVC Main10, false for 32BGRA. */
+    public let tenBit: Bool
+    /** The CoreVideo pixel format of buffers allocated by this sink. */
+    public var pixelFormat: OSType {
+        tenBit ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange : kCVPixelFormatType_32BGRA
+    }
+    /** A developed frame, from a Metal completion thread: append it and let go quickly. */
     public var onFrame: ((CVPixelBuffer, CMTime) -> Void)?
     private var pool: CVPixelBufferPool?
     private let lock = NSLock()
@@ -25,18 +31,20 @@ public final class VideoSink: @unchecked Sendable {
     /** Frames the renderer skipped because every buffer was still in use (the encoder or the GPU was behind). */
     public var framesDropped: Int { lock.withLock { droppedValue } }
 
-    public init(width: Int, height: Int, turns: Int = 0) {
+    public init(width: Int, height: Int, turns: Int = 0, tenBit: Bool = false) {
         self.width = width
         self.height = height
         self.turns = ((turns % 4) + 4) % 4
+        self.tenBit = tenBit
+        let fmt: OSType = tenBit ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange : kCVPixelFormatType_32BGRA
         let attributes: [String: Any] = [
-            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+            kCVPixelBufferPixelFormatTypeKey as String: fmt,
             kCVPixelBufferWidthKey as String: width,
             kCVPixelBufferHeightKey as String: height,
             kCVPixelBufferMetalCompatibilityKey as String: true,
             kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any](),
         ]
-        let poolAttributes: [String: Any] = [kCVPixelBufferPoolMinimumBufferCountKey as String: 4]
+        let poolAttributes: [String: Any] = [kCVPixelBufferPoolMinimumBufferCountKey as String: 6]
         CVPixelBufferPoolCreate(nil, poolAttributes as CFDictionary, attributes as CFDictionary, &pool)
     }
 
@@ -44,7 +52,7 @@ public final class VideoSink: @unchecked Sendable {
     func makeBuffer() -> CVPixelBuffer? {
         guard let pool else { return nil }
         var buffer: CVPixelBuffer?
-        let aux: [String: Any] = [kCVPixelBufferPoolAllocationThresholdKey as String: 6]
+        let aux: [String: Any] = [kCVPixelBufferPoolAllocationThresholdKey as String: 12]
         let status = CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(nil, pool, aux as CFDictionary, &buffer)
         guard status == kCVReturnSuccess, let buffer else {
             lock.withLock { droppedValue += 1 }

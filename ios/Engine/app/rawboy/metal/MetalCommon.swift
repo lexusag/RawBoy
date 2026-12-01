@@ -74,6 +74,8 @@ final class MetalContext: @unchecked Sendable {
     let queue: MTLCommandQueue
     let library: MTLLibrary
     let previewPipeline: MTLRenderPipelineState
+    /** Full-precision develop target (.rgba16Float) for single-pass 10-bit video grading before YUV10 encoding. */
+    let develop16Pipeline: MTLRenderPipelineState
     let exportPipeline: MTLRenderPipelineState
     let sampler: MTLSamplerState
     let quad: MTLBuffer
@@ -86,6 +88,7 @@ final class MetalContext: @unchecked Sendable {
         self.queue = queue
         library = try device.makeDefaultLibrary(bundle: Bundle(for: MetalContext.self))
         previewPipeline = try Self.pipeline(device, library, fragment: "developFragment", format: Self.previewPixelFormat)
+        develop16Pipeline = try Self.pipeline(device, library, fragment: "developFragment", format: .rgba16Float)
         exportPipeline = try Self.pipeline(device, library, fragment: "developExportFragment", format: .rgba16Uint)
         let s = MTLSamplerDescriptor()
         s.minFilter = .linear

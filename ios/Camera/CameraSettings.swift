@@ -27,12 +27,12 @@ enum VideoQuality: String, CaseIterable {
         }
     }
 
-    /** HEVC bit rate at 1080p30, bit/s. */
+    /** 10-bit HEVC bit rate at 1080p, bit/s (high enough for fine film grain to survive compression cleanly). */
     var bitrate: Int {
         switch self {
-        case .low: 8_000_000
-        case .optimal: 16_000_000
-        case .high: 24_000_000
+        case .low: 12_000_000
+        case .optimal: 22_000_000
+        case .high: 35_000_000
         }
     }
 }
@@ -148,8 +148,22 @@ struct CameraSettings: Equatable {
     var shutterSound = false
     /** Video recording quality (bitrate); fixed when a recording starts. */
     var videoQuality = VideoQuality.optimal
+    /** Video frame rate: 24 fps (cinema cadence) or 30 fps (default). */
+    var videoFrameRate = VideoFrameRate.fps30
     /** The camera's own video stabilization in video mode (it crops the picture a little and delays it slightly). */
     var videoStabilization = true
+    #if DEBUG
+    /** Debug override for the video capture tier (Auto / Apple Log / 10-bit HLG / SDR), for A/B testing on one phone. */
+    var videoTierPreference = VideoTierPreference.auto
+    #endif
+    /** Effective video tier preference: always `.auto` in Release, user-selectable in Debug. */
+    var effectiveVideoTier: VideoTierPreference {
+        #if DEBUG
+        return videoTierPreference
+        #else
+        return .auto
+        #endif
+    }
     /** Look for QR codes in the viewfinder and offer to open them, as the system camera does. */
     var scanQr = true
     /** The shutter never waits for the previous photo: responsive capture where the iPhone supports it. */
@@ -324,7 +338,14 @@ enum CameraSettingsStore {
         s.scanQr = d.object(forKey: "camera.scanQr") as? Bool ?? def.scanQr
         s.instantCapture = d.object(forKey: "camera.instantCapture") as? Bool ?? def.instantCapture
         s.videoQuality = d.string(forKey: "camera.videoQuality").flatMap(VideoQuality.init(rawValue:)) ?? def.videoQuality
+        if let fps = d.object(forKey: "camera.videoFrameRate") as? Int, let rate = VideoFrameRate(rawValue: fps) {
+            s.videoFrameRate = rate
+        }
         s.videoStabilization = d.object(forKey: "camera.videoStabilization") as? Bool ?? def.videoStabilization
+        #if DEBUG
+        s.videoTierPreference = d.string(forKey: "camera.videoTierPreference")
+            .flatMap(VideoTierPreference.init(rawValue:)) ?? def.videoTierPreference
+        #endif
         s.grain = d.object(forKey: "camera.grain") as? Bool ?? def.grain
         s.trackFocus = d.object(forKey: "camera.trackFocus") as? Bool ?? def.trackFocus
         s.randomLightLeak = d.object(forKey: "camera.randomLightLeak") as? Bool ?? def.randomLightLeak
@@ -399,7 +420,11 @@ enum CameraSettingsStore {
         d.set(s.scanQr, forKey: "camera.scanQr")
         d.set(s.instantCapture, forKey: "camera.instantCapture")
         d.set(s.videoQuality.rawValue, forKey: "camera.videoQuality")
+        d.set(s.videoFrameRate.rawValue, forKey: "camera.videoFrameRate")
         d.set(s.videoStabilization, forKey: "camera.videoStabilization")
+        #if DEBUG
+        d.set(s.videoTierPreference.rawValue, forKey: "camera.videoTierPreference")
+        #endif
         d.set(s.grain, forKey: "camera.grain")
         d.set(s.trackFocus, forKey: "camera.trackFocus")
         d.set(s.randomLightLeak, forKey: "camera.randomLightLeak")

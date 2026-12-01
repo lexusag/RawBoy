@@ -103,17 +103,22 @@ final class SubjectTracker: @unchecked Sendable {
 
     /**
      * The frame as an upright grey copy at most maxDimension px on the long side: each pixel the mean of a 4 x 4 grid of
-     * buffer samples over its footprint (point samples alias into noise the tracker would chase), luma of the
-     * sRGB-encoded values. Nil for a buffer that isn't 32-bit BGRA.
+     * buffer samples over its footprint (point samples alias into noise the tracker would chase). Supports 32-bit BGRA
+     * (photo viewfinder / SDR video) and 10-bit bi-planar YUV (`x420` plane 0 luma, Apple Log / HLG video).
      */
     private static func grey(_ buffer: CVPixelBuffer, rotation: Int, mirror: Bool) -> (Int, Int, [UInt8])? {
-        guard CVPixelBufferGetPixelFormatType(buffer) == kCVPixelFormatType_32BGRA else { return nil }
+        let fmt = CVPixelBufferGetPixelFormatType(buffer)
+        let isBgra = fmt == kCVPixelFormatType_32BGRA
+        let isYuv10 = fmt == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
+        guard isBgra || isYuv10 else { return nil }
         CVPixelBufferLockBaseAddress(buffer, .readOnly)
         defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
-        guard let base = CVPixelBufferGetBaseAddress(buffer) else { return nil }
-        let bw = CVPixelBufferGetWidth(buffer)
-        let bh = CVPixelBufferGetHeight(buffer)
-        let stride = CVPixelBufferGetBytesPerRow(buffer)
+        guard let base = isYuv10 ? CVPixelBufferGetBaseAddressOfPlane(buffer, 0) : CVPixelBufferGetBaseAddress(buffer) else {
+            return nil
+        }
+        let bw = isYuv10 ? CVPixelBufferGetWidthOfPlane(buffer, 0) : CVPixelBufferGetWidth(buffer)
+        let bh = isYuv10 ? CVPixelBufferGetHeightOfPlane(buffer, 0) : CVPixelBufferGetHeight(buffer)
+        let stride = isYuv10 ? CVPixelBufferGetBytesPerRowOfPlane(buffer, 0) : CVPixelBufferGetBytesPerRow(buffer)
         let turned = rotation % 2 == 1
         let uw = turned ? bh : bw
         let uh = turned ? bw : bh
@@ -141,9 +146,15 @@ final class SubjectTracker: @unchecked Sendable {
                         }
                         let bx = min(bw - 1, Int(b.0 * Double(bw)))
                         let by = min(bh - 1, Int(b.1 * Double(bh)))
-                        let p = px + by * stride + bx * 4
-                        // BGRA; Rec.709 luma weights in 8-bit fixed point.
-                        sum += (Int(p[2]) * 54 + Int(p[1]) * 183 + Int(p[0]) * 19) >> 8
+                        if isYuv10 {
+                            // Plane 0: 10-bit luma left-aligned in UInt16; top 8 bits give 0..255 luma directly.
+                            let row = base.advanced(by: by * stride).assumingMemoryBound(to: UInt16.self)
+                            sum += Int(row[bx] >> 8)
+                        } else {
+                            let p = px + by * stride + bx * 4
+                            // BGRA; Rec.709 luma weights in 8-bit fixed point.
+                            sum += (Int(p[2]) * 54 + Int(p[1]) * 183 + Int(p[0]) * 19) >> 8
+                        }
                     }
                 }
                 out[y * w + x] = UInt8(sum / (sub * sub))

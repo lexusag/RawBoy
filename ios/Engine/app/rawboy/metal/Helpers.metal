@@ -28,13 +28,34 @@ vertex PassOut passVertex(uint vid [[vertex_id]]) {
 }
 
 struct Linearize {
-    float3x3 color;  // linear sRGB -> Rec.2020 (columns)
-    float scale;     // linearised preview -> raw units (1.0 = sensor clip)
-    int rotation;    // clockwise quarter turns from buffer to upright
-    float mirror;    // 1: show a mirror image (selfie camera)
-    float toneCurve;   // 1: map luminance through kCameraCurve (iPhone video frames), 0: unchanged
-    float saturation;  // power of each channel over luminance (1 = unchanged)
+    float3x3 color;        // linear sRGB/P3 -> Rec.2020 (columns)
+    float scale;           // linearised preview -> raw units (1.0 = sensor clip)
+    int rotation;          // clockwise quarter turns from buffer to upright
+    float mirror;          // 1: show a mirror image (selfie camera)
+    float toneCurve;       // 1: map luminance through kCameraCurve (photo viewfinder), 0: unchanged
+    float saturation;      // power of each channel over luminance (1 = unchanged)
+    float displayInverse;  // 1: DisplayInverse (Tier 3 SDR video -> scene-linear Rec.2020), 0: off
 };
+
+struct LinearizeYuv10 {
+    float scale;    // scene-linear -> raw units (2^-0.7 for Apple Log, ~2.323242 for HLG)
+    int rotation;   // clockwise quarter turns from buffer to upright
+    float mirror;   // 1: show a mirror image (selfie camera)
+    int transfer;   // 0: Apple Log (BT.2020), 1: HLG (BT.2020)
+};
+
+struct BlitFit {
+    float4 uvRect;  // (u0, v0, uw, uh)
+    float2 scale;   // (scaleX, scaleY) in NDC
+    float2 _pad;
+};
+
+static float2 rotateUv(float2 uv, int turns) {
+    if (turns == 1) return float2(uv.y, 1.0 - uv.x);
+    if (turns == 2) return float2(1.0 - uv.x, 1.0 - uv.y);
+    if (turns == 3) return float2(1.0 - uv.y, uv.x);
+    return uv;
+}
 
 /**
  * The iPhone's video frame luminance -> the raw's, log2, at frame log2 -8, -7.5, ... 0 (1.0 = the frame's clip),
@@ -53,51 +74,152 @@ static float cameraCurve(float y) {
     return exp2(l + below);
 }
 
+/** Inverse of develop.glsl's agxSigmoid (exact bisection, matching display_inverse.cpp). */
+static float inverseAgxSigmoid(float y) {
+    float lo = 0.0, hi = 1.0;
+    for (int i = 0; i < 16; ++i) {
+        float mid = 0.5 * (lo + hi);
+        float x2 = mid * mid;
+        float x4 = x2 * x2;
+        float v = 15.5 * x4 * x2 - 40.14 * x4 * mid + 31.96 * x4 - 6.868 * x2 * mid + 0.4298 * x2 + 0.1191 * mid - 0.00232;
+        if (v < y) lo = mid; else hi = mid;
+    }
+    return 0.5 * (lo + hi);
+}
+
+/** Display-linear Rec.2020 -> scene-linear Rec.2020 for uDisplaySource = 1 (matches display_inverse.cpp). */
+static float3 displayInverseRec2020(float3 rec) {
+    const float agxMinEv = -12.47393;
+    const float agxRange = 4.026069 - agxMinEv;
+    const float baseEv = 0.7;
+    float3 r = pow(max(rec, 0.0), float3(1.0 / 2.2));
+    return float3(
+        exp2(inverseAgxSigmoid(r.r) * agxRange + agxMinEv - baseEv),
+        exp2(inverseAgxSigmoid(r.g) * agxRange + agxMinEv - baseEv),
+        exp2(inverseAgxSigmoid(r.b) * agxRange + agxMinEv - baseEv)
+    );
+}
+
+/** Apple Log inverse (Apple Log Profile white paper, 2023; matches film_form.glsl's appleLogEncode). */
+static float3 appleLogDecode(float3 p) {
+    const float R0 = -0.05641088, RT = 0.01, C = 47.28711236, B = 0.00964052, G = 0.08550479, BETA = 0.69336945;
+    const float PT = C * (RT - R0) * (RT - R0);
+    float3 lo = sqrt(max(p, 0.0) / C) + R0;
+    float3 hi = exp2((p - BETA) / G) - B;
+    return mix(lo, hi, step(float3(PT), p));
+}
+
+/** ITU-R BT.2100 HLG inverse OETF ([0, 1] -> [0, 1], diffuse white E=0.75 -> 0.264963). */
+static float3 hlgDecode(float3 e) {
+    const float a = 0.17883277, b = 0.28466892, c = 0.55991073;
+    float3 x = clamp(e, 0.0, 1.0);
+    float3 lo = (x * x) / 3.0;
+    float3 hi = (exp((x - c) / a) + b) / 12.0;
+    return mix(lo, hi, step(float3(0.5), x));
+}
+
 /**
  * Camera frame (BGRA, sRGB-encoded, in the sensor's own landscape orientation) -> upright scene-linear Rec.2020.
  * Rotated and mirrored here, as on Android: AVFoundation ignored the selfie connection's rotation after a switch.
  */
 fragment float4 linearizeFragment(PassOut in [[stage_in]], texture2d<float> camera [[texture(0)]],
                                   sampler s [[sampler(0)]], constant Linearize& p [[buffer(0)]]) {
-    float u = mix(in.uv.x, 1.0 - in.uv.x, p.mirror);
-    float v = in.uv.y;
-    // Buffer position (y = 0 at the buffer's top) that lands at (u, v) after rotating clockwise.
-    float2 b;
-    if (p.rotation == 1) b = float2(v, 1.0 - u);
-    else if (p.rotation == 2) b = float2(1.0 - u, 1.0 - v);
-    else if (p.rotation == 3) b = float2(1.0 - v, u);
-    else b = float2(u, v);
+    float2 uv = float2(mix(in.uv.x, 1.0 - in.uv.x, p.mirror), in.uv.y);
+    float2 b = rotateUv(uv, p.rotation);
     float3 c = clamp(camera.sample(s, b).rgb, 0.0, 1.0);
     float3 lin = mix(c / 12.92, pow((c + 0.055) / 1.055, float3(2.4)), step(float3(0.04045), c));
     float3 rec = max(p.color * lin, 1e-6);
+    if (p.displayInverse > 0.5) {
+        return float4(displayInverseRec2020(rec), 1.0);
+    }
     float y = dot(rec, float3(0.2627, 0.6780, 0.0593));
     float yOut = p.toneCurve > 0.5 ? cameraCurve(y) : y;
     rec = yOut * pow(rec / y, float3(p.saturation));
     return float4(rec * p.scale, 1.0);
 }
 
-/** Trilinear copy from the source's mipmaps (the ~512 px base). */
+/**
+ * 10-bit bi-planar YUV video-range frame (x420: plane 0 r16Unorm Y, plane 1 rg16Unorm CbCr, BT.2020 NCL) ->
+ * upright scene-linear Rec.2020 half-float in RawBoy raw units (Apple Log or HLG).
+ */
+fragment float4 linearizeYuv10Fragment(PassOut in [[stage_in]], texture2d<float> luma [[texture(0)]],
+                                       texture2d<float> chroma [[texture(1)]], sampler s [[sampler(0)]],
+                                       constant LinearizeYuv10& p [[buffer(0)]]) {
+    float2 uv = float2(mix(in.uv.x, 1.0 - in.uv.x, p.mirror), in.uv.y);
+    float2 b = rotateUv(uv, p.rotation);
+    const float scale10 = 65535.0 / 64.0;
+    float y = (luma.sample(s, b).r * scale10 - 64.0) / 876.0;
+    float2 cbcr = chroma.sample(s, b).rg;
+    float cb = (cbcr.x * scale10 - 512.0) / 896.0;
+    float cr = (cbcr.y * scale10 - 512.0) / 896.0;
+    float3 rgb = float3(
+        y + 1.4746 * cr,
+        y - 0.16455313 * cb - 0.57135313 * cr,
+        y + 1.8814 * cb
+    );
+    float3 lin = p.transfer == 0 ? appleLogDecode(rgb) : hlgDecode(rgb);
+    return float4(max(lin, 1e-6) * p.scale, 1.0);
+}
+
+/** Aspect-fit or cropped blit of an already-developed frame to the viewfinder drawable. */
+vertex PassOut blitFitVertex(uint vid [[vertex_id]], constant BlitFit& p [[buffer(0)]]) {
+    const float2 q[4] = {float2(-1, -1), float2(1, -1), float2(-1, 1), float2(1, 1)};
+    PassOut o;
+    o.position = float4(q[vid] * p.scale, 0, 1);
+    float2 uv = float2(q[vid].x * 0.5 + 0.5, 0.5 - q[vid].y * 0.5);
+    o.uv = p.uvRect.xy + uv * p.uvRect.zw;
+    return o;
+}
+
+/** Trilinear copy from the source's mipmaps (the ~512 px linear HDR base — must stay unclamped). */
 fragment float4 copyFragment(PassOut in [[stage_in]], texture2d<float> source [[texture(0)]], sampler s [[sampler(0)]]) {
     return float4(source.sample(s, in.uv).rgb, 1.0);
+}
+
+/** Clamped display blit for an already-developed video frame into the viewfinder drawable. */
+fragment float4 blitFitFragment(PassOut in [[stage_in]], texture2d<float> source [[texture(0)]], sampler s [[sampler(0)]]) {
+    return float4(clamp(source.sample(s, in.uv).rgb, 0.0, 1.0), 1.0);
 }
 
 /** Rotates an upright developed frame clockwise by [turns] quarter turns (video recorded sideways or upside down). */
 fragment float4 turnFragment(PassOut in [[stage_in]], texture2d<float> source [[texture(0)]],
                              sampler s [[sampler(0)]], constant int& turns [[buffer(0)]]) {
-    float u = in.uv.x;
-    float v = in.uv.y;
-    float2 b;
-    if (turns == 1) b = float2(v, 1.0 - u);
-    else if (turns == 2) b = float2(1.0 - u, 1.0 - v);
-    else if (turns == 3) b = float2(1.0 - v, u);
-    else b = float2(u, v);
-    return source.sample(s, b);
+    float3 rgb = clamp(source.sample(s, rotateUv(in.uv, turns)).rgb, 0.0, 1.0);
+    return float4(rgb, 1.0);
 }
 
-/** Same-size copy with the shader's bloomBoost (and the native downsample's). */
-fragment float4 boostFragment(PassOut in [[stage_in]], texture2d<float> source [[texture(0)]], sampler s [[sampler(0)]]) {
+/**
+ * Upright developed display-encoded BT.709 RGB -> rotated 10-bit video-range luma (x420 plane 0, r16Unorm).
+ * Values are left-aligned in 16 bits (`code10 << 6`, so `* 64 / 65535`).
+ */
+fragment float4 encodeYuv10LumaFragment(PassOut in [[stage_in]], texture2d<float> source [[texture(0)]],
+                                        sampler s [[sampler(0)]], constant int& turns [[buffer(0)]]) {
+    float3 rgb = clamp(source.sample(s, rotateUv(in.uv, turns)).rgb, 0.0, 1.0);
+    float y = dot(rgb, float3(0.2126, 0.7152, 0.0722));
+    float yUnorm = (64.0 + 876.0 * y) * (64.0 / 65535.0);
+    return float4(yUnorm, 0.0, 0.0, 1.0);
+}
+
+/**
+ * Upright developed display-encoded BT.709 RGB -> rotated 10-bit video-range chroma (x420 plane 1, rg16Unorm).
+ * Target is half-resolution; linear sampling at each chroma texel centre averages the 2x2 RGB block cleanly.
+ */
+fragment float4 encodeYuv10ChromaFragment(PassOut in [[stage_in]], texture2d<float> source [[texture(0)]],
+                                          sampler s [[sampler(0)]], constant int& turns [[buffer(0)]]) {
+    float3 rgb = clamp(source.sample(s, rotateUv(in.uv, turns)).rgb, 0.0, 1.0);
+    float cb = dot(rgb, float3(-0.11457211, -0.38542789, 0.5));
+    float cr = dot(rgb, float3(0.5, -0.45415291, -0.04584709));
+    const float k = 64.0 / 65535.0;
+    return float4((512.0 + 896.0 * cb) * k, (512.0 + 896.0 * cr) * k, 0.0, 1.0);
+}
+
+/** Same-size copy with the shader's bloomBoost (and the native downsample's); scatterUnit = 2.5 for display sources. */
+fragment float4 boostFragment(PassOut in [[stage_in]], texture2d<float> source [[texture(0)]],
+                              sampler s [[sampler(0)]], constant float& scatterUnit [[buffer(0)]]) {
     float3 c = max(source.sample(s, in.uv).rgb, 0.0);
-    float t = clamp((max(c.r, max(c.g, c.b)) - 0.6) / 0.4, 0.0, 1.25);
+    float m = max(c.r, max(c.g, c.b));
+    if (scatterUnit > 1.5 && m > scatterUnit) c *= scatterUnit / m;
+    float t = clamp((max(c.r, max(c.g, c.b)) / scatterUnit - 0.6) / 0.4, 0.0, 1.25);
     return float4(c * (1.0 + 6.0 * t * t), 1.0);
 }
 

@@ -75,11 +75,24 @@ final class CameraController: NSObject, @unchecked Sendable {
      * The queue's own.
      */
     private var jpegExposureEv: Float = 0
+    /** Hardware AE target bias for video mode (same mechanism as JPEG lenses: exposes the sensor instead of pushing digitally). */
+    private var videoExposureEv: Float = 0
+    /** Guarded by stateLock; written on the queue. */
+    private var videoTierValue = VideoTier.sdr
+    private var activeVideoFpsValue = VideoFrameRate.fps30.rawValue
+    private var videoSummaryValue = ""
+
+    /** The active video capture tier (Apple Log, 10-bit HLG, or SDR) negotiated for the current lens. */
+    var activeVideoTier: VideoTier { stateLock.withLock { videoTierValue } }
+    /** The active video frame rate (24 or 30 fps). */
+    var activeVideoFps: Int { stateLock.withLock { activeVideoFpsValue } }
+    /** Human-readable active video format summary for diagnostics and debug settings. */
+    var activeVideoSummary: String { stateLock.withLock { videoSummaryValue } }
 
     /**
-     * The frames and the photo are Display P3: a lens without RAW keeps the phone's colours past sRGB (saturated reds,
-     * lipstick, a red scarf) instead of the ISP clipping them; the viewfinder's linearisation takes P3 primaries
-     * (ViewfinderRenderer.Frame.displayP3). Raw lenses stay sRGB, which the viewfinder's fits were made on.
+     * The frames and the photo are Display P3: a lens without RAW (or Tier 3 SDR video) keeps the phone's colours past
+     * sRGB instead of the ISP clipping them; the viewfinder's linearisation takes P3 primaries. Raw photo lenses stay
+     * sRGB, which the photo viewfinder's fits were made on.
      */
     var framesDisplayP3: Bool { stateLock.withLock { displayP3 } }
     /** Guarded by stateLock; written on the queue. */
@@ -106,6 +119,14 @@ final class CameraController: NSObject, @unchecked Sendable {
         }
     }
 
+    /** Sets the Exposure for video mode via hardware AE target bias (exposes the sensor cleanly, protecting highlights). */
+    func setVideoExposure(_ ev: Float) {
+        queue.async {
+            self.videoExposureEv = ev
+            self.applyVideoBias()
+        }
+    }
+
     /** AE's target bias = the Exposure on a JPEG lens. Call on the queue. */
     private func applyJpegBias() {
         guard stateLock.withLock({ jpegOnly }), let device = input?.device else { return }
@@ -127,6 +148,30 @@ final class CameraController: NSObject, @unchecked Sendable {
             Self.log.notice("JPEG lens exposure bias \(target) EV")
         } catch {
             Self.log.error("exposure bias: \(error.localizedDescription)")
+        }
+    }
+
+    /** AE's target bias = the Exposure in video mode while unlocked. Call on the queue. */
+    private func applyVideoBias() {
+        guard videoFormat, !exposureLocked, let device = input?.device else { return }
+        let target = min(max(videoExposureEv, device.minExposureTargetBias), device.maxExposureTargetBias)
+        if abs(device.exposureTargetBias - target) < 0.01 {
+            stateLock.withLock { state.compensationEv = target }
+            return
+        }
+        do {
+            try device.lockForConfiguration()
+            device.setExposureTargetBias(target) { [weak self] _ in
+                guard let self else { return }
+                self.queue.async {
+                    guard self.videoFormat, !self.exposureLocked else { return }
+                    self.stateLock.withLock { self.state.compensationEv = target }
+                }
+            }
+            device.unlockForConfiguration()
+            Self.log.notice("video exposure bias \(target) EV")
+        } catch {
+            Self.log.error("video exposure bias: \(error.localizedDescription)")
         }
     }
 
@@ -275,6 +320,9 @@ final class CameraController: NSObject, @unchecked Sendable {
      * restarts on each switch of mode. The camera queue's own.
      */
     private var videoFormat = false
+    private var videoFps: Int = VideoFrameRate.fps30.rawValue
+    private var videoTierPreference: VideoTierPreference = .auto
+    private var photoOutputAttached = false
     private var input: AVCaptureDeviceInput?
     /**
      * `AVCaptureConnection.videoRotationAngle` that makes the active lens upright in portrait (90° on back lenses and
@@ -353,12 +401,22 @@ final class CameraController: NSObject, @unchecked Sendable {
                     DeviceReport.fourcc(t) + (AVCapturePhotoOutput.isAppleProRAWPixelFormat(t) ? " (ProRAW)" : "")
                 }
                 let d = self.photoOutput.maxPhotoDimensions
-                c.resume(returning: [
+                var lines = [
                     "currentLens: \(self.current?.label ?? "none")\(self.current?.isFront == true ? " front" : "")",
                     "rawTypes: \(types.joined(separator: ", "))",
                     "proRawSupported: \(self.photoOutput.isAppleProRAWSupported)",
                     "stillSize: \(d.width)x\(d.height)",
-                ])
+                ]
+                if let device = self.input?.device {
+                    let candidates = Self.videoCandidates(for: device, targetFps: self.videoFps)
+                    let hasLog = candidates.contains { $0.colorSpaces.contains(.appleLog) && $0.isTenBitX420 }
+                    let hasHlg = candidates.contains { $0.colorSpaces.contains(.hlgBT2020) && $0.isTenBitX420 }
+                    let x420Count = candidates.filter(\.isTenBitX420).count
+                    lines.append("videoCapabilities: appleLog=\(hasLog), hlg=\(hasHlg), x420Formats=\(x420Count)")
+                }
+                let summary = self.activeVideoSummary
+                if !summary.isEmpty { lines.append("videoActive: \(summary)") }
+                c.resume(returning: lines)
             }
         }
     }
@@ -367,11 +425,16 @@ final class CameraController: NSObject, @unchecked Sendable {
      * Starts (or switches to) [lens], recording [format] (falling back to the other raw format, then failing; with
      * [nonRaw], a lens without any raw format shoots JPEG instead: shootsJpeg).
      */
-    func start(_ lens: Info, format: RawFormat, video: Bool = false, nonRaw: Bool = false) async throws -> RawFormat {
+    func start(_ lens: Info, format: RawFormat, video: Bool = false,
+               videoFps: Int = VideoFrameRate.fps30.rawValue,
+               videoTier: VideoTierPreference = .auto,
+               nonRaw: Bool = false) async throws -> RawFormat {
         try await withCheckedThrowingContinuation { (c: CheckedContinuation<RawFormat, Error>) in
             queue.async {
                 do {
                     self.videoFormat = video
+                    self.videoFps = videoFps
+                    self.videoTierPreference = videoTier
                     let used: RawFormat
                     do {
                         used = try self.configure(lens, format)
@@ -404,8 +467,9 @@ final class CameraController: NSObject, @unchecked Sendable {
         guard let device = AVCaptureDevice(uniqueID: lens.deviceId) else { throw Failure(message: "camera not found") }
         session.beginConfiguration()
         defer { session.commitConfiguration() }
-        session.sessionPreset = videoFormat ? .hd1920x1080 : .photo
-        // sRGB frames, so the viewfinder's linearisation is exact up to a gain.
+        // Video mode picks an explicit 10-bit Apple Log / HLG / SDR activeFormat via `.inputPriority`.
+        session.sessionPreset = videoFormat ? .inputPriority : .photo
+        // Explicit colour space control (sRGB/P3 for photos; Apple Log / HLG / P3 for video).
         session.automaticallyConfiguresCaptureDeviceForWideColor = false
         if let input { session.removeInput(input) }
         let newInput = try AVCaptureDeviceInput(device: device)
@@ -417,14 +481,89 @@ final class CameraController: NSObject, @unchecked Sendable {
             videoOutput.alwaysDiscardsLateVideoFrames = true
             videoOutput.setSampleBufferDelegate(self, queue: frameQueue)
             if session.canAddOutput(videoOutput) { session.addOutput(videoOutput) }
-            if session.canAddOutput(photoOutput) { session.addOutput(photoOutput) }
             if session.canAddOutput(metadataOutput) {
                 session.addOutput(metadataOutput)
                 metadataOutput.setMetadataObjectsDelegate(self, queue: frameQueue)
             }
             configured = true
         }
+        // Detach photoOutput in video mode so it never conflicts with Apple Log or 10-bit x420 formats.
+        if videoFormat {
+            if photoOutputAttached {
+                session.removeOutput(photoOutput)
+                photoOutputAttached = false
+            }
+        } else if !photoOutputAttached, session.canAddOutput(photoOutput) {
+            session.addOutput(photoOutput)
+            photoOutputAttached = true
+        }
         updateMetadataTypes()
+
+        // A new lens meters afresh: a manual exposure in flight belonged to the old one.
+        manual = nil
+        stateLock.withLock {
+            state.compensationEv = 0
+            jpegOnly = false
+        }
+
+        if videoFormat {
+            let candidates = Self.videoCandidates(for: device, targetFps: videoFps)
+            let choice = VideoFormatSelection.choose(
+                candidates: candidates,
+                preferredTier: videoTierPreference,
+                wantStabilization: videoStabilizationOn)
+            let pixelFormat: OSType = (choice?.isTenBitYuv == true)
+                ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
+                : kCVPixelFormatType_32BGRA
+            videoOutput.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: pixelFormat]
+
+            try device.lockForConfiguration()
+            if let choice, choice.formatIndex < device.formats.count {
+                let fmt = device.formats[choice.formatIndex]
+                device.activeFormat = fmt
+                let avColorSpace: AVCaptureColorSpace = switch choice.colorSpace {
+                case .appleLog: .appleLog
+                case .hlgBT2020: .HLG_BT2020
+                case .p3D65: .P3_D65
+                case .sRGB: .sRGB
+                }
+                if fmt.supportedColorSpaces.contains(avColorSpace) {
+                    device.activeColorSpace = avColorSpace
+                }
+                if choice.tier == .sdr && fmt.isVideoHDRSupported {
+                    device.automaticallyAdjustsVideoHDREnabled = false
+                    device.isVideoHDREnabled = false
+                }
+            }
+            if device.isFocusModeSupported(.continuousAutoFocus) { device.focusMode = .continuousAutoFocus }
+            device.unlockForConfiguration()
+
+            let activeFmt = device.activeFormat
+            let dims = CMVideoFormatDescriptionGetDimensions(activeFmt.formatDescription)
+            let fourcc = DeviceReport.fourcc(CMFormatDescriptionGetMediaSubType(activeFmt.formatDescription))
+            let resolvedTier = choice?.tier ?? .sdr
+            let isP3 = device.activeColorSpace == .P3_D65
+            let summary = "\(resolvedTier.label) · \(dims.width)×\(dims.height) \(fourcc) @ \(videoFps) fps"
+            stateLock.withLock {
+                displayP3 = isP3
+                videoTierValue = resolvedTier
+                activeVideoFpsValue = videoFps
+                videoSummaryValue = summary
+            }
+            clearExposureBias(device)
+            applyExposureLock(device)
+            applyVideoBias()
+
+            rawType = nil
+            rawSize = CGSize(width: 1080, height: 1920)
+            current = lens
+            logNextFrame = true
+            Self.log.notice("camera \(lens.label, privacy: .public) (\(device.localizedName, privacy: .public)): video \(summary, privacy: .public), colorSpace \(device.activeColorSpace.rawValue), requested \(self.videoTierPreference.rawValue, privacy: .public)")
+            return format
+        }
+
+        // Photo mode: restore 8-bit BGRA viewfinder output and sRGB linearisation.
+        videoOutput.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
         try device.lockForConfiguration()
         if device.activeColorSpace != .sRGB, device.activeFormat.supportedColorSpaces.contains(.sRGB) {
             device.activeColorSpace = .sRGB
@@ -437,24 +576,8 @@ final class CameraController: NSObject, @unchecked Sendable {
         }
         if device.isFocusModeSupported(.continuousAutoFocus) { device.focusMode = .continuousAutoFocus }
         device.unlockForConfiguration()
-        // A new lens meters afresh: a manual exposure in flight belonged to the old one.
-        manual = nil
-        stateLock.withLock {
-            state.compensationEv = 0
-            jpegOnly = false
-        }
         clearExposureBias(device)
         applyExposureLock(device)
-
-        if videoFormat {
-            // Video mode: the 1080p stream, upright 9:16 like the file; no stills.
-            rawType = nil
-            rawSize = CGSize(width: 1080, height: 1920)
-            current = lens
-            logNextFrame = true
-            Self.log.notice("camera \(lens.label, privacy: .public) (\(device.localizedName, privacy: .public)): video format")
-            return format
-        }
 
         // Raw: Bayer first (or ProRAW when asked), the other as fallback.
         photoOutput.maxPhotoQualityPrioritization = .quality
@@ -627,30 +750,66 @@ final class CameraController: NSObject, @unchecked Sendable {
     }
 
     /**
-     * Video mode records at a steady 30 fps: the frame duration is pinned so the camera raises its ISO in dim light instead
-     * of stretching exposures past 1/30 s and delivering fewer frames (the telephoto, with its small aperture, skipped
-     * frames). Photo mode keeps the camera's default range. On the queue, after the configuration is committed.
+     * Video mode records at a steady 24 or 30 fps: the frame duration is pinned so the camera raises its ISO in dim
+     * light instead of stretching exposures past 1/fps and delivering fewer frames. Photo mode keeps the camera's
+     * default range. On the queue, after the configuration is committed.
      */
     private func applyFrameRate() {
         guard let device = input?.device else { return }
-        let thirty = CMTime(value: 1, timescale: 30)
+        let fps = max(1, videoFps)
+        let target = CMTime(value: 1, timescale: CMTimeScale(fps))
         let fits = device.activeFormat.videoSupportedFrameRateRanges.contains {
-            $0.minFrameDuration <= thirty && thirty <= $0.maxFrameDuration
+            $0.minFrameRate <= Double(fps) + 0.1 && Double(fps) <= $0.maxFrameRate + 0.1
         }
         do {
             try device.lockForConfiguration()
             if videoFormat && fits {
-                device.activeVideoMinFrameDuration = thirty
-                device.activeVideoMaxFrameDuration = thirty
+                device.activeVideoMinFrameDuration = target
+                device.activeVideoMaxFrameDuration = target
             } else {
                 device.activeVideoMinFrameDuration = .invalid
                 device.activeVideoMaxFrameDuration = .invalid
             }
             device.unlockForConfiguration()
             let d = device.activeVideoMinFrameDuration
-            Self.log.notice("frame rate: pinned \(self.videoFormat && fits), min duration \(d.seconds)")
+            Self.log.notice("frame rate: target \(fps) fps, pinned \(self.videoFormat && fits), min duration \(d.seconds)")
         } catch {
             Self.log.error("frame rate: \(error.localizedDescription)")
+        }
+    }
+
+    /** Maps a device's `AVCaptureDevice.Format` list into pure `VideoFormatCandidate`s for `VideoFormatSelection`. */
+    private static func videoCandidates(for device: AVCaptureDevice, targetFps: Int) -> [VideoFormatCandidate] {
+        let fps = Double(targetFps)
+        return device.formats.enumerated().map { idx, fmt in
+            let dims = CMVideoFormatDescriptionGetDimensions(fmt.formatDescription)
+            let subType = CMFormatDescriptionGetMediaSubType(fmt.formatDescription)
+            var spaces = Set<VideoFormatCandidate.ColorSpace>()
+            for cs in fmt.supportedColorSpaces {
+                switch cs {
+                case .sRGB: spaces.insert(.sRGB)
+                case .P3_D65: spaces.insert(.p3D65)
+                case .HLG_BT2020: spaces.insert(.hlgBT2020)
+                case .appleLog: spaces.insert(.appleLog)
+                default: break
+                }
+            }
+            let supportsFps = fmt.videoSupportedFrameRateRanges.contains {
+                $0.minFrameRate <= fps + 0.1 && fps <= $0.maxFrameRate + 0.1
+            }
+            let supportsStab = fmt.isVideoStabilizationModeSupported(.standard)
+                || fmt.isVideoStabilizationModeSupported(.auto)
+            return VideoFormatCandidate(
+                index: idx,
+                width: Int(dims.width),
+                height: Int(dims.height),
+                mediaSubType: subType,
+                colorSpaces: spaces,
+                supportsTargetFps: supportsFps,
+                supportsStabilization: supportsStab,
+                isBinned: fmt.isVideoBinned,
+                isVideoHDRSupported: fmt.isVideoHDRSupported
+            )
         }
     }
 
@@ -674,7 +833,10 @@ final class CameraController: NSObject, @unchecked Sendable {
     func setExposureLock(_ locked: Bool) {
         queue.async {
             self.exposureLocked = locked
-            if let device = self.input?.device { self.applyExposureLock(device) }
+            if let device = self.input?.device {
+                self.applyExposureLock(device)
+                if !locked && self.videoFormat { self.applyVideoBias() }
+            }
         }
     }
 
@@ -984,7 +1146,8 @@ extension CameraController: AVCaptureVideoDataOutputSampleBufferDelegate, AVCapt
             logNextFrame = false
             let w = CVPixelBufferGetWidth(buffer)
             let h = CVPixelBufferGetHeight(buffer)
-            Self.log.notice("first frame \(w)x\(h)")
+            let fourcc = DeviceReport.fourcc(CVPixelBufferGetPixelFormatType(buffer))
+            Self.log.notice("first frame \(w)x\(h) \(fourcc, privacy: .public)")
             if h > w {
                 // Defensive safeguard: if the sensor delivers an upright portrait buffer at rotation 0 (iPhone 17
                 // front) even if a connection was reused with angle 0, ensure portraitCaptureAngle stays 0.
