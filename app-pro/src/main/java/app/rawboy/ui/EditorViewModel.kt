@@ -70,8 +70,6 @@ private const val AUTO_PACKAGE = "app.rawboy.auto"
 /** Edits files sent to Auto are kept a day (Auto reads them when it gets the photo), then cleared on the next send. */
 private const val EDITS_FILE_AGE_MS = 24L * 60 * 60 * 1000
 
-private const val FILM_CACHE_SIZE = 6
-
 data class EditorState(
     val loading: Boolean = false,
     val exporting: Boolean = false,
@@ -100,10 +98,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         application, viewModelScope, onMessage = { m -> _state.update { it.copy(message = m) } }, filmLoader = ::loadFilm,
     )
 
-    /** Film stocks once loaded (two 33^3 LUTs each, under 1 MB); bounded LRU, one load at a time. */
-    private val films = object : LinkedHashMap<String, FilmData>(FILM_CACHE_SIZE, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, FilmData>) = size > FILM_CACHE_SIZE
-    }
+    /** Film stocks once loaded (two 33^3 LUTs each, under 1 MB); one load at a time; cleared on memory trim. */
+    private val films = HashMap<String, FilmData>()
     private val filmLock = Mutex()
 
     private val memoryCallbacks = object : ComponentCallbacks2 {

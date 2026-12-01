@@ -87,8 +87,13 @@ class DevelopRenderer : GLSurfaceView.Renderer {
     private var uploadedDetail: DetailTile? = null
     private var denoiser: WaveletDenoise? = null
     private var gpuTimer: GpuTimer? = null
-    private var lastTimedScale = 1f
-    private var lastTimedStreaming = false
+    /**
+     * Scale and streaming state of the last [TIMED_HISTORY] timed frames, by frame tag: GPU results come back frames
+     * later, and must be judged at the scale that frame was drawn at, not the current one.
+     */
+    private val timedScale = FloatArray(TIMED_HISTORY)
+    private val timedStreaming = BooleanArray(TIMED_HISTORY)
+    private var timedFrames = 0L
 
     // Lazily allocated offscreen RGBA8 target used only on slow GPUs during continuous slider/gesture edits.
     private var liveFbo = 0
@@ -140,16 +145,8 @@ class DevelopRenderer : GLSurfaceView.Renderer {
         liveRb = 0
         liveW = 0
         liveH = 0
-        gpuTimer = GpuTimer(arrayOf("draw"), "RawBoyDevelop") { totalMs, _ ->
-            liveBudget.recordFrameMs(
-                frameMs = totalMs,
-                viewWidth = viewWidth,
-                viewHeight = viewHeight,
-                drawnScale = lastTimedScale,
-                wasStreaming = lastTimedStreaming,
-                hadUpload = false,
-            )
-        }.apply { logEnabled = false }
+        timedFrames = 0L
+        gpuTimer = GpuTimer(arrayOf("draw"), "RawBoyDevelop", ::onDrawTimed).apply { logEnabled = false }
         previewVersion++
         detailVersion++
         synchronized(lock) {
@@ -210,8 +207,11 @@ class DevelopRenderer : GLSurfaceView.Renderer {
         val timed = timer != null && timer.available && !hadUpload
         val cpuStartNs = if (!timed && !hadUpload) System.nanoTime() else 0L
         if (timed) {
-            lastTimedScale = scale
-            lastTimedStreaming = wasStreaming
+            timedFrames++
+            val slot = (timedFrames % TIMED_HISTORY).toInt()
+            timedScale[slot] = scale
+            timedStreaming[slot] = wasStreaming
+            timer.frameTag = timedFrames
             timer.begin(0)
         }
 
@@ -276,6 +276,22 @@ class DevelopRenderer : GLSurfaceView.Renderer {
             liveBudget.recordFrameMs(cpuMs, viewWidth, viewHeight, scale, wasStreaming, hadUpload = false)
         }
         onPhotoDrawn?.invoke()
+    }
+
+    /** A timed frame's GPU time came back (GL thread): judged at the scale that frame was drawn at. */
+    private fun onDrawTimed(totalMs: Double, @Suppress("UNUSED_PARAMETER") stageMs: DoubleArray) {
+        val tag = gpuTimer?.completedTag ?: return
+        // Too old to know how it was drawn (shouldn't happen: the timer keeps at most 4 frames in flight).
+        if (timedFrames - tag >= TIMED_HISTORY) return
+        val slot = (tag % TIMED_HISTORY).toInt()
+        liveBudget.recordFrameMs(
+            frameMs = totalMs,
+            viewWidth = viewWidth,
+            viewHeight = viewHeight,
+            drawnScale = timedScale[slot],
+            wasStreaming = timedStreaming[slot],
+            hadUpload = false,
+        )
     }
 
     private fun ensureLiveTarget(w: Int, h: Int) {
@@ -376,6 +392,11 @@ class DevelopRenderer : GLSurfaceView.Renderer {
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, targetFbo)
         GLES30.glViewport(0, 0, targetWidth, targetHeight)
         return out
+    }
+
+    private companion object {
+        /** Timed frames remembered for late GPU results (the timer keeps at most 4 in flight). */
+        const val TIMED_HISTORY = 8
     }
 }
 

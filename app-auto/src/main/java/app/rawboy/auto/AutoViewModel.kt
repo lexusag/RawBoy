@@ -314,14 +314,13 @@ class AutoViewModel(application: Application) : AndroidViewModel(application) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Pair<String, String>, LookThumb>) = size > LOOK_THUMB_CACHE_SIZE
     }
 
-    /** Recently used LUTs (~3 MB each in native memory), bounded LRU. */
-    private val luts = object : LinkedHashMap<String, LutData>(LUT_CACHE_SIZE, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, LutData>) = size > LUT_CACHE_SIZE
-    }
+    /**
+     * Every bundled look's LUT stays loaded once used (about 3 MB each in native memory): the look strip shows all of
+     * them for every photo, so a cap smaller than the bundle re-parsed LUTs on each scroll. Cleared on memory trim.
+     */
+    private val luts = HashMap<String, LutData>()
     /** Film stocks likewise (two 33^3 LUTs each, under 1 MB); LutLoader is synchronized, so they share the lock. */
-    private val films = object : LinkedHashMap<String, FilmData>(FILM_CACHE_SIZE, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, FilmData>) = size > FILM_CACHE_SIZE
-    }
+    private val films = HashMap<String, FilmData>()
     private val lutLock = Mutex()
 
     private val memoryCallbacks = object : ComponentCallbacks2 {
@@ -1180,9 +1179,8 @@ class AutoViewModel(application: Application) : AndroidViewModel(application) {
         val EXPORT_SIZES = listOf(null, 5600, 4096, 2048, 1080)
         const val GRID_THUMBNAIL = 512
         const val LOOK_THUMBNAIL = 192
-        private const val LOOK_THUMB_CACHE_SIZE = 96
-        private const val LUT_CACHE_SIZE = 10
-        private const val FILM_CACHE_SIZE = 6
+        /** Look-strip thumbnails kept (192 px, ~100 KB each): the strips of the last ~6 photos. */
+        private const val LOOK_THUMB_CACHE_SIZE = 256
         private const val PREFS = "auto"
         private const val KEY_IMPORT_MODE = "importMode"
         private const val KEY_EXPORT_FORMAT = "exportFormat"

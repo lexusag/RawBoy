@@ -61,27 +61,44 @@ object SkinSegmenter {
     private const val BODY_SKIN = 2
     private const val FACE_SKIN = 3
 
-    // 1025-entry sRGB 0..255 LUT for linear t in [0, 1] (used in toDisplayBitmap instead of per-pixel Math.pow).
-    private const val SRGB_STEPS = 1024
-    private val srgbLut: FloatArray by lazy(LazyThreadSafetyMode.PUBLICATION) {
-        FloatArray(SRGB_STEPS + 1) { i ->
-            val t = i.toDouble() / SRGB_STEPS
-            val e = if (t <= 0.0031308) t * 12.92 else 1.055 * t.pow(1.0 / 2.4) - 0.055
-            (e.coerceIn(0.0, 1.0) * 255.0).toFloat()
+    /**
+     * The sRGB encoding to 0..255 that [toDisplayBitmap] used per pixel with Math.pow, as a table: [srgbSteps]`[k]` is
+     * the smallest t of the power segment that encodes to at least k + 1, found by bisection on the very same
+     * expression, so [srgb8] returns exactly what the per-pixel pow did (the segmentation input stays bit-identical).
+     */
+    private val srgbSteps: FloatArray by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        FloatArray(255) { k ->
+            val target = k + 1
+            var lo = SRGB_LINEAR_END.toRawBits() // power segment only: t > SRGB_LINEAR_END
+            var hi = 1f.toRawBits()
+            if (srgb8Pow(Float.fromBits(hi)) < target) return@FloatArray Float.POSITIVE_INFINITY
+            while (hi - lo > 1) { // positive floats order like their bits
+                val mid = (lo + hi) ushr 1
+                if (srgb8Pow(Float.fromBits(mid)) >= target) hi = mid else lo = mid
+            }
+            Float.fromBits(hi)
         }
     }
 
-    private fun srgb8(t: Float): Int = when {
-        t <= 0f -> 0
-        t >= 1f -> 255
-        t <= 0.0031308f -> (t * (12.92f * 255f) + 0.5f).toInt()
-        else -> {
-            val lut = srgbLut
-            val x = t * SRGB_STEPS
-            val idx = x.toInt()
-            val f = x - idx
-            (lut[idx] + (lut[idx + 1] - lut[idx]) * f + 0.5f).toInt()
+    private const val SRGB_LINEAR_END = 0.0031308f
+
+    /** The original per-pixel expression for the power segment. */
+    private fun srgb8Pow(t: Float): Int {
+        val e = 1.055f * t.toDouble().pow(1 / 2.4).toFloat() - 0.055f
+        return (e.coerceIn(0f, 1f) * 255f + 0.5f).toInt()
+    }
+
+    private fun srgb8(t: Float): Int {
+        if (t <= SRGB_LINEAR_END) return ((t * 12.92f).coerceIn(0f, 1f) * 255f + 0.5f).toInt()
+        val steps = srgbSteps
+        // How many steps t has passed (binary search: 8 compares instead of a pow).
+        var lo = 0
+        var hi = steps.size
+        while (lo < hi) {
+            val mid = (lo + hi) ushr 1
+            if (steps[mid] <= t) lo = mid + 1 else hi = mid
         }
+        return lo
     }
 
     /**
@@ -169,12 +186,10 @@ object SkinSegmenter {
             val tGuided = System.nanoTime()
 
             // Cut eyes, brows, lips and nostrils out of the mask: the segmentation model
-            // labels them face skin, but they must not be smoothed or healed. Only run the
-            // landmarker when the segmenter actually found a face (skipping body-only skin saves
-            // ~150-400 ms and avoids loading the ~15 MB landmarker model on older phones).
-            if (faceArea > 4) {
-                excludeFacialFeatures(context, bitmap, refined, w, h)
-            }
+            // labels them face skin, but they must not be smoothed or healed. Runs whenever there is skin, not only
+            // when confident face pixels were counted: small faces can come back as body skin, and their features
+            // would then be healed by Blemish removal.
+            excludeFacialFeatures(context, bitmap, refined, w, h)
             Log.d(
                 TAG,
                 "skin: segmentation ${(tSeg - tStart) / 1_000_000} ms, guided filter ${(tGuided - tSeg) / 1_000_000} ms, landmarks ${(System.nanoTime() - tGuided) / 1_000_000} ms",
@@ -318,7 +333,6 @@ object SkinSegmenter {
         val k = (0.18 / exp(logSum / n)).toFloat()
         val pixels = IntArray(n)
         val gray = FloatArray(n)
-        val inv255 = 1f / 255f
         var j = 0
         for (i in 0 until n) {
             val vr = max(rgb[j], 0f) * k
@@ -329,7 +343,7 @@ object SkinSegmenter {
             val g8 = srgb8((vg / (1f + vg)) * 1.6f)
             val b8 = srgb8((vb / (1f + vb)) * 1.6f)
             pixels[i] = (0xff shl 24) or (r8 shl 16) or (g8 shl 8) or b8
-            gray[i] = (r8 * 0.2126f + g8 * 0.7152f + b8 * 0.0722f) * inv255
+            gray[i] = (r8 * 0.2126f + g8 * 0.7152f + b8 * 0.0722f) / 255f
         }
         val bitmap = Bitmap.createBitmap(pixels, w, h, Bitmap.Config.ARGB_8888)
         return bitmap to gray

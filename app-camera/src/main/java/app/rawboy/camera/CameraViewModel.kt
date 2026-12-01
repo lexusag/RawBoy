@@ -1770,11 +1770,16 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     @Volatile
     private var viewfinderQuality = ViewfinderQuality.Level.FULL
 
-    /** Called when [ViewfinderRenderer]'s GPU governor changes level; republishes if colour denoise toggled. */
+    /**
+     * Called (on the GL thread) when [ViewfinderRenderer]'s GPU governor changes level; republishes on the main thread
+     * if colour denoise toggled ([republish] swaps [publishJob] without a lock, as its other callers do from there).
+     */
     fun onViewfinderQuality(level: ViewfinderQuality.Level) {
-        val prev = viewfinderQuality
-        viewfinderQuality = level
-        if (prev.dropsColorDenoise != level.dropsColorDenoise) republish()
+        viewModelScope.launch(Dispatchers.Main.immediate) {
+            val prev = viewfinderQuality
+            viewfinderQuality = level
+            if (prev.dropsColorDenoise != level.dropsColorDenoise) republish()
+        }
     }
 
     /** Viewfinder uniforms for the latest frame and the current controls. */

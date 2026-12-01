@@ -21,6 +21,16 @@ internal class GpuTimer(
     /** Whether to log a 5 s summary line (on while recording video, off during idle preview). */
     var logEnabled: Boolean = true
 
+    /**
+     * The caller's tag for the frame being timed now, recorded when the frame's first stage begins. Results arrive
+     * frames later, so [onFrameComplete] reads [completedTag] to know which frame it was handed.
+     */
+    var frameTag: Long = 0L
+
+    /** The [frameTag] of the frame [onFrameComplete] is being called for (valid only inside the callback). */
+    var completedTag: Long = 0L
+        private set
+
     val available = GLES30.glGetString(GLES30.GL_EXTENSIONS)?.contains("GL_EXT_disjoint_timer_query") == true
     private val ids = IntArray(FRAMES * stages.size)
     private val inFlight = BooleanArray(ids.size)
@@ -28,6 +38,7 @@ internal class GpuTimer(
     private val slotDone = IntArray(FRAMES)
     private val slotDisjoint = BooleanArray(FRAMES)
     private val slotStageMs = Array(FRAMES) { DoubleArray(stages.size) }
+    private val slotTag = LongArray(FRAMES)
     private val sums = LongArray(stages.size)
     private val worst = LongArray(stages.size)
     private val counts = IntArray(stages.size)
@@ -53,6 +64,7 @@ internal class GpuTimer(
             slotDone[frame] = 0
             slotDisjoint[frame] = false
             slotStageMs[frame].fill(0.0)
+            slotTag[frame] = frameTag
         }
         GLES30.glBeginQuery(GL_TIME_ELAPSED_EXT, ids[i])
         active = i
@@ -129,6 +141,7 @@ internal class GpuTimer(
             if (callback != null && !slotDisjoint[slot]) {
                 var sum = 0.0
                 for (v in slotStageMs[slot]) sum += v
+                completedTag = slotTag[slot]
                 callback(sum, slotStageMs[slot])
             }
             slotUsed[slot] = 0
