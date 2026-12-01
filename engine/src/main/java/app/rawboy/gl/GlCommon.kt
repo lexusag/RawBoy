@@ -238,6 +238,16 @@ internal object GlUtil {
             GLES30.GL_RGB, GLES30.GL_HALF_FLOAT, pixels,
         )
     }
+
+    /** Updates an already-allocated [width] x [height] RGB16F texture in place without reallocating storage. */
+    fun uploadHalfRgbSub(width: Int, height: Int, pixels: ByteBuffer) {
+        pixels.position(0)
+        GLES30.glPixelStorei(GLES30.GL_UNPACK_ALIGNMENT, 2)
+        GLES30.glTexSubImage2D(
+            GLES30.GL_TEXTURE_2D, 0, 0, 0, width, height,
+            GLES30.GL_RGB, GLES30.GL_HALF_FLOAT, pixels,
+        )
+    }
 }
 
 /** Compiled develop shader plus uniform locations. */
@@ -598,6 +608,19 @@ internal class DevelopProgram(forExport: Boolean, fragment: String = Shaders.fra
         GLES30.glUniform4fv(uFxRange, n, f.range, 0)
     }
 
+    private val brushSlots = FloatArray(Masks.MAX_LAYERS * 4)
+    private val warpK = FloatArray(18)
+    private val vigK = FloatArray(5)
+    private val matBuf = FloatArray(9)
+
+    private fun glMat3(m: DoubleArray): FloatArray {
+        // Row-major DoubleArray(9) -> GL column-major FloatArray(9).
+        matBuf[0] = m[0].toFloat(); matBuf[1] = m[3].toFloat(); matBuf[2] = m[6].toFloat()
+        matBuf[3] = m[1].toFloat(); matBuf[4] = m[4].toFloat(); matBuf[5] = m[7].toFloat()
+        matBuf[6] = m[2].toFloat(); matBuf[7] = m[5].toFloat(); matBuf[8] = m[8].toFloat()
+        return matBuf
+    }
+
     private fun bindLayers(l: LayerUniforms) {
         val n = Masks.MAX_LAYERS
         GLES30.glUniform1i(uLayerCount, l.count)
@@ -611,16 +634,20 @@ internal class DevelopProgram(forExport: Boolean, fragment: String = Shaders.fra
         GLES30.glUniform1fv(uLayerBlur, n, l.blur, 0)
         // Painted masks: slot i of the 2x2 brush atlas (see BrushTexture); zero size = no strokes.
         GLES30.glUniform1i(uBrushMask, BrushTexture.UNIT)
-        val slots = FloatArray(n * 4)
+        brushSlots.fill(0f)
         var w = 1
         var h = 1
         l.brush.forEachIndexed { i, r ->
             if (r == null) return@forEachIndexed
-            floatArrayOf((i % 2) * 0.5f, (i / 2) * 0.5f, 0.5f, 0.5f).copyInto(slots, i * 4)
+            val base = i * 4
+            brushSlots[base] = (i % 2) * 0.5f
+            brushSlots[base + 1] = (i / 2) * 0.5f
+            brushSlots[base + 2] = 0.5f
+            brushSlots[base + 3] = 0.5f
             w = r.width
             h = r.height
         }
-        GLES30.glUniform4fv(uBrushSlot, n, slots, 0)
+        GLES30.glUniform4fv(uBrushSlot, n, brushSlots, 0)
         GLES30.glUniform2f(uBrushTexel, 1f / (2 * w), 1f / (2 * h))
     }
 
@@ -640,9 +667,9 @@ internal class DevelopProgram(forExport: Boolean, fragment: String = Shaders.fra
 
     private fun bindLens(l: LensTransform) {
         val info = l.info
-        GLES30.glUniformMatrix3fv(uOutToImage, 1, false, Mat3.toGlColumnMajor(l.outToImage), 0)
-        GLES30.glUniformMatrix3fv(uToSensor, 1, false, Mat3.toGlColumnMajor(l.toSensor), 0)
-        GLES30.glUniformMatrix3fv(uFromSensor, 1, false, Mat3.toGlColumnMajor(l.fromSensor), 0)
+        GLES30.glUniformMatrix3fv(uOutToImage, 1, false, glMat3(l.outToImage), 0)
+        GLES30.glUniformMatrix3fv(uToSensor, 1, false, glMat3(l.toSensor), 0)
+        GLES30.glUniformMatrix3fv(uFromSensor, 1, false, glMat3(l.fromSensor), 0)
         GLES30.glUniform2f(uImageCenter, l.centerX.toFloat(), l.centerY.toFloat())
         GLES30.glUniform1f(uHalfDiagonal, l.halfDiagonal.toFloat())
         GLES30.glUniform1f(uZoom, l.zoom.toFloat())
@@ -656,15 +683,16 @@ internal class DevelopProgram(forExport: Boolean, fragment: String = Shaders.fra
         val warp = l.warp
         GLES30.glUniform1f(uWarpOn, if (warp != null) 1f else 0f)
         GLES30.glUniform1f(uWarpPlanes, l.warpPlanes.toFloat())
-        val k = FloatArray(18)
-        warp?.coefficients?.forEachIndexed { i, v -> if (i < 18) k[i] = v.toFloat() }
-        GLES30.glUniform1fv(uWarpK, 18, k, 0)
+        warpK.fill(0f)
+        warp?.coefficients?.forEachIndexed { i, v -> if (i < 18) warpK[i] = v.toFloat() }
+        GLES30.glUniform1fv(uWarpK, 18, warpK, 0)
         GLES30.glUniform2f(uWarpCenter, l.warpCenterX.toFloat(), l.warpCenterY.toFloat())
         GLES30.glUniform1f(uWarpNorm, l.warpNorm.toFloat())
         GLES30.glUniform2f(uCaShift, (l.caScaleRed - 1).toFloat(), (l.caScaleBlue - 1).toFloat())
         val vig = l.vignette
         GLES30.glUniform1f(uVigOn, if (vig != null) 1f else 0f)
-        GLES30.glUniform1fv(uVigK, 5, FloatArray(5) { (vig?.k?.getOrNull(it) ?: 0.0).toFloat() }, 0)
+        for (i in 0 until 5) vigK[i] = (vig?.k?.getOrNull(i) ?: 0.0).toFloat()
+        GLES30.glUniform1fv(uVigK, 5, vigK, 0)
         GLES30.glUniform2f(uVigCenter, l.vignetteCenterX.toFloat(), l.vignetteCenterY.toFloat())
         GLES30.glUniform1f(uVigNorm, l.vignetteNorm.toFloat())
         val shading = info.shading

@@ -1,6 +1,5 @@
 package app.rawboy.auto.analysis
 
-import android.util.Half
 import app.rawboy.gl.PreviewImage
 import app.rawboy.retouch.SkinMask
 import java.nio.ByteOrder
@@ -10,7 +9,6 @@ import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
-import kotlin.math.sqrt
 
 /**
  * What the auto decisions need to know about a photo. Luminances are linear scene
@@ -72,12 +70,62 @@ object SceneAnalyzer {
     private const val KG = 0.6780f
     private const val KB = 0.0593f
 
+    private const val INV_LN2 = 1.4426950408889634
+    private const val SQRT3_HALF = 0.8660254f
+    private const val RAD_TO_DEG = 57.29577951308232
+
     // Bright blue-sky classification in display-encoded (gamma 2.2) opponent hue space:
     // excludes foliage greens (< 185 deg), purples (> 255 deg), grey/overcast clouds (sat <= 0.15) and dark blues (hi <= 0.25).
     internal const val BLUE_SKY_MIN_SAT = 0.15f
     internal const val BLUE_SKY_MIN_BRIGHTNESS = 0.25f
     internal const val BLUE_SKY_HUE_MIN = 185f
     internal const val BLUE_SKY_HUE_MAX = 255f
+
+    /**
+     * IEEE-754 binary16 -> binary32 lookup for non-negative half floats (0x0000..0x7FFF, 128 KB).
+     * Built lazily once; replaces ~600k per-pixel Half.toFloat + pow calls per frame on older CPUs.
+     */
+    private val halfPosFloat: FloatArray by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        FloatArray(32768) { decodePositiveHalf(it) }
+    }
+
+    /** Gamma-2.2 display encoding (v^(1/2.2)) for every non-negative half float (128 KB). */
+    private val halfPosGamma22: FloatArray by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        val hf = halfPosFloat
+        FloatArray(32768) { i ->
+            val v = hf[i]
+            if (v > 0f) v.pow(1f / 2.2f) else 0f
+        }
+    }
+
+    /** Decodes any signed IEEE-754 binary16 [h] via the 32K LUT. */
+    internal fun halfToFloat(h: Short): Float {
+        val bits = h.toInt()
+        val v = halfPosFloat[bits and 0x7FFF]
+        return if (bits < 0) -v else v
+    }
+
+    internal fun decodePositiveHalf(bits: Int): Float {
+        val e = (bits ushr 10) and 0x1F
+        val m = bits and 0x3FF
+        return when (e) {
+            0 -> {
+                if (m == 0) {
+                    0f
+                } else {
+                    var mant = m
+                    var exp = 113
+                    while ((mant and 0x400) == 0) {
+                        mant = mant shl 1
+                        exp--
+                    }
+                    Float.fromBits((exp shl 23) or ((mant and 0x3FF) shl 13))
+                }
+            }
+            31 -> if (m == 0) Float.POSITIVE_INFINITY else Float.NaN
+            else -> Float.fromBits(((e + 112) shl 23) or (m shl 13))
+        }
+    }
 
     /**
      * [meter]: meter only that box ([MeterArea.Centre], a tap's [MeterArea.Spot]): `key` and `p98` (which set
@@ -87,6 +135,10 @@ object SceneAnalyzer {
         val w = base.width
         val h = base.height
         val px = base.pixels.duplicate().order(ByteOrder.nativeOrder()).asShortBuffer()
+        px.position(0)
+        val halfFloat = halfPosFloat
+        val halfGamma = halfPosGamma22
+        val row = ShortArray(w * 3)
         val histogram = IntArray(BINS)
         var weightedLog = 0.0
         var weightSum = 0.0
@@ -104,34 +156,47 @@ object SceneAnalyzer {
         val (cx0, cx1, cy0, cy1) = meter?.box(w, h) ?: intArrayOf(0, w, 0, h)
         val cx = (w - 1) / 2f
         val cy = (h - 1) / 2f
+        val hasSkin = skin != null && skin.hasSkin
+        val skinW = skin?.width ?: 0
+        val skinH = skin?.height ?: 0
+        val skinData = if (hasSkin) skin.data else null
 
         for (y in 0 until h) {
+            px.get(row)
+            val dy = (y - cy) / cy
+            val dy2 = dy * dy
+            val inY = centreHistogram != null && y in cy0 until cy1
+            val myOffset = if (hasSkin) min(skinH - 1, y * skinH / h) * skinW else 0
+            var i = 0
             for (x in 0 until w) {
-                val i = (y * w + x) * 3
-                val r = Half.toFloat(px.get(i)).coerceAtLeast(0f)
-                val g = Half.toFloat(px.get(i + 1)).coerceAtLeast(0f)
-                val b = Half.toFloat(px.get(i + 2)).coerceAtLeast(0f)
+                val hr = row[i].toInt()
+                val hg = row[i + 1].toInt()
+                val hb = row[i + 2].toInt()
+                i += 3
+                val r = if (hr > 0) halfFloat[hr] else 0f
+                val g = if (hg > 0) halfFloat[hg] else 0f
+                val b = if (hb > 0) halfFloat[hb] else 0f
                 val lum = max(KR * r + KG * g + KB * b, 1e-6f)
                 val logLum = log2(lum)
-                histogram[bin(logLum)]++
+                val logBin = bin(logLum)
+                histogram[logBin]++
 
                 // Centre-weighted metering: the middle counts 2.5x the corners.
                 val dx = (x - cx) / cx
-                val dy = (y - cy) / cy
-                val weight = 1.0 + 1.5 * max(0f, 1f - (dx * dx + dy * dy) / 2f)
+                val weight = 1.0 + 1.5 * max(0f, 1f - (dx * dx + dy2) * 0.5f)
                 weightedLog += weight * logLum
                 weightSum += weight
-                if (centreHistogram != null && x in cx0 until cx1 && y in cy0 until cy1) {
-                    centreHistogram[bin(logLum)]++
+                if (inY && x in cx0 until cx1) {
+                    centreHistogram[logBin]++
                     centreLog += logLum
                     centreCount++
                 }
                 if (max(r, max(g, b)) >= 0.98f) clipped++
 
                 // Colour judged on a display-like encoding, where saturation means what it looks like.
-                val er = r.pow(1 / 2.2f)
-                val eg = g.pow(1 / 2.2f)
-                val eb = b.pow(1 / 2.2f)
+                val er = if (hr > 0) halfGamma[hr] else 0f
+                val eg = if (hg > 0) halfGamma[hg] else 0f
+                val eb = if (hb > 0) halfGamma[hb] else 0f
                 val hi = max(er, max(eg, eb))
                 val lo = min(er, min(eg, eb))
                 val sat = if (hi > 1e-4f) (hi - lo) / hi else 0f
@@ -147,10 +212,9 @@ object SceneAnalyzer {
                     }
                 }
 
-                if (skin != null && skin.hasSkin) {
-                    val mx = min(skin.width - 1, x * skin.width / w)
-                    val my = min(skin.height - 1, y * skin.height / h)
-                    if (skin.data.get(my * skin.width + mx) > 0.5f) {
+                if (skinData != null) {
+                    val mx = min(skinW - 1, x * skinW / w)
+                    if (skinData.get(myOffset + mx) > 0.5f) {
                         skinSum += lum
                         skinCount++
                     }
@@ -180,7 +244,7 @@ object SceneAnalyzer {
             p1 = percentile(0.01f),
             p5 = percentile(0.05f),
             p50 = percentile(0.50f),
-            p98 = if (metered) percentile(0.98f, centreHistogram!!, centreCount) else percentile(0.98f),
+            p98 = if (metered) percentile(0.98f, centreHistogram, centreCount) else percentile(0.98f),
             p99 = percentile(0.99f),
             clipped = clipped.toFloat() / n,
             chroma = (chromaSum / n).toFloat(),
@@ -205,13 +269,13 @@ object SceneAnalyzer {
         return sat > BLUE_SKY_MIN_SAT && hi > BLUE_SKY_MIN_BRIGHTNESS && hueDegrees(er, eg, eb) in BLUE_SKY_HUE_MIN..BLUE_SKY_HUE_MAX
     }
 
-    private fun log2(v: Float): Float = (ln(v.toDouble()) / ln(2.0)).toFloat()
+    private fun log2(v: Float): Float = (ln(v.toDouble()) * INV_LN2).toFloat()
 
     private fun hueDegrees(r: Float, g: Float, b: Float): Float {
         // Hue angle in an opponent space (like HSV hue, but smooth).
-        val a = r - (g + b) / 2f
-        val bb = (g - b) * sqrt(3f) / 2f
-        val deg = Math.toDegrees(atan2(bb, a).toDouble()).toFloat()
+        val a = r - (g + b) * 0.5f
+        val bb = (g - b) * SQRT3_HALF
+        val deg = (atan2(bb.toDouble(), a.toDouble()) * RAD_TO_DEG).toFloat()
         return if (deg < 0f) deg + 360f else deg
     }
 }

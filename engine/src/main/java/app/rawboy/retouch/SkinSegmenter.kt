@@ -2,8 +2,8 @@ package app.rawboy.retouch
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.util.Half
 import android.util.Log
+import app.rawboy.auto.analysis.SceneAnalyzer
 import app.rawboy.gl.PreviewImage
 import com.google.mediapipe.framework.image.BitmapImageBuilder
 import com.google.mediapipe.framework.image.ByteBufferExtractor
@@ -61,6 +61,29 @@ object SkinSegmenter {
     private const val BODY_SKIN = 2
     private const val FACE_SKIN = 3
 
+    // 1025-entry sRGB 0..255 LUT for linear t in [0, 1] (used in toDisplayBitmap instead of per-pixel Math.pow).
+    private const val SRGB_STEPS = 1024
+    private val srgbLut: FloatArray by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        FloatArray(SRGB_STEPS + 1) { i ->
+            val t = i.toDouble() / SRGB_STEPS
+            val e = if (t <= 0.0031308) t * 12.92 else 1.055 * t.pow(1.0 / 2.4) - 0.055
+            (e.coerceIn(0.0, 1.0) * 255.0).toFloat()
+        }
+    }
+
+    private fun srgb8(t: Float): Int = when {
+        t <= 0f -> 0
+        t >= 1f -> 255
+        t <= 0.0031308f -> (t * (12.92f * 255f) + 0.5f).toInt()
+        else -> {
+            val lut = srgbLut
+            val x = t * SRGB_STEPS
+            val idx = x.toInt()
+            val f = x - idx
+            (lut[idx] + (lut[idx + 1] - lut[idx]) * f + 0.5f).toInt()
+        }
+    }
+
     /**
      * Both models stay loaded after first use (loading them took a few hundred ms per photo; together
      * they hold ~25 MB). MediaPipe tasks aren't thread-safe, so [segment] runs one call at a time.
@@ -95,57 +118,74 @@ object SkinSegmenter {
         val w = image.width
         val h = image.height
         val (bitmap, gray) = toDisplayBitmap(image)
-
-        val skin = FloatArray(w * h)
-        var faceArea = 0.0
-        var skinArea = 0.0
-        segmenter(context).let { segmenter ->
-            val result = segmenter.segment(BitmapImageBuilder(bitmap).build())
-            val masks = result.confidenceMasks().orElse(null) ?: return empty(w, h)
-            fun read(index: Int): FloatArray {
-                val mask = masks[index]
-                val buffer = ByteBufferExtractor.extract(mask).order(ByteOrder.nativeOrder()).asFloatBuffer()
-                val out = FloatArray(mask.width * mask.height)
-                buffer.position(0)
-                buffer.get(out)
-                return if (mask.width == w && mask.height == h) out else resize(out, mask.width, mask.height, w, h)
+        try {
+            val skin = FloatArray(w * h)
+            var faceArea = 0.0
+            var skinArea = 0.0
+            segmenter(context).let { segmenter ->
+                val result = segmenter.segment(BitmapImageBuilder(bitmap).build())
+                val masks = result.confidenceMasks().orElse(null) ?: return empty()
+                fun read(index: Int): FloatArray {
+                    val mask = masks[index]
+                    val buffer = ByteBufferExtractor.extract(mask).order(ByteOrder.nativeOrder()).asFloatBuffer()
+                    val out = FloatArray(mask.width * mask.height)
+                    buffer.position(0)
+                    buffer.get(out)
+                    return if (mask.width == w && mask.height == h) out else resize(out, mask.width, mask.height, w, h)
+                }
+                val face = read(FACE_SKIN)
+                val body = read(BODY_SKIN)
+                // The segmenter is kept, so free this result's native masks now.
+                masks.forEach { it.close() }
+                for (i in skin.indices) {
+                    skin[i] = (face[i] + body[i]).coerceIn(0f, 1f)
+                    // Count only confident face pixels: summed, the model's faint confidence everywhere
+                    // else adds up to a "face" of about 2% of every frame.
+                    if (face[i] > 0.5f) faceArea += 1.0
+                    skinArea += skin[i]
+                }
             }
-            val face = read(FACE_SKIN)
-            val body = read(BODY_SKIN)
-            // The segmenter is kept, so free this result's native masks now.
-            masks.forEach { it.close() }
-            for (i in skin.indices) {
-                skin[i] = (face[i] + body[i]).coerceIn(0f, 1f)
-                // Count only confident face pixels: summed, the model's faint confidence everywhere
-                // else adds up to a "face" of about 2% of every frame.
-                if (face[i] > 0.5f) faceArea += 1.0
-                skinArea += skin[i]
+
+            // Smoothing scale from the face size: ~1.2% of the face diameter.
+            val scale = fullWidth.toDouble() / w
+            val longEdge = max(fullWidth, fullHeight).toDouble()
+            val faceDiameter = if (faceArea > 4) 2 * sqrt(faceArea / Math.PI) * scale else 0.0
+            val sigma = if (faceArea > 4) {
+                (0.012 * faceDiameter).coerceIn(3.0, 40.0)
+            } else {
+                (0.002 * longEdge).coerceIn(3.0, 40.0)
             }
+            val hasSkin = skinArea > 0.002 * w * h
+            val tSeg = System.nanoTime()
+            if (!hasSkin) {
+                // No skin in the frame: skip guided filter, face landmarker (and its ~15 MB model load), and the
+                // 800 KB mask buffer. Every caller checks hasSkin before reading data.
+                Log.d(TAG, "skin: segmentation ${(tSeg - tStart) / 1_000_000} ms (no skin)")
+                return empty(sigma.toFloat(), faceDiameter.toFloat())
+            }
+
+            // Snap the low-resolution mask to edges in the photo (hairline, brows, jaw).
+            val refined = guidedFilter(gray, skin, w, h, radius = 3, eps = 1e-3f)
+            val tGuided = System.nanoTime()
+
+            // Cut eyes, brows, lips and nostrils out of the mask: the segmentation model
+            // labels them face skin, but they must not be smoothed or healed. Only run the
+            // landmarker when the segmenter actually found a face (skipping body-only skin saves
+            // ~150-400 ms and avoids loading the ~15 MB landmarker model on older phones).
+            if (faceArea > 4) {
+                excludeFacialFeatures(context, bitmap, refined, w, h)
+            }
+            Log.d(
+                TAG,
+                "skin: segmentation ${(tSeg - tStart) / 1_000_000} ms, guided filter ${(tGuided - tSeg) / 1_000_000} ms, landmarks ${(System.nanoTime() - tGuided) / 1_000_000} ms",
+            )
+
+            val buffer = ByteBuffer.allocateDirect(refined.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
+            buffer.put(refined).position(0)
+            return SkinMask(w, h, buffer, sigma.toFloat(), hasSkin = true, faceDiameter.toFloat())
+        } finally {
+            bitmap.recycle()
         }
-
-        val tSeg = System.nanoTime()
-        // Snap the low-resolution mask to edges in the photo (hairline, brows, jaw).
-        val refined = guidedFilter(gray, skin, w, h, radius = 3, eps = 1e-3f)
-        val tGuided = System.nanoTime()
-
-        // Cut eyes, brows, lips and nostrils out of the mask: the segmentation model
-        // labels them face skin, but they must not be smoothed or healed.
-        excludeFacialFeatures(context, bitmap, refined, w, h)
-        bitmap.recycle()
-        Log.d(TAG, "skin: segmentation ${(tSeg - tStart) / 1_000_000} ms, guided filter ${(tGuided - tSeg) / 1_000_000} ms, landmarks ${(System.nanoTime() - tGuided) / 1_000_000} ms")
-
-        // Smoothing scale from the face size: ~1.2% of the face diameter.
-        val scale = fullWidth.toDouble() / w
-        val longEdge = max(fullWidth, fullHeight).toDouble()
-        val faceDiameter = if (faceArea > 4) 2 * sqrt(faceArea / Math.PI) * scale else 0.0
-        val sigma = if (faceArea > 4) {
-            (0.012 * faceDiameter).coerceIn(3.0, 40.0)
-        } else {
-            (0.002 * longEdge).coerceIn(3.0, 40.0)
-        }
-        val buffer = ByteBuffer.allocateDirect(refined.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
-        buffer.put(refined).position(0)
-        return SkinMask(w, h, buffer, sigma.toFloat(), hasSkin = skinArea > 0.002 * w * h, faceDiameter.toFloat())
     }
 
     /**
@@ -243,44 +283,55 @@ object SkinSegmenter {
         }
     }
 
-    private fun empty(w: Int, h: Int) = SkinMask(
-        w, h, ByteBuffer.allocateDirect(w * h * 4).order(ByteOrder.nativeOrder()).asFloatBuffer(), 3f, false, 0f,
+    private fun empty(sigmaPx: Float = 3f, faceDiameterPx: Float = 0f) = SkinMask(
+        1, 1, ByteBuffer.allocateDirect(4).order(ByteOrder.nativeOrder()).asFloatBuffer(), sigmaPx, false, faceDiameterPx,
     )
 
     /** Linear Rec.2020 half floats -> an ordinary-looking sRGB bitmap for the model, plus its luminance. */
     private fun toDisplayBitmap(image: PreviewImage): Pair<Bitmap, FloatArray> {
-        val n = image.width * image.height
+        val w = image.width
+        val h = image.height
+        val n = w * h
         val halves = image.pixels.duplicate().order(ByteOrder.nativeOrder()).asShortBuffer()
+        halves.position(0)
+        val row = ShortArray(w * 3)
         val rgb = FloatArray(n * 3)
         var logSum = 0.0
-        for (i in 0 until n) {
-            val r = Half.toFloat(halves.get(i * 3))
-            val g = Half.toFloat(halves.get(i * 3 + 1))
-            val b = Half.toFloat(halves.get(i * 3 + 2))
-            // Rec.2020 -> Rec.709/sRGB primaries
-            rgb[i * 3] = 1.6605f * r - 0.5876f * g - 0.0728f * b
-            rgb[i * 3 + 1] = -0.1246f * r + 1.1329f * g - 0.0083f * b
-            rgb[i * 3 + 2] = -0.0182f * r - 0.1006f * g + 1.1187f * b
-            logSum += ln(max(0.2627 * r + 0.6780 * g + 0.0593 * b, 1e-5))
+        var dst = 0
+        for (y in 0 until h) {
+            halves.get(row)
+            var src = 0
+            for (x in 0 until w) {
+                val r = SceneAnalyzer.halfToFloat(row[src])
+                val g = SceneAnalyzer.halfToFloat(row[src + 1])
+                val b = SceneAnalyzer.halfToFloat(row[src + 2])
+                src += 3
+                // Rec.2020 -> Rec.709/sRGB primaries
+                rgb[dst] = 1.6605f * r - 0.5876f * g - 0.0728f * b
+                rgb[dst + 1] = -0.1246f * r + 1.1329f * g - 0.0083f * b
+                rgb[dst + 2] = -0.0182f * r - 0.1006f * g + 1.1187f * b
+                dst += 3
+                logSum += ln(max(0.2627 * r + 0.6780 * g + 0.0593 * b, 1e-5))
+            }
         }
         // Auto exposure: put the log-average at middle grey, then a soft shoulder.
         val k = (0.18 / exp(logSum / n)).toFloat()
         val pixels = IntArray(n)
         val gray = FloatArray(n)
+        val inv255 = 1f / 255f
+        var j = 0
         for (i in 0 until n) {
-            var y = 0f
-            val c = IntArray(3) { ch ->
-                val v = max(rgb[i * 3 + ch], 0f) * k
-                val t = (v / (1f + v)) * 1.6f
-                val e = if (t <= 0.0031308f) t * 12.92f else 1.055f * t.toDouble().pow(1 / 2.4).toFloat() - 0.055f
-                val e8 = (e.coerceIn(0f, 1f) * 255f + 0.5f).toInt()
-                y += e8 * floatArrayOf(0.2126f, 0.7152f, 0.0722f)[ch]
-                e8
-            }
-            pixels[i] = (0xff shl 24) or (c[0] shl 16) or (c[1] shl 8) or c[2]
-            gray[i] = y / 255f
+            val vr = max(rgb[j], 0f) * k
+            val vg = max(rgb[j + 1], 0f) * k
+            val vb = max(rgb[j + 2], 0f) * k
+            j += 3
+            val r8 = srgb8((vr / (1f + vr)) * 1.6f)
+            val g8 = srgb8((vg / (1f + vg)) * 1.6f)
+            val b8 = srgb8((vb / (1f + vb)) * 1.6f)
+            pixels[i] = (0xff shl 24) or (r8 shl 16) or (g8 shl 8) or b8
+            gray[i] = (r8 * 0.2126f + g8 * 0.7152f + b8 * 0.0722f) * inv255
         }
-        val bitmap = Bitmap.createBitmap(pixels, image.width, image.height, Bitmap.Config.ARGB_8888)
+        val bitmap = Bitmap.createBitmap(pixels, w, h, Bitmap.Config.ARGB_8888)
         return bitmap to gray
     }
 

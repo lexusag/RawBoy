@@ -12,10 +12,22 @@ import android.util.Log
  *
  * Added for the 4K video spike (docs/video-4k30.md); the viewfinder uses it while recording.
  */
-internal class GpuTimer(private val stages: Array<String>, private val tag: String) {
-    private val available = GLES30.glGetString(GLES30.GL_EXTENSIONS)?.contains("GL_EXT_disjoint_timer_query") == true
+internal class GpuTimer(
+    private val stages: Array<String>,
+    private val tag: String,
+    /** Called on the GL thread whenever every timed stage of a past frame has completed without a disjoint event. */
+    private val onFrameComplete: ((totalMs: Double, stageMs: DoubleArray) -> Unit)? = null,
+) {
+    /** Whether to log a 5 s summary line (on while recording video, off during idle preview). */
+    var logEnabled: Boolean = true
+
+    val available = GLES30.glGetString(GLES30.GL_EXTENSIONS)?.contains("GL_EXT_disjoint_timer_query") == true
     private val ids = IntArray(FRAMES * stages.size)
     private val inFlight = BooleanArray(ids.size)
+    private val slotUsed = IntArray(FRAMES)
+    private val slotDone = IntArray(FRAMES)
+    private val slotDisjoint = BooleanArray(FRAMES)
+    private val slotStageMs = Array(FRAMES) { DoubleArray(stages.size) }
     private val sums = LongArray(stages.size)
     private val worst = LongArray(stages.size)
     private val counts = IntArray(stages.size)
@@ -37,8 +49,14 @@ internal class GpuTimer(private val stages: Array<String>, private val tag: Stri
         val i = frame * stages.size + stage
         if (inFlight[i]) collect(i)
         if (inFlight[i]) return
+        if (slotUsed[frame] == 0) {
+            slotDone[frame] = 0
+            slotDisjoint[frame] = false
+            slotStageMs[frame].fill(0.0)
+        }
         GLES30.glBeginQuery(GL_TIME_ELAPSED_EXT, ids[i])
         active = i
+        slotUsed[frame]++
     }
 
     fun end() {
@@ -48,12 +66,20 @@ internal class GpuTimer(private val stages: Array<String>, private val tag: Stri
         active = -1
     }
 
-    /** Ends the frame: reads every finished result, logs now and then. */
+    /** Ends the frame: reads every finished result, logs now and then when [logEnabled]. */
     fun endFrame() {
         if (!available) return
         end()
         for (i in ids.indices) if (inFlight[i]) collect(i)
         frame = (frame + 1) % FRAMES
+        if (!logEnabled) {
+            sums.fill(0)
+            worst.fill(0)
+            counts.fill(0)
+            disjoint = 0
+            lastLog = SystemClock.uptimeMillis()
+            return
+        }
         val now = SystemClock.uptimeMillis()
         if (now - lastLog < LOG_INTERVAL_MS) return
         lastLog = now
@@ -82,15 +108,33 @@ internal class GpuTimer(private val stages: Array<String>, private val tag: Stri
         // Unsigned 32-bit nanoseconds (a frame is far under 4 s).
         val ns = one[0].toLong() and 0xFFFF_FFFFL
         GLES30.glGetIntegerv(GL_GPU_DISJOINT_EXT, one, 0)
+        val slot = i / stages.size
+        val stage = i % stages.size
+        slotDone[slot]++
         // Ignore results across a disjoint event (frequency change, context switch): they are meaningless.
         if (one[0] != 0) {
             disjoint++
-            return
+            slotDisjoint[slot] = true
+        } else {
+            val ms = ns / 1e6
+            slotStageMs[slot][stage] = ms
+            if (logEnabled) {
+                sums[stage] += ns
+                counts[stage]++
+                if (ns > worst[stage]) worst[stage] = ns
+            }
         }
-        val stage = i % stages.size
-        sums[stage] += ns
-        counts[stage]++
-        if (ns > worst[stage]) worst[stage] = ns
+        if (slotUsed[slot] > 0 && slotDone[slot] >= slotUsed[slot]) {
+            val callback = onFrameComplete
+            if (callback != null && !slotDisjoint[slot]) {
+                var sum = 0.0
+                for (v in slotStageMs[slot]) sum += v
+                callback(sum, slotStageMs[slot])
+            }
+            slotUsed[slot] = 0
+            slotDone[slot] = 0
+            slotDisjoint[slot] = false
+        }
     }
 
     companion object {

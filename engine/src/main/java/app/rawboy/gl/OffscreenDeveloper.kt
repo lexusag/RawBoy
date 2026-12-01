@@ -46,6 +46,10 @@ internal class OffscreenDeveloper(
     private val scanner: ScanUpscaler
     private var uploads = 0
     private var denoisedInput = false
+    private var inputWidth = 0
+    private var inputHeight = 0
+    private var outputWidth = 0
+    private var outputHeight = 0
 
     init {
         val version = IntArray(2)
@@ -127,6 +131,17 @@ internal class OffscreenDeveloper(
         imageHeight = height
     }
 
+    private fun uploadInput(width: Int, height: Int, pixels: ByteBuffer) {
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, inputTexture)
+        if (width == inputWidth && height == inputHeight) {
+            GlUtil.uploadHalfRgbSub(width, height, pixels)
+        } else {
+            GlUtil.uploadHalfRgb(width, height, pixels)
+            inputWidth = width
+            inputHeight = height
+        }
+    }
+
     /**
      * Develops the full-resolution region [out] and reads it back.
      *
@@ -140,8 +155,7 @@ internal class OffscreenDeveloper(
      */
     fun render(params: ShaderParams, input: ByteBuffer, inRect: PixelRect, out: PixelRect, output: ByteBuffer, scale: Float = 1f) {
         bindInputs(params)
-        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, inputTexture)
-        GlUtil.uploadHalfRgb(inRect.width, inRect.height, input)
+        uploadInput(inRect.width, inRect.height, input)
         var texture = denoised(params, inRect.width, inRect.height, 1f)
         var texW = inRect.width
         var texH = inRect.height
@@ -163,8 +177,7 @@ internal class OffscreenDeveloper(
      */
     fun renderPreview(params: ShaderParams, preview: PreviewImage, width: Int, height: Int, output: ByteBuffer) {
         bindInputs(params)
-        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, inputTexture)
-        GlUtil.uploadHalfRgb(preview.width, preview.height, preview.pixels)
+        uploadInput(preview.width, preview.height, preview.pixels)
         val input = PixelRect(0, 0, preview.fullWidth, preview.fullHeight)
         val out = PixelRect(0, 0, params.lens.outputWidth, params.lens.outputHeight)
         val geometry = SampleGeometry(preview.width, preview.height, input, out, preview.fullWidth, preview.fullHeight)
@@ -197,17 +210,21 @@ internal class OffscreenDeveloper(
 
     /** Draws [input] on unit 0 into a [width] x [height] target and reads it back. */
     private fun draw(params: ShaderParams, geometry: SampleGeometry, width: Int, height: Int, output: ByteBuffer, input: Int) {
-        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, outputTexture)
-        GLES30.glTexImage2D(
-            GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA16UI, width, height, 0,
-            GLES30.GL_RGBA_INTEGER, GLES30.GL_UNSIGNED_SHORT, null,
-        )
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, framebuffer)
-        GLES30.glFramebufferTexture2D(
-            GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0, GLES30.GL_TEXTURE_2D, outputTexture, 0,
-        )
-        val status = GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER)
-        check(status == GLES30.GL_FRAMEBUFFER_COMPLETE) { "Framebuffer incomplete: 0x${status.toString(16)}" }
+        if (width != outputWidth || height != outputHeight) {
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, outputTexture)
+            GLES30.glTexImage2D(
+                GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA16UI, width, height, 0,
+                GLES30.GL_RGBA_INTEGER, GLES30.GL_UNSIGNED_SHORT, null,
+            )
+            GLES30.glFramebufferTexture2D(
+                GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0, GLES30.GL_TEXTURE_2D, outputTexture, 0,
+            )
+            val status = GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER)
+            check(status == GLES30.GL_FRAMEBUFFER_COMPLETE) { "Framebuffer incomplete: 0x${status.toString(16)}" }
+            outputWidth = width
+            outputHeight = height
+        }
 
         GLES30.glViewport(0, 0, width, height)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, input)

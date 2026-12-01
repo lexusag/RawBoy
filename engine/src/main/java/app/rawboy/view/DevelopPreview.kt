@@ -21,6 +21,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.rawboy.gl.DetailTile
 import app.rawboy.gl.DevelopRenderer
 import app.rawboy.gl.FrameColor
+import app.rawboy.gl.LiveRenderBudget
 import app.rawboy.gl.PreviewImage
 import app.rawboy.gl.ShaderParams
 
@@ -49,6 +50,13 @@ fun DevelopPreview(
     val renderer = remember { DevelopRenderer() }
     var view by remember { mutableStateOf<GLSurfaceView?>(null) }
     var drawn by remember { mutableStateOf(false) }
+    val main = remember { Handler(Looper.getMainLooper()) }
+    val settleRunnable = remember(renderer) {
+        Runnable {
+            renderer.requestSettle()
+            view?.requestRender()
+        }
+    }
 
     Box(modifier) {
         AndroidView(
@@ -64,10 +72,19 @@ fun DevelopPreview(
         )
         if (placeholder != null && !drawn) placeholder()
     }
+    DisposableEffect(renderer) {
+        renderer.onNeedSettle = {
+            main.removeCallbacks(settleRunnable)
+            main.postDelayed(settleRunnable, LiveRenderBudget.SETTLE_MS)
+        }
+        onDispose {
+            renderer.onNeedSettle = null
+            main.removeCallbacks(settleRunnable)
+        }
+    }
     if (placeholder != null) {
         // Set before the view is attached, so its first frame can't be missed.
         DisposableEffect(renderer) {
-            val main = Handler(Looper.getMainLooper())
             renderer.onPhotoDrawn = {
                 renderer.onPhotoDrawn = null
                 // Two vsyncs: the frame is swapped after onDrawFrame returns and composited on a later vsync.
@@ -85,6 +102,8 @@ fun DevelopPreview(
         view?.requestRender()
     }
     LaunchedEffect(params, view) {
+        main.removeCallbacks(settleRunnable)
+        renderer.cancelSettle()
         renderer.params = params
         view?.requestRender()
     }
@@ -103,6 +122,8 @@ fun DevelopPreview(
         view?.requestRender()
     }
     LaunchedEffect(zoomCenter, zoomScale, view) {
+        main.removeCallbacks(settleRunnable)
+        renderer.cancelSettle()
         renderer.zoom = zoomCenter?.let { it to zoomScale }
         view?.requestRender()
     }

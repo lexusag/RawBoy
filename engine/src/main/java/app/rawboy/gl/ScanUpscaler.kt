@@ -11,8 +11,16 @@ import android.util.Log
  * (a plain enlargement: the finer grain still applies).
  */
 internal class ScanUpscaler(private val quad: FullscreenQuad) {
-    private val program = GlUtil.createProgram(ShaderSources.DENOISE_VERT, ShaderSources.SCAN_FRAG)
-    private val fbo = IntArray(1).also { GLES30.glGenFramebuffers(1, it, 0) }[0]
+    private var program = 0
+    private var fbo = 0
+    private var uA = -1
+    private var uB = -1
+    private var uScale = -1
+    private var uSrcSize = -1
+    private var uHrSize = -1
+    private var uAmount = -1
+    private var uThreshold = -1
+    private var uPass = -1
     private var width = 0
     private var height = 0
     private var srcWidth = 0
@@ -25,6 +33,20 @@ internal class ScanUpscaler(private val quad: FullscreenQuad) {
 
     val supported: Boolean = GLES30.glGetString(GLES30.GL_EXTENSIONS).orEmpty().contains("GL_EXT_color_buffer_float")
         .also { if (!it) Log.w("RawBoy", "film scan upscale off: no GL_EXT_color_buffer_float (plain enlargement)") }
+
+    private fun ensureProgram() {
+        if (program != 0) return
+        program = GlUtil.createProgram(ShaderSources.DENOISE_VERT, ShaderSources.SCAN_FRAG)
+        fbo = IntArray(1).also { GLES30.glGenFramebuffers(1, it, 0) }[0]
+        uA = GLES30.glGetUniformLocation(program, "uA")
+        uB = GLES30.glGetUniformLocation(program, "uB")
+        uScale = GLES30.glGetUniformLocation(program, "uScale")
+        uSrcSize = GLES30.glGetUniformLocation(program, "uSrcSize")
+        uHrSize = GLES30.glGetUniformLocation(program, "uHrSize")
+        uAmount = GLES30.glGetUniformLocation(program, "uAmount")
+        uThreshold = GLES30.glGetUniformLocation(program, "uThreshold")
+        uPass = GLES30.glGetUniformLocation(program, "uPass")
+    }
 
     private fun ensure(srcW: Int, srcH: Int, w: Int, h: Int) {
         if (w == width && h == height && srcW == srcWidth && srcH == srcHeight && out != 0) return
@@ -51,25 +73,24 @@ internal class ScanUpscaler(private val quad: FullscreenQuad) {
      * develop's Sharpen does. Leaves framebuffer 0 bound and unit 0 active; the caller sets its viewport and framebuffer.
      */
     fun apply(src: Int, srcW: Int, srcH: Int, w: Int, h: Int, denoise: Float): Int {
+        ensureProgram()
         ensure(srcW, srcH, w, h)
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fbo)
         GLES30.glDisable(GLES30.GL_BLEND)
         GLES30.glUseProgram(program)
-        fun loc(name: String) = GLES30.glGetUniformLocation(program, name)
-        GLES30.glUniform1i(loc("uA"), UNIT_A)
-        GLES30.glUniform1i(loc("uB"), UNIT_B)
-        GLES30.glUniform2f(loc("uScale"), w.toFloat() / srcW, h.toFloat() / srcH)
-        GLES30.glUniform2i(loc("uSrcSize"), srcW, srcH)
-        GLES30.glUniform2i(loc("uHrSize"), w, h)
-        GLES30.glUniform1f(loc("uAmount"), ScanScale.SHARPEN)
-        GLES30.glUniform1f(loc("uThreshold"), 0.008f + denoise * 0.04f) // as the develop's sharpenGain
-        val uPass = loc("uPass")
+        GLES30.glUniform1i(uA, UNIT_A)
+        GLES30.glUniform1i(uB, UNIT_B)
+        GLES30.glUniform2f(uScale, w.toFloat() / srcW, h.toFloat() / srcH)
+        GLES30.glUniform2i(uSrcSize, srcW, srcH)
+        GLES30.glUniform2i(uHrSize, w, h)
+        GLES30.glUniform1f(uAmount, ScanScale.SHARPEN)
+        GLES30.glUniform1f(uThreshold, 0.008f + denoise * 0.04f) // as the develop's sharpenGain
         fun run(pass: Int, a: Int, b: Int, target: Int, tw: Int, th: Int) {
             GLES30.glUniform1i(uPass, pass)
             bindTexture(UNIT_A, a)
             bindTexture(UNIT_B, b)
             GLES30.glFramebufferTexture2D(GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0, GLES30.GL_TEXTURE_2D, target, 0)
-            GLES30.glDrawBuffers(1, intArrayOf(GLES30.GL_COLOR_ATTACHMENT0), 0)
+            GLES30.glDrawBuffers(1, DRAW_BUFFERS_1, 0)
             GLES30.glViewport(0, 0, tw, th)
             quad.draw()
         }
@@ -112,13 +133,20 @@ internal class ScanUpscaler(private val quad: FullscreenQuad) {
 
     fun release() {
         releaseTextures()
-        GLES30.glDeleteFramebuffers(1, intArrayOf(fbo), 0)
-        GLES30.glDeleteProgram(program)
+        if (fbo != 0) {
+            GLES30.glDeleteFramebuffers(1, intArrayOf(fbo), 0)
+            fbo = 0
+        }
+        if (program != 0) {
+            GLES30.glDeleteProgram(program)
+            program = 0
+        }
     }
 
     private companion object {
         const val UNIT_A = 10
         const val UNIT_B = 11
         const val ROUNDS = 4
+        val DRAW_BUFFERS_1 = intArrayOf(GLES30.GL_COLOR_ATTACHMENT0)
     }
 }

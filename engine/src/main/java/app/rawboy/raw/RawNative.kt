@@ -28,6 +28,10 @@ internal object RawNative {
     @JvmStatic external fun detectBlemishes(handle: Long, mask: java.nio.FloatBuffer, maskWidth: Int, maskHeight: Int, faceDiameter: Float): FloatArray
     @JvmStatic external fun healBlemishes(handle: Long, spots: FloatArray)
     @JvmStatic external fun downsample(handle: Long, dstWidth: Int, dstHeight: Int, out: ByteBuffer, boostHighlights: Boolean)
+    @JvmStatic external fun downsampleCopies(
+        handle: Long, baseW: Int, baseH: Int, baseOut: ByteBuffer, haloOut: ByteBuffer,
+        tailW: Int, tailH: Int, tailOut: ByteBuffer,
+    )
     @JvmStatic external fun copyTile(handle: Long, x: Int, y: Int, width: Int, height: Int, out: ByteBuffer)
     @JvmStatic external fun noiseLevel(handle: Long): FloatArray
     @JvmStatic external fun depthInfo(handle: Long): IntArray

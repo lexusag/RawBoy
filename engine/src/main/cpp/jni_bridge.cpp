@@ -300,6 +300,24 @@ JNIEXPORT void JNICALL Java_app_rawboy_raw_RawNative_downsample(JNIEnv* env, jcl
     rawboy::downsample(*img, dstW, dstH, dst, boostHighlights);
 }
 
+// Single-pass build of the 512 px base, 512 px boosted halo, and 64 px boosted tail copies.
+JNIEXPORT void JNICALL Java_app_rawboy_raw_RawNative_downsampleCopies(JNIEnv* env, jclass, jlong handle, jint baseW,
+                                                                       jint baseH, jobject baseBuf, jobject haloBuf,
+                                                                       jint tailW, jint tailH, jobject tailBuf) {
+    const DecodedImage* img = fromHandle(handle);
+    auto* baseDst = static_cast<uint16_t*>(env->GetDirectBufferAddress(baseBuf));
+    auto* haloDst = static_cast<uint16_t*>(env->GetDirectBufferAddress(haloBuf));
+    auto* tailDst = static_cast<uint16_t*>(env->GetDirectBufferAddress(tailBuf));
+    const jlong baseBytes = static_cast<jlong>(baseW) * baseH * 6;
+    const jlong tailBytes = static_cast<jlong>(tailW) * tailH * 6;
+    if (!baseDst || !haloDst || !tailDst || env->GetDirectBufferCapacity(baseBuf) < baseBytes ||
+        env->GetDirectBufferCapacity(haloBuf) < baseBytes || env->GetDirectBufferCapacity(tailBuf) < tailBytes) {
+        throwJava(env, "java/lang/IllegalArgumentException", "copy buffer too small");
+        return;
+    }
+    rawboy::downsampleCopies(*img, baseW, baseH, baseDst, haloDst, tailW, tailH, tailDst);
+}
+
 // Copies a full-resolution tile (RGB half floats, tightly packed) into a direct buffer.
 JNIEXPORT void JNICALL Java_app_rawboy_raw_RawNative_copyTile(JNIEnv* env, jclass, jlong handle, jint x, jint y,
                                                                jint w, jint h, jobject buffer) {

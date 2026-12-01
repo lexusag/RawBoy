@@ -200,10 +200,12 @@ shows them.
   memory, GPU, every camera's formats with their ISO and shutter ranges, the raw formats the lens offers, and the preview
   and noise scales learned on the phone) and the camera's own log lines. `tools/camera_fit/fit.py` reads the zip as it
   reads Android's.
-- **Older iPhones** (iOS): the viewfinder measures each frame's GPU time; when it can't keep 30 fps it first leaves out
-  its colour denoise (as video already does), then draws the develop at 75%, then 50% of the screen's resolution, and
-  steps back up when there is room (`ViewfinderQuality`; logged as `viewfinder quality …` and in the fps line). Photos
-  are developed as before. On **Bayer RAW** (the only raw an iPhone 11 has), phones other than the iPhone 17 Pro Max
+- **Older phones** (Android and iOS): the viewfinder measures each frame's GPU time (`GL_EXT_disjoint_timer_query` on
+  Android, Metal GPU timestamps on iOS); when it can't keep 30 fps it first leaves out its colour denoise (as video
+  already does), then draws the develop at 75%, then 50% of the screen's resolution, and steps back up when there is
+  room (`ViewfinderQuality`; logged as `viewfinder quality …` and in the fps line). On Android the viewfinder also skips
+  the bloom highlight-boost, box-down, and 6-band scatter passes whenever the active look has no bloom or halation. Photos
+  are developed as before. On iOS **Bayer RAW** (the only raw an iPhone 11 has), phones other than the iPhone 17 Pro Max
   learn their own denoise strength per lens from each shot's measured noise (`NoiseSelfTuning`: the ISO at which the ISO
   table gives that noise, over the shot's ISO); ProRAW keeps the hand-set 4x (selfie 8x). Phones fitted from a tester's
   zip start from the fitted strength (`NoiseSelfTuning.fitted`, from `tools/camera_fit/fit.py --noise`) and keep learning:

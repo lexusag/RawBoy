@@ -2,8 +2,11 @@ package app.rawboy.gl
 
 import android.opengl.GLES30
 import android.opengl.GLSurfaceView
+import android.os.SystemClock
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
+import kotlin.math.roundToInt
 
 /**
  * Renders the developed image into a GLSurfaceView: either the whole downscaled
@@ -45,6 +48,26 @@ class DevelopRenderer : GLSurfaceView.Renderer {
     @Volatile
     var onPhotoDrawn: (() -> Unit)? = null
 
+    /**
+     * Called on the GL thread when an interactive frame was rendered at reduced resolution so the host can
+     * schedule a single full-resolution settle redraw after [LiveRenderBudget.SETTLE_MS].
+     */
+    @Volatile
+    var onNeedSettle: (() -> Unit)? = null
+
+    private val settlePending = AtomicBoolean(false)
+    private val liveBudget = LiveRenderBudget()
+
+    /** Marks the next rendered frame as a full-resolution settle draw. */
+    fun requestSettle() {
+        settlePending.set(true)
+    }
+
+    /** Clears any pending settle flag when a new interactive edit arrives before settle runs. */
+    fun cancelSettle() {
+        settlePending.set(false)
+    }
+
     private var program: DevelopProgram? = null
     private var quad: FullscreenQuad? = null
     private var lutTexture: LutTexture? = null
@@ -63,6 +86,18 @@ class DevelopRenderer : GLSurfaceView.Renderer {
     private var detailTexture = 0
     private var uploadedDetail: DetailTile? = null
     private var denoiser: WaveletDenoise? = null
+    private var gpuTimer: GpuTimer? = null
+    private var lastTimedScale = 1f
+    private var lastTimedStreaming = false
+
+    // Lazily allocated offscreen RGBA8 target used only on slow GPUs during continuous slider/gesture edits.
+    private var liveFbo = 0
+    private var liveRb = 0
+    private var liveW = 0
+    private var liveH = 0
+    private var targetFbo = 0
+    private var targetWidth = 1
+    private var targetHeight = 1
 
     /** Upload counters: the denoise pre-pass caches by them. */
     private var previewVersion = 0
@@ -101,6 +136,20 @@ class DevelopRenderer : GLSurfaceView.Renderer {
         detailTexture = GlUtil.createTexture(GLES30.GL_NEAREST) // 1:1, keep pixels crisp
         uploadedDetail = null
         denoiser = WaveletDenoise(quad!!, GLES30.GL_LINEAR)
+        liveFbo = 0
+        liveRb = 0
+        liveW = 0
+        liveH = 0
+        gpuTimer = GpuTimer(arrayOf("draw"), "RawBoyDevelop") { totalMs, _ ->
+            liveBudget.recordFrameMs(
+                frameMs = totalMs,
+                viewWidth = viewWidth,
+                viewHeight = viewHeight,
+                drawnScale = lastTimedScale,
+                wasStreaming = lastTimedStreaming,
+                hadUpload = false,
+            )
+        }.apply { logEnabled = false }
         previewVersion++
         detailVersion++
         synchronized(lock) {
@@ -128,23 +177,43 @@ class DevelopRenderer : GLSurfaceView.Renderer {
             imageDirty = false
             detailDirty = false
         }
+        var hadUpload = false
         if (uploadImage && img != null) {
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, previewTexture)
             GlUtil.uploadHalfRgb(img.width, img.height, img.pixels)
             previewVersion++
+            hadUpload = true
         }
         if (uploadDetail) {
             uploadedDetail = tile?.also {
                 GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, detailTexture)
                 GlUtil.uploadHalfRgb(it.rect.width, it.rect.height, it.pixels)
                 detailVersion++
+                hadUpload = true
             }
         }
 
-        GLES30.glClearColor(0.07f, 0.07f, 0.07f, 1f)
-        GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
-        val p = params ?: return
-        if (img == null) return
+        val p = params
+        if (p == null || img == null) {
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+            GLES30.glViewport(0, 0, viewWidth, viewHeight)
+            GLES30.glClearColor(0.07f, 0.07f, 0.07f, 1f)
+            GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
+            return
+        }
+
+        val settle = settlePending.getAndSet(false)
+        val scale = if (hadUpload) 1f else liveBudget.scaleForFrame(SystemClock.uptimeMillis(), viewWidth, viewHeight, settle)
+        val wasStreaming = liveBudget.streaming
+
+        val timer = gpuTimer
+        val timed = timer != null && timer.available && !hadUpload
+        val cpuStartNs = if (!timed && !hadUpload) System.nanoTime() else 0L
+        if (timed) {
+            lastTimedScale = scale
+            lastTimedStreaming = wasStreaming
+            timer.begin(0)
+        }
 
         lutTexture!!.bind(p.lut)
         shadingTexture!!.bind(p.lens.info.shading)
@@ -159,6 +228,24 @@ class DevelopRenderer : GLSurfaceView.Renderer {
         bokehTexture!!.bind(p) // after the brush atlas and depth map: its mask pass reads them
         fxTexture!!.bind(p.fx.data)
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+
+        if (scale < 0.999f) {
+            val w = (viewWidth * scale).roundToInt().coerceAtLeast(1)
+            val h = (viewHeight * scale).roundToInt().coerceAtLeast(1)
+            ensureLiveTarget(w, h)
+            targetFbo = liveFbo
+            targetWidth = w
+            targetHeight = h
+        } else {
+            targetFbo = 0
+            targetWidth = viewWidth
+            targetHeight = viewHeight
+        }
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, targetFbo)
+        GLES30.glViewport(0, 0, targetWidth, targetHeight)
+        GLES30.glClearColor(0.07f, 0.07f, 0.07f, 1f)
+        GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
+
         val z = zoom
         if (z != null) {
             drawZoomed(p, img, uploadedDetail, z.first, z.second)
@@ -168,7 +255,44 @@ class DevelopRenderer : GLSurfaceView.Renderer {
         program!!.setClipWarning(clipWarning)
         program!!.setDenoisePre(denoisedInput)
         quad!!.draw()
+
+        if (targetFbo != 0) {
+            GLES30.glBindFramebuffer(GLES30.GL_READ_FRAMEBUFFER, targetFbo)
+            GLES30.glBindFramebuffer(GLES30.GL_DRAW_FRAMEBUFFER, 0)
+            GLES30.glBlitFramebuffer(
+                0, 0, targetWidth, targetHeight,
+                0, 0, viewWidth, viewHeight,
+                GLES30.GL_COLOR_BUFFER_BIT, GLES30.GL_LINEAR,
+            )
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+            GLES30.glViewport(0, 0, viewWidth, viewHeight)
+            onNeedSettle?.invoke()
+        }
+
+        if (timed) {
+            timer.endFrame()
+        } else if (!hadUpload && cpuStartNs != 0L) {
+            val cpuMs = (System.nanoTime() - cpuStartNs) / 1e6
+            liveBudget.recordFrameMs(cpuMs, viewWidth, viewHeight, scale, wasStreaming, hadUpload = false)
+        }
         onPhotoDrawn?.invoke()
+    }
+
+    private fun ensureLiveTarget(w: Int, h: Int) {
+        if (liveFbo != 0 && liveW == w && liveH == h) return
+        if (liveFbo == 0) {
+            val ids = IntArray(1)
+            GLES30.glGenFramebuffers(1, ids, 0)
+            liveFbo = ids[0]
+            GLES30.glGenRenderbuffers(1, ids, 0)
+            liveRb = ids[0]
+        }
+        GLES30.glBindRenderbuffer(GLES30.GL_RENDERBUFFER, liveRb)
+        GLES30.glRenderbufferStorage(GLES30.GL_RENDERBUFFER, GLES30.GL_RGBA8, w, h)
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, liveFbo)
+        GLES30.glFramebufferRenderbuffer(GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0, GLES30.GL_RENDERBUFFER, liveRb)
+        liveW = w
+        liveH = h
     }
 
     private fun drawFit(p: ShaderParams, img: PreviewImage) {
@@ -230,11 +354,13 @@ class DevelopRenderer : GLSurfaceView.Renderer {
     private fun clearFrame(left: Float, top: Float, width: Float, height: Float) {
         val frame = frameWidth
         if (frame <= 0) return
+        val sx = targetWidth.toFloat() / viewWidth
+        val sy = targetHeight.toFloat() / viewHeight
         val g = frameGrey
         GLES30.glEnable(GLES30.GL_SCISSOR_TEST)
         GLES30.glScissor(
-            (left - frame).toInt(), (viewHeight - (top + height + frame)).toInt(), // GL origin is bottom-left
-            (width + 2 * frame).toInt(), (height + 2 * frame).toInt(),
+            ((left - frame) * sx).toInt(), ((viewHeight - (top + height + frame)) * sy).toInt(), // GL origin is bottom-left
+            ((width + 2 * frame) * sx).roundToInt(), ((height + 2 * frame) * sy).roundToInt(),
         )
         GLES30.glClearColor(g, g, g, 1f)
         GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
@@ -247,7 +373,8 @@ class DevelopRenderer : GLSurfaceView.Renderer {
         denoisedInput = d.active(p.denoise, p.colorDenoise)
         if (!denoisedInput) return texture
         val out = d.apply(texture, key, w, h, pixelScale, p.denoise, p.colorDenoise)
-        GLES30.glViewport(0, 0, viewWidth, viewHeight)
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, targetFbo)
+        GLES30.glViewport(0, 0, targetWidth, targetHeight)
         return out
     }
 }

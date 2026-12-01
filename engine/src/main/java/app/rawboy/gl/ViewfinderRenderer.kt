@@ -205,6 +205,33 @@ class ViewfinderRenderer(
     @Volatile
     var onFirstFrame: ((Boolean) -> Unit)? = null
 
+    /** Current adaptive viewfinder quality level ([ViewfinderQuality]); photos and videos are unaffected. */
+    @Volatile
+    var quality: ViewfinderQuality.Level = ViewfinderQuality.Level.FULL
+        private set
+
+    /**
+     * Pauses the GPU quality governor while the GPU is shared with off-screen work (a shot developing or video
+     * recording) so those slower frames don't trigger a false step-down; holds briefly after release for the queue to
+     * drain.
+     */
+    @Volatile
+    var holdQuality: Boolean = false
+        set(value) {
+            val prev = field
+            field = value
+            if (prev && !value) holdUntilMs = SystemClock.uptimeMillis() + HOLD_SETTLE_MS
+        }
+
+    @Volatile
+    private var holdUntilMs: Long = 0L
+
+    /** Called on the GL thread whenever [quality] steps up or down (e.g. so the camera drops/restores colour denoise). */
+    @Volatile
+    var onQualityChange: ((ViewfinderQuality.Level) -> Unit)? = null
+
+    private val qualityGovernor = ViewfinderQuality()
+
     private var rawLinearize: RawLinearizeProgram? = null
     /** The raw frame on the GPU now, kept (out of the pool) until a newer one replaces it: its levels draw it. */
     private var rawShown: RawPreviewFrame? = null
@@ -260,6 +287,9 @@ class ViewfinderRenderer(
     private var reportedPassthrough = false
     private var reportedDeveloped = false
 
+    private fun ensureBoost(): PassProgram = boost ?: PassProgram(PassProgram.BOOST, trilinear = false).also { boost = it }
+    private fun ensureBoxDown(): PassProgram = boxDown ?: PassProgram(PassProgram.BOX_DOWN, trilinear = false).also { boxDown = it }
+    private fun ensureTailScatter(): PassProgram = tailScatter ?: PassProgram(PassProgram.TAIL_SCATTER, trilinear = false).also { tailScatter = it }
     private fun ensureRawLinearize(): RawLinearizeProgram = rawLinearize ?: RawLinearizeProgram().also { rawLinearize = it }
     private fun ensureLumaProgram(): LumaProgram = lumaProgram ?: LumaProgram().also { lumaProgram = it }
     private fun ensureTurn(): TurnProgram = turn ?: TurnProgram().also { turn = it }
@@ -286,6 +316,9 @@ class ViewfinderRenderer(
         videoTurned.reset()
         gpuTimer = null // its queries went with the old context
         // Drop lazily compiled programs bound to the previous EGL context.
+        boost = null
+        boxDown = null
+        tailScatter = null
         rawLinearize = null
         lumaProgram = null
         turn = null
@@ -327,9 +360,6 @@ class ViewfinderRenderer(
         rawShown?.let { rawFrames?.recycle(it) }
         rawShown = null
         copy = PassProgram(PassProgram.COPY, trilinear = true)
-        boost = PassProgram(PassProgram.BOOST, trilinear = false)
-        boxDown = PassProgram(PassProgram.BOX_DOWN, trilinear = false)
-        tailScatter = PassProgram(PassProgram.TAIL_SCATTER, trilinear = false)
         lutTexture = LutTexture()
         filmTextures = FilmTextures()
         shadingTexture = ShadingTexture()
@@ -392,9 +422,16 @@ class ViewfinderRenderer(
         GLES30.glClearColor(0f, 0f, 0f, 1f)
         GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
         val f = frame ?: return
+        val p = params
+        val recording = sink != null && !sink.closing
 
-        // While recording: GPU time per stage (the 4K spike's numbers, docs/video-4k30.md).
-        val timer = if (sink != null && !sink.closing) gpuTimer ?: GpuTimer(GPU_STAGES, "RawBoyViewfinder").also { gpuTimer = it } else null
+        // GPU time per stage: logs every 5 s while recording, and feeds the adaptive quality governor in live preview.
+        val timer = if (p != null || recording) {
+            (gpuTimer ?: GpuTimer(GPU_STAGES, "RawBoyViewfinder", ::onGpuFrameComplete).also { gpuTimer = it })
+                .also { it.logEnabled = recording }
+        } else {
+            null
+        }
         timer?.begin(GPU_LINEAR)
 
         // Pass 1: camera frame -> upright linear Rec.2020 in raw units.
@@ -405,7 +442,10 @@ class ViewfinderRenderer(
         val frameNs = if (f.raw) {
             // The newest raw frame instead of the ISP's preview (nothing drawn until the first arrives).
             // With rawViewfinderAlone the SurfaceTexture receives no frames, so its timestamp never advances.
-            drawRaw(f) ?: return
+            drawRaw(f) ?: run {
+                timer?.end()
+                return
+            }
         } else {
             GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
             GLES30.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, cameraTexture)
@@ -416,6 +456,8 @@ class ViewfinderRenderer(
 
         // The whole-image copies, from this frame: built from a readback instead, they lagged the image by
         // a few hundred ms and bright lights left a trailing glow when the camera moved.
+        // Skip the highlight-boosted halo and the heavy 6-band bloom tail scatter whenever the active look doesn't
+        // sample them (Film mode, B&W, Natural, and most LUT looks have bloom == 0).
         val now = SystemClock.uptimeMillis()
         val scale = BASE_MAX_DIMENSION.toFloat() / max(w, h)
         val sw = max(1, (w * scale).roundToInt())
@@ -423,7 +465,9 @@ class ViewfinderRenderer(
         val tailScale = PhotoSession.BLOOM_TAIL_MAX_DIMENSION.toFloat() / max(sw, sh)
         val tw = max(1, (sw * tailScale).toInt())
         val th = max(1, (sh * tailScale).toInt())
-        makeCopies(sw, sh, tw, th)
+        val needTail = p != null && p.bloom > 0f
+        val needHalo = needTail || (p != null && p.film != null && p.filmAmount > 0f && p.halation > 0f)
+        makeCopies(sw, sh, tw, th, needHalo = needHalo, needTail = needTail)
         timer?.end()
         drops.mark(DropLog.COPIES)
 
@@ -451,7 +495,6 @@ class ViewfinderRenderer(
         // Pass 2: develop to the screen, aspect-fit. Before the first analysis arrives (params == null), draw the
         // linearized frame directly with a fast Rec.2020 -> sRGB tone roll-off so the viewfinder is live on frame 0.
         val k = ((turns % 4) + 4) % 4
-        val p = params
         if (p == null) {
             val viewW = if (k % 2 == 1) this.viewHeight else this.viewWidth
             val viewH = if (k % 2 == 1) this.viewWidth else this.viewHeight
@@ -463,6 +506,7 @@ class ViewfinderRenderer(
                 reportedPassthrough = true
                 onFirstFrame?.invoke(false)
             }
+            timer?.endFrame()
             drops.end()
             return
         }
@@ -515,8 +559,13 @@ class ViewfinderRenderer(
             return
         }
 
-        if (k != 0) {
-            screen.ensure(viewWidth, viewHeight, mipmapped = false)
+        val renderScale = if (recording) 1f else quality.renderScale
+        val useOffscreen = k != 0 || renderScale < 1f
+        val targetW = if (renderScale < 1f) (viewWidth * renderScale).roundToInt().coerceAtLeast(1) else viewWidth
+        val targetH = if (renderScale < 1f) (viewHeight * renderScale).roundToInt().coerceAtLeast(1) else viewHeight
+        val tr = if (renderScale < 1f) ZoomMath.fitRect(targetW, targetH, outW, outH, 0) else r
+        if (useOffscreen) {
+            screen.ensure(targetW, targetH, mipmapped = false)
             screen.bindForDrawing()
             GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
         } else {
@@ -524,41 +573,69 @@ class ViewfinderRenderer(
             GLES30.glViewport(0, 0, viewWidth, viewHeight)
         }
         bindDevelopTextures(p)
-        dev.bind(p, geometry, r[2] / viewWidth, r[3] / viewHeight, flipY = true)
+        dev.bind(p, geometry, tr[2] / targetW, tr[3] / targetH, flipY = true)
         dev.bindLiveCopies(p, sw, sh, tw, th * BloomTail.BANDS)
         dev.setGrainFrame(grainFrame)
+        timer?.begin(GPU_DEVELOP)
         quad!!.draw()
         loupe?.let { l ->
             // The same develop again, into a square viewport, sampling only the region around the point.
-            val side = (l.size * viewWidth).roundToInt().coerceIn(1, min(viewWidth, viewHeight))
-            val x0 = (l.centerX * viewWidth - side / 2f).roundToInt().coerceIn(0, viewWidth - side)
-            val y0 = (l.centerY * viewHeight - side / 2f).roundToInt().coerceIn(0, viewHeight - side)
-            val uw = min(1f, side / (l.zoom * r[2]))
-            val uh = min(1f, side / (l.zoom * r[3]))
+            val side = (l.size * targetW).roundToInt().coerceIn(1, min(targetW, targetH))
+            val x0 = (l.centerX * targetW - side / 2f).roundToInt().coerceIn(0, targetW - side)
+            val y0 = (l.centerY * targetH - side / 2f).roundToInt().coerceIn(0, targetH - side)
+            val uw = min(1f, side / (l.zoom * tr[2]))
+            val uh = min(1f, side / (l.zoom * tr[3]))
             val uv = floatArrayOf((l.x - uw / 2f).coerceIn(0f, 1f - uw), (l.y - uh / 2f).coerceIn(0f, 1f - uh), uw, uh)
-            GLES30.glViewport(x0, viewHeight - y0 - side, side, side) // GL's origin is the bottom left
+            GLES30.glViewport(x0, targetH - y0 - side, side, side) // GL's origin is the bottom left
             dev.bind(p, geometry, 1f, 1f, flipY = true, uvRect = uv)
             dev.bindLiveCopies(p, sw, sh, tw, th * BloomTail.BANDS)
             quad!!.draw()
-            GLES30.glViewport(0, 0, viewWidth, viewHeight)
+            GLES30.glViewport(0, 0, targetW, targetH)
         }
-        if (k != 0) {
+        timer?.end()
+        if (useOffscreen) {
             GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
             GLES30.glViewport(0, 0, this.viewWidth, this.viewHeight)
+            timer?.begin(GPU_SCREEN)
             ensureTurn().draw(quad!!, screen.texture, k)
+            timer?.end()
         }
         if (!reportedDeveloped) {
             reportedDeveloped = true
             onFirstFrame?.invoke(true)
         }
         drops.mark(DropLog.DEVELOP)
-        timer?.begin(GPU_ENCODER)
-        drawVideo(p, f, w, h, sw, sh, tw, th, frameNs, grainFrame)
-        timer?.end()
+        if (sink != null || encoder != null) {
+            timer?.begin(GPU_ENCODER)
+            drawVideo(p, f, w, h, sw, sh, tw, th, frameNs, grainFrame)
+            timer?.end()
+        }
         timer?.endFrame()
         drops.mark(DropLog.VIDEO)
         drops.end()
         stats.frame(SystemClock.uptimeMillis() - now)
+    }
+
+    /** Feeds completed GPU frame timings into [qualityGovernor] (GL thread). */
+    private fun onGpuFrameComplete(totalMs: Double, stageMs: DoubleArray) {
+        val nowMs = SystemClock.uptimeMillis()
+        if (holdQuality || nowMs < holdUntilMs || videoSink != null) {
+            qualityGovernor.skip()
+            return
+        }
+        val developMs = stageMs[GPU_DEVELOP]
+        if (developMs <= 0.0) return
+        if (qualityGovernor.frame(gpuMs = totalMs, scalableMs = developMs, now = nowMs / 1000.0)) {
+            val next = qualityGovernor.level
+            quality = next
+            Log.i(
+                "RawBoyViewfinder",
+                "viewfinder quality $next (GPU %.1f ms/frame, develop %.1f)".format(
+                    qualityGovernor.meanGpuMs, qualityGovernor.meanScalableMs,
+                ),
+            )
+            onQualityChange?.invoke(next)
+        }
     }
 
     /**
@@ -601,8 +678,8 @@ class ViewfinderRenderer(
         filmTextures!!.bind(p.film)
         shadingTexture!!.bind(p.lens.info.shading)
         bindUnit(ImageTexture.BASE_UNIT, small.texture)
-        bindUnit(ImageTexture.BLOOM_HALO_UNIT, halo.texture)
-        bindUnit(ImageTexture.BLOOM_TAIL_UNIT, tail.texture)
+        bindUnit(ImageTexture.BLOOM_HALO_UNIT, if (halo.texture != 0) halo.texture else small.texture)
+        bindUnit(ImageTexture.BLOOM_TAIL_UNIT, if (tail.texture != 0) tail.texture else small.texture)
         maskTexture!!.bind(p.skinMask)
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, linear.texture)
@@ -761,24 +838,26 @@ class ViewfinderRenderer(
 
     /**
      * The copies a decoded raw gets from PhotoSession (base, bloomSourcesOf), from the linear frame: [small] the
-     * ~512 px base (trilinear, from mipmaps), [halo] the same highlight-boosted, [tail] that box-filtered to ~64 px
-     * and its highlights scattered by [BloomTail]'s kernel, one band per exposure.
+     * ~512 px base (trilinear, from mipmaps), [halo] the same highlight-boosted (only when bloom or film halation is
+     * active), and [tail] box-filtered to ~64 px and scattered by [BloomTail]'s kernel (only when bloom is active).
      */
-    private fun makeCopies(sw: Int, sh: Int, tw: Int, th: Int) {
+    private fun makeCopies(sw: Int, sh: Int, tw: Int, th: Int, needHalo: Boolean, needTail: Boolean) {
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, linear.texture)
         GLES30.glGenerateMipmap(GLES30.GL_TEXTURE_2D)
         small.ensure(sw, sh, mipmapped = false)
         small.bindForDrawing()
         copy!!.draw(quad!!, linear.texture, sw, sh)
+        if (!needHalo && !needTail) return
         halo.ensure(sw, sh, mipmapped = false)
         halo.bindForDrawing()
-        boost!!.draw(quad!!, small.texture, sw, sh)
+        ensureBoost().draw(quad!!, small.texture, sw, sh)
+        if (!needTail) return
         tailRaw.ensure(tw, th, mipmapped = false)
         tailRaw.bindForDrawing()
-        boxDown!!.draw(quad!!, halo.texture, sw, sh)
+        ensureBoxDown().draw(quad!!, halo.texture, sw, sh)
         tail.ensure(tw, th * BloomTail.BANDS, mipmapped = false)
         tail.bindForDrawing()
-        tailScatter!!.draw(quad!!, tailRaw.texture, tw, th)
+        ensureTailScatter().draw(quad!!, tailRaw.texture, tw, th)
     }
 
     /** The current buffer's data space (android.hardware.DataSpace), or 0 = unknown before Android 13. */
@@ -1152,6 +1231,8 @@ class ViewfinderRenderer(
         private val uYuvToRgb = GLES30.glGetUniformLocation(id, "uYuvToRgb")
         private val uYuvOffset = GLES30.glGetUniformLocation(id, "uYuvOffset")
         private var yuvDataSpace = -1
+        private var cachedYuvMatrix: FloatArray? = null
+        private var cachedYuvOffset: FloatArray? = null
 
         fun draw(quad: FullscreenQuad, texMatrix: FloatArray, f: Frame, dataSpace: Int, zoom: Float) {
             GLES30.glUseProgram(id)
@@ -1173,13 +1254,15 @@ class ViewfinderRenderer(
             GLES30.glUniform1f(uScale, f.scale)
             GLES30.glUniformMatrix3fv(uColor, 1, false, f.color ?: SRGB_TO_REC2020, 0)
             if (yuv) {
-                val (matrix, offset) = yuvToRgb(dataSpace)
-                GLES30.glUniformMatrix3fv(uYuvToRgb, 1, false, matrix, 0)
-                GLES30.glUniform3fv(uYuvOffset, 1, offset, 0)
-                if (dataSpace != yuvDataSpace) {
+                if (dataSpace != yuvDataSpace || cachedYuvMatrix == null) {
                     yuvDataSpace = dataSpace
+                    val (matrix, offset) = yuvToRgb(dataSpace)
+                    cachedYuvMatrix = matrix
+                    cachedYuvOffset = offset
                     Log.d("RawBoyViewfinder", "camera data space 0x${dataSpace.toString(16)}")
                 }
+                GLES30.glUniformMatrix3fv(uYuvToRgb, 1, false, cachedYuvMatrix!!, 0)
+                GLES30.glUniform3fv(uYuvOffset, 1, cachedYuvOffset!!, 0)
             }
             quad.draw()
         }
@@ -1580,6 +1663,9 @@ void main() {
 
     companion object {
         const val BASE_MAX_DIMENSION = 512
+
+        /** Grace period after [holdQuality] releases so in-flight GPU work drains before timing resumes. */
+        private const val HOLD_SETTLE_MS = 1_500L
 
         /** The frame counter wraps here (it goes into the shader as a float seed). */
         private const val GRAIN_FRAME_PERIOD = 100_000
