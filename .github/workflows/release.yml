@@ -55,8 +55,10 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Only version tags (vX.Y.Z) are app releases. Others, such as the `dependancies` release that holds the DNG SDK zip
+  # for tools/ci/fetch-dng-sdk.sh (the DNG_SDK_URL mirror), build and deploy nothing.
   dispatch:
-    if: github.event_name == 'release'
+    if: github.event_name == 'release' && startsWith(github.event.release.tag_name, 'v')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
