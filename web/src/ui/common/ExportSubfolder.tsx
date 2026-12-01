@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, type ReactElement } from 'react';
 import { cleanSubfolder } from '../../engine/export/Subfolder';
 import { canPickOutputFolder, savesToPhotos } from './files';
 import type { ExportDestination } from './ExportDestination';
@@ -29,7 +29,7 @@ function keepSubfolder(key: string, text: string) {
 }
 
 /** The export dialogs' Subfolder row (hidden where [available] is false) and the name typed, as typed. */
-export function useExportSubfolder(key: string, available: boolean, field: boolean): [string, JSX.Element | null] {
+export function useExportSubfolder(key: string, available: boolean, field: boolean): [string, ReactElement | null] {
   const [text, setText] = useState(() => savedSubfolder(key));
   if (!available) return [text, null];
   const change = (v: string) => {
