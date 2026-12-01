@@ -8,7 +8,7 @@
 set -euo pipefail
 
 ZIP=dng_sdk_1_7_1.zip
-SHA256=""
+SHA256="5366d9abd0e623858573bfaf0291b5e352d704f51b322753a22f82af3ae6e0c2"
 ADOBE_URL="https://download.adobe.com/pub/adobe/dng/$ZIP"
 
 cd "$(dirname "$0")/../../third_party"
