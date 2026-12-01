@@ -91,8 +91,7 @@ fun CompactSlider(
         // The row is the touch target; Material's 48dp minimum would double its height.
         CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 0.dp) {
             // The thumb/track overload takes a SliderState (the value overload lost them).
-            val sliderState = remember { SliderState(value = value.coerceIn(range), steps = 0) }
-            sliderState.valueRange = range
+            val sliderState = remember(range) { SliderState(value.coerceIn(range), 0, null, range) }
             sliderState.value = value.coerceIn(range)
             Slider(
                 state = sliderState,
