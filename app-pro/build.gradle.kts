@@ -18,7 +18,11 @@ val keystoreProperties = Properties().apply {
 
 android {
     namespace = "app.rawboy"
-    compileSdk = 37
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 2
+        }
+    }
     // Needed to strip the engine's native library when packaging (unstripped it is ~9x larger).
     ndkVersion = "27.2.12479018"
 
