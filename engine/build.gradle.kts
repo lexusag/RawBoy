@@ -12,7 +12,7 @@ plugins {
 
 android {
     namespace = "app.rawboy.engine"
-    compileSdk = 35
+    compileSdk = 37
     ndkVersion = "27.2.12479018"
 
     defaultConfig {
