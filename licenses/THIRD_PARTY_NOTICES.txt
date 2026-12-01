@@ -1948,7 +1948,7 @@ Its NOTICE file (Apache License 2.0, section 4 d) reads:
    Copyright 2010-2024 JetBrains s.r.o and respective authors and developers
 
 ================================================================================
-kotlinx.coroutines 1.9.0 (Android apps)
+kotlinx.coroutines 1.11.0 (Android apps)
 ================================================================================
 
 Copyright 2016-2024 JetBrains s.r.o. and contributors.
