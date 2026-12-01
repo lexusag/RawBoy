@@ -54,7 +54,6 @@ void downsampleCopies(const DecodedImage& img, int baseW, int baseH, uint16_t* b
                       int tailH, uint16_t* tailDst) {
     const bool display = img.displayReferred;
     const float unit = display ? kDisplayScatterWhite : 1.0f;
-    const float invUnit = 1.0f / unit;
     const int64_t sw = img.width;
     const int64_t sh = img.height;
     rawboy::parallelRows(baseH, [&](int rowBegin, int rowEnd) {
@@ -81,8 +80,9 @@ void downsampleCopies(const DecodedImage& img, int baseW, int baseH, uint16_t* b
                             k = unit / m;
                             m = unit;
                         }
-                        if (m * invUnit > 0.6f) {
-                            const float t = std::min((m * invUnit - 0.6f) / 0.4f, 1.25f);
+                        // m / unit exactly as downsample() divides (1 / 2.5 isn't exact in float), so the halo matches it.
+                        if (m / unit > 0.6f) {
+                            const float t = std::min((m / unit - 0.6f) / 0.4f, 1.25f);
                             k *= 1.0f + 6.0f * t * t;
                         }
                         haloAcc[0] += r * k;
@@ -101,31 +101,10 @@ void downsampleCopies(const DecodedImage& img, int baseW, int baseH, uint16_t* b
             }
         }
     });
-    // Tail (64 px) is an area average of the already-boosted 512 px halo copy (~200k px, <0.3 ms).
-    const int64_t bw = baseW;
-    const int64_t bh = baseH;
-    for (int y = 0; y < tailH; ++y) {
-        const int64_t y0 = y * bh / tailH;
-        const int64_t y1 = std::max(y0 + 1, (y + 1) * bh / tailH);
-        for (int x = 0; x < tailW; ++x) {
-            const int64_t x0 = x * bw / tailW;
-            const int64_t x1 = std::max(x0 + 1, (x + 1) * bw / tailW);
-            float acc[3] = {0, 0, 0};
-            for (int64_t sy = y0; sy < y1; ++sy) {
-                const uint16_t* row = haloDst + (sy * bw + x0) * 3;
-                for (int64_t sx = x0; sx < x1; ++sx, row += 3) {
-                    acc[0] += rawboy::halfToFloat(row[0]);
-                    acc[1] += rawboy::halfToFloat(row[1]);
-                    acc[2] += rawboy::halfToFloat(row[2]);
-                }
-            }
-            const float inv = 1.0f / static_cast<float>((y1 - y0) * (x1 - x0));
-            uint16_t* out = tailDst + (static_cast<size_t>(y) * tailW + x) * 3;
-            out[0] = rawboy::floatToHalf(acc[0] * inv);
-            out[1] = rawboy::floatToHalf(acc[1] * inv);
-            out[2] = rawboy::floatToHalf(acc[2] * inv);
-        }
-    }
+    // Tail (64 px): its own area average of the boosted full-resolution pixels, as downsample() makes it on every
+    // platform. Averaging the 512 px halo instead weighs its unequal blocks equally and adds a half-float rounding,
+    // so Android's bloom tail would no longer match the web's and iOS's.
+    downsample(img, tailW, tailH, tailDst, true);
 }
 
 void copyTile(const DecodedImage& img, int x, int y, int w, int h, uint16_t* dst) {

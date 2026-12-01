@@ -208,15 +208,12 @@ internal object ShotSaver {
 
     private val activeViews = AtomicInteger(0)
 
-    private const val LUT_CACHE_SIZE = 8
-    private const val FILM_CACHE_SIZE = 6
-
-    private val luts = object : LinkedHashMap<String, LutData>(LUT_CACHE_SIZE, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, LutData>) = size > LUT_CACHE_SIZE
-    }
-    private val films = object : LinkedHashMap<String, FilmData>(FILM_CACHE_SIZE, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, FilmData>) = size > FILM_CACHE_SIZE
-    }
+    /**
+     * Loaded LUTs and film stocks, kept while memory allows (swiping through looks would re-parse them under a cap
+     * smaller than the bundle); cleared on memory trim.
+     */
+    private val luts = HashMap<String, LutData>()
+    private val films = HashMap<String, FilmData>()
     private val lutLock = Mutex()
 
     private val shots = Channel<Pair<Application, Shot>>(Channel.UNLIMITED)

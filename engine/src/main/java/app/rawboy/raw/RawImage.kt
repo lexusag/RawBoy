@@ -85,8 +85,8 @@ class RawImage private constructor(private var handle: Long) : AutoCloseable {
 
     /**
      * Builds the [baseMaxDimension] base copy, [baseMaxDimension] highlight-boosted halo copy, and
-     * [tailMaxDimension] highlight-boosted tail copy in one pass over the full-resolution pixels
-     * (3x less memory traffic than calling [createPreview] three times).
+     * [tailMaxDimension] highlight-boosted tail copy: base and halo share one pass over the full-resolution pixels,
+     * the tail is its own (two passes instead of [createPreview]'s three; the same pixels).
      */
     fun createCopies(baseMaxDimension: Int, tailMaxDimension: Int): Triple<PreviewImage, PreviewImage, PreviewImage> {
         val baseScale = minOf(1.0, baseMaxDimension.toDouble() / max(width, height))

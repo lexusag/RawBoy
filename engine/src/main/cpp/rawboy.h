@@ -293,8 +293,8 @@ TranscodeResult transcodeToLossyJxlDng(const uint8_t* data, size_t size, float d
 void downsample(const DecodedImage& img, int dstW, int dstH, uint16_t* dst, bool boostHighlights);
 
 /**
- * Builds the 512 px base, 512 px highlight-boosted halo, and 64 px boosted tail in a single pass over the
- * full-resolution image (base and halo share one full-res scan, then tail downscales the small halo copy).
+ * Builds the 512 px base, 512 px highlight-boosted halo, and 64 px boosted tail: base and halo share one scan of the
+ * full-resolution image; the tail is downsample(..., true) as before, so all three equal the separate calls'.
  */
 void downsampleCopies(const DecodedImage& img, int baseW, int baseH, uint16_t* baseDst, uint16_t* haloDst, int tailW,
                       int tailH, uint16_t* tailDst);
