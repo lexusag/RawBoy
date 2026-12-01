@@ -215,6 +215,7 @@ final class CameraViewModel: ObservableObject {
             Task { @MainActor in self?.qrSeen(text) }
         }
         controller.setScanQr(settings.scanQr)
+        controller.setInstantCapture(settings.instantCapture)
     }
 
     // MARK: - Lifecycle
@@ -994,6 +995,11 @@ final class CameraViewModel: ObservableObject {
     }
 
     func setShortSideSprockets(_ on: Bool) { change { $0.shortSideSprockets = on } }
+
+    func setInstantCapture(_ on: Bool) {
+        change { $0.instantCapture = on }
+        controller.setInstantCapture(on)
+    }
 
     func setScanQr(_ on: Bool) {
         change { $0.scanQr = on }

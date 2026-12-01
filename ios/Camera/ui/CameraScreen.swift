@@ -1108,6 +1108,8 @@ private struct SettingsSheet: View {
                     row("Shutter sound", vm.shutterSoundRequired ? "Required on this iPhone" : nil,
                         Binding(get: { vm.settings.shutterSound || vm.shutterSoundRequired }, set: vm.setShutterSound))
                         .disabled(vm.shutterSoundRequired)
+                    row("Instant capture", "Shoot again without waiting for the last photo",
+                        Binding(get: { vm.settings.instantCapture }, set: vm.setInstantCapture))
                     row("Geotag", "GPS position in the JPEG and DNG", Binding(get: { vm.settings.geotag }, set: vm.setGeotag))
                     row("Track subject after tap", "Focus follows what you tapped",
                         Binding(get: { vm.settings.trackFocus }, set: vm.setTrackFocus))

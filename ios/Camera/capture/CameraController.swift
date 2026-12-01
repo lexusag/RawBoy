@@ -220,6 +220,8 @@ final class CameraController: NSObject, @unchecked Sendable {
      */
     private var portraitCaptureAngle = 90
     private var rawType: OSType?
+    /** Settings' Instant capture (setInstantCapture); on the camera queue. */
+    private var instantCapture = true
     /**
      * The shutter sound can't be turned off: before iOS 18, or where the law requires it (Japan, Korea…), which
      * AVFoundation reports as no shutter sound suppression. Set by start.
@@ -418,6 +420,7 @@ final class CameraController: NSObject, @unchecked Sendable {
             let d = photoOutput.maxPhotoDimensions
             rawSize = CGSize(width: Int(min(d.width, d.height)), height: Int(max(d.width, d.height)))
         }
+        applyInstantCapture()
         if #available(iOS 18.0, *) {
             shutterSoundRequired = !photoOutput.isShutterSoundSuppressionSupported
         }
@@ -450,6 +453,30 @@ final class CameraController: NSObject, @unchecked Sendable {
      * Look for QR codes too: AVFoundation's own detector, as the system camera's (no frames copied for it). Applied
      * now if the camera runs, else at the next start.
      */
+    /**
+     * Instant capture (settings.instantCapture): the shutter never waits for the previous photo. Responsive capture
+     * (iOS 17) starts the next exposure while earlier photos are still processing, and fast-capture prioritisation
+     * lets the camera trade processing for speed when presses come quickly. Each is used only where the current
+     * camera and format report support (RAW and ProRAW support varies by iPhone); otherwise shots go as before.
+     * Zero shutter lag is not used: it is not offered for RAW.
+     */
+    func setInstantCapture(_ on: Bool) {
+        queue.async {
+            self.instantCapture = on
+            if self.configured { self.applyInstantCapture() }
+        }
+    }
+
+    /** On the camera queue, after the photo output's format is set. */
+    private func applyInstantCapture() {
+        guard #available(iOS 17.0, *) else { return }
+        let responsive = instantCapture && photoOutput.isResponsiveCaptureSupported
+        if photoOutput.isResponsiveCaptureEnabled != responsive { photoOutput.isResponsiveCaptureEnabled = responsive }
+        let fast = instantCapture && photoOutput.isFastCapturePrioritizationSupported
+        if photoOutput.isFastCapturePrioritizationEnabled != fast { photoOutput.isFastCapturePrioritizationEnabled = fast }
+        Self.log.notice("instant capture: responsive \(self.photoOutput.isResponsiveCaptureEnabled), fast \(self.photoOutput.isFastCapturePrioritizationEnabled)")
+    }
+
     func setScanQr(_ on: Bool) {
         queue.async {
             self.scanQr = on
