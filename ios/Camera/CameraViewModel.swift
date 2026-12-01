@@ -284,6 +284,7 @@ final class CameraViewModel: ObservableObject {
                 let lens = info ?? all.first { $0.label == settings.lens } ?? all.first { $0.label == "W" } ?? all[0]
                 info = lens
                 flashAvailable = lens.hasFlash
+                controller.setJpegExposure(settings.exposureEv)
                 recording = try await controller.start(lens, format: settings.rawFormat, video: videoMode,
                                                        nonRaw: settings.nonRawLenses)
                 guard !Task.isCancelled else { return }
@@ -305,7 +306,8 @@ final class CameraViewModel: ObservableObject {
                                                           scale: settings.previewScale,
                                                           rotation: CameraController.viewfinderRotation,
                                                           mirror: lens.isFront, toneCurve: true,
-                                                          saturation: Self.frameSaturation)
+                                                          saturation: Self.frameSaturation,
+                                                          displayP3: controller.framesDisplayP3)
                 status = .ready
                 if lens.label != settings.lens { change { $0.lens = lens.label } }
                 scheduleNeighborPreload()
@@ -745,6 +747,7 @@ final class CameraViewModel: ObservableObject {
     }
     func setWarmth(_ v: Float) { change { $0.warmth = v } }
     func setJpegQuality(_ q: Int) { change { $0.jpegQuality = min(max(q, CameraSettings.minQuality), 100) } }
+    func setSaveHeic(_ on: Bool) { change { $0.saveHeic = on } }
     func setKeepDng(_ keep: Bool) { change { $0.keepDng = keep } }
     func setRawWithJpeg(_ on: Bool) { change { $0.rawWithJpeg = on } }
     func setRawPreview(_ preview: RawPreview) { change { $0.rawPreview = preview } }
@@ -1121,6 +1124,8 @@ final class CameraViewModel: ObservableObject {
     private func change(_ edit: (inout CameraSettings) -> Void) {
         var s = settings
         edit(&s)
+        // A lens without RAW takes the Exposure as AE's bias (CameraController.setJpegExposure).
+        if s.exposureEv != settings.exposureEv { controller.setJpegExposure(s.exposureEv) }
         settings = s
         // A slider drag changes settings every frame: save once it rests.
         saveTask?.cancel()
@@ -1297,6 +1302,9 @@ final class CameraViewModel: ObservableObject {
 
     // MARK: - Capture
 
+    /** Share of the look's grain a phone JPEG gets (owner's choice, 2026-12-01; Android ShotDevelop.DISPLAY_SOURCE_GRAIN). */
+    nonisolated static let displaySourceGrain: Float = 0.5
+
     /** Takes a raw now; it is developed into a JPEG in the background. */
     func shutter() {
         if videoMode {
@@ -1460,6 +1468,11 @@ final class CameraViewModel: ObservableObject {
                         params.denoise = autoBase.denoise
                         params.colorDenoise = autoBase.colorDenoise
                         params.sharpening = autoBase.sharpening
+                        // The phone already exposed it at the Exposure (AE bias): not added twice.
+                        params.exposure = min(max(params.exposure - shot.compensationEv, -5), 5)
+                        // The ISP's denoise left texture of its own under the grain.
+                        params.grain *= Self.displaySourceGrain
+                        params.filmGrain *= Self.displaySourceGrain
                     } else {
                         // High ISO: more denoise than the auto develop's table, up to the coarse stage (denoise > 65).
                         params.denoise = max(params.denoise, Self.highIsoDenoise(a.stats.iso * noiseScale))
@@ -1507,7 +1520,7 @@ final class CameraViewModel: ObservableObject {
                             autoColor: s.frameColorAuto,
                             style: s.photoFrame == .contax645 ? .contax645 : .pentax645)
                     }() : nil
-                    let export = ExportSettings(format: .jpeg, jpegQuality: s.jpegQuality, jpegEncoder: .jpegli,
+                    let export = ExportSettings(format: s.photoFormat, jpegQuality: s.jpegQuality, jpegEncoder: .jpegli,
                                                 maxLongSide: s.maxLongSide,
                                                 downscaleSharpen: CameraSettings.smallSharpen,
                                                 dateStamp: s.photoFrame == .dateStamp ? DateStamp.format(shot.date, format: s.dateStampFormat) : "",

@@ -1,4 +1,6 @@
 import Foundation
+import ImageIO
+import UniformTypeIdentifiers
 
 /**
  * Writes the main EXIF fields into exported JPEGs and TIFFs from the decoder's metadata: a port of the web build's
@@ -235,6 +237,40 @@ enum ExifWriter {
         out.append(jpeg.prefix(at))
         out.append(contentsOf: app1)
         out.append(jpeg.suffix(from: at))
+        return out
+    }
+
+    /**
+     * The same tags as exifSegment as ImageIO properties (TIFF, Exif and GPS dictionaries), for formats ImageIO writes
+     * itself (HEIC): read back from a 1 x 1 JPEG carrying our APP1, so both formats hold the same values. Empty if
+     * anything fails (the image is written without them).
+     */
+    static func imageIOProperties(_ m: PhotoMetadata) -> [CFString: Any] {
+        guard let segment = exifSegment(m) else { return [:] }
+        let pixel = Data([128, 128, 128, 255]) as CFData
+        guard let provider = CGDataProvider(data: pixel),
+              let image = CGImage(width: 1, height: 1, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: 4,
+                                  space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
+                                  provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
+        else { return [:] }
+        let jpeg = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(jpeg, UTType.jpeg.identifier as CFString, 1, nil) else { return [:] }
+        CGImageDestinationAddImage(dest, image, nil)
+        guard CGImageDestinationFinalize(dest), let tagged = insertExif(jpeg as Data, segment),
+              let source = CGImageSourceCreateWithData(tagged as CFData, nil),
+              let read = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+        else { return [:] }
+        var out: [CFString: Any] = [:]
+        for key in [kCGImagePropertyTIFFDictionary, kCGImagePropertyExifDictionary, kCGImagePropertyGPSDictionary] {
+            if var dict = read[key] as? [CFString: Any] {
+                // The 1 x 1 image's own fields; the encoder writes the real ones.
+                dict[kCGImagePropertyExifPixelXDimension] = nil
+                dict[kCGImagePropertyExifPixelYDimension] = nil
+                out[key] = dict
+            }
+        }
+        out[kCGImagePropertyOrientation] = 1  // the pixels are already upright
         return out
     }
 

@@ -215,7 +215,8 @@ class AutoViewModel(application: Application) : AndroidViewModel(application) {
     /** Format, JPEG quality, TIFF bit depth and size of exports, chosen in the grid; remembered. */
     private val _exportSettings = MutableStateFlow(
         SETTINGS.copy(
-            format = runCatching { ExportFormat.valueOf(prefs.getString(KEY_EXPORT_FORMAT, null)!!) }.getOrDefault(SETTINGS.format),
+            format = runCatching { ExportFormat.valueOf(prefs.getString(KEY_EXPORT_FORMAT, null)!!) }.getOrNull()
+                ?.takeIf { it in ExportFormat.available() } ?: SETTINGS.format,
             jpegQuality = prefs.getInt(KEY_EXPORT_QUALITY, SETTINGS.jpegQuality).coerceIn(1, 100),
             tiffBits = if (prefs.getInt(KEY_EXPORT_BITS, SETTINGS.tiffBits) == 8) 8 else 16,
             maxLongSide = prefs.getInt(KEY_EXPORT_SIZE, 0).takeIf { it in ExportSettings.MIN_LONG_SIDE..ExportSettings.MAX_LONG_SIDE },

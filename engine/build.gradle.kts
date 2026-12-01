@@ -64,6 +64,7 @@ dependencies {
     implementation(libs.androidx.compose.material3)
     implementation(libs.androidx.compose.material.icons.core)
     implementation(libs.androidx.exifinterface)
+    implementation(libs.androidx.heifwriter)
     implementation(libs.mediapipe.tasks.vision)
     // JVM unit tests (./gradlew :engine:testDebugUnitTest); org.json is only a stub in android.jar.
     testImplementation(libs.junit)

@@ -1064,7 +1064,10 @@ private struct SettingsSheet: View {
         NavigationStack {
             Form {
                 Section("Photo") {
-                    slider("JPEG quality", value: Double(vm.settings.jpegQuality), range: Double(CameraSettings.minQuality)...100) {
+                    row("Save as HEIC", vm.settings.saveHeic ? "About half a JPEG's size, 8-bit" : "JPEG (jpegli, 16-bit, 4:4:4)",
+                        Binding(get: { vm.settings.saveHeic }, set: vm.setSaveHeic))
+                    slider(vm.settings.saveHeic ? "HEIC quality" : "JPEG quality", value: Double(vm.settings.jpegQuality),
+                           range: Double(CameraSettings.minQuality)...100) {
                         vm.setJpegQuality(Int($0))
                     }
                     slider("Look strength", value: Double(vm.settings.strength), range: 0...100) { vm.setStrength(Float($0)) }

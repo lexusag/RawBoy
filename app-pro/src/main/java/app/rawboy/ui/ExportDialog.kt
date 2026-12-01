@@ -52,18 +52,18 @@ fun ExportDialog(
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                    ExportFormat.entries.forEachIndexed { index, format ->
+                    ExportFormat.available().forEachIndexed { index, format ->
                         SegmentedButton(
                             selected = settings.format == format,
                             onClick = { settings = settings.copy(format = format) },
-                            shape = SegmentedButtonDefaults.itemShape(index, ExportFormat.entries.size),
+                            shape = SegmentedButtonDefaults.itemShape(index, ExportFormat.available().size),
                         ) { Text(format.name) }
                     }
                 }
                 Spacer(Modifier.height(16.dp))
 
                 when (settings.format) {
-                    ExportFormat.JPEG -> {
+                    ExportFormat.JPEG, ExportFormat.HEIC -> {
                         Text("Quality: ${settings.jpegQuality}")
                         Slider(
                             value = settings.jpegQuality.toFloat(),

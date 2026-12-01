@@ -38,16 +38,21 @@ struct ExportDialog: View {
                 .pickerStyle(.segmented)
                 .neutralSegments()
                 switch settings.format {
-                case .jpeg:
+                case .jpeg, .heic:
                     Section {
                         VStack(alignment: .leading) {
                             Text("Quality: \(settings.jpegQuality)")
                             Slider(value: Binding(get: { Double(settings.jpegQuality) },
                                                   set: { settings.jpegQuality = Int($0.rounded()) }), in: 1...100)
                         }
-                        Picker("Encoder", selection: $settings.jpegEncoder) {
-                            Text("jpegli · 16-bit, 4:4:4").tag(JpegEncoder.jpegli)
-                            Text("System").tag(JpegEncoder.system)
+                        if settings.format == .jpeg {
+                            Picker("Encoder", selection: $settings.jpegEncoder) {
+                                Text("jpegli · 16-bit, 4:4:4").tag(JpegEncoder.jpegli)
+                                Text("System").tag(JpegEncoder.system)
+                            }
+                        } else {
+                            Text("8-bit, smaller than JPEG at the same quality.")
+                                .font(.caption).foregroundStyle(.secondary)
                         }
                     }
                 case .tiff:

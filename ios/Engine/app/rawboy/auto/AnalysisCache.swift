@@ -31,7 +31,8 @@ public struct AnalysisSnapshot: @unchecked Sendable {
  * segmentation change (anything a snapshot holds; the auto develop is not part of it).
  */
 public final class AnalysisCache: @unchecked Sendable {
-    public static let version = 2
+    /** 3: JPEG/HEIC bloom copies cap their light at kDisplayScatterWhite (image_ops.cpp). */
+    public static let version = 3
     /** About 300 photos (each is 2-5 MB). */
     public static let maxBytes = 1_000_000_000
 

@@ -1873,6 +1873,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     fun setExposure(ev: Float) = change { it.copy(exposureEv = CameraSettings.snapExposure(ev)) }
     fun setWarmth(v: Float) = change { it.copy(warmth = v) }
     fun setJpegQuality(q: Int) = change { it.copy(jpegQuality = q.coerceIn(CameraSettings.MIN_QUALITY, 100)) }
+    fun setSaveHeic(on: Boolean) = change { it.copy(saveHeic = on) }
     fun setKeepDng(keep: Boolean) = change { it.copy(keepDng = keep) }
     fun setRawWithJpeg(on: Boolean) = change { it.copy(rawWithJpeg = on) }
     fun setRawPreview(preview: RawPreview) = change { it.copy(rawPreview = preview) }
@@ -2435,7 +2436,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     withContext(Dispatchers.IO) {
                         val result = file.outputStream().buffered(1 shl 20).use {
                             controller.captureDng(
-                                orientation, it, location = fix, note = mergeNote,
+                                orientation, it, location = fix, note = mergeNote, exposureEv = settings.exposureEv,
                                 onExposed = { exposed.complete(Unit) },
                             ) { onShutter(screenFlash, exposed, shutterStartMs) }
                         }
@@ -2448,7 +2449,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 val exposureNs = result.result.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 0L
                 val postRawBoost = (result.result.get(CaptureResult.CONTROL_POST_RAW_SENSITIVITY_BOOST) ?: 100) / 100f
-                Shot(shotId, Uri.fromFile(file), "$baseName.jpg", file, settings.copy(keepDng = false), platform = platform, viewfinderKey = null, iso = isoOf(result.result), exposureNs = exposureNs, postRawBoost = postRawBoost, meter = meter, description = result.description, frameNumber = frameNumber, cameraId = cameraId)
+                Shot(shotId, Uri.fromFile(file), "$baseName.jpg", file, settings.copy(keepDng = false), platform = platform, viewfinderKey = null, iso = isoOf(result.result), exposureNs = exposureNs, postRawBoost = postRawBoost, meter = meter, compensationEv = result.compensationEv, description = result.description, frameNumber = frameNumber, cameraId = cameraId)
             } else if (settings.keepDng) {
                 val (uri, name) = withContext(Dispatchers.IO) {
                     MediaStoreOutput.create(resolver, baseName, "dng", DNG_MIME, RAW_NAMING)

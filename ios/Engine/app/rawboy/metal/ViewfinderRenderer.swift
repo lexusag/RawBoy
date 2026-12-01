@@ -34,9 +34,14 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
          */
         public var toneCurve: Bool
         public var saturation: Float
+        /**
+         * The frames are Display P3 (sRGB curve, P3 primaries), not sRGB: a lens without RAW captures in P3 so its
+         * photo keeps colours past sRGB (CameraController.framesDisplayP3).
+         */
+        public var displayP3: Bool
 
         public init(fullWidth: Int, fullHeight: Int, scale: Float, rotation: Int = 0, mirror: Bool = false,
-                    toneCurve: Bool = false, saturation: Float = 1) {
+                    toneCurve: Bool = false, saturation: Float = 1, displayP3: Bool = false) {
             self.fullWidth = fullWidth
             self.fullHeight = fullHeight
             self.scale = scale
@@ -44,6 +49,7 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
             self.mirror = mirror
             self.toneCurve = toneCurve
             self.saturation = saturation
+            self.displayP3 = displayP3
         }
     }
 
@@ -484,7 +490,7 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
         let h = max(1, Int((Double(turned ? camera.width : camera.height) * scale).rounded()))
         let linear = target(&self.linear, w, h, mipmapped: true)
         var params = LinearizeParams(scale: f.scale, rotation: Int32(rotation), mirror: f.mirror ? 1 : 0,
-                                     toneCurve: f.toneCurve ? 1 : 0, saturation: f.saturation)
+                                     toneCurve: f.toneCurve ? 1 : 0, saturation: f.saturation, displayP3: f.displayP3)
         draw(commands, linearizePipeline, into: linear, from: camera) { e in
             e.setFragmentBytes(&params, length: MemoryLayout<LinearizeParams>.stride, index: 0)
         }
@@ -538,7 +544,7 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
     }
 
     private struct LinearizeParams {
-        /** Plain sRGB -> Rec.2020 primaries (columns, each padded to 16 bytes as in MSL's float3x3). */
+        /** Plain sRGB (or, displayP3, P3) -> Rec.2020 primaries (columns, each padded to 16 bytes as in MSL's float3x3). */
         var color = (SIMD4<Float>(0.6274040, 0.0690970, 0.0163916, 0),
                      SIMD4<Float>(0.3292820, 0.9195400, 0.0880132, 0),
                      SIMD4<Float>(0.0433136, 0.0113612, 0.8955950, 0))
@@ -548,7 +554,13 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
         var toneCurve: Float
         var saturation: Float
 
-        init(scale: Float, rotation: Int32, mirror: Float, toneCurve: Float, saturation: Float) {
+        init(scale: Float, rotation: Int32, mirror: Float, toneCurve: Float, saturation: Float, displayP3: Bool = false) {
+            if displayP3 {
+                // Display P3 -> Rec.2020 primaries (both D65).
+                color = (SIMD4<Float>(0.7538330, 0.0457438, -0.0012103, 0),
+                         SIMD4<Float>(0.1985974, 0.9417772, 0.0176017, 0),
+                         SIMD4<Float>(0.0475696, 0.0124789, 0.9836086, 0))
+            }
             self.scale = scale
             self.rotation = rotation
             self.mirror = mirror

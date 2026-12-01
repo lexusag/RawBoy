@@ -92,6 +92,8 @@ public final class Exporter {
                     try writeSystemJpeg(image, url, params, size, outSize, resolved.jpegQuality, resolved.downscaleSharpen, dateStamp, dateStampStyle, resolved.pentax645, mono, onProgress)
                 }
                 ExifWriter.addExif(to: url, metadata: image.metadata)
+            case .heic:
+                try writeHeic(image, url, params, size, outSize, resolved.jpegQuality, resolved.downscaleSharpen, dateStamp, dateStampStyle, resolved.pentax645, mono, onProgress)
             case .tiff:
                 try writeTiff(image, url, params, size, outSize, resolved.tiffBits, resolved.downscaleSharpen, dateStamp, dateStampStyle, resolved.pentax645, mono, onProgress)
             }
@@ -215,6 +217,35 @@ public final class Exporter {
         }
         CGImageDestinationAddImage(dest, cg, [kCGImageDestinationLossyCompressionQuality: Double(quality) / 100] as CFDictionary)
         if !CGImageDestinationFinalize(dest) { throw MetalError(message: "JPEG encoding failed") }
+    }
+
+    /**
+     * HEIC through ImageIO (Apple's HEVC encoder, in hardware on iPhones and Apple silicon): 8-bit input, so the whole
+     * image is held as 8-bit RGBA, as for the system JPEG. EXIF: the same tags as a JPEG's (ExifWriter.imageIOProperties).
+     */
+    private func writeHeic(_ image: RawImage, _ url: URL, _ params: ShaderParams, _ size: (Int, Int), _ outSize: (Int, Int),
+                           _ quality: Int, _ sharpen: Float, _ dateStamp: String, _ dateStampStyle: DateStampStyle,
+                           _ pentax645: Pentax645Info?, _ monochrome: Bool, _ onProgress: (Float) -> Void) throws {
+        let (w, h) = outSize
+        var rgba = [UInt8](repeating: 255, count: w * h * 4)
+        try renderOutput(image, params, size, sharpen, dateStamp, dateStampStyle, pentax645, monochrome, onProgress) { y, rows, band in
+            rgba.withUnsafeMutableBufferPointer { dst in
+                for i in 0..<(w * rows) {
+                    let o = (y * w + i) * 4
+                    dst[o] = Self.to8(band[i * 3])
+                    dst[o + 1] = Self.to8(band[i * 3 + 1])
+                    dst[o + 2] = Self.to8(band[i * 3 + 2])
+                }
+            }
+        }
+        let cg = try ThumbnailRenderer.cgImage(rgba, w, h)
+        guard let dest = CGImageDestinationCreateWithURL(url as CFURL, "public.heic" as CFString, 1, nil) else {
+            throw MetalError(message: "HEIC isn't supported here")
+        }
+        var options = ExifWriter.imageIOProperties(image.metadata)
+        options[kCGImageDestinationLossyCompressionQuality] = Double(quality) / 100
+        CGImageDestinationAddImage(dest, cg, options as CFDictionary)
+        if !CGImageDestinationFinalize(dest) { throw MetalError(message: "HEIC encoding failed") }
     }
 
     /** jpegli streams each band as it is developed, at full 16-bit precision, so no full-size image is held. */

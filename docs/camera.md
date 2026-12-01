@@ -218,14 +218,28 @@ shows them.
   iPhone 11 Pro's ultra-wide and selfie camera; a phone's lens whose Camera2 camera lacks the RAW capability). Turning it
   on asks first, with what their photos lose; switching to such a lens shows a short "lower quality than RAW" note. They
   shoot the phone's own full-size JPEG (Android: a `JPEG` reader at the lens's largest size, quality 100, the camera's
-  own tone mapping rather than the viewfinder's sRGB curve; iOS: `AVCapturePhotoSettings` with the JPEG codec), which is
+  own tone mapping rather than the viewfinder's sRGB curve; iOS: `AVCapturePhotoSettings` with the HEVC codec where the
+  output offers it, else JPEG, with the lens switched to Display P3 so saturated reds aren't clipped to sRGB; the
+  viewfinder linearises P3 frames with P3 primaries, `ViewfinderRenderer.Frame.displayP3`), which is
   developed like a JPEG in Auto: the decoder takes it back to scene light (`displaySource`), and the shot gets the look,
   grain, leaks and frames but none of the raw-only extras (no ISO-table, measured or LUT-floor denoise, no backlight
   shadow lift, no phone ISP look, no scene recognition). A RAW lens of the same focal length always wins, and W stays a
   RAW lens. There is no raw to keep, so these shots always save a JPEG (Keep raw and Pure RAW don't apply). Android also
   turns off burst merging, the ZSL ring, the raw viewfinder, maximum resolution, depth, long exposure and the flash on them
   (the selfie camera keeps the screen flash); iOS keeps the iPhone's own flash. They don't calibrate the viewfinder
-  (it may read a little brighter or darker than their photos), and Exposure is added in the develop, not by hand.
+  (it may read a little brighter or darker than their photos). **Exposure** is set in the camera, so the phone exposes
+  and tones the photo with it and keeps its highlights (adding it to the finished JPEG pushed them into the shoulder):
+  iOS as AE's target bias while such a lens is on (`CameraController.setJpegExposure`; the frames carry it as
+  `compensationEv`, so the live develop takes it out), Android as a manual exposure for the still (`jpegProgram`, the
+  frame's time x ISO x boost x 2^EV); the develop takes what the camera gave back out of the Exposure. Their **grain** is
+  half the look's (`DISPLAY_SOURCE_GRAIN` / `displaySourceGrain`): the ISP's denoise leaves texture of its own. Their
+  white sky no longer glows: bloom, halation and flare count a JPEG's or HEIC's light only up to a raw's clip
+  (`kDisplayScatterWhite` / `DISPLAY_SCATTER_WHITE`, 2.5 in decoded units, also for Auto and Pro on any JPEG/HEIC).
+- **Save as HEIC** (Settings › Photo, off by default): the developed photo is saved as HEIC instead of JPEG, about half
+  the size, 8-bit, with the same EXIF; JPEG quality becomes HEIC quality. iOS: ImageIO (`ExportFormat.heic`). Android:
+  androidx HeifWriter, and the setting only shows on phones with a hardware HEIC encoder or a hardware HEVC encoder with
+  constant-quality mode (`HeicSupport`, logged as `HEIC encoder:`); no HDR gain map in HEIC. The DNG's embedded preview
+  stays JPEG.
 
 ## Black and white
 

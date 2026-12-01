@@ -46,7 +46,8 @@ Gradle modules: `:engine` (Android library, namespace `app.rawboy.engine`; Kotli
     `DevelopParams.displaySource` (set on the as-shot defaults only) → `uDisplaySource`: AgX **per channel** (no
     inset/outset) and no soft gamut compression, because with them saturated sRGB colours need negative light (yellow
     1,1,0 came back as 0.97,0.99,0.81). Keep its constants in step with `develop.glsl` (AgX range, sigmoid,
-    `BASE_EXPOSURE_EV`). HEIC: platform decoders (Android ImageDecoder → RGBA_F16 linear extended sRGB bitmap via
+    `BASE_EXPOSURE_EV`). Its white inverts to ~10 (6.5 EV over grey): bloom, halation and flare count a display source's
+    light only up to `kDisplayScatterWhite` / `DISPLAY_SCATTER_WHITE` (2.5, a raw's clip), or a white sky glows. HEIC: platform decoders (Android ImageDecoder → RGBA_F16 linear extended sRGB bitmap via
     `openBitmap`/jnigraphics; iOS ImageIO → half-float context, orientation from ImageIO; Safari canvas, sRGB or P3
     bytes) → `decodeDisplayPixels`; EXIF from the HEIF Exif item (`findHeifExif`). PNG takes the same platform path
     (EXIF from `eXIf`, `findPngExif`); TIFF has our own reader (`decodeTiff`), tried by `decodeAny` only after LibRaw

@@ -11,6 +11,14 @@ namespace rawboy {
  * soft gamut compression; with them, saturated sRGB colours would need negative light). Constants are copied from
  * the shader: keep them in step (as tools/film_luts/generate.py does).
  */
+/**
+ * The brightest a display source counts as light that bloom, halation and flare scatter (decoded units; keep in step
+ * with DISPLAY_SCATTER_WHITE in shaders/develop.glsl). Its white inverts to sceneWhite() (~10, 6.5 EV over its middle
+ * grey 0.11), but a raw's clip sits ~4.5 EV over grey, and a phone JPEG's white sky is no lamp: without the cap a bright
+ * sky veiled the whole frame. ~JPEG 0.95.
+ */
+constexpr float kDisplayScatterWhite = 2.5f;
+
 class DisplayInverse {
 public:
     /** The shared instance (its tables are built once). */

@@ -93,6 +93,8 @@ struct CameraSettings: Equatable {
     var filter = BwFilter.yellow
     /** JPEG quality, minQuality...100. */
     var jpegQuality = 95
+    /** Save photos as HEIC instead of JPEG (Apple's HEVC encoder, about half the size); jpegQuality sets its quality. */
+    var saveHeic = false
     /** Save the raw as DNG in Photos › RawBoy Camera RAW (RAW only by default unless rawWithJpeg is on). */
     var keepDng = false
     /** When keepDng is on, also save a standalone developed JPEG alongside the DNG. */
@@ -244,6 +246,9 @@ struct CameraSettings: Equatable {
     /** The long side to save at, or nil for full size. */
     var maxLongSide: Int? { smallExport ? Self.smallLongSide : nil }
 
+    /** The developed photo's format: HEIC or JPEG (saveHeic). */
+    var photoFormat: ExportFormat { saveHeic ? .heic : .jpeg }
+
     /** Save a standalone developed JPEG (always on when RAW is off; optional when RAW is on). */
     var saveJpeg: Bool { !keepDng || rawWithJpeg }
 
@@ -288,6 +293,7 @@ enum CameraSettingsStore {
         let def = CameraSettings()
         var s = CameraSettings()
         s.jpegQuality = min(max(d.object(forKey: "camera.jpegQuality") as? Int ?? def.jpegQuality, CameraSettings.minQuality), 100)
+        s.saveHeic = d.object(forKey: "camera.saveHeic") as? Bool ?? def.saveHeic
         s.keepDng = d.object(forKey: "camera.keepDng") as? Bool ?? def.keepDng
         s.rawWithJpeg = d.object(forKey: "camera.rawWithJpeg") as? Bool ?? def.rawWithJpeg
         s.rawPreview = d.string(forKey: "camera.rawPreview").flatMap(RawPreview.init(rawValue:)) ?? def.rawPreview
@@ -363,6 +369,7 @@ enum CameraSettingsStore {
         d.set(s.filmLookId, forKey: "camera.filmLook")
         d.set(s.filter.key, forKey: "camera.filter")
         d.set(s.jpegQuality, forKey: "camera.jpegQuality")
+        d.set(s.saveHeic, forKey: "camera.saveHeic")
         d.set(s.keepDng, forKey: "camera.keepDng")
         d.set(s.rawWithJpeg, forKey: "camera.rawWithJpeg")
         d.set(s.rawPreview.rawValue, forKey: "camera.rawPreview")
