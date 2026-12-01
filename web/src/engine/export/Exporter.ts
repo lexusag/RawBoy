@@ -80,7 +80,7 @@ export async function exportImage(image: RawImage, params: ShaderParams, setting
   } catch (e) {
     console.warn('EXIF not written', e);
   }
-  return new Blob([withExif], { type: MIME_TYPES.jpeg });
+  return new Blob([withExif as BlobPart], { type: MIME_TYPES.jpeg });
 }
 
 /**

@@ -686,7 +686,7 @@ export class PhotoSession {
       if (run !== this.blemishRun || !img) return;
       const level = this.params.blemishRemoval;
       const brush = healSpotsOf(this.params);
-      let wanted = new Float32Array(0);
+      let wanted: Float32Array = new Float32Array(0);
       if (level > 0) {
         const skin = this._state.skin;
         // The healing brush doesn't wait for the skin mask; the automatic spots follow when it's ready.

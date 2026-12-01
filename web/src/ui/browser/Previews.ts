@@ -82,7 +82,7 @@ async function decodeJxlPreview(file: File, preview: JxlPreview, maxSide: number
   for (const [k, piece] of preview.pieces.entries()) {
     const bytes = await file.slice(piece.offset, piece.offset + piece.length).arrayBuffer();
     const px = await rawWorker().call<JxlPixels>({ op: 'decodeJxl', bytes }, [bytes]);
-    const image = new ImageData(new Uint8ClampedArray(px.rgba.buffer, px.rgba.byteOffset, px.rgba.length), px.width, px.height);
+    const image = new ImageData(new Uint8ClampedArray(px.rgba.buffer as ArrayBuffer, px.rgba.byteOffset, px.rgba.length), px.width, px.height);
     ctx.putImageData(image, (k % across) * preview.pieceWidth, Math.floor(k / across) * preview.pieceHeight);
   }
   const scale = Math.min(1, maxSide / Math.max(preview.width, preview.height));
