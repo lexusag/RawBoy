@@ -69,15 +69,15 @@ jobs:
           echo "RawBoy Camera $version (build $build)"
 
       # Builds the branch or tag picked in "Use workflow from".
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - uses: actions/cache@v6
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         id: native
         with:
           path: ios/native/out
           key: ios-native-${{ runner.os }}-${{ hashFiles('engine/src/main/cpp/**', 'ios/native/**', 'engine/src/main/cpp/dng_sdk.cmake') }}
 
-      - uses: actions/cache@v6
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         if: steps.native.outputs.cache-hit != 'true'
         with:
           path: third_party/dng_sdk_1_7_1.zip
@@ -85,10 +85,9 @@ jobs:
 
       - name: Download Adobe DNG SDK
         if: steps.native.outputs.cache-hit != 'true'
-        run: |
-          cd third_party
-          [ -f dng_sdk_1_7_1.zip ] || curl -fsSLO https://download.adobe.com/pub/adobe/dng/dng_sdk_1_7_1.zip
-          unzip -q dng_sdk_1_7_1.zip && mv dng_sdk_1_7_1 dng_sdk
+        env:
+          DNG_SDK_URL: ${{ vars.DNG_SDK_URL }}
+        run: tools/ci/fetch-dng-sdk.sh
 
       - name: Select Xcode (tools/ci/select-xcode.sh; pin it with the XCODE_VERSION repo variable)
         env:
@@ -107,7 +106,7 @@ jobs:
         if: steps.native.outputs.cache-hit != 'true'
         run: ios/native/build.sh ios
 
-      - uses: actions/cache@v6
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ios/mediapipe/out
           key: ios-mediapipe-${{ runner.os }}-${{ hashFiles('ios/mediapipe/fetch.sh') }}
@@ -121,7 +120,7 @@ jobs:
           fi
           echo "pin=$(sed -n '/viewer-package:begin/,/viewer-package:end/p' ios/project.yml | shasum | cut -c1-12)" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/cache@v6
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ${{ runner.temp }}/dd/SourcePackages
           key: viewer-spm-${{ runner.os }}-${{ steps.viewer.outputs.pin }}

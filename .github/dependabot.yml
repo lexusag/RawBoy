@@ -1,0 +1,29 @@
+# Keeps the workflows' action pins (commit SHAs with a version comment) and the dependencies current. Updates are
+# grouped into one pull request per ecosystem so they stay few.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+
+  - package-ecosystem: npm
+    directory: /web
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 2
+    groups:
+      web:
+        patterns: ["*"]
+
+  - package-ecosystem: gradle
+    directory: /
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 2
+    groups:
+      gradle:
+        patterns: ["*"]
