@@ -1,0 +1,5 @@
+**RawBoy Camera (Android): smoother HDR gain map highlights (2026-12-01)**
+
+- Softened the Ultra HDR JPEG gain map so highlights lift smoothly instead of looking overly contrasty: reduced peak headroom from 2.0 EV (4×) to 1.5 EV (~2.83×), widened the highlight transition from `0.72..0.98` to `0.60..1.00`, and replaced the quadratic `t²` curve (which spiked local highlight contrast to ~5.7× right before a hard corner at `0.98`) with a C¹ smoothstep (`t²(3 − 2t)`, peaking at ~2.4× and rolling smoothly back to `1.0×` at white).
+- Averaged `0.75 * luma + 0.25 * max(R, G, B)` per 4×4 block before applying the curve (preventing grain bias and softening contrast cliffs around saturated light sources), added a separable 5-tap Gaussian blur (`[1, 4, 6, 4, 1] / 16`) on the 1/4-res gain map to damp fine highlight grain and block aliasing, and raised the gain map JPEG quality from 85 to 90.
+- Code: `engine/src/main/cpp/ultrahdr.h`, `engine/src/main/cpp/jpeg_jpegli.cpp`, `docs/camera.md`, `docs/features-camera.md`; Tests: `tools/ultrahdr/run.sh` (host test with ASan/UBSan; Android build not run in sandbox).

@@ -74,7 +74,7 @@ std::vector<uint8_t> encodeGainMap(const std::vector<uint8_t>& map, int width, i
         cinfo.input_components = 1;
         cinfo.in_color_space = JCS_GRAYSCALE;
         jpegli_set_defaults(&cinfo);
-        jpegli_set_quality(&cinfo, 85, TRUE);
+        jpegli_set_quality(&cinfo, 90, TRUE);
         jpegli_start_compress(&cinfo, TRUE);
         for (int y = 0; y < height; ++y) {
             JSAMPROW row = const_cast<JSAMPROW>(map.data() + static_cast<size_t>(y) * width);
