@@ -19,6 +19,7 @@ import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.SliderState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -89,14 +90,16 @@ fun CompactSlider(
         val colors = SliderDefaults.colors()
         // The row is the touch target; Material's 48dp minimum would double its height.
         CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 0.dp) {
+            // The thumb/track overload takes a SliderState (the value overload lost them).
+            val sliderState = remember(range) { SliderState(value = value.coerceIn(range), steps = 0, trackRange = range) }
+            sliderState.value = value.coerceIn(range)
             Slider(
-                value = value.coerceIn(range),
+                state = sliderState,
                 onValueChange = {
                     taps.onValueChange()
                     onChange(it)
                 },
                 onValueChangeFinished = { if (taps.onGestureFinished()) onChange(default) },
-                valueRange = range,
                 interactionSource = interaction,
                 colors = colors,
                 thumb = {
