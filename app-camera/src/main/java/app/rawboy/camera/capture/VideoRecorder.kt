@@ -607,7 +607,7 @@ class VideoRecorder private constructor(
                 info.isEncoder && info.isSoftwareOnly && MediaFormat.MIMETYPE_VIDEO_AVC in info.supportedTypes &&
                     runCatching {
                         info.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC).videoCapabilities
-                            .areSizeAndRateSupported(width, height, 30.0)
+                            ?.areSizeAndRateSupported(width, height, 30.0) == true
                     }.getOrDefault(false)
             }?.name
 

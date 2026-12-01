@@ -40,7 +40,7 @@ object Video4kFacts {
             info.isEncoder && info.isHardwareAccelerated && listOf(MediaFormat.MIMETYPE_VIDEO_HEVC, MediaFormat.MIMETYPE_VIDEO_AVC).any { mime ->
                 mime in info.supportedTypes && runCatching {
                     val caps = info.getCapabilitiesForType(mime)
-                    val v = caps.videoCapabilities
+                    val v = caps.videoCapabilities ?: return@runCatching false
                     val points = v.supportedPerformancePoints
                     MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface in caps.colorFormats &&
                         v.areSizeAndRateSupported(3840, 2160, 30.0) &&
