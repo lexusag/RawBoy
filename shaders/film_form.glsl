@@ -87,7 +87,8 @@ vec3 filmOptics(vec3 x, vec2 uvG, vec2 imagePx) {
                 wsum += w;
             }
         }
-        x += uFormHalation * (halo / wsum - bloomKnee(x, uExposure) * x);
+        vec3 lit = scatterLight(x); // a display source's white sky is no lamp (develop.glsl)
+        x += uFormHalation * (halo / wsum - bloomKnee(lit, uExposure) * lit);
     }
     return x;
 }

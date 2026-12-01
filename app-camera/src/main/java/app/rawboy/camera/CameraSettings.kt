@@ -52,6 +52,11 @@ data class CameraSettings(
     val filter: BwFilter = BwFilter.YELLOW,
     /** JPEG quality, [MIN_QUALITY]..100. */
     val jpegQuality: Int = 95,
+    /**
+     * Save photos as HEIC instead of JPEG (about half the size), quality from [jpegQuality]; offered and used only where
+     * the phone has a hardware encoder ([app.rawboy.export.HeicSupport]). No HDR gain map in HEIC.
+     */
+    val saveHeic: Boolean = false,
     /** Save the raw as DNG in Pictures/<Edition.FOLDER>/RAW (RAW only by default unless [rawWithJpeg] is on). */
     val keepDng: Boolean = false,
     /** When [keepDng] is on, also save a standalone developed JPEG alongside the DNG. */
@@ -523,6 +528,7 @@ object CameraSettingsStore {
         val d = CameraSettings()
         val always = CameraSettings(
             jpegQuality = p.getInt("jpegQuality", d.jpegQuality).coerceIn(CameraSettings.MIN_QUALITY, 100),
+            saveHeic = p.getBoolean("saveHeic", d.saveHeic),
             keepDng = p.getBoolean("keepDng", d.keepDng),
             rawWithJpeg = p.getBoolean("rawWithJpeg", d.rawWithJpeg),
             rawPreview = runCatching { RawPreview.valueOf(p.getString("rawPreview", null)!!) }.getOrDefault(d.rawPreview),
@@ -660,6 +666,7 @@ object CameraSettingsStore {
             .putString("filmLook", s.filmLookId)
             .putString("filter", s.filter.key)
             .putInt("jpegQuality", s.jpegQuality)
+            .putBoolean("saveHeic", s.saveHeic)
             .putBoolean("keepDng", s.keepDng)
             .putBoolean("rawWithJpeg", s.rawWithJpeg)
             .putString("rawPreview", s.rawPreview.name)

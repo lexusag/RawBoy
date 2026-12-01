@@ -746,10 +746,22 @@ vec3 retouchSkin(vec2 uvG, vec2 imagePx, vec3 x) {
     return mix(x, retouched, uRetouch * m);
 }
 
+// A display source's (JPEG, HEIC) white is AgX's inverted top, ~10 in decoded units (6.5 EV over its grey, 0.11), where
+// a raw's clip sits ~4.5 EV over grey. As light that bloom and halation scatter it counts only up to
+// DISPLAY_SCATTER_WHITE (the same cap as image_ops.cpp's kDisplayScatterWhite on the copies): a phone JPEG's white sky
+// is no lamp. The rest of the pixel's light stays where it is. Raws pass unchanged.
+const float DISPLAY_SCATTER_WHITE = 2.5;
+vec3 scatterLight(vec3 c) {
+    if (uDisplaySource < 0.5) return c;
+    float m = max(c.r, max(c.g, c.b));
+    return m > DISPLAY_SCATTER_WHITE ? c * (DISPLAY_SCATTER_WHITE / m) : c;
+}
+
 // Pre-clip highlight reconstruction (RawBoy's own boost): light near and above
 // clipping carries more energy into the glow. Must match the native downsample.
 vec3 bloomBoost(vec3 c) {
-    float t = clamp((max(c.r, max(c.g, c.b)) - 0.6) / 0.4, 0.0, 1.25);
+    float unit = uDisplaySource > 0.5 ? DISPLAY_SCATTER_WHITE : 1.0;
+    float t = clamp((max(c.r, max(c.g, c.b)) / unit - 0.6) / 0.4, 0.0, 1.25);
     return c * (1.0 + 6.0 * t * t);
 }
 
@@ -821,7 +833,7 @@ vec3 bloomScatter(vec2 uvG, vec2 imagePx) {
     for (int j = -1; j <= 1; ++j) {
         for (int i = -1; i <= 1; ++i) {
             float w = exp(-0.5 * float(i * i + j * j));
-            vec3 c = texture(uImage, uvG + vec2(i, j) * corePx).rgb;
+            vec3 c = scatterLight(texture(uImage, uvG + vec2(i, j) * corePx).rgb);
             core += w * bloomKnee(c, uExposure) * bloomBoost(c);
             cw += w;
         }
@@ -857,7 +869,8 @@ vec3 bloomScatter(vec2 uvG, vec2 imagePx) {
 // around them by bloomScatter. Midtones and shadows keep theirs, so they stay sharp and only light from nearby
 // highlights reaches them; mixing the whole image with its scatter veiled every tone.
 vec3 bloom(vec3 x, vec2 uvG, vec2 imagePx) {
-    return x + uBloom * (bloomScatter(uvG, imagePx) - bloomKnee(x, uExposure) * x);
+    vec3 lit = scatterLight(x);
+    return x + uBloom * (bloomScatter(uvG, imagePx) - bloomKnee(lit, uExposure) * lit);
 }
 
 // <anamorphic-flare>

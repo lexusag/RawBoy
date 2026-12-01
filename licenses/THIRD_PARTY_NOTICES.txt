@@ -1924,7 +1924,7 @@ Apache License 2.0 is given below.
    limitations under the License.
 
 ================================================================================
-AndroidX and Jetpack Compose (Android apps)
+AndroidX and Jetpack Compose (Android apps; includes androidx.heifwriter for HEIC)
 ================================================================================
 
 Copyright The Android Open Source Project.

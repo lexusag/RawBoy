@@ -1,8 +1,14 @@
 #include "rawboy.h"
 
+#include "display_inverse.h"
+
 namespace rawboy {
 
 void downsample(const DecodedImage& img, int dstW, int dstH, uint16_t* dst, bool boostHighlights) {
+    // A display source's white is AgX's inverted top (~10, 6.5 EV over grey): as light to scatter it counts only up
+    // to kDisplayScatterWhite, where a raw's clip sits, and is boosted relative to that (see shaders' scatterLight).
+    const bool display = boostHighlights && img.displayReferred;
+    const float unit = display ? kDisplayScatterWhite : 1.0f;
     const int64_t sw = img.width;
     const int64_t sh = img.height;
     rawboy::parallelRows(dstH, [&](int rowBegin, int rowEnd) {
@@ -21,8 +27,13 @@ void downsample(const DecodedImage& img, int dstW, int dstH, uint16_t* dst, bool
                         const float b = rawboy::halfToFloat(row[2]);
                         float k = 1.0f;
                         if (boostHighlights) {
-                            const float t = std::clamp((std::max({r, g, b}) - 0.6f) / 0.4f, 0.0f, 1.25f);
-                            k = 1.0f + 6.0f * t * t;
+                            float m = std::max({r, g, b});
+                            if (display && m > unit) {
+                                k = unit / m;
+                                m = unit;
+                            }
+                            const float t = std::clamp((m / unit - 0.6f) / 0.4f, 0.0f, 1.25f);
+                            k *= 1.0f + 6.0f * t * t;
                         }
                         acc[0] += r * k;
                         acc[1] += g * k;

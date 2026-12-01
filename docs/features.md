@@ -125,6 +125,7 @@ Web, Desktop and iOS take every field of `DevelopParams` except where noted (che
 | Help sheet, version, licences, Ko-fi link | ≤1.1.1; 1.12.2 | ✓ | ✓ 1.17.0; version 1.17.6 | ✓ | ✓ | |
 | Zoom hint at the foot of the photo | ≤1.1.1 | ✓ | ? | ? | ✓ | |
 | Export JPEG (jpegli 4:4:4), TIFF 8/16, sizes, EXIF | ≤1.1.1 | ✓ | ✓ 1.17.0 | ✓ | ✓ | |
+| **Export HEIC** (8-bit, EXIF, quality slider) | unreleased | — | ✓ | ✓ | ✓ hardware encoder only | Apple: ImageIO. Android: HeifWriter, offered only with a hardware HEIC or constant-quality HEVC encoder (`HeicSupport`) |
 | **Custom export long side** (Export dialog › Size › Custom…: 64–20000 px, whole pixels; Android Pro now has the Size setting too, remembered) | unreleased | ✓ | ✓ | ✓ | ✓ | `ExportSettings.parseLongSide` (Kotlin/TS/Swift), `LongSidePicker` / `LongSideSelect`; photos are never enlarged |
 | **Export to a custom subfolder** (Export dialog › Subfolder: made inside the export folder when missing; `{date}`; remembered; empty = as before) | unreleased | ✓ Chrome / Edge folder export and Google Drive | ✓ | — | — | `ExportSubfolder.swift` / `Subfolder.ts`; Safari / Firefox download only, so no field; Auto's ZIP too |
 | Export Frame **Auto colour** (Pentax / Contax 645 imprint in the complement of the photo's main colour, off by default) | unreleased | ✓ | ✓ | ✓ | ✓ | Same picker on every platform (`FrameColorPicker`); built without a compiler here, untested on devices |
@@ -167,7 +168,7 @@ Web, Desktop and iOS take every field of `DevelopParams` except where noted (che
 | Filter: focal length, Unedited | 1.12.6; 1.17.10 | ✓ | ✓ 1.17.8 / 1.17.10 | — | — | |
 | **ISO beside each photo** (grid and photo view) | ≤1.1.1 | ✓ | ✓ unreleased | ✓ unreleased | — | Shared SwiftUI cells and photo view |
 | Select: ⌘-click, ⇧-click range, ⌘A, Esc | ≤1.1.1 | ✓ | ✓ 1.17.2 | ✓ long-press | ✓ | Desktop (unreleased): after Esc or Cancel, the first ⇧-click selects only that photo and starts a new range, as on the web |
-| Export all / selected, JPEG / TIFF, sizes, Frame, Film scan | ≤1.1.1 | ✓ | ✓ 1.17.2 | ✓ | ✓ | 5600 px size ≤1.1.1; custom long side (Size › Custom…, 64–20000 px) unreleased |
+| Export all / selected, JPEG / TIFF, sizes, Frame, Film scan | ≤1.1.1 | ✓ | ✓ 1.17.2 | ✓ | ✓ | 5600 px size ≤1.1.1; custom long side (Size › Custom…, 64–20000 px) unreleased; HEIC unreleased (Desktop, iOS, Android with a hardware encoder) |
 | **Export file name template** (`{name}`, `{date}`, `{look}`, `#`…) | 1.14.3 | ✓ | ✓ unreleased | — | — | `NameTemplate.swift`, a port of `NameTemplate.ts` with its tests. Desktop never overwrites now (`-001`, `-002`), as the web; it used to replace `NAME-auto.jpg`. iOS keeps `<name>-auto` (no field in its sheet) |
 | **Export progress: elapsed and time left** | 1.15.1 | ✓ | ✓ unreleased | ✓ unreleased | — | `BatchTime.swift`, the web's estimate |
 | Stop a batch export | 1.1.4 | ✓ | ✓ 1.17.2 | ✓ | ✓ | |

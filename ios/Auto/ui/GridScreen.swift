@@ -799,7 +799,7 @@ struct ExportSheet: View {
                     .pickerStyle(.segmented)
                     .neutralSegments()
                     switch s.format {
-                    case .jpeg:
+                    case .jpeg, .heic:
                         VStack(alignment: .leading) {
                             Text("Quality \(s.jpegQuality)").font(.subheadline).monospacedDigit()
                             Slider(value: Binding(get: { Double(s.jpegQuality) },

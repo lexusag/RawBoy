@@ -47,6 +47,7 @@ import app.rawboy.camera.capture.StreetShutter
 import app.rawboy.export.DateStampFormat
 import app.rawboy.export.DateStampStyle
 import app.rawboy.export.FilmFrameColor
+import app.rawboy.export.HeicSupport
 import app.rawboy.export.Pentax645Field
 import app.rawboy.export.PhotoFrame
 import app.rawboy.export.TimeStampFormat
@@ -1997,8 +1998,17 @@ private fun SettingsContent(settings: CameraSettings, vm: CameraViewModel, recor
         } else {
             SettingsSection("Photo")
             // One row each; double-tap a slider to reset it.
+            if (HeicSupport.available) {
+                SettingSwitch(
+                    title = "Save as HEIC",
+                    subtitle = if (settings.saveHeic) "About half a JPEG's size, 8-bit, no HDR gain map" else "JPEG (jpegli, 16-bit, 4:4:4)",
+                    checked = settings.saveHeic,
+                    onChange = vm::setSaveHeic,
+                )
+            }
+            val heic = settings.saveHeic && HeicSupport.available
             CompactSlider(
-                tr("JPEG quality"), settings.jpegQuality.toFloat(), CameraSettings.MIN_QUALITY.toFloat()..100f, 95f,
+                tr(if (heic) "HEIC quality" else "JPEG quality"), settings.jpegQuality.toFloat(), CameraSettings.MIN_QUALITY.toFloat()..100f, 95f,
                 rowHeight = 40.dp, labelWidth = 104.dp, valueWidth = 44.dp,
                 format = { it.roundToInt().toString() },
                 onChange = { vm.setJpegQuality(it.roundToInt()) },

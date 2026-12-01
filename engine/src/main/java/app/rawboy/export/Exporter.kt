@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.util.Log
 import androidx.exifinterface.media.ExifInterface
+import androidx.heifwriter.HeifWriter
 import app.rawboy.gl.OffscreenDeveloper
 import app.rawboy.gl.PixelRect
 import app.rawboy.gl.ScanScale
@@ -104,6 +105,11 @@ class Exporter(private val context: Context) {
                     writeJpegli(image, uri, params, size, outSize, resolved.jpegQuality, resolved.downscaleSharpen, exif, resolved.hdrGainMap, dateStamp, dateStampStyle, resolved.pentax645, mono, onProgress)
                 } else {
                     writeJpeg(image, uri, params, size, outSize, resolved.jpegQuality, resolved.downscaleSharpen, dateStamp, dateStampStyle, resolved.pentax645, mono, onProgress)
+                }
+                ExportFormat.HEIC -> {
+                    val exif = source?.let { readExif(it) ?: ExifMetadata() }
+                        ?.let { if (resolved.description.isBlank()) it else it.copy(description = resolved.description) }
+                    writeHeic(image, uri, params, size, outSize, resolved.jpegQuality, resolved.downscaleSharpen, exif, dateStamp, dateStampStyle, resolved.pentax645, mono, onProgress)
                 }
                 ExportFormat.TIFF -> writeTiff(image, uri, params, size, outSize, resolved.tiffBits, source?.let(::readExif)
                     ?.let { if (resolved.description.isBlank()) it else it.copy(description = resolved.description) }, resolved.downscaleSharpen, dateStamp, dateStampStyle, resolved.pentax645, mono, onProgress)
@@ -220,6 +226,61 @@ class Exporter(private val context: Context) {
             context.contentResolver.openOutputStream(uri, "w")?.use { out ->
                 if (!bitmap.compress(Bitmap.CompressFormat.JPEG, quality, out)) throw IOException("JPEG encoding failed")
             } ?: throw IOException("Cannot write $uri")
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
+    /**
+     * HEIC through androidx HeifWriter (the phone's HEIC or HEVC encoder, in hardware where [HeicSupport] offers the
+     * format): 8-bit input, so the whole image is held as a bitmap, as for the system JPEG. EXIF: the same block jpegli
+     * writes into a JPEG ("Exif\0\0" + TIFF), as the HEIF's Exif item.
+     */
+    private fun writeHeic(
+        image: RawImage,
+        uri: Uri,
+        params: ShaderParams,
+        size: Pair<Int, Int>,
+        outSize: Pair<Int, Int>,
+        quality: Int,
+        sharpen: Float,
+        exif: ExifMetadata?,
+        dateStamp: String,
+        dateStampStyle: DateStampStyle,
+        pentax645: Pentax645Info?,
+        monochrome: Boolean,
+        onProgress: (Float) -> Unit,
+    ) {
+        val (w, h) = outSize
+        val app1 = exif?.let { runCatching { ExifWriter.jpegApp1Payload(it) }.getOrNull() }
+        val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        try {
+            var argb = IntArray(0)
+            renderOutput(image, params, size, sharpen, dateStamp, dateStampStyle, pentax645, monochrome, onProgress) { y, rows, band ->
+                val n = w * rows
+                if (argb.size < n) argb = IntArray(n)
+                for (i in 0 until n) {
+                    argb[i] = (0xff shl 24) or
+                        (to8(band[i * 3]) shl 16) or (to8(band[i * 3 + 1]) shl 8) or to8(band[i * 3 + 2])
+                }
+                bitmap.setPixels(argb, 0, w, 0, y, w, rows)
+            }
+            val t = System.nanoTime()
+            // The muxer seeks back to write its boxes: "rw".
+            val pfd = context.contentResolver.openFileDescriptor(uri, "rw") ?: throw IOException("Cannot write $uri")
+            pfd.use {
+                HeifWriter.Builder(it.fileDescriptor, w, h, HeifWriter.INPUT_MODE_BITMAP)
+                    .setQuality(quality.coerceIn(0, 100))
+                    .setGridEnabled(true)
+                    .setMaxImages(1)
+                    .build().use { writer ->
+                        writer.start()
+                        writer.addBitmap(bitmap)
+                        app1?.let { bytes -> runCatching { writer.addExifData(0, bytes, 0, bytes.size) } }
+                        writer.stop(HEIC_TIMEOUT_MS)
+                    }
+            }
+            Log.d(TAG, "HEIC ${w}x$h encoded in ${(System.nanoTime() - t) / 1_000_000} ms")
         } finally {
             bitmap.recycle()
         }
@@ -569,6 +630,8 @@ class Exporter(private val context: Context) {
         const val TILE_HEIGHT = 512
         const val FRAME_COLOR_DIMENSION = 128
         const val HALO = 16 // >= the largest denoise radius (9 px)
+        /** HeifWriter.stop: a 50 MP photo through a hardware encoder takes well under this. */
+        const val HEIC_TIMEOUT_MS = 30_000L
 
         fun to8(v: Short): Int = ((v.toInt() and 0xffff) * 255 + 32767) / 65535
 

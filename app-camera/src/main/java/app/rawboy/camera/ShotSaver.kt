@@ -40,6 +40,7 @@ import app.rawboy.export.DateStamp
 import app.rawboy.export.DepthMap
 import app.rawboy.export.DngDepth
 import app.rawboy.export.ExportFormat
+import app.rawboy.export.HeicSupport
 import app.rawboy.export.ExportGpu
 import app.rawboy.export.ExportSettings
 import app.rawboy.export.Exporter
@@ -557,7 +558,7 @@ internal object ShotSaver {
             val displaySource = img.displayReferred
             val autoBase = if (displaySource) a.autoBase
             else ShotDevelop.autoBase(a.autoBase, a.stats, sceneLight, shot.flashGuide != null, shot.lockedExposureEv)
-            val looked = if (displaySource) ShotDevelop.lookedDisplaySource(s, autoBase, a.stats.hasFace, shot.platform)
+            val looked = if (displaySource) ShotDevelop.lookedDisplaySource(s, autoBase, a.stats.hasFace, shot.platform, shot.compensationEv)
             else ShotDevelop.looked(s, autoBase, a.stats.hasFace, shot.platform)
             // High ISO: more denoise than the auto develop's table, up to the coarse stage (denoise > 65).
             val denoise = if (displaySource) looked.denoise else maxOf(looked.denoise, highIsoDenoise(a.stats.iso * noiseScale))
@@ -602,7 +603,8 @@ internal object ShotSaver {
                 depthFocus = depthMap?.focusDepth ?: 0.2f, depthFalloff = 0.5f, depthEdge = PORTRAIT_EDGE,
             )
             val export = ExportSettings(
-                format = ExportFormat.JPEG,
+                // HEIC only with a hardware encoder (a setting restored on another phone falls back to JPEG).
+                format = if (s.saveHeic && HeicSupport.available) ExportFormat.HEIC else ExportFormat.JPEG,
                 jpegQuality = s.jpegQuality,
                 jpegEncoder = JpegEncoder.JPEGLI,
                 maxLongSide = s.maxLongSide,
@@ -661,6 +663,7 @@ internal object ShotSaver {
         val previewMaxLongSide = s.rawPreview.maxLongSide
         val previewExport = if (s.embedDngPreview) {
             p.export.copy(
+                format = ExportFormat.JPEG,
                 jpegQuality = CameraSettings.RAW_PREVIEW_QUALITY,
                 maxLongSide = previewMaxLongSide,
                 hdrGainMap = false,
@@ -685,7 +688,8 @@ internal object ShotSaver {
                 val jpegMaxLongSide = s.maxLongSide
                 val jpegSmallerThanPreview = jpegMaxLongSide != null && previewMaxLongSide != null && previewMaxLongSide > jpegMaxLongSide
                 val dngOrientation = p.image.lens.orientation
-                previewJpeg = if (jpegSmallerThanPreview) {
+                // A HEIC photo isn't decoded again for it: a second develop is quicker than a HEVC decode on most phones.
+                previewJpeg = if (jpegSmallerThanPreview || p.export.format == ExportFormat.HEIC) {
                     withContext(developDispatcher) {
                         Exporter(app).exportJpegBytes(p.image, p.shader, previewExport, exportGpu(shot), dngOrientation = dngOrientation)
                     }

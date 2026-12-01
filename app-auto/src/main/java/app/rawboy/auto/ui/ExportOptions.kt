@@ -91,11 +91,11 @@ fun ExportOptions(
                 modifier = Modifier.padding(end = 12.dp),
             )
             SingleChoiceSegmentedButtonRow(Modifier.weight(1f)) {
-                ExportFormat.entries.forEachIndexed { i, format ->
+                ExportFormat.available().forEachIndexed { i, format ->
                     SegmentedButton(
                         selected = settings.format == format,
                         onClick = { onChange(settings.copy(format = format)) },
-                        shape = SegmentedButtonDefaults.itemShape(i, ExportFormat.entries.size),
+                        shape = SegmentedButtonDefaults.itemShape(i, ExportFormat.available().size),
                         enabled = enabled,
                     ) { Text(format.name) }
                 }
@@ -118,7 +118,7 @@ fun ExportOptions(
             )
         }
         when (settings.format) {
-            ExportFormat.JPEG -> CompactSlider(
+            ExportFormat.JPEG, ExportFormat.HEIC -> CompactSlider(
                 "Quality",
                 settings.jpegQuality.toFloat(),
                 1f..100f,

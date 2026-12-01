@@ -67,6 +67,69 @@ final class CameraController: NSObject, @unchecked Sendable {
      */
     private var manual: (meteredNs: Int64, meteredIso: Float, captures: Int)?
 
+    /**
+     * The Exposure setting for a lens without RAW (shootsJpeg): AE's target bias, so the phone exposes and tones its
+     * photo (Smart HDR included) at that EV; adding the EV to its finished JPEG only pushed the highlights into the
+     * shoulder. The frames carry it too (FrameState.compensationEv), so the live develop takes it out as for a manual
+     * raw, and the shot's develop takes it back out of the Exposure. Raw lenses meter at 0 (manual stills instead).
+     * The queue's own.
+     */
+    private var jpegExposureEv: Float = 0
+
+    /**
+     * The frames and the photo are Display P3: a lens without RAW keeps the phone's colours past sRGB (saturated reds,
+     * lipstick, a red scarf) instead of the ISP clipping them; the viewfinder's linearisation takes P3 primaries
+     * (ViewfinderRenderer.Frame.displayP3). Raw lenses stay sRGB, which the viewfinder's fits were made on.
+     */
+    var framesDisplayP3: Bool { stateLock.withLock { displayP3 } }
+    /** Guarded by stateLock; written on the queue. */
+    private var displayP3 = false
+
+    /** Switches [device] to Display P3 where its format offers it (a JPEG lens). Call on the queue. */
+    private func useDisplayP3(_ device: AVCaptureDevice) {
+        guard device.activeFormat.supportedColorSpaces.contains(.P3_D65) else { return }
+        do {
+            try device.lockForConfiguration()
+            device.activeColorSpace = .P3_D65
+            device.unlockForConfiguration()
+            stateLock.withLock { displayP3 = true }
+        } catch {
+            Self.log.error("P3: \(error.localizedDescription)")
+        }
+    }
+
+    /** Sets the Exposure for lenses without RAW (see jpegExposureEv); applied at once when the current lens is one. */
+    func setJpegExposure(_ ev: Float) {
+        queue.async {
+            self.jpegExposureEv = ev
+            self.applyJpegBias()
+        }
+    }
+
+    /** AE's target bias = the Exposure on a JPEG lens. Call on the queue. */
+    private func applyJpegBias() {
+        guard stateLock.withLock({ jpegOnly }), let device = input?.device else { return }
+        let target = min(max(jpegExposureEv, device.minExposureTargetBias), device.maxExposureTargetBias)
+        if device.exposureTargetBias == target {
+            stateLock.withLock { state.compensationEv = target }
+            return
+        }
+        do {
+            try device.lockForConfiguration()
+            device.setExposureTargetBias(target) { [weak self] _ in
+                guard let self else { return }
+                self.queue.async {
+                    guard self.stateLock.withLock({ self.jpegOnly }) else { return }
+                    self.stateLock.withLock { self.state.compensationEv = target }
+                }
+            }
+            device.unlockForConfiguration()
+            Self.log.notice("JPEG lens exposure bias \(target) EV")
+        } catch {
+            Self.log.error("exposure bias: \(error.localizedDescription)")
+        }
+    }
+
     /** AE meters at 0: an exposure target bias left from an older version (Brightness) is cleared. Call on the queue. */
     private func clearExposureBias(_ device: AVCaptureDevice) {
         guard device.exposureTargetBias != 0 else { return }
@@ -364,6 +427,7 @@ final class CameraController: NSObject, @unchecked Sendable {
         if device.activeColorSpace != .sRGB, device.activeFormat.supportedColorSpaces.contains(.sRGB) {
             device.activeColorSpace = .sRGB
         }
+        stateLock.withLock { displayP3 = false }
         if device.activeFormat.isVideoHDRSupported {
             // No local tone mapping in the preview: the viewfinder's linearisation assumes a plain curve.
             device.automaticallyAdjustsVideoHDREnabled = false
@@ -408,6 +472,8 @@ final class CameraController: NSObject, @unchecked Sendable {
         } else if jpeg && photoOutput.availablePhotoCodecTypes.contains(.jpeg) {
             if photoOutput.isAppleProRAWEnabled { photoOutput.isAppleProRAWEnabled = false }
             stateLock.withLock { jpegOnly = true }
+            useDisplayP3(device)
+            applyJpegBias()
         } else {
             throw Failure(message: "this camera has no RAW", noRaw: true)
         }
@@ -721,7 +787,7 @@ final class CameraController: NSObject, @unchecked Sendable {
                     return
                 }
                 // A shot in flight still holds a manual exposure: this one goes through it too (at its own EV). A JPEG
-                // lens keeps AE's exposure; the develop adds the Exposure setting.
+                // lens keeps AE, biased by the Exposure (applyJpegBias).
                 if (exposureEv != 0 || self.manual != nil) && flash == .off && !jpeg {
                     self.beginManualExposure(ev: exposureEv) { applied in
                         self.shoot(flash: flash, shutterSound: shutterSound, deviceDegrees: deviceDegrees, gps: gps,
@@ -746,8 +812,11 @@ final class CameraController: NSObject, @unchecked Sendable {
         if let rawType = self.rawType {
             settings = AVCapturePhotoSettings(rawPixelFormatType: rawType)
         } else if jpeg {
-            // A lens without RAW: the phone's own processed photo, as JPEG (decoded by our own JPEG reader, as Auto's).
-            settings = AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.jpeg])
+            // A lens without RAW: the phone's own processed photo, as HEIF where offered (less compression damage
+            // than its JPEG at the same size; decoded through ImageIO, colour managed, so P3 stays P3), else JPEG
+            // (our own JPEG reader, as Auto's).
+            let codec: AVVideoCodecType = self.photoOutput.availablePhotoCodecTypes.contains(.hevc) ? .hevc : .jpeg
+            settings = AVCapturePhotoSettings(format: [AVVideoCodecKey: codec])
             settings.photoQualityPrioritization = self.photoOutput.maxPhotoQualityPrioritization
         } else {
             if manualEv != nil { self.endManualExposure() }
@@ -777,7 +846,8 @@ final class CameraController: NSObject, @unchecked Sendable {
         let iso = self.input?.device.iso ?? 0
         let rawDur = self.input?.device.exposureDuration.seconds ?? 0
         let exposureSeconds: Float = rawDur.isFinite && rawDur > 0 ? Float(rawDur) : 0
-        let compensation = manualEv ?? 0
+        // What the photo carries over AE's metering: a raw's manual exposure, or a JPEG lens's AE bias.
+        let compensation = manualEv ?? (jpeg ? stateLock.withLock { state.compensationEv } : 0)
         let delegate = PhotoDelegate(gps: gps, processed: jpeg, onShutter: onShutter) { [weak self] result in
             self?.queue.async {
                 self?.captures[settings.uniqueID] = nil

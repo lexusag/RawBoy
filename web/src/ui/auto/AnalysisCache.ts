@@ -11,7 +11,8 @@ import type { SkinMask } from '../../engine/retouch/SkinMask';
 // 3: skin masks keep the face-skin confidence and the face landmarks (Portrait retouch).
 // 4: stored fields updated.
 // 5: DecodedForAnalysis keeps focalLength for the focal length filter.
-const VERSION = 5;
+// 6: JPEG/HEIC bloom copies cap their light at kDisplayScatterWhite (image_ops.cpp).
+const VERSION = 6;
 /** About 300 photos (3 MB each: 512 px base and halo, skin mask); the least recently used go first. */
 const MAX_BYTES = 1_000_000_000;
 const DB = 'rawboy-auto-analysis';

@@ -64,14 +64,30 @@ internal object ShotDevelop {
      * A lens without RAW ([app.rawboy.camera.capture.CameraController.Info.raw] false): the shot is the phone's JPEG
      * taken back to light ([DevelopParams.displaySource], as Auto opens a JPEG). The phone already exposed, toned,
      * denoised and sharpened it, so it gets the look alone: [autoBase]'s denoise and sharpening (none), not the LUT
-     * looks' noise floors, and no ISP look on top of the ISP's own.
+     * looks' noise floors, and no ISP look on top of the ISP's own. [captureEv]: the Exposure the JPEG was already shot
+     * with (the camera exposed it by hand, [Still.compensationEv]), taken back out of the develop's Exposure so it isn't
+     * added twice. Grain at [DISPLAY_SOURCE_GRAIN]: the ISP's denoise left texture of its own under it.
      */
-    fun lookedDisplaySource(settings: CameraSettings, autoBase: DevelopParams, hasFace: Boolean, platform: CameraPlatform): DevelopParams =
-        settings.develop(autoBase, hasFace, platform.noise).copy(
+    fun lookedDisplaySource(
+        settings: CameraSettings,
+        autoBase: DevelopParams,
+        hasFace: Boolean,
+        platform: CameraPlatform,
+        captureEv: Float = 0f,
+    ): DevelopParams {
+        val p = settings.develop(autoBase, hasFace, platform.noise)
+        return p.copy(
+            exposure = (p.exposure - captureEv).coerceIn(-5f, 5f),
             denoise = autoBase.denoise,
             colorDenoise = autoBase.colorDenoise,
             sharpening = autoBase.sharpening,
+            grain = p.grain * DISPLAY_SOURCE_GRAIN,
+            filmGrain = p.filmGrain * DISPLAY_SOURCE_GRAIN,
         )
+    }
+
+    /** Share of the look's grain a phone JPEG gets (owner's choice, 2026-12-01; iOS `displaySourceGrain`). */
+    const val DISPLAY_SOURCE_GRAIN = 0.5f
 
     /** The shot's develop before the high-ISO and backlight floors: the look on [autoBase], then the ISP look. */
     fun looked(settings: CameraSettings, autoBase: DevelopParams, hasFace: Boolean, platform: CameraPlatform): DevelopParams =

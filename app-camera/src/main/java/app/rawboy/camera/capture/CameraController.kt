@@ -1489,8 +1489,11 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
                 val s = session ?: throw IOException("Camera not ready")
                 val inf = info ?: throw IOException("Camera not ready")
                 val reader = rawReader ?: throw IOException("Camera not ready")
-                // A lens without RAW: the phone's JPEG, one frame exposed by AE (the develop adds Exposure).
-                if (!inf.raw) return@withLock jpegStill(s, inf, reader, note, out, onExposed, onSubmitted)
+                // A lens without RAW: the phone's JPEG, one frame exposed by AE, or at Exposure != 0 by hand (jpegProgram).
+                if (!inf.raw) {
+                    val program = if (flash == FlashMode.OFF || !inf.hasFlash) jpegProgram(inf, _frames.value, exposureEv) else null
+                    return@withLock jpegStill(s, inf, reader, note, out, program, onExposed, onSubmitted)
+                }
                 val mode = if (inf.hasFlash) flash else FlashMode.OFF
                 // What reached the raw, judged on the frame at the shutter (a burst's or long exposure's AE moves on meanwhile).
                 // The Pixel's model keeps judging on the frame after the capture, as it was tuned.
@@ -1760,6 +1763,7 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
         reader: ImageReader,
         note: String,
         out: OutputStream,
+        program: Program?,
         onExposed: () -> Unit,
         onSubmitted: () -> Unit,
     ): Still {
@@ -1767,6 +1771,7 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
             addTarget(reader.surface)
             setCommon(inf)
             inf.stillFpsRange?.let { set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it) }
+            program?.let { setManual(it.exposure.exposureNs, it.exposure.iso) }
             setForLens(CaptureRequest.TONEMAP_MODE, CameraMetadata.TONEMAP_MODE_HIGH_QUALITY)
             set(CaptureRequest.JPEG_QUALITY, JPEG_STILL_QUALITY)
             set(CaptureRequest.JPEG_ORIENTATION, 0)
@@ -1782,7 +1787,9 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
         // Written after the image is closed; the file is small (a few MB).
         out.write(result.second)
         out.flush()
-        return Still(result.first, null, effectiveFrames = 1f, compensationEv = 0f, description = description)
+        // The develop takes out what the camera gave the JPEG ([ShotDevelop.lookedDisplaySource]) and adds the Exposure.
+        val compensation = program?.capturedEv(result.first) ?: 0f
+        return Still(result.first, null, effectiveFrames = 1f, compensationEv = compensation, description = description)
     }
 
     /** Copies a 16-bit `RAW_SENSOR` [Image] into a tightly packed direct [ByteBuffer] so [Image] can close immediately. */
@@ -2680,6 +2687,26 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
         val e = ExposureProgram.compute(ev, t0, iso0, isoR.lower, isoR.upper, expR.lower, expR.upper, platform.still.maxStillExposureNs)
         if (log) Log.d(TAG, "exposure program: $ev EV over ${ambient.exposureNs / 1000} µs ISO ${ambient.iso.toInt()} boost ${ambient.postRawBoost} " +
             "(metered ${t0 / 1000} µs ISO ${iso0.toInt()}) -> ${e.exposureNs / 1000} µs ISO ${e.iso}")
+        return Program(e, t0 / 1e9 * iso0)
+    }
+
+    /**
+     * Exposure's manual exposure for a lens without RAW at [ev] over [ambient], or null at 0 EV or before anything was
+     * metered. Its JPEG holds everything AE gave the frame, the post-raw boost included, so the metered gain is the
+     * frame's time x ISO x boost (as [programFor] under [CompensationModel.AE_GAIN_IN_RAW]); by hand the boost is 1.
+     * Exposing the shot brighter in the camera lets the ISP tone the highlights; adding the EV to its finished JPEG
+     * only pushed them into the shoulder.
+     */
+    private fun jpegProgram(inf: Info, ambient: FrameState?, ev: Float): Program? {
+        if (ev == 0f || ambient == null || ambient.exposureNs <= 0L || ambient.iso <= 0f) return null
+        val isoR = inf.isoRange ?: return null
+        val expR = inf.exposureRangeNs ?: return null
+        val atZero = 2.0.pow(-appliedCompensationEv(ambient, ofFrame = true).toDouble())
+        val t0 = (ambient.exposureNs * atZero).toLong()
+        val iso0 = ambient.iso * ambient.postRawBoost
+        val e = ExposureProgram.compute(ev, t0, iso0, isoR.lower, isoR.upper, expR.lower, expR.upper, platform.still.maxStillExposureNs)
+        Log.d(TAG, "JPEG exposure program: $ev EV over ${ambient.exposureNs / 1000} µs ISO ${ambient.iso.toInt()} boost " +
+            "${ambient.postRawBoost} -> ${e.exposureNs / 1000} µs ISO ${e.iso}")
         return Program(e, t0 / 1e9 * iso0)
     }
 

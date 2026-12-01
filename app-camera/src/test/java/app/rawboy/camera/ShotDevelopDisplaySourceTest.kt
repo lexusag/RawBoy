@@ -33,6 +33,20 @@ class ShotDevelopDisplaySourceTest {
             assertEquals(s.look.id, raw.lut, p.lut)
             assertEquals(s.look.id, raw.saturation, p.saturation)
             assertEquals(s.look.id, raw.contrast, p.contrast)
+            assertEquals(s.look.id, raw.exposure, p.exposure, 1e-6f)
+            assertEquals(s.look.id, raw.grain * ShotDevelop.DISPLAY_SOURCE_GRAIN, p.grain, 1e-6f)
+            assertEquals(s.look.id, raw.filmGrain * ShotDevelop.DISPLAY_SOURCE_GRAIN, p.filmGrain, 1e-6f)
         }
+    }
+
+    @Test
+    fun exposureTheCameraAlreadyGaveIsNotAddedAgain() {
+        val base = DevelopParams(displaySource = true)
+        val s = CameraSettings(exposureEv = 1f, film = false, mono = false)
+        val developed = s.develop(base, false, pixel.noise).exposure
+        // Shot at AE: the develop adds the whole Exposure.
+        assertEquals(developed, ShotDevelop.lookedDisplaySource(s, base, false, pixel).exposure, 1e-6f)
+        // Shot 1 EV brighter by hand: only the look's own exposure is left.
+        assertEquals(developed - 1f, ShotDevelop.lookedDisplaySource(s, base, false, pixel, captureEv = 1f).exposure, 1e-6f)
     }
 }

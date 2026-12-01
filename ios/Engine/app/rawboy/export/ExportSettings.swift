@@ -2,10 +2,28 @@ import Foundation
 
 public enum ExportFormat: String, CaseIterable, Sendable {
     case jpeg = "JPEG"
+    /** HEIF with HEVC, 8-bit sRGB, through ImageIO (Apple's hardware encoder); quality from jpegQuality. */
+    case heic = "HEIC"
     case tiff = "TIFF"
 
-    public var fileExtension: String { self == .jpeg ? "jpg" : "tif" }
-    public var uti: String { self == .jpeg ? "public.jpeg" : "public.tiff" }
+    public var fileExtension: String {
+        switch self {
+        case .jpeg: "jpg"
+        case .heic: "heic"
+        case .tiff: "tif"
+        }
+    }
+
+    public var uti: String {
+        switch self {
+        case .jpeg: "public.jpeg"
+        case .heic: "public.heic"
+        case .tiff: "public.tiff"
+        }
+    }
+
+    /** Whether jpegQuality applies (the quality slider). */
+    public var isLossy: Bool { self != .tiff }
 }
 
 /**

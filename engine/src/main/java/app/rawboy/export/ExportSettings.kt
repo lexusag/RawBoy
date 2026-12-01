@@ -5,7 +5,18 @@ import app.rawboy.raw.RawImage
 
 enum class ExportFormat(val extension: String, val mimeType: String) {
     JPEG("jpg", "image/jpeg"),
+    /** HEIF with HEVC, 8-bit sRGB (HeifWriter); offered only where [HeicSupport] finds a hardware encoder. */
+    HEIC("heic", "image/heic"),
     TIFF("tif", "image/tiff"),
+    ;
+
+    /** Whether jpegQuality applies (the quality slider). */
+    val isLossy: Boolean get() = this != TIFF
+
+    companion object {
+        /** The formats this device can write: HEIC only with a hardware encoder ([HeicSupport]). */
+        fun available(): List<ExportFormat> = entries.filter { it != HEIC || HeicSupport.available }
+    }
 }
 
 /**
@@ -136,7 +147,8 @@ object ExportSettingsStore {
         val p = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val defaults = ExportSettings()
         return ExportSettings(
-            format = runCatching { ExportFormat.valueOf(p.getString("format", null)!!) }.getOrDefault(defaults.format),
+            format = runCatching { ExportFormat.valueOf(p.getString("format", null)!!) }.getOrNull()
+                ?.takeIf { it in ExportFormat.available() } ?: defaults.format,
             jpegQuality = p.getInt("jpegQuality", defaults.jpegQuality).coerceIn(1, 100),
             tiffBits = p.getInt("tiffBits", defaults.tiffBits).let { if (it == 8) 8 else 16 },
             maxLongSide = p.getInt("maxLongSide", 0).takeIf { it in ExportSettings.MIN_LONG_SIDE..ExportSettings.MAX_LONG_SIDE },
