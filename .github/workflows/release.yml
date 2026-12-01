@@ -47,6 +47,13 @@ on:
 permissions:
   contents: write
 
+# One build at a time: overlapping runs upload with --clobber and save the same ccache key. The release event's run only
+# dispatches the build, so it never waits. GitHub keeps one pending run per group: a third build requested while one
+# runs and one waits replaces the waiting one (run it again by hand).
+concurrency:
+  group: release-${{ github.event_name == 'release' && github.run_id || 'build' }}
+  cancel-in-progress: false
+
 jobs:
   dispatch:
     if: github.event_name == 'release'
@@ -84,7 +91,7 @@ jobs:
         :!.claude :!.impeccable :!.github/workflows/ci.yml :!.github/workflows/cloudflare-cleanup.yml
         :!.github/workflows/play.yml :!.github/workflows/testflight.yml :!app-pro :!app-auto :!app-camera
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ env.TAG }}
 
@@ -170,40 +177,39 @@ jobs:
       AUTO: ${{ needs.apk-changes.outputs.auto }}
       CAMERA: ${{ needs.apk-changes.outputs.camera }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ env.TAG }}
 
-      - uses: actions/setup-java@v6
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           distribution: temurin
           java-version: 21
 
       # The action's default packages include "tools", which the SDK no longer has.
-      - uses: android-actions/setup-android@v4
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
         with:
           packages: platform-tools ndk;27.2.12479018 cmake;3.22.1
 
-      - uses: gradle/actions/setup-gradle@v6
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6
 
       # The C++ dependencies (LibRaw, DNG SDK, jpegli) rarely change between releases.
-      - uses: hendrikmuhs/ccache-action@v1.2
+      - uses: hendrikmuhs/ccache-action@e91f31892a1d1b8c44424b1a94c0b7f52d337168 # v1.2
         with:
           key: android-ndk27
           max-size: 1G
           verbose: 1
 
       # Release builds need the Adobe DNG SDK (git-ignored); see third_party/README.md.
-      - uses: actions/cache@v6
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: third_party/dng_sdk_1_7_1.zip
           key: dng_sdk_1_7_1.zip
 
       - name: Download Adobe DNG SDK
-        run: |
-          cd third_party
-          [ -f dng_sdk_1_7_1.zip ] || curl -fsSLO https://download.adobe.com/pub/adobe/dng/dng_sdk_1_7_1.zip
-          unzip -q dng_sdk_1_7_1.zip && mv dng_sdk_1_7_1 dng_sdk
+        env:
+          DNG_SDK_URL: ${{ vars.DNG_SDK_URL }}
+        run: tools/ci/fetch-dng-sdk.sh
 
       - name: Set up signing
         env:
@@ -281,20 +287,20 @@ jobs:
     env:
       TAG: ${{ inputs.tag }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ env.TAG }}
 
       # The macOS native libraries (LibRaw, DNG SDK, jpegli: ~6 min) are cached by their sources' hash, with the same
       # key as ci.yml's desktop job. This workflow runs on main, so it restores what CI saved there (and CI restores
       # what this saves). The DNG SDK is only needed to build them.
-      - uses: actions/cache@v6
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         id: native
         with:
           path: ios/native/out
           key: desktop-native-${{ runner.os }}-${{ hashFiles('engine/src/main/cpp/**', 'ios/native/**', 'engine/src/main/cpp/dng_sdk.cmake') }}
 
-      - uses: actions/cache@v6
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         if: steps.native.outputs.cache-hit != 'true'
         with:
           path: third_party/dng_sdk_1_7_1.zip
@@ -302,10 +308,9 @@ jobs:
 
       - name: Download Adobe DNG SDK
         if: steps.native.outputs.cache-hit != 'true'
-        run: |
-          cd third_party
-          [ -f dng_sdk_1_7_1.zip ] || curl -fsSLO https://download.adobe.com/pub/adobe/dng/dng_sdk_1_7_1.zip
-          unzip -q dng_sdk_1_7_1.zip && mv dng_sdk_1_7_1 dng_sdk
+        env:
+          DNG_SDK_URL: ${{ vars.DNG_SDK_URL }}
+        run: tools/ci/fetch-dng-sdk.sh
 
       # The project is built with Xcode 26+ (macOS 26 / iOS 26 SDKs, Metal toolchain as a component); runner
       # images keep older Xcodes as the default, so pick the newest one installed.
@@ -339,7 +344,7 @@ jobs:
           fi
           echo "pin=$(sed -n '/viewer-package:begin/,/viewer-package:end/p' ios/project.yml | shasum | cut -c1-12)" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/cache@v6
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ${{ runner.temp }}/dd/SourcePackages
           key: viewer-spm-${{ runner.os }}-${{ steps.viewer.outputs.pin }}
@@ -501,7 +506,7 @@ jobs:
         web shaders luts engine/src/main/cpp engine/src/main/assets/models licenses third_party
         .github/workflows/release.yml
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ env.TAG }}
 
@@ -530,48 +535,48 @@ jobs:
       # Emscripten's prebuilt system libraries (libc, libc++ with pthreads/exceptions), kept between runs.
       EM_CACHE: ${{ github.workspace }}/.em_cache
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ env.TAG }}
 
       # build:public needs the Adobe DNG SDK for rawboy-full.wasm.
-      - uses: actions/cache@v6
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: third_party/dng_sdk_1_7_1.zip
           key: dng_sdk_1_7_1.zip
 
       - name: Download Adobe DNG SDK
-        run: |
-          cd third_party
-          [ -f dng_sdk_1_7_1.zip ] || curl -fsSLO https://download.adobe.com/pub/adobe/dng/dng_sdk_1_7_1.zip
-          unzip -q dng_sdk_1_7_1.zip && mv dng_sdk_1_7_1 dng_sdk
+        env:
+          DNG_SDK_URL: ${{ vars.DNG_SDK_URL }}
+        run: tools/ci/fetch-dng-sdk.sh
 
       # Same Emscripten as web/Dockerfile. Installed at a fixed path: setup-emsdk used a new temp dir each run,
       # which cleared EM_CACHE ("config changed") and changed the header paths ccache hashes.
-      - uses: actions/cache@v6
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/emsdk
           key: emsdk-6.0.12
 
       - name: Install Emscripten
         run: |
-          [ -d ~/emsdk ] || git clone --depth 1 https://github.com/emscripten-core/emsdk.git ~/emsdk
+          # emsdk's own scripts at the tag of the version they install, not its moving main branch.
+          [ -d ~/emsdk ] || git clone --depth 1 --branch 6.0.12 https://github.com/emscripten-core/emsdk.git ~/emsdk
           ~/emsdk/emsdk install 6.0.12
           ~/emsdk/emsdk activate 6.0.12
 
-      - uses: actions/cache@v6
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ${{ env.EM_CACHE }}
           key: em-cache-6.0.12-${{ hashFiles('web/native/CMakeLists.txt') }}
           restore-keys: em-cache-6.0.12-
 
-      - uses: hendrikmuhs/ccache-action@v1.2
+      - uses: hendrikmuhs/ccache-action@e91f31892a1d1b8c44424b1a94c0b7f52d337168 # v1.2
         with:
           key: emsdk-6.0.12
           max-size: 1G
           verbose: 1
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: 22
           cache: npm
@@ -592,13 +597,14 @@ jobs:
           VITE_GOOGLE_API_KEY: ${{ vars.GOOGLE_API_KEY }}
           VITE_GOOGLE_APP_ID: ${{ vars.GOOGLE_APP_ID }}
         run: |
+          # shellcheck source=/dev/null
           source ~/emsdk/emsdk_env.sh > /dev/null
           npm ci && npm run build:public
           git rev-parse HEAD > dist/deployed-commit.txt
 
       # The tag checkout is a detached HEAD, so name the production branch or the deploy becomes a preview.
       - name: Deploy to Cloudflare Pages
-        uses: cloudflare/wrangler-action@v3
+        uses: cloudflare/wrangler-action@9acf94ace14e7dc412b076f2c5c20b8ce93c79cd # v3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -616,7 +622,7 @@ jobs:
           printf 'User-agent: *\nAllow: /\n' > robots.txt
 
       - name: Deploy RawBoy Packer to Cloudflare Pages
-        uses: cloudflare/wrangler-action@v3
+        uses: cloudflare/wrangler-action@9acf94ace14e7dc412b076f2c5c20b8ce93c79cd # v3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
