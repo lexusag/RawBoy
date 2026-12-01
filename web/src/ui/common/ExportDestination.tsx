@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, type ReactElement } from 'react';
 import { driveConfigured } from '../../drive/Drive';
 
 /** Where exports go: this device (download, a picked folder, or Photos on iOS) or a Google Drive folder. */
@@ -25,7 +25,7 @@ function saveDestination(d: ExportDestination) {
 }
 
 /** The export dialogs' Save to row and its value; no row without Drive. [field]: RawBoy's dialog layout, else Auto's. */
-export function useExportDestination(field: boolean): [ExportDestination, JSX.Element | null] {
+export function useExportDestination(field: boolean): [ExportDestination, ReactElement | null] {
   const [d, setD] = useState(savedDestination);
   if (!driveConfigured()) return [d, null];
   const choose = (v: ExportDestination) => {
