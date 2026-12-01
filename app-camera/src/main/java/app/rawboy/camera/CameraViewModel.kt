@@ -70,6 +70,7 @@ import app.rawboy.gl.PreviewImage
 import app.rawboy.gl.ShaderParams
 import app.rawboy.gl.ThumbnailRenderer
 import app.rawboy.gl.ViewfinderBase
+import app.rawboy.gl.ViewfinderQuality
 import app.rawboy.gl.RawPreviewFrames
 import app.rawboy.gl.ViewfinderRenderer
 import app.rawboy.lens.LensInfo
@@ -1766,6 +1767,21 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    @Volatile
+    private var viewfinderQuality = ViewfinderQuality.Level.FULL
+
+    /**
+     * Called (on the GL thread) when [ViewfinderRenderer]'s GPU governor changes level; republishes on the main thread
+     * if colour denoise toggled ([republish] swaps [publishJob] without a lock, as its other callers do from there).
+     */
+    fun onViewfinderQuality(level: ViewfinderQuality.Level) {
+        viewModelScope.launch(Dispatchers.Main.immediate) {
+            val prev = viewfinderQuality
+            viewfinderQuality = level
+            if (prev.dropsColorDenoise != level.dropsColorDenoise) republish()
+        }
+    }
+
     /** Viewfinder uniforms for the latest frame and the current controls. */
     private suspend fun publish() {
         val l = live ?: return
@@ -1777,9 +1793,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         // The ISP has already denoised and sharpened the preview stream.
         // Video also drops the colour denoise: its coarse stages are many taps per pixel, drawn twice a frame (screen and
         // encoder), and a clip on a non-Film look (its colour floor reaches the coarse stages) ran at 12 fps instead of 30.
+        // So does a GPU that can't keep up (ViewfinderQuality on older phones): photos keep full denoise.
         val p = developed.copy(
             denoise = 0f, sharpening = 0f, skinRetouch = 0f,
-            colorDenoise = if (_videoMode.value) 0f else developed.colorDenoise,
+            colorDenoise = if (_videoMode.value || viewfinderQuality.dropsColorDenoise) 0f else developed.colorDenoise,
         )
         val lut = p.lut?.let { id -> runCatching { ShotSaver.loadLut(app, id) }.getOrNull() }
         val film = p.film?.let { id -> runCatching { ShotSaver.loadFilm(app, id) }.getOrNull() }

@@ -555,10 +555,11 @@ class PhotoSession(
             // Not cancellable: the full-resolution image and its previews must stay in step.
             val rebuilt = withContext(NonCancellable + Dispatchers.Default) {
                 img.healBlemishes(wanted)
+                val (base, bloom) = copiesOf(img)
                 Triple(
                     img.createPreview(PREVIEW_MAX_DIMENSION),
-                    img.createPreview(BASE_MAX_DIMENSION),
-                    bloomSourcesOf(img),
+                    base,
+                    bloom,
                 )
             }
             if (image !== img) return@launch
@@ -711,16 +712,22 @@ class PhotoSession(
             tail = BloomTail.scatter(image.createPreview(BLOOM_TAIL_MAX_DIMENSION, boostHighlights = true)),
         )
 
+        /** Builds the 512 px base and bloom sources (512 px halo + scattered 64 px tail) in one pass over [image]. */
+        fun copiesOf(image: RawImage): Pair<PreviewImage, BloomSources> {
+            val (base, halo, tail) = image.createCopies(BASE_MAX_DIMENSION, BLOOM_TAIL_MAX_DIMENSION)
+            return base to BloomSources(halo = halo, tail = BloomTail.scatter(tail))
+        }
+
         private fun load(context: Context, uri: Uri): Loaded {
             val img = RawImage.open(context, uri)
             try {
-                val base = img.createPreview(BASE_MAX_DIMENSION)
+                val (base, bloom) = copiesOf(img)
                 img.lens.fisheyeCircle = FisheyeCircle.detect(base)
                 return Loaded(
                     image = img,
                     preview = img.createPreview(PREVIEW_MAX_DIMENSION),
                     base = base,
-                    bloom = bloomSourcesOf(img),
+                    bloom = bloom,
                 )
             } catch (t: Throwable) {
                 img.close()

@@ -208,6 +208,10 @@ internal object ShotSaver {
 
     private val activeViews = AtomicInteger(0)
 
+    /**
+     * Loaded LUTs and film stocks, kept while memory allows (swiping through looks would re-parse them under a cap
+     * smaller than the bundle); cleared on memory trim.
+     */
     private val luts = HashMap<String, LutData>()
     private val films = HashMap<String, FilmData>()
     private val lutLock = Mutex()
@@ -337,7 +341,10 @@ internal object ShotSaver {
                 if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
                     trimmedUntil = System.currentTimeMillis() + TRIM_MEMORY_HOLD_MS
                     Log.d(TAG, "onTrimMemory $level (${memoryNote(app)})")
-                    if (_pending.value == 0) releaseGpuIfIdle()
+                    if (_pending.value == 0) {
+                        releaseGpuIfIdle()
+                        scope.launch { lutLock.withLock { luts.clear(); films.clear() } }
+                    }
                 }
             }
 
@@ -346,6 +353,10 @@ internal object ShotSaver {
             @Deprecated("Replaced by onTrimMemory")
             override fun onLowMemory() {
                 trimmedUntil = System.currentTimeMillis() + TRIM_MEMORY_HOLD_MS
+                if (_pending.value == 0) {
+                    releaseGpuIfIdle()
+                    scope.launch { lutLock.withLock { luts.clear(); films.clear() } }
+                }
             }
         })
     }
@@ -774,7 +785,16 @@ internal object ShotSaver {
      * saved upright JPEG at [quality] for embedding as a clean SDR DNG preview.
      */
     private fun makePreviewJpeg(app: Context, jpegUri: Uri, maxLongSide: Int?, quality: Int, dngOrientation: Int): ByteArray? = runCatching {
-        val bmp = app.contentResolver.openInputStream(jpegUri)?.use { BitmapFactory.decodeStream(it) } ?: return null
+        val sampleSize = if (maxLongSide != null) {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            app.contentResolver.openInputStream(jpegUri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+            val fullLong = max(bounds.outWidth, bounds.outHeight)
+            var s = 1
+            while (fullLong / (s * 2) >= maxLongSide) s *= 2
+            s
+        } else 1
+        val opts = if (sampleSize > 1) BitmapFactory.Options().apply { inSampleSize = sampleSize } else null
+        val bmp = app.contentResolver.openInputStream(jpegUri)?.use { BitmapFactory.decodeStream(it, null, opts) } ?: return null
         try {
             val w = bmp.width
             val h = bmp.height
@@ -784,7 +804,7 @@ internal object ShotSaver {
             val transformed = if (needScale || inv != 1) {
                 val matrix = orientationMatrix(inv)
                 if (needScale) {
-                    val scale = maxLongSide!!.toFloat() / longSide
+                    val scale = maxLongSide.toFloat() / longSide
                     matrix.preScale(scale, scale)
                 }
                 Bitmap.createBitmap(bmp, 0, 0, w, h, matrix, true)

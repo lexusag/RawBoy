@@ -1,0 +1,21 @@
+# ART Baseline Profile for RawBoy Pro startup, photo load, and interactive editing.
+HSPLapp/rawboy/MainActivity;->**(**)**
+HSPLapp/rawboy/ui/EditorViewModel;->**(**)**
+HSPLapp/rawboy/ui/EditorScreenKt;->**(**)**
+HSPLapp/rawboy/ui/ControlsKt;->**(**)**
+HSPLapp/rawboy/session/PhotoSession;->**(**)**
+HSPLapp/rawboy/gl/DevelopRenderer;->**(**)**
+HSPLapp/rawboy/gl/DevelopProgram;->**(**)**
+HSPLapp/rawboy/gl/GlProgramCache;->**(**)**
+HSPLapp/rawboy/gl/GlUtil;->**(**)**
+HSPLapp/rawboy/gl/ShaderParams;->**(**)**
+HSPLapp/rawboy/gl/ThumbnailRenderer;->**(**)**
+HSPLapp/rawboy/view/DevelopPreviewKt;->**(**)**
+HSPLapp/rawboy/auto/analysis/SceneAnalyzer;->**(**)**
+HSPLapp/rawboy/auto/analysis/AutoTone;->**(**)**
+Lapp/rawboy/MainActivity;
+Lapp/rawboy/ui/EditorViewModel;
+Lapp/rawboy/session/PhotoSession;
+Lapp/rawboy/gl/DevelopRenderer;
+Lapp/rawboy/gl/GlProgramCache;
+Lapp/rawboy/gl/GlUtil;

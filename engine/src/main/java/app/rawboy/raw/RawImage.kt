@@ -83,6 +83,32 @@ class RawImage private constructor(private var handle: Long) : AutoCloseable {
         return PreviewImage(w, h, pixels, width, height)
     }
 
+    /**
+     * Builds the [baseMaxDimension] base copy, [baseMaxDimension] highlight-boosted halo copy, and
+     * [tailMaxDimension] highlight-boosted tail copy: base and halo share one pass over the full-resolution pixels,
+     * the tail is its own (two passes instead of [createPreview]'s three; the same pixels).
+     */
+    fun createCopies(baseMaxDimension: Int, tailMaxDimension: Int): Triple<PreviewImage, PreviewImage, PreviewImage> {
+        val baseScale = minOf(1.0, baseMaxDimension.toDouble() / max(width, height))
+        val bw = max(1, (width * baseScale).roundToInt())
+        val bh = max(1, (height * baseScale).roundToInt())
+        val tailScale = minOf(1.0, tailMaxDimension.toDouble() / max(width, height))
+        val tw = max(1, (width * tailScale).roundToInt())
+        val th = max(1, (height * tailScale).roundToInt())
+        val basePixels = ByteBuffer.allocateDirect(bw * bh * BYTES_PER_PIXEL).order(ByteOrder.nativeOrder())
+        val haloPixels = ByteBuffer.allocateDirect(bw * bh * BYTES_PER_PIXEL).order(ByteOrder.nativeOrder())
+        val tailPixels = ByteBuffer.allocateDirect(tw * th * BYTES_PER_PIXEL).order(ByteOrder.nativeOrder())
+        synchronized(this) {
+            check(handle != 0L) { "image closed" }
+            RawNative.downsampleCopies(handle, bw, bh, basePixels, haloPixels, tw, th, tailPixels)
+        }
+        return Triple(
+            PreviewImage(bw, bh, basePixels, width, height),
+            PreviewImage(bw, bh, haloPixels, width, height),
+            PreviewImage(tw, th, tailPixels, width, height),
+        )
+    }
+
     fun createTile(rect: PixelRect): DetailTile {
         val pixels = ByteBuffer.allocateDirect(rect.width * rect.height * BYTES_PER_PIXEL)
             .order(ByteOrder.nativeOrder())

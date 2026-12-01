@@ -176,6 +176,12 @@ inline uint16_t floatToHalfSigned(float f, float floor) {
 }
 
 inline float halfToFloat(uint16_t h) {
+#if defined(__aarch64__)
+    // Hardware FCVT (mandatory in AArch64): bit-identical IEEE 754 binary16 -> binary32, vectorises with NEON.
+    __fp16 fp;
+    std::memcpy(&fp, &h, sizeof fp);
+    return static_cast<float>(fp);
+#else
     const uint32_t sign = static_cast<uint32_t>(h & 0x8000) << 16;
     const uint32_t exp = (h >> 10) & 0x1f;
     const uint32_t mant = h & 0x3ff;
@@ -192,6 +198,7 @@ inline float halfToFloat(uint16_t h) {
     float f;
     std::memcpy(&f, &bits, sizeof f);
     return f;
+#endif
 }
 
 /**
@@ -284,6 +291,13 @@ TranscodeResult transcodeToLossyJxlDng(const uint8_t* data, size_t size, float d
  * their energy in the bloom source images. Must match bloomBoost() in the shader.
  */
 void downsample(const DecodedImage& img, int dstW, int dstH, uint16_t* dst, bool boostHighlights);
+
+/**
+ * Builds the 512 px base, 512 px highlight-boosted halo, and 64 px boosted tail: base and halo share one scan of the
+ * full-resolution image; the tail is downsample(..., true) as before, so all three equal the separate calls'.
+ */
+void downsampleCopies(const DecodedImage& img, int baseW, int baseH, uint16_t* baseDst, uint16_t* haloDst, int tailW,
+                      int tailH, uint16_t* tailDst);
 
 /** Copies a full-resolution tile (RGB half floats, tightly packed) into [dst]; the caller checks bounds. */
 void copyTile(const DecodedImage& img, int x, int y, int w, int h, uint16_t* dst);

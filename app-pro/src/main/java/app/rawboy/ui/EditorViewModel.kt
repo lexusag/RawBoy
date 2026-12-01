@@ -3,7 +3,9 @@ package app.rawboy.ui
 import android.app.Application
 import android.content.ActivityNotFoundException
 import android.content.ClipData
+import android.content.ComponentCallbacks2
 import android.content.Intent
+import android.content.res.Configuration
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.core.content.FileProvider
@@ -42,6 +44,7 @@ import app.rawboy.export.ExportSettingsStore
 import app.rawboy.film.FilmData
 import app.rawboy.film.FilmStocks
 import app.rawboy.gl.FrameColor
+import app.rawboy.gl.GlProgramCache
 import app.rawboy.gl.PreviewImage
 import app.rawboy.gl.ShaderParams
 import app.rawboy.gl.ThumbnailRenderer
@@ -95,9 +98,24 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         application, viewModelScope, onMessage = { m -> _state.update { it.copy(message = m) } }, filmLoader = ::loadFilm,
     )
 
-    /** Film stocks once loaded (two 33^3 LUTs each, under 1 MB); one load at a time (LutLoader is synchronized). */
+    /** Film stocks once loaded (two 33^3 LUTs each, under 1 MB); one load at a time; cleared on memory trim. */
     private val films = HashMap<String, FilmData>()
     private val filmLock = Mutex()
+
+    private val memoryCallbacks = object : ComponentCallbacks2 {
+        override fun onTrimMemory(level: Int) {
+            if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+                viewModelScope.launch { filmLock.withLock { films.clear() } }
+            }
+        }
+
+        override fun onConfigurationChanged(newConfig: Configuration) {}
+
+        @Deprecated("Replaced by onTrimMemory")
+        override fun onLowMemory() {
+            viewModelScope.launch { filmLock.withLock { films.clear() } }
+        }
+    }
 
     private suspend fun loadFilm(id: String): FilmData = filmLock.withLock {
         films[id] ?: withContext(Dispatchers.IO) {
@@ -200,6 +218,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     val frameColor = _frameColor.asStateFlow()
 
     init {
+        GlProgramCache.init(application.cacheDir)
+        application.registerComponentCallbacks(memoryCallbacks)
         loadPresets()
     }
     private var frameWidth = 0
@@ -793,6 +813,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     override fun onCleared() {
+        getApplication<Application>().unregisterComponentCallbacks(memoryCallbacks)
         session.close()
         histogramRenderer.close()
     }

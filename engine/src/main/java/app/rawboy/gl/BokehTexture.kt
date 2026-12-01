@@ -31,13 +31,13 @@ internal class BokehTexture(private val quad: FullscreenQuad) {
         val maxRadius: Float,
     )
 
-    private val prep = DevelopProgram(forExport = false, Shaders.fragmentWithMain(ShaderSources.BOKEH_PREP))
-    private val gather = GlUtil.createProgram(ShaderSources.DENOISE_VERT, ShaderSources.BOKEH_GATHER_FRAG)
-    private val fbo = IntArray(1).also { GLES30.glGenFramebuffers(1, it, 0) }[0]
-    private val source = GlUtil.createTexture(GLES30.GL_LINEAR).also {
-        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR_MIPMAP_LINEAR)
-    }
-    private val radii = GlUtil.createTexture(GLES30.GL_NEAREST)
+    private var prep: DevelopProgram? = null
+    private var gather = 0
+    private var uGatherSrc = -1
+    private var uGatherMaxRadius = -1
+    private var fbo = 0
+    private var source = 0
+    private var radii = 0
 
     /** The result, sampled on [UNIT]; 1x1 transparent until the first blur (the develop shader then shows none). */
     private val out: Int
@@ -61,6 +61,21 @@ internal class BokehTexture(private val quad: FullscreenQuad) {
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
     }
 
+    private fun ensurePrograms(): DevelopProgram {
+        prep?.let { return it }
+        val p = DevelopProgram(forExport = false, Shaders.fragmentWithMain(ShaderSources.BOKEH_PREP))
+        prep = p
+        gather = GlUtil.createProgram(ShaderSources.DENOISE_VERT, ShaderSources.BOKEH_GATHER_FRAG)
+        uGatherSrc = GLES30.glGetUniformLocation(gather, "uSrc")
+        uGatherMaxRadius = GLES30.glGetUniformLocation(gather, "uMaxRadius")
+        fbo = IntArray(1).also { GLES30.glGenFramebuffers(1, it, 0) }[0]
+        source = GlUtil.createTexture(GLES30.GL_LINEAR).also {
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR_MIPMAP_LINEAR)
+        }
+        radii = GlUtil.createTexture(GLES30.GL_NEAREST)
+        return p
+    }
+
     /**
      * Brings the blur up to date for [p] and binds it to [UNIT]. Call after the brush atlas is bound (the masks read
      * it). Leaves framebuffer [framebuffer] bound, the viewport as it was and unit 0 active.
@@ -75,6 +90,7 @@ internal class BokehTexture(private val quad: FullscreenQuad) {
     }
 
     private fun render(p: ShaderParams, src: PreviewImage, g: Geometry, framebuffer: Int) {
+        val prepProgram = ensurePrograms()
         if (src !== uploaded) {
             GLES30.glActiveTexture(GLES30.GL_TEXTURE0 + UNIT_PASS)
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, source)
@@ -115,16 +131,16 @@ internal class BokehTexture(private val quad: FullscreenQuad) {
         GLES30.glFramebufferTexture2D(GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0, GLES30.GL_TEXTURE_2D, radii, 0)
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0 + UNIT_PASS)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, source)
-        prep.bindMasks(p, src.fullWidth, src.fullHeight)
-        prep.bokehPrep(UNIT_PASS, max(0f, log2(max(src.width, src.height).toFloat() / max(g.width, g.height))), g)
+        prepProgram.bindMasks(p, src.fullWidth, src.fullHeight)
+        prepProgram.bokehPrep(UNIT_PASS, max(0f, log2(max(src.width, src.height).toFloat() / max(g.width, g.height))), g)
         quad.draw()
 
         // 2. Disc gather.
         GLES30.glFramebufferTexture2D(GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0, GLES30.GL_TEXTURE_2D, out, 0)
         GLES30.glUseProgram(gather)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, radii)
-        GLES30.glUniform1i(GLES30.glGetUniformLocation(gather, "uSrc"), UNIT_PASS)
-        GLES30.glUniform1i(GLES30.glGetUniformLocation(gather, "uMaxRadius"), ceil(g.maxRadius).toInt())
+        GLES30.glUniform1i(uGatherSrc, UNIT_PASS)
+        GLES30.glUniform1i(uGatherMaxRadius, ceil(g.maxRadius).toInt())
         quad.draw()
 
         GLES30.glFramebufferTexture2D(GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0, GLES30.GL_TEXTURE_2D, 0, 0)
@@ -136,10 +152,20 @@ internal class BokehTexture(private val quad: FullscreenQuad) {
     }
 
     fun release() {
-        prep.release()
-        GLES30.glDeleteProgram(gather)
-        GLES30.glDeleteFramebuffers(1, intArrayOf(fbo), 0)
-        GLES30.glDeleteTextures(3, intArrayOf(source, radii, out), 0)
+        prep?.release()
+        prep = null
+        if (gather != 0) {
+            GLES30.glDeleteProgram(gather)
+            gather = 0
+        }
+        if (fbo != 0) {
+            GLES30.glDeleteFramebuffers(1, intArrayOf(fbo), 0)
+            fbo = 0
+        }
+        val textures = intArrayOf(source, radii, out).filter { it != 0 }.toIntArray()
+        if (textures.isNotEmpty()) GLES30.glDeleteTextures(textures.size, textures, 0)
+        source = 0
+        radii = 0
     }
 
     companion object {

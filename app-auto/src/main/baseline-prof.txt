@@ -1,0 +1,24 @@
+# ART Baseline Profile for RawBoy Auto startup, batch analysis, grid, and detail view.
+HSPLapp/rawboy/auto/AutoActivity;->**(**)**
+HSPLapp/rawboy/auto/AutoViewModel;->**(**)**
+HSPLapp/rawboy/auto/AutoAnalysis;->**(**)**
+HSPLapp/rawboy/auto/ui/GridScreenKt;->**(**)**
+HSPLapp/rawboy/auto/ui/DetailScreenKt;->**(**)**
+HSPLapp/rawboy/session/PhotoSession;->**(**)**
+HSPLapp/rawboy/gl/DevelopRenderer;->**(**)**
+HSPLapp/rawboy/gl/DevelopProgram;->**(**)**
+HSPLapp/rawboy/gl/GlProgramCache;->**(**)**
+HSPLapp/rawboy/gl/GlUtil;->**(**)**
+HSPLapp/rawboy/gl/ShaderParams;->**(**)**
+HSPLapp/rawboy/gl/ThumbnailRenderer;->**(**)**
+HSPLapp/rawboy/view/DevelopPreviewKt;->**(**)**
+HSPLapp/rawboy/auto/analysis/SceneAnalyzer;->**(**)**
+HSPLapp/rawboy/auto/analysis/AutoTone;->**(**)**
+HSPLapp/rawboy/auto/looks/LookApplier;->**(**)**
+Lapp/rawboy/auto/AutoActivity;
+Lapp/rawboy/auto/AutoViewModel;
+Lapp/rawboy/auto/AutoAnalysis;
+Lapp/rawboy/session/PhotoSession;
+Lapp/rawboy/gl/DevelopRenderer;
+Lapp/rawboy/gl/GlProgramCache;
+Lapp/rawboy/gl/GlUtil;

@@ -213,8 +213,9 @@ fun CameraScreen(
 ) {
     val status by vm.status.collectAsStateWithLifecycle()
     val settings by vm.settings.collectAsStateWithLifecycle()
-    val frame by vm.frame.collectAsStateWithLifecycle()
-    val params by vm.shaderParams.collectAsStateWithLifecycle()
+    val uprightAspect by remember(vm) {
+        vm.frame.map { f -> f?.let { it.fullWidth.toFloat() / it.fullHeight } ?: (3f / 4f) }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(3f / 4f)
     val pending by vm.pending.collectAsStateWithLifecycle()
     val merging by vm.merging.collectAsStateWithLifecycle()
     val selfTimerLeft by vm.selfTimerLeft.collectAsStateWithLifecycle()
@@ -234,8 +235,6 @@ fun CameraScreen(
     val screenFlashCamera by vm.screenFlashCamera.collectAsStateWithLifecycle()
     val screenFlashLit by vm.screenFlashLit.collectAsStateWithLifecycle()
     val hiRes by vm.hiRes.collectAsStateWithLifecycle()
-    val histogram by vm.histogram.collectAsStateWithLifecycle()
-    val tilt by vm.tilt.collectAsStateWithLifecycle()
     val lowLight by vm.lowLight.collectAsStateWithLifecycle()
     val qrCode by vm.qrCode.collectAsStateWithLifecycle()
     val videoMode by vm.videoMode.collectAsStateWithLifecycle()
@@ -487,8 +486,6 @@ fun CameraScreen(
             },
             viewfinder = {
                 // Viewfinder, at the raw's aspect ratio, in whatever height the controls leave.
-                val f = frame
-                val uprightAspect = f?.let { it.fullWidth.toFloat() / it.fullHeight } ?: (3f / 4f)
                 var viewSize by remember { mutableStateOf(IntSize.Zero) }
                 val density = LocalDensity.current
                 // While the focus ring is dragged it shows there, with a loupe; it focuses on release.
@@ -506,19 +503,21 @@ fun CameraScreen(
                         .background(Color(0xFF0A0A0A)),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Viewfinder(
-                        f, params, vm::onSurfaceTexture, vm::onViewfinderBase, Modifier.fillMaxSize(), loupe,
+                    LiveViewfinder(
+                        vm = vm,
+                        modifier = Modifier.fillMaxSize(),
+                        loupe = loupe,
                         onLuma = if (shown.scanQr && recordingMs == null) vm::onViewfinderLuma else null,
                         // Only while a tap's focus may be tracked: the copies cost nothing otherwise.
                         onTrackLuma = if (shown.trackFocus && focusPoint != null) vm::onTrackLuma else null,
                         turns = turns,
                         zoom = zoom,
-                        rawFrames = vm.rawFrames,
                         videoSink = videoSink,
                         videoMode = videoMode,
                         fastMono = shown.monoMode,
                         eglConfig = if (recordableViewfinder) ViewfinderEglConfig.RECORDABLE_RGBA8888 else null,
                         paused = showSettings,
+                        holdQuality = pending > 0 || recordingMs != null,
                     )
                     // The self-timer's countdown, big and upright over the picture.
                     selfTimerLeft?.let { left ->
@@ -731,7 +730,7 @@ fun CameraScreen(
                         }
                     }
                     if (shown.showGrid) GridOverlay(Modifier.matchParentSize())
-                    if (shown.showLevel) LevelOverlay(tilt, Modifier.matchParentSize().turned(turns))
+                    if (shown.showLevel) LiveLevelOverlay(vm, Modifier.matchParentSize().turned(turns))
                     // Shutter blink over the viewfinder.
                     if (blink.value > 0f) {
                         Box(
@@ -741,14 +740,13 @@ fun CameraScreen(
                         )
                     }
                     // Top right; the lock chips stack at the top left.
-                    if (shown.showHistogram && params != null) {
-                        HistogramView(
-                            histogram,
+                    if (shown.showHistogram) {
+                        LiveHistogramOverlay(
+                            vm,
                             Modifier
                                 .align(Alignment.TopEnd)
                                 .padding(8.dp)
                                 .size(width = 120.dp, height = 48.dp),
-                            background = Color(0x99000000),
                         )
                     }
                     // Transient HUD over the frame when swiping stocks or toggling Film/B&W.
@@ -3376,3 +3374,65 @@ private fun LevelOverlay(tilt: Float?, modifier: Modifier = Modifier) {
 }
 
 private const val LEVEL_TOLERANCE = 1f
+
+/**
+ * Isolates high-frequency `frame` and `shaderParams` collection (updated every ~300 ms) to the viewfinder alone so the
+ * rest of [CameraScreen] does not recompose while framing.
+ */
+@Composable
+private fun LiveViewfinder(
+    vm: CameraViewModel,
+    modifier: Modifier,
+    loupe: ViewfinderRenderer.Loupe?,
+    onLuma: ((width: Int, height: Int, luma: ByteArray) -> Unit)?,
+    onTrackLuma: ((width: Int, height: Int, luma: ByteArray) -> Unit)?,
+    turns: Int,
+    zoom: Float,
+    videoSink: app.rawboy.gl.VideoSink?,
+    videoMode: Boolean,
+    fastMono: Boolean,
+    eglConfig: ViewfinderEglConfig?,
+    paused: Boolean,
+    holdQuality: Boolean,
+) {
+    val frame by vm.frame.collectAsStateWithLifecycle()
+    val params by vm.shaderParams.collectAsStateWithLifecycle()
+    Viewfinder(
+        frame = frame,
+        params = params,
+        onSurfaceTexture = vm::onSurfaceTexture,
+        onBase = vm::onViewfinderBase,
+        modifier = modifier,
+        loupe = loupe,
+        onLuma = onLuma,
+        onTrackLuma = onTrackLuma,
+        turns = turns,
+        zoom = zoom,
+        rawFrames = vm.rawFrames,
+        videoSink = videoSink,
+        videoMode = videoMode,
+        fastMono = fastMono,
+        eglConfig = eglConfig,
+        paused = paused,
+        holdQuality = holdQuality,
+        onQualityChange = vm::onViewfinderQuality,
+    )
+}
+
+/** Isolates high-frequency sensor tilt updates to [LevelOverlay] alone. */
+@Composable
+private fun LiveLevelOverlay(vm: CameraViewModel, modifier: Modifier) {
+    val tilt by vm.tilt.collectAsStateWithLifecycle()
+    LevelOverlay(tilt, modifier)
+}
+
+/** Isolates live histogram updates to [HistogramView] alone. */
+@Composable
+private fun LiveHistogramOverlay(vm: CameraViewModel, modifier: Modifier) {
+    val hasParams by remember(vm) { vm.shaderParams.map { it != null }.distinctUntilChanged() }
+        .collectAsStateWithLifecycle(false)
+    if (!hasParams) return
+    val histogram by vm.histogram.collectAsStateWithLifecycle()
+    HistogramView(histogram, modifier, background = Color(0x99000000))
+}
+

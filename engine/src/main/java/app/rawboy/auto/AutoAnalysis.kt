@@ -129,9 +129,9 @@ object AutoAnalysis {
     }
 
     private fun copiesOf(img: RawImage): Pair<PreviewImage, BloomSources> {
-        val base = img.createPreview(PhotoSession.BASE_MAX_DIMENSION)
-        img.lens.fisheyeCircle = FisheyeCircle.detect(base)
-        return base to PhotoSession.bloomSourcesOf(img)
+        val copies = PhotoSession.copiesOf(img)
+        img.lens.fisheyeCircle = FisheyeCircle.detect(copies.first)
+        return copies
     }
 
     private fun analyze(

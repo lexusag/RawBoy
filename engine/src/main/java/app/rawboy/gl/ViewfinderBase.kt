@@ -13,20 +13,17 @@ class ViewfinderBase(val base: PreviewImage) {
     companion object {
         /** [rgba]: [width] x [height] linear floats, row 0 = top; full* = the raw's upright size. */
         fun from(width: Int, height: Int, rgba: FloatArray, fullWidth: Int, fullHeight: Int): ViewfinderBase {
-            val rgb = FloatArray(width * height * 3)
-            for (i in 0 until width * height) {
-                rgb[i * 3] = max(0f, rgba[i * 4])
-                rgb[i * 3 + 1] = max(0f, rgba[i * 4 + 1])
-                rgb[i * 3 + 2] = max(0f, rgba[i * 4 + 2])
-            }
-            return ViewfinderBase(PreviewImage(width, height, toHalf(rgb), fullWidth, fullHeight))
-        }
-
-        private fun toHalf(rgb: FloatArray): ByteBuffer {
-            val out = ByteBuffer.allocateDirect(rgb.size * 2).order(ByteOrder.nativeOrder())
+            val count = width * height
+            val out = ByteBuffer.allocateDirect(count * 6).order(ByteOrder.nativeOrder())
             val shorts = out.asShortBuffer()
-            for (v in rgb) shorts.put(Half.toHalf(v))
-            return out
+            var src = 0
+            for (i in 0 until count) {
+                shorts.put(Half.toHalf(max(0f, rgba[src])))
+                shorts.put(Half.toHalf(max(0f, rgba[src + 1])))
+                shorts.put(Half.toHalf(max(0f, rgba[src + 2])))
+                src += 4
+            }
+            return ViewfinderBase(PreviewImage(width, height, out, fullWidth, fullHeight))
         }
     }
 }

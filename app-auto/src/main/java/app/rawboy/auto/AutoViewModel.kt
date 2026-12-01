@@ -1,8 +1,10 @@
 package app.rawboy.auto
 
 import android.app.Application
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.net.Uri
 import android.provider.OpenableColumns
@@ -29,6 +31,7 @@ import app.rawboy.develop.Presets
 import app.rawboy.export.DateStampFormat
 import app.rawboy.export.DateStampStyle
 import app.rawboy.export.ExportFormat
+import app.rawboy.export.ExportGpu
 import app.rawboy.export.ExportSettings
 import app.rawboy.export.Exporter
 import app.rawboy.export.FilmFrameColor
@@ -39,6 +42,7 @@ import app.rawboy.export.TimeStampFormat
 import app.rawboy.film.FilmData
 import app.rawboy.film.FilmStocks
 import app.rawboy.gl.FrameColor
+import app.rawboy.gl.GlProgramCache
 import app.rawboy.gl.PreviewImage
 import app.rawboy.gl.ShaderParams
 import app.rawboy.gl.ThumbnailRenderer
@@ -52,8 +56,11 @@ import app.rawboy.session.blemishesToHeal
 import app.rawboy.session.brushLookup
 import app.rawboy.session.editTexturesOf
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -64,6 +71,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
 import java.io.File
+import java.util.concurrent.Executors
 
 /** Where a photo is in the batch. */
 enum class PhotoStatus { QUEUED, ANALYZING, READY, FAILED, EXPORTING, EXPORTED }
@@ -302,13 +310,40 @@ class AutoViewModel(application: Application) : AndroidViewModel(application) {
      * rendered at (slider drags would otherwise pile up one bitmap per value).
      */
     private class LookThumb(val adjust: Adjustments, val lensPreset: Preset?, val bitmap: Bitmap)
-    private val lookThumbs = HashMap<Pair<String, String>, LookThumb>()
+    private val lookThumbs = object : LinkedHashMap<Pair<String, String>, LookThumb>(LOOK_THUMB_CACHE_SIZE, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Pair<String, String>, LookThumb>) = size > LOOK_THUMB_CACHE_SIZE
+    }
 
-    /** Every bundled look's LUT stays loaded once used: about 3 MB each in native memory. */
+    /**
+     * Every bundled look's LUT stays loaded once used (about 3 MB each in native memory): the look strip shows all of
+     * them for every photo, so a cap smaller than the bundle re-parsed LUTs on each scroll. Cleared on memory trim.
+     */
     private val luts = HashMap<String, LutData>()
     /** Film stocks likewise (two 33^3 LUTs each, under 1 MB); LutLoader is synchronized, so they share the lock. */
     private val films = HashMap<String, FilmData>()
     private val lutLock = Mutex()
+
+    private val memoryCallbacks = object : ComponentCallbacks2 {
+        override fun onTrimMemory(level: Int) {
+            if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) trimCaches()
+        }
+
+        override fun onConfigurationChanged(newConfig: Configuration) {}
+
+        @Deprecated("Replaced by onTrimMemory")
+        override fun onLowMemory() = trimCaches()
+    }
+
+    private fun trimCaches() {
+        lookThumbs.clear()
+        smallBrushes.clear()
+        viewModelScope.launch { lutLock.withLock { luts.clear(); films.clear() } }
+    }
+
+    init {
+        GlProgramCache.init(application.cacheDir)
+        application.registerComponentCallbacks(memoryCallbacks)
+    }
 
     /**
      * Full-resolution decodes (analysis, detail view, export) take hundreds of MB each; one at a
@@ -1043,24 +1078,35 @@ class AutoViewModel(application: Application) : AndroidViewModel(application) {
             var failed = 0
             var attempted = 0
             var stopped = false
-            for ((index, photo) in todo.withIndex()) {
-                if (_export.value?.stopping == true) { stopped = true; break }
-                val p = photo(photo.id) ?: continue // removed meanwhile
-                updatePhoto(p.id) { it.copy(status = PhotoStatus.EXPORTING) }
-                attempted++
-                val photoSettings = settings.copy(frameNumber = index + 1, captureDate = p.date)
-                val ok = try {
-                    decodeLock.withLock { exportOne(p, photoSettings) { f -> _export.update { it?.copy(current = f) } } }
-                    true
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Throwable) {
-                    failed++
-                    updatePhoto(p.id) { it.copy(error = if (e is OutOfMemoryError) "Not enough memory" else e.message) }
-                    false
+            // Reuse one EGL context and compiled shader program across the whole batch instead of recompiling per photo.
+            val exportExecutor = Executors.newSingleThreadExecutor { Thread(it, "RawBoy-export") }
+            val exportDispatcher = exportExecutor.asCoroutineDispatcher()
+            val batchGpu = ExportGpu()
+            try {
+                for ((index, photo) in todo.withIndex()) {
+                    if (_export.value?.stopping == true) { stopped = true; break }
+                    val p = photo(photo.id) ?: continue // removed meanwhile
+                    updatePhoto(p.id) { it.copy(status = PhotoStatus.EXPORTING) }
+                    attempted++
+                    val photoSettings = settings.copy(frameNumber = index + 1, captureDate = p.date)
+                    val ok = try {
+                        decodeLock.withLock {
+                            exportOne(p, photoSettings, batchGpu, exportDispatcher) { f -> _export.update { it?.copy(current = f) } }
+                        }
+                        true
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        failed++
+                        updatePhoto(p.id) { it.copy(error = if (e is OutOfMemoryError) "Not enough memory" else e.message) }
+                        false
+                    }
+                    updatePhoto(p.id) { it.copy(status = if (ok) PhotoStatus.EXPORTED else PhotoStatus.FAILED) }
+                    _export.update { it?.copy(done = index + 1, failed = failed, current = 0f, waiting = it.waiting - p.id) }
                 }
-                updatePhoto(p.id) { it.copy(status = if (ok) PhotoStatus.EXPORTED else PhotoStatus.FAILED) }
-                _export.update { it?.copy(done = index + 1, failed = failed, current = 0f, waiting = it.waiting - p.id) }
+            } finally {
+                withContext(NonCancellable + exportDispatcher) { batchGpu.close() }
+                exportExecutor.shutdown()
             }
             val saved = attempted - failed
             _message.value = buildString {
@@ -1078,12 +1124,18 @@ class AutoViewModel(application: Application) : AndroidViewModel(application) {
         _export.update { e -> if (e != null && e.total > 1) e.copy(stopping = true) else e }
     }
 
-    private suspend fun exportOne(p: AutoPhoto, settings: ExportSettings, onProgress: (Float) -> Unit) {
+    private suspend fun exportOne(
+        p: AutoPhoto,
+        settings: ExportSettings,
+        gpu: ExportGpu,
+        dispatcher: CoroutineDispatcher,
+        onProgress: (Float) -> Unit,
+    ) {
         val a = p.analysis ?: return
         val params = p.params ?: return
         val lut = params.lut?.let { loadLut(it) }
         val film = params.film?.let { loadFilm(it) }
-        withContext(Dispatchers.Default) {
+        withContext(dispatcher) {
             RawImage.open(getApplication(), p.uri).use { img ->
                 // A preset's Blemish removal heals the full-resolution image, as the detail view does.
                 val skin = a.skin
@@ -1097,7 +1149,7 @@ class AutoViewModel(application: Application) : AndroidViewModel(application) {
                     params, a.defaults, lut, LensTransform(img.lens, params), a.base, a.bloom, a.skin, film = film,
                     brushFor = textures.brushFor, bokehSource = textures.bokehSource, flareSource = textures.flareSource,
                 )
-                Exporter(getApplication()).export(img, p.uri, p.name, shader, settings, NAMING, onProgress = onProgress)
+                Exporter(getApplication()).export(img, p.uri, p.name, shader, settings, NAMING, gpu = gpu, onProgress = onProgress)
             }
         }
     }
@@ -1113,6 +1165,7 @@ class AutoViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     override fun onCleared() {
+        getApplication<Application>().unregisterComponentCallbacks(memoryCallbacks)
         session.close()
         thumbnails.close()
         previews.clear()
@@ -1126,6 +1179,8 @@ class AutoViewModel(application: Application) : AndroidViewModel(application) {
         val EXPORT_SIZES = listOf(null, 5600, 4096, 2048, 1080)
         const val GRID_THUMBNAIL = 512
         const val LOOK_THUMBNAIL = 192
+        /** Look-strip thumbnails kept (192 px, ~100 KB each): the strips of the last ~6 photos. */
+        private const val LOOK_THUMB_CACHE_SIZE = 256
         private const val PREFS = "auto"
         private const val KEY_IMPORT_MODE = "importMode"
         private const val KEY_EXPORT_FORMAT = "exportFormat"
