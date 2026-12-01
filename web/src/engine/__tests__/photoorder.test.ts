@@ -65,17 +65,17 @@ describe('Photo order', () => {
 
 describe('Capture dates', () => {
   it('reads TIFF raws: the EXIF IFD first, else IFD0', async () => {
-    expect(await findCaptureDate(new Blob([tiff('2026:08:15 10:00:00', '2026:08:14 19:03:27')]))).toBe('2026:08:14 19:03:27');
-    expect(await findCaptureDate(new Blob([tiff('2026:08:15 10:00:00')]))).toBe('2026:08:15 10:00:00');
+    expect(await findCaptureDate(new Blob([tiff('2026:08:15 10:00:00', '2026:08:14 19:03:27') as BlobPart]))).toBe('2026:08:14 19:03:27');
+    expect(await findCaptureDate(new Blob([tiff('2026:08:15 10:00:00') as BlobPart]))).toBe('2026:08:15 10:00:00');
   });
 
   it('reads JPEGs and RAFs (their embedded JPEG)', async () => {
     const j = jpeg(tiff('2026:08:15 10:00:00', '2026:07:01 06:30:00'));
-    expect(await findCaptureDate(new Blob([j]))).toBe('2026:07:01 06:30:00');
+    expect(await findCaptureDate(new Blob([j as BlobPart]))).toBe('2026:07:01 06:30:00');
     const header = new Uint8Array(100);
     header.set(text('FUJIFILMCCD-RAW 0201'));
     new DataView(header.buffer).setUint32(84, 100);
-    expect(await findCaptureDate(new Blob([header, j]))).toBe('2026:07:01 06:30:00');
+    expect(await findCaptureDate(new Blob([header, j] as BlobPart[]))).toBe('2026:07:01 06:30:00');
   });
 
   it('reads CR3: CMT2, else CMT1', async () => {

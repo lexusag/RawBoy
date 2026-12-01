@@ -98,7 +98,7 @@ export class TiffWriter {
 
   private flushStrip() {
     const data = this.lzw.encode(this.strip, this.stripFill);
-    this.parts.push(data);
+    this.parts.push(data as BlobPart);
     this.stripSizes.push(data.length);
     this.stripFill = 0;
   }

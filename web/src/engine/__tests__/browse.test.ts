@@ -90,7 +90,7 @@ describe('Embedded previews', () => {
       ],
       [preview, thumb, sensor],
     );
-    const p = await findEmbeddedPreview(new Blob([file]));
+    const p = await findEmbeddedPreview(new Blob([file as BlobPart]));
     expect(p).not.toBeNull();
     expect([p!.width, p!.height]).toEqual([6000, 4000]);
     expect(await bytes(p!.jpeg)).toEqual(preview);
@@ -103,7 +103,7 @@ describe('Embedded previews', () => {
       [preview],
       [[[259, 3, [7]], [273, 4, [-1]], [279, 4, [preview.length]]]],
     );
-    const p = await findEmbeddedPreview(new Blob([file]));
+    const p = await findEmbeddedPreview(new Blob([file as BlobPart]));
     expect([p!.width, p!.height]).toEqual([3000, 2000]);
     const out = await bytes(p!.jpeg);
     expect(out.length).toBe(preview.length + 36);
@@ -114,7 +114,7 @@ describe('Embedded previews', () => {
   it("keeps the JPEG's own orientation", async () => {
     const preview = jpeg(3000, 2000, 0xc0, exifApp1(8));
     const file = tiff([[[274, 3, [6]], [513, 4, [-1]], [514, 4, [preview.length]]]], [preview]);
-    const p = await findEmbeddedPreview(new Blob([file]));
+    const p = await findEmbeddedPreview(new Blob([file as BlobPart]));
     expect(await bytes(p!.jpeg)).toEqual(preview);
   });
 
@@ -122,7 +122,7 @@ describe('Embedded previews', () => {
     const preview = jpeg(1920, 1080);
     const file = tiff([[[0x2e, 7, [-1, preview.length]]]], [preview]);
     file.set([0x49, 0x49, 0x55, 0x00]);
-    const p = await findEmbeddedPreview(new Blob([file]));
+    const p = await findEmbeddedPreview(new Blob([file as BlobPart]));
     expect([p!.width, p!.height]).toEqual([1920, 1080]);
   });
 
@@ -133,7 +133,7 @@ describe('Embedded previews', () => {
     new DataView(file.buffer).setUint32(84, 200);
     new DataView(file.buffer).setUint32(88, preview.length);
     file.set(preview, 200);
-    const p = await findEmbeddedPreview(new Blob([file]));
+    const p = await findEmbeddedPreview(new Blob([file as BlobPart]));
     expect([p!.width, p!.height]).toEqual([1920, 1280]);
   });
 
@@ -172,7 +172,7 @@ describe('Embedded previews', () => {
     };
     const head = build(0).reduce((s, b) => s + b.length, 0);
     const parts = build(head);
-    const file = new Blob([...parts, full]);
+    const file = new Blob([...parts, full] as BlobPart[]);
     const p = await findEmbeddedPreview(file);
     expect([p!.width, p!.height]).toEqual([6000, 4000]);
     expect(tiffOrientation((await bytes(p!.jpeg)).subarray(12))).toBe(8);
@@ -243,7 +243,7 @@ describe('Embedded previews', () => {
     expect(forViewer!.pieces).toEqual([{ offset: fullAt, length: 300 }, { offset: fullAt + 300, length: 200 }]);
     // A JPEG preview at least as big wins.
     const withJpeg = tiff([[[513, 4, [-1]], [514, 4, [jpeg(1024, 683).length]], [330, 4, [-1000]]]], [jpeg(1024, 683), small], [jxlIfd(1024, 683, 683, -2, small.length)]);
-    expect(await findJxlPreview(new Blob([withJpeg]), 400)).toBeNull();
+    expect(await findJxlPreview(new Blob([withJpeg as BlobPart]), 400)).toBeNull();
     expect(await findJxlPreview(new Blob([new Uint8Array(1000)]), 400)).toBeNull();
   });
 
@@ -510,7 +510,7 @@ describe('Rating a selection', () => {
   it('returns embedded preview when forceReal is false, and skips embedded when forceReal is true', async () => {
     const preview = jpeg(3000, 2000);
     const data = tiff([[[274, 3, [1]], [513, 4, [-1]], [514, 4, [preview.length]]]], [preview]);
-    const file = new File([data], 'test.cr2');
+    const file = new File([data as BlobPart], 'test.cr2');
 
     const embedded = await viewImageOf(file, false);
     expect(embedded.source).toBe('embedded');

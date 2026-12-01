@@ -53,7 +53,7 @@ function tiff(ifds: Entry[][], blobs: Uint8Array[]): Uint8Array {
 function mockRawFile(name = 'sample.dng'): File {
   const preview = jpeg(256, 171);
   const rawBytes = tiff([[[513, 4, [-1]], [514, 4, [preview.length]]]], [preview]);
-  return new File([rawBytes], name, { type: 'image/x-adobe-dng' });
+  return new File([rawBytes as BlobPart], name, { type: 'image/x-adobe-dng' });
 }
 
 describe('ItemThumbnail', () => {

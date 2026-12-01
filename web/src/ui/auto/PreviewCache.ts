@@ -59,7 +59,7 @@ export class PreviewCache {
       try {
         const w = await (await dir.getFileHandle(name, { create: true })).createWritable();
         await w.write(header);
-        await w.write(image.pixels);
+        await w.write(image.pixels as Uint16Array<ArrayBuffer>);
         await w.close();
       } catch {
         await dir.removeEntry(name).catch(() => undefined); // storage full or similar: this photo isn't cached

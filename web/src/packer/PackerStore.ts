@@ -342,7 +342,7 @@ export class PackerStore {
         try {
           const bytes = await item.file.arrayBuffer();
           const { dng, info } = await worker.call<{ dng: Uint8Array; info: PackInfo }>({ op: 'pack', bytes, options }, [bytes]);
-          const blob = new Blob([dng], { type: 'image/x-adobe-dng' });
+          const blob = new Blob([dng as BlobPart], { type: 'image/x-adobe-dng' });
           const suffix = settings.nameSuffix ? settingsSuffix(settings) : '';
           let name = outputName(item.file.name, 0, suffix);
           if (folder) name = await folder.write((c) => outputName(item.file.name, c, suffix), blob);

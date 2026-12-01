@@ -268,11 +268,11 @@ describe('PackerStore', () => {
     const store = new PackerStore();
     // f1 was modified later (12:00) but shot earlier in EXIF (07:00)
     const f1Bytes = tiffBytes('2026:10:01 12:00:00', '2026:10:01 07:00:00');
-    const f1 = new File([f1Bytes], 'B.dng', { lastModified: new Date(2026, 9, 1, 12, 0, 0).getTime() });
+    const f1 = new File([f1Bytes as BlobPart], 'B.dng', { lastModified: new Date(2026, 9, 1, 12, 0, 0).getTime() });
 
     // f2 was modified earlier (10:00) and shot at 10:00 in EXIF
     const f2Bytes = tiffBytes('2026:10:01 10:00:00', '2026:10:01 10:00:00');
-    const f2 = new File([f2Bytes], 'A.dng', { lastModified: new Date(2026, 9, 1, 10, 0, 0).getTime() });
+    const f2 = new File([f2Bytes as BlobPart], 'A.dng', { lastModified: new Date(2026, 9, 1, 10, 0, 0).getTime() });
 
     store.add([f1, f2]);
 
