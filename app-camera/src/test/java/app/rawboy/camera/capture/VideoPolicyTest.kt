@@ -108,6 +108,17 @@ class VideoPolicyTest {
         assertNotNull(critical.stopReason)
         assertTrue(critical.stopReason!!.contains("hot"))
 
+        // A forecast past critical while the phone itself only says MODERATE warns but keeps recording.
+        val hotForecast = ThermalLadder.evaluate(
+            thermalStatus = ThermalLadder.STATUS_MODERATE,
+            headroom10s = 1.2f,
+            batteryPct = 50,
+            charging = false,
+            freeBytes = 5L * 1024 * 1024 * 1024,
+        )
+        assertEquals("Phone is hot", hotForecast.warning)
+        assertNull(hotForecast.stopReason)
+
         val lowBatteryUnplugged = ThermalLadder.evaluate(
             thermalStatus = ThermalLadder.STATUS_NONE,
             headroom10s = 0.2f,

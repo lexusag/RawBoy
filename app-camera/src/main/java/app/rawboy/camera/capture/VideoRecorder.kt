@@ -126,7 +126,9 @@ class VideoRecorder private constructor(
     }
 
     private val samplePool = SamplePool()
-    private val muxerQueue = LinkedBlockingQueue<MuxEvent>(MUXER_QUEUE_CAPACITY)
+    // Unbounded on purpose: an encoded sample can't be dropped (a lost HEVC frame breaks the picture until the next
+    // keyframe) and [MuxEvent.Stop] must always get in, or the writer never ends and the file isn't finalised.
+    private val muxerQueue = LinkedBlockingQueue<MuxEvent>()
 
     @Volatile
     private var muxerStarted = false
@@ -215,10 +217,7 @@ class VideoRecorder private constructor(
     }
 
     private fun enqueueSample(sample: MuxEvent.Sample) {
-        if (!muxerQueue.offer(sample)) {
-            samplePool.release(sample.data)
-            Log.w(TAG, "muxer queue full ($MUXER_QUEUE_CAPACITY): dropped ${if (sample.isVideo) "video" else "audio"} sample")
-        }
+        muxerQueue.put(sample)
     }
 
     private fun runMuxer() {
@@ -464,7 +463,6 @@ class VideoRecorder private constructor(
         private const val TAG = "RawBoyVideo"
         private const val TIMEOUT_US = 10_000L
         private const val CLOCK_AGREES_NS = 1_000_000_000L
-        private const val MUXER_QUEUE_CAPACITY = 240
         private const val AUDIO_RATE = 48_000
         private const val BYTES_PER_FRAME = 4 // 16-bit stereo
 

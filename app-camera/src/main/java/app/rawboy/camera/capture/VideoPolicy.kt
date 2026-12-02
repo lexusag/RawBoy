@@ -96,7 +96,6 @@ object ThermalLadder {
     /** Thermal headroom thresholds (1.0 = point of severe throttling). */
     const val HEADROOM_MODERATE = 0.80f
     const val HEADROOM_SEVERE = 0.95f
-    const val HEADROOM_CRITICAL = 1.05f
 
     /** Battery floor (%) when unplugged before stopping cleanly to avoid losing an unfinalized MP4. */
     const val MIN_BATTERY_PCT = 5
@@ -134,7 +133,9 @@ object ThermalLadder {
         if (batteryPct in 1..MIN_BATTERY_PCT && !charging) {
             return Action(screenStride = 3, dimScreen = true, stopReason = "Low battery: recording stopped")
         }
-        if (thermalStatus >= STATUS_CRITICAL || (headroomValid && headroom10s >= HEADROOM_CRITICAL)) {
+        // Only the phone's own CRITICAL status stops a take: the 10 s headroom forecast swings with load and would cut
+        // long takes the phone could have finished. A forecast past critical sheds preview work and warns instead.
+        if (thermalStatus >= STATUS_CRITICAL) {
             return Action(screenStride = 3, dimScreen = true, stopReason = "Phone is too hot: recording stopped")
         }
         if (thermalStatus >= STATUS_SEVERE || (headroomValid && headroom10s >= HEADROOM_SEVERE)) {
