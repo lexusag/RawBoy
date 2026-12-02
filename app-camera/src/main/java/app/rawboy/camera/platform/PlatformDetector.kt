@@ -8,7 +8,7 @@ import android.os.Build
  *
  * Strings behind the rules (see [chipOf]): OnePlus 11 measured (2026-11-15: SOC "QTI" / "SM8550", HARDWARE "qcom",
  * BOARD "kalama"); Pixel from AOSP's gs101 device config (`ro.soc.manufacturer=Google`, `ro.soc.model=Tensor`; a
- * Pixel 8 Pro reports "Tensor G3"); MediaTek and Exynos from public property dumps, unchecked on a phone.
+ * Pixel 8 Pro reports "Tensor G3"); Pixel 2 measured (2026-12-02: Android 11, HARDWARE and BOARD "walleye"); MediaTek and Exynos from public property dumps, unchecked on a phone.
  */
 object PlatformDetector {
     /** This phone, its Build strings as reported (empty when missing). */
@@ -52,7 +52,7 @@ object PlatformDetector {
         // Tensor phones launched on API 31, so they always report a SoC manufacturer and need no rule here.
         val hw = hardware.trim().lowercase()
         return when {
-            hw == "qcom" -> ChipVendor.QUALCOMM
+            hw == "qcom" || hw in SNAPDRAGON_PIXELS -> ChipVendor.QUALCOMM
             MEDIATEK_HARDWARE.matches(hw) -> ChipVendor.MEDIATEK
             hw.startsWith("exynos") || EXYNOS_HARDWARE.matches(hw) -> ChipVendor.EXYNOS
             else -> ChipVendor.UNKNOWN
@@ -64,6 +64,20 @@ object PlatformDetector {
         "chip $chip (soc \"$socManufacturer\" / \"$socModel\", hardware \"$hardware\", board \"$board\"), " +
             "manufacturer \"$manufacturer\", brand \"$brand\", model \"$model\", device \"$device\", sdk $sdk"
     }
+
+    /**
+     * Pixels before Tensor (1 to 5a, all Snapdragon) report their device codename as the hardware name, not "qcom"
+     * (Pixel 2, Android 11: HARDWARE "walleye", measured 2026-12-02). Up to Android 11 they have no SoC fields.
+     */
+    private val SNAPDRAGON_PIXELS = setOf(
+        "sailfish", "marlin", // Pixel, Pixel XL (MSM8996)
+        "walleye", "taimen", // Pixel 2, 2 XL (MSM8998)
+        "blueline", "crosshatch", // Pixel 3, 3 XL (SDM845)
+        "sargo", "bonito", // Pixel 3a, 3a XL (SDM670)
+        "flame", "coral", // Pixel 4, 4 XL (SM8150)
+        "sunfish", // Pixel 4a (SM7150)
+        "bramble", "redfin", "barbet", // Pixel 4a 5G, 5, 5a (SM7250)
+    )
 
     /** MediaTek's hardware names: "mt6765", "mt6893". */
     private val MEDIATEK_HARDWARE = Regex("mt\\d{4}.*")

@@ -1,6 +1,7 @@
 package app.rawboy.camera.platform
 
 import app.rawboy.camera.platform.generic.neutralPlatform
+import app.rawboy.camera.platform.oem.google.pixel2Layer
 import app.rawboy.camera.platform.oem.oneplus.cph2447Layer
 import app.rawboy.camera.platform.oem.oneplus.onePlusLayer
 import app.rawboy.camera.platform.oem.samsung.samsungLayer
@@ -18,6 +19,7 @@ object PlatformRegistry {
         smF966Layer,
         onePlusLayer,
         cph2447Layer,
+        pixel2Layer,
     )
 
     /** The profile for [phone]: the neutral one, then each matching layer by [LayerLevel] (list order within one). */

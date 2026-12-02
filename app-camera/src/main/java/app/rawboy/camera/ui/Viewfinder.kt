@@ -10,6 +10,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -100,7 +101,11 @@ fun Viewfinder(
         }
 
         AndroidView(
-            modifier = modifier,
+            // Up to Android 11 a SurfaceView under the window punches its hole with drawColor(CLEAR), which clears the
+            // whole clip it is drawn in: unclipped, that wiped everything Compose drew before the viewfinder (the
+            // top bar on a Pixel 2, Android 11: invisible, its buttons still working). Android 12+ punches only the
+            // view's own rectangle, so this changes nothing there.
+            modifier = modifier.clipToBounds(),
             factory = { context ->
                 GLSurfaceView(context).apply {
                     setEGLContextClientVersion(3)
