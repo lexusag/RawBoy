@@ -23,11 +23,14 @@ public struct SkinMask: @unchecked Sendable {
     public let face: [Float]?
     /** What Portrait retouch needs of each face found (FaceShape); empty if the segmenter has no landmarks. */
     public let faces: [FaceShape]
+    /** Raw MediaPipe 478-point meshes (flat x, y pairs in image fractions), when detected; PortraitRetouch prefers these for Web parity. */
+    public let meshes: [[Float]]
 
     public init(width: Int, height: Int, data: [Float], sigmaPx: Float, hasSkin: Bool, faceDiameterPx: Float,
-                face: [Float]? = nil, faces: [FaceShape] = []) {
+                face: [Float]? = nil, faces: [FaceShape] = [], meshes: [[Float]] = []) {
         self.face = face
         self.faces = faces
+        self.meshes = meshes
         self.width = width
         self.height = height
         self.data = data
@@ -153,7 +156,7 @@ public enum SkinSegmenter {
 
         // Detect 478-point face meshes for anatomical Portrait retouch regions, optional 512x512 face parsing,
         // and cutting eyes, brows, lips and nostrils out of the mask.
-        let (faceShapes, crops, softKeep) = detectFacialFeatures(mpImage, w, h)
+        let (faceShapes, faceMeshes, crops, softKeep) = detectFacialFeatures(mpImage, w, h)
         let tLandmarks = Date()
 
         // Optional 512x512 Core ML semantic face parser (when FaceParsing.mlmodelc is bundled).
@@ -182,19 +185,22 @@ public enum SkinSegmenter {
         let faceDiameter = faceArea > 4 ? 2 * (faceArea / .pi).squareRoot() * scale : 0
         let sigma = faceArea > 4 ? min(max(0.012 * faceDiameter, 3), 40) : min(max(0.002 * longEdge, 3), 40)
         return SkinMask(width: w, height: h, data: refined, sigmaPx: Float(sigma),
-                        hasSkin: hasSkin, faceDiameterPx: Float(faceDiameter), face: face, faces: faceShapes)
+                        hasSkin: hasSkin, faceDiameterPx: Float(faceDiameter), face: face, faces: faceShapes,
+                        meshes: faceMeshes)
     }
 
     /**
-     * Finds 478-point face meshes for Portrait retouch regions ([FaceShape]), crop boxes for optional
+     * Finds 478-point face meshes for Portrait retouch regions ([FaceShape] and raw meshes), crop boxes for optional
      * [FaceParser.refineFaces], and a soft exclusion map zeroing eyes, brows, lips and nostrils.
      */
-    private static func detectFacialFeatures(_ image: MPImage, _ w: Int, _ h: Int) -> ([FaceShape], [FaceParser.CropBox], [Float]?) {
-        guard let faces = try? getLandmarker().detect(image: image).faceLandmarks else { return ([], [], nil) }
+    private static func detectFacialFeatures(_ image: MPImage, _ w: Int, _ h: Int)
+        -> ([FaceShape], [[Float]], [FaceParser.CropBox], [Float]?) {
+        guard let faces = try? getLandmarker().detect(image: image).faceLandmarks else { return ([], [], [], nil) }
         logger.debug("Face landmarker: \(faces.count) face(s); protecting eyes, brows, lips, nostrils")
-        if faces.isEmpty { return ([], [], nil) }
+        if faces.isEmpty { return ([], [], [], nil) }
         var keep = [Float](repeating: 1, count: w * h)
         var shapes: [FaceShape] = []
+        var meshes: [[Float]] = []
         var crops: [FaceParser.CropBox] = []
         for face in faces {
             var mesh = [Float]()
@@ -209,6 +215,7 @@ public enum SkinSegmenter {
                 minY = min(minY, lm.y)
                 maxY = max(maxY, lm.y)
             }
+            meshes.append(mesh)
             if let shape = FaceShape(mesh: mesh) { shapes.append(shape) }
             if let crop = FaceParser.cropBox(minX: minX, minY: minY, maxX: maxX, maxY: maxY, width: w, height: h) {
                 crops.append(crop)
@@ -226,7 +233,7 @@ public enum SkinSegmenter {
             }
         }
         // Soften the cut so smoothing fades out instead of stopping at a hard line.
-        return (shapes, crops, Filters.box(keep, w, h, 1))
+        return (shapes, meshes, crops, Filters.box(keep, w, h, 1))
     }
 
     /** Sets [keep] to 0 inside the convex hull of the points. */

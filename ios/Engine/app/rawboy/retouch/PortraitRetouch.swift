@@ -154,9 +154,15 @@ public enum PortraitRetouch {
      */
     public static func analyze(_ preview: PreviewImage, _ skin: SkinMask) -> PortraitBasis? {
         guard skin.hasSkin else { return nil }
+        // MediaPipe's own 478-point meshes when the segmenter kept them (web's maths exactly), else the FaceShapes.
+        let meshes = skin.meshes.filter { $0.count >= 478 * 2 }
         var fwPreview: Float = 0
-        for f in skin.faces {
-            fwPreview = max(fwPreview, faceExtentPx(f, Float(preview.width), Float(preview.height)))
+        if !meshes.isEmpty {
+            for m in meshes { fwPreview = max(fwPreview, meshExtentPx(m, Float(preview.width), Float(preview.height))) }
+        } else {
+            for f in skin.faces {
+                fwPreview = max(fwPreview, faceExtentPx(f, Float(preview.width), Float(preview.height)))
+            }
         }
         if fwPreview <= 0 { fwPreview = skin.faceDiameterPx * Float(preview.width) / Float(preview.fullWidth) }
         guard fwPreview > 8 else { return nil }
@@ -221,13 +227,23 @@ public enum PortraitRetouch {
         // Per-face head-roll-aware anatomical masks.
         var underEye = [Float](repeating: 0, count: n)
         var lines = [Float](repeating: 0, count: n)
-        for f in skin.faces {
-            func pt(_ p: FaceShape.Point) -> (Float, Float) {
-                (p.x * Float(fullW) - Float(x0), p.y * Float(fullH) - Float(y0))
+        for mesh in meshes {
+            func pt(_ i: Int) -> (Float, Float) {
+                (mesh[i * 2] * Float(fullW) - Float(x0), mesh[i * 2 + 1] * Float(fullH) - Float(y0))
             }
-            let frame = faceFrame(f, pt, faceExtentPx(f, Float(fullW), Float(fullH)))
-            maxInto(&underEye, underEyeMaskRotated(f, pt, frame, w, h))
-            maxInto(&lines, linesMaskRotated(f, pt, frame, w, h))
+            let frame = meshFrame(pt, meshExtentPx(mesh, Float(fullW), Float(fullH)))
+            maxInto(&underEye, meshUnderEyeMask(pt, frame, w, h))
+            maxInto(&lines, meshLinesMask(pt, frame, w, h))
+        }
+        if meshes.isEmpty {
+            for f in skin.faces {
+                func pt(_ p: FaceShape.Point) -> (Float, Float) {
+                    (p.x * Float(fullW) - Float(x0), p.y * Float(fullH) - Float(y0))
+                }
+                let frame = faceFrame(f, pt, faceExtentPx(f, Float(fullW), Float(fullH)))
+                maxInto(&underEye, underEyeMaskRotated(f, pt, frame, w, h))
+                maxInto(&lines, linesMaskRotated(f, pt, frame, w, h))
+            }
         }
 
         // Protection mask: preserve sharp dark moles and non-skin-hue tattoo ink.
@@ -524,6 +540,107 @@ public enum PortraitRetouch {
         fillCapsule(&m, w, h,
                     (mL.0 - dx * 0.045 * fw, mL.1 - dy * 0.045 * fw),
                     (mL.0 + dx * 0.045 * fw, mL.1 + dy * 0.045 * fw), 0.045 * fw)
+        return gauss(m, w, h, 0.026 * fw)
+    }
+
+    // The same regions from MediaPipe's full mesh: a line-for-line port of web's PortraitRetouch.ts (faceExtentPx,
+    // faceFrameFromMesh, underEyeMaskRotated, linesMaskRotated), so iOS matches Web & Android (PortraitRetouchParityTests).
+
+    private static let rightLowerLid = [33, 7, 163, 144, 145, 153, 154, 155, 133]
+    private static let leftLowerLid = [263, 249, 390, 373, 374, 380, 381, 382, 362]
+
+    /** Face width in pixels of a [w] x [h] image: cheekbone to cheekbone, the mesh's width, or 3/4 of its height. */
+    private static func meshExtentPx(_ f: [Float], _ w: Float, _ h: Float) -> Float {
+        let dCheek = hypot((f[454 * 2] - f[234 * 2]) * w, (f[454 * 2 + 1] - f[234 * 2 + 1]) * h)
+        var minX = Float.infinity, maxX = -Float.infinity
+        var minY = Float.infinity, maxY = -Float.infinity
+        var i = 0
+        while i + 1 < f.count {
+            minX = min(minX, f[i] * w)
+            maxX = max(maxX, f[i] * w)
+            minY = min(minY, f[i + 1] * h)
+            maxY = max(maxY, f[i + 1] * h)
+            i += 2
+        }
+        return max(dCheek, max(maxX - minX, (maxY - minY) * 0.75))
+    }
+
+    private static func meshFrame(_ pt: (Int) -> (Float, Float), _ fw: Float) -> FaceFrame {
+        let rOuter = pt(33)
+        let lOuter = pt(263)
+        let ex = lOuter.0 - rOuter.0
+        let ey = lOuter.1 - rOuter.1
+        let eLen = hypot(ex, ey)
+        let rx: Float = eLen > 1e-3 ? ex / eLen : 1
+        let ry: Float = eLen > 1e-3 ? ey / eLen : 0
+        var dx = -ry
+        var dy = rx
+        let glab = pt(9)
+        let chin = pt(152)
+        if (chin.0 - glab.0) * dx + (chin.1 - glab.1) * dy < 0 {
+            dx = -dx
+            dy = -dy
+        }
+        return FaceFrame(rx: rx, ry: ry, dx: dx, dy: dy, fw: fw)
+    }
+
+    private static func meshUnderEyeMask(_ pt: (Int) -> (Float, Float), _ frame: FaceFrame, _ w: Int, _ h: Int) -> [Float] {
+        var m = [Float](repeating: 0, count: w * h)
+        let depth: Float = 0.11
+        let fw = frame.fw
+        for lid in [rightLowerLid, leftLowerLid] {
+            let pts = lid.map(pt)
+            let cx = pts.reduce(0) { $0 + $1.0 } / Float(pts.count)
+            let cy = pts.reduce(0) { $0 + $1.1 } / Float(pts.count)
+            let top = pts.map { ($0.0 + frame.dx * 0.032 * fw, $0.1 + frame.dy * 0.032 * fw) }
+            let bottom = pts.map {
+                (cx + ($0.0 - cx) * 1.15 + frame.dx * (depth + 0.03) * fw,
+                 cy + ($0.1 - cy) * 1.15 + frame.dy * (depth + 0.03) * fw)
+            }.reversed()
+            fillPolygon(&m, w, h, top + bottom)
+        }
+        return gauss(m, w, h, 0.02 * fw)
+    }
+
+    private static func meshLinesMask(_ pt: (Int) -> (Float, Float), _ frame: FaceFrame, _ w: Int, _ h: Int) -> [Float] {
+        var m = [Float](repeating: 0, count: w * h)
+        let rx = frame.rx, ry = frame.ry, dx = frame.dx, dy = frame.dy, fw = frame.fw
+        func mid(_ a: Int, _ b: Int) -> (Float, Float) {
+            let pa = pt(a), pb = pt(b)
+            return ((pa.0 + pb.0) / 2, (pa.1 + pb.1) / 2)
+        }
+        func toward(_ a: Int, _ b: Int, _ t: Float) -> (Float, Float) {
+            let pa = pt(a), pb = pt(b)
+            return (pa.0 + (pb.0 - pa.0) * t, pa.1 + (pb.1 - pa.1) * t)
+        }
+        // Glabella (between the brows)
+        fillCircle(&m, w, h, mid(9, 8), 0.075 * fw)
+        // Forehead: a capsule above the brows along the face's right vector
+        let fh = toward(151, 9, -0.25)
+        fillCapsule(&m, w, h,
+                    (fh.0 - rx * 0.22 * fw, fh.1 - ry * 0.22 * fw),
+                    (fh.0 + rx * 0.22 * fw, fh.1 + ry * 0.22 * fw), 0.085 * fw)
+        // Nasolabial folds: nose wing to mouth corner
+        fillCapsule(&m, w, h, pt(205), pt(216), 0.048 * fw)
+        fillCapsule(&m, w, h, pt(425), pt(436), 0.048 * fw)
+        // Crow's feet: outward from the outer eye corners
+        let rOut = pt(33)
+        let lOut = pt(263)
+        fillCapsule(&m, w, h,
+                    (rOut.0 - rx * 0.03 * fw, rOut.1 - ry * 0.03 * fw),
+                    (rOut.0 - rx * 0.11 * fw, rOut.1 - ry * 0.11 * fw), 0.042 * fw)
+        fillCapsule(&m, w, h,
+                    (lOut.0 + rx * 0.03 * fw, lOut.1 + ry * 0.03 * fw),
+                    (lOut.0 + rx * 0.11 * fw, lOut.1 + ry * 0.11 * fw), 0.042 * fw)
+        // Marionette lines: down from the mouth corners
+        let mR = pt(57)
+        let mL = pt(287)
+        fillCapsule(&m, w, h,
+                    (mR.0 + dx * 0.02 * fw, mR.1 + dy * 0.02 * fw),
+                    (mR.0 + dx * 0.11 * fw, mR.1 + dy * 0.11 * fw), 0.045 * fw)
+        fillCapsule(&m, w, h,
+                    (mL.0 + dx * 0.02 * fw, mL.1 + dy * 0.02 * fw),
+                    (mL.0 + dx * 0.11 * fw, mL.1 + dy * 0.11 * fw), 0.045 * fw)
         return gauss(m, w, h, 0.026 * fw)
     }
 
