@@ -126,12 +126,19 @@ fun Modifier.turned(turns: Int): Modifier {
  * on top, then the [viewfinder] in the height the others leave, [controls] and [shutter] under it. Landscape: [bar]
  * a column at the left edge, the viewfinder, [controls] a [controlsWidth] column and [shutter] a column at the right
  * edge, where the right thumb is.
+ *
+ * Short portrait screens (a 16:9 phone such as the Pixel 2): stacked, a picture of [viewfinderAspect] (width / height
+ * as the portrait screen shows it) would be narrower than [COMPACT_PICTURE_SHARE] of the screen, so the viewfinder
+ * takes all the height above [shutter] and [bar] and [controls] lie over its top and bottom. [onOverlap] gets how many
+ * pixels of the picture they cover (top, bottom; 0, 0 when stacked), for the viewfinder's own badges to keep clear.
  */
 @Composable
 fun CameraLayout(
     landscape: Boolean,
     controlsWidth: Dp,
     modifier: Modifier = Modifier,
+    viewfinderAspect: Float = 0f,
+    onOverlap: (top: Int, bottom: Int) -> Unit = { _, _ -> },
     bar: @Composable () -> Unit,
     viewfinder: @Composable () -> Unit,
     controls: @Composable () -> Unit,
@@ -154,8 +161,10 @@ fun CameraLayout(
             val right = (shP?.width ?: 0) + (ctlP?.width ?: 0)
             val vfP = vfM?.measure(Constraints.fixed((w - left - right).coerceAtLeast(0), h))
             layout(w, h) {
-                barP?.place(0, 0)
+                onOverlap(0, 0)
+                // The viewfinder first, so nothing drawn before it can be wiped by its hole (see Viewfinder).
                 vfP?.place(left, 0)
+                barP?.place(0, 0)
                 ctlP?.place(w - right, 0)
                 shP?.place(w - (shP.width), 0)
             }
@@ -165,17 +174,48 @@ fun CameraLayout(
             val shP = shM?.measure(row.copy(maxHeight = (h - (barP?.height ?: 0)).coerceAtLeast(0)))
             val top = barP?.height ?: 0
             val ctlP = ctlM?.measure(row.copy(maxHeight = (h - top - (shP?.height ?: 0)).coerceAtLeast(0)))
-            val bottom = (ctlP?.height ?: 0) + (shP?.height ?: 0)
-            val vfP = vfM?.measure(Constraints.fixed(w, (h - top - bottom).coerceAtLeast(0)))
-            layout(w, h) {
-                barP?.place(0, 0)
-                vfP?.place(0, top)
-                ctlP?.place(0, h - bottom)
-                shP?.place(0, h - (shP.height))
+            val shH = shP?.height ?: 0
+            val ctlH = ctlP?.height ?: 0
+            val bottom = ctlH + shH
+            val stackedH = (h - top - bottom).coerceAtLeast(0)
+            val compact = viewfinderAspect > 0f && stackedH * viewfinderAspect < w * COMPACT_PICTURE_SHARE
+            if (!compact) {
+                val vfP = vfM?.measure(Constraints.fixed(w, stackedH))
+                layout(w, h) {
+                    onOverlap(0, 0)
+                    vfP?.place(0, top)
+                    barP?.place(0, 0)
+                    ctlP?.place(0, h - bottom)
+                    shP?.place(0, h - shH)
+                }
+            } else {
+                // The viewfinder from the top to the shutter row, the picture centred in it as usual.
+                val slotH = (h - shH).coerceAtLeast(0)
+                val vfP = vfM?.measure(Constraints.fixed(w, slotH))
+                val pictureH = min(slotH.toFloat(), w / viewfinderAspect)
+                val pictureTop = (slotH - pictureH) / 2
+                val pictureBottom = pictureTop + pictureH
+                val coveredTop = (top - pictureTop).roundToInt().coerceAtLeast(0)
+                val coveredBottom = (pictureBottom - (slotH - ctlH)).roundToInt().coerceAtLeast(0)
+                layout(w, h) {
+                    onOverlap(coveredTop, coveredBottom)
+                    // The viewfinder first: the bar and the controls draw over it.
+                    vfP?.place(0, 0)
+                    barP?.place(0, 0)
+                    ctlP?.place(0, slotH - ctlH)
+                    shP?.place(0, h - shH)
+                }
             }
         }
     }
 }
+
+/**
+ * Portrait: below this share of the screen's width, the stacked viewfinder is too narrow and [CameraLayout] lays the
+ * bar and controls over it instead (Pixel 2, 411 x 659 dp: the picture was 266 dp wide, 64%; now 395 dp). Phones of
+ * 19.5:9 and taller stay stacked (the Pixel 9 Pro's picture is the full width).
+ */
+const val COMPACT_PICTURE_SHARE = 0.9f
 
 /**
  * A tall slider for the thumb: dragging moves the value by the distance dragged (it doesn't jump to where the finger

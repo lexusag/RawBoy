@@ -223,8 +223,27 @@ or held on the OnePlus 11 too; a phone that breaks one needs a field.
 | OnePlus 11 (CPH2447) | Snapdragon 8 Gen 2 (SM8550) | `neutral+qualcomm+oneplus+cph2447` | Measured and accepted 2026-11-18 (Android 16, `CPH2447_16.0.5.1301(EX01)`) |
 | Samsung (Galaxy S25: Snapdragon; Galaxy Tab S11 Ultra: MediaTek) | any | S25 `neutral+qualcomm+samsung`, Tab `neutral+samsung` | Pinned to what they did before profiles (extra black, preview colour path, low develop priority, +25 look); not measured since |
 | Galaxy Z Fold7 (SM-F966*) | Snapdragon 8 Elite (SM8750) | `neutral+qualcomm+samsung+sm-f966` | First tuning zip 2026-11-28 (one SM-F966B): preview curve at even points, no extra +25 look, own calibration. Unconfirmed on the phone: needs a second tuning zip |
-| Pixels before the Pixel 6 | Snapdragon | `neutral+qualcomm` | Got the Pixel 9 Pro's numbers before profiles, the neutral profile + Qualcomm now; not measured |
+| Pixel 2, 2 XL (walleye, taimen) | Snapdragon 835 (MSM8998) | `neutral+qualcomm+pixel-2` | First tuning zip 2026-12-02 (one Pixel 2, Android 11): preview curve at even points, own calibration. Unconfirmed on the phone: needs a second tuning zip |
+| Other Pixels before the Pixel 6 | Snapdragon | `neutral+qualcomm` | Got the Pixel 9 Pro's numbers before profiles, the neutral profile + Qualcomm now (recognised by their hardware codename on Android 11 and older, which have no SoC fields); not measured |
 | Any other phone | — | `neutral` (+ `qualcomm` on Snapdragon) | Neutral profile: preview taken as sRGB, no extra black. Viewfinder calibration learned before profiles settles again over a few shots per lens |
+
+### Pixel 2 (walleye, taimen)
+
+First data 2026-12-02: one Pixel 2's device report and tuning zip (Android 11, 10 shots: 7 back camera under tungsten,
+merged and single; 3 selfies). The model layer is `oem/google/Pixel2.kt` (numbers in its KDoc).
+
+- **Chip:** Android 11 has no `SOC_*` fields and the Pixel 2 reports HARDWARE "walleye", not "qcom", so it got the
+  neutral profile alone: shots developed at low GPU priority and starved behind the viewfinder (8-28 s, once 275 s).
+  `PlatformDetector` now knows the Snapdragon Pixels' codenames (Pixel 1 to 5a), so they get the Qualcomm layer.
+- **Cameras:** back W (camera 0, 27 mm, RAW 4032x3032), selfie (1, 25 mm, 3280x2464, fixed focus); black 64 of 1023,
+  `maxCurvePoints` 64 (we sent 65), boost range 100..3200, Adreno 540, hardware HEVC and AVC encoders.
+- **Preview tone:** log-log slope of viewfinder on raw 1.72-2.10 (vf/raw 0.26 at -2 EV to 3.4 at +1), blue at a third
+  of the raw's under tungsten, the selfie viewfinder's key 100x below its raw's (scale learned to the clamp, 32): the
+  OnePlus 11's and Fold7's symptom, `curveAtEvenPoints`. Three Qualcomm HALs out of three now read the points as even.
+- **Calibration:** own slot (`pixel-2`): what the phone learned under the old curve is wrong.
+- **Not decided yet:** colour path (sRGB, neutral), extra black (frames 63.1-64.0 against a static 64), noise scales,
+  flash, video. The viewfinder ran at 13-17 fps (the camera's pace: the GL thread took 3 ms a frame), 5 fps while a
+  shot developed at low priority.
 
 ### Galaxy Z Fold7 (SM-F966*)
 

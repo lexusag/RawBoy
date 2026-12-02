@@ -165,8 +165,8 @@ shows them.
 - **Phones:** tuned on the **Pixel 9 Pro** (Google Tensor; other Tensor Pixels get the same values) and measured on
   the **OnePlus 11** (all its features checked, with the limits below). **Samsung** phones keep exactly what they did
   before phones were told apart (the Pixel's preview colour path and extra black plus the +25 look), unchecked since;
-  the **Galaxy Z Fold7** has a layer of its own from a first tuning zip (even-point preview curve, no +25 look, own calibration; unconfirmed on the phone).
-  Every other phone, Pixels before the Pixel 6 included, gets the neutral profile (Snapdragon phones also the normal
+  the **Galaxy Z Fold7** has a layer of its own from a first tuning zip (even-point preview curve, no +25 look, own calibration; unconfirmed on the phone). So does the **Pixel 2** (even-point preview curve, own calibration, normal develop priority; unconfirmed on the phone). On short 16:9 screens such as the Pixel 2's, the top buttons and the look row with its sliders lie over the viewfinder (on a dark band), which then takes nearly the full width.
+  Every other phone, the other Pixels before the Pixel 6 included, gets the neutral profile (Snapdragon phones also the normal
   develop priority): photos, video and the viewfinder work wherever the camera offers RAW, but the viewfinder may differ
   from the photo until each lens has learned its calibration over a few shots, and nobody has checked those phones.
 - **Known limits on the OnePlus 11:** no telephoto (it is a system-only camera) and no full-resolution RAW (binned only,

@@ -38,6 +38,9 @@ class PlatformDetectorTest {
             assertEquals(ChipVendor.UNKNOWN, chip(soc, "kirin980"))
             // No hardware rule for Tensor: it launched on API 31, which always reports the SoC.
             assertEquals(ChipVendor.UNKNOWN, chip(soc, "gs101"))
+            // Snapdragon Pixels name their hardware after the device (Pixel 2 measured: "walleye").
+            assertEquals(ChipVendor.QUALCOMM, chip(soc, "walleye"))
+            assertEquals(ChipVendor.QUALCOMM, chip(soc, "Redfin"))
             // Not a hint: the board name, or "mt" without a number.
             assertEquals(ChipVendor.UNKNOWN, chip(soc, "kalama"))
             assertEquals(ChipVendor.UNKNOWN, chip(soc, "mtk"))

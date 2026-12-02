@@ -37,6 +37,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.addPathNodes
@@ -466,9 +467,18 @@ fun CameraScreen(
                 )
             }
         }
+        // Short portrait screens lay the bar and the controls over the picture (CameraLayout): how much of it they cover,
+        // for the badges over the viewfinder to keep clear of them.
+        var covered by remember { mutableStateOf(0 to 0) }
+        val layoutDensity = LocalDensity.current
+        val vfCoverTop = with(layoutDensity) { covered.first.toDp() }
+        val vfCoverBottom = with(layoutDensity) { covered.second.toDp() }
+        val overlaid = covered.first > 0 || covered.second > 0
         CameraLayout(
             landscape = landscape,
             controlsWidth = if (easy || street) EASY_LANDSCAPE_CONTROLS_WIDTH else LANDSCAPE_CONTROLS_WIDTH,
+            viewfinderAspect = if (landscape) 0f else uprightAspect.let { if (turns % 2 == 1) 1f / it else it },
+            onOverlap = { top, bottom -> covered = top to bottom },
             bar = {
                 if (landscape) {
                     Column(
@@ -480,6 +490,7 @@ fun CameraScreen(
                     Row(
                         Modifier
                             .fillMaxWidth()
+                            .then(if (overlaid) Modifier.background(Brush.verticalGradient(listOf(OVERLAY_SCRIM, Color.Transparent))) else Modifier)
                             .padding(horizontal = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -536,7 +547,7 @@ fun CameraScreen(
                     if (longExposing) {
                         LinearProgressIndicator(
                             progress = { longProgress ?: 0f },
-                            modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(16.dp),
+                            modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(bottom = vfCoverBottom).padding(16.dp),
                         )
                     }
                     // Shade what a 16:9 clip will crop off only when the camera streams 4:3 without motion data.
@@ -657,7 +668,7 @@ fun CameraScreen(
                             onSelect = vm::selectLens,
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
-                                .padding(bottom = 16.dp),
+                                .padding(bottom = 16.dp + vfCoverBottom),
                         )
                     }
                     // Subtle live exposure readout so the shooter sees shutter speed at a glance.
@@ -668,7 +679,7 @@ fun CameraScreen(
                             color = Color.White.copy(alpha = 0.85f),
                             modifier = Modifier
                                 .align(Alignment.BottomStart)
-                                .padding(start = 10.dp, bottom = 10.dp)
+                                .padding(start = 10.dp, bottom = 10.dp + vfCoverBottom)
                                 .clip(RoundedCornerShape(6.dp))
                                 .background(Color(0x88000000))
                                 .padding(horizontal = 7.dp, vertical = 3.dp),
@@ -681,7 +692,7 @@ fun CameraScreen(
                             onZoom = vm::setZoom,
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
-                                .padding(end = 8.dp, bottom = 16.dp),
+                                .padding(end = 8.dp, bottom = 16.dp + vfCoverBottom),
                         )
                     }
                     // Above the lens selector, out of the way of the focus ring and the top badges.
@@ -693,7 +704,7 @@ fun CameraScreen(
                                 onDismiss = vm::dismissQr,
                                 modifier = Modifier
                                     .align(Alignment.BottomCenter)
-                                    .padding(start = 16.dp, end = 16.dp, bottom = if (lenses.size > 1 && !landscape) 84.dp else 16.dp),
+                                    .padding(start = 16.dp, end = 16.dp, bottom = (if (lenses.size > 1 && !landscape) 84.dp else 16.dp) + vfCoverBottom),
                             )
                         }
                     }
@@ -703,7 +714,7 @@ fun CameraScreen(
                     }
                     // Top left, stacked: the histogram has the top right, and the chips are wider than they look.
                     Column(
-                        Modifier.align(Alignment.TopStart).padding(start = 8.dp, top = 4.dp),
+                        Modifier.align(Alignment.TopStart).padding(start = 8.dp, top = 4.dp + vfCoverTop),
                         horizontalAlignment = Alignment.Start,
                     ) {
                         if (focusPoint != null) {
@@ -749,6 +760,7 @@ fun CameraScreen(
                             vm,
                             Modifier
                                 .align(Alignment.TopEnd)
+                                .padding(top = vfCoverTop)
                                 .padding(8.dp)
                                 .size(width = 120.dp, height = 48.dp),
                         )
@@ -758,13 +770,17 @@ fun CameraScreen(
                         visible = stockHudVisible && !easy && !street && !stockTrayOpen && !compare && (landscape || statusText.isEmpty()),
                         enter = fadeIn(tween(120)),
                         exit = fadeOut(tween(260)),
-                        modifier = Modifier.align(Alignment.TopCenter).padding(top = 12.dp, start = 24.dp, end = 24.dp),
+                        modifier = Modifier.align(Alignment.TopCenter).padding(top = 12.dp + vfCoverTop, start = 24.dp, end = 24.dp),
                     ) {
                         StockSwitchHud(settings.look)
                     }
                     // Portrait capture/recording/merging status as a single-line pill over the viewfinder: keeping it
                     // out of the top toolbar row prevents long localized strings from wrapping vertically beside the
                     // toolbar buttons and collapsing the viewfinder height.
+                    // A narrow picture has no room for it beside the lock chips at the top left: it goes under them.
+                    val chipCount = (if (focusPoint != null) 1 else 0) + (if (!easy && !street) 1 else 0)
+                    val narrowPicture = with(density) { viewSize.width.toDp() } < NARROW_PICTURE
+                    val statusTop = 8.dp + vfCoverTop + if (narrowPicture) STATUS_UNDER_CHIP * chipCount else 0.dp
                     if (!landscape && statusText.isNotEmpty()) {
                         Text(
                             statusText,
@@ -774,7 +790,7 @@ fun CameraScreen(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier
                                 .align(Alignment.TopCenter)
-                                .padding(top = 8.dp, start = 12.dp, end = 12.dp)
+                                .padding(top = statusTop, start = 12.dp, end = 12.dp)
                                 .clip(RoundedCornerShape(16.dp))
                                 .background(Color(0xCC000000))
                                 .padding(horizontal = 12.dp, vertical = 5.dp),
@@ -789,7 +805,7 @@ fun CameraScreen(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier
                                 .align(Alignment.TopCenter)
-                                .padding(top = if (!landscape && statusText.isNotEmpty()) 40.dp else 8.dp, start = 12.dp, end = 12.dp)
+                                .padding(top = if (!landscape && statusText.isNotEmpty()) statusTop + 32.dp else 8.dp + vfCoverTop, start = 12.dp, end = 12.dp)
                                 .clip(RoundedCornerShape(16.dp))
                                 .background(Color(0xCC000000))
                                 .padding(horizontal = 12.dp, vertical = 5.dp),
@@ -800,7 +816,7 @@ fun CameraScreen(
                         visible = stockTrayOpen && !easy && !street && recordingMs == null,
                         enter = slideInVertically(tween(180)) { it } + fadeIn(tween(140)),
                         exit = slideOutVertically(tween(160)) { it } + fadeOut(tween(120)),
-                        modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
+                        modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(bottom = vfCoverBottom),
                     ) {
                         StockTray(
                             looks = looks,
@@ -818,6 +834,7 @@ fun CameraScreen(
                             style = MaterialTheme.typography.labelMedium,
                             modifier = Modifier
                                 .align(Alignment.BottomStart)
+                                .padding(bottom = vfCoverBottom)
                                 .padding(12.dp)
                                 .background(Color(0x99000000))
                                 .padding(horizontal = 8.dp, vertical = 4.dp),
@@ -827,6 +844,11 @@ fun CameraScreen(
                 }
             },
             controls = {
+                // Over the picture on short screens: a scrim keeps the sliders readable.
+                Box(
+                    if (overlaid) Modifier.background(OVERLAY_SCRIM) else Modifier,
+                    propagateMinConstraints = true,
+                ) {
                 if (street) {
                     // Street mode: Easy-mode Colour / B&W stocks plus quick Snap Focus selector (when the lens can focus).
                     val tone = @Composable { vertical: Boolean ->
@@ -952,6 +974,7 @@ fun CameraScreen(
                             LookSlider(tr("Warmth"), settings.warmth, -100f..100f, 0f, vm::setWarmth)
                         }
                     }
+                }
                 }
             },
             shutter = {
@@ -3175,6 +3198,15 @@ private val LANDSCAPE_CONTROLS_WIDTH = 216.dp
 
 /** Easy mode's shutter: bigger than the usual 76 dp, so it can't be missed. */
 private val EASY_SHUTTER_SIZE = 96.dp
+
+/** Behind the bar and the controls where they lie over the picture (short screens, see [CameraLayout]). */
+private val OVERLAY_SCRIM = Color.Black.copy(alpha = 0.6f)
+
+/** A portrait picture narrower than this puts the status pill under the lock chips, not beside them. */
+private val NARROW_PICTURE = 360.dp
+
+/** One lock chip's height and gap, for the status pill under them on a [NARROW_PICTURE]. */
+private val STATUS_UNDER_CHIP = 42.dp
 
 /** Easy mode's landscape controls column: only the lenses. */
 private val EASY_LANDSCAPE_CONTROLS_WIDTH = 72.dp
