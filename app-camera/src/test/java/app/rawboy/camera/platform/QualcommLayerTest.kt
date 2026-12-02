@@ -31,7 +31,7 @@ class QualcommLayerTest {
         // Pixel 2, Android 11 (device report of 2026-12-02): no SoC fields, hardware "walleye". At low priority one
         // shot's develop took 275 s while bursts merged and the viewfinder ran.
         val pixel2 = PhoneDescription(PlatformDetector.chipOf("", "walleye"), "", "", "walleye", "walleye", "Google", "google", "Pixel 2", "walleye", 30)
-        assertEquals(listOf("neutral", "qualcomm"), PlatformRegistry.resolve(pixel2).layers)
+        assertEquals(listOf("neutral", "qualcomm", "pixel-2"), PlatformRegistry.resolve(pixel2).layers)
         assertFalse(PlatformRegistry.resolve(pixel2).still.lowPriorityDevelop)
     }
 
