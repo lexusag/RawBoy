@@ -772,12 +772,13 @@ internal class MaskTexture {
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, id)
         if (retouch != null) {
             if (retouch !== uploadedRetouch) {
-                val buf = retouch.buffer
+                // A duplicate: the halves may be shared between maps (RetouchMap.withStrength) and other threads.
+                val buf = retouch.halves.duplicate()
                 buf.position(0)
                 GLES30.glPixelStorei(GLES30.GL_UNPACK_ALIGNMENT, 4)
                 GLES30.glTexImage2D(
                     GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA16F, retouch.width, retouch.height, 0,
-                    GLES30.GL_RGBA, GLES30.GL_FLOAT, buf,
+                    GLES30.GL_RGBA, GLES30.GL_HALF_FLOAT, buf,
                 )
                 uploadedRetouch = retouch
                 uploadedMask = null

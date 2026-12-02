@@ -13,17 +13,21 @@ import androidx.compose.ui.graphics.Color
 import androidx.core.content.IntentCompat
 import app.rawboy.auto.ui.AutoApp
 import app.rawboy.develop.Edits
+import app.rawboy.diagnostics.CrashLog
+import app.rawboy.view.CrashReportPrompt
 
 class AutoActivity : ComponentActivity() {
     private val viewModel: AutoViewModel by viewModels()
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        CrashLog.install(this)
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         if (savedInstanceState == null) handleIntent(intent)
         setContent {
             MaterialTheme(colorScheme = AutoColors) {
                 AutoApp(viewModel)
+                CrashReportPrompt()
             }
         }
     }

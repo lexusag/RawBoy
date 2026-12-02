@@ -123,6 +123,7 @@ Kotlin lack only `filmLeaks` web-only prototype fields). So most gaps here are *
 | `X` Censor (P paint, E erase, I pick colour, `[` `]`) | unreleased | ✓ | — | n/a | n/a | |
 | `C` Crop & rotate, `⇧C` Copy previous, Enter finishes heal | 1.15.10 | ✓ | ✓ | n/a | n/a | |
 | Help sheet, version, licences, Ko-fi link | ≤1.1.1; 1.12.2 | ✓ | ✓ 1.17.0; version 1.17.6 | ✓ | ✓ | |
+| Crash report (saved on the phone, offered after a crash, Share in the help sheet) | unreleased | — | — | — | ✓ unreleased | Android Pro and Auto; includes Android's record of native crashes and out-of-memory kills |
 | Zoom hint at the foot of the photo | ≤1.1.1 | ✓ | ? | ? | ✓ | |
 | Export JPEG (jpegli 4:4:4), TIFF 8/16, sizes, EXIF | ≤1.1.1 | ✓ | ✓ 1.17.0 | ✓ | ✓ | |
 | **Export HEIC** (8-bit, EXIF, quality slider) | unreleased | — | ✓ | ✓ | ✓ hardware encoder only | Apple: ImageIO. Android: HeifWriter, offered only with a hardware HEIC or constant-quality HEVC encoder (`HeicSupport`) |
