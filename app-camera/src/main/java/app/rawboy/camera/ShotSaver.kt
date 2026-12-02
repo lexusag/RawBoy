@@ -143,7 +143,7 @@ internal data class Shot(
 )
 
 /** A finished shot and the sequence number assigned at its shutter, so lock screen launches hide earlier ones. */
-internal class SavedShot(val id: Long, val shot: LastShot)
+internal class SavedShot(val id: Long, val shot: LastShot, val dngUri: Uri? = null)
 
 internal sealed interface Calibration {
     class PreviewScale(val lensKey: String, val scale: Float) : Calibration
@@ -710,7 +710,10 @@ internal object ShotSaver {
                     }
                 }
             }
-            withContext(Dispatchers.IO) { thumbnail(app, saved.uri) }?.let { _lastShot.value = SavedShot(shot.id, LastShot(saved.uri, it)) }
+            withContext(Dispatchers.IO) { thumbnail(app, saved.uri) }?.let {
+                val keptDng = if (s.keepDng && shot.temporary == null) shot.dng else null
+                _lastShot.value = SavedShot(shot.id, LastShot(saved.uri, it), dngUri = keptDng)
+            }
         } else if (previewExport != null) {
             val dngOrientation = p.image.lens.orientation
             previewJpeg = withContext(developDispatcher) {

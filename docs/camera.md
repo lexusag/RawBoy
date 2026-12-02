@@ -23,8 +23,9 @@ keeps two separate choices, both in RawBoy Camera's Settings: tap **Choose** nex
 lock screen one is set, a double press on a locked phone asks for the passcode first and then shows a black screen.
 Turning on or installing another camera app (Pixel Camera, say) clears both choices: set them again, or keep Pixel
 Camera disabled. If another camera was set to always open, clear it first (*Settings → Apps → that camera → Open by
-default*). On a locked phone it opens over the lock screen without the photos taken before: the thumbnail shows
-only the new shots and asks to unlock before opening one, and the camera closes when the screen turns off (also if
+default*). On a locked phone it opens over the lock screen without the photos taken before: the thumbnail opens the internal
+gallery showing only the shots from this locked session (asking to unlock only for external handoffs such as Share,
+Edit in RawBoy or Open in Photos), and the camera closes when the screen turns off (also if
 it was unlocked since, so the next double press on a locked phone always starts a fresh camera; any shot just taken
 still finishes saving in the background). Unlocked
 while it is open, it carries on as the ordinary camera.
@@ -79,8 +80,19 @@ shows them.
   sunny day with blue sky (bright blue-sky pixels at sunny daylight exposure levels) is brightened moderately (up to
   +0.45 EV), smoothly blended by confidence and eased back when highlights are already near clip; flash shots, exposed
   manually on the Pixel, are metered by RawBoy (the iPhone's flash is exposed by its own AE, so it is kept too). You can keep shooting meanwhile;
-  "Saving N…" shows the queue. The thumbnail opens the last photo. Exposure is metered on the middle half of the
+  "Saving N…" shows the queue. Exposure is metered on the middle half of the
   frame (width and height); a focus lock meters at its point instead.
+- **Internal gallery** (Android and iOS): tapping the thumbnail opens your recent photos and videos directly inside the
+  camera without leaving the app or restarting the camera session. Opens straight on the latest shot with pinch-to-zoom,
+  double-tap zoom, horizontal paging, inline video playback, EXIF details (camera, lens, exposure, dimensions, file size,
+  location), sharing (including **Share RAW** when paired), paired deletion, and a 3-column grid with media filters
+  (**All** / **Photos** / **RAW** / **Video**) and multi-select batch share/delete. Paired RAW + JPEG/HEIC captures
+  appear as a single entry with a `RAW+JPG` / `RAW+HEIC` badge. On launch, the shutter thumbnail loads the latest saved
+  shot automatically and also updates after video recording. On **iOS**, PhotoKit reads the `RawBoy Camera` and
+  `RawBoy Camera RAW` albums (with an in-session preview fallback if only add-only Photos access was granted). On
+  **Android**, MediaStore Scoped Storage reads the app's own shots with no `READ_MEDIA_IMAGES` permission, supports
+  session-only review over the lock screen, and includes one-tap **Edit** (into RawBoy Pro when installed) and
+  **Photos** (external viewer) actions.
 - **Merge 8 frames** (the burst button in the top bar, or Settings; **Auto** by default): each shot without flash takes 8 raw frames in a quick burst and
   merges them into one DNG before developing, as the phone's HDR+ does for its own JPEGs: each frame is aligned to the
   first (tile by tile, so hand shake is followed) and averaged in where it matches; where something moved, the first

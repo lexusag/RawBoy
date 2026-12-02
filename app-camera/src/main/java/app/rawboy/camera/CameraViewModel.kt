@@ -59,6 +59,7 @@ import app.rawboy.export.FilmFrameColor
 import app.rawboy.export.Pentax645Field
 import app.rawboy.export.PhotoFrame
 import app.rawboy.export.TimeStampFormat
+import app.rawboy.camera.gallery.GalleryStore
 import app.rawboy.camera.qr.QrPayload
 import app.rawboy.camera.qr.QrReader
 import app.rawboy.camera.qr.QrTracker
@@ -108,6 +109,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.runningFold
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.async
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -297,14 +299,67 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private val _merging = MutableStateFlow(false)
     val merging = _merging.asStateFlow()
 
+    val gallery = GalleryStore(application)
+
+    private val _sessionOnlyGallery = MutableStateFlow(false)
+    val sessionOnlyGallery = _sessionOnlyGallery.asStateFlow()
+
+    private val _sessionGalleryUris = MutableStateFlow<Set<Uri>>(emptySet())
+    val sessionGalleryUris = _sessionGalleryUris.asStateFlow()
+
     private val hiddenUpToId = MutableStateFlow(0L)
-    val lastShot: StateFlow<LastShot?> = combine(ShotSaver.lastShot, hiddenUpToId) { saved, hidden ->
-        saved?.takeIf { it.id > hidden }?.shot
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
+    private val _lastShot = MutableStateFlow<LastShot?>(null)
+    val lastShot: StateFlow<LastShot?> = _lastShot.asStateFlow()
+
+    init {
+        viewModelScope.launch {
+            ShotSaver.lastShot.collect { saved ->
+                if (saved != null && saved.id > hiddenUpToId.value) {
+                    _lastShot.value = saved.shot
+                    _sessionGalleryUris.update { current ->
+                        val next = HashSet(current)
+                        next.add(saved.shot.uri)
+                        saved.dngUri?.let(next::add)
+                        next
+                    }
+                }
+            }
+        }
+    }
+
+    /** Configures lock-screen session isolation and loads the startup thumbnail when unlocked. */
+    fun setLockScreenSession(overLockScreen: Boolean, fresh: Boolean) {
+        _sessionOnlyGallery.value = overLockScreen
+        if (overLockScreen) {
+            if (fresh) forgetLastShot()
+        } else if (_lastShot.value == null) {
+            viewModelScope.launch {
+                val startup = gallery.loadStartupThumbnail()
+                if (_lastShot.value == null && !_sessionOnlyGallery.value) {
+                    _lastShot.value = startup
+                }
+            }
+        }
+    }
 
     /** Opened over the lock screen: a photo taken before this launch (even one still saving) isn't shown. */
     fun forgetLastShot() {
         hiddenUpToId.value = ShotSaver.latestId
+        _sessionGalleryUris.value = emptySet()
+        _lastShot.value = null
+    }
+
+    /** Refreshes the shutter thumbnail after closing the internal gallery (e.g. after deleting the latest shot). */
+    fun syncLastShotFromGallery() {
+        viewModelScope.launch {
+            val newest = gallery.items.value.firstOrNull()
+            if (newest == null) {
+                _lastShot.value = null
+                return@launch
+            }
+            val bmp = gallery.loadThumbnail(newest, sizePx = 160)
+            _lastShot.value = bmp?.let { LastShot(Uri.parse(newest.primary.id), it) }
+        }
     }
 
     private val _message = MutableStateFlow<String?>(null)
@@ -1003,6 +1058,15 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 if (uri != null && current.videoStabilizeAfter) {
                     VideoStabilizer.enqueue(app, uri, r.name, mr.file, platform.lenses.motionGain) { _message.value = it }
+                }
+            }
+            if (uri != null) {
+                _sessionGalleryUris.update { it + uri }
+                gallery.refresh(if (_sessionOnlyGallery.value) _sessionGalleryUris.value else null)
+                gallery.items.value.firstOrNull { it.primary.id == uri.toString() }?.let { item ->
+                    gallery.loadThumbnail(item, sizePx = 160)?.let { bmp ->
+                        _lastShot.value = LastShot(uri, bmp)
+                    }
                 }
             }
             _videoSink.value = null

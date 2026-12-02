@@ -11,7 +11,7 @@ let cameraHelp = [
         HelpItem("Press and hold", "See the photo without the look."),
         HelpItem("UW · W · T", "Switch between the ultrawide, wide and telephoto lenses. The button next to the shutter switches to the selfie camera."),
         HelpItem("Photo / Video (under the picture)", "The PHOTO and VIDEO pill above the shutter, or swipe sideways there (left for video). Switches to video: the shutter becomes a red record button (so do the volume buttons and Camera Control) and the picture is graded live with the look in 1080p at 24 or 30 fps (10-bit Apple Log on Pro iPhones, 10-bit HLG where offered, encoded as 10-bit HEVC with sound) into Photos › RawBoy Camera. Exposure sets the camera's own exposure directly; AE/WB LOCK (bottom left of the picture) holds exposure and white balance and a tap on the picture locks focus, each on its own. A phone held sideways records a landscape file; lens and camera can't change while recording and leaving the app stops it. Settings › Video picks Frame rate (24 or 30 fps), Video quality (Low, Optimal or High) and Video stabilization."),
-        HelpItem("Thumbnail", "Opens Photos."),
+        HelpItem("Thumbnail", "Opens your recent photos and videos inside the camera, with pinch-to-zoom, EXIF info, sharing, deletion and a grid view."),
         HelpItem("QR codes", "Point the camera at one: a bar above the lenses shows what it holds. Tap it to open the link or copy the text (for Wi-Fi, the password); ✕ hides it. Settings › QR codes turns it off."),
     ]),
     HelpSection("Look", [

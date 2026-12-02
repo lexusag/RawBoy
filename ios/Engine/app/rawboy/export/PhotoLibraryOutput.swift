@@ -12,8 +12,9 @@ public enum PhotoLibraryOutput {
         public var errorDescription: String? { message }
     }
 
-    /** Moves [file] into Photos, as a video when [video] (the temporary file is deleted afterwards). */
-    public static func save(_ file: URL, naming: OutputNaming = OutputNaming(), video: Bool = false) async throws {
+    /** Moves [file] into Photos, as a video when [video] (the temporary file is deleted afterwards). Returns the created asset's localIdentifier. */
+    @discardableResult
+    public static func save(_ file: URL, naming: OutputNaming = OutputNaming(), video: Bool = false) async throws -> String? {
         defer { try? FileManager.default.removeItem(at: file) }
         var status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
         if status == .notDetermined { status = await PHPhotoLibrary.requestAuthorization(for: .readWrite) }
@@ -24,16 +25,19 @@ public enum PhotoLibraryOutput {
             guard addOnly == .authorized else { throw Failure(message: "RawBoy may not add photos (Settings › Privacy › Photos)") }
         }
         let album = fullAccess ? try await albumNamed(naming.folder) : nil
+        var createdId: String?
         try await PHPhotoLibrary.shared().performChanges {
             let options = PHAssetResourceCreationOptions()
             options.originalFilename = file.lastPathComponent
             let request = PHAssetCreationRequest.forAsset()
             request.addResource(with: video ? .video : .photo, fileURL: file, options: options)
+            createdId = request.placeholderForCreatedAsset?.localIdentifier
             if let album, let placeholder = request.placeholderForCreatedAsset,
                let change = PHAssetCollectionChangeRequest(for: album) {
                 change.addAssets([placeholder] as NSArray)
             }
         }
+        return createdId
     }
 
     /** The album called [name], created on first use. */

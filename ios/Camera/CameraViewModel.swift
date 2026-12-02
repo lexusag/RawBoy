@@ -23,6 +23,7 @@ final class CameraViewModel: ObservableObject {
 
     let controller = CameraController()
     let renderer = ViewfinderRenderer()
+    let gallery = GalleryStore()
 
     @Published private(set) var settings = CameraSettingsStore.load()
     @Published private(set) var status = CameraStatus.needsPermission
@@ -35,7 +36,7 @@ final class CameraViewModel: ObservableObject {
     }
     /** Settings › Collect tuning data (TuningData): shots still to collect and shots collected. */
     @Published private(set) var tuning = TuningData.state()
-    /** The newest saved photo, for the thumbnail next to the shutter. */
+    /** The newest saved photo or video thumbnail, for the button next to the shutter. */
     @Published private(set) var lastShot: UIImage?
     @Published var message: String?
     /** The lens without RAW whose "lower quality" note was shown last (Settings › Cameras without RAW). */
@@ -223,6 +224,23 @@ final class CameraViewModel: ObservableObject {
         }
         controller.setScanQr(settings.scanQr)
         controller.setInstantCapture(settings.instantCapture)
+        Task { [weak self] in
+            guard let self, self.lastShot == nil else { return }
+            if let thumb = await self.gallery.loadStartupThumbnail() {
+                if self.lastShot == nil { self.lastShot = thumb }
+            }
+        }
+    }
+
+    /** Refreshes the shutter thumbnail after the user closes the internal gallery (e.g. after deleting the latest shot). */
+    func syncLastShotFromGallery() {
+        guard let newest = gallery.items.first else {
+            lastShot = nil
+            return
+        }
+        gallery.requestThumbnail(for: newest, targetSize: CGSize(width: 160, height: 160)) { [weak self] img in
+            if let img { self?.lastShot = img }
+        }
     }
 
     // MARK: - Lifecycle
@@ -1395,9 +1413,14 @@ final class CameraViewModel: ObservableObject {
         Task {
             var saved = false
             if let url = await r.stop(gpuDropped: gpuDropped, meanGpuMs: meanGpuMs) {
+                let videoName = url.lastPathComponent
+                let videoExt = url.pathExtension.lowercased()
+                let thumb = await Self.videoThumbnail(for: url)
                 do {
-                    try await PhotoLibraryOutput.save(url, naming: Self.jpegNaming, video: true)
+                    let savedId = try await PhotoLibraryOutput.save(url, naming: Self.jpegNaming, video: true)
                     saved = true
+                    if let thumb { lastShot = thumb }
+                    gallery.recordSaved(id: savedId, displayName: videoName, preview: thumb, isRaw: false, isVideo: true, fileExtension: videoExt.isEmpty ? "mov" : videoExt)
                 } catch {
                     Self.log.error("video save: \(error.localizedDescription)")
                     message = "Could not save the video: \(error.localizedDescription)"
@@ -1411,6 +1434,16 @@ final class CameraViewModel: ObservableObject {
                 message = failure ?? "Nothing was recorded"
             }
         }
+    }
+
+    /** Extracts a 160 px first-frame thumbnail from a recorded video before it is moved into Photos. */
+    private nonisolated static func videoThumbnail(for url: URL) async -> UIImage? {
+        let asset = AVURLAsset(url: url)
+        let gen = AVAssetImageGenerator(asset: asset)
+        gen.appliesPreferredTrackTransform = true
+        gen.maximumSize = CGSize(width: 160, height: 160)
+        guard let cg = try? await gen.image(at: .zero).image else { return nil }
+        return UIImage(cgImage: cg)
     }
 
     // MARK: - Tuning data
@@ -1558,11 +1591,11 @@ final class CameraViewModel: ObservableObject {
 
         if s.pureRaw {
             // Pure RAW: no standalone JPEG and no embedded preview -> bypass decode, analysis and GPU develop.
-            if let vf = shot.viewfinder {
-                lastShot = Self.viewfinderThumbnail(vf, exposureEv: shot.viewfinderExposure)
-            }
+            let previewThumb = shot.viewfinder.flatMap { Self.viewfinderThumbnail($0, exposureEv: shot.viewfinderExposure) }
+            if let previewThumb { lastShot = previewThumb }
             try shot.dng.write(to: dngURL)
-            try await PhotoLibraryOutput.save(dngURL, naming: Self.rawNaming)
+            let savedId = try await PhotoLibraryOutput.save(dngURL, naming: Self.rawNaming)
+            gallery.recordSaved(id: savedId, displayName: dngURL.lastPathComponent, preview: previewThumb, isRaw: true, isVideo: false, fileExtension: "dng")
             Self.log.notice("saved pure RAW \(shot.name) in \(Int(Date().timeIntervalSince(started) * 1000)) ms")
             return
         }
@@ -1742,17 +1775,23 @@ final class CameraViewModel: ObservableObject {
             }
         }
         if let jpeg = outcome.jpeg {
-            lastShot = UIImage(contentsOfFile: jpeg.path)?.preparingThumbnail(of: CGSize(width: 160, height: 160))
+            let fullPreview = UIImage(contentsOfFile: jpeg.path)
+            lastShot = fullPreview?.preparingThumbnail(of: CGSize(width: 160, height: 160))
             #if DEBUG
             DebugSnapshots.save(shot.name, jpeg: jpeg, viewfinder: shot.viewfinder, dng: outcome.dng ?? shot.dng)
             #endif
-            try await PhotoLibraryOutput.save(jpeg, naming: Self.jpegNaming)
+            let jpegName = jpeg.lastPathComponent
+            let jpegExt = jpeg.pathExtension.lowercased()
+            let savedId = try await PhotoLibraryOutput.save(jpeg, naming: Self.jpegNaming)
+            gallery.recordSaved(id: savedId, displayName: jpegName, preview: fullPreview ?? lastShot, isRaw: false, isVideo: false, fileExtension: jpegExt.isEmpty ? "jpg" : jpegExt)
         } else if let preview = outcome.preview {
             lastShot = Self.orientedThumbnail(preview, exifOrientation: outcome.orientation)
         }
         if let dngData = outcome.dng {
             try dngData.write(to: dngURL)
-            try await PhotoLibraryOutput.save(dngURL, naming: Self.rawNaming)
+            let dngName = dngURL.lastPathComponent
+            let rawId = try await PhotoLibraryOutput.save(dngURL, naming: Self.rawNaming)
+            gallery.recordSaved(id: rawId, displayName: dngName, preview: lastShot, isRaw: true, isVideo: false, fileExtension: "dng")
         }
         Self.log.notice("saved \(shot.name, privacy: .public) in \(Int(Date().timeIntervalSince(started) * 1000)) ms")
         if shot.tuning != nil {

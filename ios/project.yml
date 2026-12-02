@@ -231,6 +231,8 @@ targets:
       - path: Camera/capture/NoiseSelfTuning.swift
       # Camera's tiered video format selector, transfer math, and video develop policy.
       - path: Camera/capture/VideoFormatSelection.swift
+      # Camera's internal gallery RAW+JPEG pairing and formatting (pure Foundation).
+      - path: Camera/gallery/GalleryPairing.swift
     dependencies:
       - package: RawBoyViewerPackages
         product: RawBoyBrowseKit
@@ -416,6 +418,8 @@ targets:
       - path: Camera/capture/NoiseSelfTuning.swift
       # Camera's tiered video format selector, transfer math, and video develop policy.
       - path: Camera/capture/VideoFormatSelection.swift
+      # Camera's internal gallery RAW+JPEG pairing and formatting (pure Foundation).
+      - path: Camera/gallery/GalleryPairing.swift
     dependencies:
       - package: RawBoyViewerPackages
         product: ViewerImaging
