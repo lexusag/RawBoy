@@ -26,6 +26,9 @@ class RecordingVitals(private val context: Context, private val recorder: VideoR
     private var lastAt = SystemClock.uptimeMillis()
     private var lastThermalAt = 0L
     private var lastAction = ThermalLadder.Action()
+
+    /** The last headroom read: Android answers NaN to a second read within a second, so it is read once per check. */
+    private var lastHeadroom = Float.NaN
     private var lastSent = 0
     private var lastEncoded = 0
     private var lastBytes = 0L
@@ -49,6 +52,7 @@ class RecordingVitals(private val context: Context, private val recorder: VideoR
             val headroom = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 runCatching { power.getThermalHeadroom(HEADROOM_FORECAST_S) }.getOrDefault(Float.NaN)
             } else Float.NaN
+            lastHeadroom = headroom
             val level = runCatching { battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) }.getOrDefault(-1)
             val charging = runCatching { battery.isCharging }.getOrDefault(false)
             val freeBytes = VideoRecorder.availableStorageBytes(context)
@@ -91,9 +95,7 @@ class RecordingVitals(private val context: Context, private val recorder: VideoR
     private fun statusText(): String {
         val thermal = runCatching { THERMAL[power.currentThermalStatus] ?: power.currentThermalStatus.toString() }.getOrDefault("?")
         // Headroom: 1.0 = the point where the phone throttles hard (SEVERE); NaN when not available.
-        val headroom = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            runCatching { power.getThermalHeadroom(HEADROOM_FORECAST_S) }.getOrDefault(Float.NaN)
-        } else Float.NaN
+        val headroom = lastHeadroom
         val level = runCatching { battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) }.getOrDefault(-1)
         val charging = runCatching { battery.isCharging }.getOrDefault(false)
         return String.format(Locale.ROOT, "thermal %s headroom(10s) %.2f, battery %d%%%s", thermal, headroom, level, if (charging) " charging" else "")
