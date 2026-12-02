@@ -258,10 +258,34 @@ struct ControlsPanel: View {
         slider("High-pass contrast", \.highpassContrast, -100...100)
     }
 
+    /** Skin retouch and Blemish removal: always on iOS, else only while a photo's edits set them. */
+    @ViewBuilder private func legacySkinSliders(always: Bool) -> some View {
+        if always || params.skinRetouch > 0 {
+            slider(always ? "Skin retouch" : "Skin retouch (legacy)", \.skinRetouch, 0...100, format: formatPlain)
+            if params.skinRetouch > 0, let note = skinNote { Note(note) }
+        }
+        if always || params.blemishRemoval > 0 {
+            slider(always ? "Blemish removal" : "Blemish removal (legacy)", \.blemishRemoval, 0...100, format: formatPlain)
+            if params.blemishRemoval > 0 {
+                if let note = skinNote {
+                    Note(note)
+                } else {
+                    Note(blemish.working ? "Removing blemishes…" : blemish.healed == 1 ? "1 spot removed" : "\(blemish.healed) spots removed")
+                }
+            }
+        }
+    }
+
     /** What works on skin (the Mac's Portrait section). */
     @ViewBuilder private var portrait: some View {
         portraitBlur
-        #if !canImport(MediaPipeTasksVision)
+        #if canImport(MediaPipeTasksVision)
+        // iOS has no modular Portrait retouch yet (its MediaPipe path doesn't hand over face landmarks), so it keeps
+        // the older sliders.
+        legacySkinSliders(always: true)
+        #else
+        // Older edits and Auto's looks still set these: shown while set, so they can be seen and taken back.
+        legacySkinSliders(always: false)
         SectionLabel("Portrait retouch")
         HStack(spacing: 6) {
             Button("Skin mask") { onPortraitCheckView(portraitCheckView == -1 ? 0 : -1) }

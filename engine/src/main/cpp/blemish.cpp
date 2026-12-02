@@ -640,6 +640,14 @@ DonorOffset findSmartDonor(const DecodedImage& img, const HealPolyStroke& stroke
 // ---- Unified Stroke Execution ----
 
 /**
+ * Spot mode's high-pass sigma for a stroke of radius [R]. Capped: the patch is padded by 3 sigma, and at 0.35 R a
+ * maximum-size click (5% of the long side, ~600 px on a 100 MP photo) needed a ~6 MP patch, several hundred MB of
+ * working planes in the 4 GB WASM heap. Donor detail above ~32 px isn't texture any more but tone, which the harmonic
+ * fill replaces anyway.
+ */
+inline float spotSigma(float R) { return std::clamp(R * 0.35f, 2.0f, 32.0f); }
+
+/**
  * Applies a single unified polyline stroke in place, recording its original pixels in [backups].
  * Returns the modified full-resolution rectangle and the resolved source anchor (srcX, srcY).
  */
@@ -656,7 +664,7 @@ HealRect applyUnifiedStroke(DecodedImage& img, const HealPolyStroke& stroke, con
     const float R = std::max(2.0f, stroke.radius);
     const float opacity = std::clamp(stroke.opacity, 0.0f, 1.0f);
     const float feather = std::clamp(stroke.feather, 0.0f, 1.0f);
-    const float sigma = std::max(2.0f, R * 0.35f);
+    const float sigma = spotSigma(R);
 
     // Resolve single coherent donor offset for the entire stroke.
     int dx = 0, dy = 0;
@@ -904,7 +912,7 @@ std::vector<HealPolyStroke> splitIfOversized(const HealPolyStroke& stroke) {
     const size_t nPts = stroke.points.size() / 2;
     if (nPts <= 1) return {stroke};
     const float R = std::max(2.0f, stroke.radius);
-    const float pad = (stroke.mode == HealMode::Spot) ? (R + 3.0f * std::max(2.0f, R * 0.35f) + 4.0f) : (R + 5.0f);
+    const float pad = (stroke.mode == HealMode::Spot) ? (R + 3.0f * spotSigma(R) + 4.0f) : (R + 5.0f);
 
     auto bboxCells = [&](size_t from, size_t to) -> int64_t {
         float x0 = stroke.points[from * 2], x1 = x0;

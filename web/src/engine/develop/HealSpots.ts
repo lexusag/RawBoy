@@ -150,7 +150,7 @@ export function healStrokes(spots: readonly HealSpot[], width: number, height: n
     const dy = s.source ? (s.source[1] - s.y) * height : 0;
     const dab = (x: number, y: number) => out.push(x, y, r, s.source ? x + dx : -1, s.source ? y + dy : 0, s.feather / 100);
     dab(pts[0][0], pts[0][1]);
-    let toNext = step;
+    let toNext = step; // distance along the path to the next disk
     for (let k = 1; k < pts.length; k++) {
       const [x0, y0] = pts[k - 1];
       const len = Math.hypot(pts[k][0] - x0, pts[k][1] - y0);
@@ -158,6 +158,7 @@ export function healStrokes(spots: readonly HealSpot[], width: number, height: n
       for (; d <= len; d += step) dab(x0 + ((pts[k][0] - x0) * d) / len, y0 + ((pts[k][1] - y0) * d) / len);
       toNext = d - len;
     }
+    // The stroke's end gets a disk too.
     if (pts.length > 1) dab(pts[pts.length - 1][0], pts[pts.length - 1][1]);
   });
   return Float32Array.from(out);

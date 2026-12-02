@@ -131,17 +131,20 @@ public enum PortraitRetouch {
         return min(2.5, strength / map.strength)
     }
 
-    /** The shader's `uSkinFix` for [p] with [map]: 1.0 when modular weights are baked into [map]. */
+    /** Whether any of Pro's modular sliders is set (else only the master `portraitRetouch` counts). */
+    public static func hasModular(_ p: DevelopParams) -> Bool {
+        p.retouchBlemishes > 0 || p.retouchSkinEven > 0 || p.retouchRedness > 0
+            || p.retouchUnderEye > 0 || p.retouchLines > 0 || p.retouchShine > 0
+    }
+
+    /**
+     * The shader's `uSkinFix` for [p] with [map]: 1.0 when modular weights are baked into [map]; with the master slider
+     * only, the map is made at max(master, strongest mask layer) (its `strength`) and the master scales it, as before.
+     */
     public static func skinFix(params p: DevelopParams, map: RetouchMap?) -> Float {
         guard let map, map.strength > 0 else { return 0 }
-        let w = PortraitWeights.of(p)
-        guard w.isActive else { return 0 }
-        // Modular maps bake exact weights at reference strength 100; legacy master-only maps scale cleanly.
-        let hasModular = p.retouchBlemishes > 0 || p.retouchSkinEven > 0 || p.retouchRedness > 0
-            || p.retouchUnderEye > 0 || p.retouchLines > 0 || p.retouchShine > 0
-        if hasModular || map.strength == 100 {
-            return 1.0
-        }
+        guard PortraitWeights.of(p).isActive else { return 0 }
+        if hasModular(p) { return 1.0 }
         return min(2.5, p.portraitRetouch / map.strength)
     }
 
