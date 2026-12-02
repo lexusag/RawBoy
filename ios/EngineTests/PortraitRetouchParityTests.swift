@@ -115,7 +115,7 @@ final class PortraitRetouchParityTests: XCTestCase {
         XCTAssertEqual(basis.mapW, 160)
         XCTAssertEqual(basis.mapH, 200)
         for c in cases {
-            let m = PortraitRetouch.compose(basis, c.weights)
+            let m = PortraitRetouch.compose(basis, weights: c.weights)
             XCTAssertEqual(m.width, 160, "\(c.name) width")
             XCTAssertEqual(m.height, 200, "\(c.name) height")
             var sums = [Double](repeating: 0, count: 3)
