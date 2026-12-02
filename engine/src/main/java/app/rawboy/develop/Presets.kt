@@ -16,7 +16,7 @@ enum class PresetGroup(val key: String, val label: String, val fields: List<Stri
         "light", "Light",
         listOf(
             "toneMapper", "film", "filmAmount", "filmGrain", "halation",
-            "exposure", "contrast", "highlights", "shadows", "whites", "blacks",
+            "exposure", "contrast", "lumaContrast", "highlights", "shadows", "whites", "blacks",
         ),
     ),
     WHITE_BALANCE("whiteBalance", "White balance", listOf("temperature", "tint")),
@@ -254,6 +254,7 @@ object Presets {
         "curves" -> p.curves
         "exposure" -> p.exposure
         "contrast" -> p.contrast
+        "lumaContrast" -> p.lumaContrast
         "highlights" -> p.highlights
         "shadows" -> p.shadows
         "whites" -> p.whites
@@ -332,6 +333,7 @@ object Presets {
             "halation" -> p.copy(halation = f)
             "exposure" -> p.copy(exposure = f)
             "contrast" -> p.copy(contrast = f)
+            "lumaContrast" -> p.copy(lumaContrast = f)
             "highlights" -> p.copy(highlights = f)
             "shadows" -> p.copy(shadows = f)
             "whites" -> p.copy(whites = f)

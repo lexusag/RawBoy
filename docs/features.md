@@ -51,7 +51,7 @@ Biggest first:
 ## RawBoy Pro: develop controls
 
 Web, Desktop and iOS take every field of `DevelopParams` except where noted (checked field by field: Swift lacks
-`filmLeaks`, web-only prototype; Kotlin lacks `filmLeaks`, `healSpots`, `lumaContrast`, `portraitRetouch`). So most gaps here are *UI*, not engine.
+`filmLeaks`, web-only prototype; Kotlin lacks `filmLeaks`, `healSpots`, `portraitRetouch`). So most gaps here are *UI*, not engine.
 
 | Feature | Since | Web | Desktop | iOS | Android | Notes |
 |---|---|---|---|---|---|---|
@@ -59,7 +59,7 @@ Web, Desktop and iOS take every field of `DevelopParams` except where noted (che
 | Tone mappers ACES / Neutral / GT / OpenDRT / Reinhard / Hable / Lottes | unreleased | ✓ | — | — | — | Web only; all middle-grey aligned to AgX (`shaders/develop.glsl`) |
 | Film tone mapper (stocks, grain, halation) | ≤1.1.1 | ✓ | ✓ 1.17.0 | ✓ | ✓ | Mouse wheel steps stocks: web 1.9.0, Desktop 1.18.3 |
 | Exposure, Contrast, Highlights, Shadows, Whites, Blacks | ≤1.1.1 | ✓ | ✓ 1.17.0 | ✓ | ✓ | |
-| Luma contrast | 1.12.5 | ✓ | ✓ 1.18.3 | ✓ 1.18.3 | — | Android has no slider |
+| Luma contrast | 1.12.5 | ✓ | ✓ 1.18.3 | ✓ 1.18.3 | ✓ unreleased | Android: Pro (Light tab) and Auto (Adjust tab); same shader and edits/preset field |
 | Curves (RGB + channels) | ≤1.1.1 | ✓ | ✓ 1.17.0 | ✓ | ✓ | Mouse version of the touch panel |
 | Temperature / Tint, Pick white balance | ≤1.1.1 | ✓ | ✓ 1.17.0 | ✓ | ✓ | |
 | Auto WB rectangle, Reset WB | 1.9.0 | ✓ | ✓ 1.17.2 | ✓ 1.17.2 | ✓ | |
@@ -147,7 +147,7 @@ Web, Desktop and iOS take every field of `DevelopParams` except where noted (che
 | Looks (Color / Experimental / B&W), Strength | ≤1.1.1 | ✓ | ✓ 1.17.2 | ✓ | ✓ | |
 | Film mode (Import as Looks / Film) | ≤1.1.1 | ✓ | ✓ 1.17.2 | ✓ | ✓ | |
 | Import as **As is** | ≤1.1.1 | ✓ | ✓ 1.17.8 | — | — | |
-| Brightness, Warmth, Contrast, Saturation, Tint, Grain, Denoise | ≤1.1.1 | ✓ | ✓ 1.17.2 | ✓ | ✓ | Luma contrast: web 1.12.5, Desktop and iOS 1.18.3 |
+| Brightness, Warmth, Contrast, Saturation, Tint, Grain, Denoise | ≤1.1.1 | ✓ | ✓ 1.17.2 | ✓ | ✓ | Luma contrast: web 1.12.5, Desktop and iOS 1.18.3, Android unreleased |
 | White balance picker | 1.9.0 | ✓ | ✓ 1.17.2 | ✓ | ✓ | |
 | **Retouch** (portrait retouch adjustment) | 1.12.0 | ✓ | ✓ unreleased | — | — | Desktop: its own Retouch section in the panel. `Adjustments.retouch` is in the Swift engine too (sidecar, Apply to all, Copy previous); iOS has no slider (its MediaPipe skin mask has no face landmarks yet) |
 | Crop & rotate in the photo view | 1.15.3 | ✓ | ✓ 1.17.2 | ✓ 1.15.3 | ✓ 1.15.3 | Drag outside the frame to rotate: web 1.15.5, Desktop and iOS unreleased (open hand cursor on the Mac); Android — |
@@ -257,7 +257,7 @@ Left out on purpose: Google Drive, Video, ZIP export, the web caches and lanes, 
 
 ### And on the phones (not Desktop, for completeness)
 
-- **Android** has none of: Lensfun, healing brush, Portrait retouch, Luma contrast, Look selector, Auto filter,
+- **Android** has none of: Lensfun, healing brush, Portrait retouch, Look selector, Auto filter,
   Auto As is, Auto edits in sidecars, Packer, keyboard and sidecars (no Mac-style editing).
 - **iOS** has none of: healing brush UI, Portrait retouch sliders, Send to Auto / RawBoy edits in Auto, Auto filter,
   Auto As is, sidecars, Packer.

@@ -167,7 +167,7 @@ private fun AutoPhoto.withDevelop(d: Develop) = copy(
 )
 
 /**
- * The look (or preset), strength, warmth, tint, contrast, saturation and grain of [source] ("Apply to all", "Copy previous"); brightness,
+ * The look (or preset), strength, warmth, tint, contrast, luma contrast, saturation and grain of [source] ("Apply to all", "Copy previous"); brightness,
  * denoise and rotation stay (they follow this photo's exposure, noise and framing). RawBoy edits aren't copied (they
  * hold the source's crop, masks and light leaks); this photo's own are replaced by the look.
  */
@@ -181,7 +181,7 @@ private fun AutoPhoto.withLookOf(source: AutoPhoto): AutoPhoto {
         preset = source.preset,
         edits = null,
         looksApplied = true,
-        adjust = adjust.copy(warmth = s.warmth, tint = s.tint, contrast = s.contrast, saturation = s.saturation, grain = s.grain),
+        adjust = adjust.copy(warmth = s.warmth, tint = s.tint, contrast = s.contrast, lumaContrast = s.lumaContrast, saturation = s.saturation, grain = s.grain),
     )
 }
 
@@ -781,7 +781,7 @@ class AutoViewModel(application: Application) : AndroidViewModel(application) {
     fun resetCrop(id: String) = setAdjust(id, force = true) { it.copy(crop = null, straighten = 0f) }
 
     /**
-     * Gives every photo of the batch the look (or preset), lens preset choice, strength, warmth, tint, contrast, saturation and grain of [id], including
+     * Gives every photo of the batch the look (or preset), lens preset choice, strength, warmth, tint, contrast, luma contrast, saturation and grain of [id], including
      * photos still being analysed (they keep it rather than their suggestion); brightness and denoise stay per photo (they follow
      * each photo's exposure and noise). Not while exporting.
      */
@@ -809,7 +809,7 @@ class AutoViewModel(application: Application) : AndroidViewModel(application) {
 
     /**
      * Gives photo [id] what "Apply to all" copies, from the photo before it ([previousPhoto]): look (or preset), lens preset choice, strength,
-     * brightness, warmth, tint, contrast, saturation and grain, as one undo step (a neighbouring shot of the same scene usually wants its
+     * brightness, warmth, tint, contrast, luma contrast, saturation and grain, as one undo step (a neighbouring shot of the same scene usually wants its
      * brightness too, unlike Apply to all); denoise and rotation stay. Not while exporting.
      */
     fun copyPrevious(id: String) {

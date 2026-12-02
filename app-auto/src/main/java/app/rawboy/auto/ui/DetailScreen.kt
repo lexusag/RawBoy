@@ -541,6 +541,7 @@ fun DetailScreen(
                         { m -> AutoSlider("Brightness", a.brightness, -100f..100f, 0f, m) { v -> vm.setAdjust(id) { it.copy(brightness = v) } } },
                         { m -> AutoSlider("Contrast", a.contrast, -50f..50f, 0f, m) { v -> vm.setAdjust(id) { it.copy(contrast = v) } } },
                     )
+                    AutoSlider("Luma contrast", a.lumaContrast, -50f..50f, 0f) { v -> vm.setAdjust(id) { it.copy(lumaContrast = v) } }
                     FilterChip(
                         selected = pickingWhite,
                         onClick = { pickingWhite = !pickingWhite },

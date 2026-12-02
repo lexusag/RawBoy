@@ -169,6 +169,9 @@ fun ControlsPanel(
                 ParamSlider("Contrast", params.contrast, -100f..100f, defaults.contrast) {
                     onChange(params.copy(contrast = it))
                 }
+                ParamSlider("Luma contrast", params.lumaContrast, -100f..100f, defaults.lumaContrast) {
+                    onChange(params.copy(lumaContrast = it))
+                }
                 ParamSlider("Highlights", params.highlights, -100f..100f, defaults.highlights) {
                     onChange(params.copy(highlights = it))
                 }
