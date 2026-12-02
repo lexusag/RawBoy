@@ -85,6 +85,8 @@ fun ControlsPanel(
     skin: SkinState,
     blemish: BlemishState,
     modifier: Modifier = Modifier,
+    /** The photo has a portrait depth map (a RawBoy Camera DNG saved with Save depth map): Portrait blur is offered. */
+    hasDepthMap: Boolean = false,
     /** White balance picker armed: the next tap on the photo sets temperature and tint. */
     pickingWhite: Boolean = false,
     onPickWhite: () -> Unit = {},
@@ -280,6 +282,7 @@ fun ControlsPanel(
                 if (blemishNote != null) {
                     Text(blemishNote, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
+                DepthBlurSliders(params, defaults, hasDepthMap, onChange)
                 ParamSlider("Bloom", params.bloom, 0f..100f, defaults.bloom, ::formatPlain) {
                     onChange(params.copy(bloom = it))
                 }
@@ -576,6 +579,54 @@ internal fun ParamSlider(
         format = format,
         trackBrush = trackBrush,
         onChange = onChange,
+    )
+}
+
+/**
+ * Portrait blur from the depth map RawBoy Camera saved in the DNG (as iOS's and web's): Focus depth, Falloff and Edge
+ * softness open when the slider is raised or one of them is changed, and from the slider's label. A photo without a map
+ * gets a note instead (no estimate on Android yet).
+ */
+@Composable
+private fun DepthBlurSliders(
+    params: DevelopParams,
+    defaults: DevelopParams,
+    hasDepthMap: Boolean,
+    onChange: (DevelopParams) -> Unit,
+) {
+    if (!hasDepthMap) {
+        Text(
+            "Portrait blur needs a photo with a depth map (a RawBoy Camera DNG saved with Save depth map)",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        return
+    }
+    val active = params.depthBlur > 0f || params.depthFocus != defaults.depthFocus ||
+        params.depthFalloff != defaults.depthFalloff || params.depthEdge != defaults.depthEdge
+    var open by rememberSaveable { mutableStateOf<Boolean?>(null) }
+    val shown = open ?: active
+    ParamSlider(
+        if (shown) "Portrait blur ▾" else "Portrait blur ▸", params.depthBlur, 0f..100f, defaults.depthBlur, ::formatPlain,
+        onLabelClick = { open = !shown },
+    ) {
+        if (it == 0f && open == false) open = null
+        onChange(params.copy(depthBlur = it))
+    }
+    if (!shown) return
+    ParamSlider("Focus depth", params.depthFocus, 0f..100f, defaults.depthFocus, ::formatPlain) {
+        onChange(params.copy(depthFocus = it))
+    }
+    ParamSlider("Depth falloff", params.depthFalloff, 0f..100f, defaults.depthFalloff, ::formatPlain) {
+        onChange(params.copy(depthFalloff = it))
+    }
+    ParamSlider("Edge softness", params.depthEdge, 0f..100f, defaults.depthEdge, ::formatPlain) {
+        onChange(params.copy(depthEdge = it))
+    }
+    Text(
+        "Camera depth map from the DNG",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
 }
 

@@ -286,6 +286,8 @@ fun EditorScreen(vm: EditorViewModel) {
                         ShaderParams.from(
                             shown, state.defaults, lutData, vm.lensFor(shown), base, bloomSources, skinMask,
                             maskView = maskView, brushFor = vm::brushRaster, film = filmData, bokehSource = bokehSource, flareSource = flareSource,
+                            depthMap = vm.depthMap, depthBlurPx = vm.depthBlurPx(shown), depthFocus = shown.depthFocus / 100f,
+                            depthFalloff = shown.depthFalloff / 100f, depthEdge = shown.depthEdge / 100f,
                         )
                     }
                     DevelopPreview(
@@ -302,6 +304,8 @@ fun EditorScreen(vm: EditorViewModel) {
                         val params = ShaderParams.from(
                             edited, state.defaults, lutData, vm.lensFor(edited), b, bloomSources, skinMask,
                             brushFor = vm::brushRaster, film = filmData, bokehSource = bokehSource, flareSource = flareSource,
+                            depthMap = vm.depthMap, depthBlurPx = vm.depthBlurPx(edited), depthFocus = edited.depthFocus / 100f,
+                            depthFalloff = edited.depthFalloff / 100f, depthEdge = edited.depthEdge / 100f,
                         )
                         vm.updateHistogram(params, b)
                     }
@@ -641,6 +645,7 @@ fun EditorScreen(vm: EditorViewModel) {
                     lens = lensInfo,
                     skin = skin,
                     blemish = blemish,
+                    hasDepthMap = vm.depthMap != null,
                     modifier = panel,
                     pickingWhite = pickingWhite,
                     onPickWhite = {

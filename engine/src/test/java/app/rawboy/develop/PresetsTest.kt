@@ -37,6 +37,17 @@ class PresetsTest {
     }
 
     @Test
+    fun detailGroupCarriesPortraitBlurButNotFocusDepth() {
+        val blur = DevelopParams(depthBlur = 60f, depthFalloff = 70f, depthEdge = 10f, depthFocus = 55f)
+        val preset = Presets.decode(Presets.encode(listOf(Presets.capture("Blur", blur, setOf(PresetGroup.DETAIL))))).single()
+        val applied = Presets.apply(preset, DevelopParams(depthFocus = 33f))
+        assertEquals(60f, applied.depthBlur, 0f)
+        assertEquals(70f, applied.depthFalloff, 0f)
+        assertEquals(10f, applied.depthEdge, 0f)
+        assertEquals(33f, applied.depthFocus, 0f) // where the camera focused belongs to the photo
+    }
+
+    @Test
     fun detailGroupCarriesAnamorphicFlareAndColor() {
         val flare = DevelopParams(anamorphic = 45f, anamorphicColor = AnamorphicColor.MAGENTA, anamorphicGhosts = true)
         val preset = Presets.decode(Presets.encode(listOf(Presets.capture("Flare", flare, setOf(PresetGroup.DETAIL))))).single()
