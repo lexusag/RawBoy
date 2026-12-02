@@ -1,0 +1,967 @@
+package app.rawboy.camera.gallery
+
+import android.graphics.Bitmap
+import android.net.Uri
+import android.widget.MediaController
+import android.widget.VideoView
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.rawboy.camera.Edition
+import app.rawboy.camera.i18n.tr
+import java.text.DateFormat
+import java.util.Date
+import kotlinx.coroutines.launch
+
+private val GalleryBg = Color(0xFF121212)
+private val GallerySurface = Color(0xFF1C1C1E)
+private val GalleryRaised = Color(0xFF26262A)
+private val GalleryAccent = Color(0xFFE8A33D)
+private val GalleryAccentInk = Color(0xFF1A1206)
+private val GalleryDanger = Color(0xFFFF6B6B)
+
+/**
+ * Full-screen in-app gallery for Android RawBoy Camera: opens directly on the newest shot with
+ * pinch-to-zoom, horizontal paging, inline video playback, EXIF info, RAW/JPEG sharing,
+ * Edit in RawBoy Pro, Open in Photos, deletion, lock-screen session isolation, and a 3-column grid
+ * with filters and multi-select.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun GalleryScreen(
+    store: GalleryStore,
+    sessionOnly: Boolean,
+    sessionUris: Set<Uri>?,
+    onDismiss: () -> Unit,
+    onOpenExternal: (Uri, String) -> Unit,
+    onShare: (List<Uri>, String) -> Unit,
+    onEditInRawBoy: (Uri, String) -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val allItems by store.items.collectAsStateWithLifecycle()
+    val loading by store.loading.collectAsStateWithLifecycle()
+    val proInstalled = remember { GalleryStore.isRawBoyProInstalled(context) }
+
+    var showGrid by remember { mutableStateOf(false) }
+    var showChrome by remember { mutableStateOf(true) }
+    var filter by remember { mutableStateOf(GalleryFilter.ALL) }
+    var selecting by remember { mutableStateOf(false) }
+    var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var selectedId by remember { mutableStateOf<String?>(null) }
+    var exifItem by remember { mutableStateOf<GalleryItemGroup?>(null) }
+    var confirmDelete by remember { mutableStateOf<List<GalleryItemGroup>?>(null) }
+
+    LaunchedEffect(sessionOnly, sessionUris) {
+        store.refresh(if (sessionOnly) sessionUris.orEmpty() else null)
+    }
+
+    val visibleItems = remember(allItems, filter) { GalleryPairing.filter(allItems, filter) }
+    val showFilterBar = remember(allItems) {
+        val kinds = allItems.mapTo(HashSet()) { it.kind }
+        kinds.size > 1 || GalleryMediaKind.RAW_PLUS_PHOTO in kinds
+    }
+
+    LaunchedEffect(visibleItems) {
+        val valid = visibleItems.mapTo(HashSet()) { it.id }
+        selectedIds = selectedIds.intersect(valid)
+        if (selectedIds.isEmpty() && selecting && visibleItems.isEmpty()) selecting = false
+        if (selectedId == null || selectedId !in valid) {
+            selectedId = visibleItems.firstOrNull()?.id
+        }
+    }
+
+    BackHandler {
+        when {
+            selecting -> {
+                selecting = false
+                selectedIds = emptySet()
+            }
+            showGrid && visibleItems.isNotEmpty() -> showGrid = false
+            else -> onDismiss()
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(GalleryBg),
+    ) {
+        if (showGrid) {
+            GalleryGridView(
+                store = store,
+                items = visibleItems,
+                loading = loading,
+                sessionOnly = sessionOnly,
+                showFilterBar = showFilterBar,
+                filter = filter,
+                selecting = selecting,
+                selectedIds = selectedIds,
+                onFilterChange = { filter = it },
+                onToggleSelectMode = {
+                    selecting = !selecting
+                    if (!selecting) selectedIds = emptySet()
+                },
+                onItemClick = { item ->
+                    if (selecting) {
+                        selectedIds = if (item.id in selectedIds) selectedIds - item.id else selectedIds + item.id
+                    } else {
+                        selectedId = item.id
+                        showChrome = true
+                        showGrid = false
+                    }
+                },
+                onBatchShare = {
+                    val chosen = visibleItems.filter { it.id in selectedIds }
+                    if (chosen.isNotEmpty()) {
+                        val uris = chosen.map { Uri.parse(it.primary.id) }
+                        val mime = if (chosen.all { it.primary.isVideo }) "video/*"
+                        else if (chosen.none { it.primary.isVideo }) "image/*"
+                        else "*/*"
+                        onShare(uris, mime)
+                    }
+                },
+                onBatchDelete = {
+                    val chosen = visibleItems.filter { it.id in selectedIds }
+                    if (chosen.isNotEmpty()) confirmDelete = chosen
+                },
+                onDismiss = onDismiss,
+            )
+        } else {
+            GalleryPagerView(
+                store = store,
+                items = visibleItems,
+                loading = loading,
+                selectedId = selectedId,
+                showChrome = showChrome,
+                proInstalled = proInstalled,
+                onSelectedIdChange = { selectedId = it },
+                onToggleChrome = { showChrome = !showChrome },
+                onOpenGrid = { showGrid = true },
+                onShare = { item, preferRaw ->
+                    val entry = if (preferRaw && item.raw != null) item.raw else item.primary
+                    onShare(listOf(Uri.parse(entry.id)), GalleryStore.mimeTypeOf(item, preferRaw))
+                },
+                onEditInRawBoy = { item ->
+                    val entry = item.raw ?: item.primary
+                    onEditInRawBoy(Uri.parse(entry.id), GalleryStore.mimeTypeOf(item, preferRaw = item.raw != null))
+                },
+                onOpenExternal = { item ->
+                    onOpenExternal(Uri.parse(item.primary.id), GalleryStore.mimeTypeOf(item, preferRaw = false))
+                },
+                onInfo = { exifItem = it },
+                onDelete = { confirmDelete = listOf(it) },
+                onDismiss = onDismiss,
+            )
+        }
+    }
+
+    exifItem?.let { item ->
+        ModalBottomSheet(
+            onDismissRequest = { exifItem = null },
+            containerColor = GallerySurface,
+            contentColor = Color.White,
+        ) {
+            GalleryExifSheetContent(store = store, item = item)
+        }
+    }
+
+    confirmDelete?.let { targets ->
+        val hasRawPairs = targets.any { it.kind == GalleryMediaKind.RAW_PLUS_PHOTO }
+        val title = if (targets.size == 1) tr("Delete this item?") else tr("Delete %s items?", targets.size)
+        val body = if (hasRawPairs) {
+            tr("This removes the photo and its paired RAW file from the device.")
+        } else {
+            tr("This removes the file from the device.")
+        }
+        AlertDialog(
+            onDismissRequest = { confirmDelete = null },
+            containerColor = GallerySurface,
+            titleContentColor = Color.White,
+            textContentColor = Color(0xFFB5B5BD),
+            title = { Text(title) },
+            text = { Text(body) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val toRemove = targets
+                        confirmDelete = null
+                        scope.launch {
+                            store.delete(toRemove, if (sessionOnly) sessionUris.orEmpty() else null)
+                            selecting = false
+                            selectedIds = emptySet()
+                        }
+                    },
+                ) {
+                    Text(tr("Delete"), color = GalleryDanger)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDelete = null }) {
+                    Text(tr("Cancel"), color = Color.White)
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun GalleryPagerView(
+    store: GalleryStore,
+    items: List<GalleryItemGroup>,
+    loading: Boolean,
+    selectedId: String?,
+    showChrome: Boolean,
+    proInstalled: Boolean,
+    onSelectedIdChange: (String) -> Unit,
+    onToggleChrome: () -> Unit,
+    onOpenGrid: () -> Unit,
+    onShare: (GalleryItemGroup, Boolean) -> Unit,
+    onEditInRawBoy: (GalleryItemGroup) -> Unit,
+    onOpenExternal: (GalleryItemGroup) -> Unit,
+    onInfo: (GalleryItemGroup) -> Unit,
+    onDelete: (GalleryItemGroup) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val initialIndex = remember(items, selectedId) {
+        items.indexOfFirst { it.id == selectedId }.coerceAtLeast(0)
+    }
+    val pagerState = rememberPagerState(initialPage = initialIndex) { items.size }
+
+    LaunchedEffect(selectedId, items) {
+        val target = items.indexOfFirst { it.id == selectedId }
+        if (target >= 0 && target != pagerState.currentPage && target < items.size) {
+            pagerState.scrollToPage(target)
+        }
+    }
+
+    LaunchedEffect(pagerState.currentPage, items) {
+        items.getOrNull(pagerState.currentPage)?.let { onSelectedIdChange(it.id) }
+    }
+
+    val currentItem = items.getOrNull(pagerState.currentPage)
+
+    Box(Modifier.fillMaxSize()) {
+        if (items.isEmpty()) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                if (loading) {
+                    CircularProgressIndicator(color = GalleryAccent)
+                } else {
+                    Text(tr("No photos yet"), color = Color(0xFF9A9AA2), fontSize = 15.sp)
+                }
+            }
+        } else {
+            HorizontalPager(
+                state = pagerState,
+                key = { items[it].id },
+                modifier = Modifier.fillMaxSize(),
+            ) { page ->
+                val item = items[page]
+                if (item.primary.isVideo) {
+                    GalleryVideoPage(
+                        uri = Uri.parse(item.primary.id),
+                        isCurrent = page == pagerState.currentPage,
+                        onSingleTap = onToggleChrome,
+                    )
+                } else {
+                    GalleryPhotoPage(
+                        store = store,
+                        item = item,
+                        onSingleTap = onToggleChrome,
+                    )
+                }
+            }
+        }
+
+        if (showChrome || items.isEmpty()) {
+            // Top bar
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.TopCenter)
+                    .background(Brush.verticalGradient(listOf(Color(0xCC000000), Color.Transparent)))
+                    .statusBarsPadding()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(Color(0x73000000)),
+                ) {
+                    Icon(Icons.Filled.Close, contentDescription = tr("Close"), tint = Color.White)
+                }
+
+                Spacer(Modifier.width(12.dp))
+
+                if (currentItem != null) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = formatShortDate(currentItem.dateAddedSeconds * 1000L),
+                            color = Color.White,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = GalleryPairing.badge(currentItem),
+                                color = GalleryAccent,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier
+                                    .background(GalleryAccent.copy(alpha = 0.2f), RoundedCornerShape(4.dp))
+                                    .padding(horizontal = 5.dp, vertical = 1.dp),
+                            )
+                            Text(
+                                text = "${pagerState.currentPage + 1} / ${items.size}",
+                                color = Color.White.copy(alpha = 0.75f),
+                                fontSize = 11.sp,
+                            )
+                        }
+                    }
+                } else {
+                    Spacer(Modifier.weight(1f))
+                }
+
+                IconButton(
+                    onClick = onOpenGrid,
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(Color(0x73000000)),
+                ) {
+                    GridIcon(tint = Color.White)
+                }
+            }
+
+            // Bottom action bar
+            if (currentItem != null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.BottomCenter)
+                        .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xD9000000))))
+                        .navigationBarsPadding()
+                        .padding(horizontal = 12.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    GalleryActionButton(
+                        icon = Icons.Filled.Share,
+                        label = tr("Share"),
+                        onClick = { onShare(currentItem, false) },
+                    )
+                    if (currentItem.kind == GalleryMediaKind.RAW_PLUS_PHOTO) {
+                        GalleryActionButton(
+                            icon = Icons.Filled.Share,
+                            label = tr("Share RAW"),
+                            onClick = { onShare(currentItem, true) },
+                        )
+                    }
+                    if (proInstalled && !currentItem.primary.isVideo) {
+                        GalleryActionButton(
+                            icon = Icons.Filled.Edit,
+                            label = tr("Edit"),
+                            onClick = { onEditInRawBoy(currentItem) },
+                        )
+                    }
+                    GalleryActionButton(
+                        icon = Icons.Filled.Info,
+                        label = tr("Info"),
+                        onClick = { onInfo(currentItem) },
+                    )
+                    GalleryTextActionButton(
+                        label = tr("Photos"),
+                        onClick = { onOpenExternal(currentItem) },
+                    )
+                    GalleryActionButton(
+                        icon = Icons.Filled.Delete,
+                        label = tr("Delete"),
+                        tint = GalleryDanger,
+                        onClick = { onDelete(currentItem) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GalleryActionButton(
+    icon: ImageVector,
+    label: String,
+    tint: Color = Color.White,
+    onClick: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(22.dp))
+        Spacer(Modifier.height(2.dp))
+        Text(label, color = tint, fontSize = 11.sp, maxLines = 1)
+    }
+}
+
+@Composable
+private fun GalleryTextActionButton(
+    label: String,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(GalleryRaised.copy(alpha = 0.85f))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(label, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+    }
+}
+
+@Composable
+private fun GalleryPhotoPage(
+    store: GalleryStore,
+    item: GalleryItemGroup,
+    onSingleTap: () -> Unit,
+) {
+    var bitmap by remember(item.id) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(item.id) {
+        bitmap = store.loadFullImage(item)
+    }
+
+    var scale by remember(item.id) { mutableFloatStateOf(1f) }
+    var offset by remember(item.id) { mutableStateOf(Offset.Zero) }
+    var boxSize by remember { mutableStateOf(IntSize.Zero) }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .onSizeChanged { boxSize = it }
+            .pointerInput(item.id) {
+                detectTapGestures(
+                    onTap = { onSingleTap() },
+                    onDoubleTap = { tap ->
+                        if (scale > 1.05f) {
+                            scale = 1f
+                            offset = Offset.Zero
+                        } else {
+                            val target = 2.5f
+                            val cx = boxSize.width / 2f
+                            val cy = boxSize.height / 2f
+                            val dx = (cx - tap.x) * (target - 1f)
+                            val dy = (cy - tap.y) * (target - 1f)
+                            val maxX = boxSize.width * (target - 1f) / 2f
+                            val maxY = boxSize.height * (target - 1f) / 2f
+                            scale = target
+                            offset = Offset(dx.coerceIn(-maxX, maxX), dy.coerceIn(-maxY, maxY))
+                        }
+                    },
+                )
+            }
+            .pointerInput(item.id) {
+                // Only consume drags when multi-touching or zoomed in, so HorizontalPager swipes cleanly at 1x.
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    do {
+                        val event = awaitPointerEvent()
+                        val pointerCount = event.changes.count { it.pressed }
+                        val zoomChange = event.calculateZoom()
+                        val panChange = event.calculatePan()
+                        if (pointerCount > 1 || scale > 1.02f) {
+                            val nextScale = (scale * zoomChange).coerceIn(1f, 5f)
+                            val maxX = boxSize.width * (nextScale - 1f) / 2f
+                            val maxY = boxSize.height * (nextScale - 1f) / 2f
+                            val nextOffset = if (nextScale <= 1.01f) {
+                                Offset.Zero
+                            } else {
+                                Offset(
+                                    (offset.x + panChange.x).coerceIn(-maxX, maxX),
+                                    (offset.y + panChange.y).coerceIn(-maxY, maxY),
+                                )
+                            }
+                            scale = nextScale
+                            offset = nextOffset
+                            event.changes.forEach { if (it.positionChanged()) it.consume() }
+                        }
+                    } while (event.changes.any { it.pressed })
+                }
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        val bmp = bitmap
+        if (bmp != null) {
+            Image(
+                bitmap = bmp.asImageBitmap(),
+                contentDescription = item.primary.displayName,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        scaleX = scale
+                        scaleY = scale
+                        translationX = offset.x
+                        translationY = offset.y
+                    },
+            )
+        } else {
+            CircularProgressIndicator(color = GalleryAccent)
+        }
+    }
+}
+
+@Composable
+private fun GalleryVideoPage(
+    uri: Uri,
+    isCurrent: Boolean,
+    onSingleTap: () -> Unit,
+) {
+    var videoViewRef by remember { mutableStateOf<VideoView?>(null) }
+
+    LaunchedEffect(isCurrent, videoViewRef) {
+        val vv = videoViewRef ?: return@LaunchedEffect
+        if (isCurrent) {
+            if (!vv.isPlaying) vv.start()
+        } else {
+            if (vv.isPlaying) vv.pause()
+        }
+    }
+
+    DisposableEffect(uri) {
+        onDispose {
+            videoViewRef?.stopPlayback()
+            videoViewRef = null
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .clickable { onSingleTap() },
+        contentAlignment = Alignment.Center,
+    ) {
+        AndroidView(
+            factory = { ctx ->
+                VideoView(ctx).apply {
+                    val controller = MediaController(ctx)
+                    controller.setAnchorView(this)
+                    setMediaController(controller)
+                    setVideoURI(uri)
+                    setOnPreparedListener { mp ->
+                        mp.isLooping = false
+                        if (isCurrent) start()
+                    }
+                    videoViewRef = this
+                }
+            },
+            modifier = Modifier.fillMaxSize(),
+        )
+    }
+}
+
+@Composable
+private fun GalleryGridView(
+    store: GalleryStore,
+    items: List<GalleryItemGroup>,
+    loading: Boolean,
+    sessionOnly: Boolean,
+    showFilterBar: Boolean,
+    filter: GalleryFilter,
+    selecting: Boolean,
+    selectedIds: Set<String>,
+    onFilterChange: (GalleryFilter) -> Unit,
+    onToggleSelectMode: () -> Unit,
+    onItemClick: (GalleryItemGroup) -> Unit,
+    onBatchShare: () -> Unit,
+    onBatchDelete: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    Column(Modifier.fillMaxSize()) {
+        // Top bar
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(GallerySurface)
+                .statusBarsPadding()
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = onDismiss) {
+                Icon(Icons.Filled.Close, contentDescription = tr("Close"), tint = Color.White)
+            }
+            Text(
+                text = Edition.FOLDER,
+                color = Color.White,
+                fontSize = 17.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f),
+            )
+            if (items.isNotEmpty()) {
+                TextButton(onClick = onToggleSelectMode) {
+                    Text(
+                        text = if (selecting) tr("Done") else tr("Select"),
+                        color = GalleryAccent,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+        }
+
+        if (sessionOnly) {
+            Text(
+                text = tr("Showing photos from this session. Unlock to browse earlier shots."),
+                color = Color(0xFFB5B5BD),
+                fontSize = 12.sp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(GalleryRaised)
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+            )
+        }
+
+        if (showFilterBar) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                for (opt in GalleryFilter.entries) {
+                    val active = opt == filter
+                    val label = when (opt) {
+                        GalleryFilter.ALL -> tr("All")
+                        GalleryFilter.PHOTOS -> tr("Photos")
+                        GalleryFilter.RAW -> "RAW"
+                        GalleryFilter.VIDEO -> tr("Video")
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(if (active) GalleryAccent else GalleryRaised)
+                            .clickable { onFilterChange(opt) }
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                    ) {
+                        Text(
+                            text = label,
+                            color = if (active) GalleryAccentInk else Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+            }
+        }
+
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            if (items.isEmpty()) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    if (loading) {
+                        CircularProgressIndicator(color = GalleryAccent)
+                    } else {
+                        Text(tr("No photos yet"), color = Color(0xFF9A9AA2), fontSize = 15.sp)
+                    }
+                }
+            } else {
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(3),
+                    contentPadding = PaddingValues(bottom = if (selecting) 12.dp else 24.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    items(items, key = { it.id }) { item ->
+                        GalleryGridTile(
+                            store = store,
+                            item = item,
+                            selecting = selecting,
+                            selected = item.id in selectedIds,
+                            onClick = { onItemClick(item) },
+                        )
+                    }
+                }
+            }
+        }
+
+        if (selecting) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(GallerySurface)
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TextButton(onClick = onBatchShare, enabled = selectedIds.isNotEmpty()) {
+                    Text(
+                        tr("Share"),
+                        color = if (selectedIds.isNotEmpty()) Color.White else Color.Gray,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+                Spacer(Modifier.weight(1f))
+                Text(
+                    tr("%s selected", selectedIds.size),
+                    color = Color(0xFFB5B5BD),
+                    fontSize = 13.sp,
+                )
+                Spacer(Modifier.weight(1f))
+                TextButton(onClick = onBatchDelete, enabled = selectedIds.isNotEmpty()) {
+                    Text(
+                        tr("Delete"),
+                        color = if (selectedIds.isNotEmpty()) GalleryDanger else Color.Gray,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GalleryGridTile(
+    store: GalleryStore,
+    item: GalleryItemGroup,
+    selecting: Boolean,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    var thumb by remember(item.id) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(item.id) {
+        thumb = store.loadThumbnail(item)
+    }
+
+    Box(
+        modifier = Modifier
+            .aspectRatio(1f)
+            .background(GalleryRaised)
+            .then(if (selected) Modifier.border(2.5.dp, GalleryAccent) else Modifier)
+            .clickable(onClick = onClick),
+    ) {
+        thumb?.let { bmp ->
+            Image(
+                bitmap = bmp.asImageBitmap(),
+                contentDescription = item.primary.displayName,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+
+        if (item.kind != GalleryMediaKind.PHOTO) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(4.dp)
+                    .background(Color(0x99000000), RoundedCornerShape(4.dp))
+                    .padding(horizontal = 5.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                if (item.kind == GalleryMediaKind.VIDEO) {
+                    Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(11.dp))
+                    Text(
+                        GalleryPairing.formatDuration(item.primary.durationSeconds),
+                        color = Color.White,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                } else {
+                    Text(
+                        GalleryPairing.badge(item),
+                        color = Color.White,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+        }
+
+        if (selecting) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(6.dp)
+                    .size(22.dp)
+                    .clip(CircleShape)
+                    .background(if (selected) GalleryAccent else Color(0x88000000))
+                    .border(1.5.dp, if (selected) GalleryAccent else Color.White, CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (selected) {
+                    Icon(Icons.Filled.Check, contentDescription = null, tint = GalleryAccentInk, modifier = Modifier.size(14.dp))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GalleryExifSheetContent(store: GalleryStore, item: GalleryItemGroup) {
+    var exif by remember(item.id) { mutableStateOf<GalleryExif?>(null) }
+    LaunchedEffect(item.id) {
+        exif = store.loadExif(item)
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .navigationBarsPadding()
+            .padding(horizontal = 20.dp, vertical = 8.dp),
+    ) {
+        Text(tr("Info"), color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(12.dp))
+        val info = exif
+        if (info == null) {
+            Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(color = GalleryAccent, modifier = Modifier.size(28.dp))
+            }
+        } else {
+            ExifRow(tr("File"), info.fileName)
+            ExifRow(tr("Format"), info.formatBadge)
+            ExifRow(tr("Date"), formatFullDate(info.capturedAtMs))
+            info.dimensions?.let { ExifRow(tr("Dimensions"), it) }
+            info.fileSize?.let { ExifRow(tr("Size"), it) }
+            info.duration?.let { ExifRow(tr("Duration"), it) }
+            info.camera?.let { ExifRow(tr("Camera"), it) }
+            info.lens?.let { ExifRow(tr("Lens"), it) }
+            info.exposure?.let { ExifRow(tr("Exposure"), it) }
+            info.location?.let { ExifRow(tr("Location"), it) }
+        }
+        Spacer(Modifier.height(16.dp))
+    }
+}
+
+@Composable
+private fun ExifRow(label: String, value: String) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 8.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(label, color = Color(0xFF9A9AA2), fontSize = 14.sp)
+        Spacer(Modifier.width(16.dp))
+        Text(value, color = Color.White, fontSize = 14.sp)
+    }
+    HorizontalDivider(color = Color(0xFF333338))
+}
+
+/** Crisp 3×3 grid icon drawn directly so we don't depend on material-icons-extended. */
+@Composable
+private fun GridIcon(tint: Color) {
+    Canvas(Modifier.size(18.dp)) {
+        val gap = size.width * 0.12f
+        val cell = (size.width - gap * 2f) / 3f
+        val radius = CornerRadius(cell * 0.2f, cell * 0.2f)
+        for (row in 0..2) {
+            for (col in 0..2) {
+                drawRoundRect(
+                    color = tint,
+                    topLeft = Offset(col * (cell + gap), row * (cell + gap)),
+                    size = Size(cell, cell),
+                    cornerRadius = radius,
+                )
+            }
+        }
+    }
+}
+
+private fun formatShortDate(ms: Long): String =
+    DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(ms))
+
+private fun formatFullDate(ms: Long): String =
+    DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.MEDIUM).format(Date(ms))

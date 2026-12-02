@@ -1,0 +1,200 @@
+import Foundation
+
+/** Filter tabs in the internal gallery grid. */
+enum GalleryFilter: String, CaseIterable, Identifiable, Sendable {
+    case all
+    case photos
+    case raw
+    case video
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .all: return "All"
+        case .photos: return "Photos"
+        case .raw: return "RAW"
+        case .video: return "Video"
+        }
+    }
+}
+
+/** Media shape of a gallery entry after pairing RAW + JPEG/HEIC captures. */
+enum GalleryMediaKind: Equatable, Sendable {
+    case photo
+    case raw
+    case rawPlusPhoto
+    case video
+}
+
+/** One raw Photos asset before pairing. */
+struct GalleryRawEntry: Equatable, Sendable {
+    let id: String
+    let displayName: String
+    let dateAddedSeconds: Double
+    let isRaw: Bool
+    let isVideo: Bool
+    let fileExtension: String
+    let durationSeconds: Double
+
+    init(
+        id: String,
+        displayName: String,
+        dateAddedSeconds: Double,
+        isRaw: Bool,
+        isVideo: Bool,
+        fileExtension: String,
+        durationSeconds: Double = 0
+    ) {
+        self.id = id
+        self.displayName = displayName
+        self.dateAddedSeconds = dateAddedSeconds
+        self.isRaw = isRaw
+        self.isVideo = isVideo
+        self.fileExtension = fileExtension
+        self.durationSeconds = durationSeconds
+    }
+}
+
+/** One item shown in the gallery (a single photo/video/DNG, or a paired JPEG/HEIC + DNG shot). */
+struct GalleryItemGroup: Identifiable, Equatable, Sendable {
+    let primary: GalleryRawEntry
+    let raw: GalleryRawEntry?
+    let kind: GalleryMediaKind
+    let dateAddedSeconds: Double
+
+    var id: String { primary.id }
+
+    /** Every underlying asset ID belonging to this item (both JPEG and DNG when paired). */
+    var allIds: [String] {
+        if let raw, raw.id != primary.id { return [primary.id, raw.id] }
+        return [primary.id]
+    }
+}
+
+/**
+ * Pairs RawBoy Camera's developed photos (JPEG/HEIC) with their matching DNGs by capture filename stem,
+ * sorts newest-first, and derives short format badges. Pure Foundation logic mirrored in Android `GalleryPairing.kt`.
+ */
+enum GalleryPairing {
+    /**
+     * Extracts the shared capture stem from a camera filename so `IMG_…-camera.jpg` and `IMG_….dng`
+     * (including conflict counters like `IMG_…-camera-001.jpg` and `IMG_…-001.dng`) map to the same key.
+     */
+    static func stem(of displayName: String, jpegSuffix: String = "camera") -> String {
+        let file = (displayName as NSString).lastPathComponent
+        let withoutExt = (file as NSString).deletingPathExtension
+        let (beforeCounter, counter) = splitCounter(withoutExt)
+        let suffixToken = jpegSuffix.isEmpty ? "" : "-\(jpegSuffix)"
+        let root: String
+        if !suffixToken.isEmpty && beforeCounter.lowercased().hasSuffix(suffixToken.lowercased()) {
+            root = String(beforeCounter.dropLast(suffixToken.count))
+        } else {
+            root = beforeCounter
+        }
+        return (root + counter).lowercased()
+    }
+
+    private static func splitCounter(_ name: String) -> (String, String) {
+        guard name.count > 4 else { return (name, "") }
+        let suffix = name.suffix(4)
+        let idx = suffix.startIndex
+        if suffix[idx] == "-", suffix.dropFirst().allSatisfy(\.isNumber) {
+            return (String(name.dropLast(4)), String(suffix))
+        }
+        return (name, "")
+    }
+
+    /** Pairs developed photos with matching DNGs and returns all items sorted newest-first. */
+    static func pair(_ entries: [GalleryRawEntry], jpegSuffix: String = "camera") -> [GalleryItemGroup] {
+        var result: [GalleryItemGroup] = []
+        result.reserveCapacity(entries.count)
+        var photosByStem: [String: [GalleryRawEntry]] = [:]
+        var rawsByStem: [String: [GalleryRawEntry]] = [:]
+        var stemOrder: [String] = []
+        var seenStems: Set<String> = []
+
+        func recordStem(_ key: String) {
+            if seenStems.insert(key).inserted { stemOrder.append(key) }
+        }
+
+        for entry in entries {
+            if entry.isVideo {
+                result.append(GalleryItemGroup(primary: entry, raw: nil, kind: .video, dateAddedSeconds: entry.dateAddedSeconds))
+            } else if entry.isRaw {
+                let key = stem(of: entry.displayName, jpegSuffix: jpegSuffix)
+                recordStem(key)
+                rawsByStem[key, default: []].append(entry)
+            } else {
+                let key = stem(of: entry.displayName, jpegSuffix: jpegSuffix)
+                recordStem(key)
+                photosByStem[key, default: []].append(entry)
+            }
+        }
+
+        for key in stemOrder {
+            let photos = photosByStem[key] ?? []
+            let raws = rawsByStem[key] ?? []
+            let pairCount = min(photos.count, raws.count)
+            for i in 0..<pairCount {
+                let p = photos[i]
+                let r = raws[i]
+                result.append(GalleryItemGroup(
+                    primary: p,
+                    raw: r,
+                    kind: .rawPlusPhoto,
+                    dateAddedSeconds: max(p.dateAddedSeconds, r.dateAddedSeconds)
+                ))
+            }
+            if pairCount < photos.count {
+                for p in photos[pairCount...] {
+                    result.append(GalleryItemGroup(primary: p, raw: nil, kind: .photo, dateAddedSeconds: p.dateAddedSeconds))
+                }
+            }
+            if pairCount < raws.count {
+                for r in raws[pairCount...] {
+                    result.append(GalleryItemGroup(primary: r, raw: r, kind: .raw, dateAddedSeconds: r.dateAddedSeconds))
+                }
+            }
+        }
+
+        result.sort { a, b in
+            if a.dateAddedSeconds != b.dateAddedSeconds { return a.dateAddedSeconds > b.dateAddedSeconds }
+            if a.primary.displayName != b.primary.displayName { return a.primary.displayName > b.primary.displayName }
+            return a.primary.id > b.primary.id
+        }
+        return result
+    }
+
+    /** Filters paired items by [filter]. */
+    static func filter(_ items: [GalleryItemGroup], by filter: GalleryFilter) -> [GalleryItemGroup] {
+        switch filter {
+        case .all: return items
+        case .photos: return items.filter { $0.kind == .photo || $0.kind == .rawPlusPhoto }
+        case .raw: return items.filter { $0.kind == .raw || $0.kind == .rawPlusPhoto }
+        case .video: return items.filter { $0.kind == .video }
+        }
+    }
+
+    /** Short uppercase format badge for an item. */
+    static func badge(for item: GalleryItemGroup) -> String {
+        let ext = item.primary.fileExtension.lowercased()
+        let isHeic = ext == "heic" || ext == "heif"
+        switch item.kind {
+        case .video: return "VIDEO"
+        case .raw: return "RAW"
+        case .rawPlusPhoto: return isHeic ? "RAW+HEIC" : "RAW+JPG"
+        case .photo: return isHeic ? "HEIC" : "JPG"
+        }
+    }
+
+    /** Formats a video duration in seconds as `m:ss` (or `h:mm:ss`). */
+    static func formatDuration(_ seconds: Double) -> String {
+        let total = max(0, Int(seconds.rounded()))
+        let h = total / 3600
+        let m = (total % 3600) / 60
+        let s = total % 60
+        if h > 0 { return String(format: "%d:%02d:%02d", h, m, s) }
+        return String(format: "%d:%02d", m, s)
+    }
+}

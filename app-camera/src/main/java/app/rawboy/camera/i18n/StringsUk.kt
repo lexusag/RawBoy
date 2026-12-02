@@ -520,8 +520,8 @@ internal val UKRAINIAN: Map<String, String> = mapOf(
         "Щоб роздивитися щось далеке: розведіть пальці на видошукачі або ввімкніть Налаштування › Кнопки масштабу, щоб у правому нижньому куті з’явилися + і − (утримуйте, щоб масштабувати далі). Торкніться числа між ними, щоб перейти на 1×, 2×, 5×, 10× і знову 1×. Масштабується лише видошукач: фото завжди робиться з усього кадру.",
     "Thumbnail" to
         "Мініатюра",
-    "Opens the last photo." to
-        "Відкриває останнє фото.",
+    "Opens your recent photos and videos inside the camera, with pinch-to-zoom, EXIF info, sharing, deletion, a grid view and a button to open in Photos (over the lock screen, only shots from this session)." to
+        "Відкриває нещодавні фото та відео всередині камери: масштабування щипком, дані EXIF, надсилання, видалення, сітка та кнопка переходу в Галерею (на екрані блокування — лише кадри цієї сесії).",
     "Point the camera at one: a bar above the lenses shows what it holds. Tap it to open the link, join the Wi-Fi network or copy the text; ✕ hides it. Settings › QR codes turns it off." to
         "Наведіть камеру на код: смуга над кнопками об’єктивів покаже, що в ньому. Торкніться її, щоб відкрити посилання, підключитися до Wi-Fi або скопіювати текст; ✕ ховає її. Вимкнути можна в Налаштування › QR-коди.",
     "Look" to
@@ -822,4 +822,44 @@ internal val UKRAINIAN: Map<String, String> = mapOf(
         "Проведіть ліворуч або праворуч по видошукачу, щоб перемикати плівки чи стилі поточного режиму без відкриття панелі; назва й короткий опис ненадовго з’являться поверх кадру.",
     "The B&W button left of the stock picker switches to black and white: the picker lists the black and white films, and Filter (Yellow, Orange, Red, Green) takes Warmth's place. Like a coloured filter on the lens, it lightens its own colour and darkens the others: Red gives dark skies and smooth skin, Green darker skin and lighter leaves. The DNG stays in colour." to
         "Кнопка Ч/Б зліва від вибору плівки вмикає чорно-біле: у виборі чорно-білі плівки, а Фільтр (жовтий, помаранчевий, червоний, зелений) заступає Теплоту. Як кольоровий фільтр на об’єктиві, він освітлює свій колір і затемнює інші: червоний дає темне небо й гладку шкіру, зелений — темнішу шкіру й світліше листя. DNG залишається кольоровим.",
+    "No photos yet" to
+        "Поки що немає фото",
+    "Share" to
+        "Надіслати",
+    "Share RAW" to
+        "Надіслати RAW",
+    "Edit" to
+        "Редагувати",
+    "Info" to
+        "Інфо",
+    "Photos" to
+        "Фото",
+    "Select" to
+        "Вибрати",
+    "%s selected" to
+        "Вибрано: %s",
+    "Showing photos from this session. Unlock to browse earlier shots." to
+        "Показано фото цієї сесії. Розблокуйте телефон, щоб переглянути попередні кадри.",
+    "Delete this item?" to
+        "Видалити цей файл?",
+    "Delete %s items?" to
+        "Видалити файли (%s)?",
+    "This removes the photo and its paired RAW file from the device." to
+        "Це видалить фото та парний файл RAW із пристрою.",
+    "This removes the file from the device." to
+        "Це видалить файл із пристрою.",
+    "File" to
+        "Файл",
+    "Format" to
+        "Формат",
+    "Dimensions" to
+        "Розміри",
+    "Size" to
+        "Розмір",
+    "Duration" to
+        "Тривалість",
+    "Lens" to
+        "Об’єктив",
+    "Location" to
+        "Місце",
 )

@@ -209,7 +209,9 @@ fun CameraScreen(
     requestPermission: () -> Unit,
     requestLocation: () -> Unit,
     requestAudio: () -> Unit,
-    openPhoto: (Uri) -> Unit,
+    openPhoto: (Uri, String) -> Unit,
+    shareMedia: (List<Uri>, String) -> Unit,
+    editInRawBoy: (Uri, String) -> Unit,
     openQr: (QrPayload) -> Unit,
     shareDeviceReport: () -> Unit,
     shareTuningData: () -> Unit,
@@ -225,6 +227,8 @@ fun CameraScreen(
     val longExposing by vm.longExposing.collectAsStateWithLifecycle()
     val longProgress by vm.longExposureProgress.collectAsStateWithLifecycle()
     val lastShot by vm.lastShot.collectAsStateWithLifecycle()
+    val sessionOnlyGallery by vm.sessionOnlyGallery.collectAsStateWithLifecycle()
+    val sessionGalleryUris by vm.sessionGalleryUris.collectAsStateWithLifecycle()
     val compare by vm.compare.collectAsStateWithLifecycle()
     val message by vm.message.collectAsStateWithLifecycle()
     val lenses by vm.lenses.collectAsStateWithLifecycle()
@@ -278,6 +282,7 @@ fun CameraScreen(
     var showSettings by remember { mutableStateOf(false) }
     val appName = remember { context.applicationInfo.loadLabel(context.packageManager).toString() }
     var showHelp by remember { mutableStateOf(false) }
+    var showGallery by remember { mutableStateOf(false) }
     var stockTrayOpen by remember { mutableStateOf(false) }
     var stockHudSerial by remember { mutableIntStateOf(0) }
     var stockHudVisible by remember { mutableStateOf(false) }
@@ -298,8 +303,8 @@ fun CameraScreen(
     val turns = viewfinderTurns(displayRotation)
     // Video wants the microphone: asked when the mode is first switched on.
     LaunchedEffect(videoMode) { if (videoMode && !vm.hasAudioPermission()) requestAudio() }
-    // The volume keys don't shoot while a sheet is open.
-    LaunchedEffect(showSettings, showHelp) { vm.settingsOpen = showSettings || showHelp }
+    // The volume keys don't shoot while a sheet or the gallery is open.
+    LaunchedEffect(showSettings, showHelp, showGallery) { vm.settingsOpen = showSettings || showHelp || showGallery }
 
     // Shutter feedback: the viewfinder blinks dark, the shutter button dips, and a haptic tick.
     val blink = remember { Animatable(0f) }
@@ -386,7 +391,7 @@ fun CameraScreen(
                         modifier = Modifier
                             .fillMaxSize()
                             .clip(RoundedCornerShape(8.dp))
-                            .clickable { openPhoto(shot.uri) },
+                            .clickable { showGallery = true },
                     )
                 }
             }
@@ -531,7 +536,7 @@ fun CameraScreen(
                         videoMode = videoMode,
                         fastMono = shown.monoMode,
                         eglConfig = if (recordableViewfinder) ViewfinderEglConfig.RECORDABLE_RGBA8888 else null,
-                        paused = showSettings,
+                        paused = showSettings || showGallery,
                         pauseAnalysis = recordingMs != null,
                         holdQuality = pending > 0 || recordingMs != null,
                     )
@@ -1052,6 +1057,21 @@ fun CameraScreen(
         ModalBottomSheet(onDismissRequest = { showSettings = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
             SettingsContent(settings, vm, recordingMs != null, requestLocation, shareDeviceReport, shareTuningData)
         }
+    }
+
+    if (showGallery) {
+        app.rawboy.camera.gallery.GalleryScreen(
+            store = vm.gallery,
+            sessionOnly = sessionOnlyGallery,
+            sessionUris = sessionGalleryUris,
+            onDismiss = {
+                showGallery = false
+                vm.syncLastShotFromGallery()
+            },
+            onOpenExternal = openPhoto,
+            onShare = shareMedia,
+            onEditInRawBoy = editInRawBoy,
+        )
     }
 }
 

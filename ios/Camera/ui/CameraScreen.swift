@@ -7,6 +7,7 @@ struct CameraScreen: View {
     @ObservedObject var vm: CameraViewModel
     @State private var showSettings = false
     @State private var showHelp = false
+    @State private var showGallery = false
     @State private var stockTrayOpen = false
     @State private var stockHudVisible = false
     @State private var stockHudTask: Task<Void, Never>?
@@ -116,7 +117,10 @@ struct CameraScreen: View {
         .foregroundStyle(.white)
         .toast($vm.message)
         .sheet(isPresented: $showSettings) { SettingsSheet(vm: vm) }
-        .modifier(HardwareShutter(enabled: !showSettings && !showHelp, action: vm.shutter))
+        .fullScreenCover(isPresented: $showGallery, onDismiss: { vm.syncLastShotFromGallery() }) {
+            GalleryView(store: vm.gallery, onDismiss: { showGallery = false })
+        }
+        .modifier(HardwareShutter(enabled: !showSettings && !showHelp && !showGallery, action: vm.shutter))
         .onChange(of: vm.recordingSeconds != nil) { _, recording in
             if recording { stockTrayOpen = false }
         }
@@ -242,7 +246,7 @@ struct CameraScreen: View {
                 // The picture, taps, focus ring and loupe in the upright picture's coordinates, turned with it.
                 Turned(turns: turns) {
                     ZStack {
-                        Viewfinder(renderer: vm.renderer, paused: showSettings)
+                        Viewfinder(renderer: vm.renderer, paused: showSettings || showGallery)
                         GeometryReader { geo in
                             Color.clear.contentShape(Rectangle())
                                 // Tap: dismiss the stock tray if open, else focus lock at that point.
@@ -451,8 +455,11 @@ struct CameraScreen: View {
             if let shot = vm.lastShot {
                 Image(uiImage: shot).resizable().scaledToFill()
                     .frame(width: 56, height: 56).clipShape(RoundedRectangle(cornerRadius: 8))
-                    // The photo is in Photos; open the app there.
-                    .onTapGesture { if let url = URL(string: "photos-redirect://") { UIApplication.shared.open(url) } }
+                    .accessibilityLabel("Gallery")
+                    .onTapGesture {
+                        vm.gallery.refresh()
+                        showGallery = true
+                    }
             } else {
                 Color.clear
             }

@@ -132,6 +132,8 @@ class CameraActivity : ComponentActivity() {
                     },
                     requestAudio = { audioPermission.launch(Manifest.permission.RECORD_AUDIO) },
                     openPhoto = ::openPhoto,
+                    shareMedia = ::shareMedia,
+                    editInRawBoy = ::editInRawBoy,
                     openQr = ::openQr,
                     shareDeviceReport = ::shareDeviceReport,
                     shareTuningData = ::shareTuningData,
@@ -186,7 +188,7 @@ class CameraActivity : ComponentActivity() {
         // process died, turns it off here.
         setShowWhenLocked(secure)
         setTurnScreenOn(secure)
-        if (overLockScreen && fresh) viewModel.forgetLastShot()
+        viewModel.setLockScreenSession(overLockScreen, fresh)
     }
 
     /**
@@ -203,10 +205,36 @@ class CameraActivity : ComponentActivity() {
      */
     private fun startOutside(intent: Intent) = startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
 
-    /** The thumbnail: opens the photo in the phone's viewer, after unlocking when the phone is locked. */
-    private fun openPhoto(uri: Uri) = whenUnlocked {
+    /** Opens a photo or video in the phone's external viewer, after unlocking when over the lock screen. */
+    private fun openPhoto(uri: Uri, mime: String) = whenUnlocked {
         val intent = Intent(Intent.ACTION_VIEW)
-            .setDataAndType(uri, "image/jpeg")
+            .setDataAndType(uri, mime)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        runCatching { startOutside(intent) }
+    }
+
+    /** Opens the Android share sheet for one or more gallery items, after unlocking when over the lock screen. */
+    private fun shareMedia(uris: List<Uri>, mime: String) = whenUnlocked {
+        if (uris.isEmpty()) return@whenUnlocked
+        val send = if (uris.size == 1) {
+            Intent(Intent.ACTION_SEND)
+                .setType(mime)
+                .putExtra(Intent.EXTRA_STREAM, uris.first())
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        } else {
+            Intent(Intent.ACTION_SEND_MULTIPLE)
+                .setType(mime)
+                .putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(uris))
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        runCatching { startOutside(Intent.createChooser(send, null)) }
+    }
+
+    /** Hands a gallery photo or DNG to RawBoy Pro for editing, after unlocking when over the lock screen. */
+    private fun editInRawBoy(uri: Uri, mime: String) = whenUnlocked {
+        val intent = Intent(Intent.ACTION_VIEW)
+            .setDataAndType(uri, mime)
+            .setPackage(app.rawboy.camera.gallery.GalleryStore.RAWBOY_PRO_PACKAGE)
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         runCatching { startOutside(intent) }
     }
