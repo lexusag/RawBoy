@@ -86,6 +86,19 @@ function run(req: Request): [unknown, Transferable[]] {
       const px = m.downsample(req.handle, req.width, req.height, req.boost) as Uint16Array;
       return [px, [px.buffer]];
     }
+    case 'downsampleRegion': {
+      if (typeof m.downsampleRegion === 'function') {
+        const px = m.downsampleRegion(req.handle, req.width, req.height, req.ox, req.oy, req.ow, req.oh, req.boost) as Uint16Array;
+        return [px, [px.buffer]];
+      }
+      const full = m.downsample(req.handle, req.width, req.height, req.boost) as Uint16Array;
+      const sub = new Uint16Array(req.ow * req.oh * 3);
+      for (let y = 0; y < req.oh; y++) {
+        const srcOff = ((req.oy + y) * req.width + req.ox) * 3;
+        sub.set(full.subarray(srcOff, srcOff + req.ow * 3), y * req.ow * 3);
+      }
+      return [sub, [sub.buffer]];
+    }
     case 'copyTile': {
       const px = m.copyTile(req.handle, req.x, req.y, req.width, req.height) as Uint16Array;
       return [px, [px.buffer]];
@@ -101,6 +114,18 @@ function run(req: Request): [unknown, Transferable[]] {
     case 'healBlemishes':
       m.healBlemishes(req.handle, req.spots, req.strokes);
       return [null, []];
+    case 'syncHeal': {
+      if (typeof m.syncHeal === 'function') {
+        const res = m.syncHeal(req.handle, req.spots, req.packedStrokes, req.mask, req.maskW, req.maskH) as Float32Array;
+        return [res, [res.buffer]];
+      }
+      // Graceful fallback when running against an older prebuilt WASM binary without syncHeal.
+      m.healBlemishes(req.handle, req.spots, req.legacyStrokes);
+      const w = m.width(req.handle) as number;
+      const h = m.height(req.handle) as number;
+      const res = new Float32Array([0, 0, w, h]);
+      return [res, [res.buffer]];
+    }
     case 'downscalerCreate': {
       const id = nextId++;
       objects.set(id, new m.Downscaler(req.inW, req.inH, req.outW, req.outH));

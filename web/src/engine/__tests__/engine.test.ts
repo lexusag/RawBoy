@@ -935,7 +935,7 @@ describe('brush', () => {
   it('keeps existing brush layers and healing spots when applying a preset with masks', () => {
     const brush = { ...newBrushLayer('Face'), adjust: { ...NO_ADJUST, exposure: 0.6 }, strokes: [a] };
     const oldGrad = { ...newLinearLayer('Old'), adjust: { ...NO_ADJUST, exposure: -0.5 } };
-    const spot = { id: 'h1', x: 0.4, y: 0.5, radius: 0.01, source: null, feather: 80, path: [] as number[] };
+    const spot = { id: 'h1', x: 0.4, y: 0.5, radius: 0.01, source: null, feather: 80, opacity: 100, mode: 'heal' as const, path: [] as number[] };
     const target = developParams({ masks: [oldGrad, brush], healSpots: [spot] });
 
     const presetGrad = { ...newRadialLayer('Vignette'), adjust: { ...NO_ADJUST, exposure: -1 } };

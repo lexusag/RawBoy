@@ -98,4 +98,36 @@ final class PortraitRetouchTests: XCTestCase {
         XCTAssertEqual(f.width, 0.477, accuracy: 1e-5)
         XCTAssertNil(FaceShape(mesh: [0, 0]))
     }
+
+    func testModularRednessAndShineAndCachedBasisCompose() throws {
+        var pixels = [UInt16](repeating: 0, count: W * H * 3)
+        for y in 0..<H {
+            for x in 0..<W {
+                let dRed = Float((x - 160) * (x - 160) + (y - 250) * (y - 250))
+                let blotch = exp(-dRed / (2 * 14 * 14))
+                let dGlare = Float((x - 250) * (x - 250) + (y - 240) * (y - 240))
+                let glare = exp(-dGlare / (2 * 9 * 9))
+                let i = (y * W + x) * 3
+                pixels[i] = Float16(0.3 + 0.08 * blotch + 0.25 * glare).bitPattern
+                pixels[i + 1] = Float16(0.2 - 0.03 * blotch + 0.25 * glare).bitPattern
+                pixels[i + 2] = Float16(0.15 - 0.02 * blotch + 0.25 * glare).bitPattern
+            }
+        }
+        let img = PreviewImage(width: W, height: H, pixels: pixels, fullWidth: W, fullHeight: H)
+        let basis = try XCTUnwrap(PortraitRetouch.analyze(img, skin()))
+
+        let redMap = PortraitRetouch.compose(basis, weights: PortraitWeights(redness: 80))
+        let rGain = redMap.data[(250 * W + 160) * 4 + 1]
+        let gGain = redMap.data[(250 * W + 160) * 4 + 2]
+        XCTAssertLessThan(rGain, gGain - 0.04)
+
+        let shineMap = PortraitRetouch.compose(basis, weights: PortraitWeights(shine: 80))
+        XCTAssertLessThan(shineMap.data[(240 * W + 250) * 4 + 2], -0.15)
+        XCTAssertLessThan(shineMap.data[(240 * W + 250) * 4 + 3], shineMap.data[(240 * W + 250) * 4 + 1])
+
+        var p = DevelopParams()
+        XCTAssertEqual(PortraitRetouch.skinFix(params: p, map: redMap), 0)
+        p.retouchRedness = 50
+        XCTAssertEqual(PortraitRetouch.skinFix(params: p, map: redMap), 1)
+    }
 }

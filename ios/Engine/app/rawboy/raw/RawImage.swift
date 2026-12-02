@@ -170,9 +170,70 @@ public final class RawImage: @unchecked Sendable {
         } ?? []
     }
 
-    /** Replaces any earlier healing with healing of exactly [spots] (detected blemishes) and [strokes] (the healing brush's disks, see `HealSpots.strokes`). Previews must be rebuilt afterwards. */
+    /** Patches only the sub-rectangle of [preview] covered by full-resolution [dirty], avoiding a full downsample. */
+    public func patchPreview(_ preview: PreviewImage, dirty: PixelRect, boostHighlights: Bool = false) -> PreviewImage {
+        let ox = max(0, (dirty.x * preview.width) / max(width, 1) - 1)
+        let oy = max(0, (dirty.y * preview.height) / max(height, 1) - 1)
+        let x1 = min(preview.width, ((dirty.x + dirty.width) * preview.width + width - 1) / max(width, 1) + 1)
+        let y1 = min(preview.height, ((dirty.y + dirty.height) * preview.height + height - 1) / max(height, 1) + 1)
+        let ow = x1 - ox, oh = y1 - oy
+        guard ow > 0, oh > 0 else { return preview }
+        var sub = [UInt16](repeating: 0, count: ow * oh * 3)
+        let ok = withOpenHandle { handle in
+            sub.withUnsafeMutableBufferPointer { buf in
+                rb_downsample_region(handle, Int32(preview.width), Int32(preview.height),
+                                     Int32(ox), Int32(oy), Int32(ow), Int32(oh), buf.baseAddress!, boostHighlights)
+            }
+        } ?? false
+        guard ok else { return preview }
+        var pixels = preview.pixels
+        for y in 0..<oh {
+            let dst = ((oy + y) * preview.width + ox) * 3
+            let src = y * ow * 3
+            pixels.replaceSubrange(dst..<(dst + ow * 3), with: sub[src..<(src + ow * 3)])
+        }
+        return PreviewImage(width: preview.width, height: preview.height, pixels: pixels,
+                            fullWidth: preview.fullWidth, fullHeight: preview.fullHeight)
+    }
+
+    /** Replaces any earlier healing with healing of exactly [spots] (detected blemishes) and [strokes] (legacy disks). */
     public func healBlemishes(_ spots: [Float], strokes: [Float] = []) {
         _ = withOpenHandle { rb_heal($0, spots, spots.count, strokes, strokes.count) }
+    }
+
+    /**
+     * Incremental unified polyline healing/cloning. Returns the dirty full-res rectangle (nil if nothing changed)
+     * and resolved source anchors (image fractions) for each input stroke.
+     */
+    public func syncHeal(_ spots: [Float], packedStrokes: [Float], strokeCount: Int, skin: SkinMask? = nil)
+        -> (dirty: PixelRect?, resolvedSources: [[Float]]) {
+        var dirty = [Int32](repeating: 0, count: 4)
+        var resolved = [Float](repeating: 0, count: max(strokeCount * 2, 1))
+        let written: Int = withOpenHandle { handle in
+            let run: (UnsafePointer<Float>?, Int32, Int32) -> Int = { maskPtr, mw, mh in
+                resolved.withUnsafeMutableBufferPointer { resBuf in
+                    dirty.withUnsafeMutableBufferPointer { dirtyBuf in
+                        rb_sync_heal(handle, spots, spots.count, packedStrokes, packedStrokes.count,
+                                     maskPtr, mw, mh, dirtyBuf.baseAddress, resBuf.baseAddress, strokeCount * 2)
+                    }
+                }
+            }
+            if let skin, skin.width >= 2, skin.height >= 2 {
+                return skin.data.withUnsafeBufferPointer { run($0.baseAddress, Int32(skin.width), Int32(skin.height)) }
+            }
+            return run(nil, 0, 0)
+        } ?? 0
+        let rect: PixelRect? = dirty[2] > 0 && dirty[3] > 0
+            ? PixelRect(x: Int(dirty[0]), y: Int(dirty[1]), width: Int(dirty[2]), height: Int(dirty[3])) : nil
+        let w = max(Float(width), 1), h = max(Float(height), 1)
+        var sources: [[Float]] = []
+        let n = min(written, strokeCount * 2)
+        var i = 0
+        while i + 1 < n {
+            sources.append([resolved[i] / w, resolved[i + 1] / h])
+            i += 2
+        }
+        return (rect, sources)
     }
 
     public func close() {

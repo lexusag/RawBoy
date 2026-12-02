@@ -93,6 +93,12 @@ public struct DevelopParams: Equatable, Sendable {
     public var skinRetouch: Float = 0
     public var blemishRemoval: Float = 0
     public var portraitRetouch: Float = 0
+    public var retouchBlemishes: Float = 0
+    public var retouchSkinEven: Float = 0
+    public var retouchRedness: Float = 0
+    public var retouchUnderEye: Float = 0
+    public var retouchLines: Float = 0
+    public var retouchShine: Float = 0
     public var depthBlur: Float = 0
     public var depthFocus: Float = 20
     public var depthFalloff: Float = 50

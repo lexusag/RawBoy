@@ -56,6 +56,10 @@ struct EditorScreen: View {
     // Healing brush (UI state; the strokes are in the params): the stroke picked in the list, and what new strokes start with.
     @State private var selectedHeal: String?
     @State private var healBrush = HealBrush()
+    @State private var healPinVisibility = HealPinVisibility.auto
+    @State private var retouchCheckMode = RetouchCheckMode.off
+    @State private var spotSensitivity: Float = 55
+    @State private var portraitCheckView = 0
     // Crop shape lock (UI only; the crop itself is in the params). Portrait nil = follow the frame.
     /** The shape chosen in Crop & rotate for this photo; nil = [defaultCropAspect]. */
     @State private var chosenCropAspect: CropAspect?
@@ -145,10 +149,13 @@ struct EditorScreen: View {
         .onChange(of: commands.serial) { _, _ in if let a = commands.action { perform(a) } }
         .onChange(of: mode) { _, m in
             commands.masksOpen = m == .masks
+            commands.healOpen = m == .heal
             commands.cropOpen = m == .geometry
+            if m != .heal { retouchCheckMode = .off }
         }
         .onDisappear {
             commands.masksOpen = false
+            commands.healOpen = false
             commands.cropOpen = false
             commands.looksOpen = false
         }
@@ -218,14 +225,36 @@ struct EditorScreen: View {
             maskTool = tool
         case let .brushSize(direction):
             if mode == .heal {
-                let size = (HealSpots.sizeValue(healBrush.radius) + (direction > 0 ? 5 : -5)).clamped(0, 100)
-                healBrush.radius = HealSpots.sizeRadius(size).clamped(HealSpots.radiusMin, HealSpots.radiusMax)
+                let sel = healId.flatMap { id in healSpots.first { $0.id == id } }
+                let cur = sel?.radius ?? healBrush.radius
+                let size = (HealSpots.sizeValue(cur) + (direction > 0 ? 5 : -5)).clamped(0, 100)
+                let radius = HealSpots.sizeRadius(size).clamped(HealSpots.radiusMin, HealSpots.radiusMax)
+                healBrush.radius = radius
+                if let sel { vm.updateHeal(sel.id) { $0.radius = radius } }
                 return
             }
             var b = vm.brush
             b.radius = min(max(b.radius * (direction > 0 ? 1.15 : 1 / 1.15), Masks.minBrushRadius), Masks.maxBrushRadius)
             vm.setBrush(b)
             sizeRingAt = Date()
+        case let .brushFeather(direction):
+            guard mode == .heal else { return }
+            let sel = healId.flatMap { id in healSpots.first { $0.id == id } }
+            let cur = sel?.feather ?? healBrush.feather
+            let next = (cur + (direction > 0 ? 10 : -10)).clamped(0, 100)
+            healBrush.feather = next
+            if let sel { vm.updateHeal(sel.id) { $0.feather = next } }
+        case let .healMode(m):
+            guard mode == .heal else { return }
+            healBrush.mode = m
+            if m == .clone { healBrush.chooseSource = true }
+            if let id = healId { vm.updateHeal(id, force: true) { $0.mode = m } }
+        case .toggleHealPins:
+            guard mode == .heal else { return }
+            healPinVisibility = healPinVisibility == .auto ? .always : healPinVisibility == .always ? .hidden : .auto
+        case .toggleSpotCheck:
+            guard mode == .heal else { return }
+            retouchCheckMode = retouchCheckMode == .spots ? .off : .spots
         case .deleteSelection:
             if mode == .heal, let id = healId {
                 vm.removeHeal(id)
@@ -234,6 +263,10 @@ struct EditorScreen: View {
         case .done:
             if looksArmed {
                 closeLooks()
+                return
+            }
+            if mode == .heal, selectedHeal != nil {
+                selectedHeal = nil
                 return
             }
             if mode == .none && photoOnly { Motion.animate { photoOnly = false } }
@@ -295,7 +328,11 @@ struct EditorScreen: View {
     private var previewArea: some View {
         GeometryReader { geo in
             let maskView = mode == .masks && showMask && !showOriginal ? selectedId : nil
-            let shader = session.hasImage ? session.shaderParams(shownParams, defaults: state.defaults, maskView: maskView) : nil
+            let checkView = !showOriginal && maskView == nil
+                ? (mode == .heal ? retouchCheckMode.shaderCode(spotSensitivity: spotSensitivity)
+                   : mode == .none ? portraitCheckView : 0)
+                : 0
+            let shader = session.hasImage ? session.shaderParams(shownParams, defaults: state.defaults, maskView: maskView, checkView: checkView) : nil
             ZStack {
                 #if os(macOS)
                 PointerSurface(
@@ -306,9 +343,10 @@ struct EditorScreen: View {
                     },
                     onPan: { d in if session.zoomCenter != nil { vm.pan(Float(d.width * scale), Float(d.height * scale)) } })
                 #endif
-                DevelopPreview(image: session.preview, params: shader, zoomCenter: session.zoomCenter,
-                               detail: session.detail, frameWidth: framePx, frameColor: vm.frameColor, margin: marginPx,
-                               clipWarning: vm.clipWarning && !showOriginal && maskView == nil,
+                DevelopPreview(image: showOriginal ? (session.unhealedPreview ?? session.preview) : session.preview,
+                               params: shader, zoomCenter: session.zoomCenter,
+                               detail: showOriginal ? nil : session.detail, frameWidth: framePx, frameColor: vm.frameColor, margin: marginPx,
+                               clipWarning: vm.clipWarning && !showOriginal && maskView == nil && checkView == 0,
                                zoomScale: session.zoomScale)
                     .gesture(previewGestures)
                 if let splitAt, session.preview != nil, !showOriginal, !looksArmed, mode == .none || mode == .presets {
@@ -380,15 +418,28 @@ struct EditorScreen: View {
                 }
                 if let shader, mode == .heal, session.preview != nil, !showOriginal {
                     HealOverlay(
-                        lens: shader.lens, spots: healSpots, selectedId: healId, brush: healBrush, frame: framePx + marginPx,
+                        lens: shader.lens, spots: healSpots, selectedId: healId, resolvedSources: session.resolvedHealSources,
+                        brush: healBrush, pinVisibility: healPinVisibility, frame: framePx + marginPx,
                         zoomCenter: session.zoomCenter, zoomScale: session.zoomScale, zoomFrame: framePx,
                         actions: HealOverlayActions(
+                            onSelect: { selectedHeal = $0 },
+                            onPickSource: { x, y in
+                                healBrush.chooseSource = true
+                                healBrush.pickedSource = [x, y]
+                            },
                             onBegin: { x, y in
                                 var source: [Float]?
                                 if healBrush.chooseSource {
-                                    source = [(x + healBrush.offset[0]).clamped(0, 1), (y + healBrush.offset[1]).clamped(0, 1)]
+                                    if let picked = healBrush.pickedSource, picked.count >= 2 {
+                                        source = [picked[0].clamped(0, 1), picked[1].clamped(0, 1)]
+                                        healBrush.offset = [picked[0] - x, picked[1] - y]
+                                        healBrush.pickedSource = nil
+                                    } else {
+                                        source = [(x + healBrush.offset[0]).clamped(0, 1), (y + healBrush.offset[1]).clamped(0, 1)]
+                                    }
                                 }
-                                let spot = HealSpot(x: x, y: y, radius: healBrush.radius, source: source, feather: healBrush.feather)
+                                let spot = HealSpot(x: x, y: y, radius: healBrush.radius, source: source,
+                                                    feather: healBrush.feather, opacity: healBrush.opacity, mode: healBrush.mode)
                                 guard let id = vm.addHeal(spot) else { return nil }
                                 selectedHeal = id
                                 return id
@@ -396,8 +447,18 @@ struct EditorScreen: View {
                             onExtend: vm.extendHeal,
                             onEnd: {},
                             onSource: { id, x, y in
-                                if let s = healSpots.first(where: { $0.id == id }) { healBrush.offset = [x - s.x, y - s.y] }
+                                if let s = healSpots.first(where: { $0.id == id }) {
+                                    healBrush.offset = [x - s.x, y - s.y]
+                                    healBrush.pickedSource = nil
+                                }
                                 vm.updateHeal(id) { $0.source = [x, y] }
+                            },
+                            onMove: { id, dx, dy in
+                                vm.updateHeal(id) { s in
+                                    s.x = (s.x + dx).clamped(0, 1)
+                                    s.y = (s.y + dy).clamped(0, 1)
+                                    s.path = s.path.enumerated().map { idx, v in (v + (idx % 2 == 0 ? dx : dy)).clamped(0, 1) }
+                                }
                             },
                             onPan: { dx, dy in if session.zoomCenter != nil { vm.pan(dx, dy) } },
                             onZoom: pinchZoom),
@@ -661,11 +722,15 @@ struct EditorScreen: View {
                 .frame(maxHeight: maxHeight)
             case .heal:
                 HealPanel(
-                    spots: healSpots, selectedId: healId, brush: healBrush, working: session.blemish.working,
-                    zoomed: session.zoomCenter != nil,
+                    spots: healSpots, selectedId: healId, brush: healBrush, resolvedSources: session.resolvedHealSources,
+                    pinVisibility: healPinVisibility, checkMode: retouchCheckMode, spotSensitivity: spotSensitivity,
+                    working: session.blemish.working, zoomed: session.zoomCenter != nil,
                     actions: HealPanelActions(
                         onSelect: { selectedHeal = $0 },
                         onBrush: { healBrush = $0 },
+                        onPinVisibility: { healPinVisibility = $0 },
+                        onCheckMode: { retouchCheckMode = $0 },
+                        onSpotSensitivity: { spotSensitivity = $0 },
                         onUpdate: { id, force, change in vm.updateHeal(id, force: force, change) },
                         onRemove: { id in
                             vm.removeHeal(id)
@@ -726,7 +791,12 @@ struct EditorScreen: View {
                         let preset = vm.saveLensPreset(name: name)
                         if send { vm.sendPresetToAuto(preset) }
                     },
-                    lensfun: vm.lensfun, depthMap: session.depthMap, depthState: session.depthState)
+                    lensfun: vm.lensfun, depthMap: session.depthMap, depthState: session.depthState,
+                    portraitCheckView: portraitCheckView,
+                    onPortraitCheckView: { code in
+                        portraitCheckView = code
+                        if code == -1 { session.requestSkinMask() }
+                    })
                 .frame(maxHeight: maxHeight)
             }
         } else if mode == .presets {

@@ -52,12 +52,16 @@ public final class PhotoSession: ObservableObject {
     }
 
     @Published public private(set) var preview: PreviewImage?
+    /** Original unhealed preview captured on open, so Before/After compare shows unhealed pixels. */
+    @Published public private(set) var unhealedPreview: PreviewImage?
     /** ~512 px copy of the whole image: the wide blur behind high-pass contrast. */
     @Published public private(set) var base: PreviewImage?
     /** Skin mask for the current photo; computed the first time Skin retouch is used. */
     @Published public private(set) var skin: SkinState = .notComputed
     /** Automatic blemish removal for the current photo. */
     @Published public private(set) var blemish = BlemishState()
+    /** Resolved donor anchor (image fractions) per heal spot id, including auto-source spots. */
+    @Published public private(set) var resolvedHealSources: [String: [Float]] = [:]
     /** Highlight-boosted small copies that bloom scatters light from. */
     @Published public private(set) var bloomSources: BloomSources?
     /** What the anamorphic flare scatters light from (FlareSource); made the first time the flare is on. */
@@ -98,8 +102,10 @@ public final class PhotoSession: ObservableObject {
     private var flareTask: Task<Void, Never>?
     private var bokehTask: Task<Void, Never>?
     private var retouchTask: Task<Void, Never>?
-    /** What the current retouch map was made from (the preview's pixel buffer, kept alive, and the strength). */
-    private var retouchFor: (preview: [UInt16], strength: Float)?
+    /** Cached per-preview portrait analysis basis so slider drags compose synchronously (< 5 ms). */
+    private var retouchBasis: (preview: [UInt16], basis: PortraitBasis?)?
+    /** What the current retouch map was made from (the preview's pixel buffer, kept alive, and composed weights). */
+    private var retouchFor: (preview: [UInt16], weights: PortraitWeights)?
     private var blemishTask: Task<Void, Never>?
     /** (x, y, radius, score) per candidate, most obvious first; detected once per photo. */
     private var blemishSpots: [Float]?
@@ -142,6 +148,11 @@ public final class PhotoSession: ObservableObject {
         image.map { AutoTone.cameraMetered(make: $0.make, baselineExposure: $0.baselineExposure) } ?? false
     }
 
+    /** Starts skin segmentation immediately (e.g. when the user turns on "Show skin mask"). */
+    public func requestSkinMask() {
+        ensureSkinMask(force: true)
+    }
+
     /** The skin mask, computed now if it hasn't been (for face metering); nil if there is none or it failed. */
     public func skinMask() async -> SkinMask? {
         ensureSkinMask(force: true)
@@ -179,6 +190,7 @@ public final class PhotoSession: ObservableObject {
 
         let defaults = Self.asShotDefaults(loaded.image)
         preview = loaded.preview
+        unhealedPreview = loaded.preview
         base = loaded.base
         bloomSources = loaded.bloom
         flareTask?.cancel()
@@ -188,6 +200,7 @@ public final class PhotoSession: ObservableObject {
         bokehSource = nil
         retouchTask?.cancel()
         retouchTask = nil
+        retouchBasis = nil
         retouchFor = nil
         retouchMap = nil
         retouchWorking = false
@@ -197,6 +210,7 @@ public final class PhotoSession: ObservableObject {
         blemishSpots = nil
         healedKey = "0|"
         blemish = BlemishState()
+        resolvedHealSources = [:]
         brushes.removeAll()
         guide = nil
         guideSource = nil
@@ -215,8 +229,10 @@ public final class PhotoSession: ObservableObject {
     public func setParams(_ newParams: DevelopParams) {
         let before = params
         params = newParams
-        if newParams.skinRetouch > 0 || newParams.blemishRemoval > 0 || Self.retouchStrength(newParams) > 0 { ensureSkinMask() }
-        if Self.retouchStrength(newParams) != Self.retouchStrength(before) { scheduleRetouch() }
+        let nextW = Self.effectiveRetouchWeights(newParams)
+        let prevW = Self.effectiveRetouchWeights(before)
+        if newParams.skinRetouch > 0 || newParams.blemishRemoval > 0 || nextW != nil { ensureSkinMask() }
+        if nextW != prevW { scheduleRetouch() }
         if newParams.blemishRemoval != before.blemishRemoval || newParams.healSpots != before.healSpots { scheduleBlemishes() }
         ensureFlareSource()
         ensureDepthMap()
@@ -284,13 +300,14 @@ public final class PhotoSession: ObservableObject {
 
     /** Uniforms for [p] with this photo's current textures; [maskView]: the layer whose mask is shown in red. */
     public func shaderParams(_ p: DevelopParams, defaults: DevelopParams, lut: LutData? = nil, useSelectedLut: Bool = true,
-                             maskView: String? = nil, film: FilmData? = nil, retouch: RetouchMap? = nil) -> ShaderParams {
+                             maskView: String? = nil, film: FilmData? = nil, retouch: RetouchMap? = nil,
+                             checkView: Int = 0) -> ShaderParams {
         let p = EditSections.effective(p, defaults: defaults)
         return ShaderParams.from(p, asShot: defaults, lut: lut ?? (useSelectedLut ? lutData : nil), lens: lensFor(p), base: base,
                           bloomSources: bloomSources, skinMask: skin.mask, maskView: maskView,
                           brushFor: { [unowned self] in self.brushRaster($0) }, film: film ?? (useSelectedLut ? filmData : nil),
                           flareSource: flareSource, bokehSource: bokehSource, retouchMap: retouch ?? retouchMap,
-                          depthMap: depthMap)
+                          depthMap: depthMap, checkView: checkView)
     }
 
     /** The photo's portrait depth map (RawBoy Camera DNG), or nil: the Portrait blur controls need one. */
@@ -492,7 +509,7 @@ public final class PhotoSession: ObservableObject {
     /** Runs skin segmentation once per photo, when Skin retouch is first non-zero (or when [force]d). */
     private func ensureSkinMask(force: Bool = false) {
         let p = params
-        if (!force && p.skinRetouch <= 0 && p.blemishRemoval <= 0 && Self.retouchStrength(p) <= 0) || skin != .notComputed { return }
+        if (!force && p.skinRetouch <= 0 && p.blemishRemoval <= 0 && Self.effectiveRetouchWeights(p) == nil) || skin != .notComputed { return }
         guard let img = image, let base else { return }
         skin = .computing
         skinTask = Task {
@@ -535,21 +552,20 @@ public final class PhotoSession: ObservableObject {
     }
 
     /**
-     * Heals the blemishes the slider asks for, ~300 ms after it settles: spots are
-     * detected once per photo, then the most obvious ones (by score) are healed in the
-     * full-resolution image and the previews rebuilt from it.
+     * Heals the user's retouch strokes (and any legacy automatic blemishes) incrementally ~100 ms after edits settle,
+     * patching only the dirty rectangle of the previews and 100% zoom tile instead of rebuilding the whole image.
      */
-    private func scheduleBlemishes(wait: UInt64 = 300_000_000) {
+    private func scheduleBlemishes(wait: UInt64 = 100_000_000) {
         blemishTask?.cancel()
         blemishTask = Task {
             if wait > 0 { try? await Task.sleep(nanoseconds: wait) }
             guard !Task.isCancelled, let img = image else { return }
             let level = params.blemishRemoval
             let brush = params.healSpots
+            let skinMask = skin.mask
             var wanted: [Float] = []
             if level > 0 {
-                // The healing brush doesn't wait for the skin mask; the automatic spots follow when it's ready.
-                if let mask = skin.mask, mask.hasSkin {
+                if let mask = skinMask, mask.hasSkin {
                     let spots: [Float]
                     if let known = blemishSpots {
                         spots = known
@@ -570,70 +586,125 @@ public final class PhotoSession: ObservableObject {
                 blemish.working = false
                 return
             }
-            let strokes = HealSpots.strokes(brush, width: img.width, height: img.height)
+            let packed = HealSpots.packStrokes(brush, width: img.width, height: img.height)
+            let curPreview = preview
+            let curBase = base
+            let curBloom = bloomSources
+            let curDetail = detail
+            let hasBloom = params.bloom > 0 || params.film != nil || curBloom == nil
             blemish.working = true
             // Not cancelled midway: the full-resolution image and its previews must stay in step.
             let rebuilt = await Task.detached(priority: .userInitiated) {
-                img.healBlemishes(wanted, strokes: strokes)
-                return (img.createPreview(maxDimension: Self.previewMaxDimension),
-                        img.createPreview(maxDimension: Self.baseMaxDimension), Self.bloomSourcesOf(img))
+                let res = img.syncHeal(wanted, packedStrokes: packed, strokeCount: brush.count, skin: skinMask)
+                guard let dirty = res.dirty else {
+                    return (dirty: false, preview: curPreview, base: curBase, bloom: curBloom, detail: curDetail,
+                            resolved: res.resolvedSources)
+                }
+                let small = dirty.width * dirty.height < (img.width * img.height * 45) / 100
+                let nextPreview = (small ? curPreview.map { img.patchPreview($0, dirty: dirty) } : nil)
+                    ?? img.createPreview(maxDimension: Self.previewMaxDimension)
+                let nextBase = (small ? curBase.map { img.patchPreview($0, dirty: dirty) } : nil)
+                    ?? img.createPreview(maxDimension: Self.baseMaxDimension)
+                let nextBloom = (!small || hasBloom) ? Self.bloomSourcesOf(img) : curBloom
+                var nextDetail = curDetail
+                if let d = curDetail, Self.rectsOverlap(d.rect, dirty) {
+                    nextDetail = img.createTile(d.rect)
+                }
+                return (dirty: true, preview: Optional(nextPreview), base: Optional(nextBase), bloom: nextBloom,
+                        detail: nextDetail, resolved: res.resolvedSources)
             }.value
             guard image === img else { return }
             healedKey = key
-            preview = rebuilt.0
-            base = rebuilt.1
-            bloomSources = rebuilt.2
-            flareTask?.cancel()
-            flareTask = nil
-            flareSource = nil
-            bokehTask?.cancel()
-            bokehTask = nil
-            bokehSource = nil  // made again from the healed image
-            ensureFlareSource()
-            ensureBokehSource()
-            detail = nil
-            scheduleRetouch(wait: 0)  // the healed preview changes what's left to retouch  // the 100% tile shows old pixels; reload it
-            recheckZoomTile()
+            var resolvedMap: [String: [Float]] = [:]
+            for i in 0..<min(brush.count, rebuilt.resolved.count) {
+                resolvedMap[brush[i].id] = rebuilt.resolved[i]
+            }
+            resolvedHealSources = resolvedMap
+            if rebuilt.dirty {
+                preview = rebuilt.preview
+                base = rebuilt.base
+                bloomSources = rebuilt.bloom
+                flareTask?.cancel()
+                flareTask = nil
+                flareSource = nil
+                bokehTask?.cancel()
+                bokehTask = nil
+                bokehSource = nil  // made again from the healed image
+                ensureFlareSource()
+                ensureBokehSource()
+                detail = rebuilt.detail
+                scheduleRetouch(wait: 0)  // the healed preview changes what's left to retouch
+                recheckZoomTile()
+            }
             blemish = BlemishState(working: false, healed: count, detected: (blemishSpots?.count ?? 0) / 4)
         }
     }
 
-    /** How strong the Portrait retouch map has to be: the global slider or the strongest mask layer's, whichever is more. */
-    static func retouchStrength(_ p: DevelopParams) -> Float { max(p.portraitRetouch, Masks.maxLayerRetouch(p.masks)) }
+    private nonisolated static func rectsOverlap(_ a: PixelRect, _ b: PixelRect) -> Bool {
+        a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y
+    }
+
+    /** Effective Portrait retouch weights to compose: global weights if any, else master-100 if any mask layer retouches. */
+    static func effectiveRetouchWeights(_ p: DevelopParams) -> PortraitWeights? {
+        let w = PortraitWeights.of(p)
+        if w.isActive { return w }
+        if Masks.maxLayerRetouch(p.masks) > 0 { return PortraitWeights.fromMaster(100) }
+        return nil
+    }
+
+    private static func samePixels(_ a: [UInt16], _ b: [UInt16]) -> Bool {
+        a.withUnsafeBufferPointer { $0.baseAddress } == b.withUnsafeBufferPointer { $0.baseAddress }
+    }
 
     /**
-     * Makes the Portrait retouch map for the current strength, [wait] ns after the slider settles (the shader scales the
-     * last map meanwhile, see PortraitRetouch.skinFix). Needs the skin mask; runs again when it's ready or the preview is healed.
+     * Composes the Portrait retouch map for the current modular weights.
+     * Once Stage 1 [PortraitBasis] is cached for the current preview, every slider move composes synchronously (< 5 ms)
+     * with zero debounce; only the initial per-photo analysis runs off the main actor.
      */
-    private func scheduleRetouch(wait: UInt64 = 250_000_000) {
+    private func scheduleRetouch(wait: UInt64 = 0) {
+        guard let img = image, let preview, let weights = Self.effectiveRetouchWeights(params), let mask = skin.mask else { return }
+        if let f = retouchFor, f.weights == weights, Self.samePixels(f.preview, preview.pixels) { return }
+
+        // Fast path: cached basis for this preview -> synchronous real-time composition!
+        if let cached = retouchBasis, Self.samePixels(cached.preview, preview.pixels) {
+            retouchTask?.cancel()
+            retouchTask = nil
+            retouchMap = cached.basis.map { PortraitRetouch.compose($0, weights: weights) }
+            retouchFor = (preview.pixels, weights)
+            retouchWorking = false
+            return
+        }
+
+        // Slow path (once per photo or after healing updates preview): analyze off-thread, then compose latest weights.
         retouchTask?.cancel()
         retouchTask = Task {
             if wait > 0 { try? await Task.sleep(nanoseconds: wait) }
-            guard !Task.isCancelled, let img = image, let preview else { return }
-            let strength = Self.retouchStrength(params)
-            guard strength > 0, let mask = skin.mask else { return }
-            if let f = retouchFor, f.strength == strength,
-               f.preview.withUnsafeBufferPointer({ $0.baseAddress }) == preview.pixels.withUnsafeBufferPointer({ $0.baseAddress }) {
+            guard !Task.isCancelled, image === img, let curPreview = self.preview,
+                  Self.samePixels(curPreview.pixels, preview.pixels) else { return }
+            retouchWorking = true
+            let basis = await Task.detached(priority: .userInitiated) { PortraitRetouch.analyze(preview, mask) }.value
+            guard image === img, let nowPreview = self.preview, Self.samePixels(nowPreview.pixels, preview.pixels) else { return }
+            retouchBasis = (preview.pixels, basis)
+            guard let latest = Self.effectiveRetouchWeights(params) else {
+                retouchWorking = false
                 return
             }
-            retouchWorking = true
-            let map = await Task.detached(priority: .userInitiated) { PortraitRetouch.buildMap(preview, mask, strength: strength) }.value
-            guard image === img, !Task.isCancelled else { return }
-            retouchFor = (preview.pixels, strength)
-            retouchMap = map
+            retouchMap = basis.map { PortraitRetouch.compose($0, weights: latest) }
+            retouchFor = (preview.pixels, latest)
             retouchWorking = false
         }
     }
 
-    /** The Portrait retouch map for exporting [p]: the current one if it fits, else made now from the preview. */
+    /** The Portrait retouch map for exporting [p]: the current one if it fits, else composed from cached basis or built now. */
     private func retouchMapFor(_ p: DevelopParams) async -> RetouchMap? {
-        let strength = Self.retouchStrength(p)
-        guard strength > 0, let mask = await skinMask(), mask.hasSkin, let preview else { return nil }
-        if let f = retouchFor, f.strength == strength,
-           f.preview.withUnsafeBufferPointer({ $0.baseAddress }) == preview.pixels.withUnsafeBufferPointer({ $0.baseAddress }) {
+        guard let weights = Self.effectiveRetouchWeights(p), let mask = await skinMask(), mask.hasSkin, let preview else { return nil }
+        if let f = retouchFor, f.weights == weights, Self.samePixels(f.preview, preview.pixels) {
             return retouchMap
         }
-        return await Task.detached(priority: .userInitiated) { PortraitRetouch.buildMap(preview, mask, strength: strength) }.value
+        if let cached = retouchBasis, Self.samePixels(cached.preview, preview.pixels) {
+            return cached.basis.map { PortraitRetouch.compose($0, weights: weights) }
+        }
+        return await Task.detached(priority: .userInitiated) { PortraitRetouch.buildMap(preview, mask, weights: weights) }.value
     }
 
     /** Source pixels needed around a region for the spatial effects (see ShaderParams.spatialMargin). */

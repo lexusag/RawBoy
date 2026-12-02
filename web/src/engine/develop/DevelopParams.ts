@@ -170,6 +170,12 @@ export interface DevelopParams {
   skinRetouch: number;
   blemishRemoval: number;
   portraitRetouch: number;
+  retouchBlemishes: number;
+  retouchSkinEven: number;
+  retouchRedness: number;
+  retouchUnderEye: number;
+  retouchLines: number;
+  retouchShine: number;
   lut: string | null;
   lutAmount: number;
   film: string | null;
@@ -267,6 +273,12 @@ export const DEFAULT_PARAMS: Readonly<DevelopParams> = Object.freeze({
   skinRetouch: 0,
   blemishRemoval: 0,
   portraitRetouch: 0,
+  retouchBlemishes: 0,
+  retouchSkinEven: 0,
+  retouchRedness: 0,
+  retouchUnderEye: 0,
+  retouchLines: 0,
+  retouchShine: 0,
   lut: null,
   lutAmount: 100,
   film: null,

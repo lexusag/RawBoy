@@ -1,3 +1,43 @@
+// Visual check aids encoded in negative uMaskView (preview only, zero extra uniforms/textures):
+//   -1: skin mask overlay;  -2: tone/blotch check (high-contrast B&W);  -3: chroma/redness check;
+//   -10..-110: Visualize Spots (dust & blemish high-pass relief, sensitivity = (-mode - 10) / 100).
+vec3 retouchCheckView(vec3 c, vec2 uvG, vec2 srcG, int mode) {
+    if (mode == -1) {
+        float sm = texture(uSkinMask, srcG / uImageSize).r;
+        return mix(c, vec3(1.0, 0.25, 0.35), 0.55 * sm);
+    }
+    if (mode == -2) {
+        float y = dot(c, vec3(0.2126, 0.7152, 0.0722));
+        float hc = clamp((y - 0.48) * 2.0 + 0.5, 0.0, 1.0);
+        return vec3(hc);
+    }
+    if (mode == -3) {
+        float y = dot(c, vec3(0.2126, 0.7152, 0.0722));
+        return clamp(vec3(0.5) + (c - vec3(y)) * 3.8, 0.0, 1.0);
+    }
+    if (mode <= -10) {
+        float sens = clamp(float(-mode - 10) / 100.0, 0.0, 1.0);
+        float l0 = log2(max(dot(texture(uImage, uvG).rgb, LUMA_REC2020), 1e-5));
+        float sum1 = 0.0;
+        float sum2 = 0.0;
+        vec2 t1 = uTexel * 1.5;
+        vec2 t2 = uTexel * 4.0;
+        for (int j = -1; j <= 1; ++j) {
+            for (int i = -1; i <= 1; ++i) {
+                vec2 o = vec2(float(i), float(j));
+                sum1 += log2(max(dot(texture(uImage, uvG + o * t1).rgb, LUMA_REC2020), 1e-5));
+                sum2 += log2(max(dot(texture(uImage, uvG + o * t2).rgb, LUMA_REC2020), 1e-5));
+            }
+        }
+        float d1 = abs(l0 - sum1 / 9.0);
+        float d2 = abs(l0 - sum2 / 9.0);
+        float edge = max(d1, d2 * 0.85);
+        float gain = mix(5.0, 48.0, sens * sens);
+        float v = smoothstep(0.02, 0.65, edge * gain);
+        return vec3(v);
+    }
+    return c;
+}
 
 void main() {
     vec2 outPx = uOutOrigin + vUv * uOutSpan;
@@ -55,3 +95,4 @@ void main() {
     x *= lensGain(sG, srcG);
     vec3 c = develop(max(x, 0.0), outPx, lm);
     if (uMaskView > 0) c = mix(c, vec3(1.0, 0.0, 0.0), 0.5 * lm[uMaskView - 1]);
+    else if (uMaskView < 0) c = retouchCheckView(c, uvG, srcG, uMaskView);

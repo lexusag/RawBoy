@@ -1,11 +1,15 @@
-// Automatic blemish removal: detection of small round dark/red spots on skin,
-// and spot healing (smooth tone fill + transplanted skin texture).
-// Prototyped against a Fujifilm GFX 50R portrait; see BlemishRemover.kt for use.
+// Automatic blemish detection and unified multi-grid Poisson / Clone / Spot healing.
+// Operates on the full-resolution linear Rec.2020 half-float image, with incremental tagged backups
+// and dirty-rectangle reporting so adding/editing a stroke only touches its local neighbourhood.
 
 #include "blemish.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstring>
+#include <limits>
+#include <utility>
 
 namespace rawboy {
 namespace {
@@ -14,7 +18,7 @@ using Plane = std::vector<float>;
 
 /** One pass of a box blur with the given radius along rows, then columns. */
 void boxBlur(Plane& img, int w, int h, int radius) {
-    if (radius < 1) return;
+    if (radius < 1 || w < 1 || h < 1) return;
     Plane tmp(img.size());
     const float inv = 1.0f / (2 * radius + 1);
     for (int y = 0; y < h; ++y) {
@@ -41,7 +45,7 @@ void boxBlur(Plane& img, int w, int h, int radius) {
 /** Gaussian approximated by three box blurs. */
 Plane gaussian(const Plane& src, int w, int h, float sigma) {
     Plane out = src;
-    if (sigma < 0.5f) return out;
+    if (sigma < 0.5f || w < 2 || h < 2) return out;
     const int radius = std::max(1, static_cast<int>(std::lround((std::sqrt(4.0f * sigma * sigma + 1.0f) - 1.0f) / 2.0f)));
     for (int i = 0; i < 3; ++i) boxBlur(out, w, h, radius);
     return out;
@@ -49,6 +53,7 @@ Plane gaussian(const Plane& src, int w, int h, float sigma) {
 
 /** Bilinear sample of the skin mask at full-resolution position (x, y). */
 float maskAt(const SkinMaskView& m, float x, float y, int fullW, int fullH) {
+    if (!m.valid()) return 0.0f;
     const float fx = std::clamp(x / fullW * m.width - 0.5f, 0.0f, m.width - 1.0f);
     const float fy = std::clamp(y / fullH * m.height - 0.5f, 0.0f, m.height - 1.0f);
     const int x0 = std::min(static_cast<int>(fx), m.width - 2 < 0 ? 0 : m.width - 2);
@@ -58,6 +63,883 @@ float maskAt(const SkinMaskView& m, float x, float y, int fullW, int fullH) {
     const float tx = fx - x0, ty = fy - y0;
     auto v = [&](int xx, int yy) { return m.data[static_cast<size_t>(yy) * m.width + xx]; };
     return (v(x0, y0) * (1 - tx) + v(x1, y0) * tx) * (1 - ty) + (v(x0, y1) * (1 - tx) + v(x1, y1) * tx) * ty;
+}
+
+// ---- Polyline distance & capsule rasterization ----
+
+/** Squared distance from point (px, py) to segment (ax, ay)-(bx, by). */
+inline float pointSegmentDistSq(float px, float py, float ax, float ay, float bx, float by) {
+    const float dx = bx - ax, dy = by - ay;
+    const float lenSq = dx * dx + dy * dy;
+    if (lenSq <= 1e-8f) {
+        const float ex = px - ax, ey = py - ay;
+        return ex * ex + ey * ey;
+    }
+    const float t = std::clamp(((px - ax) * dx + (py - ay) * dy) / lenSq, 0.0f, 1.0f);
+    const float ex = px - (ax + t * dx);
+    const float ey = py - (ay + t * dy);
+    return ex * ex + ey * ey;
+}
+
+/**
+ * Computes minimum Euclidean distance to [points] (flat x, y pairs) for every pixel in [bx0..bx0+pw) x [by0..by0+ph).
+ * Pixels farther than [maxDist] from every segment are capped at [maxDist] + 1.
+ */
+Plane polylineDistanceField(const std::vector<float>& points, int bx0, int by0, int pw, int ph, float maxDist) {
+    const float cap = maxDist + 1.0f;
+    const float capSq = cap * cap;
+    Plane distSq(static_cast<size_t>(pw) * ph, capSq);
+    const size_t nPts = points.size() / 2;
+    if (nPts == 0) return distSq;
+
+    if (nPts == 1) {
+        const float ax = points[0], ay = points[1];
+        const int x0 = std::max(0, static_cast<int>(std::floor(ax - cap)) - bx0);
+        const int x1 = std::min(pw - 1, static_cast<int>(std::ceil(ax + cap)) - bx0);
+        const int y0 = std::max(0, static_cast<int>(std::floor(ay - cap)) - by0);
+        const int y1 = std::min(ph - 1, static_cast<int>(std::ceil(ay + cap)) - by0);
+        for (int y = y0; y <= y1; ++y) {
+            const float py = static_cast<float>(by0 + y);
+            const float ey = py - ay;
+            const float ey2 = ey * ey;
+            float* row = distSq.data() + static_cast<size_t>(y) * pw;
+            for (int x = x0; x <= x1; ++x) {
+                const float ex = static_cast<float>(bx0 + x) - ax;
+                const float d2 = ex * ex + ey2;
+                if (d2 < row[x]) row[x] = d2;
+            }
+        }
+    } else {
+        for (size_t s = 0; s + 1 < nPts; ++s) {
+            const float ax = points[s * 2], ay = points[s * 2 + 1];
+            const float bx = points[(s + 1) * 2], by = points[(s + 1) * 2 + 1];
+            const int x0 = std::max(0, static_cast<int>(std::floor(std::min(ax, bx) - cap)) - bx0);
+            const int x1 = std::min(pw - 1, static_cast<int>(std::ceil(std::max(ax, bx) + cap)) - bx0);
+            const int y0 = std::max(0, static_cast<int>(std::floor(std::min(ay, by) - cap)) - by0);
+            const int y1 = std::min(ph - 1, static_cast<int>(std::ceil(std::max(ay, by) + cap)) - by0);
+            for (int y = y0; y <= y1; ++y) {
+                const float py = static_cast<float>(by0 + y);
+                float* row = distSq.data() + static_cast<size_t>(y) * pw;
+                for (int x = x0; x <= x1; ++x) {
+                    const float d2 = pointSegmentDistSq(static_cast<float>(bx0 + x), py, ax, ay, bx, by);
+                    if (d2 < row[x]) row[x] = d2;
+                }
+            }
+        }
+    }
+
+    for (float& v : distSq) v = std::sqrt(v);
+    return distSq;
+}
+
+// ---- Multi-grid V-cycle Laplace solver on arbitrary 2D masks ----
+
+struct GridLevel {
+    int w = 0, h = 0;
+    std::vector<uint8_t> mask;  // 1 = unknown interior, 0 = fixed Dirichlet boundary
+    int interiorCount = 0;
+};
+
+/** One Red-Black Gauss-Seidel (or SOR with omega) sweep for (u_L + u_R + u_U + u_D - 4u) = b on mask == 1. */
+void smoothRedBlack(Plane& u, const Plane& b, const GridLevel& g, float omega) {
+    const int w = g.w, h = g.h;
+    const uint8_t* m = g.mask.data();
+    const bool hasB = !b.empty();
+    for (int parity = 0; parity < 2; ++parity) {
+        for (int y = 1; y < h - 1; ++y) {
+            const size_t row = static_cast<size_t>(y) * w;
+            int x = 1 + ((y + parity) & 1);
+            for (; x < w - 1; x += 2) {
+                const size_t i = row + x;
+                if (!m[i]) continue;
+                const float rhs = hasB ? b[i] : 0.0f;
+                const float target = 0.25f * (u[i - 1] + u[i + 1] + u[i - w] + u[i + w] - rhs);
+                u[i] += omega * (target - u[i]);
+            }
+        }
+    }
+}
+
+/** Bilinear prolongation of coarse grid [c] added into fine interior cells [f] (mask == 1). */
+void prolongAdd(const Plane& c, const GridLevel& gc, Plane& f, const GridLevel& gf) {
+    const int fw = gf.w, fh = gf.h;
+    const int cw = gc.w, ch = gc.h;
+    const uint8_t* fm = gf.mask.data();
+    for (int y = 1; y < fh - 1; ++y) {
+        const float fy = (y - 0.5f) * 0.5f;
+        const int y0 = std::clamp(static_cast<int>(std::floor(fy)), 0, ch - 1);
+        const int y1 = std::min(y0 + 1, ch - 1);
+        const float ty = std::clamp(fy - y0, 0.0f, 1.0f);
+        const size_t crow0 = static_cast<size_t>(y0) * cw;
+        const size_t crow1 = static_cast<size_t>(y1) * cw;
+        const size_t frow = static_cast<size_t>(y) * fw;
+        for (int x = 1; x < fw - 1; ++x) {
+            const size_t fi = frow + x;
+            if (!fm[fi]) continue;
+            const float fx = (x - 0.5f) * 0.5f;
+            const int x0 = std::clamp(static_cast<int>(std::floor(fx)), 0, cw - 1);
+            const int x1 = std::min(x0 + 1, cw - 1);
+            const float tx = std::clamp(fx - x0, 0.0f, 1.0f);
+            const float top = c[crow0 + x0] * (1.0f - tx) + c[crow0 + x1] * tx;
+            const float bot = c[crow1 + x0] * (1.0f - tx) + c[crow1 + x1] * tx;
+            f[fi] += top * (1.0f - ty) + bot * ty;
+        }
+    }
+}
+
+/** Bilinear prolongation of coarse grid [c] overwriting fine interior cells [f] (for FMG init). */
+void prolongSet(const Plane& c, const GridLevel& gc, Plane& f, const GridLevel& gf) {
+    const int fw = gf.w, fh = gf.h;
+    const int cw = gc.w, ch = gc.h;
+    const uint8_t* fm = gf.mask.data();
+    for (int y = 1; y < fh - 1; ++y) {
+        const float fy = (y - 0.5f) * 0.5f;
+        const int y0 = std::clamp(static_cast<int>(std::floor(fy)), 0, ch - 1);
+        const int y1 = std::min(y0 + 1, ch - 1);
+        const float ty = std::clamp(fy - y0, 0.0f, 1.0f);
+        const size_t crow0 = static_cast<size_t>(y0) * cw;
+        const size_t crow1 = static_cast<size_t>(y1) * cw;
+        const size_t frow = static_cast<size_t>(y) * fw;
+        for (int x = 1; x < fw - 1; ++x) {
+            const size_t fi = frow + x;
+            if (!fm[fi]) continue;
+            const float fx = (x - 0.5f) * 0.5f;
+            const int x0 = std::clamp(static_cast<int>(std::floor(fx)), 0, cw - 1);
+            const int x1 = std::min(x0 + 1, cw - 1);
+            const float tx = std::clamp(fx - x0, 0.0f, 1.0f);
+            const float top = c[crow0 + x0] * (1.0f - tx) + c[crow0 + x1] * tx;
+            const float bot = c[crow1 + x0] * (1.0f - tx) + c[crow1 + x1] * tx;
+            f[fi] = top * (1.0f - ty) + bot * ty;
+        }
+    }
+}
+
+void vcycle(const std::vector<GridLevel>& levels, size_t lv, Plane& u, const Plane& b) {
+    const GridLevel& g = levels[lv];
+    if (lv + 1 >= levels.size() || g.interiorCount == 0) {
+        // Coarsest grid: direct SOR converges tightly in very few sweeps.
+        for (int it = 0; it < 40; ++it) smoothRedBlack(u, b, g, 1.65f);
+        return;
+    }
+
+    for (int it = 0; it < 3; ++it) smoothRedBlack(u, b, g, 1.0f);
+
+    // Restrict residual r = b - A*u to coarse interior cells, scaled by 4 for h -> 2h.
+    const GridLevel& gc = levels[lv + 1];
+    Plane bc(static_cast<size_t>(gc.w) * gc.h, 0.0f);
+    const int fw = g.w, fh = g.h;
+    const uint8_t* fm = g.mask.data();
+    const bool hasB = !b.empty();
+    for (int cy = 1; cy < gc.h - 1; ++cy) {
+        for (int cx = 1; cx < gc.w - 1; ++cx) {
+            const size_t ci = static_cast<size_t>(cy) * gc.w + cx;
+            if (!gc.mask[ci]) continue;
+            float sum = 0.0f;
+            int cnt = 0;
+            for (int dy = 0; dy < 2; ++dy) {
+                const int fy = std::min(cy * 2 + dy, fh - 2);
+                for (int dx = 0; dx < 2; ++dx) {
+                    const int fx = std::min(cx * 2 + dx, fw - 2);
+                    const size_t fi = static_cast<size_t>(fy) * fw + fx;
+                    if (!fm[fi]) continue;
+                    const float rhs = hasB ? b[fi] : 0.0f;
+                    const float lap = u[fi - 1] + u[fi + 1] + u[fi - fw] + u[fi + fw] - 4.0f * u[fi];
+                    sum += (rhs - lap);
+                    ++cnt;
+                }
+            }
+            if (cnt > 0) bc[ci] = 4.0f * (sum / static_cast<float>(cnt));
+        }
+    }
+
+    Plane ec(static_cast<size_t>(gc.w) * gc.h, 0.0f);
+    vcycle(levels, lv + 1, ec, bc);
+    prolongAdd(ec, gc, u, g);
+
+    for (int it = 0; it < 3; ++it) smoothRedBlack(u, b, g, 1.0f);
+}
+
+/**
+ * Solves the homogeneous Laplace equation (Delta u = 0) on [mask == 1], keeping [mask == 0] fixed at its
+ * initial Dirichlet boundary values in [u]. Uses Full Multi-Grid initialization + V-cycles for O(N) convergence
+ * regardless of stroke radius or shape.
+ */
+void solveLaplaceMultigrid(Plane& u, const std::vector<uint8_t>& mask, int w, int h) {
+    GridLevel base;
+    base.w = w;
+    base.h = h;
+    base.mask = mask;
+    // Outer 1-pixel frame must always be fixed boundary so 4-neighbour indexing stays strictly in bounds.
+    for (int x = 0; x < w; ++x) {
+        base.mask[x] = 0;
+        base.mask[static_cast<size_t>(h - 1) * w + x] = 0;
+    }
+    for (int y = 0; y < h; ++y) {
+        base.mask[static_cast<size_t>(y) * w] = 0;
+        base.mask[static_cast<size_t>(y) * w + (w - 1)] = 0;
+    }
+    int count = 0;
+    for (uint8_t v : base.mask) count += v;
+    base.interiorCount = count;
+    if (count == 0) return;
+
+    // Build grid pyramid.
+    std::vector<GridLevel> levels;
+    levels.push_back(std::move(base));
+    while (levels.back().w > 6 && levels.back().h > 6) {
+        const GridLevel& f = levels.back();
+        GridLevel c;
+        c.w = (f.w + 1) / 2;
+        c.h = (f.h + 1) / 2;
+        c.mask.assign(static_cast<size_t>(c.w) * c.h, 0);
+        int cCount = 0;
+        for (int cy = 1; cy < c.h - 1; ++cy) {
+            for (int cx = 1; cx < c.w - 1; ++cx) {
+                bool allInterior = true;
+                for (int dy = 0; dy < 2 && allInterior; ++dy) {
+                    const int fy = std::min(cy * 2 + dy, f.h - 1);
+                    for (int dx = 0; dx < 2; ++dx) {
+                        const int fx = std::min(cx * 2 + dx, f.w - 1);
+                        if (!f.mask[static_cast<size_t>(fy) * f.w + fx]) {
+                            allInterior = false;
+                            break;
+                        }
+                    }
+                }
+                if (allInterior) {
+                    c.mask[static_cast<size_t>(cy) * c.w + cx] = 1;
+                    ++cCount;
+                }
+            }
+        }
+        c.interiorCount = cCount;
+        if (cCount == 0) break;
+        levels.push_back(std::move(c));
+    }
+
+    // Build boundary-restricted coarse values for FMG coarse-to-fine initialization.
+    std::vector<Plane> coarseU(levels.size());
+    coarseU[0] = u;
+    for (size_t lv = 1; lv < levels.size(); ++lv) {
+        const GridLevel& f = levels[lv - 1];
+        const GridLevel& c = levels[lv];
+        coarseU[lv].assign(static_cast<size_t>(c.w) * c.h, 0.0f);
+        double bSum = 0.0;
+        int bCnt = 0;
+        for (int cy = 0; cy < c.h; ++cy) {
+            for (int cx = 0; cx < c.w; ++cx) {
+                const size_t ci = static_cast<size_t>(cy) * c.w + cx;
+                if (c.mask[ci]) continue;
+                double sum = 0.0;
+                int cnt = 0;
+                for (int dy = 0; dy < 2; ++dy) {
+                    const int fy = std::min(cy * 2 + dy, f.h - 1);
+                    for (int dx = 0; dx < 2; ++dx) {
+                        const int fx = std::min(cx * 2 + dx, f.w - 1);
+                        const size_t fi = static_cast<size_t>(fy) * f.w + fx;
+                        if (!f.mask[fi]) {
+                            sum += coarseU[lv - 1][fi];
+                            ++cnt;
+                        }
+                    }
+                }
+                const float val = cnt > 0 ? static_cast<float>(sum / cnt) : 0.0f;
+                coarseU[lv][ci] = val;
+                if (cnt > 0) {
+                    bSum += val;
+                    ++bCnt;
+                }
+            }
+        }
+        const float meanB = bCnt > 0 ? static_cast<float>(bSum / bCnt) : 0.0f;
+        for (size_t i = 0; i < coarseU[lv].size(); ++i)
+            if (c.mask[i]) coarseU[lv][i] = meanB;
+    }
+
+    // Initialize interior of level 0 with mean of its adjacent boundary ring.
+    {
+        const GridLevel& g0 = levels[0];
+        double bSum = 0.0;
+        int bCnt = 0;
+        for (int y = 1; y < h - 1; ++y) {
+            for (int x = 1; x < w - 1; ++x) {
+                const size_t i = static_cast<size_t>(y) * w + x;
+                if (g0.mask[i]) continue;
+                if (g0.mask[i - 1] || g0.mask[i + 1] || g0.mask[i - w] || g0.mask[i + w]) {
+                    bSum += u[i];
+                    ++bCnt;
+                }
+            }
+        }
+        const float meanB = bCnt > 0 ? static_cast<float>(bSum / bCnt) : 0.0f;
+        for (size_t i = 0; i < u.size(); ++i)
+            if (g0.mask[i]) u[i] = meanB;
+    }
+
+    // Coarse-to-fine FMG solve, then 6 V-cycles on level 0.
+    const Plane emptyB;
+    if (levels.size() > 1) {
+        const size_t top = levels.size() - 1;
+        for (int it = 0; it < 40; ++it) smoothRedBlack(coarseU[top], emptyB, levels[top], 1.65f);
+        for (size_t lv = top; lv > 0; --lv) {
+            Plane& dst = (lv == 1) ? u : coarseU[lv - 1];
+            prolongSet(coarseU[lv], levels[lv], dst, levels[lv - 1]);
+            for (int it = 0; it < 3; ++it) smoothRedBlack(dst, emptyB, levels[lv - 1], 1.0f);
+        }
+    }
+
+    for (int cyc = 0; cyc < 6; ++cyc) vcycle(levels, 0, u, emptyB);
+}
+
+// ---- Smart Auto-Source Finder (unified across the entire stroke) ----
+
+struct DonorOffset {
+    int dx = 0;
+    int dy = 0;
+    bool valid = false;
+};
+
+/**
+ * Finds the best single translation offset (dx, dy) in full-res pixels for an entire polyline stroke.
+ * Searches multi-ring spiral offsets on a downscaled grid, rejecting self-overlap, out-of-bounds,
+ * and non-skin donors when the stroke sits on skin. Scores boundary continuity + interior smoothness.
+ */
+DonorOffset findSmartDonor(const DecodedImage& img, const HealPolyStroke& stroke, const SkinMaskView& skin) {
+    const int W = img.width, H = img.height;
+    const size_t nPts = stroke.points.size() / 2;
+    if (nPts == 0 || W < 4 || H < 4) return {};
+
+    const float R = std::max(2.0f, stroke.radius);
+    float minX = stroke.points[0], maxX = stroke.points[0];
+    float minY = stroke.points[1], maxY = stroke.points[1];
+    for (size_t i = 1; i < nPts; ++i) {
+        minX = std::min(minX, stroke.points[i * 2]);
+        maxX = std::max(maxX, stroke.points[i * 2]);
+        minY = std::min(minY, stroke.points[i * 2 + 1]);
+        maxY = std::max(maxY, stroke.points[i * 2 + 1]);
+    }
+    const float spanX = maxX - minX, spanY = maxY - minY;
+    const float shortSpan = std::min(spanX, spanY);
+
+    // Coarse grid where the brush diameter is ~8-12 px (keeps search < 3 ms even for huge strokes).
+    const int step = std::max(1, static_cast<int>(std::lround(R / 5.0f)));
+    const float ringWidth = std::max(static_cast<float>(step) * 2.0f, R * 0.45f);
+    const float pad = R + ringWidth + step;
+    const int bx0 = std::max(0, static_cast<int>(std::floor(minX - pad)));
+    const int by0 = std::max(0, static_cast<int>(std::floor(minY - pad)));
+    const int bx1 = std::min(W, static_cast<int>(std::ceil(maxX + pad)) + 1);
+    const int by1 = std::min(H, static_cast<int>(std::ceil(maxY + pad)) + 1);
+    const int cw = std::max(1, (bx1 - bx0 + step - 1) / step);
+    const int ch = std::max(1, (by1 - by0 + step - 1) / step);
+
+    // Sample core and boundary ring points in full-res coordinates.
+    struct SamplePt {
+        int x, y;
+        float lum, red;
+    };
+    std::vector<SamplePt> corePts;
+    std::vector<SamplePt> ringPts;
+    std::vector<uint8_t> coreGrid(static_cast<size_t>(cw) * ch, 0);
+
+    auto readFeatures = [&](int x, int y, float& lum, float& red) {
+        const int cx = std::clamp(x, 0, W - 1);
+        const int cy = std::clamp(y, 0, H - 1);
+        const uint16_t* p = img.rgb.data() + (static_cast<size_t>(cy) * W + cx) * 3;
+        const float r = std::max(halfToFloat(p[0]), 1e-5f);
+        const float g = std::max(halfToFloat(p[1]), 1e-5f);
+        const float b = std::max(halfToFloat(p[2]), 1e-5f);
+        const float yv = std::max(0.2627f * r + 0.6780f * g + 0.0593f * b, 1e-5f);
+        lum = std::log(yv);
+        red = std::log(r / g);
+    };
+
+    double targetSkinSum = 0.0;
+    for (int gy = 0; gy < ch; ++gy) {
+        const int py = std::min(H - 1, by0 + gy * step + step / 2);
+        for (int gx = 0; gx < cw; ++gx) {
+            const int px = std::min(W - 1, bx0 + gx * step + step / 2);
+            float minD2 = 1e30f;
+            if (nPts == 1) {
+                const float ex = px - stroke.points[0], ey = py - stroke.points[1];
+                minD2 = ex * ex + ey * ey;
+            } else {
+                for (size_t s = 0; s + 1 < nPts; ++s) {
+                    const float d2 = pointSegmentDistSq(static_cast<float>(px), static_cast<float>(py),
+                                                        stroke.points[s * 2], stroke.points[s * 2 + 1],
+                                                        stroke.points[(s + 1) * 2], stroke.points[(s + 1) * 2 + 1]);
+                    if (d2 < minD2) minD2 = d2;
+                }
+            }
+            const float d = std::sqrt(minD2);
+            if (d < R) {
+                float lum, red;
+                readFeatures(px, py, lum, red);
+                corePts.push_back({px, py, lum, red});
+                coreGrid[static_cast<size_t>(gy) * cw + gx] = 1;
+                if (skin.valid()) targetSkinSum += maskAt(skin, static_cast<float>(px), static_cast<float>(py), W, H);
+            } else if (d < R + ringWidth) {
+                float lum, red;
+                readFeatures(px, py, lum, red);
+                ringPts.push_back({px, py, lum, red});
+            }
+        }
+    }
+    if (corePts.empty()) return {};
+
+    // Downsample point lists if the stroke is very long so candidate evaluation stays fast (< 250 samples each).
+    auto thin = [](std::vector<SamplePt>& pts, size_t maxN) {
+        if (pts.size() <= maxN) return;
+        std::vector<SamplePt> out;
+        out.reserve(maxN);
+        const double stride = static_cast<double>(pts.size()) / maxN;
+        for (size_t i = 0; i < maxN; ++i) out.push_back(pts[static_cast<size_t>(i * stride)]);
+        pts.swap(out);
+    };
+    const bool onSkin = skin.valid() && (targetSkinSum / corePts.size()) > 0.55;
+    thin(corePts, 200);
+    thin(ringPts, 200);
+
+    double targetRingL = 0.0, targetRingR = 0.0;
+    for (const auto& p : ringPts) {
+        targetRingL += p.lum;
+        targetRingR += p.red;
+    }
+    if (!ringPts.empty()) {
+        targetRingL /= ringPts.size();
+        targetRingR /= ringPts.size();
+    }
+
+    const bool isClone = stroke.mode == HealMode::Clone;
+    // Candidate ring distances: close perpendicular offsets work great for thin hairs/lines; wider ones cover blobs.
+    const float baseReach = std::max(R * 2.1f, shortSpan * 0.6f + R * 1.6f);
+    const std::array<float, 5> rings = {
+        std::max(R * 2.0f + 2.0f, 4.0f),
+        R * 2.8f + 3.0f,
+        std::max(R * 4.0f + 4.0f, baseReach),
+        std::max(R * 5.8f + 6.0f, baseReach * 1.45f),
+        std::max(R * 8.0f + 8.0f, baseReach * 2.0f),
+    };
+    const float maxSearch = rings.back();
+
+    auto evaluate = [&](int dx, int dy) -> float {
+        int oob = 0;
+        int overlap = 0;
+        double skinSum = 0.0;
+        double sumL = 0.0, sumL2 = 0.0;
+        double sumR = 0.0, sumR2 = 0.0;
+        for (const auto& p : corePts) {
+            const int sx = p.x + dx, sy = p.y + dy;
+            if (sx < 0 || sy < 0 || sx >= W || sy >= H) {
+                ++oob;
+                continue;
+            }
+            const int gx = (sx - bx0) / step;
+            const int gy = (sy - by0) / step;
+            if (gx >= 0 && gx < cw && gy >= 0 && gy < ch && coreGrid[static_cast<size_t>(gy) * cw + gx]) ++overlap;
+            if (onSkin) skinSum += maskAt(skin, static_cast<float>(sx), static_cast<float>(sy), W, H);
+            float lum, red;
+            readFeatures(sx, sy, lum, red);
+            sumL += lum;
+            sumL2 += lum * lum;
+            sumR += red;
+            sumR2 += red * red;
+        }
+        const int validCore = static_cast<int>(corePts.size()) - oob;
+        if (validCore <= 0 || oob * 8 > static_cast<int>(corePts.size())) return 1e30f;
+        if (overlap * 7 > static_cast<int>(corePts.size())) return 1e30f;  // reject >14% self-overlap
+        if (onSkin && (skinSum / validCore) < 0.45) return 1e30f;         // stay on skin when healing skin
+
+        const double meanCoreL = sumL / validCore;
+        const double meanCoreR = sumR / validCore;
+        const double varL = std::max(0.0, sumL2 / validCore - meanCoreL * meanCoreL);
+        const double varR = std::max(0.0, sumR2 / validCore - meanCoreR * meanCoreR);
+        const double interiorRoughness = std::sqrt(varL) + 0.5 * std::sqrt(varR);
+
+        // Boundary ring continuity: aligns crossing edges/contours and matches surrounding tone.
+        double ringErr = 0.0;
+        double donorRingL = 0.0, donorRingR = 0.0;
+        int ringValid = 0;
+        std::vector<std::pair<float, float>> dRing;
+        dRing.reserve(ringPts.size());
+        for (const auto& p : ringPts) {
+            const int sx = p.x + dx, sy = p.y + dy;
+            if (sx < 0 || sy < 0 || sx >= W || sy >= H) {
+                dRing.push_back({0.0f, 0.0f});
+                continue;
+            }
+            float lum, red;
+            readFeatures(sx, sy, lum, red);
+            dRing.push_back({lum, red});
+            donorRingL += lum;
+            donorRingR += red;
+            ++ringValid;
+        }
+        double toneDiff = 0.0;
+        if (ringValid > 0) {
+            donorRingL /= ringValid;
+            donorRingR /= ringValid;
+            toneDiff = std::fabs(donorRingL - targetRingL) + 0.7 * std::fabs(donorRingR - targetRingR);
+            const double offL = isClone ? 0.0 : (donorRingL - targetRingL);
+            const double offR = isClone ? 0.0 : (donorRingR - targetRingR);
+            double sq = 0.0;
+            for (size_t i = 0; i < ringPts.size(); ++i) {
+                const int sx = ringPts[i].x + dx, sy = ringPts[i].y + dy;
+                if (sx < 0 || sy < 0 || sx >= W || sy >= H) continue;
+                const double dl = (dRing[i].first - offL) - ringPts[i].lum;
+                const double dr = (dRing[i].second - offR) - ringPts[i].red;
+                sq += dl * dl + 0.5 * dr * dr;
+            }
+            ringErr = std::sqrt(sq / ringValid);
+        }
+
+        const double dist = std::hypot(static_cast<double>(dx), static_cast<double>(dy));
+        const double distPen = 0.02 * (dist / std::max(1.0f, maxSearch));
+        const double toneWeight = isClone ? 1.0 : 0.35;
+        return static_cast<float>(ringErr + 0.65 * interiorRoughness + toneWeight * toneDiff + distPen);
+    };
+
+    DonorOffset best;
+    float bestCost = 1e29f;
+    constexpr int kAngles = 24;
+    for (size_t ri = 0; ri < rings.size(); ++ri) {
+        const float reach = rings[ri];
+        const double angleOffset = (ri & 1) ? (3.1415926535 / kAngles) : 0.0;
+        for (int a = 0; a < kAngles; ++a) {
+            const double ang = angleOffset + a * (6.28318530718 / kAngles);
+            const int dx = static_cast<int>(std::lround(std::cos(ang) * reach));
+            const int dy = static_cast<int>(std::lround(std::sin(ang) * reach));
+            const float cost = evaluate(dx, dy);
+            if (cost < bestCost) {
+                bestCost = cost;
+                best = {dx, dy, true};
+            }
+        }
+    }
+
+    // Local refinement around the best coarse offset to align crossing edges cleanly.
+    if (best.valid) {
+        int rad = std::max(2, step * 2);
+        while (rad >= 1) {
+            const int cx = best.dx, cy = best.dy;
+            for (int oy = -1; oy <= 1; ++oy) {
+                for (int ox = -1; ox <= 1; ++ox) {
+                    if (ox == 0 && oy == 0) continue;
+                    const float cost = evaluate(cx + ox * rad, cy + oy * rad);
+                    if (cost < bestCost) {
+                        bestCost = cost;
+                        best = {cx + ox * rad, cy + oy * rad, true};
+                    }
+                }
+            }
+            rad /= 2;
+        }
+    }
+    return best;
+}
+
+// ---- Unified Stroke Execution ----
+
+/**
+ * Applies a single unified polyline stroke in place, recording its original pixels in [backups].
+ * Returns the modified full-resolution rectangle and the resolved source anchor (srcX, srcY).
+ */
+HealRect applyUnifiedStroke(DecodedImage& img, const HealPolyStroke& stroke, const SkinMaskView& skin, uint64_t tag,
+                            std::vector<HealBackup>& backups, float& outSrcX, float& outSrcY) {
+    const int W = img.width, H = img.height;
+    const size_t nPts = stroke.points.size() / 2;
+    if (W <= 0 || H <= 0 || nPts == 0 || stroke.opacity <= 1e-4f) {
+        outSrcX = stroke.hasSource ? stroke.srcX : (nPts > 0 ? stroke.points[0] : 0.0f);
+        outSrcY = stroke.hasSource ? stroke.srcY : (nPts > 0 ? stroke.points[1] : 0.0f);
+        return {};
+    }
+
+    const float R = std::max(2.0f, stroke.radius);
+    const float opacity = std::clamp(stroke.opacity, 0.0f, 1.0f);
+    const float feather = std::clamp(stroke.feather, 0.0f, 1.0f);
+    const float sigma = std::max(2.0f, R * 0.35f);
+
+    // Resolve single coherent donor offset for the entire stroke.
+    int dx = 0, dy = 0;
+    bool hasDonor = false;
+    if (stroke.hasSource) {
+        dx = static_cast<int>(std::lround(stroke.srcX - stroke.points[0]));
+        dy = static_cast<int>(std::lround(stroke.srcY - stroke.points[1]));
+        hasDonor = true;
+    } else {
+        const DonorOffset found = findSmartDonor(img, stroke, skin);
+        if (found.valid) {
+            dx = found.dx;
+            dy = found.dy;
+            hasDonor = true;
+        }
+    }
+    outSrcX = std::clamp(stroke.points[0] + dx, 0.0f, static_cast<float>(W - 1));
+    outSrcY = std::clamp(stroke.points[1] + dy, 0.0f, static_cast<float>(H - 1));
+
+    // Tight bounding box of the stroke.
+    float minX = stroke.points[0], maxX = stroke.points[0];
+    float minY = stroke.points[1], maxY = stroke.points[1];
+    for (size_t i = 1; i < nPts; ++i) {
+        minX = std::min(minX, stroke.points[i * 2]);
+        maxX = std::max(maxX, stroke.points[i * 2]);
+        minY = std::min(minY, stroke.points[i * 2 + 1]);
+        maxY = std::max(maxY, stroke.points[i * 2 + 1]);
+    }
+
+    // Extra padding: 3 pixels for Poisson boundary (and 3*sigma for Spot high-pass blur).
+    const int pad = (stroke.mode == HealMode::Spot) ? (static_cast<int>(std::ceil(R + 3.0f * sigma)) + 3)
+                                                    : (static_cast<int>(std::ceil(R)) + 4);
+    const int bx0 = static_cast<int>(std::floor(minX)) - pad;
+    const int by0 = static_cast<int>(std::floor(minY)) - pad;
+    const int bx1 = static_cast<int>(std::ceil(maxX)) + pad + 1;
+    const int by1 = static_cast<int>(std::ceil(maxY)) + pad + 1;
+    const int pw = bx1 - bx0;
+    const int ph = by1 - by0;
+    const size_t cells = static_cast<size_t>(pw) * ph;
+
+    // Clamped backup rect strictly inside [0..W) x [0..H).
+    const int ix0 = std::max(0, bx0), iy0 = std::max(0, by0);
+    const int ix1 = std::min(W, bx1), iy1 = std::min(H, by1);
+    if (ix1 <= ix0 || iy1 <= iy0) return {};
+
+    // Save exact backup of the affected image rectangle before modifying.
+    HealBackup backup{ix0, iy0, ix1 - ix0, iy1 - iy0, {}, tag, outSrcX, outSrcY};
+    backup.pixels.resize(static_cast<size_t>(backup.width) * backup.height * 3);
+    for (int y = 0; y < backup.height; ++y) {
+        std::copy_n(img.rgb.data() + (static_cast<size_t>(iy0 + y) * W + ix0) * 3,
+                    static_cast<size_t>(backup.width) * 3,
+                    backup.pixels.data() + static_cast<size_t>(y) * backup.width * 3);
+    }
+
+    // Exact signed distance to the whole polyline inside the patch.
+    const Plane dist = polylineDistanceField(stroke.points, bx0, by0, pw, ph, R + 2.0f);
+
+    // ---- Mode: Clone (direct feathered linear-RGB copy, zero edge bleed) ----
+    if (stroke.mode == HealMode::Clone) {
+        if (!hasDonor) {
+            backups.push_back(std::move(backup));
+            return {ix0, iy0, ix1 - ix0, iy1 - iy0};
+        }
+        const float fade = std::max(0.75f, feather * R);
+        for (int y = iy0; y < iy1; ++y) {
+            const int py = y - by0;
+            for (int x = ix0; x < ix1; ++x) {
+                const int px = x - bx0;
+                const float d = dist[static_cast<size_t>(py) * pw + px];
+                if (d >= R) continue;
+                float a = std::clamp((R - d) / fade, 0.0f, 1.0f);
+                a = a * a * (3.0f - 2.0f * a) * opacity;
+                const int sx = std::clamp(x + dx, 0, W - 1);
+                const int sy = std::clamp(y + dy, 0, H - 1);
+                const size_t srcOff = (static_cast<size_t>(sy) * W + sx) * 3;
+                const size_t dstOff = (static_cast<size_t>(y) * W + x) * 3;
+                // Read from backup when source overlaps backup rect (prevents recursive self-smear).
+                const uint16_t* sp = img.rgb.data() + srcOff;
+                if (sx >= ix0 && sx < ix1 && sy >= iy0 && sy < iy1) {
+                    sp = backup.pixels.data() + (static_cast<size_t>(sy - iy0) * backup.width + (sx - ix0)) * 3;
+                }
+                const uint16_t* tp = backup.pixels.data() + (static_cast<size_t>(y - iy0) * backup.width + (x - ix0)) * 3;
+                for (int c = 0; c < 3; ++c) {
+                    const float tv = halfToFloat(tp[c]);
+                    const float sv = halfToFloat(sp[c]);
+                    img.rgb[dstOff + c] = floatToHalf(tv + a * (sv - tv));
+                }
+            }
+        }
+        backups.push_back(std::move(backup));
+        return {ix0, iy0, ix1 - ix0, iy1 - iy0};
+    }
+
+    // ---- Modes: Heal (full-gradient Poisson) & Spot (high-pass texture + harmonic tone) ----
+    // Helper to load log-RGB patch at shifted origin (ox, oy) with clamped borders.
+    auto loadLog = [&](int ox, int oy) {
+        std::array<Plane, 3> L = {Plane(cells), Plane(cells), Plane(cells)};
+        for (int y = 0; y < ph; ++y) {
+            const int sy = std::clamp(oy + y, 0, H - 1);
+            for (int x = 0; x < pw; ++x) {
+                const int sx = std::clamp(ox + x, 0, W - 1);
+                const size_t src = (static_cast<size_t>(sy) * W + sx) * 3;
+                const size_t i = static_cast<size_t>(y) * pw + x;
+                for (int c = 0; c < 3; ++c) L[c][i] = std::log(std::max(halfToFloat(img.rgb[src + c]), 1e-5f));
+            }
+        }
+        return L;
+    };
+
+    const std::array<Plane, 3> T = loadLog(bx0, by0);
+    std::array<Plane, 3> D;
+    if (!hasDonor) {
+        for (int c = 0; c < 3; ++c) D[c].assign(cells, 0.0f);
+    } else if (stroke.mode == HealMode::Heal) {
+        // Full-gradient Poisson: f = S + u where Delta(u) = 0, u|_boundary = T - S.
+        // Preserves 100% of donor micro-texture and local structure while seamlessly matching boundary illumination!
+        D = loadLog(bx0 + dx, by0 + dy);
+    } else {
+        // Spot mode: high-pass donor detail D = S - gauss(S, sigma), f = D + u, Delta(u) = 0, u|_boundary = T - D.
+        const std::array<Plane, 3> S = loadLog(bx0 + dx, by0 + dy);
+        for (int c = 0; c < 3; ++c) {
+            const Plane low = gaussian(S[c], pw, ph, sigma);
+            D[c].resize(cells);
+            for (size_t i = 0; i < cells; ++i) D[c][i] = S[c][i] - low[i];
+        }
+    }
+
+    // Build interior unknown mask (d < R, strictly inside the 1-px outer frame).
+    std::vector<uint8_t> interiorMask(cells, 0);
+    for (int y = 1; y < ph - 1; ++y) {
+        for (int x = 1; x < pw - 1; ++x) {
+            const size_t i = static_cast<size_t>(y) * pw + x;
+            if (dist[i] < R) interiorMask[i] = 1;
+        }
+    }
+
+    // Solve homogeneous Laplace Delta(u) = 0 per channel with u = T - D on the in-image boundary.
+    // Out-of-image boundary cells take the mean of the real in-image boundary ring so a blemish sitting
+    // right on the photo edge never gets replicated onto the Dirichlet boundary.
+    std::array<Plane, 3> U;
+    for (int c = 0; c < 3; ++c) {
+        U[c].resize(cells);
+        double realSum = 0.0;
+        int realCnt = 0;
+        for (int y = 0; y < ph; ++y) {
+            const int iy = by0 + y;
+            const bool inY = iy >= 0 && iy < H;
+            for (int x = 0; x < pw; ++x) {
+                const int ix = bx0 + x;
+                const size_t i = static_cast<size_t>(y) * pw + x;
+                const float val = T[c][i] - D[c][i];
+                U[c][i] = val;
+                if (inY && ix >= 0 && ix < W && !interiorMask[i] && dist[i] < R + 2.5f) {
+                    realSum += val;
+                    ++realCnt;
+                }
+            }
+        }
+        if (realCnt > 0) {
+            const float realMean = static_cast<float>(realSum / realCnt);
+            for (int y = 0; y < ph; ++y) {
+                const int iy = by0 + y;
+                const bool inY = iy >= 0 && iy < H;
+                for (int x = 0; x < pw; ++x) {
+                    const int ix = bx0 + x;
+                    if (!inY || ix < 0 || ix >= W) U[c][static_cast<size_t>(y) * pw + x] = realMean;
+                }
+            }
+        }
+        solveLaplaceMultigrid(U[c], interiorMask, pw, ph);
+    }
+
+    // Composite healed log pixels f = D + U over target T with smoothstep feather * opacity.
+    const float fade = std::max(0.75f, feather * 0.5f * R);
+    for (int y = iy0; y < iy1; ++y) {
+        const int py = y - by0;
+        for (int x = ix0; x < ix1; ++x) {
+            const int px = x - bx0;
+            const size_t i = static_cast<size_t>(py) * pw + px;
+            const float d = dist[i];
+            if (d >= R) continue;
+            float a = std::clamp((R - d) / fade, 0.0f, 1.0f);
+            a = a * a * (3.0f - 2.0f * a) * opacity;
+            const size_t dstOff = (static_cast<size_t>(y) * W + x) * 3;
+            for (int c = 0; c < 3; ++c) {
+                const float fVal = D[c][i] + U[c][i];
+                img.rgb[dstOff + c] = floatToHalf(std::exp(T[c][i] + a * (fVal - T[c][i])));
+            }
+        }
+    }
+
+    backups.push_back(std::move(backup));
+    return {ix0, iy0, ix1 - ix0, iy1 - iy0};
+}
+
+// ---- FNV-1a 64-bit hashing for incremental sync tags ----
+
+inline void hashBytes(uint64_t& h, const void* ptr, size_t n) {
+    const auto* p = static_cast<const uint8_t*>(ptr);
+    for (size_t i = 0; i < n; ++i) {
+        h ^= p[i];
+        h *= 1099511628211ULL;
+    }
+}
+
+inline void hashFloat(uint64_t& h, float v) {
+    uint32_t bits = 0;
+    std::memcpy(&bits, &v, sizeof bits);
+    hashBytes(h, &bits, sizeof bits);
+}
+
+uint64_t hashBlemish(const Blemish& b) {
+    uint64_t h = 14695981039346656037ULL ^ 0xB1E1ULL;
+    hashFloat(h, b.x);
+    hashFloat(h, b.y);
+    hashFloat(h, b.radius);
+    return h;
+}
+
+uint64_t hashPolyStroke(const HealPolyStroke& s, bool hasSkinMask) {
+    uint64_t h = 14695981039346656037ULL ^ 0x570CEULL;
+    const int mode = static_cast<int>(s.mode);
+    const int flags = (s.hasSource ? 1 : 0) | (hasSkinMask ? 2 : 0);
+    hashBytes(h, &mode, sizeof mode);
+    hashBytes(h, &flags, sizeof flags);
+    hashFloat(h, s.radius);
+    if (s.hasSource) {
+        hashFloat(h, s.srcX);
+        hashFloat(h, s.srcY);
+    }
+    hashFloat(h, s.feather);
+    hashFloat(h, s.opacity);
+    const uint32_t cnt = static_cast<uint32_t>(s.points.size());
+    hashBytes(h, &cnt, sizeof cnt);
+    for (float v : s.points) hashFloat(h, v);
+    return h;
+}
+
+/**
+ * Splits a huge polyline whose padded bounding box would exceed ~1.4 MP into bounded segments
+ * so peak working memory stays small (important inside 4 GB WASM heap).
+ */
+std::vector<HealPolyStroke> splitIfOversized(const HealPolyStroke& stroke) {
+    constexpr int64_t kMaxCells = 1400000;
+    const size_t nPts = stroke.points.size() / 2;
+    if (nPts <= 1) return {stroke};
+    const float R = std::max(2.0f, stroke.radius);
+    const float pad = (stroke.mode == HealMode::Spot) ? (R + 3.0f * std::max(2.0f, R * 0.35f) + 4.0f) : (R + 5.0f);
+
+    auto bboxCells = [&](size_t from, size_t to) -> int64_t {
+        float x0 = stroke.points[from * 2], x1 = x0;
+        float y0 = stroke.points[from * 2 + 1], y1 = y0;
+        for (size_t i = from + 1; i <= to; ++i) {
+            x0 = std::min(x0, stroke.points[i * 2]);
+            x1 = std::max(x1, stroke.points[i * 2]);
+            y0 = std::min(y0, stroke.points[i * 2 + 1]);
+            y1 = std::max(y1, stroke.points[i * 2 + 1]);
+        }
+        const int64_t w = static_cast<int64_t>(std::ceil(x1 - x0 + 2.0f * pad)) + 2;
+        const int64_t h = static_cast<int64_t>(std::ceil(y1 - y0 + 2.0f * pad)) + 2;
+        return w * h;
+    };
+
+    if (bboxCells(0, nPts - 1) <= kMaxCells) return {stroke};
+
+    std::vector<HealPolyStroke> chunks;
+    size_t start = 0;
+    while (start < nPts) {
+        size_t end = start;
+        while (end + 1 < nPts && bboxCells(start, end + 1) <= kMaxCells) ++end;
+        if (end == start && start + 1 < nPts) end = start + 1;  // always advance by at least 1 segment
+        HealPolyStroke sub = stroke;
+        sub.points.assign(stroke.points.begin() + static_cast<ptrdiff_t>(start * 2),
+                          stroke.points.begin() + static_cast<ptrdiff_t>((end + 1) * 2));
+        if (stroke.hasSource) {
+            sub.srcX = stroke.srcX + (sub.points[0] - stroke.points[0]);
+            sub.srcY = stroke.srcY + (sub.points[1] - stroke.points[1]);
+        }
+        chunks.push_back(std::move(sub));
+        if (end + 1 >= nPts) break;
+        start = end;  // share the join vertex so chunks meet smoothly
+    }
+    return chunks;
 }
 
 }  // namespace
@@ -147,7 +1029,10 @@ std::vector<Blemish> detectBlemishes(const DecodedImage& img, const SkinMaskView
             bool isMax = true;
             for (int dy = -nms; dy <= nms && isMax; ++dy)
                 for (int dx = -nms; dx <= nms; ++dx)
-                    if ((dx || dy) && best[i + static_cast<ptrdiff_t>(dy) * w + dx] > b) { isMax = false; break; }
+                    if ((dx || dy) && best[i + static_cast<ptrdiff_t>(dy) * w + dx] > b) {
+                        isMax = false;
+                        break;
+                    }
             if (!isMax) continue;
 
             // Round, not a hair or an edge: Hessian of the response at its scale.
@@ -175,251 +1060,141 @@ std::vector<Blemish> detectBlemishes(const DecodedImage& img, const SkinMaskView
 }
 
 void healBlemish(DecodedImage& img, const Blemish& spot, std::vector<HealBackup>& backups) {
-    const int W = img.width, H = img.height;
-    const float R = std::max(3.0f, 2.0f * spot.radius);
-    const int B = static_cast<int>(std::ceil(R * 3.6f)) + 2;
-    const int cx = static_cast<int>(spot.x), cy = static_cast<int>(spot.y);
-    if (cx - B < 0 || cy - B < 0 || cx + B >= W || cy + B >= H) return;
-    const int n = 2 * B + 1;
-
-    // Patch in float, and its backup.
-    HealBackup backup{cx - B, cy - B, n, n, {}};
-    backup.pixels.resize(static_cast<size_t>(n) * n * 3);
-    std::vector<Plane> P(3, Plane(static_cast<size_t>(n) * n));
-    for (int y = 0; y < n; ++y)
-        for (int x = 0; x < n; ++x) {
-            const size_t src = (static_cast<size_t>(cy - B + y) * W + cx - B + x) * 3;
-            for (int c = 0; c < 3; ++c) {
-                backup.pixels[(static_cast<size_t>(y) * n + x) * 3 + c] = img.rgb[src + c];
-                P[c][static_cast<size_t>(y) * n + x] = halfToFloat(img.rgb[src + c]);
-            }
-        }
-
-    auto dist = [&](int x, int y) { return std::hypot(float(x - B), float(y - B)); };
-    std::vector<Plane> smooth(3), low(3);
-    for (int c = 0; c < 3; ++c) smooth[c] = gaussian(P[c], n, n, spot.radius * 0.5f);
-
-    // Low frequency: membrane (Laplace) fill of the smoothed image over the disk.
-    for (int c = 0; c < 3; ++c) {
-        low[c] = smooth[c];
-        double ringSum = 0;
-        int ringCount = 0;
-        for (int y = 0; y < n; ++y)
-            for (int x = 0; x < n; ++x) {
-                const float d = dist(x, y);
-                if (d >= R && d < R + 2) { ringSum += smooth[c][static_cast<size_t>(y) * n + x]; ++ringCount; }
-            }
-        const float ring = ringCount ? float(ringSum / ringCount) : 0.0f;
-        for (int y = 0; y < n; ++y)
-            for (int x = 0; x < n; ++x)
-                if (dist(x, y) < R) low[c][static_cast<size_t>(y) * n + x] = ring;
-        const int iterations = static_cast<int>(R * 3) + 30;
-        Plane next = low[c];
-        for (int it = 0; it < iterations; ++it) {
-            for (int y = 1; y < n - 1; ++y)
-                for (int x = 1; x < n - 1; ++x) {
-                    if (dist(x, y) >= R) continue;
-                    const size_t i = static_cast<size_t>(y) * n + x;
-                    next[i] = 0.25f * (low[c][i - 1] + low[c][i + 1] + low[c][i - n] + low[c][i + n]);
-                }
-            std::swap(low[c], next);
-        }
-    }
-
-    // Texture donor: the cleanest same-size disk 2.2R away, in one of 8 directions.
-    int bestDx = 0, bestDy = 0;
-    float bestCost = 1e30f;
-    double lowMean = 0;
-    int lowCount = 0;
-    for (int y = 0; y < n; ++y)
-        for (int x = 0; x < n; ++x)
-            if (dist(x, y) < R) { lowMean += low[1][static_cast<size_t>(y) * n + x]; ++lowCount; }
-    lowMean /= std::max(lowCount, 1);
-    for (int a = 0; a < 8; ++a) {
-        const int dx = static_cast<int>(std::lround(std::cos(a * 0.785398) * 2.2 * R));
-        const int dy = static_cast<int>(std::lround(std::sin(a * 0.785398) * 2.2 * R));
-        double s = 0, s2 = 0, tone = 0;
-        int count = 0;
-        for (int y = 0; y < n; ++y)
-            for (int x = 0; x < n; ++x) {
-                if (dist(x, y) >= R) continue;
-                const int sx = x + dx, sy = y + dy;
-                if (sx < 0 || sy < 0 || sx >= n || sy >= n) { count = -1; break; }
-                const size_t j = static_cast<size_t>(sy) * n + sx;
-                const float hf = std::log(std::max(P[1][j], 1e-5f)) - std::log(std::max(smooth[1][j], 1e-5f));
-                s += hf; s2 += hf * hf; tone += smooth[1][j];
-                ++count;
-            }
-        if (count <= 0) continue;
-        const double sd = std::sqrt(std::max(0.0, s2 / count - (s / count) * (s / count)));
-        const double cost = sd + std::fabs(std::log(tone / count + 1e-6) - std::log(lowMean + 1e-6));
-        if (cost < bestCost) { bestCost = static_cast<float>(cost); bestDx = dx; bestDy = dy; }
-    }
-
-    // Composite: membrane tone x donor texture, feathered into the original.
-    for (int y = 0; y < n; ++y)
-        for (int x = 0; x < n; ++x) {
-            const float d = dist(x, y);
-            if (d >= R) continue;
-            float a = std::clamp((R - d) / (0.4f * R), 0.0f, 1.0f);
-            a = a * a * (3 - 2 * a);
-            const int sx = std::clamp(x + bestDx, 0, n - 1), sy = std::clamp(y + bestDy, 0, n - 1);
-            const size_t i = static_cast<size_t>(y) * n + x, j = static_cast<size_t>(sy) * n + sx;
-            const size_t dst = (static_cast<size_t>(cy - B + y) * W + cx - B + x) * 3;
-            for (int c = 0; c < 3; ++c) {
-                const float tex = std::clamp(P[c][j] / std::max(smooth[c][j], 1e-5f), 0.6f, 1.6f);
-                const float healed = low[c][i] * tex;
-                img.rgb[dst + c] = floatToHalf(P[c][i] * (1 - a) + healed * a);
-            }
-        }
-    backups.push_back(std::move(backup));
+    HealPolyStroke s;
+    s.points = {spot.x, spot.y};
+    s.radius = std::max(3.0f, 2.0f * spot.radius);
+    s.hasSource = false;
+    s.feather = 0.8f;
+    s.opacity = 1.0f;
+    s.mode = HealMode::Spot;
+    float sx = 0, sy = 0;
+    applyUnifiedStroke(img, s, {}, hashBlemish(spot), backups, sx, sy);
 }
 
 void healStroke(DecodedImage& img, const HealStroke& spot, std::vector<HealBackup>& backups) {
-    // Seamless cloning (Poisson) in the log domain, the way healing brushes work: inside the disk the picture is the
-    // solution of  laplace(f) = laplace(donor detail)  with f = the photo itself just outside the disk. The edge matches
-    // the surroundings exactly, whatever the donor's tone, so the feather only decides how much of the old picture is
-    // kept, never whether a seam shows. The donor's detail is its high-pass (tone excluded): the tone inside is the smooth
-    // interpolation of the surroundings, so a dark spot's own tone can't leak into it.
-    const int W = img.width, H = img.height;
-    const float R = std::max(2.0f, spot.radius);
-    const float sigma = std::max(1.5f, R * 0.3f);
-    const int B = static_cast<int>(std::ceil(R + 3 * sigma)) + 3;
-    const int cx = std::clamp(static_cast<int>(std::lround(spot.x)), 0, W - 1);
-    const int cy = std::clamp(static_cast<int>(std::lround(spot.y)), 0, H - 1);
-    const int n = 2 * B + 1;
-    const size_t cells = static_cast<size_t>(n) * n;
-    auto dist = [&](int x, int y) { return std::hypot(float(x - B), float(y - B)); };
+    HealPolyStroke s;
+    s.points = {spot.x, spot.y};
+    s.radius = std::max(2.0f, spot.radius);
+    s.hasSource = spot.hasSource;
+    s.srcX = spot.srcX;
+    s.srcY = spot.srcY;
+    s.feather = spot.feather;
+    s.opacity = 1.0f;
+    s.mode = HealMode::Spot;
+    float sx = 0, sy = 0;
+    applyUnifiedStroke(img, s, {}, hashPolyStroke(s, false), backups, sx, sy);
+}
 
-    /** The log of the patch of side n centred on (px, py), edges replicated where it leaves the photo. */
-    auto load = [&](int px, int py) {
-        std::vector<Plane> L(3, Plane(cells));
-        for (int y = 0; y < n; ++y) {
-            const int sy = std::clamp(py - B + y, 0, H - 1);
-            for (int x = 0; x < n; ++x) {
-                const int sx = std::clamp(px - B + x, 0, W - 1);
-                const size_t src = (static_cast<size_t>(sy) * W + sx) * 3;
-                for (int c = 0; c < 3; ++c)
-                    L[c][static_cast<size_t>(y) * n + x] = std::log(std::max(halfToFloat(img.rgb[src + c]), 1e-5f));
-            }
-        }
-        return L;
+SyncHealResult syncHealing(DecodedImage& img, const std::vector<Blemish>& blemishes,
+                           const std::vector<HealPolyStroke>& strokes, const SkinMaskView& skin) {
+    SyncHealResult result;
+    result.resolvedSources.assign(strokes.size() * 2, 0.0f);
+
+    // Flatten into tagged atomic operations (blemishes first, then strokes, splitting oversized strokes if needed).
+    struct Op {
+        HealPolyStroke stroke;
+        uint64_t tag;
+        int strokeIndex;  // -1 for auto-blemish, >= 0 for user stroke index
+        bool isFirstChunk;
     };
+    std::vector<Op> ops;
+    ops.reserve(blemishes.size() + strokes.size());
 
-    // Backup of the part of the patch inside the photo.
-    const int bx0 = std::max(0, cx - B), by0 = std::max(0, cy - B);
-    const int bx1 = std::min(W, cx + B + 1), by1 = std::min(H, cy + B + 1);
-    HealBackup backup{bx0, by0, bx1 - bx0, by1 - by0, {}};
-    backup.pixels.resize(static_cast<size_t>(backup.width) * backup.height * 3);
-    for (int y = 0; y < backup.height; ++y)
-        std::copy_n(img.rgb.data() + (static_cast<size_t>(by0 + y) * W + bx0) * 3, static_cast<size_t>(backup.width) * 3,
-                    backup.pixels.data() + static_cast<size_t>(y) * backup.width * 3);
-
-    const std::vector<Plane> T = load(cx, cy);
-    const int lo = std::max(1, B - static_cast<int>(std::ceil(R)) - 1), hi = std::min(n - 2, B + static_cast<int>(std::ceil(R)) + 1);
-
-    /** The donor's high-pass (log detail) for a patch loaded at some other place. */
-    auto detail = [&](const std::vector<Plane>& L) {
-        std::vector<Plane> D(3);
-        for (int c = 0; c < 3; ++c) {
-            const Plane s = gaussian(L[c], n, n, sigma);
-            D[c].resize(cells);
-            for (size_t i = 0; i < cells; ++i) D[c][i] = L[c][i] - s[i];
-        }
-        return D;
-    };
-
-    std::vector<Plane> D;
-    if (spot.hasSource) {
-        D = detail(load(std::clamp(static_cast<int>(std::lround(spot.srcX)), 0, W - 1),
-                        std::clamp(static_cast<int>(std::lround(spot.srcY)), 0, H - 1)));
-    } else {
-        // The cleanest donor disk around: the least detail variation (no spots of its own) and the tone nearest the target's.
-        double ring = 0;
-        int ringCount = 0;
-        for (int y = lo; y <= hi; ++y)
-            for (int x = lo; x <= hi; ++x) {
-                const float d = dist(x, y);
-                if (d >= R && d < R + 3) { ring += T[1][static_cast<size_t>(y) * n + x]; ++ringCount; }
-            }
-        const double targetTone = ringCount ? ring / ringCount : 0.0;
-        float bestCost = 1e30f;
-        std::vector<Plane> bestLog;
-        for (int k = 0; k < 16; ++k) {
-            const double a = k * 0.392699;
-            const double reach = (k % 2 ? 3.4 : 2.4) * R + 2;
-            const int dx = static_cast<int>(std::lround(cx + std::cos(a) * reach)), dy = static_cast<int>(std::lround(cy + std::sin(a) * reach));
-            if (dx < 0 || dy < 0 || dx >= W || dy >= H) continue;
-            std::vector<Plane> L = load(dx, dy);
-            const Plane s = gaussian(L[1], n, n, sigma);
-            double sum = 0, sum2 = 0, tone = 0;
-            int count = 0;
-            for (int y = lo; y <= hi; ++y)
-                for (int x = lo; x <= hi; ++x) {
-                    if (dist(x, y) >= R) continue;
-                    const size_t i = static_cast<size_t>(y) * n + x;
-                    const double hf = L[1][i] - s[i];
-                    sum += hf; sum2 += hf * hf; tone += s[i]; ++count;
-                }
-            if (count == 0) continue;
-            const double sd = std::sqrt(std::max(0.0, sum2 / count - (sum / count) * (sum / count)));
-            const float cost = static_cast<float>(sd + 0.5 * std::fabs(tone / count - targetTone));
-            if (cost < bestCost) { bestCost = cost; bestLog = std::move(L); }
-        }
-        if (bestLog.empty()) D.assign(3, Plane(cells, 0.0f));  // no room anywhere: plain smooth fill
-        else D = detail(bestLog);
+    for (const auto& b : blemishes) {
+        HealPolyStroke s;
+        s.points = {b.x, b.y};
+        s.radius = std::max(3.0f, 2.0f * b.radius);
+        s.hasSource = false;
+        s.feather = 0.8f;
+        s.opacity = 1.0f;
+        s.mode = HealMode::Spot;
+        ops.push_back({std::move(s), hashBlemish(b), -1, true});
     }
 
-    // Poisson solve per channel (Gauss-Seidel with over-relaxation) over the disk's box; outside the disk f stays the photo.
-    std::vector<Plane> F = T;
-    const int maxIter = static_cast<int>(R * 4) + 60;
-    for (int c = 0; c < 3; ++c) {
-        Plane& f = F[c];
-        Plane rhs(cells, 0.0f);
-        double ring = 0;
-        int ringCount = 0;
-        for (int y = lo; y <= hi; ++y)
-            for (int x = lo; x <= hi; ++x) {
-                const float d = dist(x, y);
-                const size_t i = static_cast<size_t>(y) * n + x;
-                if (d < R) rhs[i] = D[c][i - 1] + D[c][i + 1] + D[c][i - n] + D[c][i + n] - 4 * D[c][i];
-                else if (d < R + 3) { ring += f[i]; ++ringCount; }
+    for (size_t si = 0; si < strokes.size(); ++si) {
+        const auto& st = strokes[si];
+        if (st.points.size() < 2 || st.opacity <= 1e-4f) {
+            result.resolvedSources[si * 2] = st.hasSource ? st.srcX : (st.points.size() >= 2 ? st.points[0] : 0.0f);
+            result.resolvedSources[si * 2 + 1] = st.hasSource ? st.srcY : (st.points.size() >= 2 ? st.points[1] : 0.0f);
+            continue;
+        }
+        // If an oversized auto-source stroke will be split, resolve its single coherent donor once upfront.
+        HealPolyStroke resolved = st;
+        auto chunks = splitIfOversized(resolved);
+        if (chunks.size() > 1 && !resolved.hasSource) {
+            const DonorOffset found = findSmartDonor(img, resolved, skin);
+            if (found.valid) {
+                resolved.hasSource = true;
+                resolved.srcX = std::clamp(resolved.points[0] + found.dx, 0.0f, static_cast<float>(img.width - 1));
+                resolved.srcY = std::clamp(resolved.points[1] + found.dy, 0.0f, static_cast<float>(img.height - 1));
+                chunks = splitIfOversized(resolved);
             }
-        const float start = ringCount ? static_cast<float>(ring / ringCount) : 0.0f;
-        for (int y = lo; y <= hi; ++y)
-            for (int x = lo; x <= hi; ++x)
-                if (dist(x, y) < R) f[static_cast<size_t>(y) * n + x] = start;
-        const float omega = 1.85f;
-        for (int it = 0; it < maxIter; ++it) {
-            float change = 0;
-            for (int y = lo; y <= hi; ++y)
-                for (int x = lo; x <= hi; ++x) {
-                    if (dist(x, y) >= R) continue;
-                    const size_t i = static_cast<size_t>(y) * n + x;
-                    const float target = 0.25f * (f[i - 1] + f[i + 1] + f[i - n] + f[i + n] - rhs[i]);
-                    const float delta = omega * (target - f[i]);
-                    f[i] += delta;
-                    change = std::max(change, std::fabs(delta));
-                }
-            if (change < 2e-4f) break;
+        }
+        const uint64_t baseTag = hashPolyStroke(st, skin.valid());
+        for (size_t ci = 0; ci < chunks.size(); ++ci) {
+            const uint64_t tag = ci == 0 ? baseTag : (baseTag ^ (static_cast<uint64_t>(ci + 1) * 0x9e3779b97f4a7c15ULL));
+            ops.push_back({std::move(chunks[ci]), tag, static_cast<int>(si), ci == 0});
         }
     }
 
-    // Composite: the healed log picture over the original, kept near the edge by the feather (fraction of half the radius).
-    const float fade = std::max(0.75f, std::clamp(spot.feather, 0.0f, 1.0f) * 0.5f * R);
-    for (int y = lo; y <= hi; ++y)
-        for (int x = lo; x <= hi; ++x) {
-            const float d = dist(x, y);
-            if (d >= R) continue;
-            const int ix = cx - B + x, iy = cy - B + y;
-            if (ix < 0 || iy < 0 || ix >= W || iy >= H) continue;
-            float a = std::clamp((R - d) / fade, 0.0f, 1.0f);
-            a = a * a * (3 - 2 * a);
-            const size_t i = static_cast<size_t>(y) * n + x;
-            const size_t dst = (static_cast<size_t>(iy) * W + ix) * 3;
-            for (int c = 0; c < 3; ++c) img.rgb[dst + c] = floatToHalf(std::exp(T[c][i] + a * (F[c][i] - T[c][i])));
+    // Find longest unchanged prefix in img.healBackups.
+    auto& backups = img.healBackups;
+    size_t prefix = 0;
+    const size_t commonMax = std::min(backups.size(), ops.size());
+    while (prefix < commonMax && backups[prefix].tag != 0 && backups[prefix].tag == ops[prefix].tag) {
+        if (ops[prefix].strokeIndex >= 0 && ops[prefix].isFirstChunk) {
+            result.resolvedSources[static_cast<size_t>(ops[prefix].strokeIndex) * 2] = backups[prefix].resolvedSrcX;
+            result.resolvedSources[static_cast<size_t>(ops[prefix].strokeIndex) * 2 + 1] = backups[prefix].resolvedSrcY;
         }
-    backups.push_back(std::move(backup));
+        ++prefix;
+    }
+
+    // Unwind only backups after [prefix], newest first, expanding dirty rect.
+    while (backups.size() > prefix) {
+        const HealBackup& b = backups.back();
+        for (int y = 0; y < b.height; ++y) {
+            uint16_t* dst = img.rgb.data() + (static_cast<size_t>(b.y + y) * img.width + b.x) * 3;
+            std::copy_n(b.pixels.data() + static_cast<size_t>(y) * b.width * 3, static_cast<size_t>(b.width) * 3, dst);
+        }
+        result.dirty.expand(b.x, b.y, b.width, b.height);
+        backups.pop_back();
+    }
+
+    // Apply only new/changed operations from [prefix] onward.
+    for (size_t i = prefix; i < ops.size(); ++i) {
+        float sx = 0.0f, sy = 0.0f;
+        const HealRect r = applyUnifiedStroke(img, ops[i].stroke, skin, ops[i].tag, backups, sx, sy);
+        result.dirty.expand(r.x, r.y, r.width, r.height);
+        if (ops[i].strokeIndex >= 0 && ops[i].isFirstChunk) {
+            result.resolvedSources[static_cast<size_t>(ops[i].strokeIndex) * 2] = sx;
+            result.resolvedSources[static_cast<size_t>(ops[i].strokeIndex) * 2 + 1] = sy;
+        }
+    }
+
+    return result;
+}
+
+std::vector<HealPolyStroke> unpackPolyStrokes(const float* data, size_t count) {
+    std::vector<HealPolyStroke> out;
+    if (!data || count < 8) return out;
+    size_t i = 0;
+    while (i + 8 <= count) {
+        const int nPts = static_cast<int>(std::lround(data[i]));
+        if (nPts < 1 || i + 8 + static_cast<size_t>(nPts) * 2 > count) break;
+        HealPolyStroke s;
+        s.radius = std::max(2.0f, data[i + 1]);
+        s.hasSource = data[i + 2] > 0.5f;
+        s.srcX = data[i + 3];
+        s.srcY = data[i + 4];
+        s.feather = std::clamp(data[i + 5], 0.0f, 1.0f);
+        s.opacity = std::clamp(data[i + 6], 0.0f, 1.0f);
+        const int m = static_cast<int>(std::lround(data[i + 7]));
+        s.mode = (m == 1) ? HealMode::Clone : (m == 2 ? HealMode::Spot : HealMode::Heal);
+        s.points.assign(data + i + 8, data + i + 8 + static_cast<size_t>(nPts) * 2);
+        out.push_back(std::move(s));
+        i += 8 + static_cast<size_t>(nPts) * 2;
+    }
+    return out;
 }
 
 void restoreBackups(DecodedImage& img, std::vector<HealBackup>& backups) {
@@ -427,7 +1202,7 @@ void restoreBackups(DecodedImage& img, std::vector<HealBackup>& backups) {
     for (auto it = backups.rbegin(); it != backups.rend(); ++it) {
         for (int y = 0; y < it->height; ++y) {
             uint16_t* dst = img.rgb.data() + (static_cast<size_t>(it->y + y) * img.width + it->x) * 3;
-            std::copy_n(it->pixels.data() + static_cast<size_t>(y) * it->width * 3, it->width * 3, dst);
+            std::copy_n(it->pixels.data() + static_cast<size_t>(y) * it->width * 3, static_cast<size_t>(it->width) * 3, dst);
         }
     }
     backups.clear();

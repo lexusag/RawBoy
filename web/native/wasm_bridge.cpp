@@ -288,6 +288,16 @@ val downsample(uintptr_t h, int dstW, int dstH, bool boostHighlights) {
     return toTyped(out.data(), out.size());
 }
 
+/** Downscales sub-rectangle [ox, oy, ow, oh] of a [dstW] x [dstH] output image (RGB half floats). */
+val downsampleRegion(uintptr_t h, int dstW, int dstH, int ox, int oy, int ow, int oh, bool boostHighlights) {
+    if (ow <= 0 || oh <= 0 || ox < 0 || oy < 0 || ox + ow > dstW || oy + oh > dstH) {
+        throw std::invalid_argument("invalid downsample region");
+    }
+    std::vector<uint16_t> out(static_cast<size_t>(ow) * oh * 3);
+    rawboy::downsampleRegion(*fromHandle(h), dstW, dstH, ox, oy, ow, oh, out.data(), boostHighlights);
+    return toTyped(out.data(), out.size());
+}
+
 /** A full-resolution tile as RGB half floats (Uint16Array). */
 val copyTile(uintptr_t h, int x, int y, int w, int tileH) {
     const DecodedImage* img = fromHandle(h);
@@ -329,6 +339,34 @@ void healBlemishes(uintptr_t h, const val& spots, const val& strokes) {
     const std::vector<float> m = fromTyped<float>(strokes);
     for (size_t i = 0; i + 5 < m.size(); i += 6)
         rawboy::healStroke(*img, {m[i], m[i + 1], m[i + 2], m[i + 3] >= 0, m[i + 3], m[i + 4], m[i + 5]}, img->healBackups);
+}
+
+/**
+ * Incremental unified polyline healing/cloning (rawboy::syncHealing).
+ * Returns Float32Array: [dirtyX, dirtyY, dirtyW, dirtyH, resolvedSrcX0, resolvedSrcY0, ...].
+ */
+val syncHeal(uintptr_t h, const val& spots, const val& packedStrokes, const val& mask, int maskW, int maskH) {
+    DecodedImage* img = fromHandle(h);
+    const std::vector<float> sv = fromTyped<float>(spots);
+    std::vector<rawboy::Blemish> blemishes;
+    blemishes.reserve(sv.size() / 4);
+    for (size_t i = 0; i + 3 < sv.size(); i += 4) blemishes.push_back({sv[i], sv[i + 1], sv[i + 2], sv[i + 3]});
+    const std::vector<float> pv = fromTyped<float>(packedStrokes);
+    const auto strokes = rawboy::unpackPolyStrokes(pv.data(), pv.size());
+    const std::vector<float> mv = (maskW >= 2 && maskH >= 2) ? fromTyped<float>(mask) : std::vector<float>{};
+    rawboy::SkinMaskView skinView;
+    if (mv.size() >= static_cast<size_t>(maskW) * maskH && maskW >= 2 && maskH >= 2) {
+        skinView = {mv.data(), maskW, maskH};
+    }
+    const auto res = rawboy::syncHealing(*img, blemishes, strokes, skinView);
+    std::vector<float> out;
+    out.reserve(4 + res.resolvedSources.size());
+    out.push_back(static_cast<float>(res.dirty.x));
+    out.push_back(static_cast<float>(res.dirty.y));
+    out.push_back(static_cast<float>(res.dirty.width));
+    out.push_back(static_cast<float>(res.dirty.height));
+    out.insert(out.end(), res.resolvedSources.begin(), res.resolvedSources.end());
+    return toTyped(out.data(), out.size());
 }
 
 /** The streaming area downscaler of the export path (BandDownscaler); 16-bit RGB in and out. */
@@ -566,10 +604,12 @@ EMSCRIPTEN_BINDINGS(rawboy) {
     function("lensShading", &lensShading);
     function("depthMap", &depthMap);
     function("downsample", &downsample);
+    function("downsampleRegion", &downsampleRegion);
     function("copyTile", &copyTile);
     function("noiseLevel", &noiseLevel);
     function("detectBlemishes", &detectBlemishes);
     function("healBlemishes", &healBlemishes);
+    function("syncHeal", &syncHeal);
     class_<Downscaler>("Downscaler")
         .constructor<int, int, int, int>()
         .function("push", &Downscaler::push)

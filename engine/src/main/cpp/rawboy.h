@@ -17,10 +17,13 @@
 
 namespace rawboy {
 
-/** Original pixels under a healed blemish, so healing can be undone. */
+/** Original pixels under a healed blemish or stroke, so healing can be undone and synced incrementally. */
 struct HealBackup {
     int x, y, width, height;
     std::vector<uint16_t> pixels;  // RGB half floats
+    uint64_t tag = 0;              // content hash of the spot/stroke that produced this backup
+    float resolvedSrcX = 0.0f;     // resolved donor anchor (full-res px), for incremental auto-source reporting
+    float resolvedSrcY = 0.0f;
 };
 
 /**
@@ -291,6 +294,13 @@ TranscodeResult transcodeToLossyJxlDng(const uint8_t* data, size_t size, float d
  * their energy in the bloom source images. Must match bloomBoost() in the shader.
  */
 void downsample(const DecodedImage& img, int dstW, int dstH, uint16_t* dst, bool boostHighlights);
+
+/**
+ * Area-average downscale of a sub-rectangle [ox, oy, ow, oh] of a [dstW] x [dstH] output image, written tightly
+ * packed into [dst] (ow * oh * 3 half floats). Matches downsample() pixel-for-pixel inside the sub-rectangle.
+ */
+void downsampleRegion(const DecodedImage& img, int dstW, int dstH, int ox, int oy, int ow, int oh, uint16_t* dst,
+                      bool boostHighlights);
 
 /**
  * Builds the 512 px base, 512 px highlight-boosted halo, and 64 px boosted tail: base and halo share one scan of the

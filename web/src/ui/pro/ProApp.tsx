@@ -17,8 +17,8 @@ import { CensorOverlay, type CensorBrush, type CensorTool } from './CensorOverla
 import { CensorPanel, DEFAULT_CENSOR_BRUSH, censorBrushSize, rememberCensorColour } from './CensorPanel';
 import { colourHex } from '../../engine/develop/Censor';
 import { samplePreview, sceneToDisplay } from '../../engine/develop/CensorColour';
-import { HealPanel, healSize, type HealBrush } from './HealPanel';
-import { DEFAULT_HEAL_FEATHER, HEAL_RADIUS_MAX, HEAL_RADIUS_MIN, newHealSpot } from '../../engine/develop/HealSpots';
+import { HealPanel, checkViewCode, defaultHealBrush, healSize, type HealBrush, type HealPinVisibility, type RetouchCheckMode } from './HealPanel';
+import { HEAL_RADIUS_MAX, HEAL_RADIUS_MIN, newHealSpot } from '../../engine/develop/HealSpots';
 import { LookSelector } from './LookSelector';
 import type { FilmLeak } from '../../engine/develop/FilmLeaks';
 import type { LightEffect } from '../../engine/develop/LightEffects';
@@ -193,7 +193,12 @@ export function ProApp({ store, backToAuto, onSendToAuto }: { store: ProStore; b
   const [selectedCensor, setSelectedCensor] = useState<string | null>(null);
   const [censorTool, setCensorTool] = useState<CensorTool>('paint');
   const [censorBrush, setCensorBrush] = useState<CensorBrush>(DEFAULT_CENSOR_BRUSH);
-  const [healBrush, setHealBrush] = useState<HealBrush>({ radius: 0.008, feather: DEFAULT_HEAL_FEATHER, chooseSource: false, offset: [0.04, 0] });
+  const [healBrush, setHealBrush] = useState<HealBrush>(defaultHealBrush);
+  const [healPinVisibility, setHealPinVisibility] = useState<HealPinVisibility>('auto');
+  const [retouchCheckMode, setRetouchCheckMode] = useState<RetouchCheckMode>('off');
+  const [spotSensitivity, setSpotSensitivity] = useState(55);
+  const [portraitCheckView, setPortraitCheckView] = useState(0);
+  const [altHeld, setAltHeld] = useState(false);
   const [showMask, setShowMask] = useState(false);
   const [showExport, setShowExport] = useState(false);
   exportOpen.current = showExport;
@@ -294,10 +299,14 @@ export function ProApp({ store, backToAuto, onSendToAuto }: { store: ProStore; b
     store.setCrop(cropWithAspect(cropOf(state.params), ratio, frameLens.frameWidth, frameLens.frameHeight, sidesNow));
   };
   const maskView = masksMode && showMask && !showOriginal ? selectedId : null;
+  const inInspector = !healMode && !masksMode && !geometryMode && !leaksMode && !fxMode && !censorMode && !presetsMode;
+  const checkView = !showOriginal && !maskView
+    ? (healMode ? checkViewCode(retouchCheckMode, spotSensitivity) : inInspector ? portraitCheckView : 0)
+    : 0;
   const shaderParams = useMemo(
-    () => (session.preview ? store.session.shaderParams(shown, state.defaults, session.lutData, maskView, session.filmData) : null),
+    () => (session.preview ? store.session.shaderParams(shown, state.defaults, session.lutData, maskView, session.filmData, session.retouchMap, checkView) : null),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [shown, state.defaults, session.lutData, session.filmData, session.lensInfo, session.base, session.bloomSources, session.bokehSource, session.flareSource, session.depthMap, skinMask, session.retouchMap, session.preview, maskView],
+    [shown, state.defaults, session.lutData, session.filmData, session.lensInfo, session.base, session.bloomSources, session.bokehSource, session.flareSource, session.depthMap, skinMask, session.retouchMap, session.preview, maskView, checkView],
   );
 
   // Histogram of the edited photo (not the crop tool's whole frame, no mask overlay), from the 512 px base copy,
@@ -523,25 +532,52 @@ export function ProApp({ store, backToAuto, onSendToAuto }: { store: ProStore; b
     return () => window.removeEventListener('keydown', down);
   }, [masksMode]);
 
-  // Healing brush keys: [ ] brush size (new strokes only), Delete removes the selected spot, Enter finishes, Space pans.
-  const healKeys = useRef({ healId, healBrush });
-  healKeys.current = { healId, healBrush };
+  // Healing brush keys: [ ] size, Shift+[ ] feather, 1/2/3 mode, H pins, V visualize spots, Alt source cursor, Delete removes selected, Enter finishes, Space pans.
+  const healKeys = useRef({ healId, healBrush, healSpots, healPinVisibility, retouchCheckMode });
+  healKeys.current = { healId, healBrush, healSpots, healPinVisibility, retouchCheckMode };
   useEffect(() => {
-    if (!healMode) return;
+    if (!healMode) {
+      setAltHeld(false);
+      setRetouchCheckMode('off');
+      return;
+    }
     const typing = (t: EventTarget | null) =>
       t instanceof HTMLTextAreaElement || (t instanceof HTMLInputElement && t.type !== 'range' && t.type !== 'checkbox');
     const down = (e: KeyboardEvent) => {
+      if (e.key === 'Alt') {
+        setAltHeld(true);
+        return;
+      }
       if (!isTabShown('pro') || typing(e.target) || e.metaKey || e.ctrlKey || e.altKey) return;
       const k = healKeys.current;
       const key = shortcutKey(e);
+      const selSpot = k.healId ? k.healSpots.find((s) => s.id === k.healId) ?? null : null;
       if (key === ' ') {
         setSpaceHeld(true);
+      } else if ((key === '[' || key === ']') && e.shiftKey) {
+        const cur = selSpot ? selSpot.feather : k.healBrush.feather;
+        const feather = Math.min(100, Math.max(0, cur + (key === ']' ? 10 : -10)));
+        setHealBrush({ ...k.healBrush, feather });
+        if (selSpot) store.updateHeal(selSpot.id, (s) => ({ ...s, feather }));
       } else if (key === '[' || key === ']') {
-        const size = healSize.to(k.healBrush.radius) + (key === ']' ? 5 : -5);
+        const curR = selSpot ? selSpot.radius : k.healBrush.radius;
+        const size = healSize.to(curR) + (key === ']' ? 5 : -5);
         const radius = Math.min(HEAL_RADIUS_MAX, Math.max(HEAL_RADIUS_MIN, healSize.from(Math.min(100, Math.max(0, size)))));
         setHealBrush({ ...k.healBrush, radius });
+        if (selSpot) store.updateHeal(selSpot.id, (s) => ({ ...s, radius }));
+      } else if (!e.shiftKey && !e.repeat && (key === '1' || key === '2' || key === '3')) {
+        const m = key === '1' ? 'heal' : key === '2' ? 'clone' : 'spot';
+        setHealBrush({ ...k.healBrush, mode: m, chooseSource: m === 'clone' ? true : k.healBrush.chooseSource });
+        if (selSpot) store.updateHeal(selSpot.id, (s) => ({ ...s, mode: m }), true);
+      } else if (!e.shiftKey && !e.repeat && key === 'h') {
+        const next: HealPinVisibility = k.healPinVisibility === 'auto' ? 'always' : k.healPinVisibility === 'always' ? 'hidden' : 'auto';
+        setHealPinVisibility(next);
+      } else if (!e.shiftKey && !e.repeat && key === 'v') {
+        setRetouchCheckMode(k.retouchCheckMode === 'spots' ? 'off' : 'spots');
+      } else if (e.key === 'Escape' && k.healId) {
+        // First Esc deselects the current spot; second Esc falls through to the global handler to exit Heal mode.
+        setSelectedHeal(null);
       } else if (e.key === 'Enter' && !e.shiftKey && !e.repeat && !(e.target instanceof HTMLButtonElement)) {
-        // Enter finishes the session like Done (a focused button keeps its own Enter).
         setHealMode(false);
       } else if ((e.key === 'Delete' || e.key === 'Backspace') && k.healId) {
         store.removeHeal(k.healId);
@@ -553,8 +589,12 @@ export function ProApp({ store, backToAuto, onSendToAuto }: { store: ProStore; b
     };
     const up = (e: KeyboardEvent) => {
       if (e.key === ' ') setSpaceHeld(false);
+      if (e.key === 'Alt') setAltHeld(false);
     };
-    const blur = () => setSpaceHeld(false);
+    const blur = () => {
+      setSpaceHeld(false);
+      setAltHeld(false);
+    };
     window.addEventListener('keydown', down);
     window.addEventListener('keyup', up);
     window.addEventListener('blur', blur);
@@ -563,6 +603,7 @@ export function ProApp({ store, backToAuto, onSendToAuto }: { store: ProStore; b
       window.removeEventListener('keyup', up);
       window.removeEventListener('blur', blur);
       setSpaceHeld(false);
+      setAltHeld(false);
     };
   }, [healMode, store]);
 
@@ -777,7 +818,7 @@ export function ProApp({ store, backToAuto, onSendToAuto }: { store: ProStore; b
       </header>
       <div className={`workspace${pickingWhite || pickingDepth ? ' picking-white' : ''}`}>
         <Preview
-          session={session}
+          session={showOriginal && session.unhealedPreview ? { ...session, preview: session.unhealedPreview, detail: null } : session}
           params={shaderParams}
           frame={FRAME_WIDTH}
           frameGrey={FrameColors[state.frameColor].level}
@@ -904,17 +945,29 @@ export function ProApp({ store, backToAuto, onSendToAuto }: { store: ProStore; b
               lens={shaderParams.lens}
               spots={healSpots}
               selectedId={healId}
+              resolvedSources={session.resolvedHealSources}
               radius={healBrush.radius}
               chooseSource={healBrush.chooseSource}
               sourceOffset={healBrush.offset}
+              pickedSource={healBrush.pickedSource}
+              pinVisibility={healPinVisibility}
               frame={FRAME_WIDTH + maskMargin}
               zoomFrame={FRAME_WIDTH}
               zoomCenter={session.zoomCenter}
               zoomScale={session.zoomScale}
               passThrough={spaceHeld}
+              altHeld={altHeld}
+              onSelect={setSelectedHeal}
+              onPickSource={(x, y) => {
+                setHealBrush({ ...healBrush, chooseSource: true, pickedSource: [x, y] });
+                store.showMessage('Source sampled — click or paint to heal/clone from here');
+              }}
               onAdd={(x, y, source) => {
-                const spot = newHealSpot(x, y, healBrush.radius, source, healBrush.feather);
+                const spot = newHealSpot(x, y, healBrush.radius, source, healBrush.feather, healBrush.opacity, healBrush.mode);
                 if (!store.addHeal(spot)) return null;
+                if (source && healBrush.pickedSource) {
+                  setHealBrush({ ...healBrush, offset: [source[0] - x, source[1] - y], pickedSource: null });
+                }
                 setSelectedHeal(spot.id);
                 return spot.id;
               }}
@@ -923,8 +976,17 @@ export function ProApp({ store, backToAuto, onSendToAuto }: { store: ProStore; b
               onCancelAdd={store.cancelHeal}
               onSource={(id, x, y) => {
                 const spot = healSpots.find((h) => h.id === id);
-                if (spot) setHealBrush({ ...healBrush, offset: [x - spot.x, y - spot.y] });
+                if (spot) setHealBrush({ ...healBrush, offset: [x - spot.x, y - spot.y], pickedSource: null });
                 store.updateHeal(id, (h) => ({ ...h, source: [x, y] }));
+              }}
+              onMove={(id, dx, dy) => {
+                const clamp = (v: number) => Math.min(1, Math.max(0, v));
+                store.updateHeal(id, (h) => ({
+                  ...h,
+                  x: clamp(h.x + dx),
+                  y: clamp(h.y + dy),
+                  path: h.path.map((v, idx) => clamp(v + (idx % 2 === 0 ? dx : dy))),
+                }));
               }}
             />
           )}
@@ -1099,9 +1161,16 @@ export function ProApp({ store, backToAuto, onSendToAuto }: { store: ProStore; b
                 spots={healSpots}
                 selectedId={healId}
                 brush={healBrush}
+                resolvedSources={session.resolvedHealSources}
+                pinVisibility={healPinVisibility}
+                checkMode={retouchCheckMode}
+                spotSensitivity={spotSensitivity}
                 working={session.blemish.working}
                 onSelect={setSelectedHeal}
                 onBrush={setHealBrush}
+                onPinVisibility={setHealPinVisibility}
+                onCheckMode={setRetouchCheckMode}
+                onSpotSensitivity={setSpotSensitivity}
                 onUpdate={store.updateHeal}
                 onRemove={(id) => {
                   store.removeHeal(id);
@@ -1159,6 +1228,11 @@ export function ProApp({ store, backToAuto, onSendToAuto }: { store: ProStore; b
                   skin={session.skin}
                   blemish={session.blemish}
                   retouch={{ working: session.retouchWorking, ready: session.retouchMap != null }}
+                  portraitCheckView={portraitCheckView}
+                  onPortraitCheckView={(code) => {
+                    setPortraitCheckView(code);
+                    if (code === -1) store.session.requestSkinMask();
+                  }}
                   depthMap={session.depthMap}
                   depthSource={session.depth}
                   pickingDepth={pickingDepth}

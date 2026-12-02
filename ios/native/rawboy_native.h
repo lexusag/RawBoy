@@ -93,6 +93,9 @@ RB_API const uint16_t* rb_depth_millimetres(const RBImage* image, size_t* count)
 
 /** Area-average downscale into dst (dstW x dstH RGB half floats); see rawboy::downsample. */
 RB_API void rb_downsample(const RBImage* image, int dstW, int dstH, uint16_t* dst, bool boostHighlights);
+/** Area-average downscale of sub-rectangle [ox, oy, ow, oh] of a dstW x dstH image into dst (ow*oh*3 half floats). */
+RB_API bool rb_downsample_region(const RBImage* image, int dstW, int dstH, int ox, int oy, int ow, int oh,
+                                 uint16_t* dst, bool boostHighlights);
 /** Copies a full-resolution tile (RGB half floats, tightly packed); false if it's out of bounds. */
 RB_API bool rb_copy_tile(const RBImage* image, int x, int y, int width, int height, uint16_t* dst);
 /** Luma and colour noise std in the denoise domain (rawboy::estimateNoise) into out[2]; zeros if not measured. */
@@ -112,6 +115,16 @@ RB_API void rb_heal_blemishes(RBImage* image, const float* spots, size_t count);
  * full-resolution pixels; srcX < 0 = no source (the engine picks the texture donor), feather 0..1.
  */
 RB_API void rb_heal(RBImage* image, const float* spots, size_t count, const float* strokes, size_t strokeCount);
+/**
+ * Incremental unified polyline healing/cloning (rawboy::syncHealing).
+ * [packedStrokes]: packed unified stroke buffer (rawboy::unpackPolyStrokes).
+ * [mask]/[maskW]/[maskH]: optional skin mask (NULL or <2x2 to omit).
+ * [dirtyOut]: receives [x, y, width, height] in full-res pixels (width <= 0 if unchanged).
+ * [resolvedOut]: optional buffer receiving (srcX, srcY) pairs per stroke; returns count of floats written.
+ */
+RB_API size_t rb_sync_heal(RBImage* image, const float* spots, size_t spotCount, const float* packedStrokes,
+                           size_t strokeFloats, const float* mask, int maskW, int maskH, int32_t* dirtyOut,
+                           float* resolvedOut, size_t resolvedCap);
 
 
 // ---- RawBoy Packer (macOS builds only: dng_pack.cpp needs the Adobe DNG SDK; the iOS slices don't have these) ----

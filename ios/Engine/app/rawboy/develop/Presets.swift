@@ -39,7 +39,7 @@ public enum PresetGroup: String, CaseIterable, Sendable {
         // Its own group, off by default: RawBoy Auto measures denoise and sharpening on each photo (its ISO and noise),
         // and a preset overrides that only when it holds this group.
         case .denoise: ["denoise", "colorDenoise", "sharpening"]
-        case .retouch: ["skinRetouch", "blemishRemoval", "portraitRetouch"]
+        case .retouch: ["skinRetouch", "blemishRemoval", "portraitRetouch", "retouchBlemishes", "retouchSkinEven", "retouchRedness", "retouchUnderEye", "retouchLines", "retouchShine"]
         case .lut: ["lut", "lutAmount"]
         case .lens: ["lensProfile", "lensDistortion", "lensAnamorphic", "lensFisheye", "lensFisheyeFov", "lensFisheyeAuto", "lensFisheyeCircle", "lensFisheyeX", "lensFisheyeY", "lensCrop", "caRed", "caBlue", "vignetteAmount", "vignetteMidpoint"]
         case .masks: ["masks"]
@@ -313,7 +313,10 @@ public enum Presets {
         "grainRoughness": \.grainRoughness, "grainColor": \.grainColor, "bloom": \.bloom,
         "anamorphic": \.anamorphic, "depthBlur": \.depthBlur, "depthFocus": \.depthFocus, "depthFalloff": \.depthFalloff,
         "depthEdge": \.depthEdge, "skinRetouch": \.skinRetouch,
-        "blemishRemoval": \.blemishRemoval, "portraitRetouch": \.portraitRetouch, "lutAmount": \.lutAmount, "lensDistortion": \.lensDistortion,
+        "blemishRemoval": \.blemishRemoval, "portraitRetouch": \.portraitRetouch,
+        "retouchBlemishes": \.retouchBlemishes, "retouchSkinEven": \.retouchSkinEven,
+        "retouchRedness": \.retouchRedness, "retouchUnderEye": \.retouchUnderEye,
+        "retouchLines": \.retouchLines, "retouchShine": \.retouchShine, "lutAmount": \.lutAmount, "lensDistortion": \.lensDistortion,
         "lensAnamorphic": \.lensAnamorphic, "lensFisheye": \.lensFisheye, "lensFisheyeFov": \.lensFisheyeFov,
         "lensFisheyeCircle": \.lensFisheyeCircle, "lensFisheyeX": \.lensFisheyeX, "lensFisheyeY": \.lensFisheyeY, "lensCrop": \.lensCrop, "caRed": \.caRed, "caBlue": \.caBlue,
         "vignetteAmount": \.vignetteAmount, "vignetteMidpoint": \.vignetteMidpoint,

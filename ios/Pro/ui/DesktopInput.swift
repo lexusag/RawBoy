@@ -24,6 +24,14 @@ enum EditorAction: Equatable {
     case maskTool(MaskTool)
     /** Brush size, +1 larger / -1 smaller. */
     case brushSize(Int)
+    /** Brush feather, +1 softer / -1 harder (Shift+[ / Shift+]). */
+    case brushFeather(Int)
+    /** Healing mode: Heal / Clone / Spot (1 / 2 / 3 while Heal & Clone is open). */
+    case healMode(HealMode)
+    /** Cycle healing pin visibility (H while Heal & Clone is open). */
+    case toggleHealPins
+    /** Toggle Visualize Spots check view (V while Heal & Clone is open). */
+    case toggleSpotCheck
     /** Removes the selected healing stroke (Delete). */
     case deleteSelection
     /** Closes the open tool (Esc, Return). */
@@ -51,6 +59,8 @@ final class EditorCommands: ObservableObject {
     var looksOpen = false
     /** The Masks tool is open: E selects its Erase tool instead of sending the photo back to Auto. */
     var masksOpen = false
+    /** Heal & Clone tool is open: 1/2/3 pick mode, H cycles pins, V toggles Visualize Spots. */
+    var healOpen = false
     /** Crop & rotate is open: E leaves the photo where it is (as in Auto) instead of sending it to Auto. */
     var cropOpen = false
 

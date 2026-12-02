@@ -4,18 +4,22 @@
 
 namespace rawboy {
 
-void downsample(const DecodedImage& img, int dstW, int dstH, uint16_t* dst, bool boostHighlights) {
+void downsampleRegion(const DecodedImage& img, int dstW, int dstH, int ox, int oy, int ow, int oh, uint16_t* dst,
+                      bool boostHighlights) {
+    if (ow <= 0 || oh <= 0 || dstW <= 0 || dstH <= 0) return;
     // A display source's white is AgX's inverted top (~10, 6.5 EV over grey): as light to scatter it counts only up
     // to kDisplayScatterWhite, where a raw's clip sits, and is boosted relative to that (see shaders' scatterLight).
     const bool display = boostHighlights && img.displayReferred;
     const float unit = display ? kDisplayScatterWhite : 1.0f;
     const int64_t sw = img.width;
     const int64_t sh = img.height;
-    rawboy::parallelRows(dstH, [&](int rowBegin, int rowEnd) {
-        for (int y = rowBegin; y < rowEnd; ++y) {
+    rawboy::parallelRows(oh, [&](int rowBegin, int rowEnd) {
+        for (int dy = rowBegin; dy < rowEnd; ++dy) {
+            const int y = oy + dy;
             const int64_t y0 = y * sh / dstH;
             const int64_t y1 = std::max(y0 + 1, (y + 1) * sh / dstH);
-            for (int x = 0; x < dstW; ++x) {
+            for (int dx = 0; dx < ow; ++dx) {
+                const int x = ox + dx;
                 const int64_t x0 = x * sw / dstW;
                 const int64_t x1 = std::max(x0 + 1, (x + 1) * sw / dstW);
                 float acc[3] = {0, 0, 0};
@@ -41,13 +45,17 @@ void downsample(const DecodedImage& img, int dstW, int dstH, uint16_t* dst, bool
                     }
                 }
                 const float inv = 1.0f / static_cast<float>((y1 - y0) * (x1 - x0));
-                uint16_t* out = dst + (static_cast<size_t>(y) * dstW + x) * 3;
+                uint16_t* out = dst + (static_cast<size_t>(dy) * ow + dx) * 3;
                 out[0] = rawboy::floatToHalf(acc[0] * inv);
                 out[1] = rawboy::floatToHalf(acc[1] * inv);
                 out[2] = rawboy::floatToHalf(acc[2] * inv);
             }
         }
     });
+}
+
+void downsample(const DecodedImage& img, int dstW, int dstH, uint16_t* dst, bool boostHighlights) {
+    downsampleRegion(img, dstW, dstH, 0, 0, dstW, dstH, dst, boostHighlights);
 }
 
 void downsampleCopies(const DecodedImage& img, int baseW, int baseH, uint16_t* baseDst, uint16_t* haloDst, int tailW,
