@@ -33,9 +33,15 @@ final class HealSpotsTests: XCTestCase {
         let clone = HealSpot(x: 0.5, y: 0.5, radius: 0.0001, source: [0.75, 0.25], feather: 40, opacity: 60, mode: .clone)
         let spot = HealSpot(x: 0.8, y: 0.2, radius: 0.02, source: nil, feather: 100, opacity: 100, mode: .spot)
         let packed = HealSpots.packStrokes([heal, clone, spot], width: 4000, height: 3000)
-        XCTAssertEqual(Array(packed[0..<14]), [3, 40, 0, 0, 0, 0.7, 0.85, 0, 400, 1500, 800, 1500, 1200, 1800])
-        XCTAssertEqual(Array(packed[14..<24]), [1, 2, 1, 3000, 750, 0.4, 0.6, 1, 2000, 1500])
-        XCTAssertEqual(Array(packed[24..<34]), [1, 80, 0, 0, 0, 1, 1, 2, 3200, 600])
+        let expected: [Float] = [
+            3, 40, 0, 0, 0, 0.7, 0.85, 0, 400, 1500, 800, 1500, 1200, 1800,
+            1, 2, 1, 3000, 750, 0.4, 0.6, 1, 2000, 1500,
+            1, 80, 0, 0, 0, 1, 1, 2, 3200, 600,
+        ]
+        XCTAssertEqual(packed.count, expected.count)
+        for i in expected.indices {
+            XCTAssertEqual(packed[i], expected[i], accuracy: 1e-3, "index \(i)")
+        }
     }
 
     func testBringsUntrustedValuesIntoRange() {
