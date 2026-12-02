@@ -104,7 +104,7 @@ class PhotoSession(
     /** (x, y, radius, score) per candidate, most obvious first; detected once per photo. */
     private var blemishSpots: FloatArray? = null
     /** Key of what is currently healed in [image] (auto blemish count + manual healSpots). */
-    private var healedKey = "0|"
+    private var healedKey = NOTHING_HEALED
 
     /** Auto-resolved source anchor [sx, sy] (image fractions) per healSpot id, for canvas overlay & "Nudge auto source". */
     private val _resolvedHealSources = MutableStateFlow<Map<String, Pair<Float, Float>>>(emptyMap())
@@ -234,7 +234,7 @@ class PhotoSession(
         _skin.value = SkinState.NotComputed
         blemishJob?.cancel()
         blemishSpots = null
-        healedKey = "0|"
+        healedKey = NOTHING_HEALED
         _blemish.value = BlemishState()
         _resolvedHealSources.value = emptyMap()
         retouchJob?.cancel()
@@ -608,10 +608,16 @@ class PhotoSession(
     }
 
     /**
-     * Heals what the open params ask for (healing brush strokes, Blemish removal) and waits for it.
+     * Heals what the open params ask for (healing brush strokes, Blemish removal) and waits for it. Also runs when the
+     * image is still healed but the params no longer ask for it (Clear all, Blemish removal back to 0), so an export
+     * started right after never sees the old healing.
      */
     suspend fun healNow() {
-        if (params.blemishRemoval <= 0f && params.healSpots.isEmpty()) return
+        val wanted = params.blemishRemoval > 0f || params.healSpots.isNotEmpty() || healedKey != NOTHING_HEALED
+        if (!wanted) {
+            blemishJob?.join()
+            return
+        }
         if (params.blemishRemoval > 0f) {
             ensureSkinMask(force = true)
             skinJob?.join()
@@ -632,88 +638,115 @@ class PhotoSession(
         blemishJob = scope.launch {
             previous?.join()
             if (waitMs > 0L) delay(waitMs)
-            val img = image ?: return@launch
-            val level = params.blemishRemoval
-            val brush = params.healSpots
-            val skinMask = (_skin.value as? SkinState.Ready)?.mask
-            val wanted: FloatArray = if (level > 0f) {
-                if (skinMask != null && skinMask.hasSkin) {
-                    val spots = blemishSpots ?: run {
-                        _blemish.update { it.copy(working = true) }
-                        withContext(Dispatchers.Default) { img.detectBlemishes(skinMask) }.also { blemishSpots = it }
-                    }
-                    blemishesToHeal(spots, level)
-                } else if (brush.isEmpty()) {
-                    return@launch // runs again when the mask is ready
-                } else {
-                    FloatArray(0)
+            // Past the wait a run is never cancelled: syncHeal changes the full-resolution image incrementally, so the
+            // previews it patches must be stored too, or the next run (which only patches its own dirty area) would
+            // leave this run's area unhealed on screen. A cancelled withContext(Dispatchers.Default) discards its result.
+            val img = image
+            try {
+                withContext(NonCancellable) { healPending() }
+            } catch (e: IllegalStateException) {
+                if (image === img) throw e // else another photo was opened and this one closed mid-heal
+            }
+        }
+    }
+
+    /** One heal run of [scheduleBlemishes]: heals the full-resolution image and stores the patched previews. */
+    private suspend fun healPending() {
+        val img = image ?: return
+        val level = params.blemishRemoval
+        val brush = params.healSpots
+        val skinMask = (_skin.value as? SkinState.Ready)?.mask
+        val wanted: FloatArray = if (level > 0f) {
+            if (skinMask != null && skinMask.hasSkin) {
+                val spots = blemishSpots ?: run {
+                    _blemish.update { it.copy(working = true) }
+                    withContext(Dispatchers.Default) { img.detectBlemishes(skinMask) }.also { blemishSpots = it }
                 }
+                blemishesToHeal(spots, level)
+            } else if (brush.isEmpty()) {
+                return // runs again when the mask is ready
             } else {
                 FloatArray(0)
             }
-            val count = wanted.size / 4
-            val key = "$count|${HealSpots.key(brush)}"
-            if (key == healedKey) {
-                _blemish.update { it.copy(working = false) }
-                return@launch
-            }
-            val packed = HealSpots.packStrokes(brush, img.width, img.height)
-            val curPreview = _preview.value
-            val curBase = _base.value
-            val curBloom = _bloomSources.value
-            val curDetail = _detail.value
-            val hasBloom = params.bloom > 0f || params.film != null || curBloom == null
-            _blemish.update { it.copy(working = true) }
-            // Not cancellable: the full-resolution image and its previews must stay in step.
-            val rebuilt = withContext(NonCancellable + Dispatchers.Default) {
-                val res = img.syncHeal(wanted, packed, brush.size, skinMask)
-                val dirty = res.dirty
-                if (dirty == null) {
-                    return@withContext HealRebuilt(
-                        dirty = false, preview = curPreview, base = curBase, bloom = curBloom,
-                        rebuiltBloom = false, detail = curDetail, resolved = res.resolvedSources,
-                    )
-                }
-                val small = dirty.width.toLong() * dirty.height < (img.width.toLong() * img.height * 45L) / 100L
-                val nextPreview = (if (small) curPreview?.let { img.patchPreview(it, dirty) } else null)
-                    ?: img.createPreview(PREVIEW_MAX_DIMENSION)
-                val nextBase = (if (small) curBase?.let { img.patchPreview(it, dirty) } else null)
-                    ?: img.createPreview(BASE_MAX_DIMENSION)
-                val rebuildBloom = !small || hasBloom
-                val nextBloom = if (rebuildBloom) bloomSourcesOf(img) else curBloom
-                var nextDetail = curDetail
-                if (curDetail != null && rectsOverlap(curDetail.rect, dirty)) {
-                    nextDetail = img.createTile(curDetail.rect)
-                }
-                HealRebuilt(
-                    dirty = true, preview = nextPreview, base = nextBase, bloom = nextBloom,
-                    rebuiltBloom = rebuildBloom, detail = nextDetail, resolved = res.resolvedSources,
-                )
-            }
-            if (image !== img) return@launch
-            healedKey = key
-            val resolvedMap = LinkedHashMap<String, Pair<Float, Float>>(brush.size)
-            for (i in 0 until min(brush.size, rebuilt.resolved.size)) {
-                resolvedMap[brush[i].id] = rebuilt.resolved[i]
-            }
-            _resolvedHealSources.value = resolvedMap
-            if (rebuilt.dirty) {
-                bloomStale = !rebuilt.rebuiltBloom
-                _preview.value = rebuilt.preview
-                _base.value = rebuilt.base
-                _bloomSources.value = rebuilt.bloom
-                bokehJob?.cancel() // made again from the healed image
-                _bokehSource.value = null
-                flareJob?.cancel()
-                _flareSource.value = null
-                ensureBokehSource()
-                ensureFlareSource()
-                _detail.value = rebuilt.detail
-                scheduleRetouch(waitMs = 0L) // the healed preview changes what's left to retouch
-                recheckZoomTile()
-            }
-            _blemish.value = BlemishState(working = false, healed = count, detected = (blemishSpots?.size ?: 0) / 4)
+        } else {
+            FloatArray(0)
         }
+        val count = wanted.size / 4
+        val key = "$count|${HealSpots.key(brush)}"
+        if (key == healedKey) {
+            _blemish.update { it.copy(working = false) }
+            return
+        }
+        val packed = HealSpots.packStrokes(brush, img.width, img.height)
+        val curPreview = _preview.value
+        val curBase = _base.value
+        val curBloom = _bloomSources.value
+        val curDetail = _detail.value
+        val hasBloom = params.bloom > 0f || params.film != null || curBloom == null
+        _blemish.update { it.copy(working = true) }
+        // Not cancellable: the full-resolution image and its previews must stay in step.
+        val rebuilt = healAndPatch(img, wanted, packed, brush.size, skinMask, curPreview, curBase, curBloom, curDetail, hasBloom)
+        if (image !== img) return
+        healedKey = key
+        val resolvedMap = LinkedHashMap<String, Pair<Float, Float>>(brush.size)
+        for (i in 0 until min(brush.size, rebuilt.resolved.size)) {
+            resolvedMap[brush[i].id] = rebuilt.resolved[i]
+        }
+        _resolvedHealSources.value = resolvedMap
+        if (rebuilt.dirty) {
+            bloomStale = !rebuilt.rebuiltBloom
+            _preview.value = rebuilt.preview
+            _base.value = rebuilt.base
+            _bloomSources.value = rebuilt.bloom
+            bokehJob?.cancel() // made again from the healed image
+            _bokehSource.value = null
+            flareJob?.cancel()
+            _flareSource.value = null
+            ensureBokehSource()
+            ensureFlareSource()
+            _detail.value = rebuilt.detail
+            scheduleRetouch(waitMs = 0L) // the healed preview changes what's left to retouch
+            recheckZoomTile()
+        }
+        _blemish.value = BlemishState(working = false, healed = count, detected = (blemishSpots?.size ?: 0) / 4)
+    }
+
+    /** [healPending]'s work off the main thread: heals [img] and patches (or rebuilds) the previews from it. */
+    private suspend fun healAndPatch(
+        img: RawImage,
+        wanted: FloatArray,
+        packed: FloatArray,
+        strokeCount: Int,
+        skinMask: SkinMask?,
+        curPreview: PreviewImage?,
+        curBase: PreviewImage?,
+        curBloom: BloomSources?,
+        curDetail: DetailTile?,
+        hasBloom: Boolean,
+    ): HealRebuilt = withContext(NonCancellable + Dispatchers.Default) {
+        val res = img.syncHeal(wanted, packed, strokeCount, skinMask)
+        val dirty = res.dirty
+        if (dirty == null) {
+            return@withContext HealRebuilt(
+                dirty = false, preview = curPreview, base = curBase, bloom = curBloom,
+                rebuiltBloom = false, detail = curDetail, resolved = res.resolvedSources,
+            )
+        }
+        val small = dirty.width.toLong() * dirty.height < (img.width.toLong() * img.height * 45L) / 100L
+        val nextPreview = (if (small) curPreview?.let { img.patchPreview(it, dirty) } else null)
+            ?: img.createPreview(PREVIEW_MAX_DIMENSION)
+        val nextBase = (if (small) curBase?.let { img.patchPreview(it, dirty) } else null)
+            ?: img.createPreview(BASE_MAX_DIMENSION)
+        val rebuildBloom = !small || hasBloom
+        val nextBloom = if (rebuildBloom) bloomSourcesOf(img) else curBloom
+        var nextDetail = curDetail
+        if (curDetail != null && rectsOverlap(curDetail.rect, dirty)) {
+            nextDetail = img.createTile(curDetail.rect)
+        }
+        HealRebuilt(
+            dirty = true, preview = nextPreview, base = nextBase, bloom = nextBloom,
+            rebuiltBloom = rebuildBloom, detail = nextDetail, resolved = res.resolvedSources,
+        )
     }
 
     /** Rebuilds bloom copies from the healed image (see [bloomStale]), after any heal run in flight. */
@@ -898,6 +931,8 @@ class PhotoSession(
             p, defaults, lut, lensFor(p), _base.value, _bloomSources.value, (_skin.value as? SkinState.Ready)?.mask,
             brushFor = ::brushRaster, film = film, bokehSource = _bokehSource.value, flareSource = _flareSource.value,
             retouchMap = retouch,
+            depthMap = depthMap, depthBlurPx = depthBlurPx(p), depthFocus = (p.depthFocus / 100f).coerceIn(0f, 1f),
+            depthFalloff = (p.depthFalloff / 100f).coerceIn(0f, 1f), depthEdge = (p.depthEdge / 100f).coerceIn(0f, 1f),
         )
         return withContext(Dispatchers.Default) {
             Exporter(context).export(
@@ -935,6 +970,8 @@ class PhotoSession(
         const val PREVIEW_MAX_DIMENSION = 2048
         const val BASE_MAX_DIMENSION = 512
         const val BLOOM_TAIL_MAX_DIMENSION = 64
+        /** [healedKey] when nothing is healed: no automatic blemishes, no strokes. */
+        private const val NOTHING_HEALED = "0|"
 
         internal fun rectsOverlap(a: PixelRect, b: PixelRect): Boolean =
             a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y
