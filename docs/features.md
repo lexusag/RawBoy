@@ -50,8 +50,8 @@ Biggest first:
 
 ## RawBoy Pro: develop controls
 
-Web, Desktop and iOS take every field of `DevelopParams` except where noted (checked field by field: Swift lacks
-`filmLeaks`, web-only prototype; Kotlin lacks `filmLeaks`, `healSpots`, `portraitRetouch`). So most gaps here are *UI*, not engine.
+Web, Desktop, iOS and Android take every field of `DevelopParams` except where noted (checked field by field: Swift and
+Kotlin lack only `filmLeaks` web-only prototype fields). So most gaps here are *UI*, not engine.
 
 | Feature | Since | Web | Desktop | iOS | Android | Notes |
 |---|---|---|---|---|---|---|
@@ -66,8 +66,8 @@ Web, Desktop and iOS take every field of `DevelopParams` except where noted (che
 | Saturation, RGB primaries | ≤1.1.1 | ✓ | ✓ 1.17.0 | ✓ | ✓ | |
 | Luma / Colour denoise (wavelet), Sharpening | ≤1.1.1 | ✓ | ✓ 1.17.0 | ✓ | ✓ | |
 | Local contrast, High-pass contrast | ≤1.1.1 | ✓ | ✓ 1.17.0 | ✓ | ✓ | |
-| Skin retouch, Blemish removal (legacy) | ≤1.1.1 | — (sidecar compat) | — (sidecar compat) | ✓ MediaPipe | ✓ MediaPipe | Legacy sliders removed from Web & Desktop Pro UI (replaced by modular Portrait retouch & Heal/Clone brush); fields kept for old sidecars |
-| **Portrait retouch** (modular live: Blemishes, Skin even, Redness, Under-eyes, Lines, Shine + Skin/Tone/Colour check) | 1.12.0; modular unreleased | ✓ | ✓ 1.17.2 | ◐ | — | Real-time cached-basis composition, head-roll-aware anatomical regions, 3-channel colour guided skin refinement + optional 512×512 per-face parser (`FaceParser`); iOS has the engine; also per mask layer |
+| Skin retouch, Blemish removal (legacy) | ≤1.1.1 | — (sidecar compat) | — (sidecar compat) | — (sidecar compat) | — (sidecar compat) | Legacy sliders hidden in Pro UI unless `> 0` on existing edits/Auto looks (replaced by modular Portrait retouch & Heal/Clone brush) |
+| **Portrait retouch** (modular live: Blemishes, Skin even, Redness, Under-eyes, Lines, Shine + Skin/Tone/Colour check) | 1.12.0; modular unreleased | ✓ | ✓ 1.17.2 | ✓ unreleased | ✓ unreleased | Real-time cached-basis composition, head-roll-aware anatomical regions, 3-channel colour guided skin refinement (+ optional 512×512 per-face parser `FaceParser` on Web/Desktop/iOS); also per mask layer |
 | Bloom | ≤1.1.1 | ✓ | ✓ 1.17.0 | ✓ | ✓ | |
 | Anamorphic flare (colours, Ghosts) | 1.9.2 | ✓ | ✓ 1.17.0 | ✓ | ✓ | Magenta coating and Ghosts: 1.10.1 |
 | Grain (size, roughness, colour) | ≤1.1.1 | ✓ | ✓ 1.17.0 | ✓ | ✓ | Crisper grain 1.14.0 |
@@ -85,11 +85,11 @@ Web, Desktop and iOS take every field of `DevelopParams` except where noted (che
 | Masks: stripe | 1.4.3 | ✓ | ✓ 1.17.0 | ✓ 1.4.7 | ✓ | |
 | Masks: Lens blur | 1.3.0 | ✓ | ✓ 1.17.2 | ✓ 1.17.2 | ✓ | |
 | Portrait blur from a depth map (Detail › Portrait blur, Focus depth, Falloff, Edge softness, pick focus depth) | unreleased | ✓ | ✓ | ✓ | ✓ | Reads the `RBDP` trailer of RawBoy Camera DNGs (Android, experimental). Android Pro (Detail tab, unreleased): the same sliders for DNGs that carry a map, a note on other photos; no pick-focus-depth tool and no estimate yet; Portrait blur, Falloff and Edge softness are in the Detail preset group and edits JSON like the other ports. Desktop and iOS (Portrait section) have no pick-focus-depth tool yet; Desktop estimates a map on any other photo when Portrait blur is first raised (same network as Core ML, no person mask), iOS shows the slider dimmed with a hint on photos without one; on the web any other photo gets a depth map estimated in the browser (Depth Anything V2 Small, ONNX Runtime Web) when Portrait blur is first raised, focused on the person if there is one. Camera DNGs with distances (calibrated dual pixel, trailer v2): Pick focus depth tells the distance |
-| Masks: Portrait retouch inside a layer | 1.13.4 | ✓ | ✓ 1.17.2 | — | — | |
+| Masks: Portrait retouch inside a layer | 1.13.4 | ✓ | ✓ 1.17.2 | ✓ unreleased | ✓ unreleased | |
 | Light leaks | 1.3.0 | ✓ | ✓ 1.17.0 | ✓ 1.4.7 | ✓ | Outline dots: web 1.11.0, Desktop and iOS 1.17.4, Android — |
 | **Light leaks: procedural generator** (Generate: 13 types, 🎲 Random, colour adjustment, x/y box) | unreleased | ✓ | ✓ | ✓ | ✓ | `shaders/film_leak.glsl`, `FilmLeaks.ts/.swift/.kt`: Edge burn, Blob, Streak, Sprocket holes, Fog, Rebate glow, Flare, Start/End of roll, Film tear, Dust & scratches, Chemical stain, Scratches (↔ Horizontal / ↕ Vertical); shares the `MAX_LEAKS` (4) budget |
 | Light effects (lightning, sparks, trails, swirl) | 1.11.0 | ✓ | ✓ 1.17.0 | ✓ 1.13.0 | ✓ 1.13.0 | |
-| **Healing & Clone brush** (multi-grid Poisson Heal / Clone / Spot, Opacity, Alt/Option sampling, Visualize Spots / Tone / Colour check, unhealed Compare) | 1.15.1; overhaul unreleased | ✓ | ✓ 1.17.2 | ◐ | — | Up to 512 strokes, incremental dirty-rect updates, live selected-stroke editing; iOS has the engine (`rb_sync_heal`) but no button (its bar is full) |
+| **Healing & Clone brush** (multi-grid Poisson Heal / Clone / Spot, Opacity, source sampling, Visualize Spots / Tone / Colour check, unhealed Compare) | 1.15.1; overhaul unreleased | ✓ | ✓ 1.17.2 | ✓ unreleased | ✓ unreleased | Up to 512 strokes, incremental dirty-rect updates, live selected-stroke editing; iOS & Android add a horizontally scrollable tool bar and touch **Pick source** |
 | **Censor** (Artistic Paintbrush: oil paint, mosaic/coloured glass, smear, frosted glass, halftone, hatching, ink brush; brush colour, pen pressure) | unreleased | ✓ | — | — | — | Web Pro first; Auto renders censor layers from edits (thumbnails, export) but can't edit them. Model, raster and shader (`Censor.ts`, `CensorRaster.ts`, `shaders/censor.frag`) are written to port |
 | Auto Dev button | ≤1.1.1 | ✓ | ✓ 1.17.0 | ✓ | ✓ | |
 | Histogram + clipping marks | ≤1.1.1 | ✓ | ✓ 1.17.0 | ✓ | ✓ | |

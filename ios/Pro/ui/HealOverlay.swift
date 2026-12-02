@@ -45,6 +45,7 @@ struct HealOverlay: View {
     let zoomCenter: (Float, Float)?
     var zoomScale: Float = 1
     var zoomFrame = 0
+    var pickingSource = false
     let actions: HealOverlayActions
     /** Space is held: a drag pans the zoomed photo (RawBoy Desktop). */
     var panning: () -> Bool = { false }
@@ -114,7 +115,11 @@ struct HealOverlay: View {
             ctx.stroke(Path(ellipseIn: rect), with: .color(.black.opacity(0.5 * alpha)), style: StrokeStyle(lineWidth: width + 1.5, dash: dash))
             ctx.stroke(Path(ellipseIn: rect), with: .color(tint.opacity(alpha)), style: StrokeStyle(lineWidth: width, dash: dash))
         }
+        #if os(macOS)
         let showPins = pinVisibility == .always || (pinVisibility == .auto && hover != nil)
+        #else
+        let showPins = pinVisibility == .always || (pinVisibility == .auto && drag == nil)
+        #endif
         let paintingId: String? = if case let .paint(id) = drag { id } else { nil }
 
         for s in spots {
@@ -164,11 +169,17 @@ struct HealOverlay: View {
             }
         }
 
+        if let picked = brush.pickedSource, picked.count >= 2, drag == nil {
+            let sp = g.toScreen(CGFloat(picked[0]) * g.w, CGFloat(picked[1]) * g.h)
+            let curR = screenRadius(g, CGFloat(picked[0]) * g.w, CGFloat(picked[1]) * g.h, brush.radius)
+            ring(sp, max(8 * scale, curR), width: 1.5, alpha: 0.9, dashed: true, tint: .cyan)
+        }
+
         if let h = hover, drag == nil {
             let p = CGPoint(x: h.x * scale, y: h.y * scale)
             let img = g.toImage(p)
             let curR = screenRadius(g, img.x, img.y, brush.radius)
-            if optionHeld {
+            if optionHeld || pickingSource {
                 ring(p, max(8 * scale, curR), width: 1.6, alpha: 0.95, tint: .cyan)
                 var cross = Path()
                 cross.move(to: CGPoint(x: h.x - 8, y: h.y))
@@ -217,7 +228,7 @@ struct HealOverlay: View {
             panLast = .zero
             if panning() {
                 drag = .pan
-            } else if optionHeld {
+            } else if optionHeld || pickingSource {
                 let (x, y) = fraction(g, g.toImage(at))
                 actions.onPickSource(x, y)
                 drag = .pick

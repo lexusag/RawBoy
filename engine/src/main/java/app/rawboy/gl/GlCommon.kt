@@ -16,6 +16,7 @@ import app.rawboy.color.Mat3
 import app.rawboy.lens.LensInfo
 import app.rawboy.lens.LensTransform
 import app.rawboy.lut.LutData
+import app.rawboy.retouch.RetouchMap
 import app.rawboy.retouch.SkinMask
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -290,6 +291,7 @@ internal class DevelopProgram(forExport: Boolean, fragment: String = Shaders.fra
     private val uRetouch = GLES30.glGetUniformLocation(id, "uRetouch")
     private val uSkinMask = GLES30.glGetUniformLocation(id, "uSkinMask")
     private val uSkinSigma = GLES30.glGetUniformLocation(id, "uSkinSigma")
+    private val uSkinFix = GLES30.glGetUniformLocation(id, "uSkinFix")
     private val uBloomHalo = GLES30.glGetUniformLocation(id, "uBloomHalo")
     private val uBloomTail = GLES30.glGetUniformLocation(id, "uBloomTail")
     private val uBloomHaloTexel = GLES30.glGetUniformLocation(id, "uBloomHaloTexel")
@@ -372,6 +374,7 @@ internal class DevelopProgram(forExport: Boolean, fragment: String = Shaders.fra
     private val uFxColor = GLES30.glGetUniformLocation(id, "uFxColor")
     private val uFxRange = GLES30.glGetUniformLocation(id, "uFxRange")
     private val uLayerBlur = GLES30.glGetUniformLocation(id, "uLayerBlur")
+    private val uLayerRetouch = GLES30.glGetUniformLocation(id, "uLayerRetouch")
     private val uBokeh = GLES30.glGetUniformLocation(id, "uBokeh")
     private val uBokehScale = GLES30.glGetUniformLocation(id, "uBokehScale")
     private val uBokehTexel = GLES30.glGetUniformLocation(id, "uBokehTexel")
@@ -444,6 +447,7 @@ internal class DevelopProgram(forExport: Boolean, fragment: String = Shaders.fra
         GLES30.glUniform1f(uRetouch, if (skin?.hasSkin == true) p.skinRetouch else 0f)
         GLES30.glUniform1i(uSkinMask, MaskTexture.UNIT)
         GLES30.glUniform1f(uSkinSigma, skin?.sigmaPx ?: 3f)
+        GLES30.glUniform1f(uSkinFix, if (p.retouchMap != null) p.skinFix else 0f)
         val bloomReady = p.bloomHalo != null && p.bloomTail != null
         GLES30.glUniform1f(uBloom, if (bloomReady) p.bloom else 0f)
         val flare = p.flareSource
@@ -475,7 +479,7 @@ internal class DevelopProgram(forExport: Boolean, fragment: String = Shaders.fra
         GLES30.glUniform2f(uOutSpan, g.outputF[2], g.outputF[3])
         GLES30.glUniform1f(uRenderScale, g.renderScale)
         bindLens(p.lens)
-        bindLayers(p.layers)
+        bindLayers(p.layers, p.checkView)
         bindLeaks(p.leaks)
         bindFilmLeaks(p.filmLeaks)
         bindFx(p.fx)
@@ -623,7 +627,7 @@ internal class DevelopProgram(forExport: Boolean, fragment: String = Shaders.fra
         return matBuf
     }
 
-    private fun bindLayers(l: LayerUniforms) {
+    private fun bindLayers(l: LayerUniforms, checkView: Int = 0) {
         val n = Masks.MAX_LAYERS
         GLES30.glUniform1i(uLayerCount, l.count)
         GLES30.glUniform4fv(uMaskGeom, n, l.geom, 0)
@@ -632,8 +636,9 @@ internal class DevelopProgram(forExport: Boolean, fragment: String = Shaders.fra
         GLES30.glUniform4fv(uLayerTone, n, l.tone, 0)
         GLES30.glUniform4fv(uLayerColor, n, l.color, 0)
         GLES30.glUniformMatrix3fv(uLayerWb, n, false, l.whiteBalance, 0)
-        GLES30.glUniform1i(uMaskView, l.view)
+        GLES30.glUniform1i(uMaskView, if (l.view > 0) l.view else checkView)
         GLES30.glUniform1fv(uLayerBlur, n, l.blur, 0)
+        GLES30.glUniform1fv(uLayerRetouch, n, l.retouch, 0)
         // Painted masks: slot i of the 2x2 brush atlas (see BrushTexture); zero size = no strokes.
         GLES30.glUniform1i(uBrushMask, BrushTexture.UNIT)
         brushSlots.fill(0f)
@@ -743,22 +748,56 @@ internal class ImageTexture(private val unit: Int) {
     }
 }
 
-/** The skin mask (R16F) on its own unit; re-uploads when it changes. */
+/**
+ * The skin mask (R16F) or Portrait retouch map (RGBA16F: R = skin mask, GBA = log2 RGB gains) on unit 6;
+ * re-uploads whenever either changes.
+ */
 internal class MaskTexture {
     private val id = GlUtil.createTexture(GLES30.GL_LINEAR)
-    private var uploaded: SkinMask? = null
+    private var uploadedMask: SkinMask? = null
+    private var uploadedRetouch: RetouchMap? = null
 
-    fun bind(mask: SkinMask?) {
+    init {
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0 + UNIT)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, id)
-        if (mask != null && mask !== uploaded) {
+        GLES30.glTexImage2D(
+            GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA16F, 1, 1, 0,
+            GLES30.GL_RGBA, GLES30.GL_FLOAT, ByteBuffer.allocateDirect(16),
+        )
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+    }
+
+    fun bind(mask: SkinMask?, retouch: RetouchMap? = null) {
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0 + UNIT)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, id)
+        if (retouch != null) {
+            if (retouch !== uploadedRetouch) {
+                val buf = retouch.buffer
+                buf.position(0)
+                GLES30.glPixelStorei(GLES30.GL_UNPACK_ALIGNMENT, 4)
+                GLES30.glTexImage2D(
+                    GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA16F, retouch.width, retouch.height, 0,
+                    GLES30.GL_RGBA, GLES30.GL_FLOAT, buf,
+                )
+                uploadedRetouch = retouch
+                uploadedMask = null
+            }
+        } else if (mask != null && (mask !== uploadedMask || uploadedRetouch != null)) {
             mask.data.position(0)
             GLES30.glPixelStorei(GLES30.GL_UNPACK_ALIGNMENT, 4)
             GLES30.glTexImage2D(
                 GLES30.GL_TEXTURE_2D, 0, GLES30.GL_R16F, mask.width, mask.height, 0,
                 GLES30.GL_RED, GLES30.GL_FLOAT, mask.data,
             )
-            uploaded = mask
+            uploadedMask = mask
+            uploadedRetouch = null
+        } else if (mask == null && (uploadedMask != null || uploadedRetouch != null)) {
+            GLES30.glTexImage2D(
+                GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA16F, 1, 1, 0,
+                GLES30.GL_RGBA, GLES30.GL_FLOAT, ByteBuffer.allocateDirect(16),
+            )
+            uploadedMask = null
+            uploadedRetouch = null
         }
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
     }

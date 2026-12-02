@@ -99,6 +99,15 @@ data class DevelopParams(
     val depthFalloff: Float = 50f,
     /** How gradually the blur starts at a subject's edge, 0..100 (0 = a crisp edge). */
     val depthEdge: Float = 30f,
+    /** Legacy master Portrait retouch 0..100 (kept for sidecar/preset compatibility). */
+    val portraitRetouch: Float = 0f,
+    /** Independent modular Portrait retouch controls (0..100 each), composed live from a cached per-photo analysis. */
+    val retouchBlemishes: Float = 0f,
+    val retouchSkinEven: Float = 0f,
+    val retouchRedness: Float = 0f,
+    val retouchUnderEye: Float = 0f,
+    val retouchLines: Float = 0f,
+    val retouchShine: Float = 0f,
     val lut: String? = null,
     val lutAmount: Float = 100f,
     val film: String? = null,
@@ -139,6 +148,8 @@ data class DevelopParams(
     val filmLeaks: List<FilmLeak> = emptyList(),
     /** Up to [LightEffects.MAX_EFFECTS] light (lomo) effects over the leaks (see LightEffects.kt); per photo, not in presets. */
     val fx: List<LightEffect> = emptyList(),
+    /** Up to [HealSpots.MAX_SPOTS] healing/clone brush strokes (see HealSpots.kt); per photo, not in presets. */
+    val healSpots: List<HealSpot> = emptyList(),
     /**
      * The photo is display-referred (JPEG, HEIC: see display_inverse.cpp), rendered with AgX per channel. Set only on
      * a photo's as-shot defaults, from the decoder; never a slider or preset value.

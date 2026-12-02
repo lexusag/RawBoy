@@ -328,20 +328,6 @@ val detectBlemishes(uintptr_t h, const val& mask, int maskW, int maskH, float fa
 }
 
 /**
- * Undoes any previous healing, then heals the given spots (x, y, radius, score)*n and the healing brush's strokes
- * (x, y, radius, srcX, srcY, feather)*m: radius is the disk's, srcX < 0 = no source (the texture donor is searched).
- */
-void healBlemishes(uintptr_t h, const val& spots, const val& strokes) {
-    DecodedImage* img = fromHandle(h);
-    rawboy::restoreBackups(*img, img->healBackups);
-    const std::vector<float> v = fromTyped<float>(spots);
-    for (size_t i = 0; i + 3 < v.size(); i += 4) rawboy::healBlemish(*img, {v[i], v[i + 1], v[i + 2], v[i + 3]}, img->healBackups);
-    const std::vector<float> m = fromTyped<float>(strokes);
-    for (size_t i = 0; i + 5 < m.size(); i += 6)
-        rawboy::healStroke(*img, {m[i], m[i + 1], m[i + 2], m[i + 3] >= 0, m[i + 3], m[i + 4], m[i + 5]}, img->healBackups);
-}
-
-/**
  * Incremental unified polyline healing/cloning (rawboy::syncHealing).
  * Returns Float32Array: [dirtyX, dirtyY, dirtyW, dirtyH, resolvedSrcX0, resolvedSrcY0, ...].
  */
@@ -608,7 +594,6 @@ EMSCRIPTEN_BINDINGS(rawboy) {
     function("copyTile", &copyTile);
     function("noiseLevel", &noiseLevel);
     function("detectBlemishes", &detectBlemishes);
-    function("healBlemishes", &healBlemishes);
     function("syncHeal", &syncHeal);
     class_<Downscaler>("Downscaler")
         .constructor<int, int, int, int>()

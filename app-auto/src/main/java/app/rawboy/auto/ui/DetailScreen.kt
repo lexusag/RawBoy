@@ -143,6 +143,7 @@ fun DetailScreen(
     val bokehSource by session.bokehSource.collectAsStateWithLifecycle()
     val flareSource by session.flareSource.collectAsStateWithLifecycle()
     val skin by session.skin.collectAsStateWithLifecycle()
+    val retouchMap by session.retouchMap.collectAsStateWithLifecycle()
     val skinMask = (skin as? SkinState.Ready)?.mask
     val undoStates by vm.undoStates.collectAsStateWithLifecycle()
     val frameColor by vm.frameColor.collectAsStateWithLifecycle()
@@ -325,7 +326,7 @@ fun DetailScreen(
                                 val shaderParams = if (live) {
                                     // Press and hold shows the auto develop without the look.
                                     val shown = shownParams
-                                    remember(shown, lutData, filmData, lensInfo, base, bloomSources, bokehSource, flareSource, skinMask) {
+                                    remember(shown, lutData, filmData, lensInfo, base, bloomSources, bokehSource, flareSource, skinMask, retouchMap) {
                                         session.shaderParams(
                                             shown, analysis.defaults, lutData.takeIf { shown.lut != null },
                                             film = filmData.takeIf { shown.film != null },

@@ -39,7 +39,14 @@ enum class PresetGroup(val key: String, val label: String, val fields: List<Stri
     // Its own group, off by default: RawBoy Auto measures denoise and sharpening on each photo (its ISO and noise), and
     // a preset overrides that only when it holds this group.
     DENOISE("denoise", "Denoise & sharpening", listOf("denoise", "colorDenoise", "sharpening")),
-    RETOUCH("retouch", "Retouch", listOf("skinRetouch", "blemishRemoval")),
+    RETOUCH(
+        "retouch", "Retouch",
+        listOf(
+            "skinRetouch", "blemishRemoval", "portraitRetouch",
+            "retouchBlemishes", "retouchSkinEven", "retouchRedness",
+            "retouchUnderEye", "retouchLines", "retouchShine",
+        ),
+    ),
     LUT("lut", "LUT", listOf("lut", "lutAmount")),
     LENS("lens", "Lens", listOf("lensProfile", "lensDistortion", "lensAnamorphic", "lensFisheye", "lensFisheyeFov", "lensFisheyeAuto", "lensFisheyeCircle", "lensFisheyeX", "lensFisheyeY", "lensCrop", "caRed", "caBlue", "vignetteAmount", "vignetteMidpoint")),
     MASKS("masks", "Masks (gradients only)", listOf("masks")),
@@ -289,6 +296,13 @@ object Presets {
         "depthEdge" -> p.depthEdge
         "skinRetouch" -> p.skinRetouch
         "blemishRemoval" -> p.blemishRemoval
+        "portraitRetouch" -> p.portraitRetouch
+        "retouchBlemishes" -> p.retouchBlemishes
+        "retouchSkinEven" -> p.retouchSkinEven
+        "retouchRedness" -> p.retouchRedness
+        "retouchUnderEye" -> p.retouchUnderEye
+        "retouchLines" -> p.retouchLines
+        "retouchShine" -> p.retouchShine
         "lut" -> p.lut
         "lutAmount" -> p.lutAmount
         "lensProfile" -> p.lensProfile
@@ -369,6 +383,13 @@ object Presets {
             "depthEdge" -> p.copy(depthEdge = f)
             "skinRetouch" -> p.copy(skinRetouch = f)
             "blemishRemoval" -> p.copy(blemishRemoval = f)
+            "portraitRetouch" -> p.copy(portraitRetouch = f)
+            "retouchBlemishes" -> p.copy(retouchBlemishes = f)
+            "retouchSkinEven" -> p.copy(retouchSkinEven = f)
+            "retouchRedness" -> p.copy(retouchRedness = f)
+            "retouchUnderEye" -> p.copy(retouchUnderEye = f)
+            "retouchLines" -> p.copy(retouchLines = f)
+            "retouchShine" -> p.copy(retouchShine = f)
             "lutAmount" -> p.copy(lutAmount = f)
             "lensDistortion" -> p.copy(lensDistortion = f)
             "lensAnamorphic" -> p.copy(lensAnamorphic = f)

@@ -8,7 +8,7 @@ import type { CensorLookup } from '../gl/CensorPass';
 import type { CropRect } from '../develop/CropMath';
 import { developParams, effectiveColorDenoise, type DevelopParams } from '../develop/DevelopParams';
 import { effectiveParams } from '../develop/EditSections';
-import { healKey, healStrokes, packHealStrokes, type HealSpot } from '../develop/HealSpots';
+import { healKey, packHealStrokes, type HealSpot } from '../develop/HealSpots';
 import { maxLayerRetouch, type MaskLayer } from '../develop/Masks';
 import { exportImage } from '../export/Exporter';
 import type { ExportSettings } from '../export/ExportSettings';
@@ -761,7 +761,6 @@ export class PhotoSession {
       const { dirty, resolvedSources } = await img.syncHeal(
         wanted,
         packHealStrokes(brush, img.width, img.height),
-        healStrokes(brush, img.width, img.height),
         skinMask,
       );
       this.healedKey = key;

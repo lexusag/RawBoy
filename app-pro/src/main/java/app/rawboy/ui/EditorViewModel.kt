@@ -126,9 +126,13 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     val preview = session.preview
+    val unhealedPreview = session.unhealedPreview
     val base = session.base
     val skin = session.skin
     val blemish = session.blemish
+    val resolvedHealSources = session.resolvedHealSources
+    val retouchMap = session.retouchMap
+    val retouchWorking = session.retouchWorking
     val bloomSources = session.bloomSources
     val bokehSource = session.bokehSource
     val flareSource = session.flareSource
@@ -144,6 +148,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     val lensInfo = session.lensInfo
     val lutData = session.lutData
     val filmData = session.filmData
+
+    fun requestSkinMask() = session.requestSkinMask()
 
     /** The histogram's small develop of the whole photo (its own GL context and thread). */
     private val histogramRenderer = ThumbnailRenderer()
@@ -341,6 +347,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 fx = newDefaults.fx,
                 // The focus depth is where this photo's camera focused.
                 depthFocus = newDefaults.depthFocus,
+                healSpots = newDefaults.healSpots,
             )
             .withCrop(newDefaults.crop)
         val wbEdited = p.temperature != previous.defaults.temperature || p.tint != previous.defaults.tint
@@ -506,6 +513,49 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     fun removeEffect(id: String) {
         val p = _state.value.params
         commit(p.copy(fx = p.fx.filter { it.id != id }), force = true)
+    }
+
+    // Healing & clone brush (see HealSpots.kt).
+
+    fun addHeal(spot: app.rawboy.develop.HealSpot): String? {
+        val p = _state.value.params
+        if (p.healSpots.size >= app.rawboy.develop.HealSpots.MAX_SPOTS) return null
+        commit(p.copy(healSpots = p.healSpots + spot), force = true)
+        return spot.id
+    }
+
+    /** Part of the undo step [addHeal] started while the user drags a continuous healing stroke. */
+    fun extendHeal(id: String, points: List<Float>) {
+        val p = _state.value.params
+        val maxFloats = app.rawboy.develop.HealSpots.MAX_POINTS * 2
+        show(
+            p.copy(
+                healSpots = p.healSpots.map { s ->
+                    if (s.id != id || s.path.size >= maxFloats) s
+                    else s.copy(path = (s.path + points).take(maxFloats))
+                },
+            ),
+        )
+    }
+
+    /** A healing stroke that turned into a two-finger pinch: dropped cleanly with no Redo step. */
+    fun cancelHeal() {
+        history.drop()?.let(::show)
+    }
+
+    fun updateHeal(id: String, force: Boolean = false, change: (app.rawboy.develop.HealSpot) -> app.rawboy.develop.HealSpot) {
+        val p = _state.value.params
+        commit(p.copy(healSpots = p.healSpots.map { if (it.id == id) change(it) else it }), force)
+    }
+
+    fun removeHeal(id: String) {
+        val p = _state.value.params
+        commit(p.copy(healSpots = p.healSpots.filter { it.id != id }), force = true)
+    }
+
+    fun clearHeal() {
+        val p = _state.value.params
+        if (p.healSpots.isNotEmpty()) commit(p.copy(healSpots = emptyList()), force = true)
     }
 
     // Mask layers (see Masks.kt).

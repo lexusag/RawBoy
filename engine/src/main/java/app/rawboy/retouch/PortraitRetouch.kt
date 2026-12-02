@@ -1,0 +1,1104 @@
+package app.rawboy.retouch
+
+import app.rawboy.auto.analysis.SceneAnalyzer
+import app.rawboy.develop.DevelopParams
+import app.rawboy.gl.PreviewImage
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.FloatBuffer
+import kotlin.math.abs
+import kotlin.math.cbrt
+import kotlin.math.ceil
+import kotlin.math.exp
+import kotlin.math.floor
+import kotlin.math.hypot
+import kotlin.math.ln
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.pow
+import kotlin.math.roundToInt
+import kotlin.math.sqrt
+
+/**
+ * Independent Portrait Retouch controls (each 0..100), matching web's `PortraitWeights` and Swift's `PortraitWeights`.
+ * Composed synchronously (< 5 ms) from a single cached per-photo [PortraitBasis], with zero threshold snapping
+ * and zero extra GPU texture units (packed into RGBA16F `uSkinMask`: R = skin mask, GBA = log2 RGB gains).
+ */
+data class PortraitWeights(
+    /** Small dark/red/light skin blemishes (preserves micro-pores, sharp moles, and tattoo ink). */
+    val blemishes: Float = 0f,
+    /** Mid-scale luminance evening (Dodge & Burn), preserving pores and macro 3D facial form. */
+    val skinEven: Float = 0f,
+    /** Dedicated CIE Lab a* / b* chromatic evening: clears redness, magenta cheeks, and blotchy colour. */
+    val redness: Float = 0f,
+    /** Dark-circle softening + subtle cool-tint neutralization below the lower eyelids (head-roll aware). */
+    val underEye: Float = 0f,
+    /** Softening of anatomical lines (glabella, forehead, nasolabial, crow's feet, marionette; head-roll aware). */
+    val lines: Float = 0f,
+    /** Oily specular hot-spot reduction on forehead/nose/cheeks with surrounding skin chroma restoration. */
+    val shine: Float = 0f,
+) {
+    val isActive: Boolean
+        get() = blemishes > 0f || skinEven > 0f || redness > 0f || underEye > 0f || lines > 0f || shine > 0f
+
+    companion object {
+        val ZERO = PortraitWeights()
+
+        fun fromMaster(strength: Float): PortraitWeights {
+            val s = strength.coerceIn(0f, 100f)
+            return PortraitWeights(
+                blemishes = s,
+                skinEven = s * 0.75f,
+                redness = s * 0.55f,
+                underEye = s * 0.75f,
+                lines = s * 0.75f,
+                shine = 0f,
+            )
+        }
+
+        /** Effective modular weights from [p] (combines legacy/Auto master `portraitRetouch` with independent Pro sliders). */
+        fun of(p: DevelopParams): PortraitWeights {
+            val m = p.portraitRetouch.coerceIn(0f, 100f)
+            fun c(v: Float) = v.coerceIn(0f, 100f)
+            return PortraitWeights(
+                blemishes = c(m + p.retouchBlemishes),
+                skinEven = c(m * 0.75f + p.retouchSkinEven),
+                redness = c(m * 0.55f + p.retouchRedness),
+                underEye = c(m * 0.75f + p.retouchUnderEye),
+                lines = c(m * 0.75f + p.retouchLines),
+                shine = c(p.retouchShine),
+            )
+        }
+    }
+}
+
+/**
+ * Packed GPU retouch map uploaded into unit 6 (`MaskTexture`, RGBA16F).
+ * RGBA per pixel: r = skin mask, g/b/a = log2 gain of linear Rec.2020 R, G, B.
+ */
+class RetouchMap(
+    val width: Int,
+    val height: Int,
+    /** RGBA per pixel: r = the skin mask (as SkinMask.data, resampled), g, b, a = log2 gain of linear R, G, B. */
+    val data: FloatArray,
+    /** Effective reference strength (100 for composed modular maps; >0 for legacy `skinFix` scaling). */
+    val strength: Float,
+) {
+    /** Direct FloatBuffer copy for GLES `glTexImage2D` upload, lazily built once per map. */
+    val buffer: FloatBuffer by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        ByteBuffer.allocateDirect(data.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer().apply {
+            put(data)
+            position(0)
+        }
+    }
+}
+
+/**
+ * Cached per-photo multi-band portrait analysis. Built once per photo off the UI thread, then linearly
+ * composed via [PortraitRetouch.compose] in < 5 ms whenever any Portrait slider moves.
+ */
+class PortraitBasis internal constructor(
+    val mapW: Int,
+    val mapH: Int,
+    internal val x0: Int,
+    internal val y0: Int,
+    internal val w: Int,
+    internal val h: Int,
+    internal val fullMask: FloatArray,
+    internal val k: Float,
+    internal val scene: FloatArray,
+    internal val lin: FloatArray,
+    internal val coreKeep: FloatArray,
+    internal val spotL: FloatArray,
+    internal val spotA: FloatArray,
+    internal val spotB: FloatArray,
+    internal val evenL: FloatArray,
+    internal val redA: FloatArray,
+    internal val redB: FloatArray,
+    internal val underEyeL: FloatArray,
+    internal val underEyeA: FloatArray,
+    internal val underEyeB: FloatArray,
+    internal val linesL: FloatArray,
+    internal val shineL: FloatArray,
+    internal val shineA: FloatArray,
+    internal val shineB: FloatArray,
+)
+
+object PortraitRetouch {
+    /** Detail bands: band k lies between Gaussians of these sigmas (fractions of the face width). */
+    private val BANDS = floatArrayOf(0.0025f, 0.0055f, 0.012f, 0.024f, 0.048f, 0.09f)
+    /** Higher work resolution (1000 px per face) keeps spots & fine details crisp at 100%. */
+    private const val MAX_FACE_PX = 1000f
+    private val INV_LN2 = (1.0 / ln(2.0)).toFloat()
+
+    internal fun smoothstep(a: Float, b: Float, x: Float): Float {
+        val t = ((x - a) / (b - a)).coerceIn(0f, 1f)
+        return t * t * (3f - 2f * t)
+    }
+
+    /** True when any independent modular Portrait retouch slider is raised on [p]. */
+    fun hasModular(p: DevelopParams): Boolean =
+        p.retouchBlemishes > 0f || p.retouchSkinEven > 0f || p.retouchRedness > 0f ||
+            p.retouchUnderEye > 0f || p.retouchLines > 0f || p.retouchShine > 0f
+
+    /** The shader's `uSkinFix` for legacy Portrait retouch [strength] 0..100 with [map]. */
+    fun skinFix(strength: Float, map: RetouchMap?): Float {
+        if (map == null || strength <= 0f || map.strength <= 0f) return 0f
+        return min(2.5f, strength / map.strength)
+    }
+
+    /** The shader's `uSkinFix` for [p] with [map]: 1.0 when modular weights are baked into [map]. */
+    fun skinFix(p: DevelopParams, map: RetouchMap?): Float {
+        if (map == null || map.strength <= 0f) return 0f
+        if (!PortraitWeights.of(p).isActive) return 0f
+        if (hasModular(p) || map.strength == 100f) return 1f
+        return min(2.5f, p.portraitRetouch / map.strength)
+    }
+
+    /**
+     * Stage 1: Computes the cached orthogonal [PortraitBasis] for [preview] + [skin].
+     * Expensive multi-scale blurs run ONCE here; slider drags only call [compose].
+     */
+    fun analyze(preview: PreviewImage, skin: SkinMask): PortraitBasis? {
+        if (!skin.hasSkin) return null
+        val skinData = skin.toFloatArray()
+        // MediaPipe's own 478-point meshes when the segmenter kept them (web's maths exactly), else the FaceShapes.
+        val meshes = skin.meshes.filter { it.size >= 478 * 2 }
+        var fwPreview = 0f
+        if (meshes.isNotEmpty()) {
+            for (m in meshes) fwPreview = max(fwPreview, meshExtentPx(m, preview.width.toFloat(), preview.height.toFloat()))
+        } else {
+            for (f in skin.faces) {
+                fwPreview = max(fwPreview, faceExtentPx(f, preview.width.toFloat(), preview.height.toFloat()))
+            }
+        }
+        if (fwPreview <= 0f) fwPreview = skin.faceDiameterPx * preview.width / max(preview.fullWidth, 1)
+        if (fwPreview <= 8f) return null
+
+        val step = max(1, ceil(fwPreview / MAX_FACE_PX).toInt())
+        val fw = fwPreview / step
+        val fullW = preview.width / step
+        val fullH = preview.height / step
+        if (fullW <= 0 || fullH <= 0) return null
+        val box = skinBox(skinData, skin.width, skin.height, fullW.toFloat(), fullH.toFloat(), 0.3f * fw) ?: return null
+        val (x0, y0, w, h) = box
+        val n = w * h
+
+        val scene = FloatArray(n * 3)
+        downscale(preview, step, x0, y0, w, h, scene)
+        val mask = resizeRegion(skinData, skin.width, skin.height, fullW.toFloat(), fullH.toFloat(), x0, y0, w, h)
+
+        var logSum = 0.0
+        var wSum = 0.0
+        for (i in 0 until n) {
+            val y = 0.2627f * scene[i * 3] + 0.678f * scene[i * 3 + 1] + 0.0593f * scene[i * 3 + 2]
+            val m = if (mask[i] > 0.5f) 1.0 else 0.0
+            logSum += m * ln(max(y.toDouble(), 1e-6))
+            wSum += m
+        }
+        if (wSum < 16.0) return null
+
+        val k = (0.35 / exp(logSum / wSum)).toFloat()
+        val lin = FloatArray(n * 3)
+        val lArr = FloatArray(n)
+        val aArr = FloatArray(n)
+        val bArr = FloatArray(n)
+        val labOut = FloatArray(3)
+        for (i in 0 until n) {
+            val r = scene[i * 3] * k
+            val g = scene[i * 3 + 1] * k
+            val b = scene[i * 3 + 2] * k
+            val lr = max(0f, 1.6605f * r - 0.5876f * g - 0.0728f * b)
+            val lg = max(0f, -0.1246f * r + 1.1329f * g - 0.0083f * b)
+            val lb = max(0f, -0.0182f * r - 0.1006f * g + 1.1187f * b)
+            lin[i * 3] = lr
+            lin[i * 3 + 1] = lg
+            lin[i * 3 + 2] = lb
+            lArr[i] = log2(0.2126f * lr + 0.7152f * lg + 0.0722f * lb + 1e-3f)
+            toLab(lr, lg, lb, labOut)
+            aArr[i] = labOut[1]
+            bArr[i] = labOut[2]
+        }
+
+        val sArr = FloatArray(n) { smoothstep(0.35f, 0.75f, mask[it]) }
+        val blur = Blur(w, h, FloatArray(n) { max(sArr[it], 1e-3f) })
+
+        val bl = Array(BANDS.size) { idx -> blur.masked(lArr, BANDS[idx] * fw) }
+        val d = Array(bl.size - 1) { j -> sub(bl[j], bl[j + 1]) }
+        val spread = Array(d.size) { j ->
+            val v = blur.masked(mul(d[j], d[j]), 4f * BANDS[j] * fw)
+            FloatArray(n) { sqrt(max(0f, v[it])) + 0.012f }
+        }
+
+        val faceConf = skin.face?.let {
+            resizeRegion(it, skin.width, skin.height, fullW.toFloat(), fullH.toFloat(), x0, y0, w, h)
+        } ?: sArr
+        val isFace = gauss(faceConf, w, h, 0.02f * fw).apply {
+            for (i in indices) this[i] = this[i].coerceIn(0f, 1f)
+        }
+        val solid = FloatArray(n) { if (sArr[it] > 0.5f) 1f else 0f }
+        val inner = gauss(minFilter(solid, w, h, ((0.06f * fw).toInt() or 1) / 2), w, h, 0.03f * fw)
+
+        // Per-face head-roll-aware anatomical masks.
+        val underEye = FloatArray(n)
+        val lines = FloatArray(n)
+        for (mesh in meshes) {
+            val pt: (Int) -> Pair<Float, Float> = { i -> (mesh[i * 2] * fullW - x0) to (mesh[i * 2 + 1] * fullH - y0) }
+            val frame = meshFrame(pt, meshExtentPx(mesh, fullW.toFloat(), fullH.toFloat()))
+            maxInto(underEye, meshUnderEyeMask(pt, frame, w, h))
+            maxInto(lines, meshLinesMask(pt, frame, w, h))
+        }
+        if (meshes.isEmpty()) for (f in skin.faces) {
+            val pt: (FaceShape.Point) -> Pair<Float, Float> = { p -> (p.x * fullW - x0) to (p.y * fullH - y0) }
+            val frame = faceFrame(f, pt, faceExtentPx(f, fullW.toFloat(), fullH.toFloat()))
+            maxInto(underEye, underEyeMaskRotated(f, pt, frame, w, h))
+            maxInto(lines, linesMaskRotated(f, pt, frame, w, h))
+        }
+
+        // Protection mask: preserve sharp dark moles and non-skin-hue tattoo ink.
+        val aWide = blur.masked(aArr, 0.06f * fw)
+        val aFine = gauss(aArr, w, h, 0.004f * fw)
+        val moleRaw = FloatArray(n) { i -> smoothstep(0.5f, 0.85f, -(bl[0][i] - bl[2][i])) }
+        val mole = gauss(moleRaw, w, h, 0.006f * fw)
+        val core = gauss(minFilter(sArr, w, h, (max(3, (0.018f * fw).toInt()) or 1) / 2), w, h, 0.01f * fw)
+        val coreKeep = FloatArray(n) { i ->
+            val ink = smoothstep(3.0f, 8.0f, aWide[i] - aFine[i])
+            val keep = (1f - ink) * (1f - (mole[i] * 2f).coerceIn(0f, 1f))
+            core[i].coerceIn(0f, 1f) * keep
+        }
+
+        // 1. Blemishes / Spots basis (reference full strength = 100)
+        val s0 = 0.0022f * fw
+        val s1 = 0.0125f * fw
+        val dSpot = sub(blur.masked(lArr, s0), blur.masked(lArr, s1))
+        val dA = sub(blur.masked(aArr, s0), blur.masked(aArr, s1))
+        val dB = sub(blur.masked(bArr, s0), blur.masked(bArr, s1))
+        val spD = blur.masked(mul(dSpot, dSpot), 0.08f * fw)
+        val spA = blur.masked(mul(dA, dA), 0.12f * fw)
+        val wRaw = FloatArray(n) { i ->
+            val z = dSpot[i] / (sqrt(max(0f, spD[i])) + 0.01f)
+            val zr = dA[i] / (sqrt(max(0f, spA[i])) + 0.3f)
+            max(smoothstep(2.4f, 4.4f, -z), smoothstep(2.4f, 4.4f, zr)) + 0.5f * smoothstep(2.6f, 4.6f, z)
+        }
+        val spotMask = gauss(wRaw, w, h, s0)
+        val spotL = FloatArray(n)
+        val spotA = FloatArray(n)
+        val spotB = FloatArray(n)
+        for (i in 0 until n) {
+            val wt = (spotMask[i] * 1.55f).coerceIn(0f, 1f)
+            spotL[i] = -dSpot[i] * wt
+            spotA[i] = -dA[i] * wt
+            spotB[i] = -dB[i] * wt
+        }
+
+        // 2. Skin Tone Even (luminance Dodge & Burn)
+        val evenFaceGain = floatArrayOf(0.06f, 0.16f, 0.14f, 0.06f, 0f)
+        val evenBodyGain = floatArrayOf(0.03f, 0.09f, 0.08f, 0.03f, 0f)
+        val evenL = FloatArray(n)
+        for (j in d.indices) {
+            val ef = evenFaceGain[j]
+            val eb = evenBodyGain[j]
+            if (ef == 0f && eb == 0f) continue
+            val dj = d[j]
+            val sj = spread[j]
+            for (i in 0 until n) {
+                val calm = (1f - smoothstep(1.0f, 2.3f, abs(dj[i] / sj[i]))) * inner[i]
+                evenL[i] -= dj[i] * calm * (ef * isFace[i] + eb * (1f - isFace[i]))
+            }
+        }
+
+        // 3. Skin Colour / Redness Even (dedicated CIE Lab a* / b* mid-frequency chromatic evening)
+        val aMid = blur.masked(aArr, 0.008f * fw)
+        val bMid = blur.masked(bArr, 0.008f * fw)
+        val bWide = blur.masked(bArr, 0.06f * fw)
+        val devA = sub(aMid, aWide)
+        val devB = sub(bMid, bWide)
+        val spDevA = blur.masked(mul(devA, devA), 0.1f * fw)
+        val spDevB = blur.masked(mul(devB, devB), 0.1f * fw)
+        val redA = FloatArray(n)
+        val redB = FloatArray(n)
+        for (i in 0 until n) {
+            val za = abs(devA[i]) / (sqrt(max(0f, spDevA[i])) + 1.2f)
+            val zb = abs(devB[i]) / (sqrt(max(0f, spDevB[i])) + 1.2f)
+            val calmA = (1f - smoothstep(3.2f, 6.0f, za)) * (0.35f + 0.65f * inner[i])
+            val calmB = (1f - smoothstep(2.6f, 5.0f, zb)) * (0.35f + 0.65f * inner[i])
+            val redBoost = if (devA[i] > 0f) 0.9f else 0.55f
+            redA[i] = -devA[i] * calmA * redBoost
+            redB[i] = -devB[i] * calmB * 0.55f
+        }
+
+        // 4. Under-Eyes (dark circle lift + cool-tint neutralization)
+        val underEyeL = FloatArray(n)
+        val underEyeA = FloatArray(n)
+        val underEyeB = FloatArray(n)
+        for (j in intArrayOf(2, 3, 4)) {
+            val dj = d[j]
+            for (i in 0 until n) {
+                if (underEye[i] > 0f) underEyeL[i] -= min(dj[i], 0f) * underEye[i] * 0.85f
+            }
+        }
+        for (i in 0 until n) {
+            if (underEye[i] > 0f) {
+                if (devB[i] < 0f) underEyeB[i] = -devB[i] * underEye[i] * 0.5f
+                if (devA[i] > 0f) underEyeA[i] = -devA[i] * underEye[i] * 0.35f
+            }
+        }
+
+        // 5. Anatomical Lines & Wrinkles
+        val linesL = FloatArray(n)
+        for (j in intArrayOf(1, 2, 3)) {
+            val dj = d[j]
+            val sj = spread[j]
+            for (i in 0 until n) {
+                if (lines[i] > 0f) {
+                    val z = dj[i] / sj[i]
+                    linesL[i] -= dj[i] * (smoothstep(0.4f, 2.6f, -z) + 0.55f * smoothstep(0.4f, 2.6f, z)) * lines[i] * 0.85f
+                }
+            }
+        }
+
+        // 6. Shine / Oily Hot-Spots
+        val shineL = FloatArray(n)
+        val shineA = FloatArray(n)
+        val shineB = FloatArray(n)
+        val lWide = bl[4]
+        val lFine = bl[1]
+        for (i in 0 until n) {
+            val excessL = lFine[i] - lWide[i]
+            if (excessL <= 0.14f) continue
+            val chromaLocal = hypot(aArr[i], bArr[i])
+            val chromaSurround = hypot(aWide[i], bWide[i])
+            val desatRatio = chromaLocal / max(chromaSurround, 2.0f)
+            val lGate = smoothstep(0.16f, 0.55f, excessL)
+            val cGate = 1f - smoothstep(0.65f, 1.05f, desatRatio)
+            val wt = lGate * (0.35f + 0.65f * cGate) * (0.4f + 0.6f * inner[i])
+            if (wt <= 1e-3f) continue
+            shineL[i] = -excessL * wt * 0.72f
+            shineA[i] = (aWide[i] - aArr[i]) * wt * 0.55f
+            shineB[i] = (bWide[i] - bArr[i]) * wt * 0.55f
+        }
+
+        val fullMask = resize(skinData, skin.width, skin.height, fullW, fullH)
+        return PortraitBasis(
+            mapW = fullW, mapH = fullH, x0 = x0, y0 = y0, w = w, h = h,
+            fullMask = fullMask, k = k, scene = scene, lin = lin, coreKeep = coreKeep,
+            spotL = spotL, spotA = spotA, spotB = spotB,
+            evenL = evenL, redA = redA, redB = redB,
+            underEyeL = underEyeL, underEyeA = underEyeA, underEyeB = underEyeB,
+            linesL = linesL, shineL = shineL, shineA = shineA, shineB = shineB,
+        )
+    }
+
+    /**
+     * Stage 2: Fast synchronous composition (< 5 ms) of [basis] at modular [weights] into a GPU-ready [RetouchMap].
+     */
+    fun compose(basis: PortraitBasis, weights: PortraitWeights): RetouchMap {
+        val mapW = basis.mapW
+        val mapH = basis.mapH
+        val out = FloatArray(mapW * mapH * 4)
+        for (i in 0 until mapW * mapH) out[i * 4] = basis.fullMask[i]
+
+        val wb = (weights.blemishes / 100f).coerceIn(0f, 1.5f)
+        val we = (weights.skinEven / 100f).coerceIn(0f, 1.5f)
+        val wr = (weights.redness / 100f).coerceIn(0f, 1.5f)
+        val wu = (weights.underEye / 100f).coerceIn(0f, 1.5f)
+        val wl = (weights.lines / 100f).coerceIn(0f, 1.5f)
+        val ws = (weights.shine / 100f).coerceIn(0f, 1.5f)
+        if (wb == 0f && we == 0f && wr == 0f && wu == 0f && wl == 0f && ws == 0f) {
+            return RetouchMap(mapW, mapH, out, 100f)
+        }
+
+        val maxEv = 0.65f
+        val n = basis.w * basis.h
+        val k = basis.k
+        val lab = FloatArray(3)
+        val rgb1 = FloatArray(3)
+        for (i in 0 until n) {
+            val c = basis.coreKeep[i]
+            if (c <= 1e-4f) continue
+            val dL = wb * basis.spotL[i] + we * basis.evenL[i] + wu * basis.underEyeL[i] +
+                wl * basis.linesL[i] + ws * basis.shineL[i]
+            val dA = wb * basis.spotA[i] + wr * basis.redA[i] + wu * basis.underEyeA[i] + ws * basis.shineA[i]
+            val dB = wb * basis.spotB[i] + wr * basis.redB[i] + wu * basis.underEyeB[i] + ws * basis.shineB[i]
+            val el = (dL * c).coerceIn(-maxEv, maxEv)
+            val ea = (dA * c).coerceIn(-18f, 18f)
+            val eb = (dB * c).coerceIn(-18f, 18f)
+            if (abs(el) < 1e-4f && abs(ea) < 1e-3f && abs(eb) < 1e-3f) continue
+
+            val gain = 2f.pow(el)
+            val r0 = basis.lin[i * 3]
+            val g0 = basis.lin[i * 3 + 1]
+            val b0 = basis.lin[i * 3 + 2]
+            toLab(r0 * gain, g0 * gain, b0 * gain, lab)
+            fromLab(lab[0], lab[1] + ea, lab[2] + eb, rgb1)
+            val dr = rgb1[0] - r0
+            val dg = rgb1[1] - g0
+            val db = rgb1[2] - b0
+            val rS = basis.scene[i * 3]
+            val gS = basis.scene[i * 3 + 1]
+            val bS = basis.scene[i * 3 + 2]
+            val nr = rS + (0.6274f * dr + 0.3293f * dg + 0.0433f * db) / k
+            val ng = gS + (0.0691f * dr + 0.9195f * dg + 0.0114f * db) / k
+            val nb = bS + (0.0164f * dr + 0.088f * dg + 0.8956f * db) / k
+            val o = ((basis.y0 + i / basis.w) * mapW + basis.x0 + (i % basis.w)) * 4
+            out[o + 1] = logRatio(nr, rS)
+            out[o + 2] = logRatio(ng, gS)
+            out[o + 3] = logRatio(nb, bS)
+        }
+        return RetouchMap(mapW, mapH, out, 100f)
+    }
+
+    /** Convenience one-shot builder for modular [weights]. */
+    fun buildMap(preview: PreviewImage, skin: SkinMask, weights: PortraitWeights): RetouchMap? {
+        if (!weights.isActive || !skin.hasSkin) return null
+        val basis = analyze(preview, skin) ?: return null
+        return compose(basis, weights)
+    }
+
+    /** Legacy one-shot builder for a single master [strength] 1..100. */
+    fun buildMap(preview: PreviewImage, skin: SkinMask, strength: Float): RetouchMap? {
+        val weights = PortraitWeights.fromMaster(strength)
+        if (!weights.isActive || !skin.hasSkin) return null
+        val basis = analyze(preview, skin) ?: return null
+        val m = compose(basis, weights)
+        return RetouchMap(m.width, m.height, m.data, strength)
+    }
+
+    private fun log2(x: Float): Float = ln(x) * INV_LN2
+
+    /** log2(to / from), limited to +-1 EV; 0 where the pixel is (near) black. */
+    private fun logRatio(to: Float, from: Float): Float {
+        if (from <= 1e-6f) return 0f
+        return log2(max(to, from * 0.5f) / from).coerceIn(-1f, 1f)
+    }
+
+    // Head-roll-aware face coordinate frames & anatomical regions (work pixels)
+
+    private class FaceFrame(val rx: Float, val ry: Float, val dx: Float, val dy: Float, val fw: Float)
+
+    private fun faceExtentPx(f: FaceShape, w: Float, h: Float): Float {
+        var span = f.width * w
+        val rOut = f.lowerLidRight.firstOrNull()
+        val lOut = f.lowerLidLeft.firstOrNull()
+        if (rOut != null && lOut != null) {
+            val eyeSpan = hypot((lOut.x - rOut.x) * w, (lOut.y - rOut.y) * h)
+            span = max(span, eyeSpan * 1.65f)
+        }
+        return span
+    }
+
+    private fun faceFrame(f: FaceShape, pt: (FaceShape.Point) -> Pair<Float, Float>, fw: Float): FaceFrame {
+        val rOut = pt(f.lowerLidRight.firstOrNull() ?: f.glabella)
+        val lOut = pt(f.lowerLidLeft.firstOrNull() ?: f.glabella)
+        val ex = lOut.first - rOut.first
+        val ey = lOut.second - rOut.second
+        val eLen = hypot(ex, ey)
+        val rx = if (eLen > 1e-3f) ex / eLen else 1f
+        val ry = if (eLen > 1e-3f) ey / eLen else 0f
+        var dx = -ry
+        var dy = rx
+        val g = pt(f.glabella)
+        val mR = pt(f.marionetteRight)
+        val mL = pt(f.marionetteLeft)
+        val chinX = (mR.first + mL.first) * 0.5f
+        val chinY = (mR.second + mL.second) * 0.5f
+        if ((chinX - g.first) * dx + (chinY - g.second) * dy < 0f) {
+            dx = -dx
+            dy = -dy
+        }
+        return FaceFrame(rx, ry, dx, dy, fw)
+    }
+
+    private fun underEyeMaskRotated(
+        f: FaceShape, pt: (FaceShape.Point) -> Pair<Float, Float>, frame: FaceFrame, w: Int, h: Int,
+    ): FloatArray {
+        val m = FloatArray(w * h)
+        val depth = 0.11f
+        val fw = frame.fw
+        for (lid in listOf(f.lowerLidRight, f.lowerLidLeft)) {
+            if (lid.isEmpty()) continue
+            val pts = lid.map(pt)
+            val cx = pts.sumOf { it.first.toDouble() }.toFloat() / pts.size
+            val cy = pts.sumOf { it.second.toDouble() }.toFloat() / pts.size
+            val top = pts.map { (it.first + frame.dx * 0.032f * fw) to (it.second + frame.dy * 0.032f * fw) }
+            val bottom = pts.map {
+                (cx + (it.first - cx) * 1.15f + frame.dx * (depth + 0.03f) * fw) to
+                    (cy + (it.second - cy) * 1.15f + frame.dy * (depth + 0.03f) * fw)
+            }.reversed()
+            fillPolygon(m, w, h, top + bottom)
+        }
+        return gauss(m, w, h, 0.02f * fw)
+    }
+
+    private fun linesMaskRotated(
+        f: FaceShape, pt: (FaceShape.Point) -> Pair<Float, Float>, frame: FaceFrame, w: Int, h: Int,
+    ): FloatArray {
+        val m = FloatArray(w * h)
+        val rx = frame.rx
+        val ry = frame.ry
+        val dx = frame.dx
+        val dy = frame.dy
+        val fw = frame.fw
+        fillCircle(m, w, h, pt(f.glabella), 0.075f * fw)
+        val fh = pt(f.forehead)
+        fillCapsule(
+            m, w, h,
+            (fh.first - rx * 0.22f * fw) to (fh.second - ry * 0.22f * fw),
+            (fh.first + rx * 0.22f * fw) to (fh.second + ry * 0.22f * fw),
+            0.085f * fw,
+        )
+        val nR = pt(f.nasolabialRight)
+        val nL = pt(f.nasolabialLeft)
+        fillCapsule(
+            m, w, h,
+            (nR.first + rx * 0.02f * fw - dx * 0.045f * fw) to (nR.second + ry * 0.02f * fw - dy * 0.045f * fw),
+            (nR.first - rx * 0.02f * fw + dx * 0.045f * fw) to (nR.second - ry * 0.02f * fw + dy * 0.045f * fw),
+            0.048f * fw,
+        )
+        fillCapsule(
+            m, w, h,
+            (nL.first - rx * 0.02f * fw - dx * 0.045f * fw) to (nL.second - ry * 0.02f * fw - dy * 0.045f * fw),
+            (nL.first + rx * 0.02f * fw + dx * 0.045f * fw) to (nL.second + ry * 0.02f * fw + dy * 0.045f * fw),
+            0.048f * fw,
+        )
+        f.lowerLidRight.firstOrNull()?.let { rOutPt ->
+            val rOut = pt(rOutPt)
+            fillCapsule(
+                m, w, h,
+                (rOut.first - rx * 0.03f * fw) to (rOut.second - ry * 0.03f * fw),
+                (rOut.first - rx * 0.11f * fw) to (rOut.second - ry * 0.11f * fw),
+                0.042f * fw,
+            )
+        }
+        f.lowerLidLeft.firstOrNull()?.let { lOutPt ->
+            val lOut = pt(lOutPt)
+            fillCapsule(
+                m, w, h,
+                (lOut.first + rx * 0.03f * fw) to (lOut.second + ry * 0.03f * fw),
+                (lOut.first + rx * 0.11f * fw) to (lOut.second + ry * 0.11f * fw),
+                0.042f * fw,
+            )
+        }
+        val mR = pt(f.marionetteRight)
+        val mL = pt(f.marionetteLeft)
+        fillCapsule(
+            m, w, h,
+            (mR.first - dx * 0.045f * fw) to (mR.second - dy * 0.045f * fw),
+            (mR.first + dx * 0.045f * fw) to (mR.second + dy * 0.045f * fw),
+            0.045f * fw,
+        )
+        fillCapsule(
+            m, w, h,
+            (mL.first - dx * 0.045f * fw) to (mL.second - dy * 0.045f * fw),
+            (mL.first + dx * 0.045f * fw) to (mL.second + dy * 0.045f * fw),
+            0.045f * fw,
+        )
+        return gauss(m, w, h, 0.026f * fw)
+    }
+
+    // The same regions from MediaPipe's full mesh: a line-for-line port of web's PortraitRetouch.ts (faceExtentPx,
+    // faceFrameFromMesh, underEyeMaskRotated, linesMaskRotated), so Android matches the web (PortraitRetouchParityTest).
+
+    private val RIGHT_LOWER_LID = intArrayOf(33, 7, 163, 144, 145, 153, 154, 155, 133)
+    private val LEFT_LOWER_LID = intArrayOf(263, 249, 390, 373, 374, 380, 381, 382, 362)
+
+    /** Face width in pixels of a [w] x [h] image: cheekbone to cheekbone, the mesh's width, or 3/4 of its height. */
+    private fun meshExtentPx(f: FloatArray, w: Float, h: Float): Float {
+        val dCheek = hypot((f[454 * 2] - f[234 * 2]) * w, (f[454 * 2 + 1] - f[234 * 2 + 1]) * h)
+        var minX = Float.POSITIVE_INFINITY
+        var maxX = Float.NEGATIVE_INFINITY
+        var minY = Float.POSITIVE_INFINITY
+        var maxY = Float.NEGATIVE_INFINITY
+        var i = 0
+        while (i + 1 < f.size) {
+            minX = min(minX, f[i] * w)
+            maxX = max(maxX, f[i] * w)
+            minY = min(minY, f[i + 1] * h)
+            maxY = max(maxY, f[i + 1] * h)
+            i += 2
+        }
+        return max(dCheek, max(maxX - minX, (maxY - minY) * 0.75f))
+    }
+
+    private fun meshFrame(pt: (Int) -> Pair<Float, Float>, fw: Float): FaceFrame {
+        val rOuter = pt(33)
+        val lOuter = pt(263)
+        val ex = lOuter.first - rOuter.first
+        val ey = lOuter.second - rOuter.second
+        val eLen = hypot(ex, ey)
+        val rx = if (eLen > 1e-3f) ex / eLen else 1f
+        val ry = if (eLen > 1e-3f) ey / eLen else 0f
+        var dx = -ry
+        var dy = rx
+        val glab = pt(9)
+        val chin = pt(152)
+        if ((chin.first - glab.first) * dx + (chin.second - glab.second) * dy < 0f) {
+            dx = -dx
+            dy = -dy
+        }
+        return FaceFrame(rx, ry, dx, dy, fw)
+    }
+
+    private fun meshUnderEyeMask(pt: (Int) -> Pair<Float, Float>, frame: FaceFrame, w: Int, h: Int): FloatArray {
+        val m = FloatArray(w * h)
+        val depth = 0.11f
+        val fw = frame.fw
+        for (lid in arrayOf(RIGHT_LOWER_LID, LEFT_LOWER_LID)) {
+            val pts = lid.map(pt)
+            val cx = pts.fold(0f) { s, p -> s + p.first } / pts.size
+            val cy = pts.fold(0f) { s, p -> s + p.second } / pts.size
+            val top = pts.map { (it.first + frame.dx * 0.032f * fw) to (it.second + frame.dy * 0.032f * fw) }
+            val bottom = pts.map {
+                (cx + (it.first - cx) * 1.15f + frame.dx * (depth + 0.03f) * fw) to
+                    (cy + (it.second - cy) * 1.15f + frame.dy * (depth + 0.03f) * fw)
+            }.reversed()
+            fillPolygon(m, w, h, top + bottom)
+        }
+        return gauss(m, w, h, 0.02f * fw)
+    }
+
+    private fun meshLinesMask(pt: (Int) -> Pair<Float, Float>, frame: FaceFrame, w: Int, h: Int): FloatArray {
+        val m = FloatArray(w * h)
+        val rx = frame.rx
+        val ry = frame.ry
+        val dx = frame.dx
+        val dy = frame.dy
+        val fw = frame.fw
+        fun mid(a: Int, b: Int) = ((pt(a).first + pt(b).first) / 2) to ((pt(a).second + pt(b).second) / 2)
+        fun toward(a: Int, b: Int, t: Float) =
+            (pt(a).first + (pt(b).first - pt(a).first) * t) to (pt(a).second + (pt(b).second - pt(a).second) * t)
+        // Glabella (between the brows)
+        fillCircle(m, w, h, mid(9, 8), 0.075f * fw)
+        // Forehead: a capsule above the brows along the face's right vector
+        val fh = toward(151, 9, -0.25f)
+        fillCapsule(
+            m, w, h,
+            (fh.first - rx * 0.22f * fw) to (fh.second - ry * 0.22f * fw),
+            (fh.first + rx * 0.22f * fw) to (fh.second + ry * 0.22f * fw),
+            0.085f * fw,
+        )
+        // Nasolabial folds: nose wing to mouth corner
+        fillCapsule(m, w, h, pt(205), pt(216), 0.048f * fw)
+        fillCapsule(m, w, h, pt(425), pt(436), 0.048f * fw)
+        // Crow's feet: outward from the outer eye corners
+        val rOut = pt(33)
+        val lOut = pt(263)
+        fillCapsule(
+            m, w, h,
+            (rOut.first - rx * 0.03f * fw) to (rOut.second - ry * 0.03f * fw),
+            (rOut.first - rx * 0.11f * fw) to (rOut.second - ry * 0.11f * fw),
+            0.042f * fw,
+        )
+        fillCapsule(
+            m, w, h,
+            (lOut.first + rx * 0.03f * fw) to (lOut.second + ry * 0.03f * fw),
+            (lOut.first + rx * 0.11f * fw) to (lOut.second + ry * 0.11f * fw),
+            0.042f * fw,
+        )
+        // Marionette lines: down from the mouth corners
+        val mR = pt(57)
+        val mL = pt(287)
+        fillCapsule(
+            m, w, h,
+            (mR.first + dx * 0.02f * fw) to (mR.second + dy * 0.02f * fw),
+            (mR.first + dx * 0.11f * fw) to (mR.second + dy * 0.11f * fw),
+            0.045f * fw,
+        )
+        fillCapsule(
+            m, w, h,
+            (mL.first + dx * 0.02f * fw) to (mL.second + dy * 0.02f * fw),
+            (mL.first + dx * 0.11f * fw) to (mL.second + dy * 0.11f * fw),
+            0.045f * fw,
+        )
+        return gauss(m, w, h, 0.026f * fw)
+    }
+
+    private fun fillCapsule(m: FloatArray, w: Int, h: Int, a: Pair<Float, Float>, b: Pair<Float, Float>, r: Float) {
+        if (w <= 0 || h <= 0) return
+        val vx = b.first - a.first
+        val vy = b.second - a.second
+        val len2 = vx * vx + vy * vy
+        val r2 = r * r
+        val x0 = max(0, floor(min(a.first, b.first) - r).toInt())
+        val x1 = min(w - 1, ceil(max(a.first, b.first) + r).toInt())
+        val y0 = max(0, floor(min(a.second, b.second) - r).toInt())
+        val y1 = min(h - 1, ceil(max(a.second, b.second) + r).toInt())
+        if (y0 > y1 || x0 > x1) return
+        for (y in y0..y1) {
+            for (x in x0..x1) {
+                val t = if (len2 > 1e-6f) (((x - a.first) * vx + (y - a.second) * vy) / len2).coerceIn(0f, 1f) else 0f
+                val ex = x - (a.first + t * vx)
+                val ey = y - (a.second + t * vy)
+                if (ex * ex + ey * ey <= r2) m[y * w + x] = 1f
+            }
+        }
+    }
+
+    private fun fillCircle(m: FloatArray, w: Int, h: Int, c: Pair<Float, Float>, r: Float) {
+        if (w <= 0 || h <= 0) return
+        val r2 = r * r
+        val y0 = max(0, floor(c.second - r).toInt())
+        val y1 = min(h - 1, ceil(c.second + r).toInt())
+        val x0 = max(0, floor(c.first - r).toInt())
+        val x1 = min(w - 1, ceil(c.first + r).toInt())
+        if (y0 > y1 || x0 > x1) return
+        for (y in y0..y1) {
+            for (x in x0..x1) {
+                val dx = x - c.first
+                val dy = y - c.second
+                if (dx * dx + dy * dy <= r2) m[y * w + x] = 1f
+            }
+        }
+    }
+
+    internal fun fillPolygon(m: FloatArray, w: Int, h: Int, pts: List<Pair<Float, Float>>, value: Float = 1f) {
+        if (pts.isEmpty() || w <= 0 || h <= 0) return
+        val minY = pts.minOf { it.second }
+        val maxY = pts.maxOf { it.second }
+        val y0 = max(0, floor(minY).toInt())
+        val y1 = min(h - 1, ceil(maxY).toInt())
+        if (y0 > y1) return
+        val xs = ArrayList<Float>(pts.size)
+        for (y in y0..y1) {
+            val py = y + 0.5f
+            xs.clear()
+            for (i in pts.indices) {
+                val (ax, ay) = pts[i]
+                val (bx, by) = pts[(i + 1) % pts.size]
+                if ((ay <= py) != (by <= py)) xs.add(ax + (py - ay) / (by - ay) * (bx - ax))
+            }
+            xs.sort()
+            var i = 0
+            while (i + 1 < xs.size) {
+                val from = max(0, ceil(xs[i] - 0.5f).toInt())
+                val to = min(w - 1, floor(xs[i + 1] - 0.5f).toInt())
+                for (x in from..to) m[y * w + x] = value
+                i += 2
+            }
+        }
+    }
+
+    private fun maxInto(a: FloatArray, b: FloatArray) {
+        for (i in a.indices) if (b[i] > a[i]) a[i] = b[i]
+    }
+
+    private fun sub(a: FloatArray, b: FloatArray) = FloatArray(a.size) { a[it] - b[it] }
+    private fun mul(a: FloatArray, b: FloatArray) = FloatArray(a.size) { a[it] * b[it] }
+
+    // Colour: linear sRGB <-> CIE Lab (D65)
+
+    private const val XN = 0.950456f
+    private const val ZN = 1.088754f
+    private fun labF(t: Float): Float = if (t > 0.008856f) cbrt(t.toDouble()).toFloat() else 7.787f * t + 16f / 116f
+    private fun labFInv(f: Float): Float = if (f > 0.206893f) f * f * f else (f - 16f / 116f) / 7.787f
+
+    internal fun toLab(r: Float, g: Float, b: Float, out: FloatArray) {
+        val x = (0.412453f * r + 0.35758f * g + 0.180423f * b) / XN
+        val y = 0.212671f * r + 0.71516f * g + 0.072169f * b
+        val z = (0.019334f * r + 0.119193f * g + 0.950227f * b) / ZN
+        val fy = labF(y)
+        out[0] = if (y > 0.008856f) 116f * fy - 16f else 903.3f * y
+        out[1] = 500f * (labF(x) - fy)
+        out[2] = 200f * (fy - labF(z))
+    }
+
+    internal fun fromLab(l: Float, a: Float, bb: Float, out: FloatArray) {
+        val fy = (l + 16f) / 116f
+        val x = labFInv(fy + a / 500f) * XN
+        val y = if (l > 7.9996f) fy * fy * fy else l / 903.3f
+        val z = labFInv(fy - bb / 200f) * ZN
+        out[0] = 3.240479f * x - 1.53715f * y - 0.498535f * z
+        out[1] = -0.969256f * x + 1.875991f * y + 0.041556f * z
+        out[2] = 0.055648f * x - 0.204043f * y + 1.057311f * z
+    }
+
+    // Image helpers
+
+    private data class Box(val x0: Int, val y0: Int, val w: Int, val h: Int)
+
+    private fun skinBox(skin: FloatArray, sw: Int, sh: Int, mapW: Float, mapH: Float, margin: Float): Box? {
+        var minX = Int.MAX_VALUE
+        var minY = Int.MAX_VALUE
+        var maxX = Int.MIN_VALUE
+        var maxY = Int.MIN_VALUE
+        for (y in 0 until sh) {
+            for (x in 0 until sw) {
+                if (skin[y * sw + x] >= 0.05f) {
+                    if (x < minX) minX = x
+                    if (x + 1 > maxX) maxX = x + 1
+                    if (y < minY) minY = y
+                    if (y + 1 > maxY) maxY = y + 1
+                }
+            }
+        }
+        if (minX > maxX) return null
+        val fullW = mapW.toInt()
+        val fullH = mapH.toInt()
+        val sx = mapW / sw
+        val sy = mapH / sh
+        val x0 = max(0, floor(minX * sx - margin).toInt())
+        val y0 = max(0, floor(minY * sy - margin).toInt())
+        val x1 = min(fullW, ceil(maxX * sx + margin).toInt())
+        val y1 = min(fullH, ceil(maxY * sy + margin).toInt())
+        return if (x1 > x0 && y1 > y0) Box(x0, y0, x1 - x0, y1 - y0) else null
+    }
+
+    private fun resizeRegion(
+        src: FloatArray, sw: Int, sh: Int, fullW: Float, fullH: Float, x0: Int, y0: Int, w: Int, h: Int,
+    ): FloatArray {
+        val out = FloatArray(w * h)
+        val fw = fullW.toInt().toFloat()
+        val fh = fullH.toInt().toFloat()
+        for (y in 0 until h) {
+            val fy = ((y0 + y + 0.5f) * sh / fh - 0.5f).coerceIn(0f, sh - 1f)
+            val ya = fy.toInt()
+            val yb = min(ya + 1, sh - 1)
+            val ty = fy - ya
+            for (x in 0 until w) {
+                val fx = ((x0 + x + 0.5f) * sw / fw - 0.5f).coerceIn(0f, sw - 1f)
+                val xa = fx.toInt()
+                val xb = min(xa + 1, sw - 1)
+                val tx = fx - xa
+                val top = src[ya * sw + xa] * (1f - tx) + src[ya * sw + xb] * tx
+                val bottom = src[yb * sw + xa] * (1f - tx) + src[yb * sw + xb] * tx
+                out[y * w + x] = top * (1f - ty) + bottom * ty
+            }
+        }
+        return out
+    }
+
+    private fun downscale(image: PreviewImage, step: Int, x0: Int, y0: Int, w: Int, h: Int, out: FloatArray) {
+        val sw = image.width
+        val inv = 1f / (step * step)
+        val halves = image.pixels.duplicate().order(ByteOrder.nativeOrder()).asShortBuffer()
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                var r = 0f
+                var g = 0f
+                var b = 0f
+                for (j in 0 until step) {
+                    for (i in 0 until step) {
+                        val s = (((y0 + y) * step + j) * sw + (x0 + x) * step + i) * 3
+                        r += SceneAnalyzer.halfToFloat(halves.get(s))
+                        g += SceneAnalyzer.halfToFloat(halves.get(s + 1))
+                        b += SceneAnalyzer.halfToFloat(halves.get(s + 2))
+                    }
+                }
+                val o = (y * w + x) * 3
+                out[o] = max(0f, r * inv)
+                out[o + 1] = max(0f, g * inv)
+                out[o + 2] = max(0f, b * inv)
+            }
+        }
+    }
+
+    internal fun resize(src: FloatArray, sw: Int, sh: Int, dw: Int, dh: Int): FloatArray {
+        val out = FloatArray(dw * dh)
+        for (y in 0 until dh) {
+            val fy = ((y + 0.5f) * sh / dh - 0.5f).coerceIn(0f, sh - 1f)
+            val y0 = fy.toInt()
+            val y1 = min(y0 + 1, sh - 1)
+            val ty = fy - y0
+            for (x in 0 until dw) {
+                val fx = ((x + 0.5f) * sw / dw - 0.5f).coerceIn(0f, sw - 1f)
+                val x0 = fx.toInt()
+                val x1 = min(x0 + 1, sw - 1)
+                val tx = fx - x0
+                val top = src[y0 * sw + x0] * (1f - tx) + src[y0 * sw + x1] * tx
+                val bottom = src[y1 * sw + x0] * (1f - tx) + src[y1 * sw + x1] * tx
+                out[y * dw + x] = top * (1f - ty) + bottom * ty
+            }
+        }
+        return out
+    }
+
+    private class Blur(private val w: Int, private val h: Int, private val weight: FloatArray) {
+        private val weights = HashMap<Float, FloatArray>()
+
+        fun masked(x: FloatArray, sigma: Float): FloatArray {
+            val ws = weights.getOrPut(sigma) { gauss(weight, w, h, sigma) }
+            val num = gauss(mul(x, weight), w, h, sigma)
+            for (i in num.indices) num[i] /= max(ws[i], 1e-4f)
+            return num
+        }
+    }
+
+    internal fun gauss(src: FloatArray, w: Int, h: Int, sigma: Float): FloatArray {
+        val s = max(0.4f, sigma)
+        if (s >= 6f && w >= 32 && h >= 32) {
+            val hw = (w + 1) / 2
+            val hh = (h + 1) / 2
+            return up2(gauss(down2(src, w, h), hw, hh, sqrt(s * s - 1f) / 2f), hw, hh, w, h)
+        }
+        val a = FloatArray(src.size)
+        val b = FloatArray(src.size)
+        if (s < 1.6f) {
+            val r = ceil(3f * s).toInt()
+            val kernel = FloatArray(2 * r + 1)
+            var sum = 0f
+            for (i in -r..r) {
+                kernel[i + r] = exp((-0.5f * i * i / (s * s)).toDouble()).toFloat()
+                sum += kernel[i + r]
+            }
+            for (i in kernel.indices) kernel[i] /= sum
+            convolveH(src, b, w, h, kernel)
+            convolveV(b, a, w, h, kernel)
+            return a
+        }
+        val acc = DoubleArray(w)
+        var from = src
+        for (size in boxSizes(s, 3)) {
+            val r = (size - 1) / 2
+            boxH(from, b, w, h, r)
+            boxV(b, a, w, h, r, acc)
+            from = a
+        }
+        return a
+    }
+
+    private fun down2(src: FloatArray, w: Int, h: Int): FloatArray {
+        val hw = (w + 1) / 2
+        val hh = (h + 1) / 2
+        val out = FloatArray(hw * hh)
+        for (y in 0 until hh) {
+            val r0 = 2 * y * w
+            val r1 = min(2 * y + 1, h - 1) * w
+            for (x in 0 until hw) {
+                val c0 = 2 * x
+                val c1 = min(2 * x + 1, w - 1)
+                out[y * hw + x] = 0.25f * (src[r0 + c0] + src[r0 + c1] + src[r1 + c0] + src[r1 + c1])
+            }
+        }
+        return out
+    }
+
+    private fun up2(half: FloatArray, hw: Int, hh: Int, w: Int, h: Int): FloatArray {
+        val rows = FloatArray(hh * w)
+        for (y in 0 until hh) {
+            val o = y * hw
+            for (x in 0 until w) {
+                val i = x shr 1
+                val j = if ((x and 1) != 0) min(i + 1, hw - 1) else max(i - 1, 0)
+                rows[y * w + x] = 0.75f * half[o + i] + 0.25f * half[o + j]
+            }
+        }
+        val out = FloatArray(w * h)
+        for (y in 0 until h) {
+            val i = y shr 1
+            val j = if ((y and 1) != 0) min(i + 1, hh - 1) else max(i - 1, 0)
+            val a = i * w
+            val b = j * w
+            val o = y * w
+            for (x in 0 until w) out[o + x] = 0.75f * rows[a + x] + 0.25f * rows[b + x]
+        }
+        return out
+    }
+
+    private fun boxSizes(sigma: Float, n: Int): IntArray {
+        var wl = floor(sqrt(12.0 * sigma * sigma / n + 1.0)).toInt()
+        if (wl % 2 == 0) wl -= 1
+        val wu = wl + 2
+        val m = ((12f * sigma * sigma - n * wl * wl - 4f * n * wl - 3f * n) / (-4f * wl - 4f)).roundToInt()
+        return IntArray(n) { if (it < m) wl else wu }
+    }
+
+    private fun convolveH(src: FloatArray, dst: FloatArray, w: Int, h: Int, kernel: FloatArray) {
+        val r = (kernel.size - 1) / 2
+        for (y in 0 until h) {
+            val o = y * w
+            for (x in 0 until w) {
+                var acc = 0f
+                if (x >= r && x + r < w) {
+                    for (k in kernel.indices) acc += kernel[k] * src[o + x - r + k]
+                } else {
+                    for (k in kernel.indices) {
+                        val i = (x - r + k).coerceIn(0, w - 1)
+                        acc += kernel[k] * src[o + i]
+                    }
+                }
+                dst[o + x] = acc
+            }
+        }
+    }
+
+    private fun convolveV(src: FloatArray, dst: FloatArray, w: Int, h: Int, kernel: FloatArray) {
+        val r = (kernel.size - 1) / 2
+        for (y in 0 until h) {
+            val o = y * w
+            dst.fill(0f, o, o + w)
+            for (k in kernel.indices) {
+                val yy = (y - r + k).coerceIn(0, h - 1)
+                val so = yy * w
+                val kv = kernel[k]
+                for (x in 0 until w) dst[o + x] += kv * src[so + x]
+            }
+        }
+    }
+
+    private fun boxH(src: FloatArray, dst: FloatArray, w: Int, h: Int, r: Int) {
+        val inv = 1f / (2 * r + 1)
+        val last = w - 1
+        for (y in 0 until h) {
+            val o = y * w
+            var acc = (r + 1) * src[o]
+            for (i in 1..r) acc += src[o + min(i, last)]
+            for (x in 0 until w) {
+                dst[o + x] = acc * inv
+                val add = min(x + r + 1, last)
+                val rem = max(x - r, 0)
+                acc += src[o + add] - src[o + rem]
+            }
+        }
+    }
+
+    private fun boxV(src: FloatArray, dst: FloatArray, w: Int, h: Int, r: Int, acc: DoubleArray) {
+        val inv = 1.0 / (2 * r + 1)
+        val last = h - 1
+        for (x in 0 until w) acc[x] = (r + 1).toDouble() * src[x]
+        for (j in 1..r) {
+            val so = min(j, last) * w
+            for (x in 0 until w) acc[x] += src[so + x]
+        }
+        for (y in 0 until h) {
+            val o = y * w
+            val add = min(y + r + 1, last) * w
+            val rem = max(y - r, 0) * w
+            for (x in 0 until w) {
+                dst[o + x] = (acc[x] * inv).toFloat()
+                acc[x] += src[add + x].toDouble() - src[rem + x].toDouble()
+            }
+        }
+    }
+
+    internal fun minFilter(src: FloatArray, w: Int, h: Int, r: Int): FloatArray {
+        if (r <= 0) return src
+        val tmp = FloatArray(src.size)
+        val out = FloatArray(src.size)
+        minPass(src, tmp, w, h, r, 1, w)
+        minPass(tmp, out, h, w, r, w, 1)
+        return out
+    }
+
+    private fun minPass(src: FloatArray, dst: FloatArray, len: Int, lines: Int, r: Int, step: Int, lineStep: Int) {
+        val k = 2 * r + 1
+        val padded = len + 2 * r
+        val n = (padded + k - 1) / k * k
+        val v = FloatArray(n)
+        val g = FloatArray(n)
+        val hh = FloatArray(n)
+        for (l in 0 until lines) {
+            val o = l * lineStep
+            v.fill(Float.POSITIVE_INFINITY)
+            for (i in 0 until len) v[i + r] = src[o + i * step]
+            var s = 0
+            while (s < n) {
+                g[s] = v[s]
+                for (i in s + 1 until s + k) g[i] = min(g[i - 1], v[i])
+                hh[s + k - 1] = v[s + k - 1]
+                for (i in s + k - 2 downTo s) hh[i] = min(hh[i + 1], v[i])
+                s += k
+            }
+            for (i in 0 until len) dst[o + i * step] = min(hh[i], g[i + 2 * r])
+        }
+    }
+}

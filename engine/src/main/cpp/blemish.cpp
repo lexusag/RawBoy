@@ -1067,32 +1067,6 @@ std::vector<Blemish> detectBlemishes(const DecodedImage& img, const SkinMaskView
     return spots;
 }
 
-void healBlemish(DecodedImage& img, const Blemish& spot, std::vector<HealBackup>& backups) {
-    HealPolyStroke s;
-    s.points = {spot.x, spot.y};
-    s.radius = std::max(3.0f, 2.0f * spot.radius);
-    s.hasSource = false;
-    s.feather = 0.8f;
-    s.opacity = 1.0f;
-    s.mode = HealMode::Spot;
-    float sx = 0, sy = 0;
-    applyUnifiedStroke(img, s, {}, hashBlemish(spot), backups, sx, sy);
-}
-
-void healStroke(DecodedImage& img, const HealStroke& spot, std::vector<HealBackup>& backups) {
-    HealPolyStroke s;
-    s.points = {spot.x, spot.y};
-    s.radius = std::max(2.0f, spot.radius);
-    s.hasSource = spot.hasSource;
-    s.srcX = spot.srcX;
-    s.srcY = spot.srcY;
-    s.feather = spot.feather;
-    s.opacity = 1.0f;
-    s.mode = HealMode::Spot;
-    float sx = 0, sy = 0;
-    applyUnifiedStroke(img, s, {}, hashPolyStroke(s, false), backups, sx, sy);
-}
-
 SyncHealResult syncHealing(DecodedImage& img, const std::vector<Blemish>& blemishes,
                            const std::vector<HealPolyStroke>& strokes, const SkinMaskView& skin) {
     SyncHealResult result;
@@ -1203,17 +1177,6 @@ std::vector<HealPolyStroke> unpackPolyStrokes(const float* data, size_t count) {
         i += 8 + static_cast<size_t>(nPts) * 2;
     }
     return out;
-}
-
-void restoreBackups(DecodedImage& img, std::vector<HealBackup>& backups) {
-    // Newest first, so overlapping patches unwind correctly.
-    for (auto it = backups.rbegin(); it != backups.rend(); ++it) {
-        for (int y = 0; y < it->height; ++y) {
-            uint16_t* dst = img.rgb.data() + (static_cast<size_t>(it->y + y) * img.width + it->x) * 3;
-            std::copy_n(it->pixels.data() + static_cast<size_t>(y) * it->width * 3, static_cast<size_t>(it->width) * 3, dst);
-        }
-    }
-    backups.clear();
 }
 
 }  // namespace rawboy

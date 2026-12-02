@@ -39,6 +39,7 @@ struct HealPanelActions {
     let onPinVisibility: (HealPinVisibility) -> Void
     let onCheckMode: (RetouchCheckMode) -> Void
     let onSpotSensitivity: (Float) -> Void
+    var onTogglePickSource: () -> Void = {}
     /** A slider ([force] false) or a button ([force] true) changing one stroke. */
     let onUpdate: (String, Bool, (inout HealSpot) -> Void) -> Void
     let onRemove: (String) -> Void
@@ -49,7 +50,7 @@ struct HealPanelActions {
 
 /**
  * Professional Healing & Clone panel (port of web's HealPanel): supports Heal (seamless Poisson), Clone Stamp
- * (edge-safe feathered copy), and Spot modes, opacity, live selected-spot editing, Option+click source sampling,
+ * (edge-safe feathered copy), and Spot modes, opacity, live selected-spot editing, Option+click / touch source sampling,
  * pin visibility (H), and visual check overlays (Visualize Spots, Tone Check, Colour Check; V).
  */
 struct HealPanel: View {
@@ -60,6 +61,7 @@ struct HealPanel: View {
     let pinVisibility: HealPinVisibility
     let checkMode: RetouchCheckMode
     let spotSensitivity: Float
+    var pickingSource: Bool = false
     let working: Bool
     let zoomed: Bool
     let actions: HealPanelActions
@@ -136,6 +138,29 @@ struct HealPanel: View {
                     .neutralSegments()
                     .padding(.vertical, 4)
 
+                    #if !os(macOS)
+                    HStack(spacing: 8) {
+                        Button(pickingSource ? "Tap photo to pick source" : "Pick source") {
+                            actions.onTogglePickSource()
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(pickingSource ? .accentColor : .secondary)
+                        .font(.subheadline)
+                        if let s = spot, s.source == nil, let res = resolved, res.count >= 2 {
+                            Button("Nudge auto source") {
+                                var b = brush
+                                b.chooseSource = true
+                                b.offset = [res[0] - s.x, res[1] - s.y]
+                                b.pickedSource = nil
+                                actions.onBrush(b)
+                                actions.onUpdate(s.id, true) { $0.source = [res[0], res[1]] }
+                            }
+                            .buttonStyle(.bordered)
+                            .font(.subheadline)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                    #else
                     if let s = spot, s.source == nil, let res = resolved, res.count >= 2 {
                         Button("Nudge auto source") {
                             var b = brush
@@ -147,8 +172,13 @@ struct HealPanel: View {
                         }
                         .padding(.vertical, 2)
                     }
+                    #endif
 
+                    #if os(macOS)
                     Text("Check view (V)").font(.caption).foregroundStyle(.secondary).padding(.top, 6)
+                    #else
+                    Text("Check view").font(.caption).foregroundStyle(.secondary).padding(.top, 6)
+                    #endif
                     Picker("Check view", selection: Binding(get: { checkMode }, set: actions.onCheckMode)) {
                         Text("Off").tag(RetouchCheckMode.off)
                         Text("Spots").tag(RetouchCheckMode.spots)
@@ -163,7 +193,11 @@ struct HealPanel: View {
                                     format: formatPlain, onChange: actions.onSpotSensitivity)
                     }
 
+                    #if os(macOS)
                     Text("Pins (H)").font(.caption).foregroundStyle(.secondary).padding(.top, 4)
+                    #else
+                    Text("Pins").font(.caption).foregroundStyle(.secondary).padding(.top, 4)
+                    #endif
                     Picker("Pins", selection: Binding(get: { pinVisibility }, set: actions.onPinVisibility)) {
                         Text("Auto").tag(HealPinVisibility.auto)
                         Text("Always").tag(HealPinVisibility.always)
@@ -179,7 +213,11 @@ struct HealPanel: View {
                     }
 
                     if spots.isEmpty {
+                        #if os(macOS)
                         Note(modeHint(mode) + " Option-click on the photo to sample a source. Press \\ to compare Before/After, H to cycle pins, V to visualize spots, [ ] for size, Shift-[ ] for feather, 1/2/3 for mode.")
+                        #else
+                        Note(modeHint(mode) + " Tap or drag on the photo to heal. Use Pick source to sample a donor point, and pinch to zoom in.")
+                        #endif
                     } else {
                         HStack {
                             Text("\(spots.count) \(spots.count == 1 ? "stroke" : "strokes")")
@@ -189,7 +227,11 @@ struct HealPanel: View {
                         }
                         .padding(.vertical, 4)
                         ForEach(Array(spots.enumerated()), id: \.element.id) { i, s in row(s, i) }
+                        #if os(macOS)
                         Note("Click any pin on the photo to select or drag it; Option-click samples a source; Delete removes the selected stroke; \\ compares unhealed original; H cycles pins; V visualizes spots.")
+                        #else
+                        Note("Tap any pin to select or drag it, drag its dashed source circle to adjust the donor, or use Pick source to sample a new donor point.")
+                        #endif
                     }
                 }
                 .padding(.horizontal, 16)

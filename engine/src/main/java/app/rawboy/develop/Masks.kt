@@ -65,6 +65,8 @@ data class LayerAdjust(
     val clarity: Float = 0f,
     /** 0..100: lens blur (round, bokeh-like discs), up to [Masks.MAX_LENS_BLUR] of the long side at 100. */
     val lensBlur: Float = 0f,
+    /** 0..100: local Portrait retouch inside this layer's mask. */
+    val retouch: Float = 0f,
 ) {
     val isZero: Boolean get() = this == LayerAdjust()
 }
@@ -103,6 +105,10 @@ object Masks {
     /** Brush radius limits, fractions of the long side (the upper one bounds the cost of one dab). */
     const val MIN_BRUSH_RADIUS = 0.002f
     const val MAX_BRUSH_RADIUS = 0.15f
+
+    /** Strongest active per-layer Portrait retouch among [layers] (0 when none). */
+    fun maxLayerRetouch(layers: List<MaskLayer>): Float =
+        layers.filter { it.enabled && it.opacity > 0f && it.hasMask }.maxOfOrNull { it.adjust.retouch } ?: 0f
 
     /** How far (px) a linear mask's lines are pulled along the gradient at perpendicular distance [s] (px). */
     fun curveOffset(curve: Float, s: Float, long: Float): Float = curve / 100f * CURVE_SCALE * 4f * s * s / long
@@ -171,6 +177,7 @@ object Masks {
                 put("exposure", num(a.exposure)); put("contrast", num(a.contrast)); put("highlights", num(a.highlights))
                 put("shadows", num(a.shadows)); put("temperature", num(a.temperature)); put("tint", num(a.tint))
                 put("saturation", num(a.saturation)); put("clarity", num(a.clarity)); put("lensBlur", num(a.lensBlur))
+                put("retouch", num(a.retouch))
             },
         )
         put(
@@ -216,6 +223,7 @@ object Masks {
                 adj("exposure", 5f), adj("contrast", 100f), adj("highlights", 100f), adj("shadows", 100f),
                 adj("temperature", 100f), adj("tint", 100f), adj("saturation", 100f), adj("clarity", 100f),
                 num(a, "lensBlur", 0f, 100f) ?: 0f,
+                num(a, "retouch", 0f, 100f) ?: 0f,
             ),
             // Strokes never come from presets.
             strokes = if (!strokes) emptyList() else o.optJSONArray("strokes")?.let { a ->

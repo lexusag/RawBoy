@@ -40,7 +40,6 @@ export interface HealSpot {
 export const MAX_HEAL_SPOTS = 512;
 /** Points per stroke (a longer drag stops adding). */
 export const MAX_HEAL_POINTS = 1500;
-const MAX_HEAL_DABS = 3000;
 /** The brush radius range, fractions of the image's long side (0.04% of 6000 px = 2.4 px, 5% = 300 px; engine floors at 2 px). */
 export const HEAL_RADIUS_MIN = 0.0004;
 export const HEAL_RADIUS_MAX = 0.05;
@@ -125,43 +124,6 @@ export function packHealStrokes(spots: readonly HealSpot[], width: number, heigh
     }
   }
   return out;
-}
-
-/**
- * Legacy disk-list packer kept for fallback when running against an older prebuilt WASM binary without syncHeal.
- */
-export function healStrokes(spots: readonly HealSpot[], width: number, height: number): Float32Array {
-  const long = Math.max(width, height);
-  const polylines = spots.map((s) => {
-    const pts: [number, number][] = [[s.x * width, s.y * height]];
-    for (let i = 0; i + 1 < s.path.length; i += 2) pts.push([s.path[i] * width, s.path[i + 1] * height]);
-    return pts;
-  });
-  const length = (pts: [number, number][]) => pts.reduce((sum, p, i) => (i ? sum + Math.hypot(p[0] - pts[i - 1][0], p[1] - pts[i - 1][1]) : 0), 0);
-  let spacing = 1 / 3;
-  const count = (k: number) => spots.reduce((sum, s, i) => sum + 1 + Math.ceil(length(polylines[i]) / Math.max(1, Math.max(2, s.radius * long) * k)), 0);
-  while (count(spacing) > MAX_HEAL_DABS) spacing *= 1.5;
-  const out: number[] = [];
-  spots.forEach((s, i) => {
-    const r = Math.max(2, s.radius * long);
-    const step = Math.max(1, r * spacing);
-    const pts = polylines[i];
-    const dx = s.source ? (s.source[0] - s.x) * width : 0;
-    const dy = s.source ? (s.source[1] - s.y) * height : 0;
-    const dab = (x: number, y: number) => out.push(x, y, r, s.source ? x + dx : -1, s.source ? y + dy : 0, s.feather / 100);
-    dab(pts[0][0], pts[0][1]);
-    let toNext = step; // distance along the path to the next disk
-    for (let k = 1; k < pts.length; k++) {
-      const [x0, y0] = pts[k - 1];
-      const len = Math.hypot(pts[k][0] - x0, pts[k][1] - y0);
-      let d = toNext;
-      for (; d <= len; d += step) dab(x0 + ((pts[k][0] - x0) * d) / len, y0 + ((pts[k][1] - y0) * d) / len);
-      toNext = d - len;
-    }
-    // The stroke's end gets a disk too.
-    if (pts.length > 1) dab(pts[pts.length - 1][0], pts[pts.length - 1][1]);
-  });
-  return Float32Array.from(out);
 }
 
 /** A key that changes whenever the healing the spots ask for does (ids don't count). */

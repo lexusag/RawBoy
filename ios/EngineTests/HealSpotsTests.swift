@@ -3,30 +3,6 @@ import XCTest
 
 /** Web's healspots.test.ts, on the Swift port. */
 final class HealSpotsTests: XCTestCase {
-    func testHandsTheEnginePixelPositionsARadiusOfAtLeast2PxAndMinus1ForNoSource() {
-        let auto = HealSpot(x: 0.25, y: 0.5, radius: 0.01, source: nil, feather: 40)
-        let chosen = HealSpot(x: 0.5, y: 0.5, radius: 0.0001, source: [0.75, 0.25], feather: 100)
-        let s = HealSpots.strokes([auto, chosen], width: 4000, height: 3000)
-        XCTAssertEqual(Array(s[0..<6]), [1000, 1500, 40, -1, 0, 0.4])
-        XCTAssertEqual(Array(s[6..<12]), [2000, 1500, 2, 3000, 750, 1])
-    }
-
-    func testCutsAStrokeIntoDisksAThirdOfARadiusApartEachWithTheStrokeSourceOffset() {
-        // 3000 x 2000: radius 0.01 = 30 px, so disks every 10 px along a 100 px drag, plus the start and the end.
-        var stroke = HealSpot(x: 0.1, y: 0.5, radius: 0.01, source: [0.2, 0.6], feather: 80)
-        stroke.path = [0.1 + 100 / 3000, 0.5]
-        let s = HealSpots.strokes([stroke], width: 3000, height: 2000)
-        XCTAssertEqual(s.count / 6, 12)
-        XCTAssertEqual(s[0], 300, accuracy: 1e-2)
-        XCTAssertEqual(s[6], 310, accuracy: 1e-2)
-        XCTAssertEqual(s[60], 400, accuracy: 1e-2)
-        XCTAssertEqual(s[66], 400, accuracy: 1e-2)
-        for i in 0..<12 {
-            XCTAssertEqual(s[i * 6 + 3] - s[i * 6], 300, accuracy: 1e-2)  // source = disk + (0.1, 0.1 of the photo)
-            XCTAssertEqual(s[i * 6 + 4] - s[i * 6 + 1], 200, accuracy: 1e-2)
-        }
-    }
-
     func testPacksUnifiedPolylineStrokesWithModeOpacityAndSource() {
         var heal = HealSpot(x: 0.1, y: 0.5, radius: 0.01, source: nil, feather: 70, opacity: 85, mode: .heal)
         heal.path = [0.2, 0.5, 0.3, 0.6]

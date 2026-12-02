@@ -1825,7 +1825,7 @@ final class AutoViewModel: ObservableObject {
 
     private func exportOne(_ p: AutoPhoto, _ settings: ExportSettings) async throws -> URL {
         guard let a = p.analysis, let params = p.params else { throw RawImageError(message: "not analysed") }
-        if p.edits != nil || params.portraitRetouch > 0 {
+        if p.edits != nil || PortraitWeights.of(params).isActive || Masks.maxLayerRetouch(params.masks) > 0 {
             // RawBoy edits can hold painted masks, lens blur and healing strokes, which the session builds (as Pro's export does).
             // Portrait retouch's map is made by the session too, from its preview and skin mask, as the photo view shows it.
             defer { session.close() }
@@ -1841,7 +1841,8 @@ final class AutoViewModel: ObservableObject {
             defer { img.close() }
             // A preset's Blemish removal heals the full-resolution image, as the detail view does.
             if params.blemishRemoval > 0, let skin = a.skin, skin.hasSkin {
-                img.healBlemishes(blemishesToHeal(img.detectBlemishes(skin), level: params.blemishRemoval))
+                _ = img.syncHeal(blemishesToHeal(img.detectBlemishes(skin), level: params.blemishRemoval),
+                                 packedStrokes: [], strokeCount: 0, skin: skin)
             }
             // The stored 512/128 px copies were made from this same file, so they match.
             let shader = ShaderParams.from(params, asShot: a.defaults, lut: lut,

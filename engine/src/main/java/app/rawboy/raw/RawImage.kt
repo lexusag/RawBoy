@@ -134,10 +134,65 @@ class RawImage private constructor(private var handle: Long) : AutoCloseable {
         RawNative.detectBlemishes(handle, mask.data, mask.width, mask.height, mask.faceDiameterPx)
     }
 
-    /** Replaces any earlier healing with healing of exactly [spots]. Previews must be rebuilt afterwards. */
-    fun healBlemishes(spots: FloatArray) = synchronized(this) {
-        check(handle != 0L) { "image closed" }
-        RawNative.healBlemishes(handle, spots)
+    /** Patches only the sub-rectangle of [preview] covered by full-resolution [dirty], avoiding a full downsample. */
+    fun patchPreview(preview: PreviewImage, dirty: PixelRect, boostHighlights: Boolean = false): PreviewImage {
+        val ox = max(0, (dirty.x * preview.width) / max(width, 1) - 1)
+        val oy = max(0, (dirty.y * preview.height) / max(height, 1) - 1)
+        val x1 = minOf(preview.width, ((dirty.x + dirty.width) * preview.width + width - 1) / max(width, 1) + 1)
+        val y1 = minOf(preview.height, ((dirty.y + dirty.height) * preview.height + height - 1) / max(height, 1) + 1)
+        val ow = x1 - ox
+        val oh = y1 - oy
+        if (ow <= 0 || oh <= 0) return preview
+        val sub = ByteBuffer.allocateDirect(ow * oh * BYTES_PER_PIXEL).order(ByteOrder.nativeOrder())
+        synchronized(this) {
+            check(handle != 0L) { "image closed" }
+            RawNative.downsampleRegion(handle, preview.width, preview.height, ox, oy, ow, oh, sub, boostHighlights)
+        }
+        val totalBytes = preview.width * preview.height * BYTES_PER_PIXEL
+        val out = ByteBuffer.allocateDirect(totalBytes).order(ByteOrder.nativeOrder())
+        val prev = preview.pixels.duplicate()
+        prev.position(0).limit(totalBytes)
+        out.put(prev)
+        val rowBytes = ow * BYTES_PER_PIXEL
+        val rowTmp = ByteArray(rowBytes)
+        sub.position(0)
+        for (y in 0 until oh) {
+            sub.get(rowTmp)
+            out.position(((oy + y) * preview.width + ox) * BYTES_PER_PIXEL)
+            out.put(rowTmp)
+        }
+        out.position(0)
+        return PreviewImage(preview.width, preview.height, out, preview.fullWidth, preview.fullHeight)
+    }
+
+    /** Result of [syncHeal]: full-resolution dirty rectangle (null if nothing changed) and resolved sources in image fractions. */
+    class SyncHealResult(val dirty: PixelRect?, val resolvedSources: List<Pair<Float, Float>>)
+
+    /** Incremental unified polyline healing/cloning (mirrors Swift's RawImage.syncHeal). */
+    fun syncHeal(spots: FloatArray, packedStrokes: FloatArray, strokeCount: Int, skin: SkinMask? = null): SyncHealResult {
+        val dirty = IntArray(4)
+        val resolved = synchronized(this) {
+            check(handle != 0L) { "image closed" }
+            val validSkin = skin?.takeIf { it.width >= 2 && it.height >= 2 }
+            RawNative.syncHeal(
+                handle, spots, packedStrokes,
+                validSkin?.data,
+                validSkin?.width ?: 0,
+                validSkin?.height ?: 0,
+                dirty,
+            )
+        }
+        val rect = if (dirty[2] > 0 && dirty[3] > 0) PixelRect(dirty[0], dirty[1], dirty[2], dirty[3]) else null
+        val w = max(width, 1).toFloat()
+        val h = max(height, 1).toFloat()
+        val n = minOf(resolved.size, strokeCount * 2)
+        val sources = ArrayList<Pair<Float, Float>>(n / 2)
+        var i = 0
+        while (i + 1 < n) {
+            sources.add((resolved[i] / w) to (resolved[i + 1] / h))
+            i += 2
+        }
+        return SyncHealResult(rect, sources)
     }
 
     @Synchronized

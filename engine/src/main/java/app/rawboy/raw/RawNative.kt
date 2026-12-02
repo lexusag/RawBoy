@@ -26,8 +26,15 @@ internal object RawNative {
     @JvmStatic external fun lensShading(handle: Long): FloatArray
     @JvmStatic external fun lensName(handle: Long): String
     @JvmStatic external fun detectBlemishes(handle: Long, mask: java.nio.FloatBuffer, maskWidth: Int, maskHeight: Int, faceDiameter: Float): FloatArray
-    @JvmStatic external fun healBlemishes(handle: Long, spots: FloatArray)
+    @JvmStatic external fun syncHeal(
+        handle: Long, spots: FloatArray, packedStrokes: FloatArray,
+        mask: java.nio.FloatBuffer?, maskWidth: Int, maskHeight: Int, dirtyOut: IntArray,
+    ): FloatArray
     @JvmStatic external fun downsample(handle: Long, dstWidth: Int, dstHeight: Int, out: ByteBuffer, boostHighlights: Boolean)
+    @JvmStatic external fun downsampleRegion(
+        handle: Long, dstWidth: Int, dstHeight: Int, ox: Int, oy: Int, ow: Int, oh: Int,
+        out: ByteBuffer, boostHighlights: Boolean,
+    )
     @JvmStatic external fun downsampleCopies(
         handle: Long, baseW: Int, baseH: Int, baseOut: ByteBuffer, haloOut: ByteBuffer,
         tailW: Int, tailH: Int, tailOut: ByteBuffer,

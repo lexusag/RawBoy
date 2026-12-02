@@ -111,19 +111,8 @@ function run(req: Request): [unknown, Transferable[]] {
       const spots = m.detectBlemishes(req.handle, req.mask, req.maskW, req.maskH, req.faceDiameter) as Float32Array;
       return [spots, [spots.buffer]];
     }
-    case 'healBlemishes':
-      m.healBlemishes(req.handle, req.spots, req.strokes);
-      return [null, []];
     case 'syncHeal': {
-      if (typeof m.syncHeal === 'function') {
-        const res = m.syncHeal(req.handle, req.spots, req.packedStrokes, req.mask, req.maskW, req.maskH) as Float32Array;
-        return [res, [res.buffer]];
-      }
-      // Graceful fallback when running against an older prebuilt WASM binary without syncHeal.
-      m.healBlemishes(req.handle, req.spots, req.legacyStrokes);
-      const w = m.width(req.handle) as number;
-      const h = m.height(req.handle) as number;
-      const res = new Float32Array([0, 0, w, h]);
+      const res = m.syncHeal(req.handle, req.spots, req.packedStrokes, req.mask, req.maskW, req.maskH) as Float32Array;
       return [res, [res.buffer]];
     }
     case 'downscalerCreate': {

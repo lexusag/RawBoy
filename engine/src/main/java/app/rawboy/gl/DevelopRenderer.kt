@@ -221,7 +221,7 @@ class DevelopRenderer : GLSurfaceView.Renderer {
         bloomHaloTexture!!.bind(p.bloomHalo)
         bloomTailTexture!!.bind(p.bloomTail)
         flareTexture!!.bind(p.flareSource)
-        maskTexture!!.bind(p.skinMask)
+        maskTexture!!.bind(p.skinMask, p.retouchMap)
         depthTexture!!.bind(p.depthMap, p.base, p.depthEdge)
         brushTexture!!.bind(p.layers.brush)
         filmTextures!!.bind(p.film)
