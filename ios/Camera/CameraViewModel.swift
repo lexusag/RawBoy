@@ -459,7 +459,7 @@ final class CameraViewModel: ObservableObject {
      * exponential approach, so any update rate gives the same pace). Temperature moves in mireds, which is how a colour
      * shift reads evenly. No [last] = the target at once.
      */
-    static func easedWhite(last: (Float, Float)?, target: (Float, Float), now: TimeInterval, lastAt: TimeInterval,
+    nonisolated static func easedWhite(last: (Float, Float)?, target: (Float, Float), now: TimeInterval, lastAt: TimeInterval,
                            tau: Float) -> (Float, Float) {
         guard let last, lastAt > 0 else { return target }
         let k = 1 - expf(-Float(max(0, min(now - lastAt, 5))) / tau)
@@ -633,6 +633,7 @@ final class CameraViewModel: ObservableObject {
         // The as-shot white eases (see easedWhite): the phone's AWB can swing between two frames.
         let lastWhite = live.map { ($0.defaults.temperature, $0.defaults.tint) }
         let lastWhiteAt = whiteEasedAt
+        let photoTau = Self.photoWhiteTau
         let nowUptime = ProcessInfo.processInfo.systemUptime
         whiteEasedAt = nowUptime
         Task.detached(priority: .userInitiated) { [weak self] in
@@ -640,7 +641,7 @@ final class CameraViewModel: ObservableObject {
             if let xy = state.whiteXY {
                 let tt = WhiteBalance.tempTintFromXY(xy[0], xy[1])
                 let e = Self.easedWhite(last: lastWhite, target: (Float(tt[0]), Float(tt[1])), now: nowUptime,
-                                        lastAt: lastWhiteAt, tau: Self.photoWhiteTau)
+                                        lastAt: lastWhiteAt, tau: photoTau)
                 defaults.temperature = e.0
                 defaults.tint = e.1
             }
