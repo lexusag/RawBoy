@@ -194,7 +194,7 @@ final class VideoPipelineTests: XCTestCase {
         // Apple Log + Film stock: pure negative->print conversion, no AutoTone pumping.
         let logFilm = VideoDevelopPolicy.baseParams(tier: .appleLog, asShot: asShot, isFilmLook: true, appliedHardwareBiasEv: -1.0)
         XCTAssertFalse(logFilm.displaySource)
-        XCTAssertEqual(logFilm.exposure, 1.0, accuracy: 1e-5)
+        XCTAssertEqual(logFilm.exposure, 1.0 + VideoDevelopPolicy.appleLogExposureOffsetEv, accuracy: 1e-5)
         XCTAssertEqual(logFilm.highlights, 0)
         XCTAssertEqual(logFilm.shadows, 0)
         XCTAssertEqual(logFilm.contrast, 0)
@@ -207,6 +207,7 @@ final class VideoPipelineTests: XCTestCase {
         XCTAssertFalse(logLut.displaySource)
         XCTAssertEqual(logLut.contrast, VideoDevelopPolicy.agxBaseContrast)
         XCTAssertEqual(logLut.saturation, VideoDevelopPolicy.agxBaseSaturation)
+        XCTAssertEqual(logLut.exposure, VideoDevelopPolicy.appleLogExposureOffsetEv, accuracy: 1e-5)
         XCTAssertEqual(logLut.highlights, 0)
         XCTAssertEqual(logLut.shadows, 0)
 

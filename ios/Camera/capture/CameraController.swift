@@ -462,6 +462,26 @@ final class CameraController: NSObject, @unchecked Sendable {
         }
     }
 
+    /** Sets [choice]'s active format and colour space on [device] (locked by the caller). */
+    private func apply(_ choice: VideoFormatChoice?, to device: AVCaptureDevice) {
+        guard let choice, choice.formatIndex < device.formats.count else { return }
+        let fmt = device.formats[choice.formatIndex]
+        device.activeFormat = fmt
+        let avColorSpace: AVCaptureColorSpace = switch choice.colorSpace {
+        case .appleLog: .appleLog
+        case .hlgBT2020: .HLG_BT2020
+        case .p3D65: .P3_D65
+        case .sRGB: .sRGB
+        }
+        if fmt.supportedColorSpaces.contains(avColorSpace) {
+            device.activeColorSpace = avColorSpace
+        }
+        if choice.tier == .sdr && fmt.isVideoHDRSupported {
+            device.automaticallyAdjustsVideoHDREnabled = false
+            device.isVideoHDREnabled = false
+        }
+    }
+
     /** [jpeg]: the lens has no raw format; shoot the phone's JPEG (shootsJpeg). */
     private func configure(_ lens: Info, _ format: RawFormat, jpeg: Bool = false) throws -> RawFormat {
         guard let device = AVCaptureDevice(uniqueID: lens.deviceId) else { throw Failure(message: "camera not found") }
@@ -508,32 +528,31 @@ final class CameraController: NSObject, @unchecked Sendable {
 
         if videoFormat {
             let candidates = Self.videoCandidates(for: device, targetFps: videoFps)
-            let choice = VideoFormatSelection.choose(
+            var choice = VideoFormatSelection.choose(
                 candidates: candidates,
                 preferredTier: videoTierPreference,
                 wantStabilization: videoStabilizationOn)
-            let pixelFormat: OSType = (choice?.isTenBitYuv == true)
-                ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
-                : kCVPixelFormatType_32BGRA
-            videoOutput.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: pixelFormat]
 
             try device.lockForConfiguration()
-            if let choice, choice.formatIndex < device.formats.count {
-                let fmt = device.formats[choice.formatIndex]
-                device.activeFormat = fmt
-                let avColorSpace: AVCaptureColorSpace = switch choice.colorSpace {
-                case .appleLog: .appleLog
-                case .hlgBT2020: .HLG_BT2020
-                case .p3D65: .P3_D65
-                case .sRGB: .sRGB
-                }
-                if fmt.supportedColorSpaces.contains(avColorSpace) {
-                    device.activeColorSpace = avColorSpace
-                }
-                if choice.tier == .sdr && fmt.isVideoHDRSupported {
-                    device.automaticallyAdjustsVideoHDREnabled = false
-                    device.isVideoHDREnabled = false
-                }
+            // The output's pixel formats follow the device's active format, so the format goes first: asking for 10-bit
+            // x420 while a photo format is still active makes `setVideoSettings` raise (an iPhone 13 Pro Max aborted).
+            apply(choice, to: device)
+            // Let the session take the format before the output is asked about its pixel formats.
+            session.commitConfiguration()
+            session.beginConfiguration()
+            let x420 = kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
+            if choice?.isTenBitYuv == true, !videoOutput.availableVideoPixelFormatTypes.contains(x420) {
+                Self.log.error("10-bit x420 output not offered on this format; falling back to SDR")
+                choice = VideoFormatSelection.choose(candidates: candidates, preferredTier: .sdr,
+                                                     wantStabilization: videoStabilizationOn)
+                apply(choice, to: device)
+                session.commitConfiguration()
+                session.beginConfiguration()
+            }
+            let pixelFormat: OSType = choice?.isTenBitYuv == true ? x420 : kCVPixelFormatType_32BGRA
+            // `setVideoSettings` raises (and aborts the app) for a format the output doesn't offer.
+            if videoOutput.availableVideoPixelFormatTypes.contains(pixelFormat) {
+                videoOutput.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: pixelFormat]
             }
             if device.isFocusModeSupported(.continuousAutoFocus) { device.focusMode = .continuousAutoFocus }
             device.unlockForConfiguration()

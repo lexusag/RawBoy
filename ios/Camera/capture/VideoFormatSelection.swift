@@ -314,6 +314,15 @@ enum VideoDevelopPolicy {
     static let baseGrain: Float = 5
     /** Video grain size scale: 1.0 keeps a clean ~1 px grain cell at 1080p (photo mode's 0.5 aliases sub-pixel). */
     static let grainSizeScale: Float = 1.0
+    /**
+     * Apple Log grey placement. The decode puts scene reflectance 0.18 on AgX's grey pivot, but the iPhone's AE exposes Log
+     * footage for a display-referred picture (a face lands near code 0.5, about 0.2 linear, a normal scene's key near 0.15-0.2),
+     * while photo mode deliberately meters a key of 0.043 x 2^0.7 = 0.07 ("film looks read better darker", AutoTone) and
+     * a face at 0.09 x 1.62 = 0.15. Video at Exposure 0 came out about a stop brighter than the same scene as a photo
+     * (white fur and windows clipped on the print). A fixed offset (no pumping) closes that gap; Exposure still adds to it.
+     * Estimated from those targets, to be checked on an iPhone 17 Pro.
+     */
+    static let appleLogExposureOffsetEv: Float = -1.0
 
     /**
      * Builds the base `DevelopParams` before `CameraSettings.develop(...)` applies the chosen look/stock and controls.
@@ -330,7 +339,7 @@ enum VideoDevelopPolicy {
         var p = asShot
         // Hardware AE bias already exposed the sensor at `appliedHardwareBiasEv`; subtract it so CameraSettings.develop's
         // brightness adjustment only applies any residual (0 when unlocked, user trim when AE/WB is locked).
-        p.exposure = -appliedHardwareBiasEv
+        p.exposure = -appliedHardwareBiasEv + (tier == .appleLog ? appleLogExposureOffsetEv : 0)
         p.highlights = 0
         p.shadows = 0
         p.denoise = 0
