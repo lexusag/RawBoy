@@ -258,14 +258,19 @@ fun ControlsPanel(
                 ParamSlider("High-pass contrast", params.highpassContrast, -100f..100f, defaults.highpassContrast) {
                     onChange(params.copy(highpassContrast = it))
                 }
+                // Legacy sliders seen once for this photo stay until it changes, so dragging one to 0 doesn't pull it
+                // out from under the finger.
+                var legacySeen by remember(lens) { mutableStateOf(LegacyRetouch()) }
+                val legacyNow = legacySeen.with(params)
+                LaunchedEffect(legacyNow) { legacySeen = legacyNow }
                 val baseSkinNote = when {
                     skin is SkinState.Computing -> "Finding skin…"
                     skin is SkinState.Failed -> "Skin detection failed"
                     skin is SkinState.Ready && !skin.mask.hasSkin -> "No skin found in this photo"
                     else -> null
                 }
-                // Older edits and Auto looks may still set legacy skin/blemish sliders: shown only while active.
-                if (params.skinRetouch > 0f) {
+                // Older edits and Auto looks may still set legacy skin/blemish sliders: shown once set (see legacySeen).
+                if (legacyNow.skinRetouch) {
                     ParamSlider("Skin retouch (legacy)", params.skinRetouch, 0f..100f, defaults.skinRetouch, ::formatPlain) {
                         onChange(params.copy(skinRetouch = it))
                     }
@@ -273,7 +278,7 @@ fun ControlsPanel(
                         Text(baseSkinNote, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
-                if (params.blemishRemoval > 0f) {
+                if (legacyNow.blemishRemoval) {
                     ParamSlider("Blemish removal (legacy)", params.blemishRemoval, 0f..100f, defaults.blemishRemoval, ::formatPlain) {
                         onChange(params.copy(blemishRemoval = it))
                     }
@@ -325,7 +330,7 @@ fun ControlsPanel(
                 ParamSlider("Shine", params.retouchShine, 0f..100f, defaults.retouchShine, ::formatPlain) {
                     onChange(params.copy(retouchShine = it))
                 }
-                if (params.portraitRetouch > 0f) {
+                if (legacyNow.portraitRetouch) {
                     ParamSlider("Portrait (legacy)", params.portraitRetouch, 0f..100f, defaults.portraitRetouch, ::formatPlain) {
                         onChange(params.copy(portraitRetouch = it))
                     }
@@ -861,3 +866,16 @@ private const val TAB_LUTS = 3
 /** The Film tone mapper's stocks (Auto's film looks without Natural). */
 private val FILM_STOCKS = FilmLooks.ALL.filter { it.film != null }
 
+
+/** Which legacy retouch sliders have been set on this photo (shown while set, and kept after going back to 0). */
+private data class LegacyRetouch(
+    val skinRetouch: Boolean = false,
+    val blemishRemoval: Boolean = false,
+    val portraitRetouch: Boolean = false,
+) {
+    fun with(p: DevelopParams) = LegacyRetouch(
+        skinRetouch || p.skinRetouch > 0f,
+        blemishRemoval || p.blemishRemoval > 0f,
+        portraitRetouch || p.portraitRetouch > 0f,
+    )
+}

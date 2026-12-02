@@ -50,6 +50,8 @@ struct ControlsPanel: View {
     @State private var anamorphicOpen: Bool?
     @State private var grainOpen = false
     @State private var fisheyeOpen = false
+    /** Legacy retouch sliders seen on this photo: kept after going back to 0, so a drag to 0 doesn't remove the slider. */
+    @State private var legacySeen = LegacyRetouch()
 
     private static let tabNames = ["Light", "Colour", "Detail", "LUTs", "Lens"]
     private static let lutsTab = 3
@@ -258,13 +260,24 @@ struct ControlsPanel: View {
         slider("High-pass contrast", \.highpassContrast, -100...100)
     }
 
-    /** Skin retouch and Blemish removal: shown only while a photo's edits set them (legacy / Auto looks). */
+    /** Which legacy sliders show: those set now, plus those seen set on this photo ([legacySeen]). */
+    private var legacyShown: LegacyRetouch {
+        let photo = ObjectIdentifier(lens)
+        var s = legacySeen.photo == photo ? legacySeen : LegacyRetouch(photo: photo)
+        s.skinRetouch = s.skinRetouch || params.skinRetouch > 0
+        s.blemishRemoval = s.blemishRemoval || params.blemishRemoval > 0
+        s.portraitRetouch = s.portraitRetouch || params.portraitRetouch > 0
+        return s
+    }
+
+    /** Skin retouch and Blemish removal: shown once a photo's edits set them (legacy / Auto looks). */
     @ViewBuilder private var legacySkinSliders: some View {
-        if params.skinRetouch > 0 {
+        let shown = legacyShown
+        if shown.skinRetouch {
             slider("Skin retouch (legacy)", \.skinRetouch, 0...100, format: formatPlain)
             if let note = skinNote { Note(note) }
         }
-        if params.blemishRemoval > 0 {
+        if shown.blemishRemoval {
             slider("Blemish removal (legacy)", \.blemishRemoval, 0...100, format: formatPlain)
             if let note = skinNote {
                 Note(note)
@@ -280,6 +293,8 @@ struct ControlsPanel: View {
         // Older edits and Auto's looks still set these: shown while set, so they can be seen and taken back.
         legacySkinSliders
         SectionLabel("Portrait retouch")
+            .onAppear { legacySeen = legacyShown }
+            .onChange(of: legacyShown) { _, s in legacySeen = s }
         HStack(spacing: 6) {
             Button("Skin mask") { onPortraitCheckView(portraitCheckView == -1 ? 0 : -1) }
                 .tint(portraitCheckView == -1 ? .accentColor : .secondary)
@@ -297,7 +312,7 @@ struct ControlsPanel: View {
         slider("Under-eyes", \.retouchUnderEye, 0...100, format: formatPlain)
         slider("Lines", \.retouchLines, 0...100, format: formatPlain)
         slider("Shine", \.retouchShine, 0...100, format: formatPlain)
-        if params.portraitRetouch > 0 {
+        if legacyShown.portraitRetouch {
             slider("Portrait (legacy)", \.portraitRetouch, 0...100, format: formatPlain)
         }
         let anyRetouch = PortraitWeights.of(params).isActive
@@ -992,4 +1007,12 @@ private struct LensPresetSave: View {
         .font(.subheadline)
         .padding(.vertical, 8)
     }
+}
+
+/** Which legacy retouch sliders have been set on one photo ([photo]: its LensInfo). */
+private struct LegacyRetouch: Equatable {
+    var photo: ObjectIdentifier?
+    var skinRetouch = false
+    var blemishRemoval = false
+    var portraitRetouch = false
 }

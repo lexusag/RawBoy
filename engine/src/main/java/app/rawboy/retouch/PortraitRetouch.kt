@@ -162,9 +162,15 @@ object PortraitRetouch {
     fun analyze(preview: PreviewImage, skin: SkinMask): PortraitBasis? {
         if (!skin.hasSkin) return null
         val skinData = skin.toFloatArray()
+        // MediaPipe's own 478-point meshes when the segmenter kept them (web's maths exactly), else the FaceShapes.
+        val meshes = skin.meshes.filter { it.size >= 478 * 2 }
         var fwPreview = 0f
-        for (f in skin.faces) {
-            fwPreview = max(fwPreview, faceExtentPx(f, preview.width.toFloat(), preview.height.toFloat()))
+        if (meshes.isNotEmpty()) {
+            for (m in meshes) fwPreview = max(fwPreview, meshExtentPx(m, preview.width.toFloat(), preview.height.toFloat()))
+        } else {
+            for (f in skin.faces) {
+                fwPreview = max(fwPreview, faceExtentPx(f, preview.width.toFloat(), preview.height.toFloat()))
+            }
         }
         if (fwPreview <= 0f) fwPreview = skin.faceDiameterPx * preview.width / max(preview.fullWidth, 1)
         if (fwPreview <= 8f) return null
@@ -236,7 +242,13 @@ object PortraitRetouch {
         // Per-face head-roll-aware anatomical masks.
         val underEye = FloatArray(n)
         val lines = FloatArray(n)
-        for (f in skin.faces) {
+        for (mesh in meshes) {
+            val pt: (Int) -> Pair<Float, Float> = { i -> (mesh[i * 2] * fullW - x0) to (mesh[i * 2 + 1] * fullH - y0) }
+            val frame = meshFrame(pt, meshExtentPx(mesh, fullW.toFloat(), fullH.toFloat()))
+            maxInto(underEye, meshUnderEyeMask(pt, frame, w, h))
+            maxInto(lines, meshLinesMask(pt, frame, w, h))
+        }
+        if (meshes.isEmpty()) for (f in skin.faces) {
             val pt: (FaceShape.Point) -> Pair<Float, Float> = { p -> (p.x * fullW - x0) to (p.y * fullH - y0) }
             val frame = faceFrame(f, pt, faceExtentPx(f, fullW.toFloat(), fullH.toFloat()))
             maxInto(underEye, underEyeMaskRotated(f, pt, frame, w, h))
@@ -579,6 +591,123 @@ object PortraitRetouch {
             m, w, h,
             (mL.first - dx * 0.045f * fw) to (mL.second - dy * 0.045f * fw),
             (mL.first + dx * 0.045f * fw) to (mL.second + dy * 0.045f * fw),
+            0.045f * fw,
+        )
+        return gauss(m, w, h, 0.026f * fw)
+    }
+
+    // The same regions from MediaPipe's full mesh: a line-for-line port of web's PortraitRetouch.ts (faceExtentPx,
+    // faceFrameFromMesh, underEyeMaskRotated, linesMaskRotated), so Android matches the web (PortraitRetouchParityTest).
+
+    private val RIGHT_LOWER_LID = intArrayOf(33, 7, 163, 144, 145, 153, 154, 155, 133)
+    private val LEFT_LOWER_LID = intArrayOf(263, 249, 390, 373, 374, 380, 381, 382, 362)
+
+    /** Face width in pixels of a [w] x [h] image: cheekbone to cheekbone, the mesh's width, or 3/4 of its height. */
+    private fun meshExtentPx(f: FloatArray, w: Float, h: Float): Float {
+        val dCheek = hypot((f[454 * 2] - f[234 * 2]) * w, (f[454 * 2 + 1] - f[234 * 2 + 1]) * h)
+        var minX = Float.POSITIVE_INFINITY
+        var maxX = Float.NEGATIVE_INFINITY
+        var minY = Float.POSITIVE_INFINITY
+        var maxY = Float.NEGATIVE_INFINITY
+        var i = 0
+        while (i + 1 < f.size) {
+            minX = min(minX, f[i] * w)
+            maxX = max(maxX, f[i] * w)
+            minY = min(minY, f[i + 1] * h)
+            maxY = max(maxY, f[i + 1] * h)
+            i += 2
+        }
+        return max(dCheek, max(maxX - minX, (maxY - minY) * 0.75f))
+    }
+
+    private fun meshFrame(pt: (Int) -> Pair<Float, Float>, fw: Float): FaceFrame {
+        val rOuter = pt(33)
+        val lOuter = pt(263)
+        val ex = lOuter.first - rOuter.first
+        val ey = lOuter.second - rOuter.second
+        val eLen = hypot(ex, ey)
+        val rx = if (eLen > 1e-3f) ex / eLen else 1f
+        val ry = if (eLen > 1e-3f) ey / eLen else 0f
+        var dx = -ry
+        var dy = rx
+        val glab = pt(9)
+        val chin = pt(152)
+        if ((chin.first - glab.first) * dx + (chin.second - glab.second) * dy < 0f) {
+            dx = -dx
+            dy = -dy
+        }
+        return FaceFrame(rx, ry, dx, dy, fw)
+    }
+
+    private fun meshUnderEyeMask(pt: (Int) -> Pair<Float, Float>, frame: FaceFrame, w: Int, h: Int): FloatArray {
+        val m = FloatArray(w * h)
+        val depth = 0.11f
+        val fw = frame.fw
+        for (lid in arrayOf(RIGHT_LOWER_LID, LEFT_LOWER_LID)) {
+            val pts = lid.map(pt)
+            val cx = pts.fold(0f) { s, p -> s + p.first } / pts.size
+            val cy = pts.fold(0f) { s, p -> s + p.second } / pts.size
+            val top = pts.map { (it.first + frame.dx * 0.032f * fw) to (it.second + frame.dy * 0.032f * fw) }
+            val bottom = pts.map {
+                (cx + (it.first - cx) * 1.15f + frame.dx * (depth + 0.03f) * fw) to
+                    (cy + (it.second - cy) * 1.15f + frame.dy * (depth + 0.03f) * fw)
+            }.reversed()
+            fillPolygon(m, w, h, top + bottom)
+        }
+        return gauss(m, w, h, 0.02f * fw)
+    }
+
+    private fun meshLinesMask(pt: (Int) -> Pair<Float, Float>, frame: FaceFrame, w: Int, h: Int): FloatArray {
+        val m = FloatArray(w * h)
+        val rx = frame.rx
+        val ry = frame.ry
+        val dx = frame.dx
+        val dy = frame.dy
+        val fw = frame.fw
+        fun mid(a: Int, b: Int) = ((pt(a).first + pt(b).first) / 2) to ((pt(a).second + pt(b).second) / 2)
+        fun toward(a: Int, b: Int, t: Float) =
+            (pt(a).first + (pt(b).first - pt(a).first) * t) to (pt(a).second + (pt(b).second - pt(a).second) * t)
+        // Glabella (between the brows)
+        fillCircle(m, w, h, mid(9, 8), 0.075f * fw)
+        // Forehead: a capsule above the brows along the face's right vector
+        val fh = toward(151, 9, -0.25f)
+        fillCapsule(
+            m, w, h,
+            (fh.first - rx * 0.22f * fw) to (fh.second - ry * 0.22f * fw),
+            (fh.first + rx * 0.22f * fw) to (fh.second + ry * 0.22f * fw),
+            0.085f * fw,
+        )
+        // Nasolabial folds: nose wing to mouth corner
+        fillCapsule(m, w, h, pt(205), pt(216), 0.048f * fw)
+        fillCapsule(m, w, h, pt(425), pt(436), 0.048f * fw)
+        // Crow's feet: outward from the outer eye corners
+        val rOut = pt(33)
+        val lOut = pt(263)
+        fillCapsule(
+            m, w, h,
+            (rOut.first - rx * 0.03f * fw) to (rOut.second - ry * 0.03f * fw),
+            (rOut.first - rx * 0.11f * fw) to (rOut.second - ry * 0.11f * fw),
+            0.042f * fw,
+        )
+        fillCapsule(
+            m, w, h,
+            (lOut.first + rx * 0.03f * fw) to (lOut.second + ry * 0.03f * fw),
+            (lOut.first + rx * 0.11f * fw) to (lOut.second + ry * 0.11f * fw),
+            0.042f * fw,
+        )
+        // Marionette lines: down from the mouth corners
+        val mR = pt(57)
+        val mL = pt(287)
+        fillCapsule(
+            m, w, h,
+            (mR.first + dx * 0.02f * fw) to (mR.second + dy * 0.02f * fw),
+            (mR.first + dx * 0.11f * fw) to (mR.second + dy * 0.11f * fw),
+            0.045f * fw,
+        )
+        fillCapsule(
+            m, w, h,
+            (mL.first + dx * 0.02f * fw) to (mL.second + dy * 0.02f * fw),
+            (mL.first + dx * 0.11f * fw) to (mL.second + dy * 0.11f * fw),
             0.045f * fw,
         )
         return gauss(m, w, h, 0.026f * fw)

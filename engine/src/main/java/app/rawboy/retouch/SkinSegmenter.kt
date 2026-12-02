@@ -38,6 +38,9 @@ class SkinMask(
     val face: FloatArray? = null,
     /** What Portrait retouch needs of each face found ([FaceShape]); empty if no landmarks were found. */
     val faces: List<FaceShape> = emptyList(),
+    /** MediaPipe's 478-point face meshes (x, y pairs in fractions of the image), as the web keeps them: Portrait retouch
+     *  builds its regions from these exactly as the web does, and falls back to [faces] without them. */
+    val meshes: List<FloatArray> = emptyList(),
 ) {
     /** Copies [data] into a plain [FloatArray] without mutating [data]'s position. */
     fun toFloatArray(): FloatArray {
@@ -198,7 +201,8 @@ object SkinSegmenter {
             val tGuided = System.nanoTime()
 
             // Cut eyes, brows, lips and nostrils out of the mask and extract 478-point FaceShapes for Portrait retouch.
-            val (faceShapes, softKeep) = detectFacialFeatures(context, bitmap, w, h)
+            val (faceMeshes, softKeep) = detectFacialFeatures(context, bitmap, w, h)
+            val faceShapes = faceMeshes.mapNotNull { FaceShape.fromMesh(it) }
             if (softKeep != null) {
                 for (i in refined.indices) {
                     refined[i] *= softKeep[i]
@@ -212,7 +216,7 @@ object SkinSegmenter {
 
             val buffer = ByteBuffer.allocateDirect(refined.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
             buffer.put(refined).position(0)
-            return SkinMask(w, h, buffer, sigma.toFloat(), hasSkin = true, faceDiameter.toFloat(), face = face, faces = faceShapes)
+            return SkinMask(w, h, buffer, sigma.toFloat(), hasSkin = true, faceDiameter.toFloat(), face = face, faces = faceShapes, meshes = faceMeshes)
         } finally {
             bitmap.recycle()
         }
@@ -251,19 +255,19 @@ object SkinSegmenter {
      * Finds 478-point face meshes for Portrait retouch regions ([FaceShape]) and a soft exclusion map zeroing
      * eyes, brows, lips and nostrils. Faces the landmarker can't find are left as they are.
      */
-    private fun detectFacialFeatures(context: Context, image: Bitmap, w: Int, h: Int): Pair<List<FaceShape>, FloatArray?> {
+    private fun detectFacialFeatures(context: Context, image: Bitmap, w: Int, h: Int): Pair<List<FloatArray>, FloatArray?> {
         val faces = landmarker(context).detect(BitmapImageBuilder(image).build()).faceLandmarks()
         Log.d(TAG, "Face landmarker: ${faces.size} face(s); protecting eyes, brows, lips, nostrils")
-        if (faces.isEmpty()) return emptyList<FaceShape>() to null
+        if (faces.isEmpty()) return emptyList<FloatArray>() to null
         val keep = FloatArray(w * h) { 1f }
-        val shapes = ArrayList<FaceShape>(faces.size)
+        val meshes = ArrayList<FloatArray>(faces.size)
         for (face in faces) {
             val mesh = FloatArray(face.size * 2)
             for (i in face.indices) {
                 mesh[i * 2] = face[i].x()
                 mesh[i * 2 + 1] = face[i].y()
             }
-            FaceShape.fromMesh(mesh)?.let { shapes.add(it) }
+            meshes.add(mesh)
             for ((indices, grow) in FEATURES) {
                 val xs = FloatArray(indices.size) { face[indices[it]].x() * w }
                 val ys = FloatArray(indices.size) { face[indices[it]].y() * h }
@@ -277,7 +281,7 @@ object SkinSegmenter {
             }
         }
         // Soften the cut so smoothing fades out instead of stopping at a hard line.
-        return shapes to Filters.box(keep, w, h, 1)
+        return meshes to Filters.box(keep, w, h, 1)
     }
 
     /** Sets [keep] to 0 inside the convex hull of the points. */
