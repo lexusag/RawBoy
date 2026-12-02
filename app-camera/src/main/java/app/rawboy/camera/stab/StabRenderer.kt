@@ -36,6 +36,12 @@ class StabRenderer(
     private val source: (MediaExtractor) -> Unit,
     /** The muxer the copy is written into. */
     private val muxer: MediaMuxer,
+    /** Source recording bitrate in bit/s (0 = read from extractor or fallback to [DEFAULT_BITRATE]). */
+    private val bitrate: Int = 0,
+    /** Source recording frame rate (24 or 30 fps). */
+    private val fps: Int = 30,
+    /** True when the source video is flat Apple Log (preserves omitted transfer tag). */
+    private val flat: Boolean = false,
 ) {
     private var display: EGLDisplay = EGL14.EGL_NO_DISPLAY
     private var context: EGLContext = EGL14.EGL_NO_CONTEXT
@@ -57,13 +63,15 @@ class StabRenderer(
             videoIn.selectTrack(videoTrack)
             audioTrack?.let(audioIn::selectTrack)
             val inFormat = videoIn.getTrackFormat(videoTrack)
-            val width = inFormat.getInteger(MediaFormat.KEY_WIDTH)
-            val height = inFormat.getInteger(MediaFormat.KEY_HEIGHT)
+            val inWidth = inFormat.getInteger(MediaFormat.KEY_WIDTH)
+            val inHeight = inFormat.getInteger(MediaFormat.KEY_HEIGHT)
+            val outWidth = plan.outWidth.takeIf { it > 0 } ?: inWidth
+            val outHeight = plan.outHeight.takeIf { it > 0 } ?: inHeight
             val mime = inFormat.getString(MediaFormat.KEY_MIME)!!
             if (inFormat.containsKey(MediaFormat.KEY_ROTATION)) muxer.setOrientationHint(inFormat.getInteger(MediaFormat.KEY_ROTATION))
 
-            encoder = encoderFor(mime, width, height, inFormat)
-                ?: encoderFor(MediaFormat.MIMETYPE_VIDEO_AVC, width, height, inFormat)
+            encoder = encoderFor(mime, outWidth, outHeight, inFormat)
+                ?: encoderFor(MediaFormat.MIMETYPE_VIDEO_AVC, outWidth, outHeight, inFormat)
                 ?: throw IOException("no video encoder")
             encoderSurface = encoder.createInputSurface()
             encoder.start()
@@ -136,7 +144,7 @@ class StabRenderer(
                 // Every output frame up to this source: normally one, two where the recorder lost a frame (held).
                 while (next < outputs.size && outputs[next].source <= j) {
                     val grid = plan.warp(next, GRID_X, GRID_Y)
-                    program.draw(oes, texMatrix, grid, width, height)
+                    program.draw(oes, texMatrix, grid, inWidth, inHeight, outWidth, outHeight)
                     EGLExt.eglPresentationTimeANDROID(display, surface, outputs[next].ptsNs)
                     EGL14.eglSwapBuffers(display, surface)
                     mux.drain(false)
@@ -154,7 +162,11 @@ class StabRenderer(
             encoder.signalEndOfInputStream()
             mux.drain(true)
             mux.finishAudio()
-            Log.i(TAG, "stabilized: ${outputs.size} frames (${outputs.count { it.hold }} held), $next drawn, ${mux.written} written, crop ${plan.crop}, eased ${"%.2f".format(plan.eased)}")
+            Log.i(
+                TAG,
+                "stabilized ${inWidth}x$inHeight -> ${outWidth}x$outHeight: ${outputs.size} frames (${outputs.count { it.hold }} held), " +
+                    "$next drawn, ${mux.written} written, crop ${plan.crop}, eased ${"%.2f".format(plan.eased)}",
+            )
         } finally {
             runCatching { decoder?.stop() }
             runCatching { decoder?.release() }
@@ -184,17 +196,24 @@ class StabRenderer(
         (0 until e.trackCount).firstOrNull { e.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith(prefix) == true }
 
     private fun encoderFor(mime: String, width: Int, height: Int, source: MediaFormat): MediaCodec? {
+        val targetBitrate = when {
+            bitrate > 0 -> bitrate
+            source.containsKey(MediaFormat.KEY_BIT_RATE) -> source.getInteger(MediaFormat.KEY_BIT_RATE)
+            else -> DEFAULT_BITRATE
+        }
         val format = MediaFormat.createVideoFormat(mime, width, height).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-            setInteger(MediaFormat.KEY_BIT_RATE, if (source.containsKey(MediaFormat.KEY_BIT_RATE)) source.getInteger(MediaFormat.KEY_BIT_RATE) else DEFAULT_BITRATE)
-            setInteger(MediaFormat.KEY_FRAME_RATE, 30)
+            setInteger(MediaFormat.KEY_BIT_RATE, targetBitrate)
+            setInteger(MediaFormat.KEY_FRAME_RATE, fps)
+            setInteger(MediaFormat.KEY_OPERATING_RATE, fps)
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
             setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
             setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
-            // The source's colour description (flat videos are Rec.2020): the pixels pass through unchanged.
             fun color(key: String, default: Int) = setInteger(key, if (source.containsKey(key)) source.getInteger(key) else default)
             color(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709)
-            color(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
+            if (!flat) {
+                color(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
+            }
             color(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED)
         }
         val codec = runCatching { MediaCodec.createEncoderByType(mime) }.getOrNull() ?: return null
@@ -310,13 +329,14 @@ class StabRenderer(
         fun finishAudio() = writeAudioUntil(Long.MAX_VALUE)
     }
 
-    /** Draws the camera texture through a grid whose points sample [grid]'s source positions. */
+    /** Draws the camera texture through a warped mesh with 9-tap Catmull-Rom bicubic filtering for sharp upscaling. */
     private class MeshProgram {
         private val program: Int
         private val aPos: Int
         private val aTex: Int
         private val uMatrix: Int
         private val uTex: Int
+        private val uSrcSize: Int
         private val positions: FloatBuffer
         private val coords: FloatBuffer
         private val indices: ShortBuffer
@@ -328,6 +348,7 @@ class StabRenderer(
             aTex = GLES20.glGetAttribLocation(program, "aTex")
             uMatrix = GLES20.glGetUniformLocation(program, "uTexMatrix")
             uTex = GLES20.glGetUniformLocation(program, "uTex")
+            uSrcSize = GLES20.glGetUniformLocation(program, "uSrcSize")
             val p = FloatArray(GRID_X * GRID_Y * 2)
             for (j in 0 until GRID_Y) for (i in 0 until GRID_X) {
                 val o = (j * GRID_X + i) * 2
@@ -350,7 +371,7 @@ class StabRenderer(
             indices = ByteBuffer.allocateDirect(idx.size * 2).order(ByteOrder.nativeOrder()).asShortBuffer().put(idx).also { it.position(0) }
         }
 
-        fun draw(texture: Int, texMatrix: FloatArray, grid: FloatArray, width: Int, height: Int) {
+        fun draw(texture: Int, texMatrix: FloatArray, grid: FloatArray, inWidth: Int, inHeight: Int, outWidth: Int, outHeight: Int) {
             // Source fractions (top-left origin) -> texture coordinates before the SurfaceTexture's matrix (bottom-left).
             coords.position(0)
             for (i in 0 until grid.size / 2) {
@@ -358,12 +379,13 @@ class StabRenderer(
                 coords.put(1f - grid[2 * i + 1])
             }
             coords.position(0)
-            GLES20.glViewport(0, 0, width, height)
+            GLES20.glViewport(0, 0, outWidth, outHeight)
             GLES20.glUseProgram(program)
             GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
             GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, texture)
             GLES20.glUniform1i(uTex, 0)
             GLES20.glUniformMatrix4fv(uMatrix, 1, false, texMatrix, 0)
+            GLES20.glUniform2f(uSrcSize, inWidth.toFloat(), inHeight.toFloat())
             GLES20.glEnableVertexAttribArray(aPos)
             GLES20.glVertexAttribPointer(aPos, 2, GLES20.GL_FLOAT, false, 0, positions)
             GLES20.glEnableVertexAttribArray(aTex)
@@ -398,19 +420,44 @@ class StabRenderer(
             const val VERTEX = """
                 attribute vec2 aPos;
                 attribute vec2 aTex;
-                uniform mat4 uTexMatrix;
-                varying vec2 vTex;
+                varying vec2 vUv;
                 void main() {
                     gl_Position = vec4(aPos, 0.0, 1.0);
-                    vTex = (uTexMatrix * vec4(aTex, 0.0, 1.0)).xy;
+                    vUv = aTex;
                 }
             """
             const val FRAGMENT = """
                 #extension GL_OES_EGL_image_external : require
-                precision mediump float;
+                precision highp float;
                 uniform samplerExternalOES uTex;
-                varying vec2 vTex;
-                void main() { gl_FragColor = texture2D(uTex, vTex); }
+                uniform mat4 uTexMatrix;
+                uniform vec2 uSrcSize;
+                varying vec2 vUv;
+                vec4 tap(vec2 uv) {
+                    vec2 st = (uTexMatrix * vec4(clamp(uv, 0.0, 1.0), 0.0, 1.0)).xy;
+                    return texture2D(uTex, st);
+                }
+                void main() {
+                    // 9-tap hardware-bilinear Catmull-Rom bicubic resampling (sharp detail on cropped warps).
+                    vec2 samplePos = vUv * uSrcSize;
+                    vec2 tc1 = floor(samplePos - 0.5) + 0.5;
+                    vec2 f = samplePos - tc1;
+                    vec2 f2 = f * f;
+                    vec2 f3 = f2 * f;
+                    vec2 w0 = f2 - 0.5 * (f3 + f);
+                    vec2 w1 = 1.5 * f3 - 2.5 * f2 + 1.0;
+                    vec2 w3 = 0.5 * (f3 - f2);
+                    vec2 w2 = 1.0 - w0 - w1 - w3;
+                    vec2 w12 = w1 + w2;
+                    vec2 tc0 = (tc1 - 1.0) / uSrcSize;
+                    vec2 tc3 = (tc1 + 2.0) / uSrcSize;
+                    vec2 tc12 = (tc1 + w2 / w12) / uSrcSize;
+                    vec4 c =
+                        (tap(vec2(tc0.x,  tc0.y))  * w0.x  + tap(vec2(tc12.x, tc0.y))  * w12.x + tap(vec2(tc3.x,  tc0.y))  * w3.x) * w0.y +
+                        (tap(vec2(tc0.x,  tc12.y)) * w0.x  + tap(vec2(tc12.x, tc12.y)) * w12.x + tap(vec2(tc3.x,  tc12.y)) * w3.x) * w12.y +
+                        (tap(vec2(tc0.x,  tc3.y))  * w0.x  + tap(vec2(tc12.x, tc3.y))  * w12.x + tap(vec2(tc3.x,  tc3.y))  * w3.x) * w3.y;
+                    gl_FragColor = vec4(clamp(c.rgb, 0.0, 1.0), 1.0);
+                }
             """
         }
     }
@@ -420,7 +467,7 @@ class StabRenderer(
         private const val TIMEOUT_US = 10_000L
         private const val FRAME_WAIT_MS = 2_500L
         private const val LAST_FRAME_WAIT_MS = 1_000L
-        private const val DEFAULT_BITRATE = 16_000_000
+        private const val DEFAULT_BITRATE = 22_000_000
         private const val EGL_RECORDABLE_ANDROID = 0x3142
 
         /** Mesh points across and down: the rolling shutter bends rows, so rows are dense enough to follow it. */

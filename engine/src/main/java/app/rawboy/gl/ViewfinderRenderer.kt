@@ -84,6 +84,8 @@ class ViewfinderRenderer(
         /** With [raw]: share of the sensor's width / height shown (the preview's aspect), as `Info.previewCropX/Y`. */
         val rawCropX: Float = 1f,
         val rawCropY: Float = 1f,
+        /** True when Camera2 streams 10-bit HLG10 BT.2020 video frames (decoded via inverse HLG OETF). */
+        val hlg10: Boolean = false,
     ) {
         val uprightWidth get() = if (rotation % 180 == 0) bufferWidth else bufferHeight
         val uprightHeight get() = if (rotation % 180 == 0) bufferHeight else bufferWidth
@@ -162,6 +164,13 @@ class ViewfinderRenderer(
 
     @Volatile
     var baseIntervalMs: Long = 300
+
+    /**
+     * While true (active video recording), skips the ~512 px RGBA32F PBO readback ([startBase]) so recording pays zero
+     * readback/FloatArray GC overhead and avoids AutoTone pumping / redundant redraws.
+     */
+    @Volatile
+    var pauseAnalysis: Boolean = false
 
     /**
      * While set: every [lumaIntervalMs], a greyscale copy of the frame at most [LUMA_MAX_DIMENSION] px on the long side
@@ -274,6 +283,7 @@ class ViewfinderRenderer(
     private val track = LumaRead()
     private val screen = Target(bytes = true)
     private val videoTurned = Target(bytes = true)
+    private val videoTurned10 = Target(tenBit = true)
     private var encoder: EncoderSurface? = null
     private var encoderFor: VideoSink? = null
     private var lastEncodedNs = Long.MIN_VALUE
@@ -314,6 +324,7 @@ class ViewfinderRenderer(
         track.reset()
         screen.reset()
         videoTurned.reset()
+        videoTurned10.reset()
         gpuTimer = null // its queries went with the old context
         // Drop lazily compiled programs bound to the previous EGL context.
         boost = null
@@ -424,6 +435,25 @@ class ViewfinderRenderer(
         val f = frame ?: return
         val p = params
         val recording = sink != null && !sink.closing
+        val k = ((turns % 4) + 4) % 4
+        val activeSink = sink?.takeIf { !it.closing && !it.flat && loupe == null }
+        val activeVideoTarget = if (activeSink?.tenBit == true) videoTurned10 else videoTurned
+
+        // While recording: non-camera requestRender() calls (e.g. UI/param updates) arrive with the same SurfaceTexture
+        // timestamp as the frame just encoded. Re-blit the already-developed target instead of re-running Pass 1,
+        // mipmaps and the heavy develop shader for a frame that will never be encoded again.
+        if (activeSink != null && p != null && !f.raw && st.timestamp == lastEncodedNs && lastEncodedNs != Long.MIN_VALUE && activeVideoTarget.texture != 0) {
+            val viewW = if (k % 2 == 1) this.viewHeight else this.viewWidth
+            val viewH = if (k % 2 == 1) this.viewWidth else this.viewHeight
+            val vk = ((activeSink.turns % 4) + 4) % 4
+            val pw = if (vk % 2 == 1) activeSink.height else activeSink.width
+            val ph = if (vk % 2 == 1) activeSink.width else activeSink.height
+            val sr = ZoomMath.fitRect(viewW, viewH, pw, ph, 0)
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+            GLES30.glViewport(0, 0, this.viewWidth, this.viewHeight)
+            ensureTurn().draw(quad!!, activeVideoTarget.texture, k, sr[2] / viewW, sr[3] / viewH, trilinear = activeVideoTarget.isMipmapped)
+            return
+        }
 
         // GPU time per stage: logs every 5 s while recording, and feeds the adaptive quality governor in live preview.
         val timer = if (p != null || recording) {
@@ -474,8 +504,9 @@ class ViewfinderRenderer(
         // Every so often the 512 px copy is read back for the auto develop. The readback is asynchronous
         // (pixel buffer + fence), collected on a later frame, so the GL thread never waits for the GPU:
         // a blocking glReadPixels here dropped a viewfinder frame three times a second.
+        // Paused while recording video ([pauseAnalysis]): avoids RGBA32F readback + FloatArray GC churn and AutoTone pumping.
         collectBase()
-        if (pending == null && now - lastBase >= baseIntervalMs) {
+        if (!pauseAnalysis && pending == null && now - lastBase >= baseIntervalMs) {
             lastBase = now
             startBase(sw, sh, frameNs)
         }
@@ -494,7 +525,6 @@ class ViewfinderRenderer(
 
         // Pass 2: develop to the screen, aspect-fit. Before the first analysis arrives (params == null), draw the
         // linearized frame directly with a fast Rec.2020 -> sRGB tone roll-off so the viewfinder is live on frame 0.
-        val k = ((turns % 4) + 4) % 4
         if (p == null) {
             val viewW = if (k % 2 == 1) this.viewHeight else this.viewWidth
             val viewH = if (k % 2 == 1) this.viewWidth else this.viewHeight
@@ -523,37 +553,43 @@ class ViewfinderRenderer(
         frameIndex = (frameIndex + 1) % GRAIN_FRAME_PERIOD
         val grainFrame = if (videoSink != null || animateGrain) frameIndex.toFloat() else 0f
 
-        // Recording a non-flat video without the loupe: run the heavy develop pass once into an offscreen target sized
-        // for 1:1 encoder pixels, then blit/turn to both the screen and the encoder (halving GPU shader work).
-        val activeSink = videoSink?.takeIf { !it.closing && !it.flat && loupe == null }
+        // Recording a non-flat video without the loupe: run the heavy develop pass once at the exact encoder crop
+        // (pw x ph, no 4:3 off-frame over-shading), submit to the encoder first, then blit to screen.
         if (activeSink != null) {
             val vk = ((activeSink.turns % 4) + 4) % 4
             val pw = if (vk % 2 == 1) activeSink.height else activeSink.width
             val ph = if (vk % 2 == 1) activeSink.width else activeSink.height
             val cover = max(pw.toFloat() / outW, ph.toFloat() / outH)
-            val devW = (outW * cover).roundToInt().coerceAtLeast(1)
-            val devH = (outH * cover).roundToInt().coerceAtLeast(1)
-            videoTurned.ensure(devW, devH, mipmapped = false)
-            videoTurned.bindForDrawing()
+            // Mipmap 4K output for the smaller screen preview so fine grain/detail doesn't shimmer; skip when thermally throttled.
+            val needMip = (pw > viewWidth * 1.5f || ph > viewHeight * 1.5f) && activeSink.screenStride <= 1
+            activeVideoTarget.ensure(pw, ph, mipmapped = needMip)
+            activeVideoTarget.bindForDrawing()
             bindDevelopTextures(p)
-            dev.bind(p, geometry, 1f, 1f, flipY = true)
+            dev.bind(p, geometry, outW * cover / pw, outH * cover / ph, flipY = true)
             dev.bindLiveCopies(p, sw, sh, tw, th * BloomTail.BANDS)
             dev.setGrainFrame(grainFrame)
             timer?.begin(GPU_DEVELOP)
             quad!!.draw()
             timer?.end()
+            drops.mark(DropLog.DEVELOP)
 
+            // Submit the encoder frame immediately before screen blit / VSync swap.
+            timer?.begin(GPU_ENCODER)
+            drawVideoFromTexture(activeSink, activeVideoTarget.texture, vk, 1f, 1f, frameNs)
+            timer?.end()
+            drops.mark(DropLog.VIDEO)
+
+            if (needMip) {
+                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, activeVideoTarget.texture)
+                GLES30.glGenerateMipmap(GLES30.GL_TEXTURE_2D)
+            }
+            val sr = ZoomMath.fitRect(viewWidth, viewHeight, pw, ph, 0)
             GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
             GLES30.glViewport(0, 0, this.viewWidth, this.viewHeight)
             timer?.begin(GPU_SCREEN)
-            ensureTurn().draw(quad!!, videoTurned.texture, k, r[2] / viewWidth, r[3] / viewHeight)
-            timer?.end()
-            drops.mark(DropLog.DEVELOP)
-            timer?.begin(GPU_ENCODER)
-            drawVideoFromTexture(activeSink, videoTurned.texture, vk, outW * cover / pw, outH * cover / ph, frameNs)
+            ensureTurn().draw(quad!!, activeVideoTarget.texture, k, sr[2] / viewWidth, sr[3] / viewHeight, trilinear = needMip)
             timer?.end()
             timer?.endFrame()
-            drops.mark(DropLog.VIDEO)
             drops.end()
             stats.frame(SystemClock.uptimeMillis() - now)
             return
@@ -773,9 +809,10 @@ class ViewfinderRenderer(
         // The picture is drawn upright at the encoder's size turned back, then turned onto the encoder's surface.
         val pw = if (k % 2 == 1) sink.height else sink.width
         val ph = if (k % 2 == 1) sink.width else sink.height
+        val target = if (sink.tenBit) videoTurned10 else videoTurned
         if (k != 0 || enc.ownContext) {
-            videoTurned.ensure(pw, ph, mipmapped = false)
-            videoTurned.bindForDrawing()
+            target.ensure(pw, ph, mipmapped = false)
+            target.bindForDrawing()
         } else {
             GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
             GLES30.glViewport(0, 0, pw, ph)
@@ -787,7 +824,7 @@ class ViewfinderRenderer(
         if (sink.flat) {
             // No look: the linear frame, exposed as the viewfinder's auto develop would, Apple Log encoded.
             ensureFlatVideo().draw(quad!!, linear.texture, pw / (outW * cover), ph / (outH * cover), p.exposure / BASE_EXPOSURE_GAIN * 2f.pow(sink.raiseEv))
-            finishVideo(sink, enc, k, pts)
+            finishVideo(sink, enc, target.texture, k, pts)
             return
         }
         val dev = ensureDevelop()
@@ -799,11 +836,11 @@ class ViewfinderRenderer(
         dev.bindLiveCopies(p, sw, sh, tw, th * BloomTail.BANDS)
         dev.setGrainFrame(grainFrame)
         quad!!.draw()
-        finishVideo(sink, enc, k, pts)
+        finishVideo(sink, enc, target.texture, k, pts)
     }
 
     /** Turns the drawn picture onto the encoder's surface (in the encoder's own context if it has one) and sends it. */
-    private fun finishVideo(sink: VideoSink, enc: EncoderSurface, k: Int, pts: Long) {
+    private fun finishVideo(sink: VideoSink, enc: EncoderSurface, texture: Int, k: Int, pts: Long) {
         if (enc.ownContext) {
             // The other context reads the texture only after this one's commands are done.
             val fence = GLES30.glFenceSync(GLES30.GL_SYNC_GPU_COMMANDS_COMPLETE, 0)
@@ -818,11 +855,11 @@ class ViewfinderRenderer(
             GLES30.glDeleteSync(fence)
             GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
             GLES30.glViewport(0, 0, sink.width, sink.height)
-            ensureTurn().draw(enc.quad!!, videoTurned.texture, k)
+            ensureTurn().draw(enc.quad!!, texture, k)
         } else if (k != 0) {
             GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
             GLES30.glViewport(0, 0, sink.width, sink.height)
-            ensureTurn().draw(quad!!, videoTurned.texture, k)
+            ensureTurn().draw(quad!!, texture, k)
         }
         enc.swapAndRestore(pts)
         if (sink.framesSent == 0) sink.firstSentAtMs = SystemClock.uptimeMillis()
@@ -1085,7 +1122,9 @@ class ViewfinderRenderer(
             if (!recording) return
             for (i in 0..STEPS) worst[i] = max(worst[i], previous[i])
             if (end - since >= 5_000_000_000L) {
-                Log.d(TAG, "%d frames, %d dropped; worst %s".format(frames, dropped, describe(worst)))
+                val summary = "%d frames, %d dropped; worst %s".format(frames, dropped, describe(worst))
+                Log.d(TAG, summary)
+                VideoDropStats.last = summary
                 frames = 0
                 dropped = 0
                 worst.fill(0L)
@@ -1153,22 +1192,29 @@ class ViewfinderRenderer(
         rawFrames?.paused = false
     }
 
-    /** A half-float colour target (RGBA8 with [bytes]); row 0 = top of the image. */
-    private class Target(private val bytes: Boolean = false, private val float32: Boolean = false) {
+    /** A half-float colour target (RGBA8 with [bytes], RGB10_A2 with [tenBit]); row 0 = top of the image. */
+    private class Target(
+        private val bytes: Boolean = false,
+        private val float32: Boolean = false,
+        private val tenBit: Boolean = false,
+    ) {
         var texture = 0
         private var framebuffer = 0
         private var width = 0
         private var height = 0
+        private var mipmapped = false
+        val isMipmapped get() = mipmapped
 
         fun reset() {
             texture = 0
             framebuffer = 0
             width = 0
             height = 0
+            mipmapped = false
         }
 
         fun ensure(w: Int, h: Int, mipmapped: Boolean) {
-            if (texture != 0 && w == width && h == height) return
+            if (texture != 0 && w == width && h == height && mipmapped == this.mipmapped) return
             if (texture == 0) {
                 texture = GlUtil.createTexture(GLES30.GL_LINEAR)
                 val ids = IntArray(1)
@@ -1177,8 +1223,9 @@ class ViewfinderRenderer(
             }
             width = w
             height = h
+            this.mipmapped = mipmapped
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texture)
-            // Storage for the whole mip chain, so the base readback can sample a box-filtered level.
+            // Storage for the whole mip chain, so the base readback or 4K preview blit can sample a filtered level.
             val levels = if (mipmapped) 32 - Integer.numberOfLeadingZeros(max(w, h)) else 1
             var lw = w
             var lh = h
@@ -1186,12 +1233,14 @@ class ViewfinderRenderer(
                 GLES30.glTexImage2D(
                     GLES30.GL_TEXTURE_2D, level,
                     when {
+                        tenBit -> GLES30.GL_RGB10_A2
                         bytes -> GLES30.GL_RGBA8
                         float32 -> GLES30.GL_RGBA32F
                         else -> GLES30.GL_RGBA16F
                     },
                     lw, lh, 0, GLES30.GL_RGBA,
                     when {
+                        tenBit -> GLES30.GL_UNSIGNED_INT_2_10_10_10_REV
                         bytes -> GLES30.GL_UNSIGNED_BYTE
                         float32 -> GLES30.GL_FLOAT
                         else -> GLES30.GL_HALF_FLOAT
@@ -1224,6 +1273,7 @@ class ViewfinderRenderer(
         private val uRotation = GLES30.glGetUniformLocation(id, "uRotation")
         private val uGamma = GLES30.glGetUniformLocation(id, "uGamma")
         private val uLinearToe = GLES30.glGetUniformLocation(id, "uLinearToe")
+        private val uHlg = GLES30.glGetUniformLocation(id, "uHlg")
         private val uScale = GLES30.glGetUniformLocation(id, "uScale")
         private val uMirror = GLES30.glGetUniformLocation(id, "uMirror")
         private val uZoom = GLES30.glGetUniformLocation(id, "uZoom")
@@ -1231,6 +1281,7 @@ class ViewfinderRenderer(
         private val uYuvToRgb = GLES30.glGetUniformLocation(id, "uYuvToRgb")
         private val uYuvOffset = GLES30.glGetUniformLocation(id, "uYuvOffset")
         private var yuvDataSpace = -1
+        private var yuvHlg = false
         private var cachedYuvMatrix: FloatArray? = null
         private var cachedYuvOffset: FloatArray? = null
 
@@ -1251,15 +1302,18 @@ class ViewfinderRenderer(
             GLES30.glUniform1f(uZoom, zoom)
             GLES30.glUniform1f(uGamma, f.gamma)
             GLES30.glUniform1f(uLinearToe, f.linearToe)
+            GLES30.glUniform1f(uHlg, if (f.hlg10) 1f else 0f)
             GLES30.glUniform1f(uScale, f.scale)
-            GLES30.glUniformMatrix3fv(uColor, 1, false, f.color ?: SRGB_TO_REC2020, 0)
+            val color = if (f.hlg10) REC2020_IDENTITY else (f.color ?: SRGB_TO_REC2020)
+            GLES30.glUniformMatrix3fv(uColor, 1, false, color, 0)
             if (yuv) {
-                if (dataSpace != yuvDataSpace || cachedYuvMatrix == null) {
+                if (dataSpace != yuvDataSpace || f.hlg10 != yuvHlg || cachedYuvMatrix == null) {
                     yuvDataSpace = dataSpace
-                    val (matrix, offset) = yuvToRgb(dataSpace)
+                    yuvHlg = f.hlg10
+                    val (matrix, offset) = yuvToRgb(dataSpace, f.hlg10)
                     cachedYuvMatrix = matrix
                     cachedYuvOffset = offset
-                    Log.d("RawBoyViewfinder", "camera data space 0x${dataSpace.toString(16)}")
+                    Log.d("RawBoyViewfinder", "camera data space 0x${dataSpace.toString(16)} hlg10=${f.hlg10}")
                 }
                 GLES30.glUniformMatrix3fv(uYuvToRgb, 1, false, cachedYuvMatrix!!, 0)
                 GLES30.glUniform3fv(uYuvOffset, 1, cachedYuvOffset!!, 0)
@@ -1268,27 +1322,39 @@ class ViewfinderRenderer(
         }
 
         /**
-         * Y'CbCr -> R'G'B' for a camera buffer: BT.601 (JFIF), the camera's encoding, full range unless the data
-         * space says limited (BT.2020 only when it says so). The data space's standard can't be trusted: the
-         * Pixel 9 Pro labels its preview sRGB (0x8810000), so the driver decoded with BT.709, but the ISP encodes
-         * BT.601; fitted against the raw, BT.601 leaves no cross-channel error, BT.709 over-saturated reds ~20%.
+         * Y'CbCr -> R'G'B' for a camera buffer: BT.601 (JFIF) for SDR, BT.2020 limited-range for 10-bit HLG10
+         * (unless the data space explicitly declares full range). The data space's standard can't be trusted for SDR:
+         * the Pixel 9 Pro labels its SDR preview sRGB (0x8810000), so the driver decoded with BT.709, but the ISP
+         * encodes BT.601; fitted against the raw, BT.601 leaves no cross-channel error.
          * Returns a GL column-major matrix and the offset to subtract first.
          */
-        private fun yuvToRgb(dataSpace: Int): Pair<FloatArray, FloatArray> {
+        private fun yuvToRgb(dataSpace: Int, hlg10: Boolean): Pair<FloatArray, FloatArray> {
             val standard = (dataSpace shr 16) and 0x3f
             val range = (dataSpace shr 27) and 0x7
-            val (kr, kb) = if (standard == 6 || standard == 7) 0.2627f to 0.0593f else 0.299f to 0.114f
+            val bt2020 = hlg10 || standard == 6 || standard == 7
+            val (kr, kb) = if (bt2020) 0.2627f to 0.0593f else 0.299f to 0.114f
             val kg = 1f - kr - kb
-            val limited = range == 2
-            val sy = if (limited) 255f / 219f else 1f
-            val sc = if (limited) 255f / 224f else 1f
+            // HLG10 P010 streams are ITU-R BT.2100 limited range (64..940 / 64..960) unless explicitly RANGE_FULL (1).
+            val limited = if (hlg10) range != 1 else range == 2
+            val sy = when {
+                !limited -> 1f
+                hlg10 -> 1023f / 876f
+                else -> 255f / 219f
+            }
+            val sc = when {
+                !limited -> 1f
+                hlg10 -> 1023f / 896f
+                else -> 255f / 224f
+            }
             // Columns: Y, Cb, Cr.
             val matrix = floatArrayOf(
                 sy, sy, sy,
                 0f, -2f * kb * (1f - kb) / kg * sc, 2f * (1f - kb) * sc,
                 2f * (1f - kr) * sc, -2f * kr * (1f - kr) / kg * sc, 0f,
             )
-            val offset = floatArrayOf(if (limited) 16f / 255f else 0f, 128f / 255f, 128f / 255f)
+            val yOff = if (!limited) 0f else if (hlg10) 64f / 1023f else 16f / 255f
+            val cOff = if (hlg10) 512f / 1023f else 128f / 255f
+            val offset = floatArrayOf(yOff, cOff, cOff)
             return matrix to offset
         }
 
@@ -1316,6 +1382,13 @@ class ViewfinderRenderer(
                 0.0433136f, 0.0113612f, 0.8955950f,
             )
 
+            /** Identity 3x3 matrix for streams already in Rec.2020 primaries (HLG10). */
+            val REC2020_IDENTITY = floatArrayOf(
+                1f, 0f, 0f,
+                0f, 1f, 0f,
+                0f, 0f, 1f,
+            )
+
             // Output row 0 (window y = 0) is the top of the upright image, as for decoded raws.
             const val VERTEX = """#version 300 es
 layout(location = 0) in vec2 aPos;
@@ -1333,12 +1406,21 @@ uniform mat4 uTexMatrix;
 uniform int uRotation; // clockwise quarter turns from buffer to upright
 uniform float uGamma;  // <= 0: sRGB curve
 uniform float uLinearToe; // > 0: the sRGB curve is a straight line from black up to this input (Frame.linearToe)
+uniform float uHlg;    // > 0.5: 10-bit ITU-R BT.2100 HLG inverse OETF
 uniform float uScale;
 uniform float uMirror; // 1: show a mirror image
 uniform float uZoom;   // digital zoom: the centre 1/uZoom of the frame
 uniform mat3 uColor;   // linear preview RGB -> Rec.2020
 in vec2 vUp;
 out vec4 fragColor;
+
+vec3 hlgDecode(vec3 e) {
+    const float a = 0.17883277, b = 0.28466892, c = 0.55991073;
+    vec3 x = clamp(e, 0.0, 1.0);
+    vec3 lo = (x * x) / 3.0;
+    vec3 hi = (exp((x - c) / a) + b) / 12.0;
+    return mix(lo, hi, step(vec3(0.5), x));
+}
 
 void main() {
     vec2 zoomed = 0.5 + (vUp - 0.5) / uZoom;
@@ -1353,12 +1435,17 @@ void main() {
     // SurfaceTexture coordinates have t = 0 at the bottom.
     vec2 st = (uTexMatrix * vec4(b.x, 1.0 - b.y, 0.0, 1.0)).xy;
     vec3 c = clamp(texture(uCamera, st).rgb, 0.0, 1.0);
-    vec3 lin = uGamma > 0.0
-        ? pow(c, vec3(uGamma))
-        : mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c));
-    if (uGamma <= 0.0 && uLinearToe > 0.0) {
-        float toeCode = 1.055 * pow(uLinearToe, 1.0 / 2.4) - 0.055;
-        lin = mix(c * (uLinearToe / toeCode), lin, step(toeCode, c));
+    vec3 lin;
+    if (uHlg > 0.5) {
+        lin = hlgDecode(c);
+    } else {
+        lin = uGamma > 0.0
+            ? pow(c, vec3(uGamma))
+            : mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c));
+        if (uGamma <= 0.0 && uLinearToe > 0.0) {
+            float toeCode = 1.055 * pow(uLinearToe, 1.0 / 2.4) - 0.055;
+            lin = mix(c * (uLinearToe / toeCode), lin, step(toeCode, c));
+        }
     }
     fragColor = vec4(uColor * lin * uScale, 1.0);
 }
@@ -1515,14 +1602,22 @@ void main() {
         private val uTurns = GLES30.glGetUniformLocation(id, "uTurns")
         private val uScale = GLES30.glGetUniformLocation(id, "uScale")
 
-        fun draw(quad: FullscreenQuad, texture: Int, turns: Int, scaleX: Float = 1f, scaleY: Float = 1f) {
+        fun draw(
+            quad: FullscreenQuad, texture: Int, turns: Int, scaleX: Float = 1f, scaleY: Float = 1f, trilinear: Boolean = false,
+        ) {
             GLES30.glUseProgram(id)
             GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texture)
+            if (trilinear) {
+                GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR_MIPMAP_LINEAR)
+            }
             GLES30.glUniform1i(uSource, 0)
             GLES30.glUniform1i(uTurns, turns)
             GLES30.glUniform2f(uScale, scaleX, scaleY)
             quad.draw()
+            if (trilinear) {
+                GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR)
+            }
         }
 
         companion object {

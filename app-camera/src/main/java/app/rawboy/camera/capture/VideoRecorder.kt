@@ -19,21 +19,24 @@ import android.os.Process
 import android.os.SystemClock
 import android.provider.MediaStore
 import android.util.Log
+import android.os.storage.StorageManager
 import app.rawboy.camera.Edition
 import app.rawboy.camera.VideoQuality
+import app.rawboy.gl.EncoderConfig
 import app.rawboy.gl.VideoSink
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.text.SimpleDateFormat
+import java.util.ArrayDeque
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.LinkedBlockingQueue
 import kotlin.math.abs
 
 /**
- * One video file: HEVC (H.264 fallback) 1080p30 from the viewfinder's encoder surface ([sink], drawn by the renderer) plus stereo AAC
- * from the microphone, muxed to MP4 in Movies/RawBoy Camera. The picture already carries the look; nothing here knows
- * about colour.
+ * One video file: HEVC Main10 / Main (H.264 fallback) 1080p or 4K at 24/30 fps from the viewfinder's encoder surface
+ * ([sink], drawn by the renderer) plus stereo AAC from the microphone, muxed to MP4 in Movies/RawBoy Camera. The
+ * picture already carries the look; nothing here knows about colour.
  *
  * Use: [create] (on a worker thread), hand [sink] to the viewfinder, [stop] (on a worker thread) when done.
  * Timestamps: video frames carry the camera's own clock (the sensor timestamps are CLOCK_BOOTTIME on the Pixel, as
@@ -51,10 +54,54 @@ class VideoRecorder private constructor(
     val sink: VideoSink,
     /** The way this recording was made (see [VideoProbe]). */
     val variant: VideoVariant,
+    /** Target frame rate (24 or 30 fps). */
+    val fps: Int,
+    /** True when encoding 10-bit HEVC Main10. */
+    val isTenBit: Boolean,
+    /** Configured video encoder bitrate in bit/s (recorded in `.motion` so post-stab keeps the same quality). */
+    val videoBitrate: Int,
     private val fault: VideoDebug.Fault?,
 ) {
     /** The microphone and its AAC encoder. */
     private class Audio(val record: AudioRecord, val codec: MediaCodec, val bufferBytes: Int)
+
+    /**
+     * Bounded pool of reusable sample buffers shared between encoder drain threads and [runMuxer]. Avoids allocating
+     * 1-4 GB of short-lived heap arrays over a 10-minute recording (and the GC pauses that follow under thermal throttling).
+     */
+    private class SamplePool {
+        private val lock = Any()
+        private val buffers = ArrayDeque<ByteBuffer>(MAX_POOLED)
+
+        fun acquire(minSize: Int): ByteBuffer {
+            synchronized(lock) {
+                val it = buffers.iterator()
+                while (it.hasNext()) {
+                    val b = it.next()
+                    if (b.capacity() >= minSize) {
+                        it.remove()
+                        b.clear()
+                        return b
+                    }
+                }
+            }
+            // Round up to 4 KB steps so similar-sized frames reuse the same buffers cleanly.
+            val cap = ((minSize + 4095) / 4096) * 4096
+            return ByteBuffer.allocate(cap)
+        }
+
+        fun release(buffer: ByteBuffer) {
+            if (buffer.capacity() > MAX_BUFFER_BYTES) return
+            synchronized(lock) {
+                if (buffers.size < MAX_POOLED) buffers.addLast(buffer)
+            }
+        }
+
+        private companion object {
+            const val MAX_POOLED = 64
+            const val MAX_BUFFER_BYTES = 4 * 1024 * 1024
+        }
+    }
 
     /** The video's time 0 on the camera clock (plus [clockOffsetNs]); for the motion data. */
     val startNs = SystemClock.elapsedRealtimeNanos()
@@ -78,6 +125,9 @@ class VideoRecorder private constructor(
         data object Stop : MuxEvent
     }
 
+    private val samplePool = SamplePool()
+    // Unbounded on purpose: an encoded sample can't be dropped (a lost HEVC frame breaks the picture until the next
+    // keyframe) and [MuxEvent.Stop] must always get in, or the writer never ends and the file isn't finalised.
     private val muxerQueue = LinkedBlockingQueue<MuxEvent>()
 
     @Volatile
@@ -159,11 +209,15 @@ class VideoRecorder private constructor(
         if (muxerFailed) return null // the writer thread is gone: don't queue samples nobody will take
         data.position(info.offset)
         data.limit(info.offset + info.size)
-        val copy = ByteBuffer.allocate(info.size)
+        val copy = samplePool.acquire(info.size)
         copy.put(data)
         copy.flip()
         val copyInfo = MediaCodec.BufferInfo().also { it.set(0, info.size, info.presentationTimeUs, info.flags) }
         return MuxEvent.Sample(isVideo, copy, copyInfo)
+    }
+
+    private fun enqueueSample(sample: MuxEvent.Sample) {
+        muxerQueue.put(sample)
     }
 
     private fun runMuxer() {
@@ -182,6 +236,7 @@ class VideoRecorder private constructor(
                             for (s in waiting) {
                                 val track = if (s.isVideo) videoTrack else audioTrack
                                 muxer.writeSampleData(track, s.data, s.info)
+                                samplePool.release(s.data)
                             }
                             waiting.clear()
                         }
@@ -190,6 +245,7 @@ class VideoRecorder private constructor(
                         if (muxerStarted) {
                             val track = if (event.isVideo) videoTrack else audioTrack
                             muxer.writeSampleData(track, event.data, event.info)
+                            samplePool.release(event.data)
                         } else {
                             waiting.add(event)
                         }
@@ -200,6 +256,9 @@ class VideoRecorder private constructor(
         } catch (e: Exception) {
             muxerFailed = true
             Log.w(TAG, "muxer write failed", e)
+        } finally {
+            for (s in waiting) samplePool.release(s.data)
+            waiting.clear()
         }
     }
 
@@ -223,7 +282,7 @@ class VideoRecorder private constructor(
                         } else null
                         videoCodec.releaseOutputBuffer(index, false)
                         if (sample != null) {
-                            muxerQueue.put(sample)
+                            enqueueSample(sample)
                             if (videoFrames == 0) Log.i(TAG, "${variant.name}: first encoded frame ${elapsedMs} ms after the start")
                             videoFrames++
                             videoBytes += sample.info.size
@@ -291,7 +350,7 @@ class VideoRecorder private constructor(
                                 copySample(isVideo = false, buffer, info)
                             } else null
                             a.codec.releaseOutputBuffer(index, false)
-                            if (sample != null) muxerQueue.put(sample)
+                            if (sample != null) enqueueSample(sample)
                             if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) return
                         }
                         else -> break
@@ -408,20 +467,41 @@ class VideoRecorder private constructor(
         private const val BYTES_PER_FRAME = 4 // 16-bit stereo
 
         /**
-         * Flat video is exposed this many EV higher than the look would be, to keep the shadows off the 8-bit floor: the
-         * camera's AE compensation takes it (real light), and the file keeps the lift in linear light before the Apple Log
-         * encode. The converter undoes it with exposure of minus this. It is written into the file name
-         * (`-flat+1.0ev`); older `-flat` files are 0 EV.
+         * 8-bit Flat video is exposed this many EV higher than the look would be, to keep the shadows off the 8-bit
+         * floor: the camera's AE compensation takes it (real light), and the file keeps the lift in linear light before
+         * the Apple Log encode. The converter undoes it with exposure of minus this (`-flat+1.0ev`). 10-bit Flat video
+         * has real 10-bit shadow latitude and records at 0 EV (`-flat`).
          */
         const val FLAT_RAISE_EV = 1.0f
         private const val AUDIO_BITRATE = 192_000
+
+        @Volatile
+        private var main10Support: Boolean? = null
+
+        /** True when the phone has a hardware HEVC Main10 encoder with surface input. Checked once. */
+        fun hardwareHevcMain10Supported(): Boolean = main10Support ?: runCatching {
+            MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.any { info ->
+                info.isEncoder && info.isHardwareAccelerated && MediaFormat.MIMETYPE_VIDEO_HEVC in info.supportedTypes && runCatching {
+                    val caps = info.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_HEVC)
+                    MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface in caps.colorFormats &&
+                        caps.profileLevels.any { it.profile == MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10 }
+                }.getOrDefault(false)
+            }
+        }.getOrDefault(false).also { main10Support = it; Log.i(TAG, "hardware HEVC Main10 supported: $it") }
+
+        /** Free allocatable bytes on primary external storage, or null when unavailable. */
+        fun availableStorageBytes(context: Context): Long? = runCatching {
+            val sm = context.getSystemService(StorageManager::class.java)
+            sm.getAllocatableBytes(StorageManager.UUID_DEFAULT)
+        }.getOrNull()
 
         /**
          * A configured encoder of [mime] (surface input; the codec called [name], else the platform's choice for the
          * type), or null when the device has none or refuses the format.
          */
         private fun videoCodecOf(
-            width: Int, height: Int, mime: String, flat: Boolean, bitrate: Int, name: String? = null, uhd: Boolean = false,
+            width: Int, height: Int, mime: String, flat: Boolean, bitrate: Int, name: String? = null,
+            fps: Int = 30, tenBit: Boolean = false,
         ): MediaCodec? {
             var codec: MediaCodec? = null
             try {
@@ -429,27 +509,28 @@ class VideoRecorder private constructor(
                 val effectiveBitrate = runCatching {
                     codec.codecInfo.getCapabilitiesForType(mime).videoCapabilities?.bitrateRange?.clamp(bitrate)
                 }.getOrNull() ?: bitrate
+                val profile = when {
+                    mime == MediaFormat.MIMETYPE_VIDEO_HEVC && tenBit -> MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10
+                    mime == MediaFormat.MIMETYPE_VIDEO_HEVC -> MediaCodecInfo.CodecProfileLevel.HEVCProfileMain
+                    else -> MediaCodecInfo.CodecProfileLevel.AVCProfileHigh
+                }
                 val format = MediaFormat.createVideoFormat(mime, width, height).apply {
                     setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
                     setInteger(MediaFormat.KEY_BIT_RATE, effectiveBitrate)
-                    setInteger(MediaFormat.KEY_FRAME_RATE, 30)
+                    setInteger(MediaFormat.KEY_FRAME_RATE, fps)
                     setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
                     setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
                     setInteger(MediaFormat.KEY_PRIORITY, 0)
                     setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
-                    // 4K: ask for the clock rate a real-time 30 fps stream needs (1080p is left as it was).
-                    if (uhd) setInteger(MediaFormat.KEY_OPERATING_RATE, 30)
-                    setInteger(
-                        MediaFormat.KEY_PROFILE,
-                        if (mime == MediaFormat.MIMETYPE_VIDEO_HEVC) MediaCodecInfo.CodecProfileLevel.HEVCProfileMain
-                        else MediaCodecInfo.CodecProfileLevel.AVCProfileHigh,
-                    )
+                    // Ask the hardware encoder for the sustained real-time clock rate at both 1080p and 4K.
+                    setInteger(MediaFormat.KEY_OPERATING_RATE, fps)
+                    setInteger(MediaFormat.KEY_PROFILE, profile)
                     if (flat) {
                         // Apple Log codes (Rec.2020 primaries). Tagged BT.709 and no transfer on purpose: a browser
                         // that sees BT.2020 converts the codes to sRGB primaries, which wrecks a log picture.
                         setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709)
                     } else {
-                        // The picture is the display-referred look: tag it as ordinary SDR BT.709 video.
+                        // The picture is the display-referred look: tag it as ordinary BT.709 video (8-bit or 10-bit).
                         setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709)
                         setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
                     }
@@ -458,10 +539,10 @@ class VideoRecorder private constructor(
                 codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
                 val mbps = String.format(Locale.US, "%.1f", effectiveBitrate / 1_000_000f)
                 val clamped = if (effectiveBitrate != bitrate) " (clamped from ${bitrate / 1_000_000} Mbps)" else ""
-                Log.i(TAG, "video encoder ${codec.name} ($mime, ${width}x$height, $mbps Mbps$clamped)")
+                Log.i(TAG, "video encoder ${codec.name} ($mime${if (tenBit) " 10-bit" else ""}, ${width}x$height@${fps}fps, $mbps Mbps$clamped)")
                 return codec
             } catch (e: Exception) {
-                Log.w(TAG, "no $mime encoder", e)
+                Log.w(TAG, "no $mime${if (tenBit) " 10-bit" else ""} encoder", e)
                 runCatching { codec?.release() }
                 return null
             }
@@ -474,21 +555,21 @@ class VideoRecorder private constructor(
         /** Short side of a full-frame (4:3) recording. */
         const val FULL_FRAME_SHORT_SIDE = 1440
 
-        /** 4K (debug spike, `video4k=1`): long and short side. See docs/video-4k30.md. */
+        /** 4K long and short side. See docs/video-4k30.md. */
         const val UHD_LONG_SIDE = 3840
         const val UHD_SHORT_SIDE = 2160
 
-        /** 4K bitrates (starting points of docs/video-4k30.md, to be checked in the spike). */
+        /** 4K bitrates tuned for baked film grain and 10-bit HEVC. */
         fun uhdBitrate(quality: VideoQuality, flat: Boolean): Int = when (quality) {
-            VideoQuality.LOW -> if (flat) 40_000_000 else 25_000_000
-            VideoQuality.OPTIMAL -> if (flat) 70_000_000 else 45_000_000
-            VideoQuality.HIGH -> if (flat) 100_000_000 else 70_000_000
+            VideoQuality.LOW -> if (flat) 45_000_000 else 30_000_000
+            VideoQuality.OPTIMAL -> if (flat) 75_000_000 else 50_000_000
+            VideoQuality.HIGH -> if (flat) 110_000_000 else 80_000_000
         }
 
         /**
          * Sets up a recording of the viewfinder turned [turns] quarter turns (odd: the phone is sideways, a landscape
          * file). [withAudio]: stereo microphone, if RECORD_AUDIO is granted (the caller checks). Throws [IOException]
-         * when the file or an encoder can't be made.
+         * when storage is full or the file/encoder can't be made.
          */
         fun create(
             context: Context,
@@ -501,7 +582,14 @@ class VideoRecorder private constructor(
             requestRender: () -> Unit = {},
             fullFrame: Boolean = false,
             uhd: Boolean = false,
+            fps: Int = 30,
+            tenBit: Boolean = false,
         ): VideoRecorder {
+            val minFree = if (uhd) ThermalLadder.START_FREE_BYTES_4K else ThermalLadder.START_FREE_BYTES_1080P
+            availableStorageBytes(context)?.let { free ->
+                if (free < minFree) throw IOException("Not enough storage space to record video")
+            }
+
             val landscape = turns % 2 != 0
             // Full frame: the whole 4:3 viewfinder (1920 x 1440), for stabilizing afterwards with the motion data.
             val long = if (uhd) UHD_LONG_SIDE else LONG_SIDE
@@ -512,41 +600,24 @@ class VideoRecorder private constructor(
             var orientationHint = 0
             val bitrate = if (uhd) uhdBitrate(quality, flat) else quality.bitrate(flat)
 
-            val resolver = context.contentResolver
-            val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-            val displayName = "VID_$stamp-${if (flat) String.format(Locale.US, "flat%+.1fev", FLAT_RAISE_EV) else Edition.JPEG_SUFFIX}.mp4"
-            val values = ContentValues().apply {
-                put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
-                put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4")
-                put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/" + Edition.FOLDER + "/")
-                put(MediaStore.MediaColumns.IS_PENDING, 1)
-            }
-            val uri = resolver.insert(MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values)
-                ?: throw IOException("Could not create the video file")
-            var descriptor: ParcelFileDescriptor? = null
-            var muxer: MediaMuxer? = null
-            var video: MediaCodec? = null
-            var surface: android.view.Surface? = null
-            var microphone: Audio? = null
-            try {
-                descriptor = resolver.openFileDescriptor(uri, "w") ?: throw IOException("Could not open the video file")
-                muxer = MediaMuxer(descriptor.fileDescriptor, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
-
-                // HEVC first: the Pixel's player stalled for seconds on this app's grainy H.264 High files (the same
-                // frames re-muxed with exact 30 fps times stalled too), while the camera's own videos play fine.
-                // H.264 stays as the fallback for a device without an HEVC encoder.
-                video = (if (uhd) {
-                    // 4K: hardware only (never the software encoder). A portrait size some encoders refuse (they cap
-                    // width and height separately) is recorded landscape with a rotation the players apply instead:
-                    // the picture is drawn one quarter turn less, the file says turn 90 degrees.
+            var actualTenBit = tenBit && !variant.softwareAvc && debug?.forceAvc != true && hardwareHevcMain10Supported()
+            // Configure the video encoder before creating the MediaStore entry so we know actualTenBit (flat naming)
+            // and never leave empty entries when an encoder refuses.
+            val video: MediaCodec = try {
+                // HEVC first: the Pixel's player stalled for seconds on this app's grainy H.264 High files, while HEVC
+                // plays smoothly. H.264 stays as the fallback for a device without an HEVC encoder.
+                (if (uhd) {
                     if (variant.softwareAvc) throw NoEncoderException("No 4K with the software encoder")
-                    val mimes = if (debug?.forceAvc == true) listOf(MediaFormat.MIMETYPE_VIDEO_AVC)
-                    else listOf(MediaFormat.MIMETYPE_VIDEO_HEVC, MediaFormat.MIMETYPE_VIDEO_AVC)
+                    val tries = buildList {
+                        if (actualTenBit) add(MediaFormat.MIMETYPE_VIDEO_HEVC to true)
+                        if (debug?.forceAvc != true) add(MediaFormat.MIMETYPE_VIDEO_HEVC to false)
+                        add(MediaFormat.MIMETYPE_VIDEO_AVC to false)
+                    }
                     var chosen: MediaCodec? = null
-                    for (mime in mimes) {
-                        chosen = videoCodecOf(width, height, mime, flat, bitrate, uhd = true)
+                    for ((mime, tb) in tries) {
+                        chosen = videoCodecOf(width, height, mime, flat, bitrate, fps = fps, tenBit = tb)
                         if (chosen == null && !landscape) {
-                            chosen = videoCodecOf(height, width, mime, flat, bitrate, uhd = true)
+                            chosen = videoCodecOf(height, width, mime, flat, bitrate, fps = fps, tenBit = tb)
                             if (chosen != null) {
                                 Log.i(TAG, "4K: portrait ${width}x$height refused by the $mime encoder; landscape + rotation 90")
                                 val w = width
@@ -556,17 +627,62 @@ class VideoRecorder private constructor(
                                 orientationHint = 90
                             }
                         }
-                        if (chosen != null) break
+                        if (chosen != null) {
+                            actualTenBit = tb
+                            break
+                        }
                     }
                     chosen
                 } else when {
-                    variant.softwareAvc -> softwareAvcName(width, height)?.let { videoCodecOf(width, height, MediaFormat.MIMETYPE_VIDEO_AVC, flat, bitrate, it) }
-                    debug?.forceAvc == true -> videoCodecOf(width, height, MediaFormat.MIMETYPE_VIDEO_AVC, flat, bitrate)
-                    else -> videoCodecOf(width, height, MediaFormat.MIMETYPE_VIDEO_HEVC, flat, bitrate)
-                        ?: videoCodecOf(width, height, MediaFormat.MIMETYPE_VIDEO_AVC, flat, bitrate)
+                    variant.softwareAvc -> {
+                        actualTenBit = false
+                        softwareAvcName(width, height)?.let { videoCodecOf(width, height, MediaFormat.MIMETYPE_VIDEO_AVC, flat, bitrate, it, fps = fps) }
+                    }
+                    debug?.forceAvc == true -> {
+                        actualTenBit = false
+                        videoCodecOf(width, height, MediaFormat.MIMETYPE_VIDEO_AVC, flat, bitrate, fps = fps)
+                    }
+                    else -> {
+                        val hevc10 = if (actualTenBit) videoCodecOf(width, height, MediaFormat.MIMETYPE_VIDEO_HEVC, flat, bitrate, fps = fps, tenBit = true) else null
+                        if (hevc10 != null) {
+                            actualTenBit = true
+                            hevc10
+                        } else {
+                            actualTenBit = false
+                            videoCodecOf(width, height, MediaFormat.MIMETYPE_VIDEO_HEVC, flat, bitrate, fps = fps, tenBit = false)
+                                ?: videoCodecOf(width, height, MediaFormat.MIMETYPE_VIDEO_AVC, flat, bitrate, fps = fps, tenBit = false)
+                        }
+                    }
                 }) ?: throw NoEncoderException(
                     if (uhd) "No 4K encoder" else if (variant.softwareAvc) "No software H.264 encoder" else "No video encoder",
                 )
+            } catch (e: Exception) {
+                throw if (e is IOException) e else NoEncoderException(e.message ?: "Could not start the recording", e)
+            }
+
+            val raiseEv = if (flat && !actualTenBit) FLAT_RAISE_EV else 0f
+            val resolver = context.contentResolver
+            val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+            val flatTag = if (raiseEv > 0f) String.format(Locale.US, "flat%+.1fev", raiseEv) else "flat"
+            val displayName = "VID_$stamp-${if (flat) flatTag else Edition.JPEG_SUFFIX}.mp4"
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
+                put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4")
+                put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/" + Edition.FOLDER + "/")
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
+            }
+            val uri = resolver.insert(MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values)
+                ?: run {
+                    runCatching { video.release() }
+                    throw IOException("Could not create the video file")
+                }
+            var descriptor: ParcelFileDescriptor? = null
+            var muxer: MediaMuxer? = null
+            var surface: android.view.Surface? = null
+            var microphone: Audio? = null
+            try {
+                descriptor = resolver.openFileDescriptor(uri, "w") ?: throw IOException("Could not open the video file")
+                muxer = MediaMuxer(descriptor.fileDescriptor, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
                 if (orientationHint != 0) muxer.setOrientationHint(orientationHint)
                 surface = video.createInputSurface()
 
@@ -580,19 +696,23 @@ class VideoRecorder private constructor(
                     height = height,
                     turns = sinkTurns,
                     flat = flat,
-                    raiseEv = FLAT_RAISE_EV,
-                    encoderConfigs = variant.encoderConfigs,
+                    raiseEv = raiseEv,
+                    encoderConfigs = if (actualTenBit) EncoderConfig.TEN_BIT_ORDER else variant.encoderConfigs,
+                    tenBit = actualTenBit,
                     presentationNs = { recorder.presentationNs(it) },
                     requestRender = requestRender,
                 )
                 val fault = debug?.fault?.takeIf { it.variant == null || it.variant == variant }
-                recorder = VideoRecorder(resolver, uri, displayName, descriptor, muxer, video, microphone, sink, variant, fault)
+                recorder = VideoRecorder(
+                    resolver, uri, displayName, descriptor, muxer, video, microphone, sink, variant,
+                    fps = fps, isTenBit = actualTenBit, videoBitrate = bitrate, fault = fault,
+                )
                 recorder.begin()
                 return recorder
             } catch (e: Exception) {
                 runCatching { microphone?.record?.release() }
                 runCatching { microphone?.codec?.release() }
-                runCatching { video?.release() }
+                runCatching { video.release() }
                 runCatching { surface?.release() }
                 runCatching { muxer?.release() }
                 runCatching { descriptor?.close() }

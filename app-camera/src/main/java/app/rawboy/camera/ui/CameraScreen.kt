@@ -185,7 +185,9 @@ import app.rawboy.color.BwFilter
 import app.rawboy.camera.BurstMode
 import app.rawboy.camera.DepthSource
 import app.rawboy.camera.depth.DepthCalibrationActivity
+import app.rawboy.camera.VideoFps
 import app.rawboy.camera.VideoQuality
+import app.rawboy.camera.VideoStabilizationMode
 import app.rawboy.camera.CameraSettings
 import app.rawboy.camera.CameraStatus
 import app.rawboy.camera.CameraViewModel
@@ -240,6 +242,8 @@ fun CameraScreen(
     val videoMode by vm.videoMode.collectAsStateWithLifecycle()
     val recordingMs by vm.recordingMs.collectAsStateWithLifecycle()
     val videoSink by vm.videoSink.collectAsStateWithLifecycle()
+    val video16x9Stream by vm.video16x9Stream.collectAsStateWithLifecycle()
+    val thermalWarning by vm.thermalWarning.collectAsStateWithLifecycle()
     val recordableViewfinder by vm.recordableViewfinder.collectAsStateWithLifecycle()
     val street by vm.streetActive.collectAsStateWithLifecycle()
     val canSnapFocus by vm.canSnapFocus.collectAsStateWithLifecycle()
@@ -517,6 +521,7 @@ fun CameraScreen(
                         fastMono = shown.monoMode,
                         eglConfig = if (recordableViewfinder) ViewfinderEglConfig.RECORDABLE_RGBA8888 else null,
                         paused = showSettings,
+                        pauseAnalysis = recordingMs != null,
                         holdQuality = pending > 0 || recordingMs != null,
                     )
                     // The self-timer's countdown, big and upright over the picture.
@@ -534,9 +539,8 @@ fun CameraScreen(
                             modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(16.dp),
                         )
                     }
-                    // Video is a 16:9 (or 9:16) slice of the 4:3 viewfinder: shade what the file will not have.
-                    // With motion data (experimental) the whole 4:3 frame is recorded: nothing to shade.
-                    if (videoMode && !shown.videoMotionData) VideoFrameMask(if (turns % 2 == 1) 16f / 9f else 9f / 16f)
+                    // Shade what a 16:9 clip will crop off only when the camera streams 4:3 without motion data.
+                    if (videoMode && !video16x9Stream && !shown.videoMotionData) VideoFrameMask(if (turns % 2 == 1) 16f / 9f else 9f / 16f)
                     // Taps, swipes, the focus handle, ring and loupe work in the upright picture's coordinates, turned with it.
                     Box(
                         Modifier
@@ -771,6 +775,21 @@ fun CameraScreen(
                             modifier = Modifier
                                 .align(Alignment.TopCenter)
                                 .padding(top = 8.dp, start = 12.dp, end = 12.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(Color(0xCC000000))
+                                .padding(horizontal = 12.dp, vertical = 5.dp),
+                        )
+                    }
+                    thermalWarning?.let { warning ->
+                        Text(
+                            warning,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = EXPERIMENTAL_ORANGE,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .padding(top = if (!landscape && statusText.isNotEmpty()) 40.dp else 8.dp, start = 12.dp, end = 12.dp)
                                 .clip(RoundedCornerShape(16.dp))
                                 .background(Color(0xCC000000))
                                 .padding(horizontal = 12.dp, vertical = 5.dp),
@@ -1834,6 +1853,9 @@ private fun SettingsContent(settings: CameraSettings, vm: CameraViewModel, recor
     val hardwareDepth by vm.hardwareDepthAvailable.collectAsState()
     val dualPixel by vm.dualPixelAvailable.collectAsState()
     val video4k by vm.video4kAvailable.collectAsState()
+    val videoTenBit by vm.videoTenBitAvailable.collectAsState()
+    val video24fps by vm.video24fpsAvailable.collectAsState()
+    val videoPreviewStab by vm.videoPreviewStabAvailable.collectAsState()
     val street by vm.streetActive.collectAsState()
     val focusCalibrated by vm.focusCalibrated.collectAsState()
     val powerLaunchLenses by vm.powerLaunchLenses.collectAsState()
@@ -2165,13 +2187,37 @@ private fun SettingsContent(settings: CameraSettings, vm: CameraViewModel, recor
             SettingsSection("Video")
             SettingChoice(
                 title = "Video quality",
-                subtitle = "Higher quality uses more storage (1080p at 30 fps)",
+                subtitle = if (settings.video4k && video4k && !settings.videoMotionData) {
+                    "Higher quality uses more storage (4K: 30 / 50 / 80 Mbit/s)"
+                } else {
+                    "Higher quality uses more storage (1080p: 12 / 22 / 35 Mbit/s)"
+                },
                 options = VideoQuality.entries,
                 selected = settings.videoQuality,
                 label = { it.label },
                 onSelect = vm::setVideoQuality,
                 enabled = !recording,
             )
+            if (video24fps) {
+                SettingChoice(
+                    title = "Frame rate",
+                    subtitle = "24 fps for a cinema look; 30 fps for smoother motion",
+                    options = VideoFps.entries,
+                    selected = settings.videoFps,
+                    label = { it.label },
+                    onSelect = vm::setVideoFps,
+                    enabled = !recording,
+                )
+            }
+            if (videoTenBit) {
+                SettingSwitch(
+                    title = "10-bit video",
+                    subtitle = "HLG10 capture and 10-bit HEVC for wider dynamic range and smoother gradients",
+                    checked = settings.videoTenBit,
+                    enabled = !recording,
+                    onChange = vm::setVideoTenBit,
+                )
+            }
             SettingSwitch(
                 title = "Flat video for grading",
                 subtitle = "No look: Apple Log, to grade on the web video page",
@@ -2179,11 +2225,27 @@ private fun SettingsContent(settings: CameraSettings, vm: CameraViewModel, recor
                 enabled = !recording,
                 onChange = vm::setFlatVideo,
             )
-            SettingSwitch(
-                title = "Optical stabilization",
-                subtitle = "The lens's own; no crop, gentler than software",
-                checked = settings.videoStabilization,
-                onChange = vm::setVideoStabilization,
+            val stabOptions = if (videoPreviewStab) {
+                VideoStabilizationMode.entries
+            } else {
+                listOf(VideoStabilizationMode.OFF, VideoStabilizationMode.OPTICAL)
+            }
+            SettingChoice(
+                title = "Video stabilization",
+                subtitle = if (videoPreviewStab) {
+                    "Standard: optical + electronic; Optical: lens only, no crop"
+                } else {
+                    "Optical: the lens's own, no crop; Off: tripod or gimbal"
+                },
+                options = stabOptions,
+                selected = if (!videoPreviewStab && settings.videoStabilizationMode == VideoStabilizationMode.STANDARD) {
+                    VideoStabilizationMode.OPTICAL
+                } else {
+                    settings.videoStabilizationMode
+                },
+                label = { it.label },
+                onSelect = vm::setVideoStabilization,
+                enabled = !recording,
             )
 
             SettingsSection("Viewfinder")
@@ -2267,7 +2329,7 @@ private fun SettingsContent(settings: CameraSettings, vm: CameraViewModel, recor
             if (video4k) {
                 SettingSwitch(
                     title = "4K video",
-                    subtitle = "3840 × 2160 at 30 fps; no RAW meanwhile; with motion data videos stay 1080p",
+                    subtitle = "3840 × 2160; no RAW meanwhile; with motion data videos stay 1080p",
                     checked = settings.video4k,
                     enabled = !recording,
                     accent = EXPERIMENTAL_ORANGE,
@@ -2285,12 +2347,23 @@ private fun SettingsContent(settings: CameraSettings, vm: CameraViewModel, recor
             if (settings.videoMotionData) {
                 SettingSwitch(
                     title = "Stabilize after recording",
-                    subtitle = "Saves a steadied copy (70% crop) beside each video",
+                    subtitle = "Saves a steadied 16:9 copy (uses the 4:3 vertical margin) beside each video",
                     checked = settings.videoStabilizeAfter,
                     accent = EXPERIMENTAL_ORANGE,
                     onChange = vm::setVideoStabilizeAfter,
                     indent = true,
                 )
+                if (settings.videoStabilizeAfter) {
+                    SettingSwitch(
+                        title = "Horizon lock",
+                        subtitle = "Levels sideways camera tilt using the accelerometer during stabilization",
+                        checked = settings.videoHorizonLock,
+                        enabled = !recording,
+                        accent = EXPERIMENTAL_ORANGE,
+                        onChange = vm::setVideoHorizonLock,
+                        indent = true,
+                    )
+                }
             }
             // Every lens can save one: the AI estimate needs no depth stream. Sources the active lens lacks aren't listed.
             SettingSwitch(
@@ -3393,6 +3466,7 @@ private fun LiveViewfinder(
     fastMono: Boolean,
     eglConfig: ViewfinderEglConfig?,
     paused: Boolean,
+    pauseAnalysis: Boolean,
     holdQuality: Boolean,
 ) {
     val frame by vm.frame.collectAsStateWithLifecycle()
@@ -3414,6 +3488,7 @@ private fun LiveViewfinder(
         fastMono = fastMono,
         eglConfig = eglConfig,
         paused = paused,
+        pauseAnalysis = pauseAnalysis,
         holdQuality = holdQuality,
         onQualityChange = vm::onViewfinderQuality,
     )

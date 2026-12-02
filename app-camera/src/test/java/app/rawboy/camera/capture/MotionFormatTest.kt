@@ -105,4 +105,23 @@ class MotionFormatTest {
         assertNotNull(w.failed)
         w.gyro(3L, 0f, 0f, 0f, 0f, 0f, 0f) // ignored, no throw
     }
+
+    @Test
+    fun asyncWriterAndStreamingReadRoundTrip() {
+        val out = ByteArrayOutputStream()
+        MotionWriter(out, """{"format":"rawboy-motion","lens":{"label":"W"}}""", async = true).apply {
+            for (i in 0 until 200) gyro(1_000_000_000L + i * 2_500_000L, i * 0.005f, 0.01f, -0.02f, 0.001f, 0f, 0f)
+            accel(1_000_000_000L, 0.2f, 9.79f, 0.1f)
+            frame(frame(1_010_000_000L, 4))
+            encoded(1_010_000_000L, 0L)
+            end(2_000_000_000L, 1_005_000_000L, 0L)
+        }.close()
+        val d = MotionData.read(java.io.ByteArrayInputStream(out.toByteArray()))
+        assertEquals(200, d.gyroT.size)
+        assertEquals(1, d.accelT.size)
+        assertEquals(1, d.frames.size)
+        assertEquals(4, d.frames[0].oisT.size)
+        assertArrayEquals(longArrayOf(1_010_000_000L, 0L), d.encoded)
+        assertArrayEquals(longArrayOf(2_000_000_000L, 1_005_000_000L, 0L), d.ended)
+    }
 }

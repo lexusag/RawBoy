@@ -259,22 +259,42 @@ internal val UKRAINIAN: Map<String, String> = mapOf(
         "Відео",
     "Video quality" to
         "Якість відео",
-    "Higher quality uses more storage (1080p at 30 fps)" to
-        "Вища якість займає більше місця (1080p, 30 к/с)",
+    "Higher quality uses more storage (1080p: 12 / 22 / 35 Mbit/s)" to
+        "Вища якість займає більше місця (1080p: 12 / 22 / 35 Мбіт/с)",
+    "Higher quality uses more storage (4K: 30 / 50 / 80 Mbit/s)" to
+        "Вища якість займає більше місця (4K: 30 / 50 / 80 Мбіт/с)",
     "Low" to
         "Низька",
     "Optimal" to
         "Оптимальна",
     "High" to
         "Висока",
+    "Frame rate" to
+        "Частота кадрів",
+    "24 fps for a cinema look; 30 fps for smoother motion" to
+        "24 к/с для кінематографічного вигляду; 30 к/с для плавнішого руху",
+    "30 fps" to
+        "30 к/с",
+    "24 fps" to
+        "24 к/с",
+    "10-bit video" to
+        "10-бітне відео",
+    "HLG10 capture and 10-bit HEVC for wider dynamic range and smoother gradients" to
+        "Захоплення HLG10 і 10-бітний HEVC для ширшого динамічного діапазону й плавніших градієнтів",
     "Flat video for grading" to
         "Пласке відео для кольорокорекції",
     "No look: Apple Log, to grade on the web video page" to
         "Без стилю: Apple Log, для кольорокорекції на веб-сторінці відео",
-    "Optical stabilization" to
-        "Оптична стабілізація",
-    "The lens's own; no crop, gentler than software" to
-        "Стабілізація об’єктива; без обрізання, м’якша за програмну",
+    "Video stabilization" to
+        "Стабілізація відео",
+    "Standard: optical + electronic; Optical: lens only, no crop" to
+        "Стандартна: оптична + електронна; Оптична: лише об’єктив, без обрізання",
+    "Optical: the lens's own, no crop; Off: tripod or gimbal" to
+        "Оптична: лише стабілізатор об’єктива, без обрізання; Вимк.: штатив або стабілізатор",
+    "Optical" to
+        "Оптична",
+    "Standard" to
+        "Стандартна",
     "Viewfinder" to
         "Видошукач",
     "Zoom buttons" to
@@ -330,8 +350,8 @@ internal val UKRAINIAN: Map<String, String> = mapOf(
     "Average (water)" to
         "Усереднення (вода)",
     "4K video" to "Відео 4K",
-    "3840 × 2160 at 30 fps; no RAW meanwhile; with motion data videos stay 1080p" to
-        "3840 × 2160, 30 кадр/с; RAW тим часом недоступний; з даними руху відео лишається 1080p",
+    "3840 × 2160; no RAW meanwhile; with motion data videos stay 1080p" to
+        "3840 × 2160; RAW тим часом недоступний; з даними руху відео лишається 1080p",
     "Save motion data with videos" to
         "Зберігати дані руху з відео",
     "Whole 4:3 frame + a gyro file, to stabilize later" to
@@ -346,8 +366,12 @@ internal val UKRAINIAN: Map<String, String> = mapOf(
         "Будує видошукач із сирих даних сенсора, як і фото (прототип)",
     "Stabilize after recording" to
         "Стабілізувати після запису",
-    "Saves a steadied copy (70% crop) beside each video" to
-        "Зберігає поруч стабілізовану копію (обрізання 70%)",
+    "Saves a steadied 16:9 copy (uses the 4:3 vertical margin) beside each video" to
+        "Зберігає поруч стабілізовану копію 16:9 (використовує вертикальний запас 4:3)",
+    "Horizon lock" to
+        "Фіксація горизонту",
+    "Levels sideways camera tilt using the accelerometer during stabilization" to
+        "Вирівнює бічний нахил камери за акселерометром під час стабілізації",
     "Save depth map in DNG" to
         "Зберігати карту глибини в DNG",
     "For portrait blur in RawBoy Pro" to
@@ -528,8 +552,8 @@ internal val UKRAINIAN: Map<String, String> = mapOf(
         "AE/WB ФІКС. (угорі ліворуч)",
     "Holds the current exposure and white balance in both photo and video modes, independently of focus lock. Tap AE/WB LOCK ✕ or switch lenses to release it." to
         "Утримує поточну експозицію та баланс білого у фото- і відеорежимі, незалежно від фіксації фокусу. Торкніться AE/WB ФІКС. ✕ або змініть об’єктив, щоб зняти.",
-    "The PHOTO and VIDEO pill above the shutter, or swipe sideways on the shutter area (left for video). Switches to video: the shutter becomes a red record button and the picture is recorded with the look on it, 1080p at 30 fps with stereo sound, into Movies/RawBoy Camera. The darkened bands show what a 16:9 video leaves out of the viewfinder. Lens and camera can't change while recording; leaving the app stops it. AE/WB LOCK (top left) holds the exposure and white balance and a tap on the picture locks focus, each on its own. Settings › Video quality picks Low, Optimal or High. Settings › Flat video for grading records the picture without the look, to grade later. Settings › Optical video stabilization uses the lens stabilizer only. The first recordings on a phone may start a moment later while the camera finds a way to record on it; on some phones the viewfinder then restarts once and asks to press record again." to
-        "Перемикач ФОТО і ВІДЕО над затвором або проведіть убік по області затвора (ліворуч — відео). Перемикає на відео: затвор стає червоною кнопкою запису, а картинка записується зі стилем, 1080p, 30 к/с, зі стереозвуком, у Movies/RawBoy Camera. Затемнені смуги показують, що відео 16:9 прибирає з видошукача. Під час запису не можна змінити об’єктив і камеру; вихід із застосунку зупиняє запис. AE/WB ФІКС. (угорі ліворуч) утримує експозицію та баланс білого, а дотик до картинки фіксує фокус, кожне окремо. Налаштування › Якість відео: низька, оптимальна або висока. Налаштування › Пласке відео для кольорокорекції записує без стилю, щоб обробити пізніше. Налаштування › Оптична стабілізація використовує лише стабілізатор об’єктива. Перші записи на телефоні можуть починатися із затримкою, поки камера шукає спосіб запису; на деяких телефонах видошукач один раз перезапускається і просить знову натиснути запис.",
+    "The PHOTO and VIDEO pill above the shutter, or swipe sideways on the shutter area (left for video). Switches to video: the shutter becomes a red record button and the picture is recorded with the look on it, 1080p (or 4K in Experimental) at 24 or 30 fps with stereo sound, into Movies/RawBoy Camera. Where supported, 10-bit HLG10 capture and 10-bit HEVC preserve wider dynamic range and cleaner gradients, and Exposure drives the camera's hardware AE directly without auto-exposure pumping. Lens and camera can't change while recording; leaving the app stops it. AE/WB LOCK (top left) holds the exposure and white balance and a tap on the picture locks focus, each on its own. Settings › Video quality picks Low, Optimal or High. Settings › Flat video for grading records Apple Log without the look, to grade later. Settings › Video stabilization chooses Standard (hardware optical + electronic), Optical (lens only, no crop) or Off. On long takes the screen dims and preview throttles if the phone warms up, and stops cleanly before overheating or filling storage. The first recordings on a phone may start a moment later while the camera finds a way to record on it; on some phones the viewfinder then restarts once and asks to press record again." to
+        "Перемикач ФОТО і ВІДЕО над затвором або проведіть убік по області затвора (ліворуч — відео). Перемикає на відео: затвор стає червоною кнопкою запису, а картинка записується зі стилем, 1080p (або 4K в Експериментальному) з частотою 24 або 30 к/с зі стереозвуком, у Movies/RawBoy Camera. Де підтримується, захоплення 10-біт HLG10 і 10-біт HEVC зберігають ширший динамічний діапазон і плавніші градієнти, а Експозиція керує апаратною AE камери напряму без стрибків автоекспозиції. Під час запису не можна змінити об’єктив і камеру; вихід із застосунку зупиняє запис. AE/WB ФІКС. (угорі ліворуч) утримує експозицію та баланс білого, а дотик до картинки фіксує фокус, кожне окремо. Налаштування › Якість відео: низька, оптимальна або висока. Налаштування › Пласке відео для кольорокорекції записує Apple Log без стилю, щоб обробити пізніше. Налаштування › Стабілізація відео обирає Стандартну (апаратна оптична + електронна), Оптичну (лише об’єктив, без обрізання) або Вимк. Під час довгих записів екран приглушується, а прев’ю зменшує частоту при нагріві, і запис акуратно зупиняється перед перегрівом чи заповненням пам’яті. Перші записи на телефоні можуть починатися із затримкою, поки камера шукає спосіб запису; на деяких телефонах видошукач один раз перезапускається і просить знову натиснути запис.",
     "RAW" to
         "RAW",
     "Save raw DNG only by default (lit), with a processed JPEG preview embedded inside the DNG (3000 px at quality 85 by default; 12 MP or Pure RAW in Settings). Enable Settings › Also save JPEG to save a standalone JPEG alongside the DNG. Struck through: JPEG only." to
@@ -552,6 +576,16 @@ internal val UKRAINIAN: Map<String, String> = mapOf(
         "Зберігати як HEIC (лише на телефонах з апаратним кодувальником HEIC: приблизно вдвічі менше за JPEG), Якість JPEG, Сила стилю, Менші фото, 50 Мп / 48 Мп (повна роздільність сенсора на об’єктивах, що її мають; один кадр, зберігається довше), Об’єднувати 8 кадрів (Увімк., Авто або Вимк.; кожен знімок об’єднує серію raw: менше шуму; тримайте міцно), Геотег (зберігає, де зроблено фото; просить доступ до геолокації під час вмикання), Карта підсилення HDR (JPEG Ultra HDR: ширший діапазон світлих тонів на HDR-екранах, типово вимкнено), Рамки (типово вимкнено; штамп дати у форматі ДД ММ 'РР / 'РР ММ ДД / ММ ДД 'РР або плівкова рамка Pentax 645 із сьогоднішнім № кадру, режимом, витримкою, діафрагмою, EV, замірем і фокусною відстанню; в режимі Ч/Б обидві чорно-білі), Зерно (типово ввімкнено), QR-коди (типово ввімкнено), Сітка (сітка 3 × 3 на видошукачі, типово вимкнено), Рівень (лінія, що жовтіє, коли телефон рівно, типово вимкнено), Гістограма (живі рівні червоного, зеленого й синього в куті видошукача), Пам’ятати камеру й налаштування, Скинути налаштування (зберігає калібрування камери), профіль телефону (ближче до кінця: виявлений чип і модель та чи має камера підібрані для нього числа, чи нейтральний профіль для непротестованого телефону), Надіслати звіт про пристрій (текстовий файл про камери, GPU і відеокодери телефону для налаштування камери; надсилається лише туди, куди ви його відправите), Зібрати дані для налаштування (зберігає невеликі копії видошукача й фото для наступних 10 знімків разом із журналом камери; «Надіслати дані» відправляє їх разом зі звітом про пристрій одним файлом, «Видалити» стирає їх) і ліцензії.",
     "No microphone access: videos will have no sound" to
         "Немає доступу до мікрофона: відео буде без звуку",
+    "Not enough storage space to record video" to
+        "Недостатньо вільного місця для запису відео",
+    "Phone is hot" to
+        "Телефон нагрівся",
+    "Phone is too hot: recording stopped" to
+        "Телефон перегрівся: запис зупинено",
+    "Low battery: recording stopped" to
+        "Низький заряд батареї: запис зупинено",
+    "Storage full: recording stopped" to
+        "Пам’ять заповнена: запис зупинено",
     "Could not start recording: %s" to
         "Не вдалося почати запис: %s",
     "Video is set up for this phone: the viewfinder restarts once. Press record again" to

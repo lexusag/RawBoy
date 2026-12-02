@@ -107,4 +107,103 @@ class StabPlanTest {
         assertEquals(0.69, StabPlan.sigmaSeconds(2760.0, 1920), 0.01)
         assertEquals(StabPlan.MAX_SIGMA_S, StabPlan.sigmaSeconds(6100.0, 1920), 1e-9)
     }
+
+    @Test
+    fun fourByThreeToSixteenByNinePreservesSquarePixelsAndVerticalMargin() {
+        // 1920x1440 (4:3) landscape -> 1920x1080 (16:9) at crop 0.88:
+        // horizontal span = 0.88 of 1920, vertical span = 0.88 * (1080 / 1440) = 0.66 of 1440 (34% vertical margin).
+        val inp = StabInput(1920, 1440, 3, 90, false, 4080, "W", outWidth = 1920, outHeight = 1080)
+        val plan = StabPlan.make(inp, data(60), 0.88)!!
+        assertEquals(1920, plan.outWidth)
+        assertEquals(1080, plan.outHeight)
+        val g = plan.warp(30, 3, 3)
+        // Top-left (0,0) and bottom-right (2,2):
+        assertEquals(0.06, g[0].toDouble(), 1e-3)
+        assertEquals(0.17, g[1].toDouble(), 1e-3)
+        assertEquals(0.94, g[16].toDouble(), 1e-3)
+        assertEquals(0.83, g[17].toDouble(), 1e-3)
+    }
+
+    @Test
+    fun gyroDriftIsSubtractedWhenPresent() {
+        // Constant 0.1 rad/s gyro reading with identical 0.1 rad/s estimated drift = stationary camera.
+        val t0 = 1_000_000_000L
+        val frames = 60
+        val gyroT = LongArray(((frames + 4) * frameNs / 2_500_000L).toInt()) { t0 - 2 * frameNs + it * 2_500_000L }
+        val gyro = FloatArray(gyroT.size * 6)
+        for (i in gyroT.indices) {
+            gyro[i * 6] = 0.1f; gyro[i * 6 + 1] = -0.05f; gyro[i * 6 + 2] = 0.08f
+            gyro[i * 6 + 3] = 0.1f; gyro[i * 6 + 4] = -0.05f; gyro[i * 6 + 5] = 0.08f
+        }
+        val list = (0 until frames).map { i ->
+            MotionFrame(
+                t0 + i * frameNs, 10_000_000L, frameNs, 20_000_000L, 0f, 6.9f, 0, "",
+                intArrayOf(-1, -1, -1, -1), floatArrayOf(2844f, 2844f, 2040f, 1536f, 0f),
+                LongArray(0), FloatArray(0), FloatArray(0),
+            )
+        }
+        val encoded = list.flatMap { listOf(it.t, it.t - t0) }.toLongArray()
+        val d = MotionData(1, "{}", gyroT, gyro, LongArray(0), FloatArray(0), list, encoded, null)
+        val plan = StabPlan.make(input(1920, 1440, 3), d, 0.7)!!
+        assertEquals(0.0, plan.eased, 1e-6)
+        val g = plan.warp(30, 3, 3)
+        assertEquals(0.5, g[8].toDouble(), 1e-3)
+        assertEquals(0.5, g[9].toDouble(), 1e-3)
+    }
+
+    @Test
+    fun brownConradyDistortionRoundTrip() {
+        val k1 = -0.08; val k2 = 0.02; val k3 = -0.005; val p1 = 0.001; val p2 = -0.0015
+        val distorted = DoubleArray(2)
+        val recovered = DoubleArray(2)
+        for ((x, y) in listOf(0.0 to 0.0, 0.25 to -0.18, -0.35 to 0.22, 0.4 to 0.3)) {
+            StabPlan.distort(x, y, k1, k2, k3, p1, p2, distorted)
+            StabPlan.undistort(distorted[0], distorted[1], k1, k2, k3, p1, p2, recovered)
+            assertEquals("x=$x", x, recovered[0], 1e-6)
+            assertEquals("y=$y", y, recovered[1], 1e-6)
+        }
+    }
+
+    @Test
+    fun horizonLockLevelsConstantTiltWithinCrop() {
+        val t0 = 1_000_000_000L
+        val frames = 60
+        val gyroT = LongArray(((frames + 4) * frameNs / 2_500_000L).toInt()) { t0 - 2 * frameNs + it * 2_500_000L }
+        val gyro = FloatArray(gyroT.size * 6)
+        // Phone held portrait (turns = 0, sensorOrientation = 90) tilted 4 deg sideways.
+        val tiltRad = 4.0 * PI / 180.0
+        val gx = (9.81 * kotlin.math.sin(tiltRad)).toFloat()
+        val gy = (9.81 * kotlin.math.cos(tiltRad)).toFloat()
+        val accelT = LongArray(frames * 2) { t0 + it * (frameNs / 2) }
+        val accel = FloatArray(accelT.size * 3)
+        for (i in accelT.indices) {
+            accel[i * 3] = gx; accel[i * 3 + 1] = gy; accel[i * 3 + 2] = 0f
+        }
+        val list = (0 until frames).map { i ->
+            MotionFrame(
+                t0 + i * frameNs, 10_000_000L, frameNs, 20_000_000L, 0f, 6.9f, 0, "",
+                intArrayOf(-1, -1, -1, -1), floatArrayOf(2844f, 2844f, 2040f, 1536f, 0f),
+                LongArray(0), FloatArray(0), FloatArray(0),
+            )
+        }
+        val encoded = list.flatMap { listOf(it.t, it.t - t0) }.toLongArray()
+        val d = MotionData(1, "{}", gyroT, gyro, accelT, accel, list, encoded, null)
+        val noLock = StabPlan.make(StabInput(1440, 1920, 0, 90, false, 4080, "W", horizonLock = false), d, 0.7)!!
+        val withLock = StabPlan.make(StabInput(1440, 1920, 0, 90, false, 4080, "W", horizonLock = true), d, 0.7)!!
+        // Upright level phone (accel = (0, +9.81, 0)) must stay completely unrotated under horizon lock.
+        val levelAccel = FloatArray(accelT.size * 3)
+        for (i in accelT.indices) levelAccel[i * 3 + 1] = 9.81f
+        val dLevel = MotionData(1, "{}", gyroT, gyro, accelT, levelAccel, list, encoded, null)
+        val levelLock = StabPlan.make(StabInput(1440, 1920, 0, 90, false, 4080, "W", horizonLock = true), dLevel, 0.7)!!
+        val gLevel = levelLock.warp(30, 3, 3)
+        val g0 = noLock.warp(30, 3, 3)
+        assertEquals(g0[0].toDouble(), gLevel[0].toDouble(), 1e-3)
+        assertEquals(g0[1].toDouble(), gLevel[1].toDouble(), 1e-3)
+
+        // Top-left corner (0, 0) rotates when horizon lock levels the 4 deg tilt, while centre stays at (0.5, 0.5).
+        val g1 = withLock.warp(30, 3, 3)
+        assertEquals(0.5, g1[8].toDouble(), 1e-3)
+        assertEquals(0.5, g1[9].toDouble(), 1e-3)
+        assertTrue("corner should rotate under horizon lock", abs(g1[0] - g0[0]) > 0.01 || abs(g1[1] - g0[1]) > 0.01)
+    }
 }

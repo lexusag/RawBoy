@@ -18,26 +18,32 @@ import app.rawboy.camera.platform.MotionGain
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import org.json.JSONObject
+import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileDescriptor
+import java.io.FileInputStream
 import java.nio.ByteBuffer
 import java.io.IOException
 import java.util.concurrent.Executors
 
 /**
  * Stabilize later, on the phone (video-stabilization plan, Phase 2): after a recording with motion data, renders a
- * stabilized copy ([StabPlan] + [StabRenderer]) and saves it beside the video as `<name>-stab.mp4`. One video at a
- * time, on a background thread of the app's own, so it carries on when the camera screen goes; a partial wake lock
- * keeps it going with the screen off.
+ * stabilized copy ([StabPlan] + [StabRenderer]) and saves it beside the video as `<name>-stab.mp4`. Full-frame 4:3
+ * recordings are cropped to sharp 16:9 (`1920x1080` / `1080x1920`) at [CROP_16_9] (88% horizontal sharpness + 34%
+ * vertical stabilization margin). One video at a time, on a background thread of the app's own, so it carries on when
+ * the camera screen goes; a partial wake lock keeps it going with the screen off.
  */
 object VideoStabilizer {
     private const val TAG = "RawBoyStab"
 
-    /** The default crop (plan §12: "0.7 is pretty great"). */
+    /** Fallback crop when output aspect matches source aspect. */
     const val CROP = 0.7
 
-    /** Longest a render may hold the wake lock. */
-    private const val WAKE_MS = 15 * 60 * 1000L
+    /** Horizontal crop for 4:3 -> 16:9 output (keeps 88% horizontal detail and ~34% vertical stabilization margin). */
+    const val CROP_16_9 = 0.88
+
+    /** Longest a render may hold the wake lock (covers 10+ minute takes). */
+    private const val WAKE_MS = 30 * 60 * 1000L
 
     private val executor = Executors.newSingleThreadExecutor { r ->
         Thread({
@@ -88,13 +94,23 @@ object VideoStabilizer {
 
     private fun stabilize(context: Context, video: Uri, name: String, motion: File, gain: Map<String, MotionGain>): String {
         val started = SystemClock.elapsedRealtime()
-        val data = MotionData.read(motion.readBytes())
+        val data = BufferedInputStream(FileInputStream(motion), 1 shl 16).use { MotionData.read(it) }
         val input = inputOf(data.headerJson)
         if (StabPlan.unreadOis(data)) return "Not stabilized: ${input.label} keeps its optical stabilization"
         val g = gain[input.label]
-        val plan = StabPlan.make(input, data, CROP, floatArrayOf(g?.x ?: 1f, g?.y ?: 1f))
+        val crop = if (input.outWidth != input.width || input.outHeight != input.height) CROP_16_9 else CROP
+        val plan = StabPlan.make(input, data, crop, floatArrayOf(g?.x ?: 1f, g?.y ?: 1f))
             ?: return "This video can't be stabilized (selfie camera or no motion data)"
-        Log.i(TAG, "$name: plan in ${SystemClock.elapsedRealtime() - started} ms, ${plan.outputs.size} frames, eased ${"%.2f".format(plan.eased)}")
+        val h = JSONObject(data.headerJson)
+        val rec = h.getJSONObject("recording")
+        val bitrate = rec.optInt("bitrate", 0)
+        val fps = rec.optInt("fps", 30).coerceIn(24, 60)
+        val flat = rec.optBoolean("flat", false)
+        Log.i(
+            TAG,
+            "$name: plan in ${SystemClock.elapsedRealtime() - started} ms, ${input.width}x${input.height} -> " +
+                "${input.outWidth}x${input.outHeight}, ${plan.outputs.size} frames, crop $crop, horizonLock=${input.horizonLock}, eased ${"%.2f".format(plan.eased)}",
+        )
 
         val resolver = context.contentResolver
         // The original's dates, so galleries show the copy right after it instead of at the time it was rendered.
@@ -121,7 +137,8 @@ object VideoStabilizer {
                 fd ?: throw IOException("Could not open the stabilized file")
                 val muxer = MediaMuxer(fd.fileDescriptor, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
                 try {
-                    StabRenderer(plan, { it.setDataSource(context, video, null) }, muxer).run { waitWhileRecording() }
+                    StabRenderer(plan, { it.setDataSource(context, video, null) }, muxer, bitrate = bitrate, fps = fps, flat = flat)
+                        .run { waitWhileRecording() }
                     muxer.stop()
                 } finally {
                     muxer.release()
@@ -158,16 +175,30 @@ object VideoStabilizer {
         val h = JSONObject(headerJson)
         val rec = h.getJSONObject("recording")
         val lens = h.getJSONObject("lens")
+        val width = rec.getInt("width")
+        val height = rec.getInt("height")
         val active = lens.optJSONArray("activeArray")
         val activeWidth = active?.let { it.getInt(2) - it.getInt(0) } ?: 0
+        val distArr = lens.optJSONArray("distortion")
+        val distortion = if (distArr != null && distArr.length() >= 5) {
+            FloatArray(distArr.length()) { distArr.optDouble(it, 0.0).toFloat() }
+        } else FloatArray(0)
+        // Full-frame 4:3 recordings (1920x1440 or 1440x1920) crop to 16:9 (1920x1080 / 1080x1920) for higher sharpness.
+        val fullFrame43 = width * 3 == height * 4 || height * 3 == width * 4
+        val outWidth = if (fullFrame43) if (width > height) width else (height * 9 / 16) else width
+        val outHeight = if (fullFrame43) if (width > height) (width * 9 / 16) else height else height
         return StabInput(
-            width = rec.getInt("width"),
-            height = rec.getInt("height"),
+            width = width,
+            height = height,
             turns = rec.getInt("turns"),
             sensorOrientation = lens.optInt("sensorOrientation", 90),
             front = lens.optString("facing") == "front",
             activeWidth = activeWidth,
             label = lens.optString("label"),
+            outWidth = outWidth,
+            outHeight = outHeight,
+            distortion = distortion,
+            horizonLock = rec.optBoolean("horizonLock", false),
         )
     }
 }

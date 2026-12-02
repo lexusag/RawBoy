@@ -124,12 +124,15 @@ class MotionRecording private constructor(
             width: Int,
             height: Int,
             flat: Boolean,
+            fps: Int = 30,
+            bitrate: Int = 0,
+            horizonLock: Boolean = false,
         ): MotionRecording? {
             val dir = context.getExternalFilesDir("motion") ?: return null
             val file = File(dir, "$videoName.motion")
             return try {
-                val header = header(context, videoName, lens, turns, width, height, flat, sensors.gyro, sensors.accel)
-                val writer = MotionWriter(BufferedOutputStream(FileOutputStream(file), 1 shl 16), header.toString())
+                val header = header(context, videoName, lens, turns, width, height, flat, fps, bitrate, horizonLock, sensors.gyro, sensors.accel)
+                val writer = MotionWriter(BufferedOutputStream(FileOutputStream(file), 1 shl 16), header.toString(), async = true)
                 val recording = MotionRecording(file, writer, sensors)
                 sensors.start()
                 sensors.attach(recording)
@@ -143,7 +146,7 @@ class MotionRecording private constructor(
 
         private fun header(
             context: Context, videoName: String, lens: CameraController.Info, turns: Int, width: Int, height: Int,
-            flat: Boolean, gyro: Sensor, accel: Sensor?,
+            flat: Boolean, fps: Int, bitrate: Int, horizonLock: Boolean, gyro: Sensor, accel: Sensor?,
         ): JSONObject {
             val c = lens.characteristics
             fun floats(a: FloatArray?) = a?.let { JSONArray().apply { it.forEach { v -> put(v.toDouble()) } } }
@@ -164,7 +167,8 @@ class MotionRecording private constructor(
                     .put("app", runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull()))
                 .put("startElapsedRealtimeNs", SystemClock.elapsedRealtimeNanos())
                 .put("recording", JSONObject()
-                    .put("width", width).put("height", height).put("turns", turns).put("flat", flat).put("fps", 30)
+                    .put("width", width).put("height", height).put("turns", turns).put("flat", flat).put("fps", fps)
+                    .put("bitrate", bitrate).put("horizonLock", horizonLock)
                     .put("fullFrame", width * 3 == height * 4 || height * 3 == width * 4))
                 .put("lens", JSONObject()
                     .put("label", lens.label).put("cameraId", lens.openId).put("physicalId", lens.physicalId ?: JSONObject.NULL)

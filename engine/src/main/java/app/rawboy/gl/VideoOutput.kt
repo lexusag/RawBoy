@@ -28,6 +28,8 @@ class VideoSink(
     val raiseEv: Float = 0f,
     /** The EGL configs tried, in order, for the encoder's window surface (see [EncoderConfig]). */
     val encoderConfigs: List<EncoderConfig> = EncoderConfig.DEFAULT_ORDER,
+    /** True when the encoder expects 10-bit Main10 surface input (uses an RGB10_A2 offscreen target). */
+    val tenBit: Boolean = false,
     /** Camera frame timestamp (ns, the SurfaceTexture's) -> presentation time (ns) of the encoded frame, or < 0 to skip the frame. */
     val presentationNs: (cameraTimestampNs: Long) -> Long,
     /** Asks the view for a frame (so a stop is noticed even if the camera has stalled); set by [ViewfinderRenderer.videoSink]. */
@@ -45,6 +47,13 @@ class VideoSink(
     /** Set by the renderer when the device refused an EGL surface on [surface]. */
     @Volatile
     var failed = false
+
+    /**
+     * Thermal screen-preview stride while recording (1 = full preview, 2+ = skip non-essential screen work such as
+     * 4K mipmap generation to protect the 30 fps encoder budget). Recorded frames are never skipped.
+     */
+    @Volatile
+    var screenStride = 1
 
     /** Frames the renderer handed to the encoder (set on the GL thread). */
     @Volatile
@@ -71,16 +80,38 @@ enum class EncoderConfig {
      * textures and programs: for drivers that refuse a surface whose config differs from the context's. The frame is
      * drawn in the viewfinder's context into a texture and copied onto the encoder in this one.
      */
-    RECORDABLE_OWN_CONTEXT;
+    RECORDABLE_OWN_CONTEXT,
+
+    /** 10-bit RGB10_A2 with the recordable flag, in the viewfinder's context, for HEVC Main10 recording. */
+    RECORDABLE_RGBA1010102,
+
+    /** 10-bit RGB10_A2 recordable in its own shared context (for drivers whose viewfinder context is 8-bit). */
+    RECORDABLE_RGBA1010102_OWN_CONTEXT;
+
+    /** True when this config requires a dedicated shared EGL context. */
+    val needsOwnContext: Boolean
+        get() = this == RECORDABLE_OWN_CONTEXT || this == RECORDABLE_RGBA1010102_OWN_CONTEXT
 
     companion object {
         /** Recordable first, the context's own config as the fallback. */
         val DEFAULT_ORDER: List<EncoderConfig> = listOf(RECORDABLE_RGBA8888, CONTEXT)
 
+        /** 10-bit recordable configs tried for HEVC Main10 (same context first, then shared own context). */
+        val TEN_BIT_ORDER: List<EncoderConfig> = listOf(RECORDABLE_RGBA1010102, RECORDABLE_RGBA1010102_OWN_CONTEXT)
+
         /** eglChooseConfig attributes of [RECORDABLE_RGBA8888]. */
         internal fun recordableRgba8888Attribs(): IntArray = intArrayOf(
             EGL14.EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT,
             EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8, EGL14.EGL_BLUE_SIZE, 8, EGL14.EGL_ALPHA_SIZE, 8,
+            EGL14.EGL_SURFACE_TYPE, EGL14.EGL_WINDOW_BIT,
+            EGL_RECORDABLE_ANDROID, 1,
+            EGL14.EGL_NONE,
+        )
+
+        /** eglChooseConfig attributes of [RECORDABLE_RGBA1010102] (10-bit RGB + 2-bit alpha). */
+        internal fun recordableRgba1010102Attribs(): IntArray = intArrayOf(
+            EGL14.EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT,
+            EGL14.EGL_RED_SIZE, 10, EGL14.EGL_GREEN_SIZE, 10, EGL14.EGL_BLUE_SIZE, 10, EGL14.EGL_ALPHA_SIZE, 2,
             EGL14.EGL_SURFACE_TYPE, EGL14.EGL_WINDOW_BIT,
             EGL_RECORDABLE_ANDROID, 1,
             EGL14.EGL_NONE,
@@ -100,7 +131,7 @@ internal class EncoderSurface(private val sink: VideoSink) {
     private var context: EGLContext = EGL14.EGL_NO_CONTEXT
     private var surface: EGLSurface = EGL14.EGL_NO_SURFACE
 
-    /** The encoder's own context ([EncoderConfig.RECORDABLE_OWN_CONTEXT]), or none: then [context] draws it. */
+    /** The encoder's own context ([EncoderConfig.needsOwnContext]), or none: then [context] draws it. */
     private var own: EGLContext = EGL14.EGL_NO_CONTEXT
 
     /** The vertex array of the copy in [own] (vertex arrays aren't shared between contexts). */
@@ -118,7 +149,7 @@ internal class EncoderSurface(private val sink: VideoSink) {
         for (attempt in sink.encoderConfigs) {
             val config = chooseConfig(attempt) ?: continue
             var drawContext = context
-            if (attempt == EncoderConfig.RECORDABLE_OWN_CONTEXT) {
+            if (attempt.needsOwnContext) {
                 val made = EGL14.eglCreateContext(display, config, context, intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 3, EGL14.EGL_NONE), 0)
                 if (made == null || made == EGL14.EGL_NO_CONTEXT) continue
                 drawContext = made
@@ -151,6 +182,7 @@ internal class EncoderSurface(private val sink: VideoSink) {
     private fun chooseConfig(attempt: EncoderConfig): EGLConfig? {
         val attribs = when (attempt) {
             EncoderConfig.RECORDABLE_RGBA8888, EncoderConfig.RECORDABLE_OWN_CONTEXT -> EncoderConfig.recordableRgba8888Attribs()
+            EncoderConfig.RECORDABLE_RGBA1010102, EncoderConfig.RECORDABLE_RGBA1010102_OWN_CONTEXT -> EncoderConfig.recordableRgba1010102Attribs()
             EncoderConfig.CONTEXT -> {
                 val id = IntArray(1)
                 if (!EGL14.eglQueryContext(display, context, EGL14.EGL_CONFIG_ID, id, 0)) return null

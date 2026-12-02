@@ -17,6 +17,7 @@ import android.hardware.camera2.CaptureResult
 import android.hardware.camera2.DngCreator
 import android.hardware.camera2.TotalCaptureResult
 import android.hardware.camera2.params.ColorSpaceTransform
+import android.hardware.camera2.params.DynamicRangeProfiles
 import android.hardware.camera2.params.MeteringRectangle
 import android.hardware.camera2.params.OutputConfiguration
 import android.hardware.camera2.params.SessionConfiguration
@@ -38,6 +39,7 @@ import androidx.exifinterface.media.ExifInterface
 import app.rawboy.auto.analysis.AutoTone
 import app.rawboy.auto.analysis.MeterArea
 import app.rawboy.camera.DepthSource
+import app.rawboy.camera.VideoStabilizationMode
 import app.rawboy.camera.debug.DebugProbe
 import app.rawboy.camera.platform.CameraPlatform
 import app.rawboy.camera.platform.CompensationModel
@@ -222,11 +224,40 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
             return ranges.firstOrNull { it.lower == 30 && it.upper == 30 } ?: ranges.firstOrNull { it.lower == 24 && it.upper == 30 }
         }
 
+        /** True when this lens offers a locked 24 fps AE target range (`[24, 24]`). */
+        val supports24fps: Boolean get() =
+            characteristics.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES).orEmpty()
+                .any { it.lower == 24 && it.upper == 24 }
+
+        /** AE target FPS range for video mode at [targetFps] (24 or 30); falls back to [previewFpsRange]. */
+        fun videoFpsRange(targetFps: Int): Range<Int>? {
+            val ranges = characteristics.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES).orEmpty()
+            if (targetFps == 24) {
+                ranges.firstOrNull { it.lower == 24 && it.upper == 24 }?.let { return it }
+            }
+            return previewFpsRange
+        }
+
         /** AE range for stills: the lowest minimum with a 30 fps maximum ([15, 30]), so AE may expose up to 1/15 s. */
         val stillFpsRange: Range<Int>? get() =
             characteristics.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES).orEmpty()
                 .filter { it.upper == 30 }.minByOrNull { it.lower }
 
+        /** True when the lens advertises 10-bit HLG10 capture (API 33+). */
+        val supportsHlg10: Boolean get() {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return false
+            val caps = characteristics.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: return false
+            if (CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_DYNAMIC_RANGE_TEN_BIT !in caps) return false
+            val profiles = characteristics.get(CameraCharacteristics.REQUEST_AVAILABLE_DYNAMIC_RANGE_PROFILES) ?: return false
+            return DynamicRangeProfiles.HLG10 in profiles.supportedProfiles
+        }
+
+        /** True when the lens advertises hardware Camera2 preview stabilization (EIS synchronized on viewfinder + record, API 33+). */
+        val supportsPreviewStabilization: Boolean get() {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return false
+            val modes = characteristics.get(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES) ?: return false
+            return CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_PREVIEW_STABILIZATION in modes
+        }
 
         val isFront get() = facing == CameraMetadata.LENS_FACING_FRONT
 
@@ -239,12 +270,24 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
             cameraToSrgb, hasFlash, maxResSize, maxResFormat, hiRes, fNumber, depthSize, dualPixel, raw,
         )
 
-        /** The same lens streaming a viewfinder of [size] (the 4K video session; the raw stays the photo mode's). */
+        /** The same lens streaming a viewfinder of [size] (a dedicated video session; the raw stays the photo mode's). */
         fun withPreview(size: Size) = Info(
             openId, physicalId, label, facing, equivalentFocal, characteristics, regionArray, rawSize, size,
             sensorOrientation, previewGamma, toneMapModes, shadingMapModes, faceModes, activeArray, xyzToCamera,
             cameraToSrgb, hasFlash, maxResSize, maxResFormat, hiRes, fNumber, depthSize, dualPixel, raw,
         )
+
+        /**
+         * The lens's native 1080p 16:9 (1920 x 1080) viewfinder stream at 30 fps or faster, else null. Using 16:9
+         * directly in video mode avoids 33% extra ISP / linearize / mipmap / develop work compared to a 4:3 preview.
+         */
+        val video1080pSize: Size? get() {
+            val map = characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return null
+            val size = map.getOutputSizes(SurfaceTexture::class.java)?.firstOrNull { it.width == 1920 && it.height == 1080 }
+                ?: return null
+            val minFrameNs = runCatching { map.getOutputMinFrameDuration(SurfaceTexture::class.java, size) }.getOrDefault(0L)
+            return size.takeIf { minFrameNs <= UHD_MAX_FRAME_NS && previewFpsRange != null }
+        }
 
         /**
          * The lens's 4K (3840 x 2160) viewfinder stream if its stream map offers one at 30 fps or faster, else null
@@ -321,12 +364,30 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
     private var info: Info? = null
 
     /**
-     * The 4K video session (debug spike, docs/video-4k30.md): the viewfinder stream alone at 3840 x 2160, no RAW,
-     * depth or raw viewfinder. Set by [start].
+     * Dedicated video session (1080p, 4K, or 4:3 motion data): preview stream alone (no RAW, depth or raw viewfinder),
+     * `TEMPLATE_RECORD`, `CONTINUOUS_VIDEO` AF, optional 10-bit HLG10 and hardware preview stabilization. Set by [start].
      */
+    @Volatile
+    var videoSession = false
+        private set
+
+    /** The 4K video session (3840 x 2160 preview stream). Always implies [videoSession]. Set by [start]. */
     @Volatile
     var uhdSession = false
         private set
+
+    /** True when the active [videoSession] configured `DynamicRangeProfiles.HLG10` (10-bit BT.2020). */
+    @Volatile
+    var hlg10Session = false
+        private set
+
+    /** Requested video frame rate (24 or 30 fps) for [videoSession]. */
+    @Volatile
+    private var videoFps = 30
+
+    /** Whether [start] should request `DynamicRangeProfiles.HLG10` on the video preview output. */
+    @Volatile
+    private var wantHlg10 = false
     private var device: CameraDevice? = null
     private var session: CameraCaptureSession? = null
     private var previewSurface: Surface? = null
@@ -760,16 +821,24 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
      * Returns whether a physical lens streamed from its logical camera (for updating [FastLensCache]).
      */
     suspend fun start(
-        info: Info, surfaceTexture: SurfaceTexture, knownPhysicalFromLogical: Boolean? = null, uhd: Boolean = false,
+        info: Info,
+        surfaceTexture: SurfaceTexture,
+        knownPhysicalFromLogical: Boolean? = null,
+        uhd: Boolean = false,
+        video: Boolean = false,
+        hlg10: Boolean = false,
     ): Boolean {
         val keepPreopen = if (info.physicalId != null && knownPhysicalFromLogical == false) info.physicalId else info.openId
         captureLock.withLock { stop(alreadyLocked = true, keepPreopenId = keepPreopen) }
         this.info = info
+        videoSession = video || uhd
         uhdSession = uhd
+        wantHlg10 = videoSession && hlg10
+        hlg10Session = false
         handler.post { compensationTracker.reset() }
         surfaceTexture.setDefaultBufferSize(info.previewSize.width, info.previewSize.height)
         val preview = Surface(surfaceTexture).also { previewSurface = it }
-        val reader = ImageReader.newInstance(
+        val reader: ImageReader? = if (videoSession) null else ImageReader.newInstance(
             info.rawSize.width, info.rawSize.height,
             when {
                 !info.raw -> ImageFormat.JPEG
@@ -779,27 +848,28 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
             // The raw viewfinder and ZSL ring copy each streamed frame out at once, but a still may hold one while
             // frames go on and up to MAX_PARKED wait to be claimed ([parked]).
             if (info.hiRes) 1 else if (info.raw && (rawViewfinder || rawRingWanted)) 2 + MAX_PARKED else 2,
-        )
-        reader.setOnImageAvailableListener({ r ->
-            val image = r.acquireNextImage() ?: return@setOnImageAvailableListener
-            if (streamStamps.remove(image.timestamp)) {
-                // A raw viewfinder frame: copied for the GL thread and let go, never taken for a still or a burst.
-                image.use { offerRawFrame(info, it) }
-                return@setOnImageAvailableListener
-            }
-            if (streamingRaw) {
-                // Its frame hasn't started yet as far as the callbacks go: wait until it is clear whose it is.
-                parked.addLast(image)
-                if (parked.size > MAX_PARKED) toStill(parked.removeFirst())
-                handler.postDelayed({ if (parked.remove(image)) toStill(image) }, PARKED_MS)
-                return@setOnImageAvailableListener
-            }
-            toStill(image)
-        }, handler)
+        ).also { r ->
+            r.setOnImageAvailableListener({ rd ->
+                val image = rd.acquireNextImage() ?: return@setOnImageAvailableListener
+                if (streamStamps.remove(image.timestamp)) {
+                    // A raw viewfinder frame: copied for the GL thread and let go, never taken for a still or a burst.
+                    image.use { offerRawFrame(info, it) }
+                    return@setOnImageAvailableListener
+                }
+                if (streamingRaw) {
+                    // Its frame hasn't started yet as far as the callbacks go: wait until it is clear whose it is.
+                    parked.addLast(image)
+                    if (parked.size > MAX_PARKED) toStill(parked.removeFirst())
+                    handler.postDelayed({ if (parked.remove(image)) toStill(image) }, PARKED_MS)
+                    return@setOnImageAvailableListener
+                }
+                toStill(image)
+            }, handler)
+        }
         rawReader = reader
         // The source asked for, or the next best this lens has (Settings shows which).
         val depthSource = depthWanted?.usable(info.hasHardwareDepth, dualPixelUsable(info))
-        depthReader = if (info.hiRes || uhd || !info.raw) null else when (depthSource) {
+        depthReader = if (info.hiRes || videoSession || !info.raw) null else when (depthSource) {
             DepthSource.SENSOR -> info.depthSize?.let { newDepthReader(it, ImageFormat.DEPTH16) }
             DepthSource.DUAL_PIXEL -> info.dualPixel?.let { dp -> runCatching { newDepthReader(dp.size, dp.format) }
                 .onFailure { Log.w(TAG, "${info.label}: no dual-pixel reader", it) }.getOrNull() }
@@ -889,13 +959,51 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
             listOfNotNull(depth?.let { d -> OutputConfiguration(d.surface).also { o -> depthCamera?.let { o.setPhysicalCameraId(it) } } })
 
     /**
-     * The session's outputs, with the depth stream if the phone says it supports it next to the raw: an unsupported
-     * combination would fail the whole session, so then there is no depth (and the reader goes).
+     * The session's outputs: in [videoSession], the viewfinder stream alone (optionally with `VIDEO_RECORD` stream use
+     * case and `DynamicRangeProfiles.HLG10` on API 33+, each checked with `isSessionConfigurationSupported`); in photo
+     * mode, preview + RAW + optional depth stream.
      */
-    private fun sessionOutputs(camera: CameraDevice, preview: Surface, reader: ImageReader, physicalId: String?, inf: Info): List<OutputConfiguration> {
-        // 4K video: the viewfinder stream alone. RAW is only guaranteed next to preview-sized streams, and a still is
-        // never taken in video mode.
-        if (uhdSession) return listOf(OutputConfiguration(preview).also { o -> physicalId?.let { o.setPhysicalCameraId(it) } })
+    private fun sessionOutputs(camera: CameraDevice, preview: Surface, reader: ImageReader?, physicalId: String?, inf: Info): List<OutputConfiguration> {
+        if (videoSession || reader == null) {
+            hlg10Session = false
+            fun buildVideoConfig(hlg: Boolean, videoUseCase: Boolean): List<OutputConfiguration> =
+                listOf(
+                    OutputConfiguration(preview).also { o ->
+                        physicalId?.let { o.setPhysicalCameraId(it) }
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            if (videoUseCase) o.streamUseCase = CameraMetadata.SCALER_AVAILABLE_STREAM_USE_CASES_VIDEO_RECORD.toLong()
+                            if (hlg) o.dynamicRangeProfile = DynamicRangeProfiles.HLG10
+                        }
+                    },
+                )
+            fun supported(cfgs: List<OutputConfiguration>): Boolean = runCatching {
+                camera.isSessionConfigurationSupported(SessionConfiguration(SessionConfiguration.SESSION_REGULAR, cfgs, executor, NO_SESSION))
+            }.getOrDefault(false)
+
+            val hasVideoUseCase = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                characteristicsOf(inf).get(CameraCharacteristics.SCALER_AVAILABLE_STREAM_USE_CASES)
+                    ?.contains(CameraMetadata.SCALER_AVAILABLE_STREAM_USE_CASES_VIDEO_RECORD.toLong()) == true
+            if (wantHlg10 && inf.supportsHlg10 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                for (useCase in listOfNotNull(true.takeIf { hasVideoUseCase }, false)) {
+                    val candidate = buildVideoConfig(hlg = true, videoUseCase = useCase)
+                    if (supported(candidate)) {
+                        hlg10Session = true
+                        Log.i(TAG, "${inf.label}: video session HLG10 ${inf.previewSize.width}x${inf.previewSize.height} (videoUseCase=$useCase)")
+                        return candidate
+                    }
+                }
+                Log.i(TAG, "${inf.label}: HLG10 session refused, falling back to SDR")
+            }
+            if (hasVideoUseCase) {
+                val candidate = buildVideoConfig(hlg = false, videoUseCase = true)
+                if (supported(candidate)) {
+                    Log.i(TAG, "${inf.label}: video session SDR ${inf.previewSize.width}x${inf.previewSize.height} (videoUseCase=true)")
+                    return candidate
+                }
+            }
+            Log.i(TAG, "${inf.label}: video session SDR ${inf.previewSize.width}x${inf.previewSize.height} (default useCase)")
+            return buildVideoConfig(hlg = false, videoUseCase = false)
+        }
         val depth = depthReader ?: return outputs(preview, reader, physicalId, inf.hiRes)
         // Opened on its own (the fallback), the stream's camera is the device itself.
         for (candidate in depthCameras.map { it?.takeIf { id -> id != camera.id } }.distinct()) {
@@ -973,20 +1081,28 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
     private fun lensResult(total: TotalCaptureResult): CaptureResult =
         streamingPhysical?.let { total.physicalCameraResults[it] } ?: total
 
-    /** Video mode's optical stabilization on/off ([setVideoStabilization]), null outside video mode; photos and the plain viewfinder leave the lens as the camera had it. */
+    /** Video mode's stabilization mode ([setVideoStabilization]), null outside video mode; photos leave OIS to the template and EIS off. */
     @Volatile
-    private var stabilizeVideo: Boolean? = null
+    private var stabilizeVideo: VideoStabilizationMode? = null
 
     /**
-     * Turns the lens's optical stabilization (OIS) on or off for video mode. Only the physical option: the
-     * electronic and preview stabilizations crop and delay the picture, so they are never used. Restarts the
-     * preview when it changes.
+     * Sets video mode stabilization ([VideoStabilizationMode.OFF], [VideoStabilizationMode.OPTICAL], or
+     * [VideoStabilizationMode.STANDARD] for Camera2 `PREVIEW_STABILIZATION` + OIS). Null outside video mode.
      */
-    fun setVideoStabilization(on: Boolean?) {
+    fun setVideoStabilization(mode: VideoStabilizationMode?) {
         handler.post {
-            if (stabilizeVideo == on) return@post
-            stabilizeVideo = on
+            if (stabilizeVideo == mode) return@post
+            stabilizeVideo = mode
             runCatching { repeatPreview() }
+        }
+    }
+
+    /** Sets the target frame rate (24 or 30 fps) for [videoSession] and refreshes the repeating request. */
+    fun setVideoFps(fps: Int) {
+        handler.post {
+            if (videoFps == fps) return@post
+            videoFps = fps
+            if (videoSession) runCatching { repeatPreview() }
         }
     }
 
@@ -1122,9 +1238,9 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
     }
 
     /** Whether [inf] builds the live viewfinder itself from the streamed RAW_SENSOR target (not merely ZSL ring). */
-    fun rawViewfinderStreams(inf: Info): Boolean = rawViewfinder && rawFrames != null && inf.raw && !inf.hiRes && !uhdSession
+    fun rawViewfinderStreams(inf: Info): Boolean = rawViewfinder && rawFrames != null && inf.raw && !inf.hiRes && !videoSession
 
-    private fun rawRingStreams(inf: Info): Boolean = rawRingWanted && inf.raw && !inf.hiRes && !uhdSession
+    private fun rawRingStreams(inf: Info): Boolean = rawRingWanted && inf.raw && !inf.hiRes && !videoSession
 
     /**
      * Whether [inf] streams raw on the repeating request (for the raw viewfinder, the ZSL ring buffer, or both);
@@ -1249,7 +1365,8 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
         val viewfinderRaw = rawViewfinderStreams(inf) && rawReader != null
         val ringRaw = rawRingStreams(inf) && rawReader != null
         val raw = viewfinderRaw || ringRaw
-        val request = request(s, CameraDevice.TEMPLATE_PREVIEW).apply {
+        val template = if (videoSession) CameraDevice.TEMPLATE_RECORD else CameraDevice.TEMPLATE_PREVIEW
+        val request = request(s, template).apply {
             val preview = previewSurface ?: return
             // Only drop the ISP's preview when the raw viewfinder itself is drawing from the raw stream.
             if (!viewfinderRaw || !platform.preview.rawViewfinderAlone) addTarget(preview)
@@ -1261,7 +1378,10 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
                 }
             }
             setCommon(inf)
-            if (inf.hasFaceDetection) set(CaptureRequest.STATISTICS_FACE_DETECT_MODE, CameraMetadata.STATISTICS_FACE_DETECT_MODE_SIMPLE)
+            // Face detection runs extra ISP/NPU work every frame; skip it in video mode to reduce heat on long takes.
+            if (!videoSession && inf.hasFaceDetection) {
+                set(CaptureRequest.STATISTICS_FACE_DETECT_MODE, CameraMetadata.STATISTICS_FACE_DETECT_MODE_SIMPLE)
+            }
         }.build()
         if (!raw) {
             streamStamps.clear()
@@ -2844,7 +2964,9 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
 
     private fun CaptureRequest.Builder.setCommon(inf: Info) {
         set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO)
-        inf.previewFpsRange?.let { set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it) }
+        val fpsRange = if (videoSession) inf.videoFpsRange(videoFps) else inf.previewFpsRange
+        fpsRange?.let { set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it) }
+        val continuousAf = if (videoSession) CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_VIDEO else CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE
         val lock = focusPoint
         val snapDiopters = if (lock == null) snapFocus.diopters(inf.hyperfocalDiopters, inf.minFocusDiopters) else null
         if (lock != null) {
@@ -2852,7 +2974,7 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
             // subject moves in depth as well, so continuous AF keeps focusing on it there.
             set(
                 CaptureRequest.CONTROL_AF_MODE,
-                if (tracking) CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE else CameraMetadata.CONTROL_AF_MODE_AUTO,
+                if (tracking) continuousAf else CameraMetadata.CONTROL_AF_MODE_AUTO,
             )
             setRegions(inf, lock)
         } else if (snapDiopters != null) {
@@ -2863,7 +2985,7 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
                 set(CaptureRequest.CONTROL_AE_REGIONS, arrayOf(centreRegion(inf)))
             }
         } else {
-            set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
+            set(CaptureRequest.CONTROL_AF_MODE, continuousAf)
             // Meter the middle half of the frame (width and height), as the auto develop does.
             if ((characteristicsOf(inf).get(CameraCharacteristics.CONTROL_MAX_REGIONS_AE) ?: 0) > 0) {
                 set(CaptureRequest.CONTROL_AE_REGIONS, arrayOf(centreRegion(inf)))
@@ -2873,38 +2995,50 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
         set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, compensationSteps(inf))
         set(CaptureRequest.FLASH_MODE, flashMode)
         set(CaptureRequest.CONTROL_AWB_MODE, CameraMetadata.CONTROL_AWB_MODE_AUTO)
-        // The Pixel's templates turn video stabilization on: it crops the preview ~20% (the raw isn't), so the
-        // viewfinder showed a tighter frame than the photo. Always OFF; video mode's option is the lens's OIS only.
-        set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF)
+        // Photo mode always keeps video stabilization OFF so viewfinder framing matches the uncropped RAW.
+        // In video mode, STANDARD enables hardware PREVIEW_STABILIZATION (API 33+, synchronized EIS + OIS) except when
+        // motion data is recording raw camera motion for post-stabilization.
+        val usePreviewStab = videoSession && !motionData &&
+            stabilizeVideo == VideoStabilizationMode.STANDARD &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            inf.supportsPreviewStabilization
+        set(
+            CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
+            if (usePreviewStab) CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_PREVIEW_STABILIZATION
+            else CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF,
+        )
         set(CaptureRequest.CONTROL_AE_LOCK, exposureLocked)
         set(CaptureRequest.CONTROL_AWB_LOCK, exposureLocked)
-        // The Pixel's preview template already has OIS on, so video mode with the switch off must say OFF
-        // explicitly (it was left alone and the switch changed nothing). Photos (null) leave the template's.
-        stabilizeVideo?.let { switch ->
-            val on = switch
+        // The Pixel's preview template already has OIS on, so video mode with OFF must say OFF explicitly.
+        // Photos (null) leave the template's default alone.
+        stabilizeVideo?.let { mode ->
+            val oisOn = mode != VideoStabilizationMode.OFF
             if (hasOis(inf)) setForLens(
                 CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
-                if (on) CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON else CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_OFF,
+                if (oisOn) CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON else CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_OFF,
             )
         }
         if (motionData && hasOisData(inf)) {
             setForLens(CaptureRequest.STATISTICS_OIS_DATA_MODE, CameraMetadata.STATISTICS_OIS_DATA_MODE_ON)
         }
-        // A known curve on the preview, so the viewfinder can undo it (ViewfinderRenderer).
-        when {
-            inf.hasPresetCurve -> {
-                setForLens(CaptureRequest.TONEMAP_MODE, CameraMetadata.TONEMAP_MODE_PRESET_CURVE)
-                setForLens(CaptureRequest.TONEMAP_PRESET_CURVE, CameraMetadata.TONEMAP_PRESET_CURVE_SRGB)
-            }
-            // Pixel phones offer neither preset nor gamma, only an explicit curve (and ignore anything else:
-            // left alone the preview gets their own scene-dependent tone mapping, which can't be undone).
-            inf.hasContrastCurve -> {
-                setForLens(CaptureRequest.TONEMAP_MODE, CameraMetadata.TONEMAP_MODE_CONTRAST_CURVE)
-                setForLens(CaptureRequest.TONEMAP_CURVE, if (platform.preview.curveAtEvenPoints) SRGB_CURVE_EVEN else SRGB_CURVE)
-            }
-            inf.hasGammaCurve -> {
-                setForLens(CaptureRequest.TONEMAP_MODE, CameraMetadata.TONEMAP_MODE_GAMMA_VALUE)
-                setForLens(CaptureRequest.TONEMAP_GAMMA, PREVIEW_GAMMA) // out = in^(1/gamma)
+        // A known sRGB curve on SDR previews so ViewfinderRenderer can undo it. HLG10 sessions emit the standard
+        // ITU-R BT.2100 HLG OETF natively and must not be overridden with an 8-bit sRGB contrast curve.
+        if (!hlg10Session) {
+            when {
+                inf.hasPresetCurve -> {
+                    setForLens(CaptureRequest.TONEMAP_MODE, CameraMetadata.TONEMAP_MODE_PRESET_CURVE)
+                    setForLens(CaptureRequest.TONEMAP_PRESET_CURVE, CameraMetadata.TONEMAP_PRESET_CURVE_SRGB)
+                }
+                // Pixel phones offer neither preset nor gamma, only an explicit curve (and ignore anything else:
+                // left alone the preview gets their own scene-dependent tone mapping, which can't be undone).
+                inf.hasContrastCurve -> {
+                    setForLens(CaptureRequest.TONEMAP_MODE, CameraMetadata.TONEMAP_MODE_CONTRAST_CURVE)
+                    setForLens(CaptureRequest.TONEMAP_CURVE, if (platform.preview.curveAtEvenPoints) SRGB_CURVE_EVEN else SRGB_CURVE)
+                }
+                inf.hasGammaCurve -> {
+                    setForLens(CaptureRequest.TONEMAP_MODE, CameraMetadata.TONEMAP_MODE_GAMMA_VALUE)
+                    setForLens(CaptureRequest.TONEMAP_GAMMA, PREVIEW_GAMMA) // out = in^(1/gamma)
+                }
             }
         }
     }

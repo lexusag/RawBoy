@@ -113,6 +113,13 @@ class CameraActivity : ComponentActivity() {
                 if (count == 0 && closeAfterCapture) finishAndRemoveTask()
             }
         }
+        lifecycleScope.launch {
+            viewModel.dimScreen.collect { dim ->
+                val attrs = window.attributes
+                attrs.screenBrightness = if (dim) 0.25f else WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                window.attributes = attrs
+            }
+        }
         enableEdgeToEdge()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         setContent {
