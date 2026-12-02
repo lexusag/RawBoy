@@ -154,6 +154,12 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
     private var videoGpuDroppedValue = 0
     private var videoGpuSumMs = 0.0
     private var videoGpuCount = 0
+    /**
+     * Video's own GPU governor (guarded by lock): the develop target steps to 75% / 50% of the encoded size when the
+     * frames' GPU time passes the frame budget (an iPhone 11 Pro's A13 dropped 15-30% of a recording's frames at full 1080p).
+     * The encode passes scale it back up with a linear sampler, so the file keeps its size.
+     */
+    private var videoQualityValue = ViewfinderQuality()
     /** The GPU governor (guarded by lock): fed each frame's GPU time from the command buffer's completion. */
     private var qualityValue = ViewfinderQuality()
     private var qualityCallback: ((ViewfinderQuality.Level) -> Void)?
@@ -498,7 +504,9 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
         if let p, let linear, let small, let halo, let tail {
             let pw = max(1, f.fullWidth)
             let ph = max(1, f.fullHeight)
-            let developed = videoDevelopedTarget(pw, ph)
+            let videoScale = lock.withLock { videoQualityValue.level.renderScale }
+            let developed = videoDevelopedTarget(max(2, Int((Double(pw) * videoScale).rounded())),
+                                                 max(2, Int((Double(ph) * videoScale).rounded())))
             let outW = p.lens.outputWidth
             let outH = p.lens.outputHeight
             let imageAspect = Float(outW) / Float(max(1, outH))
@@ -570,9 +578,15 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
             self.flushTextureCache()
             let gpuMs = (cb.gpuEndTime - cb.gpuStartTime) * 1000
             if gpuMs > 0 {
-                self.lock.withLock {
+                let now = ProcessInfo.processInfo.systemUptime
+                let changed: (ViewfinderQuality.Level, Double)? = self.lock.withLock {
                     self.videoGpuSumMs += gpuMs
                     self.videoGpuCount += 1
+                    guard self.videoQualityValue.frame(gpuMs: gpuMs, scalableMs: gpuMs * 0.85, now: now) else { return nil }
+                    return (self.videoQualityValue.level, self.videoQualityValue.meanGpuMs)
+                }
+                if let (level, mean) = changed {
+                    Self.log.notice("video quality \(String(describing: level), privacy: .public) (GPU \(String(format: "%.1f", mean), privacy: .public) ms/frame)")
                 }
             }
         }
