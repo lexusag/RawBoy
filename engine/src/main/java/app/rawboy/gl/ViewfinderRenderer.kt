@@ -71,7 +71,7 @@ class ViewfinderRenderer(
         val mirror: Boolean = false,
         /**
          * Linear preview RGB -> Rec.2020, GL column-major, matching the raw decoder's colours (the ISP's own
-         * colour matrix is more saturated); null = plain sRGB primaries.
+         * colour matrix is more saturated); null = plain sRGB primaries (or identity Rec.2020 when [hlg10]).
          */
         val color: FloatArray? = null,
         /**
@@ -1304,7 +1304,7 @@ class ViewfinderRenderer(
             GLES30.glUniform1f(uLinearToe, f.linearToe)
             GLES30.glUniform1f(uHlg, if (f.hlg10) 1f else 0f)
             GLES30.glUniform1f(uScale, f.scale)
-            val color = if (f.hlg10) REC2020_IDENTITY else (f.color ?: SRGB_TO_REC2020)
+            val color = f.color ?: if (f.hlg10) REC2020_IDENTITY else SRGB_TO_REC2020
             GLES30.glUniformMatrix3fv(uColor, 1, false, color, 0)
             if (yuv) {
                 if (dataSpace != yuvDataSpace || f.hlg10 != yuvHlg || cachedYuvMatrix == null) {

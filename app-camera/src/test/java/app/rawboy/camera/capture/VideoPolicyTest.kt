@@ -20,7 +20,7 @@ class VideoPolicyTest {
     }
 
     @Test
-    fun developPolicyUsesFixedAgxBaseOnHlgLutOnlyAndSubtractsHardwareBias() {
+    fun developPolicyMatchesPhotoExposureAndToneWithoutPumping() {
         val asShot = DevelopParams(temperature = 5200f, tint = 4f)
 
         val hlgLut = VideoDevelopPolicy.baseParams(
@@ -31,14 +31,14 @@ class VideoPolicyTest {
         )
         assertEquals(5200f, hlgLut.temperature, 0f)
         assertEquals(4f, hlgLut.tint, 0f)
-        assertEquals(-1.0f, hlgLut.exposure, 1e-6f)
+        assertEquals(-1.0f + VideoDevelopPolicy.HLG_EXPOSURE_OFFSET_EV, hlgLut.exposure, 1e-6f)
         assertEquals(VideoDevelopPolicy.AGX_BASE_CONTRAST, hlgLut.contrast, 0f)
         assertEquals(VideoDevelopPolicy.AGX_BASE_SATURATION, hlgLut.saturation, 0f)
         assertEquals(VideoDevelopPolicy.BASE_GRAIN, hlgLut.grain, 0f)
         assertEquals(0f, hlgLut.denoise, 0f)
         assertEquals(0f, hlgLut.colorDenoise ?: 0f, 0f)
 
-        // Film stocks supply their own characteristic curve: no extra AgX contrast/saturation on top.
+        // HLG10 Film: fixed grey-placement offset, no extra contrast/saturation on top of the HLG10 ISP curve.
         val hlgFilm = VideoDevelopPolicy.baseParams(
             tier = VideoTier.HLG10,
             asShot = asShot,
@@ -47,17 +47,29 @@ class VideoPolicyTest {
         )
         assertEquals(0f, hlgFilm.contrast, 0f)
         assertEquals(0f, hlgFilm.saturation, 0f)
-        assertEquals(0.33f, hlgFilm.exposure, 1e-6f)
+        assertEquals(0.33f + VideoDevelopPolicy.HLG_EXPOSURE_OFFSET_EV, hlgFilm.exposure, 1e-6f)
 
-        // SDR ISP stream already carries its own display curve.
+        // Android SDR uses SRGB_CURVE scene-linear preview like photo mode (not displaySource), so both LUT and Film
+        // keep the fixed base contrast/saturation and 0 exposure offset.
         val sdrLut = VideoDevelopPolicy.baseParams(
             tier = VideoTier.SDR,
             asShot = asShot,
             isFilmLook = false,
             appliedHardwareBiasEv = 0f,
         )
-        assertEquals(0f, sdrLut.contrast, 0f)
-        assertEquals(0f, sdrLut.saturation, 0f)
+        assertEquals(0f, sdrLut.exposure, 1e-6f)
+        assertEquals(VideoDevelopPolicy.AGX_BASE_CONTRAST, sdrLut.contrast, 0f)
+        assertEquals(VideoDevelopPolicy.AGX_BASE_SATURATION, sdrLut.saturation, 0f)
+
+        val sdrFilm = VideoDevelopPolicy.baseParams(
+            tier = VideoTier.SDR,
+            asShot = asShot,
+            isFilmLook = true,
+            appliedHardwareBiasEv = 0.67f,
+        )
+        assertEquals(-0.67f, sdrFilm.exposure, 1e-6f)
+        assertEquals(VideoDevelopPolicy.AGX_BASE_CONTRAST, sdrFilm.contrast, 0f)
+        assertEquals(VideoDevelopPolicy.AGX_BASE_SATURATION, sdrFilm.saturation, 0f)
     }
 
     @Test

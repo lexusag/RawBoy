@@ -23,6 +23,14 @@ class PreviewColorInput(
 fun interface PreviewColor {
     /** Linear preview RGB -> Rec.2020, row-major; null = take the preview as plain sRGB (sRGB primaries). */
     fun toRec2020(input: PreviewColorInput): DoubleArray?
+
+    /**
+     * Same ISP colour correction for a linear Rec.2020 stream (10-bit HLG10): maps linear Rec.2020 back to the ISP's
+     * sRGB reference space (`COLOR_CORRECTION_TRANSFORM`) before applying [toRec2020], so platforms with
+     * `UndoIspPreviewColor` undo the ISP's vivid CCM on HLG10 video too. Null when [toRec2020] is null (stays identity).
+     */
+    fun rec2020ToRec2020(input: PreviewColorInput): DoubleArray? =
+        toRec2020(input)?.let { Mat3.multiply(it, REC2020_TO_SRGB_ROWS) }
 }
 
 /** The neutral path: the preview is taken as plain sRGB, whatever the result reports. */
@@ -62,4 +70,11 @@ internal val SRGB_TO_REC2020_ROWS = doubleArrayOf(
     0.6274040, 0.3292820, 0.0433136,
     0.0690970, 0.9195400, 0.0113612,
     0.0163916, 0.0880132, 0.8955950,
+)
+
+/** Inverse of [SRGB_TO_REC2020_ROWS]: linear Rec.2020 -> linear sRGB primaries, row-major. */
+internal val REC2020_TO_SRGB_ROWS = doubleArrayOf(
+    1.6604903, -0.5876391, -0.0728516,
+    -0.1245500, 1.1328999, -0.0083480,
+    -0.0181511, -0.1005787, 1.1187299,
 )

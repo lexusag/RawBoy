@@ -347,6 +347,8 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
         val neutral: DoubleArray? = null,
         /** SENSOR_TIMESTAMP (ns), 0 if not reported: matches the viewfinder's SurfaceTexture timestamp ([frameAt]). */
         val timestampNs: Long = 0L,
+        /** True when this frame came from a 10-bit HLG10 session (its [previewColor] takes linear Rec.2020 input). */
+        val hlg10: Boolean = false,
     ) {
         /** EV of [compensationSteps] measured as reaching the raw ([CompensationTracker]), or null if unknown. */
         @Volatile
@@ -3215,6 +3217,9 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
             val (u1, v1) = bufferToUpright(inf.sensorOrientation, inf.isFront, px(b.right), py(b.bottom))
             RectF(min(u0, u1), min(v0, v1), max(u0, u1), max(v0, v1))
         }
+        val colorInput = previewColorInput(inf, r, neutral)
+        val previewColor = (if (hlg10Session) platform.preview.color.rec2020ToRec2020(colorInput)
+        else platform.preview.color.toRec2020(colorInput))?.let(Mat3::toGlColumnMajor)
         return FrameState(
             iso = (r.get(CaptureResult.SENSOR_SENSITIVITY) ?: 0).toFloat(),
             postRawBoost = (r.get(CaptureResult.CONTROL_POST_RAW_SENSITIVITY_BOOST) ?: 100) / 100f,
@@ -3223,11 +3228,12 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
             afState = r.get(CaptureResult.CONTROL_AF_STATE),
             exposureNs = r.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 0L,
             tonemapMode = r.get(CaptureResult.TONEMAP_MODE),
-            previewColor = platform.preview.color.toRec2020(previewColorInput(inf, r, neutral))?.let(Mat3::toGlColumnMajor),
+            previewColor = previewColor,
             focusDiopters = r.get(CaptureResult.LENS_FOCUS_DISTANCE),
             compensationSteps = compensationSteps,
             neutral = neutral?.takeIf { it.size >= 3 }?.let { n -> DoubleArray(3) { n[it].toDouble() } },
             timestampNs = r.get(CaptureResult.SENSOR_TIMESTAMP) ?: 0L,
+            hlg10 = hlg10Session,
         )
     }
 
