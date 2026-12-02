@@ -34,7 +34,18 @@ class SkinMask(
     val hasSkin: Boolean,
     /** Estimated face diameter in full-resolution pixels (0 if no face). */
     val faceDiameterPx: Float,
-)
+    /** Face-skin confidence alone (same size as [data]); Portrait retouch. null: the skin mask stands in. */
+    val face: FloatArray? = null,
+    /** What Portrait retouch needs of each face found ([FaceShape]); empty if no landmarks were found. */
+    val faces: List<FaceShape> = emptyList(),
+) {
+    /** Copies [data] into a plain [FloatArray] without mutating [data]'s position. */
+    fun toFloatArray(): FloatArray {
+        val dup = data.duplicate()
+        dup.position(0)
+        return FloatArray(width * height).also { dup.get(it) }
+    }
+}
 
 /**
  * Finds skin with MediaPipe's selfie multiclass segmentation model (Apache 2.0):
@@ -134,9 +145,10 @@ object SkinSegmenter {
         val tStart = System.nanoTime()
         val w = image.width
         val h = image.height
-        val (bitmap, gray) = toDisplayBitmap(image)
+        val (bitmap, rgb) = toDisplayBitmap(image)
         try {
             val skin = FloatArray(w * h)
+            var face: FloatArray
             var faceArea = 0.0
             var skinArea = 0.0
             segmenter(context).let { segmenter ->
@@ -150,7 +162,7 @@ object SkinSegmenter {
                     buffer.get(out)
                     return if (mask.width == w && mask.height == h) out else resize(out, mask.width, mask.height, w, h)
                 }
-                val face = read(FACE_SKIN)
+                face = read(FACE_SKIN)
                 val body = read(BODY_SKIN)
                 // The segmenter is kept, so free this result's native masks now.
                 masks.forEach { it.close() }
@@ -181,23 +193,26 @@ object SkinSegmenter {
                 return empty(sigma.toFloat(), faceDiameter.toFloat())
             }
 
-            // Snap the low-resolution mask to edges in the photo (hairline, brows, jaw).
-            val refined = guidedFilter(gray, skin, w, h, radius = 3, eps = 1e-3f)
+            // Snap the low-resolution mask to full RGB colour boundaries (hairline, brows, jaw, glasses, collars).
+            val refined = Filters.guidedFilterColor(rgb, skin, w, h, radius = 4, eps = 1e-3f)
             val tGuided = System.nanoTime()
 
-            // Cut eyes, brows, lips and nostrils out of the mask: the segmentation model
-            // labels them face skin, but they must not be smoothed or healed. Runs whenever there is skin, not only
-            // when confident face pixels were counted: small faces can come back as body skin, and their features
-            // would then be healed by Blemish removal.
-            excludeFacialFeatures(context, bitmap, refined, w, h)
+            // Cut eyes, brows, lips and nostrils out of the mask and extract 478-point FaceShapes for Portrait retouch.
+            val (faceShapes, softKeep) = detectFacialFeatures(context, bitmap, w, h)
+            if (softKeep != null) {
+                for (i in refined.indices) {
+                    refined[i] *= softKeep[i]
+                    face[i] *= softKeep[i]
+                }
+            }
             Log.d(
                 TAG,
-                "skin: segmentation ${(tSeg - tStart) / 1_000_000} ms, guided filter ${(tGuided - tSeg) / 1_000_000} ms, landmarks ${(System.nanoTime() - tGuided) / 1_000_000} ms",
+                "skin: segmentation ${(tSeg - tStart) / 1_000_000} ms, colour guided ${(tGuided - tSeg) / 1_000_000} ms, landmarks ${(System.nanoTime() - tGuided) / 1_000_000} ms, faces=${faceShapes.size}",
             )
 
             val buffer = ByteBuffer.allocateDirect(refined.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
             buffer.put(refined).position(0)
-            return SkinMask(w, h, buffer, sigma.toFloat(), hasSkin = true, faceDiameter.toFloat())
+            return SkinMask(w, h, buffer, sigma.toFloat(), hasSkin = true, faceDiameter.toFloat(), face = face, faces = faceShapes)
         } finally {
             bitmap.recycle()
         }
@@ -233,15 +248,22 @@ object SkinSegmenter {
     fun displayBitmap(image: PreviewImage): Bitmap = toDisplayBitmap(image).first
 
     /**
-     * Zeroes the mask inside each facial feature (polygon grown around its centre),
-     * with a soft edge. Faces the landmarker can't find are left as they are.
+     * Finds 478-point face meshes for Portrait retouch regions ([FaceShape]) and a soft exclusion map zeroing
+     * eyes, brows, lips and nostrils. Faces the landmarker can't find are left as they are.
      */
-    private fun excludeFacialFeatures(context: Context, image: Bitmap, mask: FloatArray, w: Int, h: Int) {
+    private fun detectFacialFeatures(context: Context, image: Bitmap, w: Int, h: Int): Pair<List<FaceShape>, FloatArray?> {
         val faces = landmarker(context).detect(BitmapImageBuilder(image).build()).faceLandmarks()
         Log.d(TAG, "Face landmarker: ${faces.size} face(s); protecting eyes, brows, lips, nostrils")
-        if (faces.isEmpty()) return
+        if (faces.isEmpty()) return emptyList<FaceShape>() to null
         val keep = FloatArray(w * h) { 1f }
+        val shapes = ArrayList<FaceShape>(faces.size)
         for (face in faces) {
+            val mesh = FloatArray(face.size * 2)
+            for (i in face.indices) {
+                mesh[i * 2] = face[i].x()
+                mesh[i * 2 + 1] = face[i].y()
+            }
+            FaceShape.fromMesh(mesh)?.let { shapes.add(it) }
             for ((indices, grow) in FEATURES) {
                 val xs = FloatArray(indices.size) { face[indices[it]].x() * w }
                 val ys = FloatArray(indices.size) { face[indices[it]].y() * h }
@@ -255,8 +277,7 @@ object SkinSegmenter {
             }
         }
         // Soften the cut so smoothing fades out instead of stopping at a hard line.
-        val soft = box(keep, w, h, 1)
-        for (i in mask.indices) mask[i] *= soft[i]
+        return shapes to Filters.box(keep, w, h, 1)
     }
 
     /** Sets [keep] to 0 inside the convex hull of the points. */
@@ -302,7 +323,7 @@ object SkinSegmenter {
         1, 1, ByteBuffer.allocateDirect(4).order(ByteOrder.nativeOrder()).asFloatBuffer(), sigmaPx, false, faceDiameterPx,
     )
 
-    /** Linear Rec.2020 half floats -> an ordinary-looking sRGB bitmap for the model, plus its luminance. */
+    /** Linear Rec.2020 half floats -> an ordinary-looking sRGB bitmap for the model, plus interleaved 0..1 sRGB floats. */
     private fun toDisplayBitmap(image: PreviewImage): Pair<Bitmap, FloatArray> {
         val w = image.width
         val h = image.height
@@ -332,21 +353,23 @@ object SkinSegmenter {
         // Auto exposure: put the log-average at middle grey, then a soft shoulder.
         val k = (0.18 / exp(logSum / n)).toFloat()
         val pixels = IntArray(n)
-        val gray = FloatArray(n)
+        val srgb = FloatArray(n * 3)
         var j = 0
         for (i in 0 until n) {
             val vr = max(rgb[j], 0f) * k
             val vg = max(rgb[j + 1], 0f) * k
             val vb = max(rgb[j + 2], 0f) * k
-            j += 3
             val r8 = srgb8((vr / (1f + vr)) * 1.6f)
             val g8 = srgb8((vg / (1f + vg)) * 1.6f)
             val b8 = srgb8((vb / (1f + vb)) * 1.6f)
             pixels[i] = (0xff shl 24) or (r8 shl 16) or (g8 shl 8) or b8
-            gray[i] = (r8 * 0.2126f + g8 * 0.7152f + b8 * 0.0722f) / 255f
+            srgb[j] = r8 / 255f
+            srgb[j + 1] = g8 / 255f
+            srgb[j + 2] = b8 / 255f
+            j += 3
         }
         val bitmap = Bitmap.createBitmap(pixels, w, h, Bitmap.Config.ARGB_8888)
-        return bitmap to gray
+        return bitmap to srgb
     }
 
     private fun resize(src: FloatArray, sw: Int, sh: Int, dw: Int, dh: Int): FloatArray {
@@ -368,24 +391,4 @@ object SkinSegmenter {
         }
         return out
     }
-
-    /** Guided filter (He et al.): edge-preserving refinement of [p] using guide [g]. */
-    private fun guidedFilter(g: FloatArray, p: FloatArray, w: Int, h: Int, radius: Int, eps: Float): FloatArray {
-        val meanG = box(g, w, h, radius)
-        val meanP = box(p, w, h, radius)
-        val corrGP = box(FloatArray(g.size) { g[it] * p[it] }, w, h, radius)
-        val corrGG = box(FloatArray(g.size) { g[it] * g[it] }, w, h, radius)
-        val a = FloatArray(g.size)
-        val b = FloatArray(g.size)
-        for (i in g.indices) {
-            val variance = corrGG[i] - meanG[i] * meanG[i]
-            a[i] = (corrGP[i] - meanG[i] * meanP[i]) / (variance + eps)
-            b[i] = meanP[i] - a[i] * meanG[i]
-        }
-        val meanA = box(a, w, h, radius)
-        val meanB = box(b, w, h, radius)
-        return FloatArray(g.size) { (meanA[it] * g[it] + meanB[it]).coerceIn(0f, 1f) }
-    }
-
-    private fun box(src: FloatArray, w: Int, h: Int, r: Int): FloatArray = Filters.box(src, w, h, r)
 }

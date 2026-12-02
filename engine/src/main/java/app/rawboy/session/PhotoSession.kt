@@ -11,6 +11,7 @@ import app.rawboy.develop.CropRect
 import app.rawboy.develop.BrushGuide
 import app.rawboy.develop.BrushRaster
 import app.rawboy.develop.DevelopParams
+import app.rawboy.develop.HealSpots
 import app.rawboy.develop.MaskLayer
 import app.rawboy.develop.Masks
 import app.rawboy.develop.crop
@@ -24,6 +25,7 @@ import app.rawboy.gl.BloomTail
 import app.rawboy.gl.BokehTexture
 import app.rawboy.gl.DetailTile
 import app.rawboy.gl.FlareSource
+import app.rawboy.gl.PixelRect
 import app.rawboy.gl.PreviewImage
 import app.rawboy.gl.ShaderParams
 import app.rawboy.gl.WaveletDenoise
@@ -34,6 +36,10 @@ import app.rawboy.lens.LensTransform
 import app.rawboy.lut.LutData
 import app.rawboy.lut.LutLoader
 import app.rawboy.raw.RawImage
+import app.rawboy.retouch.PortraitBasis
+import app.rawboy.retouch.PortraitRetouch
+import app.rawboy.retouch.PortraitWeights
+import app.rawboy.retouch.RetouchMap
 import app.rawboy.retouch.SkinMask
 import app.rawboy.retouch.SkinSegmenter
 import kotlin.math.abs
@@ -78,25 +84,51 @@ class PhotoSession(
     private val _preview = MutableStateFlow<PreviewImage?>(null)
     val preview = _preview.asStateFlow()
 
+    /** Unhealed preview from decode, kept for true Before/After Compare when healing strokes are active. */
+    private val _unhealedPreview = MutableStateFlow<PreviewImage?>(null)
+    val unhealedPreview = _unhealedPreview.asStateFlow()
+
     /** ~512 px copy of the whole image: the wide blur behind high-pass contrast. */
     private val _base = MutableStateFlow<PreviewImage?>(null)
     val base = _base.asStateFlow()
 
-    /** Skin mask for the current photo; computed the first time Skin retouch is used. */
+    /** Skin mask for the current photo; computed the first time skin/portrait retouch or skin check is used. */
     private val _skin = MutableStateFlow<SkinState>(SkinState.NotComputed)
     val skin = _skin.asStateFlow()
     private var skinJob: Job? = null
 
-    /** Automatic blemish removal for the current photo. */
+    /** Healing brush & automatic blemish removal state for the current photo. */
     private val _blemish = MutableStateFlow(BlemishState())
     val blemish = _blemish.asStateFlow()
     private var blemishJob: Job? = null
     /** (x, y, radius, score) per candidate, most obvious first; detected once per photo. */
     private var blemishSpots: FloatArray? = null
+    /** Key of what is currently healed in [image] (auto blemish count + manual healSpots). */
+    private var healedKey = "0|"
+
+    /** Auto-resolved source anchor [sx, sy] (image fractions) per healSpot id, for canvas overlay & "Nudge auto source". */
+    private val _resolvedHealSources = MutableStateFlow<Map<String, Pair<Float, Float>>>(emptyMap())
+    val resolvedHealSources = _resolvedHealSources.asStateFlow()
+
+    /** Live modular Portrait retouch map (RGBA16F: R = skin mask, GBA = log2 RGB gains). */
+    private val _retouchMap = MutableStateFlow<RetouchMap?>(null)
+    val retouchMap = _retouchMap.asStateFlow()
+
+    private val _retouchWorking = MutableStateFlow(false)
+    val retouchWorking = _retouchWorking.asStateFlow()
+
+    private var retouchJob: Job? = null
+    private var retouchBasis: Pair<PreviewImage, PortraitBasis?>? = null
+    private var retouchFor: Pair<PreviewImage, PortraitWeights>? = null
+    private var retouchAnalyzing = false
+    private var retouchAgain = false
 
     /** Highlight-boosted small copies that bloom scatters light from. */
     private val _bloomSources = MutableStateFlow<BloomSources?>(null)
     val bloomSources = _bloomSources.asStateFlow()
+    /** True when a small heal patched preview/base while bloom was off, so bloom copies need rebuilding when bloom turns on. */
+    private var bloomStale = false
+    private var bloomRefreshJob: Job? = null
 
     /** ~1536 px copy the masks' lens blur works from; made the first time a layer blurs. */
     private val _bokehSource = MutableStateFlow<PreviewImage?>(null)
@@ -169,6 +201,11 @@ class PhotoSession(
         return (_skin.value as? SkinState.Ready)?.mask
     }
 
+    /** Starts computing the skin mask now (for the Skin mask check overlay before any Portrait slider moves). */
+    fun requestSkinMask() {
+        ensureSkinMask(force = true)
+    }
+
     /**
      * Decodes [uri] and swaps it in. [initialParams] maps the file's as-shot defaults
      * to the params to start with (e.g. carrying edits over from the previous photo).
@@ -183,8 +220,12 @@ class PhotoSession(
 
         val defaults = asShotDefaults(loaded.image)
         _preview.value = loaded.preview
+        _unhealedPreview.value = loaded.preview
         _base.value = loaded.base
         _bloomSources.value = loaded.bloom
+        bloomStale = false
+        bloomRefreshJob?.cancel()
+        bloomRefreshJob = null
         bokehJob?.cancel()
         _bokehSource.value = null
         flareJob?.cancel()
@@ -193,24 +234,46 @@ class PhotoSession(
         _skin.value = SkinState.NotComputed
         blemishJob?.cancel()
         blemishSpots = null
+        healedKey = "0|"
         _blemish.value = BlemishState()
+        _resolvedHealSources.value = emptyMap()
+        retouchJob?.cancel()
+        retouchJob = null
+        retouchBasis = null
+        retouchFor = null
+        retouchAnalyzing = false
+        retouchAgain = false
+        _retouchMap.value = null
+        _retouchWorking.value = false
         brushes.clear()
         guide = null
         guideSource = null
         params = initialParams(defaults)
         ensureSkinMask()
+        if (params.blemishRemoval > 0f || params.healSpots.isNotEmpty()) scheduleBlemishes()
         ensureBokehSource()
         ensureFlareSource()
         // Camera and exposure (ISO, shutter, aperture, focal length); the decoder's summary if none of it is known.
         return Opened(loaded.image.shotInfo.line().ifEmpty { loaded.image.description }, defaults, params)
     }
 
-    /** Applies new slider values: starts skin detection / blemish healing and keeps the zoom tile valid. */
+    /** Applies new slider values: starts skin detection / healing / live portrait retouch and keeps the zoom tile valid. */
     fun setParams(newParams: DevelopParams) {
         val before = params
         params = newParams
-        if (newParams.skinRetouch > 0f || newParams.blemishRemoval > 0f) ensureSkinMask()
-        if (newParams.blemishRemoval != before.blemishRemoval) scheduleBlemishes()
+        val needSkin = newParams.skinRetouch > 0f || newParams.blemishRemoval > 0f || effectiveRetouchWeights(newParams) != null
+        if (needSkin) ensureSkinMask()
+        if (newParams.blemishRemoval != before.blemishRemoval || newParams.healSpots != before.healSpots) {
+            scheduleBlemishes()
+        }
+        if (bloomStale && (newParams.bloom > 0f || newParams.film != null)) refreshBloom()
+        if (effectiveRetouchWeights(newParams) != null) {
+            scheduleRetouch(waitMs = 0L)
+        } else {
+            retouchJob?.cancel()
+            retouchJob = null
+            _retouchWorking.value = false
+        }
         ensureBokehSource()
         ensureFlareSource()
         // A 90 degree turn or a new crop changes the output shape, and a flip moves the content, so the zoom position
@@ -226,11 +289,13 @@ class PhotoSession(
         lut: LutData? = _lutData.value,
         maskView: String? = null,
         film: FilmData? = _filmData.value,
+        checkView: Int = 0,
     ): ShaderParams =
         ShaderParams.from(
             p, defaults, lut, lensFor(p), _base.value, _bloomSources.value, (_skin.value as? SkinState.Ready)?.mask,
             maskView = maskView, brushFor = ::brushRaster, film = film, bokehSource = _bokehSource.value,
             flareSource = _flareSource.value,
+            retouchMap = _retouchMap.value, checkView = checkView,
             depthMap = depthMap, depthBlurPx = depthBlurPx(p), depthFocus = (p.depthFocus / 100f).coerceIn(0f, 1f),
             depthFalloff = (p.depthFalloff / 100f).coerceIn(0f, 1f), depthEdge = (p.depthEdge / 100f).coerceIn(0f, 1f),
         )
@@ -516,10 +581,11 @@ class PhotoSession(
         _zoomCenter.value?.let { ensureDetail(img, it) }
     }
 
-    /** Runs skin segmentation once per photo, when Skin retouch is first non-zero (or when [force]d). */
+    /** Runs skin segmentation once per photo, when Skin/Portrait retouch or Skin mask check is first used (or [force]d). */
     private fun ensureSkinMask(force: Boolean = false) {
         val p = params
-        if ((!force && p.skinRetouch <= 0f && p.blemishRemoval <= 0f) || _skin.value != SkinState.NotComputed) return
+        val need = p.skinRetouch > 0f || p.blemishRemoval > 0f || effectiveRetouchWeights(p) != null
+        if ((!force && !need) || _skin.value != SkinState.NotComputed) return
         val img = image ?: return
         val base = _base.value ?: return
         _skin.value = SkinState.Computing
@@ -537,61 +603,200 @@ class PhotoSession(
             }
             recheckZoomTile() // the skin smoothing radius widens the tiles the view needs
             scheduleBlemishes()
+            scheduleRetouch(waitMs = 0L)
         }
     }
 
     /**
-     * Heals the blemishes the slider asks for, ~300 ms after it settles: spots are
-     * detected once per photo, then the most obvious ones (by score) are healed in the
-     * full-resolution image and the previews rebuilt from it.
+     * Heals what the open params ask for (healing brush strokes, Blemish removal) and waits for it.
      */
-    private fun scheduleBlemishes() {
+    suspend fun healNow() {
+        if (params.blemishRemoval <= 0f && params.healSpots.isEmpty()) return
+        if (params.blemishRemoval > 0f) {
+            ensureSkinMask(force = true)
+            skinJob?.join()
+        }
+        scheduleBlemishes(waitMs = 0L)
+        blemishJob?.join()
+    }
+
+    /**
+     * Heals the user's retouch strokes (and any legacy automatic blemishes) incrementally ~100 ms after edits settle,
+     * patching only the dirty rectangle of the previews and 100% zoom tile instead of rebuilding the whole image.
+     */
+    private fun scheduleBlemishes(waitMs: Long = 100L) {
+        // Runs wait for the one before: each patches the previews it finds after healing, so starting before the
+        // previous run stored its patched previews would put that run's area back to unhealed pixels.
+        val previous = blemishJob
         blemishJob?.cancel()
         blemishJob = scope.launch {
-            delay(300)
+            previous?.join()
+            if (waitMs > 0L) delay(waitMs)
             val img = image ?: return@launch
             val level = params.blemishRemoval
-            val wanted: FloatArray = if (level <= 0f) {
-                FloatArray(0)
-            } else {
-                val mask = (_skin.value as? SkinState.Ready)?.mask ?: return@launch // runs again when the mask is ready
-                if (!mask.hasSkin) return@launch
-                val spots = blemishSpots ?: run {
-                    _blemish.update { it.copy(working = true) }
-                    withContext(Dispatchers.Default) { img.detectBlemishes(mask) }.also { blemishSpots = it }
+            val brush = params.healSpots
+            val skinMask = (_skin.value as? SkinState.Ready)?.mask
+            val wanted: FloatArray = if (level > 0f) {
+                if (skinMask != null && skinMask.hasSkin) {
+                    val spots = blemishSpots ?: run {
+                        _blemish.update { it.copy(working = true) }
+                        withContext(Dispatchers.Default) { img.detectBlemishes(skinMask) }.also { blemishSpots = it }
+                    }
+                    blemishesToHeal(spots, level)
+                } else if (brush.isEmpty()) {
+                    return@launch // runs again when the mask is ready
+                } else {
+                    FloatArray(0)
                 }
-                blemishesToHeal(spots, level)
+            } else {
+                FloatArray(0)
             }
             val count = wanted.size / 4
-            if (count == _blemish.value.healed) {
+            val key = "$count|${HealSpots.key(brush)}"
+            if (key == healedKey) {
                 _blemish.update { it.copy(working = false) }
                 return@launch
             }
+            val packed = HealSpots.packStrokes(brush, img.width, img.height)
+            val curPreview = _preview.value
+            val curBase = _base.value
+            val curBloom = _bloomSources.value
+            val curDetail = _detail.value
+            val hasBloom = params.bloom > 0f || params.film != null || curBloom == null
             _blemish.update { it.copy(working = true) }
             // Not cancellable: the full-resolution image and its previews must stay in step.
             val rebuilt = withContext(NonCancellable + Dispatchers.Default) {
-                img.healBlemishes(wanted)
-                val (base, bloom) = copiesOf(img)
-                Triple(
-                    img.createPreview(PREVIEW_MAX_DIMENSION),
-                    base,
-                    bloom,
+                val res = img.syncHeal(wanted, packed, brush.size, skinMask)
+                val dirty = res.dirty
+                if (dirty == null) {
+                    return@withContext HealRebuilt(
+                        dirty = false, preview = curPreview, base = curBase, bloom = curBloom,
+                        rebuiltBloom = false, detail = curDetail, resolved = res.resolvedSources,
+                    )
+                }
+                val small = dirty.width.toLong() * dirty.height < (img.width.toLong() * img.height * 45L) / 100L
+                val nextPreview = (if (small) curPreview?.let { img.patchPreview(it, dirty) } else null)
+                    ?: img.createPreview(PREVIEW_MAX_DIMENSION)
+                val nextBase = (if (small) curBase?.let { img.patchPreview(it, dirty) } else null)
+                    ?: img.createPreview(BASE_MAX_DIMENSION)
+                val rebuildBloom = !small || hasBloom
+                val nextBloom = if (rebuildBloom) bloomSourcesOf(img) else curBloom
+                var nextDetail = curDetail
+                if (curDetail != null && rectsOverlap(curDetail.rect, dirty)) {
+                    nextDetail = img.createTile(curDetail.rect)
+                }
+                HealRebuilt(
+                    dirty = true, preview = nextPreview, base = nextBase, bloom = nextBloom,
+                    rebuiltBloom = rebuildBloom, detail = nextDetail, resolved = res.resolvedSources,
                 )
             }
             if (image !== img) return@launch
-            _preview.value = rebuilt.first
-            _base.value = rebuilt.second
-            _bloomSources.value = rebuilt.third
-            bokehJob?.cancel() // made again from the healed image
-            _bokehSource.value = null
-            flareJob?.cancel()
-            _flareSource.value = null
-            ensureBokehSource()
-            ensureFlareSource()
-            _detail.value = null // the 100% tile shows old pixels; reload it
-            recheckZoomTile()
+            healedKey = key
+            val resolvedMap = LinkedHashMap<String, Pair<Float, Float>>(brush.size)
+            for (i in 0 until min(brush.size, rebuilt.resolved.size)) {
+                resolvedMap[brush[i].id] = rebuilt.resolved[i]
+            }
+            _resolvedHealSources.value = resolvedMap
+            if (rebuilt.dirty) {
+                bloomStale = !rebuilt.rebuiltBloom
+                _preview.value = rebuilt.preview
+                _base.value = rebuilt.base
+                _bloomSources.value = rebuilt.bloom
+                bokehJob?.cancel() // made again from the healed image
+                _bokehSource.value = null
+                flareJob?.cancel()
+                _flareSource.value = null
+                ensureBokehSource()
+                ensureFlareSource()
+                _detail.value = rebuilt.detail
+                scheduleRetouch(waitMs = 0L) // the healed preview changes what's left to retouch
+                recheckZoomTile()
+            }
             _blemish.value = BlemishState(working = false, healed = count, detected = (blemishSpots?.size ?: 0) / 4)
         }
+    }
+
+    /** Rebuilds bloom copies from the healed image (see [bloomStale]), after any heal run in flight. */
+    private fun refreshBloom() {
+        bloomStale = false
+        val previous = blemishJob
+        val img = image ?: return
+        bloomRefreshJob?.cancel()
+        bloomRefreshJob = scope.launch {
+            previous?.join()
+            val bloom = withContext(Dispatchers.Default) { bloomSourcesOf(img) }
+            if (image === img) _bloomSources.value = bloom
+        }
+    }
+
+    /**
+     * Composes the Portrait retouch map for the current modular weights.
+     * Once Stage 1 [PortraitBasis] is cached for the current preview, every slider move composes synchronously (< 5 ms)
+     * with zero debounce; only the initial per-photo analysis runs off the UI thread.
+     */
+    private fun scheduleRetouch(waitMs: Long = 0L) {
+        val img = image ?: return
+        val preview = _preview.value ?: return
+        val weights = effectiveRetouchWeights(params) ?: return
+        val mask = (_skin.value as? SkinState.Ready)?.mask ?: return
+        retouchFor?.let { (p, w) -> if (p === preview && w == weights) return }
+
+        // Fast path: cached basis for this preview -> synchronous real-time composition!
+        retouchBasis?.let { (p, basis) ->
+            if (p === preview) {
+                retouchJob?.cancel()
+                retouchJob = null
+                _retouchMap.value = basis?.let { composeFor(it, weights, params) }
+                retouchFor = preview to weights
+                _retouchWorking.value = false
+                return
+            }
+        }
+
+        // Slow path (once per photo or after healing updates preview): one analysis at a time.
+        if (retouchAnalyzing) {
+            retouchAgain = true
+            return
+        }
+        retouchJob?.cancel()
+        retouchJob = scope.launch {
+            if (waitMs > 0L) delay(waitMs)
+            if (image !== img || _preview.value !== preview) return@launch
+            _retouchWorking.value = true
+            retouchAnalyzing = true
+            retouchAgain = false
+            val basis = try {
+                withContext(Dispatchers.Default) { PortraitRetouch.analyze(preview, mask) }
+            } finally {
+                retouchAnalyzing = false
+            }
+            if (retouchAgain) {
+                retouchAgain = false
+                scheduleRetouch(waitMs = 0L)
+            }
+            if (image !== img || _preview.value !== preview) return@launch
+            retouchBasis = preview to basis
+            val latest = effectiveRetouchWeights(params)
+            if (latest == null) {
+                _retouchWorking.value = false
+                return@launch
+            }
+            _retouchMap.value = basis?.let { composeFor(it, latest, params) }
+            retouchFor = preview to latest
+            _retouchWorking.value = false
+        }
+    }
+
+    /** The Portrait retouch map for exporting [p]: reuses current map or cached basis when valid, else builds now. */
+    private suspend fun retouchMapFor(p: DevelopParams): RetouchMap? {
+        val weights = effectiveRetouchWeights(p) ?: return null
+        val mask = skinMask()?.takeIf { it.hasSkin } ?: return null
+        val preview = _preview.value ?: return null
+        retouchFor?.let { (prev, w) -> if (prev === preview && w == weights) return _retouchMap.value }
+        retouchBasis?.let { (prev, basis) -> if (prev === preview) return basis?.let { composeFor(it, weights, p) } }
+        val strength = if (PortraitRetouch.hasModular(p)) 100f else weights.blemishes
+        val map = withContext(Dispatchers.Default) { PortraitRetouch.buildMap(preview, mask, weights) }
+        return map?.let { RetouchMap(it.width, it.height, it.data, strength) }
     }
 
     /** Source pixels needed around a region for the spatial effects (see ShaderParams.spatialMargin). */
@@ -679,18 +884,27 @@ class PhotoSession(
         onProgress: (Float) -> Unit,
     ): String {
         val img = image ?: throw IllegalStateException("No photo open")
+        healNow()
+        if (bloomStale && (p.bloom > 0f || p.film != null)) refreshBloom()
+        bloomRefreshJob?.join()
         val lut = p.lut?.takeIf { p.film == null }?.let { loadLut(it) }
         val film = p.film?.let { id -> filmLoader?.invoke(id) }
+        val retouch = retouchMapFor(p)
         ensureBokehSource(p)
         ensureFlareSource(p)
         bokehJob?.join()
         flareJob?.join()
+        val exportParams = ShaderParams.from(
+            p, defaults, lut, lensFor(p), _base.value, _bloomSources.value, (_skin.value as? SkinState.Ready)?.mask,
+            brushFor = ::brushRaster, film = film, bokehSource = _bokehSource.value, flareSource = _flareSource.value,
+            retouchMap = retouch,
+        )
         return withContext(Dispatchers.Default) {
             Exporter(context).export(
                 image = img,
                 source = sourceUri,
                 sourceName = sourceName,
-                params = shaderParams(p, defaults, lut, film = film),
+                params = exportParams,
                 settings = settings,
                 naming = naming,
                 onProgress = onProgress,
@@ -706,11 +920,38 @@ class PhotoSession(
     /** What [open] found in the file. */
     class Opened(val description: String, val defaults: DevelopParams, val params: DevelopParams)
 
+    private class HealRebuilt(
+        val dirty: Boolean,
+        val preview: PreviewImage?,
+        val base: PreviewImage?,
+        val bloom: BloomSources?,
+        val rebuiltBloom: Boolean,
+        val detail: DetailTile?,
+        val resolved: List<Pair<Float, Float>>,
+    )
+
     companion object {
         // GLES 3.0 guarantees 2048px textures; plenty for an on-screen preview.
         const val PREVIEW_MAX_DIMENSION = 2048
         const val BASE_MAX_DIMENSION = 512
         const val BLOOM_TAIL_MAX_DIMENSION = 64
+
+        internal fun rectsOverlap(a: PixelRect, b: PixelRect): Boolean =
+            a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y
+
+        /** Effective Portrait retouch weights to compose (mirrors Swift's PhotoSession.effectiveRetouchWeights). */
+        fun effectiveRetouchWeights(p: DevelopParams): PortraitWeights? {
+            if (PortraitRetouch.hasModular(p)) return PortraitWeights.of(p)
+            val s = max(p.portraitRetouch, Masks.maxLayerRetouch(p.masks))
+            return if (s > 0f) PortraitWeights.fromMaster(s) else null
+        }
+
+        /** Composes [basis] at [w] with the reference strength [p] expects (100 for modular, else master strength). */
+        fun composeFor(basis: PortraitBasis, w: PortraitWeights, p: DevelopParams): RetouchMap {
+            val m = PortraitRetouch.compose(basis, w)
+            val strength = if (PortraitRetouch.hasModular(p)) 100f else w.blemishes
+            return RetouchMap(m.width, m.height, m.data, strength)
+        }
 
         /** The file's own white balance as slider defaults; everything else untouched. */
         fun asShotDefaults(image: RawImage): DevelopParams {

@@ -216,6 +216,58 @@ JNIEXPORT void JNICALL Java_app_rawboy_raw_RawNative_healBlemishes(JNIEnv* env, 
     for (jsize i = 0; i + 3 < n; i += 4) rawboy::healBlemish(*img, {v[i], v[i + 1], v[i + 2], v[i + 3]}, img->healBackups);
 }
 
+// Incremental unified polyline healing/cloning. Writes [x, y, width, height] into dirtyOut (length >= 4)
+// and returns flat (srcX, srcY) pixel coordinates per stroke.
+JNIEXPORT jfloatArray JNICALL Java_app_rawboy_raw_RawNative_syncHeal(JNIEnv* env, jclass, jlong handle,
+                                                                      jfloatArray spots, jfloatArray packedStrokes,
+                                                                      jobject mask, jint maskW, jint maskH,
+                                                                      jintArray dirtyOut) {
+    DecodedImage* img = fromHandle(handle);
+    jint dirty[4] = {0, 0, 0, 0};
+    try {
+        std::vector<rawboy::Blemish> blemishes;
+        if (spots) {
+            const jsize n = env->GetArrayLength(spots);
+            std::vector<float> v(static_cast<size_t>(n));
+            if (n > 0) env->GetFloatArrayRegion(spots, 0, n, v.data());
+            blemishes.reserve(static_cast<size_t>(n) / 4);
+            for (jsize i = 0; i + 3 < n; i += 4) {
+                blemishes.push_back({v[i], v[i + 1], v[i + 2], v[i + 3]});
+            }
+        }
+        std::vector<float> packed;
+        if (packedStrokes) {
+            const jsize n = env->GetArrayLength(packedStrokes);
+            packed.resize(static_cast<size_t>(n));
+            if (n > 0) env->GetFloatArrayRegion(packedStrokes, 0, n, packed.data());
+        }
+        const auto strokes = rawboy::unpackPolyStrokes(packed.data(), packed.size());
+        rawboy::SkinMaskView skinView;
+        if (mask && maskW >= 2 && maskH >= 2) {
+            const auto* data = static_cast<const float*>(env->GetDirectBufferAddress(mask));
+            if (data && env->GetDirectBufferCapacity(mask) >= static_cast<jlong>(maskW) * maskH) {
+                skinView = {data, maskW, maskH};
+            }
+        }
+        const auto res = rawboy::syncHealing(*img, blemishes, strokes, skinView);
+        dirty[0] = res.dirty.x;
+        dirty[1] = res.dirty.y;
+        dirty[2] = res.dirty.width;
+        dirty[3] = res.dirty.height;
+        if (dirtyOut && env->GetArrayLength(dirtyOut) >= 4) {
+            env->SetIntArrayRegion(dirtyOut, 0, 4, dirty);
+        }
+        jfloatArray out = env->NewFloatArray(static_cast<jsize>(res.resolvedSources.size()));
+        if (!res.resolvedSources.empty()) {
+            env->SetFloatArrayRegion(out, 0, static_cast<jsize>(res.resolvedSources.size()), res.resolvedSources.data());
+        }
+        return out;
+    } catch (const std::exception&) {
+        if (dirtyOut && env->GetArrayLength(dirtyOut) >= 4) env->SetIntArrayRegion(dirtyOut, 0, 4, dirty);
+        return env->NewFloatArray(0);
+    }
+}
+
 // Lens data for the GPU, as doubles:
 // [0] orientation, [1] sensorW, [2] sensorH,
 // [3] hasWarp, [4] warpPlanes, [5..22] 3x(kr0..kr3, kt0, kt1), [23] cx, [24] cy,
@@ -298,6 +350,19 @@ JNIEXPORT void JNICALL Java_app_rawboy_raw_RawNative_downsample(JNIEnv* env, jcl
         return;
     }
     rawboy::downsample(*img, dstW, dstH, dst, boostHighlights);
+}
+
+JNIEXPORT void JNICALL Java_app_rawboy_raw_RawNative_downsampleRegion(JNIEnv* env, jclass, jlong handle, jint dstW,
+                                                                       jint dstH, jint ox, jint oy, jint ow, jint oh,
+                                                                       jobject buffer, jboolean boostHighlights) {
+    const DecodedImage* img = fromHandle(handle);
+    auto* dst = static_cast<uint16_t*>(env->GetDirectBufferAddress(buffer));
+    if (!dst || dstW <= 0 || dstH <= 0 || ow <= 0 || oh <= 0 || ox < 0 || oy < 0 || ox + ow > dstW ||
+        oy + oh > dstH || env->GetDirectBufferCapacity(buffer) < static_cast<jlong>(ow) * oh * 6) {
+        throwJava(env, "java/lang/IllegalArgumentException", "invalid downsample region");
+        return;
+    }
+    rawboy::downsampleRegion(*img, dstW, dstH, ox, oy, ow, oh, dst, boostHighlights);
 }
 
 // Single-pass build of the 512 px base, 512 px boosted halo, and 64 px boosted tail copies.

@@ -116,7 +116,7 @@ public enum SkinSegmenter {
         let start = Date()
         let w = image.width
         let h = image.height
-        let (cgImage, gray) = try toDisplayImage(image)
+        let (cgImage, rgb) = try toDisplayImage(image)
         let mpImage = try MPImage(uiImage: UIImage(cgImage: cgImage))
 
         var skin = [Float](repeating: 0, count: w * h)
@@ -129,7 +129,7 @@ public enum SkinSegmenter {
             let out = Array(UnsafeBufferPointer(start: mask.float32Data, count: mask.width * mask.height))
             return mask.width == w && mask.height == h ? out : resize(out, mask.width, mask.height, w, h)
         }
-        let face = read(faceSkin)
+        var face = read(faceSkin)
         let body = read(bodySkin)
         for i in skin.indices {
             skin[i] = min(max(face[i] + body[i], 0), 1)
@@ -140,34 +140,79 @@ public enum SkinSegmenter {
         }
         let tSeg = Date()
 
-        // Snap the low-resolution mask to edges in the photo (hairline, brows, jaw).
-        var refined = guidedFilter(gray, skin, w, h, radius: 3, eps: 1e-3)
-        let tGuided = Date()
-
-        // Cut eyes, brows, lips and nostrils out of the mask: the segmentation model
-        // labels them face skin, but they must not be smoothed or healed.
-        excludeFacialFeatures(mpImage, &refined, w, h)
-        logger.debug("skin: segmentation \(Int(tSeg.timeIntervalSince(start) * 1000)) ms, guided filter \(Int(tGuided.timeIntervalSince(tSeg) * 1000)) ms, landmarks \(Int(Date().timeIntervalSince(tGuided) * 1000)) ms")
-
-        // Smoothing scale from the face size: ~1.2% of the face diameter.
         let scale = Double(fullWidth) / Double(w)
         let longEdge = Double(max(fullWidth, fullHeight))
+        var hasSkin = skinArea > 0.002 * Double(w * h)
+        if !hasSkin {
+            let faceDiameter = faceArea > 4 ? 2 * (faceArea / .pi).squareRoot() * scale : 0
+            let sigma = faceArea > 4 ? min(max(0.012 * faceDiameter, 3), 40) : min(max(0.002 * longEdge, 3), 40)
+            logger.debug("skin: segmentation \(Int(tSeg.timeIntervalSince(start) * 1000)) ms (no skin)")
+            return SkinMask(width: w, height: h, data: skin, sigmaPx: Float(sigma),
+                            hasSkin: false, faceDiameterPx: Float(faceDiameter))
+        }
+
+        // Detect 478-point face meshes for anatomical Portrait retouch regions, optional 512x512 face parsing,
+        // and cutting eyes, brows, lips and nostrils out of the mask.
+        let (faceShapes, crops, softKeep) = detectFacialFeatures(mpImage, w, h)
+        let tLandmarks = Date()
+
+        // Optional 512x512 Core ML semantic face parser (when FaceParsing.mlmodelc is bundled).
+        let parsed = FaceParser.refineFaces(rgb: rgb, width: w, height: h, crops: crops, faceMask: &face, skinMask: &skin)
+
+        // Snap the low-resolution mask to full RGB colour boundaries (hairline, brows, jaw, glasses, collars).
+        var refined = Filters.guidedFilterColor(rgb, skin, w, h, radius: 4, eps: 1e-3)
+        if let soft = softKeep {
+            for i in refined.indices {
+                refined[i] *= soft[i]
+                face[i] *= soft[i]
+            }
+        }
+        if parsed {
+            faceArea = 0
+            skinArea = 0
+            for i in refined.indices {
+                if face[i] > 0.5 { faceArea += 1 }
+                skinArea += Double(refined[i])
+            }
+            hasSkin = skinArea > 0.002 * Double(w * h)
+        }
+        logger.debug("skin (MediaPipe, faceParser=\(parsed)): segmentation \(Int(tSeg.timeIntervalSince(start) * 1000)) ms, landmarks \(Int(tLandmarks.timeIntervalSince(tSeg) * 1000)) ms, refine \(Int(Date().timeIntervalSince(tLandmarks) * 1000)) ms, faces=\(faceShapes.count)")
+
+        // Smoothing scale from the face size: ~1.2% of the face diameter.
         let faceDiameter = faceArea > 4 ? 2 * (faceArea / .pi).squareRoot() * scale : 0
         let sigma = faceArea > 4 ? min(max(0.012 * faceDiameter, 3), 40) : min(max(0.002 * longEdge, 3), 40)
         return SkinMask(width: w, height: h, data: refined, sigmaPx: Float(sigma),
-                        hasSkin: skinArea > 0.002 * Double(w * h), faceDiameterPx: Float(faceDiameter))
+                        hasSkin: hasSkin, faceDiameterPx: Float(faceDiameter), face: face, faces: faceShapes)
     }
 
     /**
-     * Zeroes the mask inside each facial feature (polygon grown around its centre),
-     * with a soft edge. Faces the landmarker can't find are left as they are.
+     * Finds 478-point face meshes for Portrait retouch regions ([FaceShape]), crop boxes for optional
+     * [FaceParser.refineFaces], and a soft exclusion map zeroing eyes, brows, lips and nostrils.
      */
-    private static func excludeFacialFeatures(_ image: MPImage, _ mask: inout [Float], _ w: Int, _ h: Int) {
-        guard let faces = try? getLandmarker().detect(image: image).faceLandmarks else { return }
+    private static func detectFacialFeatures(_ image: MPImage, _ w: Int, _ h: Int) -> ([FaceShape], [FaceParser.CropBox], [Float]?) {
+        guard let faces = try? getLandmarker().detect(image: image).faceLandmarks else { return ([], [], nil) }
         logger.debug("Face landmarker: \(faces.count) face(s); protecting eyes, brows, lips, nostrils")
-        if faces.isEmpty { return }
+        if faces.isEmpty { return ([], [], nil) }
         var keep = [Float](repeating: 1, count: w * h)
+        var shapes: [FaceShape] = []
+        var crops: [FaceParser.CropBox] = []
         for face in faces {
+            var mesh = [Float]()
+            mesh.reserveCapacity(face.count * 2)
+            var minX = Float.infinity, maxX = -Float.infinity
+            var minY = Float.infinity, maxY = -Float.infinity
+            for lm in face {
+                mesh.append(lm.x)
+                mesh.append(lm.y)
+                minX = min(minX, lm.x)
+                maxX = max(maxX, lm.x)
+                minY = min(minY, lm.y)
+                maxY = max(maxY, lm.y)
+            }
+            if let shape = FaceShape(mesh: mesh) { shapes.append(shape) }
+            if let crop = FaceParser.cropBox(minX: minX, minY: minY, maxX: maxX, maxY: maxY, width: w, height: h) {
+                crops.append(crop)
+            }
             for (indices, grow) in features {
                 var xs = indices.map { face[$0].x * Float(w) }
                 var ys = indices.map { face[$0].y * Float(h) }
@@ -181,8 +226,7 @@ public enum SkinSegmenter {
             }
         }
         // Soften the cut so smoothing fades out instead of stopping at a hard line.
-        let soft = Filters.box(keep, w, h, 1)
-        for i in mask.indices { mask[i] *= soft[i] }
+        return (shapes, crops, Filters.box(keep, w, h, 1))
     }
 
     /** Sets [keep] to 0 inside the convex hull of the points. */
@@ -228,7 +272,7 @@ public enum SkinSegmenter {
         SkinMask(width: w, height: h, data: [Float](repeating: 0, count: w * h), sigmaPx: 3, hasSkin: false, faceDiameterPx: 0)
     }
 
-    /** Linear Rec.2020 half floats -> an ordinary-looking sRGB image for the model, plus its luminance. */
+    /** Linear Rec.2020 half floats -> an ordinary-looking sRGB image for the model, plus interleaved 0..1 sRGB floats. */
     private static func toDisplayImage(_ image: PreviewImage) throws -> (CGImage, [Float]) {
         let n = image.width * image.height
         let halves = image.pixels
@@ -246,20 +290,17 @@ public enum SkinSegmenter {
         }
         // Auto exposure: put the log-average at middle grey, then a soft shoulder.
         let k = Float(0.18 / exp(logSum / Double(n)))
-        let weights: [Float] = [0.2126, 0.7152, 0.0722]
         var pixels = [UInt8](repeating: 255, count: n * 4)
-        var gray = [Float](repeating: 0, count: n)
+        var srgb = [Float](repeating: 0, count: n * 3)
         for i in 0..<n {
-            var y: Float = 0
             for ch in 0..<3 {
                 let v = max(rgb[i * 3 + ch], 0) * k
                 let t = (v / (1 + v)) * 1.6
                 let e = t <= 0.0031308 ? t * 12.92 : 1.055 * powf(t, 1 / 2.4) - 0.055
                 let e8 = Int(min(max(e, 0), 1) * 255 + 0.5)
-                y += Float(e8) * weights[ch]
                 pixels[i * 4 + ch] = UInt8(e8)
+                srgb[i * 3 + ch] = Float(e8) / 255
             }
-            gray[i] = y / 255
         }
         guard let provider = CGDataProvider(data: Data(pixels) as CFData),
               let cg = CGImage(width: image.width, height: image.height, bitsPerComponent: 8, bitsPerPixel: 32,
@@ -267,7 +308,7 @@ public enum SkinSegmenter {
                                bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
                                provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
         else { throw SkinSegmenterError(message: "cannot make the model's input image") }
-        return (cg, gray)
+        return (cg, srgb)
     }
 
     private static func resize(_ src: [Float], _ sw: Int, _ sh: Int, _ dw: Int, _ dh: Int) -> [Float] {
@@ -288,24 +329,6 @@ public enum SkinSegmenter {
             }
         }
         return out
-    }
-
-    /** Guided filter (He et al.): edge-preserving refinement of [p] using guide [g]. */
-    private static func guidedFilter(_ g: [Float], _ p: [Float], _ w: Int, _ h: Int, radius: Int, eps: Float) -> [Float] {
-        let meanG = Filters.box(g, w, h, radius)
-        let meanP = Filters.box(p, w, h, radius)
-        let corrGP = Filters.box(zip(g, p).map { $0 * $1 }, w, h, radius)
-        let corrGG = Filters.box(g.map { $0 * $0 }, w, h, radius)
-        var a = [Float](repeating: 0, count: g.count)
-        var b = [Float](repeating: 0, count: g.count)
-        for i in g.indices {
-            let variance = corrGG[i] - meanG[i] * meanG[i]
-            a[i] = (corrGP[i] - meanG[i] * meanP[i]) / (variance + eps)
-            b[i] = meanP[i] - a[i] * meanG[i]
-        }
-        let meanA = Filters.box(a, w, h, radius)
-        let meanB = Filters.box(b, w, h, radius)
-        return g.indices.map { min(max(meanA[$0] * g[$0] + meanB[$0], 0), 1) }
     }
 }
 #endif

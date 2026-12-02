@@ -45,6 +45,7 @@ object Edits {
         values["leaks"] = LightLeaks.toJson(p.leaks)
         values["filmLeaks"] = FilmLeaks.toJson(p.filmLeaks)
         values["fx"] = LightEffects.toJson(p.fx)
+        values["healSpots"] = HealSpots.toJson(p.healSpots)
         return values
     }
 
@@ -102,6 +103,7 @@ object Edits {
             leaks = if (v.has("leaks")) LightLeaks.parseLeaks(v.opt("leaks")) else p.leaks,
             filmLeaks = if (v.has("filmLeaks")) FilmLeaks.parseLeaks(v.opt("filmLeaks")) else p.filmLeaks,
             fx = if (v.has("fx")) LightEffects.parseEffects(v.opt("fx")) else p.fx,
+            healSpots = if (v.has("healSpots")) HealSpots.parse(v.opt("healSpots")) else p.healSpots,
         )
     }
 

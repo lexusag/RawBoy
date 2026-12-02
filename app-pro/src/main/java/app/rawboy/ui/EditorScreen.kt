@@ -81,6 +81,7 @@ import kotlinx.coroutines.launch
 fun EditorScreen(vm: EditorViewModel) {
     val state by vm.state.collectAsStateWithLifecycle()
     val preview by vm.preview.collectAsStateWithLifecycle()
+    val unhealedPreview by vm.unhealedPreview.collectAsStateWithLifecycle()
     val exportSettings by vm.exportSettings.collectAsStateWithLifecycle()
     val zoomCenter by vm.zoomCenter.collectAsStateWithLifecycle()
     val zoomScale by vm.zoomScale.collectAsStateWithLifecycle()
@@ -94,6 +95,9 @@ fun EditorScreen(vm: EditorViewModel) {
     val flareSource by vm.flareSource.collectAsStateWithLifecycle()
     val skin by vm.skin.collectAsStateWithLifecycle()
     val blemish by vm.blemish.collectAsStateWithLifecycle()
+    val resolvedHealSources by vm.resolvedHealSources.collectAsStateWithLifecycle()
+    val retouchMap by vm.retouchMap.collectAsStateWithLifecycle()
+    val retouchWorking by vm.retouchWorking.collectAsStateWithLifecycle()
     val skinMask = (skin as? SkinState.Ready)?.mask
     val luts by vm.luts.collectAsStateWithLifecycle()
     val presets by vm.presets.collectAsStateWithLifecycle()
@@ -138,9 +142,10 @@ fun EditorScreen(vm: EditorViewModel) {
     val presetsMode = mode == EditorMode.PRESETS
     val masksMode = mode == EditorMode.MASKS
     val leaksMode = mode == EditorMode.LEAKS
-    // Handles on the photo, also beyond it (the margin), in either tool.
     val fxMode = mode == EditorMode.FX
-    val shapesMode = masksMode || leaksMode || fxMode
+    val healMode = mode == EditorMode.HEAL
+    // Handles on the photo, also beyond it (the margin), in any overlay tool.
+    val shapesMode = masksMode || leaksMode || fxMode || healMode
     // The histogram sits above the slider tabs, so only while they show (the tools replace them).
     val histogramShown = state.hasImage && mode == EditorMode.NONE
     // White balance picker: armed from the Color tab, the next tap on the photo picks.
@@ -148,15 +153,29 @@ fun EditorScreen(vm: EditorViewModel) {
     // Auto white balance: armed from the Color tab with a draggable extendable rectangle.
     var autoWb by remember { mutableStateOf(false) }
     var autoWbRect by remember { mutableStateOf(CropRect(0.15f, 0.15f, 0.85f, 0.85f)) }
+    // Healing brush & Visual Check views (UI state; strokes live in params.healSpots).
+    var selectedHealState by rememberSaveable { mutableStateOf<String?>(null) }
+    var healBrush by remember { mutableStateOf(HealBrush()) }
+    var healPinVisibility by rememberSaveable { mutableStateOf(HealPinVisibility.AUTO) }
+    var retouchCheckMode by rememberSaveable { mutableStateOf(RetouchCheckMode.OFF) }
+    var spotSensitivity by rememberSaveable { mutableStateOf(55f) }
+    var portraitCheckView by rememberSaveable { mutableIntStateOf(0) }
+    var pickingHealSource by remember { mutableStateOf(false) }
+    var liveHealStrokeId by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(mode, state.fileName) {
         pickingWhite = false
         autoWb = false
+        if (mode != EditorMode.HEAL) {
+            retouchCheckMode = RetouchCheckMode.OFF
+            pickingHealSource = false
+        }
     }
     LaunchedEffect(controlsTab) {
         if (controlsTab != 1) {
             pickingWhite = false
             autoWb = false
         }
+        if (controlsTab != 2) portraitCheckView = 0
     }
     // Masks (UI state; the layers themselves are in the params).
     var selectedLayer by rememberSaveable { mutableStateOf<String?>(null) }
@@ -174,6 +193,8 @@ fun EditorScreen(vm: EditorViewModel) {
     val brush by vm.brush.collectAsStateWithLifecycle()
     val layers = state.params.masks
     val selectedId = selectedLayer?.takeIf { id -> layers.any { it.id == id } } ?: layers.firstOrNull()?.id
+    val healSpots = state.params.healSpots
+    val selectedHeal = selectedHealState?.takeIf { id -> healSpots.any { it.id == id } }
     // Light leaks (UI state; the leaks are in the params). The overlay draws and drags them as radial shapes.
     var selectedLeakState by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedFilmLeakState by rememberSaveable { mutableStateOf<String?>(null) }
@@ -209,6 +230,10 @@ fun EditorScreen(vm: EditorViewModel) {
         selectedLeakState = null
         selectedFilmLeakState = null
         selectedFxState = null
+        selectedHealState = null
+        pickingHealSource = false
+        retouchCheckMode = RetouchCheckMode.OFF
+        portraitCheckView = 0
     }
     val frame = vm.lensFor(state.params.withoutCrop())
     val portrait = cropPortrait ?: (frame.frameHeight > frame.frameWidth)
@@ -282,28 +307,46 @@ fun EditorScreen(vm: EditorViewModel) {
                     // The crop tool shows the whole frame with the crop drawn over it.
                     val shown = if (geometryMode) edited.withCrop(CropMath.extendedView(sidesNow)) else edited
                     val maskView = if (masksMode && showMask && !showOriginal) selectedId else null
-                    val shaderParams = remember(shown, state.defaults, lutData, filmData, lensInfo, base, bloomSources, skinMask, maskView, preview, bokehSource, flareSource) {
+                    val checkView = if (!showOriginal && maskView == null) {
+                        when {
+                            healMode -> retouchCheckMode.shaderCode(spotSensitivity)
+                            mode == EditorMode.NONE -> portraitCheckView
+                            else -> 0
+                        }
+                    } else {
+                        0
+                    }
+                    val shownPreview = if (showOriginal) (unhealedPreview ?: preview) else preview
+                    val shaderParams = remember(
+                        shown, state.defaults, lutData, filmData, lensInfo, base, bloomSources,
+                        skinMask, retouchMap, maskView, checkView, shownPreview, bokehSource, flareSource,
+                    ) {
                         ShaderParams.from(
                             shown, state.defaults, lutData, vm.lensFor(shown), base, bloomSources, skinMask,
-                            maskView = maskView, brushFor = vm::brushRaster, film = filmData, bokehSource = bokehSource, flareSource = flareSource,
+                            maskView = maskView, brushFor = vm::brushRaster, film = filmData,
+                            bokehSource = bokehSource, flareSource = flareSource,
+                            retouchMap = if (showOriginal) null else retouchMap,
+                            checkView = checkView,
                             depthMap = vm.depthMap, depthBlurPx = vm.depthBlurPx(shown), depthFocus = shown.depthFocus / 100f,
                             depthFalloff = shown.depthFalloff / 100f, depthEdge = shown.depthEdge / 100f,
                         )
                     }
                     DevelopPreview(
-                        preview, shaderParams, zoomCenter, detail, framePx, frameColor, Modifier.fillMaxSize(), marginPx,
+                        shownPreview, shaderParams, zoomCenter, if (showOriginal) null else detail, framePx, frameColor,
+                        Modifier.fillMaxSize(), marginPx,
                         clipWarning = clipWarning && histogramShown && !showOriginal,
                         zoomScale = zoomScale,
                     )
                     // Histogram of the whole edit (crop applied, no mask view) from the 512 px base copy, once the
                     // params rest for a moment: a slider drag would otherwise queue a render per step.
                     val histogramBase = base.takeIf { histogramShown }
-                    LaunchedEffect(edited, state.defaults, lutData, filmData, lensInfo, histogramBase, bloomSources, skinMask, bokehSource, flareSource) {
+                    LaunchedEffect(edited, state.defaults, lutData, filmData, lensInfo, histogramBase, bloomSources, skinMask, retouchMap, bokehSource, flareSource) {
                         val b = histogramBase ?: return@LaunchedEffect
                         delay(HISTOGRAM_DELAY_MS)
                         val params = ShaderParams.from(
                             edited, state.defaults, lutData, vm.lensFor(edited), b, bloomSources, skinMask,
                             brushFor = vm::brushRaster, film = filmData, bokehSource = bokehSource, flareSource = flareSource,
+                            retouchMap = retouchMap,
                             depthMap = vm.depthMap, depthBlurPx = vm.depthBlurPx(edited), depthFocus = edited.depthFocus / 100f,
                             depthFalloff = edited.depthFalloff / 100f, depthEdge = edited.depthEdge / 100f,
                         )
@@ -362,6 +405,69 @@ fun EditorScreen(vm: EditorViewModel) {
                         grabInside = true,
                         zoomScale = zoomScale,
                     )
+                    val healGestures = rememberHealGestures(
+                        lens = shaderParams.lens,
+                        spots = healSpots,
+                        selectedId = selectedHeal,
+                        resolvedSources = resolvedHealSources,
+                        brush = healBrush,
+                        pinVisibility = healPinVisibility,
+                        pickingSource = pickingHealSource,
+                        frame = framePx + marginPx,
+                        zoomFrame = framePx,
+                        zoomCenter = zoomCenter,
+                        zoomScale = zoomScale,
+                        actions = HealOverlayActions(
+                            onSelect = { selectedHealState = it },
+                            onPickSource = { x, y ->
+                                pickingHealSource = false
+                                healBrush = healBrush.copy(chooseSource = true, pickedSource = x to y)
+                            },
+                            onBegin = { x, y ->
+                                var source: List<Float>? = null
+                                if (healBrush.chooseSource) {
+                                    val picked = healBrush.pickedSource
+                                    if (picked != null) {
+                                        source = listOf(picked.first.coerceIn(0f, 1f), picked.second.coerceIn(0f, 1f))
+                                        healBrush = healBrush.copy(offsetX = picked.first - x, offsetY = picked.second - y, pickedSource = null)
+                                    } else {
+                                        source = listOf(
+                                            (x + healBrush.offsetX).coerceIn(0f, 1f),
+                                            (y + healBrush.offsetY).coerceIn(0f, 1f),
+                                        )
+                                    }
+                                }
+                                val spot = app.rawboy.develop.HealSpot(
+                                    x = x, y = y, radius = healBrush.radius, source = source,
+                                    feather = healBrush.feather, opacity = healBrush.opacity, mode = healBrush.mode,
+                                )
+                                vm.addHeal(spot)?.also { selectedHealState = it }
+                            },
+                            onExtend = vm::extendHeal,
+                            onCancel = {
+                                vm.cancelHeal()
+                                selectedHealState = null
+                            },
+                            onSource = { id, x, y ->
+                                healSpots.firstOrNull { it.id == id }?.let { s ->
+                                    healBrush = healBrush.copy(offsetX = x - s.x, offsetY = y - s.y, pickedSource = null)
+                                }
+                                vm.updateHeal(id) { it.copy(source = listOf(x, y)) }
+                            },
+                            onMove = { id, dx, dy ->
+                                vm.updateHeal(id) { s ->
+                                    s.copy(
+                                        x = (s.x + dx).coerceIn(0f, 1f),
+                                        y = (s.y + dy).coerceIn(0f, 1f),
+                                        path = s.path.mapIndexed { idx, v -> (v + if (idx % 2 == 0) dx else dy).coerceIn(0f, 1f) },
+                                    )
+                                }
+                            },
+                            onPan = vm::pan,
+                            onZoomBy = { x, y, f -> vm.zoomBy(x, y, f, marginPx) },
+                        ),
+                        onLiveStroke = { liveHealStrokeId = it },
+                    )
                     // Zoom and frame colour work on the cropped view; the crop tool shows the whole frame.
                     val panAndPinch = rememberPanAndPinch(true, vm::pan) { x, y, f -> if (!geometryMode) vm.zoomBy(x, y, f, marginPx) }
 
@@ -402,7 +508,8 @@ fun EditorScreen(vm: EditorViewModel) {
                             .then(if (masksMode && preview != null) maskGestures else Modifier)
                             .then(if (leaksMode && preview != null && filmLeaks.isNotEmpty()) filmLeakGestures else Modifier)
                             .then(if (leaksMode && preview != null && leaks.isNotEmpty()) leakGestures else Modifier)
-                            .then(if (fxMode && preview != null) fxGestures else Modifier),
+                            .then(if (fxMode && preview != null) fxGestures else Modifier)
+                            .then(if (healMode && preview != null) healGestures else Modifier),
                     )
                     if (masksMode && preview != null && !showOriginal) {
                         MaskOverlay(
@@ -429,6 +536,22 @@ fun EditorScreen(vm: EditorViewModel) {
                         MaskOverlay(
                             shaderParams.lens, fxShapes, selectedFx, framePx + marginPx, framePx, zoomCenter,
                             MaskTool.MOVE, brush, null, false, Modifier.matchParentSize(), zoomScale = zoomScale,
+                        )
+                    }
+                    if (healMode && preview != null && !showOriginal) {
+                        HealOverlay(
+                            lens = shaderParams.lens,
+                            spots = healSpots,
+                            selectedId = selectedHeal,
+                            resolvedSources = resolvedHealSources,
+                            brush = healBrush,
+                            pinVisibility = healPinVisibility,
+                            liveStrokeId = liveHealStrokeId,
+                            frame = framePx + marginPx,
+                            zoomFrame = framePx,
+                            zoomCenter = zoomCenter,
+                            zoomScale = zoomScale,
+                            modifier = Modifier.matchParentSize(),
                         )
                     }
                     if (geometryMode && zoomCenter == null && preview != null) {
@@ -611,6 +734,41 @@ fun EditorScreen(vm: EditorViewModel) {
                     onDone = { mode = EditorMode.NONE },
                     modifier = panel,
                 )
+            } else if (state.hasImage && healMode) {
+                HealPanel(
+                    spots = healSpots,
+                    selectedId = selectedHeal,
+                    brush = healBrush,
+                    resolvedSources = resolvedHealSources,
+                    pinVisibility = healPinVisibility,
+                    checkMode = retouchCheckMode,
+                    spotSensitivity = spotSensitivity,
+                    pickingSource = pickingHealSource,
+                    working = blemish.working,
+                    zoomed = zoomCenter != null,
+                    actions = HealPanelActions(
+                        onSelect = { selectedHealState = it },
+                        onBrush = { healBrush = it },
+                        onPinVisibility = { healPinVisibility = it },
+                        onCheckMode = { retouchCheckMode = it },
+                        onSpotSensitivity = { spotSensitivity = it },
+                        onTogglePickSource = { pickingHealSource = !pickingHealSource },
+                        onUpdate = vm::updateHeal,
+                        onRemove = { id ->
+                            vm.removeHeal(id)
+                            if (id == selectedHealState) selectedHealState = null
+                        },
+                        onClear = {
+                            vm.clearHeal()
+                            selectedHealState = null
+                        },
+                        onToggleZoom = {
+                            if (zoomCenter != null) vm.exitZoom() else vm.toggleZoom(viewSize.width / 2f, viewSize.height / 2f, marginPx)
+                        },
+                        onDone = { mode = EditorMode.NONE },
+                    ),
+                    modifier = panel,
+                )
             } else if (state.hasImage && presetsMode) {
                 PresetsPanel(
                     presets = presets,
@@ -646,6 +804,13 @@ fun EditorScreen(vm: EditorViewModel) {
                     skin = skin,
                     blemish = blemish,
                     hasDepthMap = vm.depthMap != null,
+                    retouchWorking = retouchWorking,
+                    retouchReady = retouchMap != null,
+                    portraitCheckView = portraitCheckView,
+                    onPortraitCheckView = { code ->
+                        portraitCheckView = code
+                        if (code == -1) vm.requestSkinMask()
+                    },
                     modifier = panel,
                     pickingWhite = pickingWhite,
                     onPickWhite = {

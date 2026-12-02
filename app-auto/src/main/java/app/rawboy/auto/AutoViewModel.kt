@@ -1137,10 +1137,25 @@ class AutoViewModel(application: Application) : AndroidViewModel(application) {
         val film = params.film?.let { loadFilm(it) }
         withContext(dispatcher) {
             RawImage.open(getApplication(), p.uri).use { img ->
-                // A preset's Blemish removal heals the full-resolution image, as the detail view does.
+                // A preset's Blemish removal or Pro edits' healing brush heals the full-resolution image, as Pro does.
                 val skin = a.skin
-                if (params.blemishRemoval > 0f && skin != null && skin.hasSkin) {
-                    img.healBlemishes(blemishesToHeal(img.detectBlemishes(skin), params.blemishRemoval))
+                val autoBlemishes = if (params.blemishRemoval > 0f && skin != null && skin.hasSkin) {
+                    blemishesToHeal(img.detectBlemishes(skin), params.blemishRemoval)
+                } else {
+                    FloatArray(0)
+                }
+                if (autoBlemishes.isNotEmpty() || params.healSpots.isNotEmpty()) {
+                    val packed = app.rawboy.develop.HealSpots.packStrokes(params.healSpots, img.width, img.height)
+                    img.syncHeal(autoBlemishes, packed, params.healSpots.size, skin)
+                }
+                val retouchWeights = PhotoSession.effectiveRetouchWeights(params)
+                val retouchMap = if (retouchWeights != null && skin != null && skin.hasSkin) {
+                    val previewForRetouch = img.createPreview(PhotoSession.PREVIEW_MAX_DIMENSION)
+                    app.rawboy.retouch.PortraitRetouch.analyze(previewForRetouch, skin)?.let {
+                        PhotoSession.composeFor(it, retouchWeights, params)
+                    }
+                } else {
+                    null
                 }
                 // RawBoy edits' painted masks and lens blur, made from the healed image as the detail view makes them.
                 val textures = editTexturesOf(img, params)
@@ -1148,6 +1163,7 @@ class AutoViewModel(application: Application) : AndroidViewModel(application) {
                 val shader = ShaderParams.from(
                     params, a.defaults, lut, LensTransform(img.lens, params), a.base, a.bloom, a.skin, film = film,
                     brushFor = textures.brushFor, bokehSource = textures.bokehSource, flareSource = textures.flareSource,
+                    retouchMap = retouchMap,
                 )
                 Exporter(getApplication()).export(img, p.uri, p.name, shader, settings, NAMING, gpu = gpu, onProgress = onProgress)
             }

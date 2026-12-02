@@ -19,6 +19,8 @@ import app.rawboy.export.DepthMap
 import app.rawboy.film.FilmData
 import app.rawboy.lens.LensTransform
 import app.rawboy.lut.LutData
+import app.rawboy.retouch.PortraitRetouch
+import app.rawboy.retouch.RetouchMap
 import app.rawboy.retouch.SkinMask
 import kotlin.math.cos
 import kotlin.math.max
@@ -66,6 +68,12 @@ class ShaderParams(
     val bloomTail: PreviewImage?,
     val skinRetouch: Float,
     val skinMask: SkinMask?,
+    /** Cached modular Portrait retouch map (RGBA16F: R = skin mask, GBA = log2 RGB gains), or null. */
+    val retouchMap: RetouchMap? = null,
+    /** Global Portrait retouch multiplier (`uSkinFix`), 0 = off. */
+    val skinFix: Float = 0f,
+    /** Negative `uMaskView` visual check aid (-1 skin mask, -2 tone, -3 colour, -10..-110 spots), 0 = off. */
+    val checkView: Int = 0,
     /** Multiplies the grain cell size (1 = film-scaled default, ~1/3200 of the long edge). */
     val grainSizeScale: Float = 1f,
     /** 1 = purity-limited saturation and soft gamut compression (no hard colour clipping), 0 = off. */
@@ -184,10 +192,15 @@ class ShaderParams(
             depthFocus: Float = depthMap?.focusDepth ?: 0.2f,
             depthFalloff: Float = 0.5f,
             depthEdge: Float = DEFAULT_DEPTH_EDGE,
+            /** Modular Portrait retouch map (unit 6 RGBA16F), or null. */
+            retouchMap: RetouchMap? = null,
+            /** Negative `uMaskView` check overlay code (0 = off). */
+            checkView: Int = 0,
         ): ShaderParams {
             val filmUsed = film?.takeIf { it.stock.id == p.film }
             val sourceWhite = WhiteBalance.xyFromTempTint(asShot.temperature.toDouble(), asShot.tint.toDouble())
             val targetWhite = WhiteBalance.xyFromTempTint(p.temperature.toDouble(), p.tint.toDouble())
+            val skinFix = PortraitRetouch.skinFix(p, retouchMap)
             return ShaderParams(
                 // White balance, then the RGB primaries adjustment, then the B&W filter; all 3x3 in linear Rec.2020.
                 whiteBalance = Mat3.toGlColumnMajor(
@@ -224,11 +237,15 @@ class ShaderParams(
                 bloomTail = bloomSources?.tail,
                 skinRetouch = p.skinRetouch / 100f,
                 skinMask = skinMask,
+                retouchMap = retouchMap,
+                skinFix = skinFix,
+                checkView = checkView,
                 grainSizeScale = grainSizeScale * grainSizeFactor(p.grainSize),
                 toneMapper = p.toneMapper.shaderId,
                 displaySource = if (asShot.displaySource) 1f else 0f,
                 layers = packLayers(
-                    p.masks, lens.width, lens.height, p.temperature, p.tint, base != null, maskView, brushFor,
+                    p.masks, lens.width, lens.height, p.temperature, p.tint, base != null, maskView,
+                    retouchMap?.strength ?: 0f, brushFor,
                 ),
                 film = filmUsed,
                 filmAmount = if (filmUsed != null) (p.filmAmount / 100f).coerceIn(0f, 1f) else 0f,
@@ -271,6 +288,7 @@ class ShaderParams(
             tint: Float,
             clarityReady: Boolean,
             viewId: String? = null,
+            retouchStrength: Float = 0f,
             brushFor: (MaskLayer) -> BrushRaster? = { null },
         ): LayerUniforms {
             val used = masks.filter { it.hasMask && (!it.isIdentity || (it.id == viewId && it.enabled)) }.take(Masks.MAX_LAYERS)
@@ -283,6 +301,7 @@ class ShaderParams(
             val color = FloatArray(n * 4)
             val wbs = FloatArray(n * 9)
             val blur = FloatArray(n)
+            val retouch = FloatArray(n)
             val brush = arrayOfNulls<BrushRaster>(n)
             var view = 0
             val target = WhiteBalance.xyFromTempTint(kelvin.toDouble(), tint.toDouble())
@@ -332,10 +351,11 @@ class ShaderParams(
                 Mat3.toGlColumnMajor(wb).copyInto(wbs, i * 9)
                 // Lens blur: the disc radius at full mask, in full-resolution pixels.
                 blur[i] = a.lensBlur / 100f * Masks.MAX_LENS_BLUR * long
+                retouch[i] = if (retouchStrength > 0f && a.retouch > 0f) min(2.5f, a.retouch / retouchStrength) else 0f
                 if (l.id == viewId) view = i + 1
                 if (l.strokes.isNotEmpty()) brush[i] = brushFor(l)
             }
-            return LayerUniforms(used.size, geom, shape, tone, color, wbs, view, brush.toList(), blur, form)
+            return LayerUniforms(used.size, geom, shape, tone, color, wbs, view, brush.toList(), blur, form, retouch)
         }
     }
 }
@@ -360,6 +380,8 @@ class LayerUniforms(
     val blur: FloatArray = FloatArray(4),
     /** Stripe only: bend curvature (1/px), taper -1..1, end feather (in half lengths), 0 (`uMaskForm`). */
     val form: FloatArray = FloatArray(16),
+    /** Portrait retouch of each packed layer at full mask, as a multiple of the gains map (`uLayerRetouch`); 0 = none. */
+    val retouch: FloatArray = FloatArray(4),
 ) {
     companion object {
         val NONE = LayerUniforms(

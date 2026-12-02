@@ -60,6 +60,7 @@ struct EditorScreen: View {
     @State private var retouchCheckMode = RetouchCheckMode.off
     @State private var spotSensitivity: Float = 55
     @State private var portraitCheckView = 0
+    @State private var pickingHealSource = false
     // Crop shape lock (UI only; the crop itself is in the params). Portrait nil = follow the frame.
     /** The shape chosen in Crop & rotate for this photo; nil = [defaultCropAspect]. */
     @State private var chosenCropAspect: CropAspect?
@@ -116,6 +117,7 @@ struct EditorScreen: View {
                                  if m == .geometry { vm.exitZoom() }  // the crop tool works on the fit view
                                  mode = m
                                  pickingWhite = false
+                                 pickingHealSource = false
                                  autoWb = false
                                  closeLooks()
                              },
@@ -151,7 +153,10 @@ struct EditorScreen: View {
             commands.masksOpen = m == .masks
             commands.healOpen = m == .heal
             commands.cropOpen = m == .geometry
-            if m != .heal { retouchCheckMode = .off }
+            if m != .heal {
+                retouchCheckMode = .off
+                pickingHealSource = false
+            }
         }
         .onDisappear {
             commands.masksOpen = false
@@ -167,6 +172,7 @@ struct EditorScreen: View {
             selectedLeak = nil
             selectedFx = nil
             selectedHeal = nil
+            pickingHealSource = false
             pickingWhite = false
             autoWb = false
         }
@@ -421,9 +427,11 @@ struct EditorScreen: View {
                         lens: shader.lens, spots: healSpots, selectedId: healId, resolvedSources: session.resolvedHealSources,
                         brush: healBrush, pinVisibility: healPinVisibility, frame: framePx + marginPx,
                         zoomCenter: session.zoomCenter, zoomScale: session.zoomScale, zoomFrame: framePx,
+                        pickingSource: pickingHealSource,
                         actions: HealOverlayActions(
                             onSelect: { selectedHeal = $0 },
                             onPickSource: { x, y in
+                                pickingHealSource = false
                                 healBrush.chooseSource = true
                                 healBrush.pickedSource = [x, y]
                             },
@@ -724,13 +732,14 @@ struct EditorScreen: View {
                 HealPanel(
                     spots: healSpots, selectedId: healId, brush: healBrush, resolvedSources: session.resolvedHealSources,
                     pinVisibility: healPinVisibility, checkMode: retouchCheckMode, spotSensitivity: spotSensitivity,
-                    working: session.blemish.working, zoomed: session.zoomCenter != nil,
+                    pickingSource: pickingHealSource, working: session.blemish.working, zoomed: session.zoomCenter != nil,
                     actions: HealPanelActions(
                         onSelect: { selectedHeal = $0 },
                         onBrush: { healBrush = $0 },
                         onPinVisibility: { healPinVisibility = $0 },
                         onCheckMode: { retouchCheckMode = $0 },
                         onSpotSensitivity: { spotSensitivity = $0 },
+                        onTogglePickSource: { pickingHealSource.toggle() },
                         onUpdate: { id, force, change in vm.updateHeal(id, force: force, change) },
                         onRemove: { id in
                             vm.removeHeal(id)
@@ -919,7 +928,7 @@ struct EditorTopBar: View {
     #else
     private var rows: some View {
         VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 if let openFromPhotos {
                     Menu {
                         Button("From Photos", systemImage: "photo.on.rectangle", action: openFromPhotos)
@@ -934,12 +943,18 @@ struct EditorTopBar: View {
                         .accessibilityLabel("Open")
                         .buttonStyle(BarButtonStyle())
                 }
-                modeButton(.geometry, "crop.rotate", "Crop", "Crop & rotate")
-                modeButton(.masks, "square.stack.3d.down.forward", "Masks", "Masks")
-                lightButton
-                modeButton(.presets, "bookmark", "Presets", "Presets", withoutPhoto: true)
-                tool("wand.and.stars", "Auto Dev", "Auto light and colour (keeps the LUT)", action: onAuto)
-                Spacer(minLength: 0)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 10) {
+                        modeButton(.geometry, "crop.rotate", "Crop", "Crop & rotate")
+                        modeButton(.masks, "square.stack.3d.down.forward", "Masks", "Masks")
+                        lightButton
+                        modeButton(.heal, "bandage", "Heal", "Heal & clone")
+                        modeButton(.presets, "bookmark", "Presets", "Presets", withoutPhoto: true)
+                        tool("wand.and.stars", "Auto Dev", "Auto light and colour (keeps the LUT)", action: onAuto)
+                    }
+                    .padding(.horizontal, 2)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 tool("square.and.arrow.down", "Export", "Export", action: onExport)
                 HelpButton("RawBoy", sections: proHelp, licences: true, isPresented: $helpShown)
                     .font(.title3)

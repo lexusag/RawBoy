@@ -47,14 +47,14 @@ import app.rawboy.view.RedoIcon
 import app.rawboy.view.UndoIcon
 
 /** The editor's top-bar tools; at most one replaces the slider tabs. */
-enum class EditorMode { NONE, GEOMETRY, MASKS, LEAKS, FX, PRESETS }
+enum class EditorMode { NONE, GEOMETRY, MASKS, LEAKS, FX, HEAL, PRESETS }
 
 /**
  * Two short rows instead of a 64dp app bar: every action as an icon with a word under it (long-press for the full
  * name), then the file name and the shot info
  * (camera, ISO, shutter, aperture, focal length) in small type, with Undo, Redo and Reset all at its end (the first
- * row is full on a 360dp phone; Reset moved down when Light leaks joined it). The second line scrolls sideways when
- * it doesn't fit, rather than ending in an ellipsis.
+ * row scrolls its middle tools sideways on narrow phones so Open, Export and Help stay pinned). The second line
+ * scrolls sideways when it doesn't fit, rather than ending in an ellipsis.
  */
 @Composable
 fun EditorTopBar(
@@ -81,17 +81,22 @@ fun EditorTopBar(
     ) {
         Row(Modifier.fillMaxWidth().height(52.dp).padding(start = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             ToolButton(OpenIcon, "Open", "Open", canOpen, onOpen)
-            ModeButton(EditorMode.GEOMETRY, CropRotateIcon, "Crop", "Crop & rotate", mode, enabled, onMode)
-            ModeButton(EditorMode.MASKS, MasksIcon, "Masks", "Masks", mode, enabled, onMode)
-            // Light leaks and light effects share this button (the row is full on a 360dp phone); each panel has a switch.
-            ToolButton(
-                LeakIcon, "Light", "Light leaks and effects", enabled,
-                onClick = { onMode(if (mode == EditorMode.LEAKS || mode == EditorMode.FX) EditorMode.NONE else EditorMode.LEAKS) },
-                tint = if (mode == EditorMode.LEAKS || mode == EditorMode.FX) MaterialTheme.colorScheme.primary else LocalContentColor.current,
-            )
-            ModeButton(EditorMode.PRESETS, PresetsIcon, "Presets", "Presets", mode, enabled, onMode)
-            ToolButton(AutoIcon, "Auto Dev", "Auto light and colour (keeps the LUT)", enabled, onAuto)
-            Spacer(Modifier.weight(1f))
+            Row(
+                Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                ModeButton(EditorMode.GEOMETRY, CropRotateIcon, "Crop", "Crop & rotate", mode, enabled, onMode)
+                ModeButton(EditorMode.MASKS, MasksIcon, "Masks", "Masks", mode, enabled, onMode)
+                // Light leaks and light effects share this button; each panel has a switch.
+                ToolButton(
+                    LeakIcon, "Light", "Light leaks and effects", enabled,
+                    onClick = { onMode(if (mode == EditorMode.LEAKS || mode == EditorMode.FX) EditorMode.NONE else EditorMode.LEAKS) },
+                    tint = if (mode == EditorMode.LEAKS || mode == EditorMode.FX) MaterialTheme.colorScheme.primary else LocalContentColor.current,
+                )
+                ModeButton(EditorMode.HEAL, HealIcon, "Heal", "Heal & clone", mode, enabled, onMode)
+                ModeButton(EditorMode.PRESETS, PresetsIcon, "Presets", "Presets", mode, enabled, onMode)
+                ToolButton(AutoIcon, "Auto Dev", "Auto light and colour (keeps the LUT)", enabled, onAuto)
+            }
             ToolButton(ExportIcon, "Export", "Export", enabled, onExport, tint = MaterialTheme.colorScheme.primary)
             HelpButton("RawBoy", PRO_HELP, licences = true)
         }
@@ -263,4 +268,21 @@ private val MasksIcon: ImageVector by lazy {
         .addPath(pathData = addPathNodes("M3,16h18"), stroke = SolidColor(Color.Black), strokeLineWidth = 2f, strokeAlpha = 0.3f)
         .addPath(pathData = addPathNodes("M15,10a4,4 0,1 1,0 8a4,4 0,1 1,0 -8z"), fill = SolidColor(Color.Black), fillAlpha = 0.5f)
         .build()
+}
+
+/** Material "healing" bandage icon (Apache 2.0). */
+private val HealIcon: ImageVector by lazy {
+    icon(
+        "Healing",
+        "M17.73,12.02l3.98,-3.98c0.39,-0.39 0.39,-1.02 0,-1.41l-4.34,-4.34c-0.39,-0.39 -1.02,-0.39 -1.41,0l-3.98,3.98L8,2.29" +
+            "C7.8,2.1 7.55,2 7.29,2c-0.25,0 -0.51,0.1 -0.7,0.29L2.25,6.63c-0.39,0.39 -0.39,1.02 0,1.41l3.98,3.98L2.25,16" +
+            "c-0.39,0.39 -0.39,1.02 0,1.41l4.34,4.34c0.39,0.39 1.02,0.39 1.41,0l3.98,-3.98l3.98,3.98c0.2,0.2 0.45,0.29 0.71,0.29" +
+            "c0.26,0 0.51,-0.1 0.71,-0.29l4.34,-4.34c0.39,-0.39 0.39,-1.02 0,-1.41l-3.99,-3.98z" +
+            "M12,9c0.55,0 1,0.45 1,1s-0.45,1 -1,1s-1,-0.45 -1,-1s0.45,-1 1,-1z" +
+            "M7.29,10.96L3.66,7.34l3.63,-3.63l3.62,3.62l-3.62,3.63z" +
+            "M10,13c-0.55,0 -1,-0.45 -1,-1s0.45,-1 1,-1s1,0.45 1,1s-0.45,1 -1,1z" +
+            "M12,15c-0.55,0 -1,-0.45 -1,-1s0.45,-1 1,-1s1,0.45 1,1s-0.45,1 -1,1z" +
+            "M14,11c0.55,0 1,0.45 1,1s-0.45,1 -1,1s-1,-0.45 -1,-1s0.45,-1 1,-1z" +
+            "M16.66,20.34l-3.63,-3.62l3.63,-3.63l3.62,3.62l-3.62,3.63z",
+    )
 }

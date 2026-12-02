@@ -192,7 +192,7 @@ internal class OffscreenDeveloper(
         bloomHaloTexture.bind(params.bloomHalo)
         bloomTailTexture.bind(params.bloomTail)
         flareTexture.bind(params.flareSource)
-        maskTexture.bind(params.skinMask)
+        maskTexture.bind(params.skinMask, params.retouchMap)
         depthTexture.bind(params.depthMap, params.base, params.depthEdge)
         brushTexture.bind(params.layers.brush)
         bokehTexture.bind(params) // after the brush atlas and depth map: its mask pass reads them
