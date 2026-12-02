@@ -1,8 +1,13 @@
 package app.rawboy.camera.capture
 
+import java.io.ByteArrayInputStream
+import java.io.DataInputStream
+import java.io.EOFException
+import java.io.InputStream
 import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.LinkedBlockingQueue
 
 /**
  * The `.motion` file written next to a video when Settings › Experimental › *Save motion data with videos* is on: what
@@ -62,9 +67,29 @@ class MotionFrame(
     val oisY: FloatArray,
 )
 
-/** Thread-safe writer of a `.motion` stream. Every call writes one whole record. */
-class MotionWriter(private val out: OutputStream, headerJson: String) {
+/**
+ * Thread-safe writer of a `.motion` stream. Every call writes one whole record. When [async] is true, serialized
+ * records are handed to a dedicated writer thread so callers on the GL or camera thread never block on disk flushes.
+ */
+class MotionWriter(private val out: OutputStream, headerJson: String, private val async: Boolean = false) {
     private val buf = ByteBuffer.allocate(64 * 1024).order(ByteOrder.LITTLE_ENDIAN)
+    private val queue = if (async) LinkedBlockingQueue<ByteArray>(ASYNC_QUEUE_CAPACITY) else null
+    private val writerThread: Thread? = if (async) {
+        Thread({
+            try {
+                while (true) {
+                    val chunk = queue!!.take()
+                    if (chunk === STOP_MARKER) break
+                    out.write(chunk)
+                }
+            } catch (e: Exception) {
+                failed = e
+            } finally {
+                runCatching { out.flush() }
+                runCatching { out.close() }
+            }
+        }, "RawBoy-motion-io").also { it.start() }
+    } else null
 
     @Volatile
     var failed: Throwable? = null
@@ -77,7 +102,7 @@ class MotionWriter(private val out: OutputStream, headerJson: String) {
             putShort(MotionFormat.VERSION.toShort())
             putInt(header.size)
         }
-        out.write(header)
+        emit(header)
     }
 
     fun gyro(t: Long, x: Float, y: Float, z: Float, driftX: Float, driftY: Float, driftZ: Float) = record {
@@ -86,7 +111,8 @@ class MotionWriter(private val out: OutputStream, headerJson: String) {
     }
 
     fun accel(t: Long, x: Float, y: Float, z: Float) = record {
-        put(MotionFormat.ACCEL.toByte()); putLong(t); putFloat(x); putFloat(y); putFloat(z)
+        put(MotionFormat.ACCEL.toByte()); putLong(t)
+        putFloat(x); putFloat(y); putFloat(z)
     }
 
     fun frame(f: MotionFrame) = record {
@@ -112,7 +138,27 @@ class MotionWriter(private val out: OutputStream, headerJson: String) {
     }
 
     fun close() {
-        synchronized(this) { runCatching { out.flush() }; runCatching { out.close() } }
+        val q = queue
+        if (q != null) {
+            q.put(STOP_MARKER)
+            runCatching { writerThread?.join(10_000) }
+        } else {
+            synchronized(this) { runCatching { out.flush() }; runCatching { out.close() } }
+        }
+    }
+
+    private fun emit(bytes: ByteArray) {
+        val q = queue
+        if (q != null) {
+            if (failed != null) return
+            if (!q.offer(bytes)) failed = java.io.IOException("motion writer queue full")
+        } else {
+            try {
+                out.write(bytes)
+            } catch (e: Exception) {
+                failed = e
+            }
+        }
     }
 
     private inline fun record(fill: ByteBuffer.() -> Unit) {
@@ -121,7 +167,13 @@ class MotionWriter(private val out: OutputStream, headerJson: String) {
             try {
                 buf.clear()
                 buf.fill()
-                out.write(buf.array(), 0, buf.position())
+                val n = buf.position()
+                val q = queue
+                if (q != null) {
+                    if (!q.offer(buf.array().copyOf(n))) failed = java.io.IOException("motion writer queue full")
+                } else {
+                    out.write(buf.array(), 0, n)
+                }
             } catch (e: Exception) {
                 failed = e // a full disk: the video goes on, the motion file just ends here
             }
@@ -131,6 +183,8 @@ class MotionWriter(private val out: OutputStream, headerJson: String) {
     private companion object {
         /** Far more than a 33 ms frame has (the Pixel's tele reports a handful); keeps a record inside [buf]. */
         const val MAX_OIS_SAMPLES = 2000
+        const val ASYNC_QUEUE_CAPACITY = 8192
+        val STOP_MARKER = ByteArray(0)
     }
 }
 
@@ -153,62 +207,98 @@ class MotionData(
 ) {
     companion object {
         /** Reads [bytes]; throws [IllegalArgumentException] when it isn't a `.motion` file this version knows. */
-        fun read(bytes: ByteArray): MotionData {
-            val b = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
-            require(bytes.size >= 14 && bytes.copyOf(8).contentEquals(MotionFormat.MAGIC)) { "not a .motion file" }
-            b.position(8)
-            val version = b.short.toInt()
+        fun read(bytes: ByteArray): MotionData = read(ByteArrayInputStream(bytes))
+
+        /** Streams a `.motion` file from [input] without buffering the entire file in a single contiguous byte array. */
+        fun read(input: InputStream): MotionData {
+            val dis = DataInputStream(input)
+            val head = ByteArray(14)
+            try {
+                dis.readFully(head)
+            } catch (e: EOFException) {
+                throw IllegalArgumentException("not a .motion file", e)
+            }
+            val hb = ByteBuffer.wrap(head).order(ByteOrder.LITTLE_ENDIAN)
+            require(head.copyOf(8).contentEquals(MotionFormat.MAGIC)) { "not a .motion file" }
+            hb.position(8)
+            val version = hb.short.toInt()
             require(version == MotionFormat.VERSION) { "unknown .motion version $version" }
-            val headerLen = b.int
-            require(headerLen in 0..b.remaining()) { "header cut short" }
-            val header = String(bytes, b.position(), headerLen, Charsets.UTF_8)
-            b.position(b.position() + headerLen)
+            val headerLen = hb.int
+            require(headerLen >= 0) { "header cut short" }
+            val headerBytes = ByteArray(headerLen)
+            try {
+                dis.readFully(headerBytes)
+            } catch (e: EOFException) {
+                throw IllegalArgumentException("header cut short", e)
+            }
+            val header = String(headerBytes, Charsets.UTF_8)
+
+            val scratch = ByteArray(64)
+            val sb = ByteBuffer.wrap(scratch).order(ByteOrder.LITTLE_ENDIAN)
+            fun fill(n: Int): ByteBuffer {
+                dis.readFully(scratch, 0, n)
+                sb.position(0).limit(n)
+                return sb
+            }
 
             val gyroT = LongList(); val gyro = FloatList()
             val accelT = LongList(); val accel = FloatList()
             val frames = ArrayList<MotionFrame>()
             val encoded = LongList()
             var ended: LongArray? = null
-            while (b.hasRemaining()) {
-                val start = b.position()
+            while (true) {
+                val rawTag = dis.read()
+                if (rawTag < 0) break
                 try {
-                    when (val tag = b.get().toInt() and 0xff) {
+                    when (rawTag and 0xff) {
                         MotionFormat.GYRO -> {
-                            val t = b.long
-                            val v = FloatArray(6) { b.float }
-                            gyroT.add(t); v.forEach(gyro::add)
+                            val b = fill(8 + 24)
+                            gyroT.add(b.long)
+                            repeat(6) { gyro.add(b.float) }
                         }
                         MotionFormat.ACCEL -> {
-                            val t = b.long
-                            val v = FloatArray(3) { b.float }
-                            accelT.add(t); v.forEach(accel::add)
+                            val b = fill(8 + 12)
+                            accelT.add(b.long)
+                            repeat(3) { accel.add(b.float) }
                         }
-                        MotionFormat.FRAME -> frames.add(readFrame(b))
+                        MotionFormat.FRAME -> frames.add(readFrame(dis, ::fill))
                         MotionFormat.ENCODED -> {
-                            val s = b.long
-                            val p = b.long
-                            encoded.add(s); encoded.add(p)
+                            val b = fill(16)
+                            encoded.add(b.long); encoded.add(b.long)
                         }
-                        MotionFormat.END -> ended = longArrayOf(b.long, b.long, b.long)
-                        else -> throw IllegalArgumentException("unknown record $tag at $start")
+                        MotionFormat.END -> {
+                            val b = fill(24)
+                            ended = longArrayOf(b.long, b.long, b.long)
+                        }
+                        else -> throw IllegalArgumentException("unknown record $rawTag")
                     }
-                } catch (e: java.nio.BufferUnderflowException) {
+                } catch (_: EOFException) {
                     break // the last record was cut off
                 }
             }
             return MotionData(version, header, gyroT.toArray(), gyro.toArray(), accelT.toArray(), accel.toArray(), frames, encoded.toArray(), ended)
         }
 
-        private fun readFrame(b: ByteBuffer): MotionFrame {
+        private fun readFrame(dis: DataInputStream, fill: (Int) -> ByteBuffer): MotionFrame {
+            val b = fill(4 * 8 + 2 * 4 + 1 + 2)
             val t = b.long; val e = b.long; val d = b.long; val s = b.long
             val focus = b.float; val focal = b.float
             val ois = b.get().toInt()
-            val id = ByteArray(b.short.toInt()).also { b.get(it) }
-            val crop = IntArray(4) { b.int }
-            val intrinsics = FloatArray(b.get().toInt()) { b.float }
-            val n = b.short.toInt() and 0xffff
+            val idLen = b.short.toInt() and 0xffff
+            val id = ByteArray(idLen).also { dis.readFully(it) }
+            val cb = fill(16 + 1)
+            val crop = IntArray(4) { cb.int }
+            val intrCount = cb.get().toInt() and 0xff
+            val intrinsics = if (intrCount > 0) {
+                val ib = ByteBuffer.wrap(ByteArray(intrCount * 4).also { dis.readFully(it) }).order(ByteOrder.LITTLE_ENDIAN)
+                FloatArray(intrCount) { ib.float }
+            } else FloatArray(0)
+            val n = fill(2).short.toInt() and 0xffff
             val ot = LongArray(n); val ox = FloatArray(n); val oy = FloatArray(n)
-            for (i in 0 until n) { ot[i] = b.long; ox[i] = b.float; oy[i] = b.float }
+            if (n > 0) {
+                val ob = ByteBuffer.wrap(ByteArray(n * 16).also { dis.readFully(it) }).order(ByteOrder.LITTLE_ENDIAN)
+                for (i in 0 until n) { ot[i] = ob.long; ox[i] = ob.float; oy[i] = ob.float }
+            }
             return MotionFrame(t, e, d, s, focus, focal, ois, String(id, Charsets.UTF_8), crop, intrinsics, ot, ox, oy)
         }
     }

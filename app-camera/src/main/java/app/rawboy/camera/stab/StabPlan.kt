@@ -10,10 +10,10 @@ import kotlin.math.sqrt
 
 /**
  * What [StabPlan] needs besides the motion data: the video's geometry and the lens. All of it is in the `.motion`
- * header ([StabInput.fromHeader]).
+ * header ([VideoStabilizer.inputOf]).
  */
 class StabInput(
-    /** The video's pixel size (as encoded, turned to the recording's orientation). */
+    /** The source video's pixel size (as encoded, turned to the recording's orientation). */
     val width: Int,
     val height: Int,
     /** Clockwise quarter turns of the recording (`recording.turns`) and the lens's sensor orientation in degrees. */
@@ -23,23 +23,30 @@ class StabInput(
     /** The active array's width: OIS samples are in its pixels. */
     val activeWidth: Int,
     val label: String,
+    /** Target stabilized output size (defaults to source size; 4:3 recordings can output 16:9 at ~88% horizontal crop). */
+    val outWidth: Int = width,
+    val outHeight: Int = height,
+    /** Camera2 `LENS_DISTORTION` `[k1, k2, k3, p1, p2]`, or empty for pinhole. */
+    val distortion: FloatArray = FloatArray(0),
+    /** Level camera roll against the accelerometer gravity vector (bounded by the crop guard). */
+    val horizonLock: Boolean = false,
 )
 
 /**
- * The stabilized camera path of one recording and the warp of each output frame, from its motion data: the gyro gives
- * the camera's orientation at any time, a Gaussian-smoothed copy of it is the virtual camera, and each output point
- * looks up the source row it came from (rolling shutter) and the lens's OIS shift at that row's time. Where the crop
- * would show the frame's edge, the virtual camera follows the real one, easing in and out over ±0.4 s (hard clamps
- * read as jumps). Ported from the prototype (`video-stabilization/prototype/stab2.py`) and its findings on the Pixel 9
- * Pro (plan §12).
+ * The stabilized camera path of one recording and the warp of each output frame, from its motion data: the gyro
+ * (with uncalibrated drift subtracted) gives the camera's orientation at any time, a pan-aware smoothed copy of it
+ * (optionally horizon-leveled via the accelerometer) is the virtual camera, and each output point looks up the source
+ * row it came from (rolling shutter), lens distortion, and the lens's OIS shift at that row's time. Where the crop
+ * would show the frame's edge, the virtual camera follows the real one, easing in and out over ±0.4 s.
  *
  * Coordinates: the *stream* is the camera's landscape frame (x right, y down, the sensor's readout order); the video
  * is the stream turned clockwise [quarterTurns] times. Camera rays: x right, y down, z forward.
  */
 class StabPlan private constructor(
     private val input: StabInput,
-    /** The visible part of the frame, 0.7 = 70% of each side. */
+    /** The visible share of the tighter side (e.g. 0.88 for 4:3 -> 16:9, or 0.70 for 4:3 -> 4:3). */
     val crop: Double,
+    private val pixelScale: Double,
     private val gyroT: LongArray,
     private val orientations: Array<Quat>,
     private val oisT: LongArray,
@@ -48,6 +55,15 @@ class StabPlan private constructor(
     /** Pixels of the stream per active-array pixel. */
     private val oisScale: Double,
     private val fx: Double,
+    private val fy: Double,
+    private val cx: Double,
+    private val cy: Double,
+    private val k1: Double,
+    private val k2: Double,
+    private val k3: Double,
+    private val p1: Double,
+    private val p2: Double,
+    private val hasDistortion: Boolean,
     /** One per output frame, in order. */
     val outputs: List<Output>,
     /** The encoded frames in file order (their camera frames). */
@@ -61,18 +77,20 @@ class StabPlan private constructor(
     /** Share of the output frames where the crop's limit made the virtual camera follow the real one. */
     val eased: Double,
 ) {
+    /** Output video pixel dimensions (16:9 when cropping 4:3 -> 16:9, else source dimensions). */
+    val outWidth: Int get() = input.outWidth
+    val outHeight: Int get() = input.outHeight
+
     /** An output frame: the encoded frame it shows, whether it repeats the one before (a frame the recorder lost), its time in the file and the virtual camera. */
     class Output(val source: Int, val hold: Boolean, val ptsNs: Long, val virtual: Quat)
 
     private val quarterTurns = ((input.sensorOrientation / 90 + input.turns) % 4 + 4) % 4
     private val streamW = if (quarterTurns % 2 == 0) input.width else input.height
     private val streamH = if (quarterTurns % 2 == 0) input.height else input.width
-    private val cx = streamW / 2.0
-    private val cy = streamH / 2.0
 
     /**
      * The source position of each point of a [gx] x [gy] grid over output frame [index] (corners included, row by
-     * row from the top left), as fractions of the video's width and height (0..1 across the pixels' outer edges).
+     * row from the top left), as fractions of the source video's width and height (0..1 across the pixels' outer edges).
      */
     fun warp(index: Int, gx: Int, gy: Int): FloatArray {
         val out = outputs[index]
@@ -84,15 +102,28 @@ class StabPlan private constructor(
         val v = out.virtual.matrix()
         val result = FloatArray(gx * gy * 2)
         val p = DoubleArray(2)
+        val tmp = DoubleArray(2)
+        val outCenterX = input.outWidth / 2.0 - 0.5
+        val outCenterY = input.outHeight / 2.0 - 0.5
+        val inCenterX = input.width / 2.0 - 0.5
+        val inCenterY = input.height / 2.0 - 0.5
         for (j in 0 until gy) for (i in 0 until gx) {
-            // The output point in video pixels (centre convention), scaled into the crop around the middle.
-            val xv = (i.toDouble() / (gx - 1)) * input.width - 0.5
-            val yv = (j.toDouble() / (gy - 1)) * input.height - 0.5
-            videoToStream(input.width / 2.0 - 0.5 + (xv - (input.width / 2.0 - 0.5)) * crop,
-                input.height / 2.0 - 0.5 + (yv - (input.height / 2.0 - 0.5)) * crop, p)
-            // The virtual camera's ray.
-            val rx = (p[0] - cx) / fx
-            val ry = (p[1] - cy) / fx
+            // Output pixel in output video coords -> centered square-pixel crop in source video coords -> stream coords.
+            val xv = (i.toDouble() / (gx - 1)) * input.outWidth - 0.5
+            val yv = (j.toDouble() / (gy - 1)) * input.outHeight - 0.5
+            videoToStream(
+                inCenterX + (xv - outCenterX) * pixelScale,
+                inCenterY + (yv - outCenterY) * pixelScale,
+                p,
+            )
+            // The virtual camera's ray (undistorted when lens distortion coefficients are present).
+            var rx = (p[0] - cx) / fx
+            var ry = (p[1] - cy) / fy
+            if (hasDistortion) {
+                undistort(rx, ry, k1, k2, k3, p1, p2, tmp)
+                rx = tmp[0]
+                ry = tmp[1]
+            }
             val vx = v[0] * rx + v[1] * ry + v[2]
             val vy = v[3] * rx + v[4] * ry + v[5]
             val vz = v[6] * rx + v[7] * ry + v[8]
@@ -106,8 +137,15 @@ class StabPlan private constructor(
                 val dx = c[0] * vx + c[1] * vy + c[2] * vz
                 val dy = c[3] * vx + c[4] * vy + c[5] * vz
                 val dz = c[6] * vx + c[7] * vy + c[8] * vz
-                sx = cx + fx * dx / dz + oisScale * interp(oisT, oisX, t)
-                sy = cy + fx * dy / dz + oisScale * interp(oisT, oisY, t)
+                var nx = dx / dz
+                var ny = dy / dz
+                if (hasDistortion) {
+                    distort(nx, ny, k1, k2, k3, p1, p2, tmp)
+                    nx = tmp[0]
+                    ny = tmp[1]
+                }
+                sx = cx + fx * nx + oisScale * interp(oisT, oisX, t)
+                sy = cy + fy * ny + oisScale * interp(oisT, oisY, t)
                 readout = (sy / (streamH - 1)).coerceIn(0.0, 1.0)
             }
             streamToVideo(sx, sy, p)
@@ -172,11 +210,39 @@ class StabPlan private constructor(
         /** How far ahead and behind the virtual camera starts following the real one near the crop's limit. */
         const val EASE_S = 0.4
 
+        /** Angular speed (rad/s) above which smoothing loosens to follow deliberate pans without rubbery lag. */
+        private const val PAN_RATE_RAD_S = 0.35
+
+        /** Brown-Conrady radial + tangential distortion: undistorted normalized (x, y) -> distorted (out[0], out[1]). */
+        internal fun distort(x: Double, y: Double, k1: Double, k2: Double, k3: Double, p1: Double, p2: Double, out: DoubleArray) {
+            val r2 = x * x + y * y
+            val radial = 1.0 + r2 * (k1 + r2 * (k2 + r2 * k3))
+            out[0] = x * radial + 2.0 * p1 * x * y + p2 * (r2 + 2.0 * x * x)
+            out[1] = y * radial + p1 * (r2 + 2.0 * y * y) + 2.0 * p2 * x * y
+        }
+
+        /** Iterative inverse of [distort] (3 fixed-point steps converge to <0.01 px for phone lenses). */
+        internal fun undistort(xd: Double, yd: Double, k1: Double, k2: Double, k3: Double, p1: Double, p2: Double, out: DoubleArray) {
+            var x = xd
+            var y = yd
+            for (iter in 0 until 4) {
+                val r2 = x * x + y * y
+                val radial = 1.0 + r2 * (k1 + r2 * (k2 + r2 * k3))
+                val dx = 2.0 * p1 * x * y + p2 * (r2 + 2.0 * x * x)
+                val dy = p1 * (r2 + 2.0 * y * y) + 2.0 * p2 * x * y
+                if (radial > 0.2) {
+                    x = (xd - dx) / radial
+                    y = (yd - dy) / radial
+                }
+            }
+            out[0] = x
+            out[1] = y
+        }
+
         /**
          * True when the lens's optical stabilization was on and sent no lens-shift samples: the picture then moved by
          * an unknown part of what the gyro says (Pixel 9 Pro T2, 2026-11-21: 0.57 sideways, 0.80 up/down), so such
-         * videos are left to the optical stabilization. With OIS off instead (2026-11-22), software T2 stayed behind
-         * optical (owner: optical "shakey, but smooth"), so those lenses keep their OIS.
+         * videos are left to the optical stabilization.
          */
         fun unreadOis(data: MotionData): Boolean =
             data.frames.isNotEmpty() && data.frames.none { it.oisT.isNotEmpty() } &&
@@ -190,13 +256,35 @@ class StabPlan private constructor(
         fun make(input: StabInput, data: MotionData, crop: Double, gain: FloatArray = floatArrayOf(1f, 1f)): StabPlan? {
             if (input.front || data.gyroT.size < 2 || data.encoded.size < 4 || data.frames.isEmpty()) return null
             if (unreadOis(data)) return null
-            val streamW = max(input.width, input.height)
-            val streamH = min(input.width, input.height)
+            val quarterTurns = ((input.sensorOrientation / 90 + input.turns) % 4 + 4) % 4
+            val streamW = if (quarterTurns % 2 == 0) input.width else input.height
+            val streamH = if (quarterTurns % 2 == 0) input.height else input.width
+            val outStreamW = if (quarterTurns % 2 == 0) input.outWidth else input.outHeight
+            val outStreamH = if (quarterTurns % 2 == 0) input.outHeight else input.outWidth
+            val pixelScale = min(streamW * crop / outStreamW, streamH * crop / outStreamH)
+
             val frames = data.frames.associateBy { it.t }
-            val intr = data.frames.mapNotNull { f -> f.intrinsics.takeIf { it.isNotEmpty() }?.get(0)?.toDouble() }.sorted()
-            if (intr.isEmpty() || input.activeWidth <= 0) return null
+            val validIntr = data.frames.mapNotNull { f -> f.intrinsics.takeIf { it.isNotEmpty() && it[0] > 0f } }
+            if (validIntr.isEmpty() || input.activeWidth <= 0) return null
             val s = streamW.toDouble() / input.activeWidth
-            val fx = intr[intr.size / 2] * s
+            fun medianAt(idx: Int, fallback: Double): Double {
+                val vals = validIntr.mapNotNull { a -> a.getOrNull(idx)?.toDouble()?.takeIf { it.isFinite() && it > 0.0 } }.sorted()
+                return if (vals.isEmpty()) fallback else vals[vals.size / 2] * s
+            }
+            val fx = medianAt(0, streamW.toDouble())
+            val fy = medianAt(1, fx)
+            // Use reported principal point only if it lies near the stream centre (guards against cropped sensor modes).
+            val rawCx = medianAt(2, streamW / 2.0)
+            val rawCy = medianAt(3, streamH / 2.0)
+            val cx = if (kotlin.math.abs(rawCx - streamW / 2.0) < streamW * 0.12) rawCx else streamW / 2.0
+            val cy = if (kotlin.math.abs(rawCy - streamH / 2.0) < streamH * 0.12) rawCy else streamH / 2.0
+
+            val k1 = input.distortion.getOrNull(0)?.toDouble()?.takeIf { it.isFinite() } ?: 0.0
+            val k2 = input.distortion.getOrNull(1)?.toDouble()?.takeIf { it.isFinite() } ?: 0.0
+            val k3 = input.distortion.getOrNull(2)?.toDouble()?.takeIf { it.isFinite() } ?: 0.0
+            val p1 = input.distortion.getOrNull(3)?.toDouble()?.takeIf { it.isFinite() } ?: 0.0
+            val p2 = input.distortion.getOrNull(4)?.toDouble()?.takeIf { it.isFinite() } ?: 0.0
+            val hasDistortion = k1 != 0.0 || k2 != 0.0 || k3 != 0.0 || p1 != 0.0 || p2 != 0.0
 
             // OIS samples, sorted by time.
             val samples = data.frames.flatMap { f -> f.oisT.indices.map { Triple(f.oisT[it], f.oisX[it], f.oisY[it]) } }
@@ -206,7 +294,12 @@ class StabPlan private constructor(
             val oisY = FloatArray(samples.size) { samples[it].third }
 
             // The camera's orientation (camera to world) at each gyro sample: camera rotation = (-gy, -gx, -gz) of
-            // the gyro for the landscape stream, each axis scaled by the lens's measured gain.
+            // the gyro for the landscape stream, with uncalibrated gyro drift subtracted when present.
+            fun unbiased(o: Int, axis: Int): Double {
+                val v = data.gyro[o + axis].toDouble()
+                val d = data.gyro[o + 3 + axis].toDouble()
+                return if (d.isFinite()) v - d else v
+            }
             val ax = gain[1].toDouble() // camera x rotation moves the picture up and down
             val ay = gain[0].toDouble()
             val n = data.gyroT.size
@@ -216,9 +309,9 @@ class StabPlan private constructor(
                 val dt = (data.gyroT[k] - data.gyroT[k - 1]) * 1e-9
                 val g0 = (k - 1) * 6
                 val g1 = k * 6
-                val wx = -(data.gyro[g0 + 1] + data.gyro[g1 + 1]) / 2.0 * ax
-                val wy = -(data.gyro[g0] + data.gyro[g1]) / 2.0 * ay
-                val wz = -(data.gyro[g0 + 2] + data.gyro[g1 + 2]) / 2.0
+                val wx = -(unbiased(g0, 1) + unbiased(g1, 1)) / 2.0 * ax
+                val wy = -(unbiased(g0, 0) + unbiased(g1, 0)) / 2.0 * ay
+                val wz = -(unbiased(g0, 2) + unbiased(g1, 2)) / 2.0
                 orientations[k] = (orientations[k - 1]!! * Quat.fromRotvec(wx * dt, wy * dt, wz * dt)).normalized()
             }
             val orient = orientations.requireNoNulls()
@@ -227,8 +320,6 @@ class StabPlan private constructor(
             val encT = LongArray(data.encoded.size / 2) { data.encoded[it * 2] }
             val encPts = LongArray(data.encoded.size / 2) { data.encoded[it * 2 + 1] }
             val ptsOffset = encT[0] - encPts[0]
-            // Camera frames: those with a capture result and those in the file. The camera sometimes drops a result
-            // while the frame itself is recorded (Pixel 9 Pro T2, 2026-11-22: two 100 ms holes in the results only).
             val camT = (frames.keys.filter { it in encT.first()..encT.last() } + encT.toList()).distinct().sorted()
             if (camT.size < 4) return null
             val sources = encT.map { frames[it] }
@@ -245,19 +336,32 @@ class StabPlan private constructor(
             val oisAt = { t: Long -> doubleArrayOf(s * interp(oisT, oisX, t), s * interp(oisT, oisY, t)) }
             val om = Array(camT.size) { oisAt(mids[it]) }
 
-            val border = border(streamW, streamH, crop)
+            val visW = outStreamW * pixelScale
+            val visH = outStreamH * pixelScale
+            val border = border(streamW, streamH, visW, visH)
+            val tmp = DoubleArray(2)
             fun fits(c: Quat, v: Quat, o: DoubleArray): Boolean {
                 val r = (c.inv() * v).matrix()
                 val slack = 2.0
                 for (b in border) {
-                    val rx = (b[0] - streamW / 2.0) / fx
-                    val ry = (b[1] - streamH / 2.0) / fx
+                    var rx = (b[0] - cx) / fx
+                    var ry = (b[1] - cy) / fy
+                    if (hasDistortion) {
+                        undistort(rx, ry, k1, k2, k3, p1, p2, tmp)
+                        rx = tmp[0]; ry = tmp[1]
+                    }
                     val dx = r[0] * rx + r[1] * ry + r[2]
                     val dy = r[3] * rx + r[4] * ry + r[5]
                     val dz = r[6] * rx + r[7] * ry + r[8]
                     if (dz <= 0) return false
-                    val px = streamW / 2.0 + fx * dx / dz + o[0]
-                    val py = streamH / 2.0 + fx * dy / dz + o[1]
+                    var nx = dx / dz
+                    var ny = dy / dz
+                    if (hasDistortion) {
+                        distort(nx, ny, k1, k2, k3, p1, p2, tmp)
+                        nx = tmp[0]; ny = tmp[1]
+                    }
+                    val px = cx + fx * nx + o[0]
+                    val py = cy + fy * ny + o[1]
                     if (px < slack || px > streamW - 1 - slack || py < slack || py > streamH - 1 - slack) return false
                 }
                 return true
@@ -273,8 +377,28 @@ class StabPlan private constructor(
                 return lo
             }
 
+            // Pan-aware adaptive smoothing: full sigma for still/walking steadiness, blending to a faster path during
+            // intentional pans so the virtual camera doesn't lag and rubber-band at pan ends.
             val sigma = sigmaSeconds(fx, streamW) * fps
-            var v = smooth(cm, sigma)
+            val slowPath = smooth(cm, sigma)
+            val fastPath = smooth(cm, (sigma * 0.45).coerceAtLeast(1.5))
+            val panWeight = DoubleArray(cm.size) { i ->
+                val prev = cm[max(0, i - 1)]
+                val next = cm[min(cm.size - 1, i + 1)]
+                val dot = kotlin.math.abs(prev.dot(next)).coerceIn(0.0, 1.0)
+                val dt = if (i == 0 || i == cm.size - 1) 1.0 / fps else 2.0 / fps
+                val rate = (2.0 * kotlin.math.acos(dot)) / dt
+                ((rate - PAN_RATE_RAD_S) / PAN_RATE_RAD_S).coerceIn(0.0, 1.0)
+            }
+            val smoothPanW = convolve(panWeight, gaussian((0.25 * fps).roundToInt().coerceAtLeast(1), (0.12 * fps).coerceAtLeast(1.0)))
+            var v = Array(cm.size) { i -> Quat.slerp(slowPath[i], fastPath[i], smoothPanW[i].coerceIn(0.0, 1.0)) }
+
+            // Optional horizon lock: level camera roll against the accelerometer gravity vector before edge clamping.
+            if (input.horizonLock && data.accelT.size >= 4) {
+                val roll = horizonRollCorrections(data.accelT, data.accel, mids, quarterTurns, fps)
+                v = Array(cm.size) { i -> (v[i] * Quat.fromRotvec(0.0, 0.0, roll[i])).normalized() }
+            }
+
             var easedShare = 0.0
             for (iteration in 0 until 3) {
                 val a = DoubleArray(cm.size) { alphaFor(cm[it], v[it], om[it]) }
@@ -301,13 +425,69 @@ class StabPlan private constructor(
                 outputs += Output(j, hold = j == last, ptsNs = camT[i] - ptsOffset, virtual = v[i])
                 last = j
             }
-            return StabPlan(input, crop, data.gyroT, orient, oisT, oisX, oisY, s, fx, outputs, sources, encPts, encT, typicalExposure, typicalSkew, easedShare)
+            return StabPlan(
+                input, crop, pixelScale, data.gyroT, orient, oisT, oisX, oisY, s,
+                fx, fy, cx, cy, k1, k2, k3, p1, p2, hasDistortion,
+                outputs, sources, encPts, encT, typicalExposure, typicalSkew, easedShare,
+            )
         }
 
-        /** 36 points around the crop's edge, in stream pixels. */
-        private fun border(w: Int, h: Int, crop: Double): List<DoubleArray> = buildList {
+        /**
+         * Estimates the per-frame roll correction (rad around camera z) that levels the horizon against the smoothed
+         * accelerometer gravity vector. Fades smoothly to 0 when the camera points nearly straight up or down
+         * (gimbal singularity where roll is undefined).
+         */
+        private fun horizonRollCorrections(
+            accelT: LongArray, accel: FloatArray, mids: LongArray, quarterTurns: Int, fps: Double,
+        ): DoubleArray {
+            val n = mids.size
+            val gx = DoubleArray(n)
+            val gy = DoubleArray(n)
+            val gz = DoubleArray(n)
+            for (i in 0 until n) {
+                val t = mids[i]
+                val idx = accelT.binarySearch(t).let { if (it >= 0) it else (-it - 1).coerceIn(0, accelT.size - 1) }
+                // Android TYPE_ACCELEROMETER reports upward reaction force (-g) in device coords (x right, y up, z out).
+                // Stream coords are (-device y, -device x, -device z), so downward gravity g_down in stream coords is
+                // (+accel.y, +accel.x, +accel.z).
+                val o = idx * 3
+                gx[i] = accel[o + 1].toDouble()
+                gy[i] = accel[o].toDouble()
+                gz[i] = accel[o + 2].toDouble()
+            }
+            val k = gaussian((0.5 * fps).roundToInt().coerceAtLeast(1), (0.25 * fps).coerceAtLeast(1.0))
+            val sgx = convolve(gx, k)
+            val sgy = convolve(gy, k)
+            val sgz = convolve(gz, k)
+            // Desired "down" direction in stream coordinates for the recording's orientation (quarterTurns):
+            // 0 -> (0, +1), 1 -> (+1, 0), 2 -> (0, -1), 3 -> (-1, 0).
+            val targetAngle = when (quarterTurns) {
+                0 -> kotlin.math.PI / 2.0
+                1 -> 0.0
+                2 -> -kotlin.math.PI / 2.0
+                else -> kotlin.math.PI
+            }
+            val raw = DoubleArray(n) { i ->
+                val xy = kotlin.math.hypot(sgx[i], sgy[i])
+                val mag = sqrt(xy * xy + sgz[i] * sgz[i])
+                if (mag < 1e-3) 0.0
+                else {
+                    // Fade out smoothly when camera tilts > ~60 deg toward zenith/nadir.
+                    val weight = ((xy / mag - 0.35) / 0.35).coerceIn(0.0, 1.0)
+                    val gravAngle = kotlin.math.atan2(sgy[i], sgx[i])
+                    var diff = gravAngle - targetAngle
+                    while (diff > kotlin.math.PI) diff -= 2.0 * kotlin.math.PI
+                    while (diff < -kotlin.math.PI) diff += 2.0 * kotlin.math.PI
+                    diff.coerceIn(-0.45, 0.45) * weight
+                }
+            }
+            return convolve(raw, k)
+        }
+
+        /** 36 points around the visible crop's edge ([visW] x [visH]), centred in stream pixels. */
+        private fun border(w: Int, h: Int, visW: Double, visH: Double): List<DoubleArray> = buildList {
             val t = DoubleArray(9) { it / 8.0 }
-            fun add(bx: Double, by: Double) = add(doubleArrayOf(w / 2.0 + (bx - 0.5) * w * crop, h / 2.0 + (by - 0.5) * h * crop))
+            fun add(bx: Double, by: Double) = add(doubleArrayOf(w / 2.0 + (bx - 0.5) * visW, h / 2.0 + (by - 0.5) * visH))
             t.forEach { add(it, 0.0) }
             t.forEach { add(1.0, it) }
             t.forEach { add(1 - it, 1.0) }

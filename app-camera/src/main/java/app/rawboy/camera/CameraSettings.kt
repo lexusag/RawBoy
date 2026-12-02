@@ -211,6 +211,11 @@ data class CameraSettings(
      */
     val videoStabilizeAfter: Boolean = true,
     /**
+     * Experimental, with [videoMotionData] and [videoStabilizeAfter]: level the horizon (roll) using the accelerometer
+     * gravity vector during post-recording stabilization.
+     */
+    val videoHorizonLock: Boolean = false,
+    /**
      * Experimental: embed an upright depth map in saved DNG files (`"RBDP"` trailer, [app.rawboy.export.DngDepth]) for
      * portrait post-processing in RawBoy Pro, made the way [depthSource] says.
      */
@@ -222,8 +227,12 @@ data class CameraSettings(
      * JPEG in camera.
      */
     val depthPortrait: Boolean = false,
-    /** Video stabilization while recording (video mode only; it crops the picture a little). */
-    val videoStabilization: Boolean = false,
+    /** Video stabilization mode while recording: Off, Optical (OIS only), or Standard (Camera2 EIS + OIS). */
+    val videoStabilizationMode: VideoStabilizationMode = VideoStabilizationMode.STANDARD,
+    /** Video mode frame rate: 30 fps (default) or 24 fps where supported by the lens. */
+    val videoFps: VideoFps = VideoFps.FPS_30,
+    /** Prefer 10-bit HLG10 capture and 10-bit HEVC Main10 encoding where supported (falls back to 8-bit SDR cleanly). */
+    val videoTenBit: Boolean = true,
     /** Video mode records a flat Apple Log picture without the look, to be graded later (the web video page). */
     val flatVideo: Boolean = false,
     /** Video recording quality (bitrate): Low, Optimal (default), or High. */
@@ -591,10 +600,19 @@ object CameraSettingsStore {
             rawViewfinder = p.getBoolean("rawViewfinder", d.rawViewfinder),
             zslBurst = p.getBoolean("zslBurst", d.zslBurst),
             videoStabilizeAfter = p.getBoolean("videoStabilizeAfter", d.videoStabilizeAfter),
+            videoHorizonLock = p.getBoolean("videoHorizonLock", d.videoHorizonLock),
             saveDepth = p.getBoolean("saveDepth", d.saveDepth),
             depthPortrait = p.getBoolean("depthPortrait", d.depthPortrait),
             depthSource = runCatching { DepthSource.valueOf(p.getString("depthSource", null)!!) }.getOrDefault(d.depthSource),
-            videoStabilization = p.getBoolean("videoStabilization", d.videoStabilization),
+            videoStabilizationMode = p.getString("videoStabilizationMode", null)
+                ?.let { runCatching { VideoStabilizationMode.valueOf(it) }.getOrNull() }
+                ?: if (p.contains("videoStabilization")) {
+                    if (p.getBoolean("videoStabilization", false)) VideoStabilizationMode.OPTICAL else VideoStabilizationMode.OFF
+                } else {
+                    d.videoStabilizationMode
+                },
+            videoFps = runCatching { VideoFps.valueOf(p.getString("videoFps", null)!!) }.getOrDefault(d.videoFps),
+            videoTenBit = p.getBoolean("videoTenBit", d.videoTenBit),
             flatVideo = p.getBoolean("flatVideo", d.flatVideo),
             videoQuality = runCatching { VideoQuality.valueOf(p.getString("videoQuality", null)!!) }.getOrDefault(d.videoQuality),
             previewScales = parseScales(p.getString(scalesKey(calibrationSlot, level), null)),
@@ -721,10 +739,13 @@ object CameraSettingsStore {
             .putBoolean("rawViewfinder", s.rawViewfinder)
             .putBoolean("zslBurst", s.zslBurst)
             .putBoolean("videoStabilizeAfter", s.videoStabilizeAfter)
+            .putBoolean("videoHorizonLock", s.videoHorizonLock)
             .putBoolean("saveDepth", s.saveDepth)
             .putBoolean("depthPortrait", s.depthPortrait)
             .putString("depthSource", s.depthSource.name)
-            .putBoolean("videoStabilization", s.videoStabilization)
+            .putString("videoStabilizationMode", s.videoStabilizationMode.name)
+            .putString("videoFps", s.videoFps.name)
+            .putBoolean("videoTenBit", s.videoTenBit)
             .putBoolean("flatVideo", s.flatVideo)
             .putString("videoQuality", s.videoQuality.name)
             .putBoolean("front", s.front)
@@ -856,11 +877,29 @@ enum class DepthSource(val label: String) {
 
 /** Video recording quality (bitrate): Low, Optimal (the default), or High. */
 enum class VideoQuality(val label: String, val bitrate: Int, val flatBitrate: Int) {
-    LOW("Low", bitrate = 8_000_000, flatBitrate = 14_000_000),
-    OPTIMAL("Optimal", bitrate = 16_000_000, flatBitrate = 28_000_000),
-    HIGH("High", bitrate = 24_000_000, flatBitrate = 38_000_000);
+    LOW("Low", bitrate = 12_000_000, flatBitrate = 18_000_000),
+    OPTIMAL("Optimal", bitrate = 22_000_000, flatBitrate = 34_000_000),
+    HIGH("High", bitrate = 35_000_000, flatBitrate = 50_000_000);
 
     fun bitrate(flat: Boolean): Int = if (flat) flatBitrate else bitrate
+}
+
+/** Video frame rate choice: 30 fps (default) or 24 fps (cinematic cadence and ~20% lower heat/GPU load). */
+enum class VideoFps(val value: Int, val label: String) {
+    FPS_30(30, "30 fps"),
+    FPS_24(24, "24 fps"),
+}
+
+/**
+ * Video mode stabilization:
+ * - [OFF]: OIS and EIS both off (tripod / gimbal).
+ * - [OPTICAL]: lens OIS only (no crop, no delay).
+ * - [STANDARD]: Camera2 hardware preview stabilization (EIS + OIS, zero double-compression; falls back to OIS where unavailable).
+ */
+enum class VideoStabilizationMode(val label: String) {
+    OFF("Off"),
+    OPTICAL("Optical"),
+    STANDARD("Standard"),
 }
 
 /**

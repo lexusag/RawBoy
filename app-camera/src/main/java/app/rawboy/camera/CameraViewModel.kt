@@ -32,7 +32,11 @@ import app.rawboy.camera.capture.CameraController
 import app.rawboy.camera.capture.FastLensCache
 import app.rawboy.camera.capture.FastLensEntry
 import app.rawboy.camera.capture.RecordingVitals
+import app.rawboy.camera.capture.ThermalLadder
 import app.rawboy.camera.capture.Video4kFacts
+import app.rawboy.camera.capture.VideoDevelopPolicy
+import app.rawboy.camera.capture.VideoTier
+import app.rawboy.camera.capture.VideoTransferMath
 import app.rawboy.camera.capture.MotionRecording
 import app.rawboy.camera.capture.MotionSensors
 import app.rawboy.camera.capture.SnapFocus
@@ -489,33 +493,94 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         if (_recordingMs.value != null || _longExposing.value || selfTimerJob != null) return
         _videoMode.value = on
         if (current.flatVideo) setExposureLock(false) // flat video changes exposure compensation
-        controller.setExposureBias(exposureBias(current)) // flat video raises it
+        controller.setExposureBias(exposureBias(current))
+        controller.setVideoFps(activeVideoFps())
         applyStabilization()
         syncRawRing()
-        republish() // the video viewfinder drops the colour denoise (see publish)
-        syncUhdSession()
+        republish()
+        syncVideoSession()
     }
 
-    // ---- 4K video (experimental, Settings › Experimental › 4K video; debug builds also `video4k=1`; docs/video-4k30.md) ----
+    // ---- Video session capabilities, 4K, 10-bit, 24/30 fps, thermal watch ----
 
     private val _video4kAvailable = MutableStateFlow(false)
 
     /** Settings offers 4K video: a lens of this phone streams 4K at 30 fps and a hardware encoder takes 4K30. */
     val video4kAvailable = _video4kAvailable.asStateFlow()
 
+    private val _videoTenBitAvailable = MutableStateFlow(false)
+
+    /** Settings offers 10-bit video: a lens supports HLG10 capture and a hardware HEVC Main10 encoder exists. */
+    val videoTenBitAvailable = _videoTenBitAvailable.asStateFlow()
+
+    private val _video24fpsAvailable = MutableStateFlow(false)
+
+    /** Active lens offers a locked 24 fps video frame rate (`[24, 24]`). */
+    val video24fpsAvailable = _video24fpsAvailable.asStateFlow()
+
+    private val _videoPreviewStabAvailable = MutableStateFlow(false)
+
+    /** Active lens supports Camera2 hardware `PREVIEW_STABILIZATION` (EIS + OIS). */
+    val videoPreviewStabAvailable = _videoPreviewStabAvailable.asStateFlow()
+
+    private val _video16x9Stream = MutableStateFlow(false)
+
+    /** True while the active video session already streams native 16:9 (no 4:3 framing mask needed). */
+    val video16x9Stream = _video16x9Stream.asStateFlow()
+
+    private val _thermalWarning = MutableStateFlow<String?>(null)
+
+    /** Non-null warning pill text when the phone gets hot during a long take ([ThermalLadder]). */
+    val thermalWarning = _thermalWarning.asStateFlow()
+
+    private val _dimScreen = MutableStateFlow(false)
+
+    /** True when [ThermalLadder] asks the activity to dim OLED brightness to protect a long recording. */
+    val dimScreen = _dimScreen.asStateFlow()
+
+    /** Effective video frame rate for the active lens (24 only when selected and offered, else 30). */
+    private fun activeVideoFps(): Int =
+        if (current.videoFps == VideoFps.FPS_24 && info?.supports24fps == true) 24 else 30
+
     /** Experimental: 4K video (docs/video-4k30.md). Not in the middle of a recording; video mode restarts the camera. */
     fun setVideo4k(on: Boolean) {
         if (_recordingMs.value != null) return
         change { it.copy(video4k = on) }
-        syncUhdSession()
+        syncVideoSession()
     }
 
-    /** Updates [video4kAvailable] from the lenses known so far (the encoder check is made once, off the main thread). */
-    private fun updateVideo4kAvailable(vararg extra: CameraController.Info) {
+    /** 24 or 30 fps video frame rate. Not in the middle of a recording. */
+    fun setVideoFps(fps: VideoFps) {
+        if (_recordingMs.value != null) return
+        change { it.copy(videoFps = fps) }
+        controller.setVideoFps(activeVideoFps())
+    }
+
+    /** Prefer 10-bit HLG10 capture + 10-bit HEVC Main10 encoding where supported. Not in the middle of a recording. */
+    fun setVideoTenBit(on: Boolean) {
+        if (_recordingMs.value != null) return
+        change { it.copy(videoTenBit = on) }
+        syncVideoSession()
+    }
+
+    /** Updates [video4kAvailable] and [videoTenBitAvailable] from discovered lenses (encoder checks run once off-main). */
+    private fun updateVideoCapabilities(vararg extra: CameraController.Info) {
         val lenses = (lensesBySide?.values?.flatten().orEmpty() + _lenses.value + extra)
-        if (lenses.none { it.uhdPreviewSize != null }) return
-        if (_video4kAvailable.value) return
-        viewModelScope.launch(Dispatchers.Default) { if (Video4kFacts.hardwareEncoderTakes4k()) _video4kAvailable.value = true }
+        if (!_video4kAvailable.value && lenses.any { it.uhdPreviewSize != null }) {
+            viewModelScope.launch(Dispatchers.Default) {
+                if (Video4kFacts.hardwareEncoderTakes4k()) _video4kAvailable.value = true
+            }
+        }
+        if (!_videoTenBitAvailable.value && lenses.any { it.supportsHlg10 }) {
+            viewModelScope.launch(Dispatchers.Default) {
+                if (VideoRecorder.hardwareHevcMain10Supported()) {
+                    _videoTenBitAvailable.value = true
+                    withContext(Dispatchers.Main) {
+                        if (_videoMode.value && _recordingMs.value == null) syncVideoSession()
+                    }
+                }
+            }
+        }
     }
 
     /** Whether the 4K facts were logged in this process ([Video4kFacts]). */
@@ -532,23 +597,45 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         return on
     }
 
-    /** The lens as the 4K session streams it, or null for the usual session (not wanted, or the lens has no 4K stream). */
-    private fun uhdStreamOf(inf: CameraController.Info): CameraController.Info? {
-        if (!uhdWanted()) return null
-        val size = inf.uhdPreviewSize
-        if (size == null) {
+    /** Whether the video session should ask Camera2 for 10-bit HLG10 on [inf]. */
+    private fun hlg10Wanted(inf: CameraController.Info): Boolean =
+        _videoMode.value && current.videoTenBit && inf.supportsHlg10 && _videoTenBitAvailable.value
+
+    /**
+     * Resolves the stream configuration for [inf]: in photo mode returns `(inf, video = false, uhd = false, hlg10 = false)`;
+     * in video mode returns a dedicated video session (`TEMPLATE_RECORD`, no RAW/depth) with 4K 16:9, native 1080p 16:9,
+     * or 4:3 full-frame (when motion data is on).
+     */
+    private data class SessionSpec(val stream: CameraController.Info, val video: Boolean, val uhd: Boolean, val hlg10: Boolean)
+
+    private fun sessionSpecOf(inf: CameraController.Info): SessionSpec {
+        if (!_videoMode.value) return SessionSpec(inf, video = false, uhd = false, hlg10 = false)
+        val hlg = hlg10Wanted(inf)
+        if (uhdWanted()) {
+            val size4k = inf.uhdPreviewSize
+            if (size4k != null) return SessionSpec(inf.withPreview(size4k), video = true, uhd = true, hlg10 = hlg)
             Log.i(TAG, "4K: ${inf.label} offers no 3840x2160 stream at 30 fps; recording 1080p")
             _message.value = tr("4K isn't available on this lens: recording 1080p")
-            return null
         }
-        return inf.withPreview(size)
+        // Motion data records the whole 4:3 frame so post-stabilization has vertical headroom for 16:9 crop.
+        if (current.videoMotionData) return SessionSpec(inf, video = true, uhd = false, hlg10 = hlg)
+        val size1080 = inf.video1080pSize
+        return SessionSpec(if (size1080 != null) inf.withPreview(size1080) else inf, video = true, uhd = false, hlg10 = hlg)
     }
 
-    /** Restarts the camera when video mode's 4K session should start or end. */
-    private fun syncUhdSession() {
-        val wanted = uhdWanted() && info?.uhdPreviewSize != null
-        if (wanted == controller.uhdSession || surfaceTexture == null || _status.value != CameraStatus.READY) return
-        Log.i(TAG, "4K: ${if (wanted) "starting" else "leaving"} the 4K video session")
+    /** Restarts the camera when entering/leaving video mode or changing 4K / 10-bit / 4:3 motion stream. */
+    private fun syncVideoSession() {
+        val inf = info ?: return
+        if (surfaceTexture == null || _status.value != CameraStatus.READY) return
+        val spec = sessionSpecOf(inf)
+        val frameSize = _frame.value?.let { it.bufferWidth to it.bufferHeight }
+        val targetSize = spec.stream.previewSize.width to spec.stream.previewSize.height
+        val needsRestart = spec.video != controller.videoSession ||
+            spec.uhd != controller.uhdSession ||
+            (spec.video && spec.hlg10 != controller.hlg10Session && inf.supportsHlg10) ||
+            (spec.video && frameSize != null && frameSize != targetSize)
+        if (!needsRestart) return
+        Log.i(TAG, "video session reconfigure: video=${spec.video} uhd=${spec.uhd} hlg10=${spec.hlg10} ${targetSize.first}x${targetSize.second}")
         if (activeCaptures == 0) restartCamera() else restartAfterCapture = true
     }
 
@@ -561,16 +648,24 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     @Volatile
     private var lockedExposureEv: Float? = null
 
+    /** Video hardware AE compensation EV held at the moment AE lock was engaged (so locking doesn't jump exposure). */
+    @Volatile
+    private var lockedVideoBiasEv: Float = 0f
+
     fun setExposureLock(locked: Boolean) {
         if (locked && (isStreetActive || _settings.value.easy)) return
         _exposureLocked.value = locked
         lockedExposureEv = if (locked) live?.auto?.exposure else null
+        lockedVideoBiasEv = if (locked && _videoMode.value) {
+            controller.compensationEv() - flatVideoRaiseEv(current)
+        } else 0f
         controller.setExposureLock(locked)
+        if (_videoMode.value) republish()
     }
 
-    /** Optical stabilization is video mode's, and only when switched on in Settings. */
+    /** Stabilization mode and OIS-sample stream are video mode's; photos leave the lens at its template default. */
     private fun applyStabilization() {
-        controller.setVideoStabilization(if (_videoMode.value) current.videoStabilization else null)
+        controller.setVideoStabilization(if (_videoMode.value) current.videoStabilizationMode else null)
         controller.setMotionData(_videoMode.value && current.videoMotionData)
         updateMotionSensors()
     }
@@ -592,11 +687,14 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         if (_recordingMs.value != null) return
         change { it.copy(videoMotionData = on) }
         applyStabilization()
-        syncUhdSession() // motion data records 1080p (4K spike)
+        syncVideoSession() // motion data switches between 16:9 and 4:3 1080p stream
     }
 
     /** Experimental: a stabilized copy after each recording with motion data ([VideoStabilizer]). */
     fun setVideoStabilizeAfter(on: Boolean) = change { it.copy(videoStabilizeAfter = on) }
+
+    /** Experimental: level horizon roll with accelerometer during post-recording stabilization. */
+    fun setVideoHorizonLock(on: Boolean) = change { it.copy(videoHorizonLock = on) }
 
     /** Rebuilds the camera session when the lens's hardware/dual-pixel depth stream turns on, off or changes. */
     private fun syncDepthStream(prev: CameraSettings, next: CameraSettings) {
@@ -664,8 +762,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         if (_recordingMs.value == null) change { it.copy(videoQuality = quality) }
     }
 
-    fun setVideoStabilization(on: Boolean) {
-        change { it.copy(videoStabilization = on) }
+    fun setVideoStabilization(mode: VideoStabilizationMode) {
+        change { it.copy(videoStabilizationMode = mode) }
         // Changing it restarts the preview (a visible blink and a new crop): not in the middle of a recording.
         if (_recordingMs.value == null) applyStabilization()
     }
@@ -688,13 +786,25 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val quality = current.videoQuality
         val uhd = controller.uhdSession
         val motionData = current.videoMotionData && !uhd
+        val fps = activeVideoFps()
+        val tenBit = current.videoTenBit && controller.hlg10Session
+        val minFree = if (uhd) ThermalLadder.START_FREE_BYTES_4K else ThermalLadder.START_FREE_BYTES_1080P
+        val freeBytes = VideoRecorder.availableStorageBytes(app)
+        if (freeBytes != null && freeBytes < minFree) {
+            _message.value = tr("Not enough storage space to record video")
+            return
+        }
         stopRequested = false
+        _thermalWarning.value = null
+        _dimScreen.value = false
         _recordingMs.value = 0
         recordingJob = viewModelScope.launch {
             val probe = videoProbe(debug)
             probing = true
             val result = try {
-                probe.run(_recordableViewfinder.value) { variant -> attemptRecording(variant, turns, withAudio, flat, quality, debug, motionData, uhd) }
+                probe.run(_recordableViewfinder.value) { variant ->
+                    attemptRecording(variant, turns, withAudio, flat, quality, debug, motionData, uhd, fps, tenBit)
+                }
             } catch (e: Exception) {
                 probing = false
                 // The file couldn't be made (not the encoder's doing).
@@ -734,17 +844,37 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     /**
      * One try of [variant] for [VideoProbe]: starts a recorder, publishes its sink and waits for its first encoded
-     * frame. A failed try is taken down completely (the next one starts on a clean slate).
+     * frame. If a 10-bit HEVC surface is rejected by the GPU driver, retries once in 8-bit before blaming [variant].
      */
     private suspend fun attemptRecording(
         variant: VideoVariant, turns: Int, withAudio: Boolean, flat: Boolean, quality: VideoQuality, debug: VideoDebug?,
         motionData: Boolean = false,
         uhd: Boolean = false,
+        fps: Int = 30,
+        tenBit: Boolean = false,
+    ): VideoProbe.Attempt<VideoRecorder> {
+        val first = attemptRecordingOnce(variant, turns, withAudio, flat, quality, debug, motionData, uhd, fps, tenBit)
+        if (tenBit && first is VideoProbe.Attempt.Failed) {
+            Log.w(TAG, "video: 10-bit attempt failed (${first.failure}); retrying $variant in 8-bit")
+            return attemptRecordingOnce(variant, turns, withAudio, flat, quality, debug, motionData, uhd, fps, tenBit = false)
+        }
+        return first
+    }
+
+    private suspend fun attemptRecordingOnce(
+        variant: VideoVariant, turns: Int, withAudio: Boolean, flat: Boolean, quality: VideoQuality, debug: VideoDebug?,
+        motionData: Boolean,
+        uhd: Boolean,
+        fps: Int,
+        tenBit: Boolean,
     ): VideoProbe.Attempt<VideoRecorder> {
         if (stopRequested) return VideoProbe.Attempt.Aborted
         val r = try {
             withContext(Dispatchers.IO) {
-                VideoRecorder.create(app, turns, withAudio, flat, variant, debug, quality, fullFrame = motionData, uhd = uhd)
+                VideoRecorder.create(
+                    app, turns, withAudio, flat, variant, debug, quality,
+                    fullFrame = motionData, uhd = uhd, fps = fps, tenBit = tenBit,
+                )
             }
         } catch (e: NoEncoderException) {
             Log.w(TAG, "video: $variant has no encoder", e)
@@ -780,7 +910,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     /** Starts [r]'s motion data: sensors now, camera frames and encoded frames through the listeners. */
     private fun startMotion(r: VideoRecorder, turns: Int, flat: Boolean) {
         val lens = info ?: return
-        val m = motionSensors?.let { MotionRecording.start(app, it, r.name, lens, turns, r.sink.width, r.sink.height, flat) }
+        val m = motionSensors?.let {
+            MotionRecording.start(
+                app, it, r.name, lens, turns, r.sink.width, r.sink.height, flat,
+                fps = r.fps, bitrate = r.videoBitrate, horizonLock = current.videoHorizonLock,
+            )
+        }
         if (m == null) {
             _message.value = tr("No motion data for this video (no gyroscope or no room)")
             return
@@ -810,7 +945,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         _videoSink.value = null
     }
 
-    /** The timer while recording, and a watch on the encoder: one that breaks stops the recording, keeping the file. */
+    /** The timer while recording, thermal/battery/storage watch, and encoder health check. */
     private suspend fun watchRecording(r: VideoRecorder) {
         if (stopRequested) {
             stopRecording()
@@ -819,7 +954,17 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val vitals = RecordingVitals(app, r)
         while (recorder === r) {
             _recordingMs.value = r.elapsedMs
-            vitals.tick()
+            val action = vitals.tick()
+            r.sink.screenStride = action.screenStride
+            _dimScreen.value = action.dimScreen
+            _thermalWarning.value = action.warning?.let { tr(it) }
+            if (action.stopReason != null) {
+                val reason = tr(action.stopReason)
+                _message.value = reason
+                Log.w(TAG, "video: safety stop (${action.stopReason})")
+                stopRecording(failure = reason)
+                return
+            }
             val p = r.progress()
             if (p is VideoProgress.Broken) {
                 val why = if (p.failure == VideoFailure.EGL_SURFACE) tr("the encoder's surface was lost") else tr("the video encoder failed")
@@ -846,6 +991,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
         recorder = null
         recordingJob = null
+        _thermalWarning.value = null
+        _dimScreen.value = false
         viewModelScope.launch {
             val uri = withContext(Dispatchers.IO + NonCancellable) { r.stop() }
             // After the stop: the last frames' encoded times are in the motion file too.
@@ -1246,13 +1393,18 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 publishLensCapabilities(inf)
                 controller.setCaptureDepth(depthStream(_settings.value))
                 controller.setExposureBias(exposureBias(eff))
+                controller.setVideoFps(activeVideoFps())
                 controller.setRawViewfinder(rawViewfinderOn(_settings.value))
                 syncRawRing()
                 syncSnapFocus()
                 applyStabilization()
+                var spec = sessionSpecOf(inf)
                 val physicalFromLogical = try {
-                    val uhd = uhdStreamOf(inf)
-                    controller.start(uhd ?: inf, st, knownPhysicalFromLogical = usedFastCache?.physicalFromLogical, uhd = uhd != null)
+                    controller.start(
+                        spec.stream, st,
+                        knownPhysicalFromLogical = usedFastCache?.physicalFromLogical,
+                        uhd = spec.uhd, video = spec.video, hlg10 = spec.hlg10,
+                    )
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -1266,16 +1418,21 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     inf = discovered
                     publishLensCapabilities(discovered)
                     controller.setCaptureDepth(depthStream(_settings.value))
-                    val uhd = uhdStreamOf(discovered)
-                    controller.start(uhd ?: discovered, st, uhd = uhd != null)
+                    controller.setVideoFps(activeVideoFps())
+                    spec = sessionSpecOf(discovered)
+                    controller.start(spec.stream, st, uhd = spec.uhd, video = spec.video, hlg10 = spec.hlg10)
                 }
                 if (inf.physicalId != null) {
                     FastLensCache.updatePhysicalStream(app, inf, maxRes, physicalFromLogical, nonRaw)
                 }
+                // Refresh AE bias now that controller.hlg10Session reflects whether HLG10 actually took (10-bit Flat = 0 EV).
+                if (controller.videoSession) controller.setExposureBias(exposureBias(eff))
                 scaleFromStart = true
                 rawFrames.clear()
-                // The viewfinder follows the stream actually started (4K in the 4K video session).
-                val streamed = if (controller.uhdSession) inf.uhdPreviewSize?.let { inf.withPreview(it) } ?: inf else inf
+                // The viewfinder follows the stream actually started (4K 16:9, 1080p 16:9, or 4:3).
+                val streamed = if (controller.videoSession) spec.stream else inf
+                val hlg10 = controller.hlg10Session
+                _video16x9Stream.value = controller.videoSession && streamed.previewSize.width * 9 == streamed.previewSize.height * 16
                 _frame.value = if (controller.rawViewfinderStreams(inf)) ViewfinderRenderer.Frame(
                     // Prototype: the raw stream, binned 2x2 and cropped to the preview's aspect as the ISP's preview is.
                     bufferWidth = (inf.rawSize.width * inf.previewCropX / 2f).toInt().coerceAtLeast(1),
@@ -1295,10 +1452,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     fullHeight = streamed.viewfinderHeight,
                     gamma = inf.previewGamma,
                     linearToe = controller.previewLinearToe(inf),
-                    // STILL_WHITE_BALANCED: from the last frame's neutral floor (any lens: the same light), not twice the target.
-                    scale = _settings.value.previewScale(inf.hiRes) *
+                    // HLG10 carries calibrated BT.2100 scene-linear headroom; SDR uses the learned ISP calibration.
+                    scale = if (hlg10) VideoTransferMath.HLG_RAW_SCALE
+                    else _settings.value.previewScale(inf.hiRes) *
                         if (platform.preview.level == PreviewLevel.STILL_WHITE_BALANCED) neutralFloor(controller.frames.value) else 1f,
                     mirror = inf.isFront,
+                    hlg10 = hlg10,
                 )
                 _status.value = CameraStatus.READY
                 hasOpenedCamera = true
@@ -1355,7 +1514,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun publishLensCapabilities(inf: CameraController.Info) {
-        updateVideo4kAvailable(inf)
+        updateVideoCapabilities(inf)
+        _video24fpsAvailable.value = inf.supports24fps
+        _videoPreviewStabAvailable.value = inf.supportsPreviewStabilization
         _screenFlashCamera.value = inf.isFront && !inf.hasFlash
         _flashAvailable.value = inf.hasFlash || _screenFlashCamera.value
         _hiRes.value = inf.hiRes
@@ -1571,43 +1732,46 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
      * running.
      */
     fun onViewfinderBase(width: Int, height: Int, rgba: FloatArray, frameNs: Long) {
-        if (liveJob?.isActive == true) return
+        if (_recordingMs.value != null || liveJob?.isActive == true) return
         val f = _frame.value ?: return
         // The ISP's post-raw digital gain isn't in the raw: take it back out, and add what the still will gain
         // over the preview in low light (longer exposure), so the viewfinder meters like the shot's raw.
         val state = controller.frames.value
-        val boost = state?.postRawBoost ?: 1f
-        val stillGain = state?.let { controller.stillGain(it) } ?: 1f
-        // With Long exposure on, show what its frames will give (the same maths as the shutter's) instead of the still's.
         val settings = current
-        // Under STILL_WHITE_BALANCED the frames decide, not the shutter: AE frames show what the long exposure's frames
-        // will give, its own manual frames (while it runs, `CameraController.longExposureDng`) are already that.
-        val whiteBalanced = platform.preview.level == PreviewLevel.STILL_WHITE_BALANCED
-        val exposing = controller.longExposureProgress.value != null
-        val aeFrames = if (whiteBalanced) !exposing else activeCaptures == 0
-        val longGain = if (info?.hiRes != true && settings.flash == FlashMode.OFF && aeFrames && (state?.exposureNs ?: 0L) < 250_000_000L) {
-            settings.longExposureSpec(sceneKey(), platform.preview.level, neutralFloor(state))?.let { controller.longExposureGainOverPreview(it) }
-        } else null
-        // Raw viewfinder: the frames are the sensor's own data, so only what the still (or Long exposure) gains over the
-        // preview frame's exposure remains; no learned calibration, no boost.
-        val target = if (f.raw) longGain ?: stillGain
-        else ViewfinderGain.target(platform.preview.level, settings.previewScale(info?.hiRes == true), boost, stillGain, longGain, neutralFloor(state))
-        // The gain eases to its target (a fade) instead of jumping: a long exposure starts and ends with the viewfinder
-        // changing exposure under the preview, and a step there reads as a flash. (Live.scale keeps the key honest.)
-        // Under STILL_WHITE_BALANCED a lens starts at the bare calibration, about twice its first target (the neutral
-        // floor comes with the first frame): that first step is taken at once, not over a second or two.
-        val first = scaleFromStart && whiteBalanced && state?.neutral != null
-        if (state != null) scaleFromStart = false
-        // There, a long exposure's start and end change the frames and the gain together (the gain shown before the
-        // shutter is the frames' own): a fade would show the step it is meant to hide, up to 1.7 EV for several seconds
-        // on the OnePlus 11, whose viewfinder updates every ~1.4 s while the exposure runs. Turning Long exposure on or
-        // off changes only the gain, so that still fades (with the live exposure following).
-        val longSwitched = whiteBalanced && exposing != wasExposing
-        wasExposing = exposing
-        val scale = if (!first && !longSwitched && f.scale > 0f && target > 0f) f.scale * (target / f.scale).coerceIn(1f / SCALE_FADE_STEP, SCALE_FADE_STEP) else target
-        // The raw's colours for the ISP's current white balance and colour matrix (they follow AWB).
-        val color = if (f.raw) null else state?.previewColor
-        if (scale != f.scale || !color.contentEquals(f.color)) _frame.value = f.copy(scale = scale, color = color)
+        if (!f.hlg10) {
+            val boost = state?.postRawBoost ?: 1f
+            val stillGain = state?.let { controller.stillGain(it) } ?: 1f
+            // Under STILL_WHITE_BALANCED the frames decide, not the shutter: AE frames show what the long exposure's frames
+            // will give, its own manual frames (while it runs, `CameraController.longExposureDng`) are already that.
+            val whiteBalanced = platform.preview.level == PreviewLevel.STILL_WHITE_BALANCED
+            val exposing = controller.longExposureProgress.value != null
+            val aeFrames = if (whiteBalanced) !exposing else activeCaptures == 0
+            val longGain = if (info?.hiRes != true && settings.flash == FlashMode.OFF && aeFrames && (state?.exposureNs ?: 0L) < 250_000_000L) {
+                settings.longExposureSpec(sceneKey(), platform.preview.level, neutralFloor(state))?.let { controller.longExposureGainOverPreview(it) }
+            } else null
+            // Raw viewfinder: the frames are the sensor's own data, so only what the still (or Long exposure) gains over the
+            // preview frame's exposure remains; no learned calibration, no boost.
+            val target = if (f.raw) longGain ?: stillGain
+            else ViewfinderGain.target(platform.preview.level, settings.previewScale(info?.hiRes == true), boost, stillGain, longGain, neutralFloor(state))
+            // The gain eases to its target (a fade) instead of jumping: a long exposure starts and ends with the viewfinder
+            // changing exposure under the preview, and a step there reads as a flash. (Live.scale keeps the key honest.)
+            // Under STILL_WHITE_BALANCED a lens starts at the bare calibration, about twice its first target (the neutral
+            // floor comes with the first frame): that first step is taken at once, not over a second or two.
+            val first = scaleFromStart && whiteBalanced && state?.neutral != null
+            if (state != null) scaleFromStart = false
+            // There, a long exposure's start and end change the frames and the gain together (the gain shown before the
+            // shutter is the frames' own): a fade would show the step it is meant to hide, up to 1.7 EV for several seconds
+            // on the OnePlus 11, whose viewfinder updates every ~1.4 s while the exposure runs. Turning Long exposure on or
+            // off changes only the gain, so that still fades (with the live exposure following).
+            val longSwitched = whiteBalanced && exposing != wasExposing
+            wasExposing = exposing
+            val scale = if (!first && !longSwitched && f.scale > 0f && target > 0f) f.scale * (target / f.scale).coerceIn(1f / SCALE_FADE_STEP, SCALE_FADE_STEP) else target
+            // The raw's colours for the ISP's current white balance and colour matrix (they follow AWB).
+            val color = if (f.raw) null else state?.previewColor
+            if (scale != f.scale || !color.contentEquals(f.color)) _frame.value = f.copy(scale = scale, color = color)
+        } else if (f.scale != VideoTransferMath.HLG_RAW_SCALE || f.color != null) {
+            _frame.value = f.copy(scale = VideoTransferMath.HLG_RAW_SCALE, color = null)
+        }
         liveJob = viewModelScope.launch(Dispatchers.Default) {
             val base = ViewfinderBase.from(width, height, rgba, f.fullWidth, f.fullHeight)
             val state = controller.frames.value
@@ -1701,8 +1865,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         if (lens.hiRes || key in settings.previewScales || key in rawMetered || meterJob?.isActive == true) return
         // A lens without RAW has no raw frame to meter.
         if (!lens.raw) return
-        // The 4K video session has no raw stream to meter.
-        if (controller.uhdSession) return
+        // Video sessions have no raw stream to meter.
+        if (controller.videoSession) return
         // The raw viewfinder meters the raw itself: nothing to calibrate.
         if (_frame.value?.raw == true) return
         // There the calibration is ~1 on every lens, the default, while a raw frame this soon after a lens starts can
@@ -1787,8 +1951,20 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val l = live ?: return
         val f = _frame.value ?: return
         val s = current
-        val developed = if (_compare.value) l.auto else s.develop(l.auto, l.stats.hasFace, platform.noise).let { d ->
-            if (l.shadowLift > 0f && !_videoMode.value) d.copy(shadows = maxOf(d.shadows, l.shadowLift)) else d
+        val inVideo = _videoMode.value
+        val base = if (inVideo) {
+            val tier = if (f.hlg10) VideoTier.HLG10 else VideoTier.SDR
+            val appliedBias = if (_exposureLocked.value) lockedVideoBiasEv
+            else controller.compensationEv() - flatVideoRaiseEv(s)
+            VideoDevelopPolicy.baseParams(
+                tier = tier,
+                asShot = l.defaults,
+                isFilmLook = s.look.film != null,
+                appliedHardwareBiasEv = appliedBias,
+            )
+        } else l.auto
+        val developed = if (_compare.value) base else s.develop(base, l.stats.hasFace, platform.noise).let { d ->
+            if (l.shadowLift > 0f && !inVideo) d.copy(shadows = maxOf(d.shadows, l.shadowLift)) else d
         }
         // The ISP has already denoised and sharpened the preview stream.
         // Video also drops the colour denoise: its coarse stages are many taps per pixel, drawn twice a frame (screen and
@@ -1796,16 +1972,17 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         // So does a GPU that can't keep up (ViewfinderQuality on older phones): photos keep full denoise.
         val p = developed.copy(
             denoise = 0f, sharpening = 0f, skinRetouch = 0f,
-            colorDenoise = if (_videoMode.value || viewfinderQuality.dropsColorDenoise) 0f else developed.colorDenoise,
+            colorDenoise = if (inVideo || viewfinderQuality.dropsColorDenoise) 0f else developed.colorDenoise,
         )
         val lut = p.lut?.let { id -> runCatching { ShotSaver.loadLut(app, id) }.getOrNull() }
         val film = p.film?.let { id -> runCatching { ShotSaver.loadFilm(app, id) }.getOrNull() }
         val lens = LensTransform(LensInfo.none(f.fullWidth, f.fullHeight), p)
+        val grainScale = if (inVideo) VideoDevelopPolicy.GRAIN_SIZE_SCALE else GRAIN_SIZE_SCALE
         val params = ShaderParams.from(
-            p, l.defaults, lut, lens, l.base.base, null, null, GRAIN_SIZE_SCALE, grainStrength(s), film = film,
+            p, l.defaults, lut, lens, l.base.base, null, null, grainScale, grainStrength(s), film = film,
         )
         _shaderParams.value = params
-        updateHistogram(params, l.base.base, s.showHistogram)
+        if (_recordingMs.value == null) updateHistogram(params, l.base.base, s.showHistogram)
     }
 
     /**
@@ -1834,14 +2011,18 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    /** Extra AE raise for 8-bit Flat video (10-bit HLG10 already has scene-linear highlight/shadow headroom). */
+    private fun flatVideoRaiseEv(s: CameraSettings): Float =
+        if (_videoMode.value && s.flatVideo && !controller.hlg10Session) VideoRecorder.FLAT_RAISE_EV else 0f
+
     /**
-     * AE compensation the preview runs with. Exposure isn't in it: AE meters every frame at 0, as a camera in P mode
-     * does, the viewfinder (and video) adds Exposure in the develop at once, and stills at Exposure != 0 are exposed by
-     * hand from the metered exposure ([CameraController.captureDng]'s exposureEv, [app.rawboy.camera.capture.ExposureProgram]).
-     * Only a flat video's raise is AE compensation (the file keeps the lift, see VideoRecorder.FLAT_RAISE_EV).
+     * AE compensation the preview runs with.
+     * - Photo mode: AE meters every frame at 0; the viewfinder previews Exposure digitally and stills apply manual EV.
+     * - Video mode: Exposure drives hardware AE compensation directly (real shutter/ISO, no digital clipping) plus the
+     *   8-bit Flat raise when not on 10-bit HLG10.
      */
     private fun exposureBias(s: CameraSettings): Float =
-        if (_videoMode.value && s.flatVideo) VideoRecorder.FLAT_RAISE_EV else 0f
+        if (_videoMode.value) flatVideoRaiseEv(s) + s.exposureEv else 0f
 
     /** Only the newest control values matter: a newer publish replaces one still running. */
     private fun republish() {
@@ -2141,7 +2322,13 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val recording = _recordingMs.value != null
         _streetSession.value = false
         val next = prev.resetToDefaults().let {
-            if (recording) it.copy(maxRes = prev.maxRes, front = prev.front, lens = prev.lens, flatVideo = prev.flatVideo, videoQuality = prev.videoQuality, videoMotionData = prev.videoMotionData) else it
+            if (recording) it.copy(
+                maxRes = prev.maxRes, front = prev.front, lens = prev.lens,
+                flatVideo = prev.flatVideo, videoQuality = prev.videoQuality,
+                videoMotionData = prev.videoMotionData, video4k = prev.video4k,
+                videoFps = prev.videoFps, videoTenBit = prev.videoTenBit,
+                videoHorizonLock = prev.videoHorizonLock,
+            ) else it
         }
         change { next }
         syncSnapFocus()
@@ -2182,8 +2369,14 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         if (prev.geotag != next.geotag) {
             updateLocation()
         }
-        if ((prev.videoStabilization != next.videoStabilization || prev.videoMotionData != next.videoMotionData) && !recording) {
+        if ((prev.videoStabilizationMode != next.videoStabilizationMode || prev.videoMotionData != next.videoMotionData) && !recording) {
             applyStabilization()
+        }
+        if (!recording) {
+            if (prev.videoFps != next.videoFps) controller.setVideoFps(activeVideoFps())
+            if (prev.video4k != next.video4k || prev.videoTenBit != next.videoTenBit || prev.videoMotionData != next.videoMotionData) {
+                syncVideoSession()
+            }
         }
         if ((prev.saveDepth != next.saveDepth || prev.depthSource != next.depthSource) && !recording) {
             controller.setCaptureDepth(depthStream(next))

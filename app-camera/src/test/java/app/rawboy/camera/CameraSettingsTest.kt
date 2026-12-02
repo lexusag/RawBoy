@@ -443,4 +443,27 @@ class CameraSettingsTest {
         val up = CameraSettings(film = false, exposureEv = 1f).develop(base, false, noise)
         assertEquals(zero.exposure + 1f, up.exposure, 1e-4f)
     }
+
+    @Test
+    fun videoSettingsDefaultsAndBitrates() {
+        val d = CameraSettings()
+        assertEquals(VideoStabilizationMode.STANDARD, d.videoStabilizationMode)
+        assertEquals(VideoFps.FPS_30, d.videoFps)
+        assertTrue(d.videoTenBit)
+        assertFalse(d.videoHorizonLock)
+        // 1080p bitrates match iOS #559 parity.
+        assertEquals(12_000_000, VideoQuality.LOW.bitrate(flat = false))
+        assertEquals(22_000_000, VideoQuality.OPTIMAL.bitrate(flat = false))
+        assertEquals(35_000_000, VideoQuality.HIGH.bitrate(flat = false))
+        assertEquals(18_000_000, VideoQuality.LOW.bitrate(flat = true))
+        assertEquals(34_000_000, VideoQuality.OPTIMAL.bitrate(flat = true))
+        assertEquals(50_000_000, VideoQuality.HIGH.bitrate(flat = true))
+        val changed = d.copy(
+            videoStabilizationMode = VideoStabilizationMode.OFF,
+            videoFps = VideoFps.FPS_24,
+            videoTenBit = false,
+            videoHorizonLock = true,
+        )
+        assertEquals(d, changed.resetToDefaults())
+    }
 }

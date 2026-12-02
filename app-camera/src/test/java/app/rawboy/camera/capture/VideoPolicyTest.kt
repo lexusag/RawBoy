@@ -1,0 +1,139 @@
+package app.rawboy.camera.capture
+
+import app.rawboy.develop.DevelopParams
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class VideoPolicyTest {
+    @Test
+    fun hlgInverseOetfMatchesBt2100AndIosParity() {
+        assertEquals(0.0, VideoTransferMath.hlgInverseOetf(0.0), 1e-9)
+        assertEquals(1.0 / 12.0, VideoTransferMath.hlgInverseOetf(0.5), 1e-6)
+        assertEquals(0.26496256, VideoTransferMath.hlgInverseOetf(0.75), 1e-5)
+        assertEquals(1.0, VideoTransferMath.hlgInverseOetf(1.0), 1e-5)
+        // HLG diffuse white (E=0.75) maps to 1.0 after RawBoy's +0.7 EV base lift (~2.323242, matching iOS).
+        assertEquals(2.323242f, VideoTransferMath.HLG_RAW_SCALE, 1e-4f)
+    }
+
+    @Test
+    fun developPolicyUsesFixedAgxBaseOnHlgLutOnlyAndSubtractsHardwareBias() {
+        val asShot = DevelopParams(temperature = 5200f, tint = 4f)
+
+        val hlgLut = VideoDevelopPolicy.baseParams(
+            tier = VideoTier.HLG10,
+            asShot = asShot,
+            isFilmLook = false,
+            appliedHardwareBiasEv = 1.0f,
+        )
+        assertEquals(5200f, hlgLut.temperature, 0f)
+        assertEquals(4f, hlgLut.tint, 0f)
+        assertEquals(-1.0f, hlgLut.exposure, 1e-6f)
+        assertEquals(VideoDevelopPolicy.AGX_BASE_CONTRAST, hlgLut.contrast, 0f)
+        assertEquals(VideoDevelopPolicy.AGX_BASE_SATURATION, hlgLut.saturation, 0f)
+        assertEquals(VideoDevelopPolicy.BASE_GRAIN, hlgLut.grain, 0f)
+        assertEquals(0f, hlgLut.denoise, 0f)
+        assertEquals(0f, hlgLut.colorDenoise ?: 0f, 0f)
+
+        // Film stocks supply their own characteristic curve: no extra AgX contrast/saturation on top.
+        val hlgFilm = VideoDevelopPolicy.baseParams(
+            tier = VideoTier.HLG10,
+            asShot = asShot,
+            isFilmLook = true,
+            appliedHardwareBiasEv = -0.33f,
+        )
+        assertEquals(0f, hlgFilm.contrast, 0f)
+        assertEquals(0f, hlgFilm.saturation, 0f)
+        assertEquals(0.33f, hlgFilm.exposure, 1e-6f)
+
+        // SDR ISP stream already carries its own display curve.
+        val sdrLut = VideoDevelopPolicy.baseParams(
+            tier = VideoTier.SDR,
+            asShot = asShot,
+            isFilmLook = false,
+            appliedHardwareBiasEv = 0f,
+        )
+        assertEquals(0f, sdrLut.contrast, 0f)
+        assertEquals(0f, sdrLut.saturation, 0f)
+    }
+
+    @Test
+    fun thermalLadderStepsDownSmoothlyAndStopsBeforeFailure() {
+        val ok = ThermalLadder.evaluate(
+            thermalStatus = ThermalLadder.STATUS_LIGHT,
+            headroom10s = 0.45f,
+            batteryPct = 80,
+            charging = false,
+            freeBytes = 10L * 1024 * 1024 * 1024,
+        )
+        assertEquals(1, ok.screenStride)
+        assertFalse(ok.dimScreen)
+        assertNull(ok.warning)
+        assertNull(ok.stopReason)
+
+        val moderate = ThermalLadder.evaluate(
+            thermalStatus = ThermalLadder.STATUS_MODERATE,
+            headroom10s = 0.70f,
+            batteryPct = 60,
+            charging = false,
+            freeBytes = 5L * 1024 * 1024 * 1024,
+        )
+        assertEquals(2, moderate.screenStride)
+        assertTrue(moderate.dimScreen)
+        assertNull(moderate.warning)
+        assertNull(moderate.stopReason)
+
+        val severeByHeadroom = ThermalLadder.evaluate(
+            thermalStatus = ThermalLadder.STATUS_MODERATE,
+            headroom10s = 0.96f,
+            batteryPct = 50,
+            charging = false,
+            freeBytes = 5L * 1024 * 1024 * 1024,
+        )
+        assertEquals(3, severeByHeadroom.screenStride)
+        assertTrue(severeByHeadroom.dimScreen)
+        assertEquals("Phone is hot", severeByHeadroom.warning)
+        assertNull(severeByHeadroom.stopReason)
+
+        val critical = ThermalLadder.evaluate(
+            thermalStatus = ThermalLadder.STATUS_CRITICAL,
+            headroom10s = Float.NaN,
+            batteryPct = 50,
+            charging = false,
+            freeBytes = 5L * 1024 * 1024 * 1024,
+        )
+        assertNotNull(critical.stopReason)
+        assertTrue(critical.stopReason!!.contains("hot"))
+
+        val lowBatteryUnplugged = ThermalLadder.evaluate(
+            thermalStatus = ThermalLadder.STATUS_NONE,
+            headroom10s = 0.2f,
+            batteryPct = 4,
+            charging = false,
+            freeBytes = 5L * 1024 * 1024 * 1024,
+        )
+        assertEquals("Low battery: recording stopped", lowBatteryUnplugged.stopReason)
+
+        // Charging at 4% battery does NOT force a stop.
+        val lowBatteryCharging = ThermalLadder.evaluate(
+            thermalStatus = ThermalLadder.STATUS_NONE,
+            headroom10s = 0.2f,
+            batteryPct = 4,
+            charging = true,
+            freeBytes = 5L * 1024 * 1024 * 1024,
+        )
+        assertNull(lowBatteryCharging.stopReason)
+
+        val lowStorage = ThermalLadder.evaluate(
+            thermalStatus = ThermalLadder.STATUS_NONE,
+            headroom10s = 0.2f,
+            batteryPct = 80,
+            charging = false,
+            freeBytes = 200L * 1024 * 1024,
+        )
+        assertEquals("Storage full: recording stopped", lowStorage.stopReason)
+    }
+}

@@ -71,6 +71,7 @@ fun Viewfinder(
     fastMono: Boolean = false,
     eglConfig: ViewfinderEglConfig? = null,
     paused: Boolean = false,
+    pauseAnalysis: Boolean = false,
     holdQuality: Boolean = false,
     onQualityChange: ((ViewfinderQuality.Level) -> Unit)? = null,
 ) {
@@ -117,6 +118,9 @@ fun Viewfinder(
 
         LaunchedEffect(paused) {
             renderer.paused = paused
+        }
+        LaunchedEffect(pauseAnalysis) {
+            renderer.pauseAnalysis = pauseAnalysis
         }
         LaunchedEffect(holdQuality) {
             renderer.holdQuality = holdQuality

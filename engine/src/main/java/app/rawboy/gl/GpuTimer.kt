@@ -163,3 +163,10 @@ object GpuStats {
     @Volatile
     var last: String? = null
 }
+
+/** The last [ViewfinderRenderer] dropped-frame & GL-stage summary while recording, for recording vitals; null before any. */
+object VideoDropStats {
+    @Volatile
+    var last: String? = null
+}
+
