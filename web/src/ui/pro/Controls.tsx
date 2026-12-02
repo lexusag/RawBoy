@@ -63,6 +63,9 @@ interface Props {
   onResetWb: () => void;
   /** Lens tab: saves its settings as the lens preset for this lens. */
   onSaveLensPreset: (name: string) => void;
+  /** Visual check aid active from Portrait Retouch (0 = off, -1 = skin mask, -2 = tone, -3 = colour). */
+  portraitCheckView?: number;
+  onPortraitCheckView?: (code: number) => void;
   /** The tab the user chose, kept by the store so it survives this panel leaving (Auto, Presets, a photo loading). */
   chosenTab: Tab;
   onTab: (tab: Tab) => void;
@@ -72,7 +75,8 @@ interface Props {
 export function ControlsPanel({
   params, defaults, onChange, lutLoading, onSelectLut, filmLoading, onToneMapper, onFilm, onSelectFilm, onStepFilm,
   lens, lensfun, skin, blemish, retouch, depthMap = null, depthSource = 'none', pickingDepth = false, onPickDepth,
-  pickingWhite, onPickWhite, autoWb, onAutoWb, onResetWb, onSaveLensPreset, chosenTab, onTab: setTab,
+  pickingWhite, onPickWhite, autoWb, onAutoWb, onResetWb, onSaveLensPreset,
+  portraitCheckView = 0, onPortraitCheckView, chosenTab, onTab: setTab,
 }: Props) {
   // Film replaces the tone mapper and the user LUT (kept, but not rendered), so the LUTs tab hides while Film is on.
   const filmOn = params.film != null;
@@ -162,19 +166,29 @@ export function ControlsPanel({
     />
   );
 
-  const skinNote = (amount: number) => {
-    if (amount <= 0) return null;
+  const anyPortraitRetouch =
+    (params.retouchBlemishes ?? 0) > 0 ||
+    (params.retouchSkinEven ?? 0) > 0 ||
+    (params.retouchRedness ?? 0) > 0 ||
+    (params.retouchUnderEye ?? 0) > 0 ||
+    (params.retouchLines ?? 0) > 0 ||
+    (params.retouchShine ?? 0) > 0 ||
+    (params.portraitRetouch ?? 0) > 0;
+  const skinNote = (active: boolean) => {
+    if (!active) return null;
     if (skin.kind === 'computing') return 'Finding skin…';
     if (skin.kind === 'failed') return 'Skin detection failed';
     if (skin.kind === 'ready' && !skin.mask.hasSkin) return 'No skin found in this photo';
     return null;
   };
+  // Skin retouch and Blemish removal left the panel for the modular sliders, but older edits and Auto's looks still set
+  // them: they show (as legacy) while set, so the effect can be seen and taken back.
   const blemishNote =
-    skinNote(params.blemishRemoval) ??
+    skinNote(params.blemishRemoval > 0) ??
     (params.blemishRemoval <= 0 ? null : blemish.working ? 'Removing blemishes…' : blemish.healed === 1 ? '1 spot removed' : `${blemish.healed} spots removed`);
   const retouchNote =
-    skinNote(params.portraitRetouch) ??
-    (params.portraitRetouch <= 0 ? null : retouch.working ? 'Retouching…' : skin.kind === 'ready' && !retouch.ready ? 'No face found to size the retouch by' : null);
+    skinNote(anyPortraitRetouch || portraitCheckView === -1) ??
+    (!anyPortraitRetouch ? null : retouch.working ? 'Analyzing portrait…' : skin.kind === 'ready' && !retouch.ready ? 'No face found to size the retouch by' : null);
 
   // A tab's edits can be switched off (values kept, the defaults render); the switch shows once the tab has edits.
   const tabSections = TAB_SECTIONS[tab] ?? [];
@@ -308,11 +322,46 @@ export function ControlsPanel({
             {slider('Sharpening', 'sharpening', 0, 100, formatPlain)}
             {slider('Local contrast', 'localContrast', -100, 100)}
             {slider('High-pass contrast', 'highpassContrast', -100, 100)}
-            {slider('Skin retouch', 'skinRetouch', 0, 100, formatPlain)}
-            {skinNote(params.skinRetouch) && <Note>{skinNote(params.skinRetouch)}</Note>}
-            {slider('Blemish removal', 'blemishRemoval', 0, 100, formatPlain)}
+            {params.skinRetouch > 0 && slider('Skin retouch (legacy)', 'skinRetouch', 0, 100, formatPlain)}
+            {params.skinRetouch > 0 && skinNote(true) && <Note>{skinNote(true)}</Note>}
+            {params.blemishRemoval > 0 && slider('Blemish removal (legacy)', 'blemishRemoval', 0, 100, formatPlain)}
             {blemishNote && <Note>{blemishNote}</Note>}
-            {slider('Portrait retouch', 'portraitRetouch', 0, 100, formatPlain)}
+            <SectionLabel>Portrait retouch</SectionLabel>
+            {onPortraitCheckView && (
+              <div className="chips">
+                <button
+                  type="button"
+                  className={portraitCheckView === -1 ? 'active' : ''}
+                  onClick={() => onPortraitCheckView(portraitCheckView === -1 ? 0 : -1)}
+                  title="Overlay detected skin mask in red"
+                >
+                  Skin mask
+                </button>
+                <button
+                  type="button"
+                  className={portraitCheckView === -2 ? 'active' : ''}
+                  onClick={() => onPortraitCheckView(portraitCheckView === -2 ? 0 : -2)}
+                  title="High-contrast luminance check view for spotting blotchy tone"
+                >
+                  Tone check
+                </button>
+                <button
+                  type="button"
+                  className={portraitCheckView === -3 ? 'active' : ''}
+                  onClick={() => onPortraitCheckView(portraitCheckView === -3 ? 0 : -3)}
+                  title="Amplified colour check view for spotting redness and colour casts"
+                >
+                  Colour check
+                </button>
+              </div>
+            )}
+            {slider('Blemishes', 'retouchBlemishes', 0, 100, formatPlain)}
+            {slider('Skin even', 'retouchSkinEven', 0, 100, formatPlain)}
+            {slider('Redness', 'retouchRedness', 0, 100, formatPlain)}
+            {slider('Under-eyes', 'retouchUnderEye', 0, 100, formatPlain)}
+            {slider('Lines', 'retouchLines', 0, 100, formatPlain)}
+            {slider('Shine', 'retouchShine', 0, 100, formatPlain)}
+            {(params.portraitRetouch ?? 0) > 0 && slider('Portrait (legacy)', 'portraitRetouch', 0, 100, formatPlain)}
             {retouchNote && <Note>{retouchNote}</Note>}
             <DepthBlurSliders
               params={params}

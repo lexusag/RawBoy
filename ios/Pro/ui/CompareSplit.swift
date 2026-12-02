@@ -127,14 +127,14 @@ struct CompareSplit: View {
     }
 
     private func cacheKey(_ longEdge: Int) -> CacheKey? {
-        guard let preview = session.preview else { return nil }
+        guard let preview = session.unhealedPreview ?? session.preview else { return nil }
         return CacheKey(params: original, defaults: defaults, previewWidth: preview.width, previewHeight: preview.height,
                         longEdge: longEdge)
     }
 
     /** Develops the as-shot picture for [key] (once per photo, geometry and size step; the old one stays up meanwhile). */
     private func develop(_ key: CacheKey?) async {
-        guard let key, let preview = session.preview, imageKey != key else { return }
+        guard let key, let preview = session.unhealedPreview ?? session.preview, imageKey != key else { return }
         let sp = session.shaderParams(key.params, defaults: key.defaults)
         guard let rendered = try? await Self.renderer.render(sp, preview: preview, maxDimension: key.longEdge),
               !Task.isCancelled

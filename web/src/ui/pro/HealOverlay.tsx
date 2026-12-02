@@ -2,10 +2,11 @@ import { useId, useRef, useState } from 'react';
 import type { HealSpot } from '../../engine/develop/HealSpots';
 import { ZoomMath } from '../../engine/gl/Zoom';
 import type { LensTransform } from '../../engine/lens/LensTransform';
+import type { HealPinVisibility } from './HealPanel';
 
 type Pt = [number, number];
 
-/** A press this close (CSS pixels) to a source circle's rim or middle grabs it. */
+/** A press this close (CSS pixels) to a pin or source handle grabs it. */
 const GRAB = 12;
 /** Fewest CSS pixels a stroke is drawn with, so a tiny one stays visible. */
 const MIN_DRAW = 5;
@@ -19,12 +20,17 @@ interface Props {
   lens: LensTransform;
   spots: readonly HealSpot[];
   selectedId: string | null;
+  resolvedSources: ReadonlyMap<string, readonly [number, number]>;
   /** The brush for new strokes: radius (fraction of the long side), shown as the cursor. */
   radius: number;
   /** New strokes start with a draggable source (otherwise the engine picks the texture donor). */
   chooseSource: boolean;
   /** Where a new stroke's source lies relative to its start (image fractions), when [chooseSource]. */
   sourceOffset: readonly [number, number];
+  /** Absolute source point picked via Alt/Option+click, applied on the next stroke start. */
+  pickedSource: readonly [number, number] | null;
+  /** Pin overlay visibility mode: 'auto' shows on hover/selection, 'always' shows all, 'hidden' hides pins. */
+  pinVisibility: HealPinVisibility;
   /** Frame (plus margin) around the photo in the fit view, CSS pixels. */
   frame: number;
   /** Frame alone, CSS pixels: the zoomed view keeps it around the photo. */
@@ -33,7 +39,11 @@ interface Props {
   zoomScale: number;
   /** Space held: presses go to the preview (pan). */
   passThrough: boolean;
-  /** A press on the photo starts a stroke at image fractions (x, y) with [source] (null: the engine picks the texture donor); returns its id, or null when no more fit. */
+  /** Alt/Option held: click picks a source point on the photo. */
+  altHeld: boolean;
+  onSelect: (id: string | null) => void;
+  onPickSource: (x: number, y: number) => void;
+  /** A press on the photo starts a stroke at image fractions (x, y) with [source]; returns its id, or null when full. */
   onAdd: (x: number, y: number, source: [number, number] | null) => string | null;
   /** The stroke grows by a point (image fractions) as the pointer moves. */
   onExtend: (id: string, x: number, y: number) => void;
@@ -43,21 +53,41 @@ interface Props {
   onCancelAdd: () => void;
   /** A stroke's source is dragged to image fractions (x, y): it is the new offset for the whole stroke. */
   onSource: (id: string, x: number, y: number) => void;
+  /** A stroke's destination is dragged by image fraction delta (dx, dy). */
+  onMove: (id: string, dx: number, dy: number) => void;
 }
 
 /**
- * Healing brush over the preview (fit or 100% view): press on the photo and drag to paint; a click is one spot. The
- * stroke heals in the full-resolution image shortly after the pointer rests (PhotoSession), so the outline is the only
- * feedback while painting. A stroke with a chosen source shows a dashed copy of itself where its texture comes from;
- * drag that (the selected stroke's) to move the source, for the whole stroke at once, and the next strokes keep the
- * offset. Presses outside the photo, with Space held or with a second finger are the preview's own (pan, pinch).
+ * Pro Healing & Clone canvas overlay:
+ * - Click or drag on empty space to heal/clone a continuous stroke;
+ * - Alt/Option+click anywhere on the photo to sample a source point;
+ * - Click an existing spot pin to select it, drag it to reposition, or drag its dashed source handle to adjust donor;
+ * - Synchronized live source reticle when hovering in Manual Source / Clone mode;
+ * - Pin visibility modes ('auto' / 'always' / 'hidden', shortcut H) so white outlines never obscure repaired pixels.
  */
 export function HealOverlay(props: Props) {
-  const { lens, spots, selectedId, radius, chooseSource, sourceOffset, frame, zoomFrame, zoomCenter, zoomScale, passThrough } = props;
+  const {
+    lens,
+    spots,
+    selectedId,
+    resolvedSources,
+    radius,
+    chooseSource,
+    sourceOffset,
+    pickedSource,
+    pinVisibility,
+    frame,
+    zoomFrame,
+    zoomCenter,
+    zoomScale,
+    passThrough,
+    altHeld,
+  } = props;
   const [box, setBox] = useState<{ w: number; h: number } | null>(null);
   const [cursorAt, setCursorAt] = useState<Pt | null>(null);
   const painting = useRef<{ id: string; last: Pt; at: number; radiusPx: number } | null>(null);
   const draggingSource = useRef<{ id: string; from: Pt; start: readonly [number, number] } | null>(null);
+  const draggingSpot = useRef<{ id: string; last: Pt } | null>(null);
   const down = useRef(new Set<number>());
   const dpr = window.devicePixelRatio || 1;
   const uid = useId().replace(/[^\w-]/g, '');
@@ -111,21 +141,43 @@ export function HealOverlay(props: Props) {
   };
   const pathOf = (pts: Pt[]) => (pts.length === 1 ? `M${pts[0][0]},${pts[0][1]} l0.01,0` : `M${pts.map((p) => `${p[0]},${p[1]}`).join(' L')}`);
 
-  /** The selected stroke's source circle (at its start), when it has one. */
   const selected = spots.find((s) => s.id === selectedId) ?? null;
-  const sourceCircle = (s: HealSpot): { c: Pt; rad: number } | null =>
-    s.source ? { c: toScreen(s.source[0] * W, s.source[1] * H), rad: radiusPx(s.source[0], s.source[1], s.radius) } : null;
+  const effectiveSource = (s: HealSpot): readonly [number, number] | null => s.source ?? resolvedSources.get(s.id) ?? null;
+  const sourceCircle = (s: HealSpot): { c: Pt; rad: number; src: readonly [number, number] } | null => {
+    const src = effectiveSource(s);
+    return src ? { c: toScreen(src[0] * W, src[1] * H), rad: radiusPx(src[0], src[1], s.radius), src } : null;
+  };
 
-  /** A new stroke's source for a start at image fractions (x, y): the remembered offset, kept inside the photo. */
-  const newSource = (x: number, y: number): [number, number] => [clamp01(x + sourceOffset[0]), clamp01(y + sourceOffset[1])];
+  /** Finds an existing spot whose pin center is within GRAB pixels of pointer [p]. */
+  const hitSpot = (p: Pt): HealSpot | null => {
+    if (pinVisibility === 'hidden') return null;
+    let best: HealSpot | null = null;
+    let bestDist = GRAB;
+    for (let i = spots.length - 1; i >= 0; i--) {
+      const s = spots[i];
+      const c = toScreen(s.x * W, s.y * H);
+      const d = Math.hypot(p[0] - c[0], p[1] - c[1]);
+      if (d <= bestDist) {
+        bestDist = d;
+        best = s;
+      }
+    }
+    return best;
+  };
+
+  const newSource = (x: number, y: number): [number, number] => {
+    if (pickedSource) return [clamp01(pickedSource[0]), clamp01(pickedSource[1])];
+    return [clamp01(x + sourceOffset[0]), clamp01(y + sourceOffset[1])];
+  };
 
   /** A stroke's outline: a thick round-capped path with its inside cut out, so only a ring of it shows. */
-  const outline = (key: string, pts: Pt[], rad: number, sel: boolean, dashed: boolean) => {
+  const outline = (key: string, pts: Pt[], rad: number, sel: boolean, dashed: boolean, faint = false) => {
     const id = `heal-${uid}-${key}`;
     const w = 2 * rad;
     const dash = dashed ? '7 6' : undefined;
     // The stroke being painted is shown as a red see-through band (one path, so overlaps don't darken) until the pointer lifts.
     const live = painting.current?.id === key;
+    const strokeAlpha = faint ? 0.45 : sel ? 1 : 0.72;
     return (
       <g key={key}>
         <defs>
@@ -134,41 +186,118 @@ export function HealOverlay(props: Props) {
             <path d={pathOf(pts)} fill="none" stroke="#000" strokeWidth={Math.max(0, w - 2)} strokeLinecap="round" strokeLinejoin="round" />
           </mask>
         </defs>
-        <path d={pathOf(pts)} fill="none" stroke={live ? 'rgba(255,40,40,0.45)' : sel ? 'rgba(255,255,255,0.12)' : 'rgba(255,255,255,0.07)'} strokeWidth={w} strokeLinecap="round" strokeLinejoin="round" />
+        <path
+          d={pathOf(pts)}
+          fill="none"
+          stroke={live ? 'rgba(255,48,48,0.45)' : sel ? 'rgba(255,255,255,0.10)' : 'rgba(255,255,255,0.04)'}
+          strokeWidth={w}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
         <g mask={`url(#${id})`}>
-          <path d={pathOf(pts)} fill="none" stroke="rgba(0,0,0,0.55)" strokeWidth={w + 3.5} strokeLinecap="round" strokeLinejoin="round" strokeDasharray={dash} />
-          <path d={pathOf(pts)} fill="none" stroke={sel ? '#fff' : 'rgba(255,255,255,0.75)'} strokeWidth={w + 1.5} strokeLinecap="round" strokeLinejoin="round" strokeDasharray={dash} />
+          <path d={pathOf(pts)} fill="none" stroke={`rgba(0,0,0,${0.55 * strokeAlpha})`} strokeWidth={w + 3.5} strokeLinecap="round" strokeLinejoin="round" strokeDasharray={dash} />
+          <path d={pathOf(pts)} fill="none" stroke={`rgba(255,255,255,${strokeAlpha})`} strokeWidth={w + 1.5} strokeLinecap="round" strokeLinejoin="round" strokeDasharray={dash} />
         </g>
       </g>
     );
   };
 
+  const showPins = pinVisibility === 'always' || (pinVisibility === 'auto' && cursorAt != null);
+
   let body: React.ReactNode = null;
   if (r) {
+    const cursorImg = cursorAt && onPhoto(cursorAt) ? toImage(cursorAt[0], cursorAt[1]) : null;
+    const cursorRad = radiusPx(0.5, 0.5, radius);
+    const previewSrcPt: Pt | null =
+      cursorImg && chooseSource && !altHeld && !painting.current && !draggingSource.current && !draggingSpot.current
+        ? (() => {
+            const sx = pickedSource ? pickedSource[0] : clamp01(cursorImg[0] / W + sourceOffset[0]);
+            const sy = pickedSource ? pickedSource[1] : clamp01(cursorImg[1] / H + sourceOffset[1]);
+            return toScreen(sx * W, sy * H);
+          })()
+        : null;
+
     body = (
       <g pointerEvents="none">
         {spots.map((s) => {
           const sel = s.id === selectedId;
+          const live = painting.current?.id === s.id;
+          if (!live && pinVisibility === 'hidden') return null;
+          if (!live && !showPins && !sel) return null;
           const rad = radiusPx(s.x, s.y, s.radius);
-          const src = s.source ? points(s, [s.source[0] - s.x, s.source[1] - s.y]) : null;
+          const anchor = toScreen(s.x * W, s.y * H);
+          const showFullOutline = live || sel || pinVisibility === 'always';
+          const srcAnchor = sel ? effectiveSource(s) : s.source;
+          const srcPts = srcAnchor && (sel || pinVisibility === 'always') ? points(s, [srcAnchor[0] - s.x, srcAnchor[1] - s.y]) : null;
+          const autoSrc = sel && s.source == null && srcAnchor != null;
           return (
             <g key={s.id}>
-              {src && (
+              {srcPts && (
                 <>
-                  <line x1={toScreen(s.x * W, s.y * H)[0]} y1={toScreen(s.x * W, s.y * H)[1]} x2={src[0][0]} y2={src[0][1]} stroke="rgba(0,0,0,0.55)" strokeWidth={sel ? 3.5 : 2.5} />
-                  <line x1={toScreen(s.x * W, s.y * H)[0]} y1={toScreen(s.x * W, s.y * H)[1]} x2={src[0][0]} y2={src[0][1]} stroke={sel ? '#fff' : 'rgba(255,255,255,0.7)'} strokeWidth={sel ? 1.5 : 1} />
-                  {outline(`${s.id}-src`, src, rad, sel, true)}
+                  <line x1={anchor[0]} y1={anchor[1]} x2={srcPts[0][0]} y2={srcPts[0][1]} stroke="rgba(0,0,0,0.55)" strokeWidth={sel ? 3 : 2} />
+                  <line
+                    x1={anchor[0]}
+                    y1={anchor[1]}
+                    x2={srcPts[0][0]}
+                    y2={srcPts[0][1]}
+                    stroke={autoSrc ? 'rgba(130,210,255,0.85)' : sel ? '#fff' : 'rgba(255,255,255,0.65)'}
+                    strokeWidth={sel ? 1.5 : 1}
+                    strokeDasharray={autoSrc ? '4 4' : undefined}
+                  />
+                  {outline(`${s.id}-src`, srcPts, rad, sel, true, autoSrc)}
                 </>
               )}
-              {outline(s.id, points(s), rad, sel, false)}
+              {showFullOutline ? (
+                outline(s.id, points(s), rad, sel, false)
+              ) : (
+                // Compact pin dot in Auto visibility so healed pixels remain completely unobstructed.
+                <g>
+                  <circle cx={anchor[0]} cy={anchor[1]} r={4.5} fill="rgba(0,0,0,0.55)" stroke="#fff" strokeWidth={1.3} />
+                </g>
+              )}
+              {showPins && !live && (
+                <circle
+                  cx={anchor[0]}
+                  cy={anchor[1]}
+                  r={sel ? 4.5 : 3.2}
+                  fill={sel ? '#fff' : 'rgba(255,255,255,0.85)'}
+                  stroke="rgba(0,0,0,0.75)"
+                  strokeWidth={1.3}
+                />
+              )}
             </g>
           );
         })}
-        {cursorAt && !painting.current && !draggingSource.current && !passThrough && onPhoto(cursorAt) && (
-          <>
-            <circle cx={cursorAt[0]} cy={cursorAt[1]} r={radiusPx(0.5, 0.5, radius)} fill="none" stroke="rgba(0,0,0,0.5)" strokeWidth={3.5} />
-            <circle cx={cursorAt[0]} cy={cursorAt[1]} r={radiusPx(0.5, 0.5, radius)} fill="none" stroke="#fff" strokeWidth={1.5} />
-          </>
+
+        {/* Synchronized live source reticle while hovering in Manual Source / Clone mode */}
+        {previewSrcPt && cursorAt && (
+          <g>
+            <line x1={cursorAt[0]} y1={cursorAt[1]} x2={previewSrcPt[0]} y2={previewSrcPt[1]} stroke="rgba(255,255,255,0.35)" strokeWidth={1} strokeDasharray="3 4" />
+            <circle cx={previewSrcPt[0]} cy={previewSrcPt[1]} r={cursorRad} fill="none" stroke="rgba(0,0,0,0.45)" strokeWidth={2.5} strokeDasharray="5 4" />
+            <circle cx={previewSrcPt[0]} cy={previewSrcPt[1]} r={cursorRad} fill="none" stroke="rgba(255,255,255,0.75)" strokeWidth={1.2} strokeDasharray="5 4" />
+            <path d={`M${previewSrcPt[0] - 4},${previewSrcPt[1]} h8 M${previewSrcPt[0]},${previewSrcPt[1] - 4} v8`} stroke="#fff" strokeWidth={1.2} />
+          </g>
+        )}
+
+        {/* Brush cursor (or Alt+click source sampler crosshair) */}
+        {cursorAt && !painting.current && !draggingSource.current && !draggingSpot.current && !passThrough && onPhoto(cursorAt) && (
+          altHeld ? (
+            <g>
+              <circle cx={cursorAt[0]} cy={cursorAt[1]} r={Math.max(8, cursorRad)} fill="none" stroke="rgba(0,0,0,0.65)" strokeWidth={3.5} />
+              <circle cx={cursorAt[0]} cy={cursorAt[1]} r={Math.max(8, cursorRad)} fill="none" stroke="#6ee7ff" strokeWidth={1.6} />
+              <path
+                d={`M${cursorAt[0] - 9},${cursorAt[1]} h18 M${cursorAt[0]},${cursorAt[1] - 9} v18`}
+                stroke="rgba(0,0,0,0.7)"
+                strokeWidth={3}
+              />
+              <path d={`M${cursorAt[0] - 8},${cursorAt[1]} h16 M${cursorAt[0]},${cursorAt[1] - 8} v16`} stroke="#6ee7ff" strokeWidth={1.5} />
+            </g>
+          ) : (
+            <g>
+              <circle cx={cursorAt[0]} cy={cursorAt[1]} r={cursorRad} fill="none" stroke="rgba(0,0,0,0.5)" strokeWidth={3.5} />
+              <circle cx={cursorAt[0]} cy={cursorAt[1]} r={cursorRad} fill="none" stroke="#fff" strokeWidth={1.5} />
+            </g>
+          )
         )}
       </g>
     );
@@ -193,6 +322,7 @@ export function HealOverlay(props: Props) {
           const d = draggingSource.current;
           painting.current = null;
           draggingSource.current = null;
+          draggingSpot.current = null;
           if (p) {
             props.onEnd();
             if (e.timeStamp - p.at < PINCH_GRACE_MS) props.onCancelAdd();
@@ -202,16 +332,37 @@ export function HealOverlay(props: Props) {
         }
         if (e.button !== 0 || !r) return;
         const p = local(e);
-        // The selected stroke's source circle is a handle.
-        const sc = selected && sourceCircle(selected);
+        if (!onPhoto(p)) return;
+
+        // Alt/Option + click samples a source anchor directly on the photo.
+        if (e.altKey || altHeld) {
+          e.stopPropagation();
+          const img = toImage(p[0], p[1]);
+          props.onPickSource(clamp01(img[0] / W), clamp01(img[1] / H));
+          return;
+        }
+
+        // 1. Selected stroke's source circle (manual or resolved auto-source) is draggable.
+        const sc = selected && pinVisibility !== 'hidden' ? sourceCircle(selected) : null;
         if (selected && sc && Math.hypot(p[0] - sc.c[0], p[1] - sc.c[1]) < Math.max(sc.rad, GRAB)) {
           e.stopPropagation();
           e.currentTarget.setPointerCapture(e.pointerId);
           setCursorAt(null);
-          draggingSource.current = { id: selected.id, from: toImage(p[0], p[1]), start: selected.source! };
+          draggingSource.current = { id: selected.id, from: toImage(p[0], p[1]), start: sc.src };
           return;
         }
-        if (!onPhoto(p)) return; // the frame: the preview's own
+
+        // 2. Clicking an existing spot's pin selects it and allows dragging it on canvas.
+        const hit = hitSpot(p);
+        if (hit) {
+          e.stopPropagation();
+          e.currentTarget.setPointerCapture(e.pointerId);
+          props.onSelect(hit.id);
+          draggingSpot.current = { id: hit.id, last: toImage(p[0], p[1]) };
+          return;
+        }
+
+        // 3. Otherwise start a brand new stroke.
         e.stopPropagation();
         e.currentTarget.setPointerCapture(e.pointerId);
         setCursorAt(null);
@@ -225,11 +376,23 @@ export function HealOverlay(props: Props) {
         const p = local(e);
         setCursorAt(p);
         if (!r) return;
-        const d = draggingSource.current;
-        if (d) {
+        const ds = draggingSource.current;
+        if (ds) {
           e.stopPropagation();
           const img = toImage(p[0], p[1]);
-          props.onSource(d.id, clamp01(d.start[0] + (img[0] - d.from[0]) / W), clamp01(d.start[1] + (img[1] - d.from[1]) / H));
+          props.onSource(ds.id, clamp01(ds.start[0] + (img[0] - ds.from[0]) / W), clamp01(ds.start[1] + (img[1] - ds.from[1]) / H));
+          return;
+        }
+        const dm = draggingSpot.current;
+        if (dm) {
+          e.stopPropagation();
+          const img = toImage(p[0], p[1]);
+          const dx = (img[0] - dm.last[0]) / W;
+          const dy = (img[1] - dm.last[1]) / H;
+          if (Math.abs(dx) > 1e-5 || Math.abs(dy) > 1e-5) {
+            dm.last = img;
+            props.onMove(dm.id, dx, dy);
+          }
           return;
         }
         const pt = painting.current;
@@ -249,6 +412,9 @@ export function HealOverlay(props: Props) {
         } else if (draggingSource.current) {
           e.stopPropagation();
           draggingSource.current = null;
+        } else if (draggingSpot.current) {
+          e.stopPropagation();
+          draggingSpot.current = null;
         }
       }}
       onPointerCancel={(e) => {
@@ -256,6 +422,7 @@ export function HealOverlay(props: Props) {
         if (painting.current) props.onEnd();
         painting.current = null;
         draggingSource.current = null;
+        draggingSpot.current = null;
       }}
       onPointerLeave={() => setCursorAt(null)}
       onDoubleClick={(e) => e.stopPropagation()} // Z zooms instead

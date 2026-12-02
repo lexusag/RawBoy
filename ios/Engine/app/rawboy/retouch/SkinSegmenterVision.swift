@@ -80,14 +80,8 @@ public enum SkinSegmenter {
             let capped = cap[i] * PortraitRetouch.smoothstep(0.25, 0.6, likeness?[i] ?? 1)
             face[i] = min(1, max(core[i], capped)) * soft[i]
         }
-        // Edges snap to the photo (jaw, hairline), as the web's guided filter does for the model's mask.
-        // Typed loop: the one-line map timed out the type checker on CI's Xcode.
-        var gray = [Float](repeating: 0, count: w * h)
-        for i in gray.indices {
-            let r: Float = rgb[i * 3], g: Float = rgb[i * 3 + 1], b: Float = rgb[i * 3 + 2]
-            gray[i] = 0.2126 * r + 0.7152 * g + 0.0722 * b
-        }
-        face = guidedFilter(gray, face, w, h, radius: 3, eps: 1e-3)
+        // Edges snap to the photo's full RGB colour boundaries (jaw, hairline, glasses rims, collars).
+        face = Filters.guidedFilterColor(rgb, face, w, h, radius: 4, eps: 1e-3)
 
         var body = [Float](repeating: 0, count: w * h)
         if let person = personRequest.results?.first?.pixelBuffer, let likeness {
@@ -96,13 +90,27 @@ public enum SkinSegmenter {
         }
 
         var skin = [Float](repeating: 0, count: w * h)
+        for i in skin.indices { skin[i] = min(max(face[i] + body[i], 0), 1) }
+
+        // Optional 512x512 Core ML semantic face parser: when bundled, overrides Vision's heuristic face/neck mask
+        // with pixel-accurate hairlines, glasses, brows, eyes, and lip exclusion, then colour-guided refined.
+        let crops: [FaceParser.CropBox] = observations.compactMap { o in
+            let b = o.boundingBox
+            return FaceParser.cropBox(minX: Float(b.minX), minY: Float(1 - b.maxY),
+                                      maxX: Float(b.maxX), maxY: Float(1 - b.minY), width: w, height: h)
+        }
+        let parsed = FaceParser.refineFaces(rgb: rgb, width: w, height: h, crops: crops, faceMask: &face, skinMask: &skin)
+        if parsed {
+            skin = Filters.guidedFilterColor(rgb, skin, w, h, radius: 3, eps: 1e-3)
+            for i in skin.indices { skin[i] *= soft[i] }
+        }
+
         var faceArea = 0.0, skinArea = 0.0
         for i in skin.indices {
-            skin[i] = min(max(face[i] + body[i], 0), 1)
             if face[i] > 0.5 { faceArea += 1 }
             skinArea += Double(skin[i])
         }
-        logger.debug("skin (Vision): \(shapes.count) face(s), faces \(Int(tFound.timeIntervalSince(start) * 1000)) ms, mask \(Int(Date().timeIntervalSince(tFound) * 1000)) ms")
+        logger.debug("skin (Vision, faceParser=\(parsed)): \(shapes.count) face(s), faces \(Int(tFound.timeIntervalSince(start) * 1000)) ms, mask \(Int(Date().timeIntervalSince(tFound) * 1000)) ms")
 
         // Smoothing scale from the face size: ~1.2% of the face diameter.
         let scale = Double(fullWidth) / Double(w)
@@ -344,26 +352,6 @@ public enum SkinSegmenter {
         var plain = [Float](repeating: 0, count: sw * sh)
         for y in 0..<sh { for x in 0..<sw { plain[y * sw + x] = Float(src[y * stride + x]) / 255 } }
         return sw == w && sh == h ? plain : PortraitRetouch.resize(plain, sw, sh, w, h)
-    }
-
-    /** Guided filter (He et al.): edge-preserving refinement of [p] using guide [g]. */
-    private static func guidedFilter(_ g: [Float], _ p: [Float], _ w: Int, _ h: Int, radius: Int, eps: Float) -> [Float] {
-        let n = g.count
-        var gp = [Float](repeating: 0, count: n), gg = [Float](repeating: 0, count: n)
-        for i in 0..<n {
-            gp[i] = g[i] * p[i]
-            gg[i] = g[i] * g[i]
-        }
-        let meanG = Filters.box(g, w, h, radius), meanP = Filters.box(p, w, h, radius)
-        let corrGP = Filters.box(gp, w, h, radius), corrGG = Filters.box(gg, w, h, radius)
-        var a = [Float](repeating: 0, count: n), b = [Float](repeating: 0, count: n)
-        for i in 0..<n {
-            let variance = corrGG[i] - meanG[i] * meanG[i]
-            a[i] = (corrGP[i] - meanG[i] * meanP[i]) / (variance + eps)
-            b[i] = meanP[i] - a[i] * meanG[i]
-        }
-        let meanA = Filters.box(a, w, h, radius), meanB = Filters.box(b, w, h, radius)
-        return g.indices.map { min(max(meanA[$0] * g[$0] + meanB[$0], 0), 1) }
     }
 }
 #endif

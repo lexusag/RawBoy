@@ -38,6 +38,9 @@ struct ControlsPanel: View {
     /** The photo's depth map from RawBoy Camera (Portrait blur); the sliders are offered only when there is one. */
     var depthMap: DepthMap? = nil
     var depthState: DepthState = .none
+    /** Visual check aid active from Portrait Retouch (0 = off, -1 = skin mask, -2 = tone, -3 = colour). */
+    var portraitCheckView: Int = 0
+    var onPortraitCheckView: (Int) -> Void = { _ in }
 
     @AppStorage("pro.tab") private var chosenTab = 0
     #if os(macOS)
@@ -255,28 +258,62 @@ struct ControlsPanel: View {
         slider("High-pass contrast", \.highpassContrast, -100...100)
     }
 
+    /** Skin retouch and Blemish removal: always on iOS, else only while a photo's edits set them. */
+    @ViewBuilder private func legacySkinSliders(always: Bool) -> some View {
+        if always || params.skinRetouch > 0 {
+            slider(always ? "Skin retouch" : "Skin retouch (legacy)", \.skinRetouch, 0...100, format: formatPlain)
+            if params.skinRetouch > 0, let note = skinNote { Note(note) }
+        }
+        if always || params.blemishRemoval > 0 {
+            slider(always ? "Blemish removal" : "Blemish removal (legacy)", \.blemishRemoval, 0...100, format: formatPlain)
+            if params.blemishRemoval > 0 {
+                if let note = skinNote {
+                    Note(note)
+                } else {
+                    Note(blemish.working ? "Removing blemishes…" : blemish.healed == 1 ? "1 spot removed" : "\(blemish.healed) spots removed")
+                }
+            }
+        }
+    }
+
     /** What works on skin (the Mac's Portrait section). */
     @ViewBuilder private var portrait: some View {
         portraitBlur
-        slider("Skin retouch", \.skinRetouch, 0...100, format: formatPlain)
-        if params.skinRetouch > 0, let note = skinNote { Note(note) }
-        slider("Blemish removal", \.blemishRemoval, 0...100, format: formatPlain)
-        if params.blemishRemoval > 0 {
-            if let note = skinNote {
-                Note(note)
-            } else {
-                Note(blemish.working ? "Removing blemishes…" : blemish.healed == 1 ? "1 spot removed" : "\(blemish.healed) spots removed")
-            }
+        #if canImport(MediaPipeTasksVision)
+        // iOS has no modular Portrait retouch yet (its MediaPipe path doesn't hand over face landmarks), so it keeps
+        // the older sliders.
+        legacySkinSliders(always: true)
+        #else
+        // Older edits and Auto's looks still set these: shown while set, so they can be seen and taken back.
+        legacySkinSliders(always: false)
+        SectionLabel("Portrait retouch")
+        HStack(spacing: 6) {
+            Button("Skin mask") { onPortraitCheckView(portraitCheckView == -1 ? 0 : -1) }
+                .tint(portraitCheckView == -1 ? .accentColor : .secondary)
+            Button("Tone") { onPortraitCheckView(portraitCheckView == -2 ? 0 : -2) }
+                .tint(portraitCheckView == -2 ? .accentColor : .secondary)
+            Button("Colour") { onPortraitCheckView(portraitCheckView == -3 ? 0 : -3) }
+                .tint(portraitCheckView == -3 ? .accentColor : .secondary)
         }
-        #if !canImport(MediaPipeTasksVision)
-        // The Mac's Vision-based skin mask carries the face landmarks Portrait retouch needs; iOS's MediaPipe path doesn't hand them over yet (FaceShape(mesh:) is ready for it).
-        slider("Portrait retouch", \.portraitRetouch, 0...100, format: formatPlain)
+        .buttonStyle(.bordered)
+        .font(.subheadline)
+        .padding(.bottom, 4)
+        slider("Blemishes", \.retouchBlemishes, 0...100, format: formatPlain)
+        slider("Skin even", \.retouchSkinEven, 0...100, format: formatPlain)
+        slider("Redness", \.retouchRedness, 0...100, format: formatPlain)
+        slider("Under-eyes", \.retouchUnderEye, 0...100, format: formatPlain)
+        slider("Lines", \.retouchLines, 0...100, format: formatPlain)
+        slider("Shine", \.retouchShine, 0...100, format: formatPlain)
         if params.portraitRetouch > 0 {
+            slider("Portrait (legacy)", \.portraitRetouch, 0...100, format: formatPlain)
+        }
+        let anyRetouch = PortraitWeights.of(params).isActive
+        if anyRetouch || portraitCheckView == -1 {
             if let note = skinNote {
                 Note(note)
-            } else if retouchWorking {
-                Note("Retouching…")
-            } else if skin.mask != nil && !retouchReady {
+            } else if anyRetouch && retouchWorking {
+                Note("Analyzing portrait…")
+            } else if anyRetouch && skin.mask != nil && !retouchReady {
                 Note("No face found to size the retouch by")
             }
         }

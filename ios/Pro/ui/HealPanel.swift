@@ -1,20 +1,44 @@
 import RawBoyEngine
 import SwiftUI
 
-/** What new healing strokes start with: Size and Feather set this and never touch strokes already painted. */
+enum HealPinVisibility: String, Equatable, CaseIterable {
+    case auto, always, hidden
+}
+
+enum RetouchCheckMode: String, Equatable, CaseIterable {
+    case off, spots, tone, chroma
+
+    func shaderCode(spotSensitivity: Float) -> Int {
+        switch self {
+        case .off: return 0
+        case .spots: return -10 - Int(spotSensitivity.clamped(0, 100).rounded())
+        case .tone: return -2
+        case .chroma: return -3
+        }
+    }
+}
+
+/** What new healing strokes start with when no existing spot is selected. */
 struct HealBrush: Equatable {
     var radius: Float = 0.008
     var feather: Float = HealSpots.defaultFeather
-    /** New strokes clone from a source circle you place (otherwise the engine picks the texture donor). */
+    var opacity: Float = HealSpots.defaultOpacity
+    var mode: HealMode = HealSpots.defaultMode
+    /** New strokes sample from a manual source (Option+click or remembered offset) instead of smart auto-source. */
     var chooseSource = false
     /** Where a new stroke's source lies relative to its start (image fractions), when [chooseSource]. */
     var offset: [Float] = [0.04, 0]
+    /** Absolute source point picked via Option+click (used to derive offset on the next stroke start). */
+    var pickedSource: [Float]?
 }
 
 /** What the healing panel can do; the strokes live in the params, the selection and the brush are UI state. */
 struct HealPanelActions {
     let onSelect: (String?) -> Void
     let onBrush: (HealBrush) -> Void
+    let onPinVisibility: (HealPinVisibility) -> Void
+    let onCheckMode: (RetouchCheckMode) -> Void
+    let onSpotSensitivity: (Float) -> Void
     /** A slider ([force] false) or a button ([force] true) changing one stroke. */
     let onUpdate: (String, Bool, (inout HealSpot) -> Void) -> Void
     let onRemove: (String) -> Void
@@ -24,26 +48,35 @@ struct HealPanelActions {
 }
 
 /**
- * Healing brush (port of web's HealPanel): paint over a dust spot, blemish or small object on the photo (HealOverlay)
- * and it is healed away: seamless cloning, the tone from around it, the detail borrowed from a nearby clean area the
- * engine picks, or from a source you drag into place (clone-stamp style). A top-bar mode like Masks and Light leaks.
+ * Professional Healing & Clone panel (port of web's HealPanel): supports Heal (seamless Poisson), Clone Stamp
+ * (edge-safe feathered copy), and Spot modes, opacity, live selected-spot editing, Option+click source sampling,
+ * pin visibility (H), and visual check overlays (Visualize Spots, Tone Check, Colour Check; V).
  */
 struct HealPanel: View {
     let spots: [HealSpot]
     let selectedId: String?
     let brush: HealBrush
-    /** The photo is being healed (the full-resolution image is redone and its previews rebuilt). */
+    let resolvedSources: [String: [Float]]
+    let pinVisibility: HealPinVisibility
+    let checkMode: RetouchCheckMode
+    let spotSensitivity: Float
     let working: Bool
     let zoomed: Bool
     let actions: HealPanelActions
 
-    private var spot: HealSpot? { spots.first { $0.id == selectedId } }
+    private var spotIndex: Int? { spots.firstIndex { $0.id == selectedId } }
+    private var spot: HealSpot? { spotIndex.map { spots[$0] } }
+    private var mode: HealMode { spot?.mode ?? brush.mode }
+    private var radius: Float { spot?.radius ?? brush.radius }
+    private var feather: Float { spot?.feather ?? brush.feather }
+    private var opacity: Float { spot?.opacity ?? brush.opacity }
     private var chooseSource: Bool { spot.map { $0.source != nil } ?? brush.chooseSource }
+    private var resolved: [Float]? { spot.flatMap { resolvedSources[$0.id] } }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
-                Text("Healing brush").font(.headline)
+                Text("Heal & Clone").font(.headline)
                 Spacer()
                 Button(zoomed ? "Fit" : "100%", action: actions.onToggleZoom)
                 Button("Done", action: actions.onDone).fontWeight(.semibold)
@@ -51,35 +84,112 @@ struct HealPanel: View {
             .padding(.horizontal, 16)
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    if spots.isEmpty {
-                        Note("Paint over a dust spot, blemish or small object on the photo to heal it away: click for one spot, drag to paint a stroke (zoom to 100% for the fine ones: double-click or Z; hold Space and drag to pan). The tone is filled in from around it and the detail borrowed from a nearby clean area. Up to \(HealSpots.maxSpots) strokes; they belong to this photo and aren't kept in presets.")
-                    }
-                    ParamSlider(label: "Size", value: HealSpots.sizeValue(brush.radius), range: 0...100,
-                                defaultValue: HealSpots.sizeValue(0.008),
-                                format: { String(format: "%.1f%%", HealSpots.sizeRadius($0) * 200) }) { v in
-                        var b = brush
-                        b.radius = HealSpots.sizeRadius(v)
-                        actions.onBrush(b)
-                    }
-                    ParamSlider(label: "Feather", value: brush.feather, range: 0...100, defaultValue: HealSpots.defaultFeather,
-                                format: formatPlain) { v in
-                        var b = brush
-                        b.feather = v
-                        actions.onBrush(b)
-                    }
-                    Picker("Texture from", selection: Binding(get: { chooseSource }, set: setChoose)) {
-                        Text("Auto source").tag(false)
-                        Text("Choose source").tag(true)
+                    Picker("Mode", selection: Binding(get: { mode }, set: setMode)) {
+                        Text("Heal").tag(HealMode.heal)
+                        Text("Clone").tag(HealMode.clone)
+                        Text("Spot").tag(HealMode.spot)
                     }
                     .pickerStyle(.segmented)
                     .neutralSegments()
                     .padding(.vertical, 4)
-                    if working { Note("Healing…") }
-                    if spots.count >= HealSpots.maxSpots { Note("That is the most strokes a photo takes; delete one to add another.") }
-                    ForEach(Array(spots.enumerated()), id: \.element.id) { i, s in row(s, i) }
-                    if !spots.isEmpty {
-                        Button("Clear all", action: actions.onClear).padding(.vertical, 4)
-                        Note("Pick a stroke in the list to change its source. With Choose source, drag the dashed copy onto clean skin, sky or background of the same kind as the surroundings; new strokes keep that offset. Undo removes the last stroke, Delete the selected one, [ and ] change the size.")
+
+                    if let idx = spotIndex, let s = spot {
+                        HStack {
+                            Text("Editing \(s.path.isEmpty ? "Spot" : "Stroke") \(idx + 1)")
+                                .font(.caption).foregroundStyle(.secondary)
+                            Spacer()
+                            Button("New stroke") { actions.onSelect(nil) }
+                                .font(.caption)
+                        }
+                        .padding(.vertical, 2)
+                    }
+
+                    ParamSlider(label: "Size", value: HealSpots.sizeValue(radius), range: 0...100,
+                                defaultValue: HealSpots.sizeValue(0.008),
+                                format: { String(format: "%.1f%%", HealSpots.sizeRadius($0) * 200) }) { v in
+                        let r = HealSpots.sizeRadius(v)
+                        var b = brush
+                        b.radius = r
+                        actions.onBrush(b)
+                        if let s = spot { actions.onUpdate(s.id, false) { $0.radius = r } }
+                    }
+                    ParamSlider(label: "Feather", value: feather, range: 0...100, defaultValue: HealSpots.defaultFeather,
+                                format: formatPlain) { v in
+                        var b = brush
+                        b.feather = v
+                        actions.onBrush(b)
+                        if let s = spot { actions.onUpdate(s.id, false) { $0.feather = v } }
+                    }
+                    ParamSlider(label: "Opacity", value: opacity, range: 5...100, defaultValue: HealSpots.defaultOpacity,
+                                format: { "\(Int($0.rounded()))%" }) { v in
+                        var b = brush
+                        b.opacity = v
+                        actions.onBrush(b)
+                        if let s = spot { actions.onUpdate(s.id, false) { $0.opacity = v } }
+                    }
+
+                    Picker("Texture source", selection: Binding(get: { chooseSource }, set: setChoose)) {
+                        Text("Auto source").tag(false)
+                        Text("Manual source").tag(true)
+                    }
+                    .pickerStyle(.segmented)
+                    .neutralSegments()
+                    .padding(.vertical, 4)
+
+                    if let s = spot, s.source == nil, let res = resolved, res.count >= 2 {
+                        Button("Nudge auto source") {
+                            var b = brush
+                            b.chooseSource = true
+                            b.offset = [res[0] - s.x, res[1] - s.y]
+                            b.pickedSource = nil
+                            actions.onBrush(b)
+                            actions.onUpdate(s.id, true) { $0.source = [res[0], res[1]] }
+                        }
+                        .padding(.vertical, 2)
+                    }
+
+                    Text("Check view (V)").font(.caption).foregroundStyle(.secondary).padding(.top, 6)
+                    Picker("Check view", selection: Binding(get: { checkMode }, set: actions.onCheckMode)) {
+                        Text("Off").tag(RetouchCheckMode.off)
+                        Text("Spots").tag(RetouchCheckMode.spots)
+                        Text("Tone").tag(RetouchCheckMode.tone)
+                        Text("Colour").tag(RetouchCheckMode.chroma)
+                    }
+                    .pickerStyle(.segmented)
+                    .neutralSegments()
+                    .padding(.vertical, 4)
+                    if checkMode == .spots {
+                        ParamSlider(label: "Spot sensitivity", value: spotSensitivity, range: 0...100, defaultValue: 55,
+                                    format: formatPlain, onChange: actions.onSpotSensitivity)
+                    }
+
+                    Text("Pins (H)").font(.caption).foregroundStyle(.secondary).padding(.top, 4)
+                    Picker("Pins", selection: Binding(get: { pinVisibility }, set: actions.onPinVisibility)) {
+                        Text("Auto").tag(HealPinVisibility.auto)
+                        Text("Always").tag(HealPinVisibility.always)
+                        Text("Hidden").tag(HealPinVisibility.hidden)
+                    }
+                    .pickerStyle(.segmented)
+                    .neutralSegments()
+                    .padding(.vertical, 4)
+
+                    if working { Note("Updating…") }
+                    if spots.count >= HealSpots.maxSpots {
+                        Note("Limit of \(HealSpots.maxSpots) strokes reached; delete one to add another.")
+                    }
+
+                    if spots.isEmpty {
+                        Note(modeHint(mode) + " Option-click on the photo to sample a source. Press \\ to compare Before/After, H to cycle pins, V to visualize spots, [ ] for size, Shift-[ ] for feather, 1/2/3 for mode.")
+                    } else {
+                        HStack {
+                            Text("\(spots.count) \(spots.count == 1 ? "stroke" : "strokes")")
+                                .font(.caption).foregroundStyle(.secondary)
+                            Spacer()
+                            Button("Clear all", action: actions.onClear).font(.caption)
+                        }
+                        .padding(.vertical, 4)
+                        ForEach(Array(spots.enumerated()), id: \.element.id) { i, s in row(s, i) }
+                        Note("Click any pin on the photo to select or drag it; Option-click samples a source; Delete removes the selected stroke; \\ compares unhealed original; H cycles pins; V visualizes spots.")
                     }
                 }
                 .padding(.horizontal, 16)
@@ -88,24 +198,47 @@ struct HealPanel: View {
         .padding(.vertical, 6)
     }
 
+    private func modeLabel(_ m: HealMode) -> String {
+        switch m {
+        case .heal: return "Heal"
+        case .clone: return "Clone"
+        case .spot: return "Spot"
+        }
+    }
+
+    private func modeHint(_ m: HealMode) -> String {
+        switch m {
+        case .heal: return "Seamless Poisson clone: preserves donor texture and shading while matching surrounding tone."
+        case .clone: return "Direct feathered copy: exact pixels, zero edge bleed near eyelids, jawlines, or collars."
+        case .spot: return "Smooth tone fill + donor micro-texture: ideal for isolated blemishes on even skin."
+        }
+    }
+
+    private func setMode(_ m: HealMode) {
+        var b = brush
+        b.mode = m
+        if m == .clone { b.chooseSource = true }
+        actions.onBrush(b)
+        if let s = spot { actions.onUpdate(s.id, true) { $0.mode = m } }
+    }
+
     private func setChoose(_ choose: Bool) {
         var b = brush
         b.chooseSource = choose
         actions.onBrush(b)
         guard let s = spot else { return }
-        let offset = brush.offset
-        actions.onUpdate(s.id, true) {
-            $0.source = choose ? [($0.x + offset[0]).clamped(0, 1), ($0.y + offset[1]).clamped(0, 1)] : nil
-        }
+        let fallback = resolved ?? [(s.x + brush.offset[0]).clamped(0, 1), (s.y + brush.offset[1]).clamped(0, 1)]
+        actions.onUpdate(s.id, true) { $0.source = choose ? fallback : nil }
     }
 
     private func row(_ s: HealSpot, _ i: Int) -> some View {
         let selected = s.id == selectedId
+        let op = s.opacity < 99.5 ? " · \(Int(s.opacity.rounded()))%" : ""
         return HStack {
             Button { actions.onSelect(selected ? nil : s.id) } label: {
                 VStack(alignment: .leading, spacing: 0) {
-                    Text("\(s.path.isEmpty ? "Spot" : "Stroke") \(i + 1)").font(.subheadline)
-                    Text("\(s.source != nil ? "Chosen source" : "Auto source") · \(String(format: "%.1f%%", s.radius * 200))")
+                    Text("\(modeLabel(s.mode)) · \(s.path.isEmpty ? "Spot" : "Stroke") \(i + 1)").font(.subheadline)
+                    Text("\(s.source != nil ? "Manual" : "Auto") · \(String(format: "%.1f%%", s.radius * 200))\(op)")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)

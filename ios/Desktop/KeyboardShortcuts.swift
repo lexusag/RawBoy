@@ -16,7 +16,7 @@ final class KeyboardShortcuts {
 
     /** ANSI key codes (Carbon's kVK_*). */
     enum Key: UInt16 {
-        case a = 0, y = 16, z = 6, d = 2, c = 8, b = 11, e = 14, v = 9, o = 31, f = 3, tab = 48
+        case a = 0, y = 16, z = 6, d = 2, c = 8, b = 11, e = 14, v = 9, o = 31, f = 3, h = 4, tab = 48
         case leftBracket = 33, rightBracket = 30, backslash = 42
         case left = 123, right = 124, down = 125, up = 126, one = 18, two = 19
         case three = 20, delete = 51, forwardDelete = 117, space = 49, `return` = 36, keypadEnter = 76, escape = 53, slash = 44
@@ -216,9 +216,25 @@ final class KeyboardShortcuts {
             if commands.masksOpen { commands.send(.maskTool(.erase)) }
             else if flags.isEmpty { if !commands.cropOpen { model.sendToAuto() } }
             else { return event }
-        case .v: commands.send(.maskTool(.move))
-        case .leftBracket: commands.send(.brushSize(-1))
-        case .rightBracket: commands.send(.brushSize(1))
+        case .v:
+            if commands.healOpen && flags.isEmpty { commands.send(.toggleSpotCheck) }
+            else { commands.send(.maskTool(.move)) }
+        case .h:
+            guard commands.healOpen && flags.isEmpty else { return event }
+            commands.send(.toggleHealPins)
+        case .one:
+            guard commands.healOpen && flags.isEmpty else { return event }
+            commands.send(.healMode(.heal))
+        case .two:
+            guard commands.healOpen && flags.isEmpty else { return event }
+            commands.send(.healMode(.clone))
+        case .three:
+            guard commands.healOpen && flags.isEmpty else { return event }
+            commands.send(.healMode(.spot))
+        case .leftBracket:
+            if flags == [.shift] { commands.send(.brushFeather(-1)) } else { commands.send(.brushSize(-1)) }
+        case .rightBracket:
+            if flags == [.shift] { commands.send(.brushFeather(1)) } else { commands.send(.brushSize(1)) }
         case .delete, .forwardDelete: commands.send(.deleteSelection)
         case .escape, .return, .keypadEnter: commands.send(.done)
         default: return event

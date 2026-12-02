@@ -27,8 +27,25 @@ final class HealSpotsTests: XCTestCase {
         }
     }
 
+    func testPacksUnifiedPolylineStrokesWithModeOpacityAndSource() {
+        var heal = HealSpot(x: 0.1, y: 0.5, radius: 0.01, source: nil, feather: 70, opacity: 85, mode: .heal)
+        heal.path = [0.2, 0.5, 0.3, 0.6]
+        let clone = HealSpot(x: 0.5, y: 0.5, radius: 0.0001, source: [0.75, 0.25], feather: 40, opacity: 60, mode: .clone)
+        let spot = HealSpot(x: 0.8, y: 0.2, radius: 0.02, source: nil, feather: 100, opacity: 100, mode: .spot)
+        let packed = HealSpots.packStrokes([heal, clone, spot], width: 4000, height: 3000)
+        let expected: [Float] = [
+            3, 40, 0, 0, 0, 0.7, 0.85, 0, 400, 1500, 800, 1500, 1200, 1800,
+            1, 2, 1, 3000, 750, 0.4, 0.6, 1, 2000, 1500,
+            1, 80, 0, 0, 0, 1, 1, 2, 3200, 600,
+        ]
+        XCTAssertEqual(packed.count, expected.count)
+        for i in expected.indices {
+            XCTAssertEqual(packed[i], expected[i], accuracy: 1e-3, "index \(i)")
+        }
+    }
+
     func testBringsUntrustedValuesIntoRange() {
-        let json: [Any] = [["x": 2, "y": -1, "radius": 5, "source": [9, 0.5], "feather": 300] as [String: Any],
+        let json: [Any] = [["x": 2, "y": -1, "radius": 5, "source": [9, 0.5], "feather": 300, "opacity": 150, "mode": "clone"] as [String: Any],
                            ["x": "a"] as [String: Any], NSNull(),
                            ["x": 0.5, "y": 0.5, "radius": 0, "source": [1]] as [String: Any]]
         let parsed = HealSpots.parse(json)
@@ -38,9 +55,13 @@ final class HealSpotsTests: XCTestCase {
         XCTAssertEqual(parsed[0].radius, HealSpots.radiusMax)
         XCTAssertEqual(parsed[0].source ?? [], [1, 0.5])
         XCTAssertEqual(parsed[0].feather, 100)
+        XCTAssertEqual(parsed[0].opacity, 100)
+        XCTAssertEqual(parsed[0].mode, .clone)
         XCTAssertEqual(parsed[1].radius, HealSpots.radiusMin)
         XCTAssertNil(parsed[1].source)
-        XCTAssertEqual(parsed[1].feather, 80)
+        XCTAssertEqual(parsed[1].feather, HealSpots.defaultFeather)
+        XCTAssertEqual(parsed[1].opacity, HealSpots.defaultOpacity)
+        XCTAssertEqual(parsed[1].mode, HealSpots.defaultMode)
         XCTAssertEqual(parsed[1].path, [])
         let many = (0..<(HealSpots.maxSpots + 9)).map { _ in ["x": 0.5, "y": 0.5, "radius": 0.01] as [String: Any] }
         XCTAssertEqual(HealSpots.parse(many).count, HealSpots.maxSpots)
@@ -67,6 +88,12 @@ final class HealSpotsTests: XCTestCase {
         var path = a
         path.path = [0.2, 0.2]
         XCTAssertNotEqual(HealSpots.key([a]), HealSpots.key([path]))
+        var cloned = a
+        cloned.mode = .clone
+        XCTAssertNotEqual(HealSpots.key([a]), HealSpots.key([cloned]))
+        var faded = a
+        faded.opacity = 50
+        XCTAssertNotEqual(HealSpots.key([a]), HealSpots.key([faded]))
         XCTAssertEqual(HealSpots.key([]), "")
     }
 

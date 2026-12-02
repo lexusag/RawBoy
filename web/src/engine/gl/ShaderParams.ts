@@ -13,7 +13,7 @@ import { NO_LEAKS, bendCurvature, packLeaks, type LeakUniforms } from '../develo
 import type { FilmData } from '../film/FilmStocks';
 import type { LensTransform } from '../lens/LensTransform';
 import type { LutData } from '../lut/LutData';
-import { skinFixOf, type RetouchMap } from '../retouch/PortraitRetouch';
+import { skinFixForParams, type RetouchMap } from '../retouch/PortraitRetouch';
 import type { SkinMask } from '../retouch/SkinMask';
 import type { DepthMapData } from '../../worker/protocol';
 import type { BloomSources, PreviewImage } from './PreviewImage';
@@ -91,10 +91,11 @@ export function packLayers(
   viewId: string | null = null,
   brushFor: BrushLookup = () => null,
   retouchMapStrength = 0,
+  checkView = 0,
 ): LayerUniforms {
   const hasMask = (l: MaskLayer) => l.shape.kind !== 'brush' || l.strokes.length > 0;
   const used = masks.filter((l) => hasMask(l) && (!layerIsIdentity(l) || (l.id === viewId && l.enabled))).slice(0, MAX_LAYERS);
-  if (used.length === 0) return NO_LAYERS;
+  if (used.length === 0) return checkView < 0 ? { ...NO_LAYERS, view: checkView } : NO_LAYERS;
   const u: LayerUniforms = {
     count: used.length,
     geom: new Float32Array(MAX_LAYERS * 4),
@@ -151,6 +152,7 @@ export function packLayers(
     if (l.id === viewId) u.view = i + 1;
     u.brush.push(l.strokes.length ? brushFor(l) : null);
   });
+  if (u.view === 0 && checkView < 0) u.view = checkView;
   return u;
 }
 
@@ -291,6 +293,8 @@ export class ShaderParams {
     censorFor: CensorLookup = () => null,
     /** Whole-image copy the censor effects average (the session preview), or null: nothing censored. */
     censorSource: PreviewImage | null = null,
+    /** Negative uMaskView code for retouch visual check aids (0 = off, -1 skin, -2 tone, -3 chroma, -10..-110 spots). */
+    checkView = 0,
   ): ShaderParams {
     const filmUsed = film && film.stock.id === p.film ? film : null;
     const sourceWhite = WhiteBalance.xyFromTempTint(asShot.temperature, asShot.tint);
@@ -343,7 +347,7 @@ export class ShaderParams {
       1,
       toneMapperId(p.toneMapper),
       asShot.displaySource ? 1 : 0,
-      packLayers(p.masks, lens.width, lens.height, p.temperature, p.tint, base != null, maskView, brushFor, retouchMap?.strength ?? 0),
+      packLayers(p.masks, lens.width, lens.height, p.temperature, p.tint, base != null, maskView, brushFor, retouchMap?.strength ?? 0, checkView),
       filmUsed,
       filmUsed ? Math.min(1, Math.max(0, p.filmAmount / 100)) : 0,
       p.filmGrain / 100,
@@ -359,7 +363,7 @@ export class ShaderParams {
       flareSource,
       packEffects(p.fx ?? [], lens.width, lens.height),
       retouchMap,
-      skinFixOf(p.portraitRetouch ?? 0, retouchMap),
+      skinFixForParams(p, retouchMap),
       packFilmLeaks(p.filmLeaks ?? [], lens.width, lens.height),
       ShaderParams.isMono(p) ? 1 : 0,
       depthMap,

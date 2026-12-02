@@ -137,12 +137,69 @@ export class RawImage {
   }
 
   /**
-   * Replaces any earlier healing with healing of exactly [spots] (detected blemishes) and [strokes] (the healing brush's,
-   * see healStrokes). Previews must be rebuilt afterwards.
+   * Patches only the sub-rectangle of [preview] covered by full-resolution [dirty] rect, returning a new PreviewImage
+   * sharing unmodified pixels' values so UI/GPU textures detect the change without downscaling the whole photo.
+   */
+  async patchPreview(preview: PreviewImage, dirty: PixelRect, boostHighlights = false): Promise<PreviewImage> {
+    this.check();
+    const ox = Math.max(0, Math.floor((dirty.x * preview.width) / this.width) - 1);
+    const oy = Math.max(0, Math.floor((dirty.y * preview.height) / this.height) - 1);
+    const x1 = Math.min(preview.width, Math.ceil(((dirty.x + dirty.width) * preview.width) / this.width) + 1);
+    const y1 = Math.min(preview.height, Math.ceil(((dirty.y + dirty.height) * preview.height) / this.height) + 1);
+    const ow = x1 - ox;
+    const oh = y1 - oy;
+    if (ow <= 0 || oh <= 0) return preview;
+    const sub = await this.worker.call<Uint16Array>({
+      op: 'downsampleRegion', handle: this.handle, width: preview.width, height: preview.height, ox, oy, ow, oh, boost: boostHighlights,
+    });
+    const pixels = preview.pixels.slice();
+    for (let y = 0; y < oh; y++) {
+      const dstOff = ((oy + y) * preview.width + ox) * 3;
+      pixels.set(sub.subarray(y * ow * 3, (y + 1) * ow * 3), dstOff);
+    }
+    return { ...preview, pixels };
+  }
+
+  /**
+   * Replaces any earlier healing with healing of exactly [spots] (detected blemishes) and [strokes] (legacy disk list).
+   * Prefer syncHeal() for incremental unified stroke healing.
    */
   async healBlemishes(spots: Float32Array, strokes: Float32Array = new Float32Array(0)): Promise<void> {
     this.check(true);
     await this.worker.call({ op: 'healBlemishes', handle: this.handle, spots, strokes });
+  }
+
+  /**
+   * Incremental unified polyline healing/cloning. Returns the dirty full-res rectangle (null if nothing changed)
+   * and resolved source anchors (image fractions) for each input stroke.
+   */
+  async syncHeal(
+    spots: Float32Array,
+    packedStrokes: Float32Array,
+    legacyStrokes: Float32Array,
+    skin: SkinMask | null = null,
+  ): Promise<{ dirty: PixelRect | null; resolvedSources: readonly [number, number][] }> {
+    this.check(true);
+    const res = await this.worker.call<Float32Array>({
+      op: 'syncHeal',
+      handle: this.handle,
+      spots,
+      packedStrokes,
+      legacyStrokes,
+      mask: skin && skin.width >= 2 && skin.height >= 2 ? skin.data : new Float32Array(0),
+      maskW: skin?.width ?? 0,
+      maskH: skin?.height ?? 0,
+    });
+    const dx = Math.trunc(res[0] ?? 0);
+    const dy = Math.trunc(res[1] ?? 0);
+    const dw = Math.trunc(res[2] ?? 0);
+    const dh = Math.trunc(res[3] ?? 0);
+    const dirty: PixelRect | null = dw > 0 && dh > 0 ? { x: dx, y: dy, width: dw, height: dh } : null;
+    const resolvedSources: [number, number][] = [];
+    for (let i = 4; i + 1 < res.length; i += 2) {
+      resolvedSources.push([res[i] / this.width, res[i + 1] / this.height]);
+    }
+    return { dirty, resolvedSources };
   }
 
   close() {

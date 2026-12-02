@@ -31,8 +31,11 @@ public struct AnalysisSnapshot: @unchecked Sendable {
  * segmentation change (anything a snapshot holds; the auto develop is not part of it).
  */
 public final class AnalysisCache: @unchecked Sendable {
-    /** 3: JPEG/HEIC bloom copies cap their light at kDisplayScatterWhite (image_ops.cpp). */
-    public static let version = 3
+    /**
+     * 3: JPEG/HEIC bloom copies cap their light at kDisplayScatterWhite (image_ops.cpp).
+     * 4: Vision skin masks snap to colour edges (3-channel guided filter, Filters.guidedFilterColor).
+     */
+    public static let version = 4
     /** About 300 photos (each is 2-5 MB). */
     public static let maxBytes = 1_000_000_000
 

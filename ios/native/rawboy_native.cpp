@@ -242,6 +242,45 @@ void rb_heal(RBImage* image, const float* spots, size_t count, const float* stro
     }
 }
 
+bool rb_downsample_region(const RBImage* image, int dstW, int dstH, int ox, int oy, int ow, int oh, uint16_t* dst,
+                          bool boostHighlights) {
+    if (!image || !dst || dstW <= 0 || dstH <= 0 || ow <= 0 || oh <= 0 || ox < 0 || oy < 0 || ox + ow > dstW ||
+        oy + oh > dstH) {
+        return false;
+    }
+    rawboy::downsampleRegion(image->image, dstW, dstH, ox, oy, ow, oh, dst, boostHighlights);
+    return true;
+}
+
+size_t rb_sync_heal(RBImage* image, const float* spots, size_t spotCount, const float* packedStrokes,
+                    size_t strokeFloats, const float* mask, int maskW, int maskH, int32_t* dirtyOut,
+                    float* resolvedOut, size_t resolvedCap) {
+    if (dirtyOut) dirtyOut[0] = dirtyOut[1] = dirtyOut[2] = dirtyOut[3] = 0;
+    if (!image) return 0;
+    try {
+        std::vector<rawboy::Blemish> blemishes;
+        blemishes.reserve(spotCount / 4);
+        for (size_t i = 0; i + 3 < spotCount; i += 4) {
+            blemishes.push_back({spots[i], spots[i + 1], spots[i + 2], spots[i + 3]});
+        }
+        const auto strokes = rawboy::unpackPolyStrokes(packedStrokes, strokeFloats);
+        rawboy::SkinMaskView skinView;
+        if (mask && maskW >= 2 && maskH >= 2) skinView = {mask, maskW, maskH};
+        const auto res = rawboy::syncHealing(image->image, blemishes, strokes, skinView);
+        if (dirtyOut) {
+            dirtyOut[0] = res.dirty.x;
+            dirtyOut[1] = res.dirty.y;
+            dirtyOut[2] = res.dirty.width;
+            dirtyOut[3] = res.dirty.height;
+        }
+        const size_t n = std::min(res.resolvedSources.size(), resolvedCap);
+        if (resolvedOut && n > 0) std::copy_n(res.resolvedSources.data(), n, resolvedOut);
+        return res.resolvedSources.size();
+    } catch (const std::exception&) {
+        return 0;
+    }
+}
+
 int rb_dng_embed_preview(const uint8_t* dng, size_t dngSize, const uint8_t* previewJpeg, size_t previewSize,
                          uint8_t** out, size_t* outSize, char* error, size_t errorSize) {
     if (out) *out = nullptr;

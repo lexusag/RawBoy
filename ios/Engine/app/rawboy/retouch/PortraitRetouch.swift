@@ -1,26 +1,77 @@
 import Foundation
 
 /**
- * Portrait retouch: a natural, high-end skin clean-up (port of web's PortraitRetouch.ts, same numbers). Four
- * corrections, all on skin only and in sizes relative to the face width fw, so they look the same on a headshot and a
- * full-length portrait:
- *  1. spots: dark or red outliers about 0.25-1.2% of fw healed to their surroundings, in brightness and colour; moles
- *     (very dark, sharp) and tattoo ink (less red than skin) are kept;
- *  2. under-eyes: dark shading in the band below the lower lids lifted part-way;
- *  3. lines: dark mid-scale lines in the frown, forehead, nasolabial and marionette areas softened;
- *  4. evening: a light reduction of mid-scale unevenness inside the skin, away from its outline, half on the body.
- * Fine texture under ~0.3% of fw (pores, grain) is never touched.
- *
- * The result is a map of per-channel gains (log2, linear Rec.2020) at about the session preview's size, packed with the
- * skin mask into the skin texture (`DevelopTextures.skinMask`) and multiplied into the image by the develop shader
- * (`uSkinFix`), so the preview, the 100% view and the export all get the same correction.
+ * Independent Portrait Retouch controls (each 0..100), matching web's `PortraitWeights`.
+ * Composed synchronously (< 5 ms) from a single cached per-photo [PortraitBasis], with zero threshold snapping
+ * and zero extra GPU texture units (packed into RGBA16F `DevelopTextures.skinMask`: R = skin mask, GBA = log2 RGB gains).
+ */
+public struct PortraitWeights: Equatable, Sendable {
+    /** Small dark/red/light skin blemishes (preserves micro-pores, sharp moles, and tattoo ink). */
+    public var blemishes: Float
+    /** Mid-scale luminance evening (Dodge & Burn), preserving pores and macro 3D facial form. */
+    public var skinEven: Float
+    /** Dedicated CIE Lab a* / b* chromatic evening: clears redness, magenta cheeks, and blotchy colour. */
+    public var redness: Float
+    /** Dark-circle softening + subtle cool-tint neutralization below the lower eyelids (head-roll aware). */
+    public var underEye: Float
+    /** Softening of anatomical lines (glabella, forehead, nasolabial, crow's feet, marionette; head-roll aware). */
+    public var lines: Float
+    /** Oily specular hot-spot reduction on forehead/nose/cheeks with surrounding skin chroma restoration. */
+    public var shine: Float
+
+    public init(blemishes: Float = 0, skinEven: Float = 0, redness: Float = 0,
+                underEye: Float = 0, lines: Float = 0, shine: Float = 0) {
+        self.blemishes = blemishes
+        self.skinEven = skinEven
+        self.redness = redness
+        self.underEye = underEye
+        self.lines = lines
+        self.shine = shine
+    }
+
+    public static let zero = PortraitWeights()
+
+    public var isActive: Bool {
+        blemishes > 0 || skinEven > 0 || redness > 0 || underEye > 0 || lines > 0 || shine > 0
+    }
+
+    public static func fromMaster(_ strength: Float) -> PortraitWeights {
+        let s = min(100, max(0, strength))
+        return PortraitWeights(
+            blemishes: s,
+            skinEven: s * 0.75,
+            redness: s * 0.55,
+            underEye: s * 0.75,
+            lines: s * 0.75,
+            shine: 0
+        )
+    }
+
+    /** Effective modular weights from [p] (combines legacy/Auto master `portraitRetouch` with independent Pro sliders). */
+    public static func of(_ p: DevelopParams) -> PortraitWeights {
+        let m = min(100, max(0, p.portraitRetouch))
+        func c(_ v: Float) -> Float { min(100, max(0, v)) }
+        return PortraitWeights(
+            blemishes: c(m + p.retouchBlemishes),
+            skinEven: c(m * 0.75 + p.retouchSkinEven),
+            redness: c(m * 0.55 + p.retouchRedness),
+            underEye: c(m * 0.75 + p.retouchUnderEye),
+            lines: c(m * 0.75 + p.retouchLines),
+            shine: c(p.retouchShine)
+        )
+    }
+}
+
+/**
+ * Packed GPU retouch map uploaded into unit 6 (`DevelopTextures.skinMask`).
+ * RGBA per pixel: r = skin mask, g/b/a = log2 gain of linear Rec.2020 R, G, B.
  */
 public struct RetouchMap: @unchecked Sendable {
     public let width: Int
     public let height: Int
     /** RGBA per pixel: r = the skin mask (as SkinMask.data, resampled), g, b, a = log2 gain of linear R, G, B. */
     public let data: [Float]
-    /** The Portrait retouch value (1..100) the map was made for; the shader scales it for others until it is redone. */
+    /** Effective reference strength (100 for composed modular maps; >0 for legacy `skinFix` scaling). */
     public let strength: Float
 
     public init(width: Int, height: Int, data: [Float], strength: Float) {
@@ -31,83 +82,97 @@ public struct RetouchMap: @unchecked Sendable {
     }
 }
 
+/**
+ * Cached per-photo multi-band portrait analysis. Built once per photo (off the main thread), then linearly
+ * composed via [PortraitRetouch.compose] in < 5 ms whenever any Portrait slider moves.
+ */
+public struct PortraitBasis: @unchecked Sendable {
+    public let mapW: Int
+    public let mapH: Int
+    let x0: Int
+    let y0: Int
+    let w: Int
+    let h: Int
+    let fullMask: [Float]
+    let k: Float
+    let scene: [Float]
+    let lin: [Float]
+    let coreKeep: [Float]
+    // Orthogonal full-strength (100) deltas in (log2 L, Lab a*, Lab b*) inside the skin bounding box:
+    let spotL: [Float]
+    let spotA: [Float]
+    let spotB: [Float]
+    let evenL: [Float]
+    let redA: [Float]
+    let redB: [Float]
+    let underEyeL: [Float]
+    let underEyeA: [Float]
+    let underEyeB: [Float]
+    let linesL: [Float]
+    let shineL: [Float]
+    let shineA: [Float]
+    let shineB: [Float]
+}
+
 public enum PortraitRetouch {
-    /** Tuned at strength 40 on Reblum Natural 40 before/after pairs (web's P40). */
-    private struct Tuning {
-        var evenFace: [Float] = [0.04, 0.08, 0.06, 0, 0]
-        var evenBody: [Float] = [0.02, 0.04, 0.03, 0, 0]
-        var spotSigma: [Float] = [0.0025, 0.012]
-        var spotZ: [Float] = [3.0, 5.0]
-        var spotGain: Float = 1.0
-        var spotLight: Float = 0.5
-        var underEyeBands = [2, 3, 4]
-        var underEyeGain: Float = 0.6
-        var lineBands = [1, 2, 3]
-        var lineZ: [Float] = [0.5, 3.0]
-        var lineGain: Float = 0.7
-        var lineLight: Float = 0.6
-        var mole: [Float] = [0.5, 0.85]
-        var ink: [Float] = [3.0, 8.0]
-        var maxEv: Float = 0.45
-    }
-
     /** Detail bands: band k lies between Gaussians of these sigmas (fractions of the face width). */
-    private static let bands: [Float] = [0.003, 0.006, 0.012, 0.024, 0.048, 0.09]
-    /** Faces larger than this (work pixels) are retouched on a downscaled copy: the bands are relative anyway. */
-    private static let maxFacePx: Float = 600
-
-    /** The slider at [strength] 1..100 (40 = the tuned Natural look): gains scale with it, thresholds loosen above 40. */
-    private static func tuning(at strength: Float) -> Tuning {
-        let k = strength / 40
-        func g(_ x: Float) -> Float { min(0.95, x * k) }
-        let shift = 0.5 * log2(max(k, 1e-3))
-        var q = Tuning()
-        q.evenFace = q.evenFace.map(g)
-        q.evenBody = q.evenBody.map(g)
-        q.spotGain = g(q.spotGain)
-        q.underEyeGain = g(q.underEyeGain)
-        q.lineGain = g(q.lineGain)
-        q.spotZ = q.spotZ.map { max(0.8, $0 - shift) }
-        q.lineZ = q.lineZ.map { max(0.4, $0 - shift) }
-        return q
-    }
+    private static let bands: [Float] = [0.0025, 0.0055, 0.012, 0.024, 0.048, 0.09]
+    /** Higher work resolution (1000 px per face vs old 600 px) keeps spots & fine details crisp at 100%. */
+    private static let maxFacePx: Float = 1000
 
     static func smoothstep(_ a: Float, _ b: Float, _ x: Float) -> Float {
         let t = min(1, max(0, (x - a) / (b - a)))
         return t * t * (3 - 2 * t)
     }
 
-    /** The shader's `uSkinFix` for Portrait retouch [strength] 0..100 with [map]: the map scaled until it is redone. */
+    /** The shader's `uSkinFix` for legacy Portrait retouch [strength] 0..100 with [map]. */
     public static func skinFix(strength: Float, map: RetouchMap?) -> Float {
         guard let map, strength > 0, map.strength > 0 else { return 0 }
         return min(2.5, strength / map.strength)
     }
 
+    /** Whether any of Pro's modular sliders is set (else only the master `portraitRetouch` counts). */
+    public static func hasModular(_ p: DevelopParams) -> Bool {
+        p.retouchBlemishes > 0 || p.retouchSkinEven > 0 || p.retouchRedness > 0
+            || p.retouchUnderEye > 0 || p.retouchLines > 0 || p.retouchShine > 0
+    }
+
     /**
-     * The retouch map for [preview] (the session preview, linear Rec.2020) with [skin] (the skin mask, faces and their
-     * landmarks) at Portrait retouch [strength] 1..100, or nil when there's no face to size it by.
+     * The shader's `uSkinFix` for [p] with [map]: 1.0 when modular weights are baked into [map]; with the master slider
+     * only, the map is made at max(master, strongest mask layer) (its `strength`) and the master scales it, as before.
      */
-    public static func buildMap(_ preview: PreviewImage, _ skin: SkinMask, strength: Float) -> RetouchMap? {
-        guard strength > 0, skin.hasSkin else { return nil }
+    public static func skinFix(params p: DevelopParams, map: RetouchMap?) -> Float {
+        guard let map, map.strength > 0 else { return 0 }
+        guard PortraitWeights.of(p).isActive else { return 0 }
+        if hasModular(p) { return 1.0 }
+        return min(2.5, p.portraitRetouch / map.strength)
+    }
+
+    /**
+     * Stage 1: Computes the cached orthogonal [PortraitBasis] for [preview] + [skin].
+     * Expensive multi-scale blurs run ONCE here; slider drags only call [compose].
+     */
+    public static func analyze(_ preview: PreviewImage, _ skin: SkinMask) -> PortraitBasis? {
+        guard skin.hasSkin else { return nil }
         var fwPreview: Float = 0
-        for f in skin.faces { fwPreview = max(fwPreview, f.width * Float(preview.width)) }
-        // No landmarks (a face seen side on, or only skin): the face-skin area's diameter stands in for the width.
+        for f in skin.faces {
+            fwPreview = max(fwPreview, faceExtentPx(f, Float(preview.width), Float(preview.height)))
+        }
         if fwPreview <= 0 { fwPreview = skin.faceDiameterPx * Float(preview.width) / Float(preview.fullWidth) }
         guard fwPreview > 8 else { return nil }
 
         let step = max(1, Int((fwPreview / maxFacePx).rounded(.up)))
         let fw = fwPreview / Float(step)
-        // Only the skin's bounding box (plus the widest blur's reach) is worked on: the rest of the map stays 0.
-        guard let (x0, y0, w, h) = skinBox(skin, Float(preview.width) / Float(step), Float(preview.height) / Float(step), 0.3 * fw)
-        else { return nil }
+        let fullW = preview.width / step
+        let fullH = preview.height / step
+        guard fullW > 0, fullH > 0 else { return nil }
+        guard let (x0, y0, w, h) = skinBox(skin, Float(fullW), Float(fullH), 0.3 * fw) else { return nil }
         let n = w * h
-        let q = tuning(at: strength)
 
-        // Scene pixels (Rec.2020) at the work size, and an sRGB-primaries linear copy at a skin-friendly exposure for Lab.
         var scene = [Float](repeating: 0, count: n * 3)
         downscale(preview, step, x0, y0, w, h, &scene)
-        let mask = resizeRegion(skin.data, skin.width, skin.height, Float(preview.width) / Float(step),
-                                Float(preview.height) / Float(step), x0, y0, w, h)
+        let mask = resizeRegion(skin.data, skin.width, skin.height, Float(fullW), Float(fullH), x0, y0, w, h)
+
         var logSum = 0.0
         var wSum = 0.0
         for i in 0..<n {
@@ -117,7 +182,7 @@ public enum PortraitRetouch {
             wSum += m
         }
         guard wSum >= 16 else { return nil }
-        // Skin at about sRGB 0.62, where the Lab thresholds were tuned (on developed JPEGs).
+
         let k = Float(0.35 / exp(logSum / wSum))
         var lin = [Float](repeating: 0, count: n * 3)
         var L = [Float](repeating: 0, count: n)
@@ -146,49 +211,41 @@ public enum PortraitRetouch {
             blur.masked(mul(x, x), 4 * bands[j] * fw).map { sqrt(max(0, $0)) + 0.012 }
         }
 
-        let faceConf = skin.face.map { resize($0, skin.width, skin.height, w, h, x0: x0, y0: y0,
-                                                fullW: Float(preview.width) / Float(step), fullH: Float(preview.height) / Float(step)) } ?? S
+        let faceConf = skin.face.map {
+            resize($0, skin.width, skin.height, w, h, x0: x0, y0: y0, fullW: Float(fullW), fullH: Float(fullH))
+        } ?? S
         let isFace = gauss(faceConf, w, h, 0.02 * fw).map { min(1, max(0, $0)) }
-        // Evening stays inside the skin, away from its outline (jaw, hairline), where shading is form.
         let solid = S.map { $0 > 0.5 ? Float(1) : 0 }
-        let inner = gauss(minFilter(solid, w, h, (Int(0.08 * fw) | 1) / 2), w, h, 0.03 * fw)
+        let inner = gauss(minFilter(solid, w, h, (Int(0.06 * fw) | 1) / 2), w, h, 0.03 * fw)
 
+        // Per-face head-roll-aware anatomical masks.
         var underEye = [Float](repeating: 0, count: n)
         var lines = [Float](repeating: 0, count: n)
-        let fullW = Float(preview.width / step)
-        let fullH = Float(preview.height / step)
         for f in skin.faces {
-            func pt(_ p: FaceShape.Point) -> (Float, Float) { (p.x * fullW - Float(x0), p.y * fullH - Float(y0)) }
-            maxInto(&underEye, underEyeMask(f, pt, w, h, fw))
-            maxInto(&lines, linesMask(f, pt, w, h, fw))
+            func pt(_ p: FaceShape.Point) -> (Float, Float) {
+                (p.x * Float(fullW) - Float(x0), p.y * Float(fullH) - Float(y0))
+            }
+            let frame = faceFrame(f, pt, faceExtentPx(f, Float(fullW), Float(fullH)))
+            maxInto(&underEye, underEyeMaskRotated(f, pt, frame, w, h))
+            maxInto(&lines, linesMaskRotated(f, pt, frame, w, h))
         }
 
-        // Kept: tattoo ink (clearly less red than the skin around it) and moles (very dark, sharp).
+        // Protection mask: preserve sharp dark moles and non-skin-hue tattoo ink.
         let aWide = blur.masked(A, 0.06 * fw)
         let aFine = gauss(A, w, h, 0.004 * fw)
         var moleRaw = [Float](repeating: 0, count: n)
-        for i in 0..<n { moleRaw[i] = smoothstep(q.mole[0], q.mole[1], -(bl[0][i] - bl[2][i])) }
+        for i in 0..<n { moleRaw[i] = smoothstep(0.5, 0.85, -(bl[0][i] - bl[2][i])) }
         let mole = gauss(moleRaw, w, h, 0.006 * fw)
-        var keep = [Float](repeating: 0, count: n)
+        let core = gauss(minFilter(S, w, h, (max(3, Int(0.018 * fw)) | 1) / 2), w, h, 0.01 * fw)
+        var coreKeep = [Float](repeating: 0, count: n)
         for i in 0..<n {
-            let ink = smoothstep(q.ink[0], q.ink[1], aWide[i] - aFine[i])
-            keep[i] = (1 - ink) * (1 - min(1, max(0, mole[i] * 2)))
+            let ink = smoothstep(3.0, 8.0, aWide[i] - aFine[i])
+            let keep = (1 - ink) * (1 - min(1, max(0, mole[i] * 2)))
+            coreKeep[i] = min(1, max(0, core[i])) * keep
         }
 
-        var dL = [Float](repeating: 0, count: n)
-        var dA = [Float](repeating: 0, count: n)
-        var dB = [Float](repeating: 0, count: n)
-        // 4. evening: only small, texture-like deviations; edges (jaw, nose) keep their shape.
-        for j in 0..<d.count {
-            let ef = q.evenFace[j], eb = q.evenBody[j]
-            if ef == 0 && eb == 0 { continue }
-            for i in 0..<n {
-                let calm = (1 - smoothstep(1.0, 2.2, abs(d[j][i] / spread[j][i]))) * inner[i]
-                dL[i] -= d[j][i] * calm * (ef * isFace[i] + eb * (1 - isFace[i]))
-            }
-        }
-        // 1. spots: dark, or red even if not dark (light ones by half), in one blob band.
-        let s0 = q.spotSigma[0] * fw, s1 = q.spotSigma[1] * fw
+        // 1. Blemishes / Spots basis (reference full strength = 100)
+        let s0 = 0.0022 * fw, s1 = 0.0125 * fw
         let D = sub(blur.masked(L, s0), blur.masked(L, s1))
         let DA = sub(blur.masked(A, s0), blur.masked(A, s1))
         let DB = sub(blur.masked(B, s0), blur.masked(B, s1))
@@ -198,56 +255,169 @@ public enum PortraitRetouch {
         for i in 0..<n {
             let z = D[i] / (sqrt(max(0, spD[i])) + 0.01)
             let zr = DA[i] / (sqrt(max(0, spA[i])) + 0.3)
-            wRaw[i] = max(smoothstep(q.spotZ[0], q.spotZ[1], -z), smoothstep(q.spotZ[0], q.spotZ[1], zr))
-                + q.spotLight * smoothstep(q.spotZ[0], q.spotZ[1], z)
+            wRaw[i] = max(smoothstep(2.4, 4.4, -z), smoothstep(2.4, 4.4, zr)) + 0.5 * smoothstep(2.6, 4.6, z)
         }
-        let spot = gauss(wRaw, w, h, s0)
+        let spotMask = gauss(wRaw, w, h, s0)
+        var spotL = [Float](repeating: 0, count: n)
+        var spotA = [Float](repeating: 0, count: n)
+        var spotB = [Float](repeating: 0, count: n)
         for i in 0..<n {
-            // A healed spot takes the surrounding colour as well as its brightness (lifting luma alone turned brown marks orange).
-            let wt = min(1, max(0, spot[i] * 1.5)) * q.spotGain
-            dL[i] -= D[i] * wt
-            dA[i] -= DA[i] * wt
-            dB[i] -= DB[i] * wt
+            let wt = min(1, max(0, spotMask[i] * 1.55))
+            spotL[i] = -D[i] * wt
+            spotA[i] = -DA[i] * wt
+            spotB[i] = -DB[i] * wt
         }
-        // 2. under-eyes: dark mid-scale shading lifted.
-        for j in q.underEyeBands { for i in 0..<n { dL[i] -= min(d[j][i], 0) * underEye[i] * q.underEyeGain } }
-        // 3. lines: dark ones, light ones in part.
-        for j in q.lineBands {
-            for i in 0..<n where lines[i] > 0 {
-                let z = d[j][i] / spread[j][i]
-                dL[i] -= d[j][i] * (smoothstep(q.lineZ[0], q.lineZ[1], -z) + q.lineLight * smoothstep(q.lineZ[0], q.lineZ[1], z))
-                    * lines[i] * q.lineGain
+
+        // 2. Skin Tone Even (luminance Dodge & Burn)
+        let evenFaceGain: [Float] = [0.06, 0.16, 0.14, 0.06, 0]
+        let evenBodyGain: [Float] = [0.03, 0.09, 0.08, 0.03, 0]
+        var evenL = [Float](repeating: 0, count: n)
+        for j in 0..<d.count {
+            let ef = evenFaceGain[j], eb = evenBodyGain[j]
+            if ef == 0 && eb == 0 { continue }
+            for i in 0..<n {
+                let calm = (1 - smoothstep(1.0, 2.3, abs(d[j][i] / spread[j][i]))) * inner[i]
+                evenL[i] -= d[j][i] * calm * (ef * isFace[i] + eb * (1 - isFace[i]))
             }
         }
 
-        // Only well inside the skin, and never past ±0.45 EV.
-        let core = gauss(minFilter(S, w, h, (max(3, Int(0.02 * fw)) | 1) / 2), w, h, 0.01 * fw)
-        let mapW = Int(fullW), mapH = Int(fullH)
-        var out = [Float](repeating: 0, count: mapW * mapH * 4)
-        let fullMask = resize(skin.data, skin.width, skin.height, mapW, mapH)
-        for i in 0..<(mapW * mapH) { out[i * 4] = fullMask[i] }
+        // 3. Skin Colour / Redness Even (dedicated CIE Lab a* / b* mid-frequency chromatic evening)
+        let aMid = blur.masked(A, 0.008 * fw)
+        let bMid = blur.masked(B, 0.008 * fw)
+        let bWide = blur.masked(B, 0.06 * fw)
+        let devA = sub(aMid, aWide)
+        let devB = sub(bMid, bWide)
+        let spDevA = blur.masked(mul(devA, devA), 0.1 * fw)
+        let spDevB = blur.masked(mul(devB, devB), 0.1 * fw)
+        var redA = [Float](repeating: 0, count: n)
+        var redB = [Float](repeating: 0, count: n)
         for i in 0..<n {
-            let o = ((y0 + i / w) * mapW + x0 + (i % w)) * 4
-            let c = min(1, max(0, core[i])) * keep[i]
-            if c <= 0 { continue }
-            let el = min(q.maxEv, max(-q.maxEv, dL[i] * c))
-            let ea = dA[i] * c, eb = dB[i] * c
+            let za = abs(devA[i]) / (sqrt(max(0, spDevA[i])) + 1.2)
+            let zb = abs(devB[i]) / (sqrt(max(0, spDevB[i])) + 1.2)
+            let calmA = (1 - smoothstep(3.2, 6.0, za)) * (0.35 + 0.65 * inner[i])
+            let calmB = (1 - smoothstep(2.6, 5.0, zb)) * (0.35 + 0.65 * inner[i])
+            let redBoost: Float = devA[i] > 0 ? 0.9 : 0.55
+            redA[i] = -devA[i] * calmA * redBoost
+            redB[i] = -devB[i] * calmB * 0.55
+        }
+
+        // 4. Under-Eyes (dark circle lift + cool-tint neutralization)
+        var underEyeL = [Float](repeating: 0, count: n)
+        var underEyeA = [Float](repeating: 0, count: n)
+        var underEyeB = [Float](repeating: 0, count: n)
+        for j in [2, 3, 4] {
+            for i in 0..<n where underEye[i] > 0 {
+                underEyeL[i] -= min(d[j][i], 0) * underEye[i] * 0.85
+            }
+        }
+        for i in 0..<n where underEye[i] > 0 {
+            if devB[i] < 0 { underEyeB[i] = -devB[i] * underEye[i] * 0.5 }
+            if devA[i] > 0 { underEyeA[i] = -devA[i] * underEye[i] * 0.35 }
+        }
+
+        // 5. Anatomical Lines & Wrinkles
+        var linesL = [Float](repeating: 0, count: n)
+        for j in [1, 2, 3] {
+            for i in 0..<n where lines[i] > 0 {
+                let z = d[j][i] / spread[j][i]
+                linesL[i] -= d[j][i] * (smoothstep(0.4, 2.6, -z) + 0.55 * smoothstep(0.4, 2.6, z)) * lines[i] * 0.85
+            }
+        }
+
+        // 6. Shine / Oily Hot-Spots
+        var shineL = [Float](repeating: 0, count: n)
+        var shineA = [Float](repeating: 0, count: n)
+        var shineB = [Float](repeating: 0, count: n)
+        let lWide = bl[4]
+        let lFine = bl[1]
+        for i in 0..<n {
+            let excessL = lFine[i] - lWide[i]
+            if excessL <= 0.14 { continue }
+            let chromaLocal = hypot(A[i], B[i])
+            let chromaSurround = hypot(aWide[i], bWide[i])
+            let desatRatio = chromaLocal / max(chromaSurround, 2.0)
+            let lGate = smoothstep(0.16, 0.55, excessL)
+            let cGate = 1 - smoothstep(0.65, 1.05, desatRatio)
+            let wt = lGate * (0.35 + 0.65 * cGate) * (0.4 + 0.6 * inner[i])
+            if wt <= 1e-3 { continue }
+            shineL[i] = -excessL * wt * 0.72
+            shineA[i] = (aWide[i] - A[i]) * wt * 0.55
+            shineB[i] = (bWide[i] - B[i]) * wt * 0.55
+        }
+
+        let fullMask = resize(skin.data, skin.width, skin.height, fullW, fullH)
+        return PortraitBasis(
+            mapW: fullW, mapH: fullH, x0: x0, y0: y0, w: w, h: h,
+            fullMask: fullMask, k: k, scene: scene, lin: lin, coreKeep: coreKeep,
+            spotL: spotL, spotA: spotA, spotB: spotB,
+            evenL: evenL, redA: redA, redB: redB,
+            underEyeL: underEyeL, underEyeA: underEyeA, underEyeB: underEyeB,
+            linesL: linesL, shineL: shineL, shineA: shineA, shineB: shineB
+        )
+    }
+
+    /**
+     * Stage 2: Fast synchronous composition (< 5 ms) of [basis] at modular [weights] into a GPU-ready [RetouchMap].
+     */
+    public static func compose(_ basis: PortraitBasis, weights: PortraitWeights) -> RetouchMap {
+        let mapW = basis.mapW, mapH = basis.mapH
+        var out = [Float](repeating: 0, count: mapW * mapH * 4)
+        for i in 0..<(mapW * mapH) { out[i * 4] = basis.fullMask[i] }
+
+        let wb = min(1.5, max(0, weights.blemishes / 100))
+        let we = min(1.5, max(0, weights.skinEven / 100))
+        let wr = min(1.5, max(0, weights.redness / 100))
+        let wu = min(1.5, max(0, weights.underEye / 100))
+        let wl = min(1.5, max(0, weights.lines / 100))
+        let ws = min(1.5, max(0, weights.shine / 100))
+        if wb == 0 && we == 0 && wr == 0 && wu == 0 && wl == 0 && ws == 0 {
+            return RetouchMap(width: mapW, height: mapH, data: out, strength: 100)
+        }
+
+        let maxEv: Float = 0.65
+        let n = basis.w * basis.h
+        let k = basis.k
+        for i in 0..<n {
+            let c = basis.coreKeep[i]
+            if c <= 1e-4 { continue }
+            let dL = wb * basis.spotL[i] + we * basis.evenL[i] + wu * basis.underEyeL[i]
+                + wl * basis.linesL[i] + ws * basis.shineL[i]
+            let dA = wb * basis.spotA[i] + wr * basis.redA[i] + wu * basis.underEyeA[i] + ws * basis.shineA[i]
+            let dB = wb * basis.spotB[i] + wr * basis.redB[i] + wu * basis.underEyeB[i] + ws * basis.shineB[i]
+            let el = min(maxEv, max(-maxEv, dL * c))
+            let ea = min(18, max(-18, dA * c))
+            let eb = min(18, max(-18, dB * c))
             if abs(el) < 1e-4 && abs(ea) < 1e-3 && abs(eb) < 1e-3 { continue }
+
             let gain = exp2(el)
-            let r0 = lin[i * 3], g0 = lin[i * 3 + 1], b0 = lin[i * 3 + 2]
+            let r0 = basis.lin[i * 3], g0 = basis.lin[i * 3 + 1], b0 = basis.lin[i * 3 + 2]
             let lab = toLab(r0 * gain, g0 * gain, b0 * gain)
             let (r1, g1, b1) = fromLab(lab.0, lab.1 + ea, lab.2 + eb)
-            // Back to scene Rec.2020: the original pixel times the change, through the sRGB -> Rec.2020 primaries.
             let dr = r1 - r0, dg = g1 - g0, db = b1 - b0
-            let R = scene[i * 3], G = scene[i * 3 + 1], Bc = scene[i * 3 + 2]
+            let R = basis.scene[i * 3], G = basis.scene[i * 3 + 1], Bc = basis.scene[i * 3 + 2]
             let nr = R + (0.6274 * dr + 0.3293 * dg + 0.0433 * db) / k
             let ng = G + (0.0691 * dr + 0.9195 * dg + 0.0114 * db) / k
             let nb = Bc + (0.0164 * dr + 0.088 * dg + 0.8956 * db) / k
+            let o = ((basis.y0 + i / basis.w) * mapW + basis.x0 + (i % basis.w)) * 4
             out[o + 1] = logRatio(nr, R)
             out[o + 2] = logRatio(ng, G)
             out[o + 3] = logRatio(nb, Bc)
         }
-        return RetouchMap(width: mapW, height: mapH, data: out, strength: strength)
+        return RetouchMap(width: mapW, height: mapH, data: out, strength: 100)
+    }
+
+    /** Convenience one-shot builder for modular [weights]. */
+    public static func buildMap(_ preview: PreviewImage, _ skin: SkinMask, weights: PortraitWeights) -> RetouchMap? {
+        guard weights.isActive, skin.hasSkin, let basis = analyze(preview, skin) else { return nil }
+        return compose(basis, weights: weights)
+    }
+
+    /** Legacy one-shot builder for a single master [strength] 1..100 (used by Auto & existing tests). */
+    public static func buildMap(_ preview: PreviewImage, _ skin: SkinMask, strength: Float) -> RetouchMap? {
+        let weights = PortraitWeights.fromMaster(strength)
+        guard weights.isActive, skin.hasSkin, let basis = analyze(preview, skin) else { return nil }
+        let m = compose(basis, weights: weights)
+        return RetouchMap(width: m.width, height: m.height, data: m.data, strength: strength)
     }
 
     /** log2(to / from), limited to ±1 EV; 0 where the pixel is (near) black. */
@@ -256,38 +426,130 @@ public enum PortraitRetouch {
         return min(1, max(-1, log2(max(to, from / 2) / from)))
     }
 
-    // MARK: - Face regions (work pixels)
+    // MARK: - Head-roll-aware face coordinate frames & anatomical regions (work pixels)
 
-    private static func underEyeMask(_ f: FaceShape, _ pt: (FaceShape.Point) -> (Float, Float), _ w: Int, _ h: Int,
-                                     _ fw: Float) -> [Float] {
+    private struct FaceFrame {
+        var rx: Float
+        var ry: Float
+        var dx: Float
+        var dy: Float
+        var fw: Float
+    }
+
+    private static func faceExtentPx(_ f: FaceShape, _ w: Float, _ h: Float) -> Float {
+        var span = f.width * w
+        if let rOut = f.lowerLidRight.first, let lOut = f.lowerLidLeft.first {
+            let eyeSpan = hypot((lOut.x - rOut.x) * w, (lOut.y - rOut.y) * h)
+            span = max(span, eyeSpan * 1.65)
+        }
+        return span
+    }
+
+    private static func faceFrame(_ f: FaceShape, _ pt: (FaceShape.Point) -> (Float, Float), _ fw: Float) -> FaceFrame {
+        let rOut = pt(f.lowerLidRight.first ?? f.glabella)
+        let lOut = pt(f.lowerLidLeft.first ?? f.glabella)
+        let ex = lOut.0 - rOut.0
+        let ey = lOut.1 - rOut.1
+        let eLen = hypot(ex, ey)
+        let rx: Float = eLen > 1e-3 ? ex / eLen : 1
+        let ry: Float = eLen > 1e-3 ? ey / eLen : 0
+        var dx = -ry
+        var dy = rx
+        let g = pt(f.glabella)
+        let mR = pt(f.marionetteRight), mL = pt(f.marionetteLeft)
+        let chinApprox = ((mR.0 + mL.0) * 0.5, (mR.1 + mL.1) * 0.5)
+        if (chinApprox.0 - g.0) * dx + (chinApprox.1 - g.1) * dy < 0 {
+            dx = -dx
+            dy = -dy
+        }
+        return FaceFrame(rx: rx, ry: ry, dx: dx, dy: dy, fw: fw)
+    }
+
+    private static func underEyeMaskRotated(_ f: FaceShape, _ pt: (FaceShape.Point) -> (Float, Float),
+                                            _ frame: FaceFrame, _ w: Int, _ h: Int) -> [Float] {
         var m = [Float](repeating: 0, count: w * h)
         let depth: Float = 0.11
-        for lid in [f.lowerLidRight, f.lowerLidLeft] {
+        let fw = frame.fw
+        for lid in [f.lowerLidRight, f.lowerLidLeft] where !lid.isEmpty {
             let pts = lid.map(pt)
             let cx = pts.reduce(0) { $0 + $1.0 } / Float(pts.count)
-            // From just under the lashes to a curve a little wider than the eye, ~0.14 fw down.
-            let top = pts.map { ($0.0, $0.1 + 0.035 * fw) }
-            let bottom = pts.map { (cx + ($0.0 - cx) * 1.15, $0.1 + (depth + 0.03) * fw) }.reversed()
+            let cy = pts.reduce(0) { $0 + $1.1 } / Float(pts.count)
+            let top = pts.map { ($0.0 + frame.dx * 0.032 * fw, $0.1 + frame.dy * 0.032 * fw) }
+            let bottom = pts.map {
+                (cx + ($0.0 - cx) * 1.15 + frame.dx * (depth + 0.03) * fw,
+                 cy + ($0.1 - cy) * 1.15 + frame.dy * (depth + 0.03) * fw)
+            }.reversed()
             fillPolygon(&m, w, h, top + bottom)
         }
         return gauss(m, w, h, 0.02 * fw)
     }
 
-    private static func linesMask(_ f: FaceShape, _ pt: (FaceShape.Point) -> (Float, Float), _ w: Int, _ h: Int,
-                                  _ fw: Float) -> [Float] {
+    private static func linesMaskRotated(_ f: FaceShape, _ pt: (FaceShape.Point) -> (Float, Float),
+                                         _ frame: FaceFrame, _ w: Int, _ h: Int) -> [Float] {
         var m = [Float](repeating: 0, count: w * h)
-        fillCircle(&m, w, h, pt(f.glabella), 0.09 * fw)  // glabella (frown lines)
-        fillCircle(&m, w, h, pt(f.forehead), 0.18 * fw)  // forehead
-        fillCircle(&m, w, h, pt(f.nasolabialRight), 0.07 * fw)  // nasolabial
-        fillCircle(&m, w, h, pt(f.nasolabialLeft), 0.07 * fw)
-        fillCircle(&m, w, h, pt(f.marionetteRight), 0.06 * fw)  // marionette
-        fillCircle(&m, w, h, pt(f.marionetteLeft), 0.06 * fw)
-        return gauss(m, w, h, 0.03 * fw)
+        let rx = frame.rx, ry = frame.ry, dx = frame.dx, dy = frame.dy, fw = frame.fw
+        // Glabella (between brows)
+        fillCircle(&m, w, h, pt(f.glabella), 0.075 * fw)
+        // Forehead: rotated horizontal capsule
+        let fh = pt(f.forehead)
+        fillCapsule(&m, w, h,
+                    (fh.0 - rx * 0.22 * fw, fh.1 - ry * 0.22 * fw),
+                    (fh.0 + rx * 0.22 * fw, fh.1 + ry * 0.22 * fw), 0.085 * fw)
+        // Nasolabial folds: anatomical angled capsules
+        let nR = pt(f.nasolabialRight), nL = pt(f.nasolabialLeft)
+        fillCapsule(&m, w, h,
+                    (nR.0 + rx * 0.02 * fw - dx * 0.045 * fw, nR.1 + ry * 0.02 * fw - dy * 0.045 * fw),
+                    (nR.0 - rx * 0.02 * fw + dx * 0.045 * fw, nR.1 - ry * 0.02 * fw + dy * 0.045 * fw), 0.048 * fw)
+        fillCapsule(&m, w, h,
+                    (nL.0 - rx * 0.02 * fw - dx * 0.045 * fw, nL.1 - ry * 0.02 * fw - dy * 0.045 * fw),
+                    (nL.0 + rx * 0.02 * fw + dx * 0.045 * fw, nL.1 + ry * 0.02 * fw + dy * 0.045 * fw), 0.048 * fw)
+        // Crow's feet: outer eye corners swept outward along ±right
+        if let rOutPt = f.lowerLidRight.first {
+            let rOut = pt(rOutPt)
+            fillCapsule(&m, w, h,
+                        (rOut.0 - rx * 0.03 * fw, rOut.1 - ry * 0.03 * fw),
+                        (rOut.0 - rx * 0.11 * fw, rOut.1 - ry * 0.11 * fw), 0.042 * fw)
+        }
+        if let lOutPt = f.lowerLidLeft.first {
+            let lOut = pt(lOutPt)
+            fillCapsule(&m, w, h,
+                        (lOut.0 + rx * 0.03 * fw, lOut.1 + ry * 0.03 * fw),
+                        (lOut.0 + rx * 0.11 * fw, lOut.1 + ry * 0.11 * fw), 0.042 * fw)
+        }
+        // Marionette lines: capsules oriented along face down
+        let mR = pt(f.marionetteRight), mL = pt(f.marionetteLeft)
+        fillCapsule(&m, w, h,
+                    (mR.0 - dx * 0.045 * fw, mR.1 - dy * 0.045 * fw),
+                    (mR.0 + dx * 0.045 * fw, mR.1 + dy * 0.045 * fw), 0.045 * fw)
+        fillCapsule(&m, w, h,
+                    (mL.0 - dx * 0.045 * fw, mL.1 - dy * 0.045 * fw),
+                    (mL.0 + dx * 0.045 * fw, mL.1 + dy * 0.045 * fw), 0.045 * fw)
+        return gauss(m, w, h, 0.026 * fw)
+    }
+
+    private static func fillCapsule(_ m: inout [Float], _ w: Int, _ h: Int,
+                                    _ a: (Float, Float), _ b: (Float, Float), _ r: Float) {
+        guard h > 0, w > 0 else { return }
+        let vx = b.0 - a.0, vy = b.1 - a.1
+        let len2 = vx * vx + vy * vy
+        let r2 = r * r
+        let x0 = max(0, Int((min(a.0, b.0) - r).rounded(.down)))
+        let x1 = min(w - 1, Int((max(a.0, b.0) + r).rounded(.up)))
+        let y0 = max(0, Int((min(a.1, b.1) - r).rounded(.down)))
+        let y1 = min(h - 1, Int((max(a.1, b.1) + r).rounded(.up)))
+        guard y0 <= y1, x0 <= x1 else { return }
+        for y in y0...y1 {
+            for x in x0...x1 {
+                let fx = Float(x), fy = Float(y)
+                let t = len2 > 1e-6 ? min(1, max(0, ((fx - a.0) * vx + (fy - a.1) * vy) / len2)) : 0
+                let ex = fx - (a.0 + t * vx), ey = fy - (a.1 + t * vy)
+                if ex * ex + ey * ey <= r2 { m[y * w + x] = 1 }
+            }
+        }
     }
 
     private static func fillCircle(_ m: inout [Float], _ w: Int, _ h: Int, _ c: (Float, Float), _ r: Float) {
-        let rr = Float(Int(r))
-        let r2 = rr * rr
+        let r2 = r * r
         guard h > 0, w > 0 else { return }
         let y0 = max(0, Int((c.1 - r).rounded(.down))), y1 = min(h - 1, Int((c.1 + r).rounded(.up)))
         let x0 = max(0, Int((c.0 - r).rounded(.down))), x1 = min(w - 1, Int((c.0 + r).rounded(.up)))

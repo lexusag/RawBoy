@@ -863,7 +863,7 @@ describe('Browser Send to Auto › As is (sidecarOnly)', () => {
       exposure: 0.75,
       cropLeft: 0.1,
       cropRight: 0.9,
-      healSpots: [{ id: 's1', x: 0.4, y: 0.5, radius: 0.012, source: [0.45, 0.5], feather: 75, path: [0.42, 0.51] }],
+      healSpots: [{ id: 's1', x: 0.4, y: 0.5, radius: 0.012, source: [0.45, 0.5], feather: 75, opacity: 100, mode: 'heal', path: [0.42, 0.51] }],
     });
     const developJson = encodeEdits(proEdits, defaults)!;
     const autoJson = encodeAuto({
@@ -947,7 +947,7 @@ describe('Auto presets keep brush edits', () => {
     s._state.photos = s._state.photos.map((p) => ({ ...p, analysis }));
     const [a, b, c] = store.state.photos;
 
-    const spot = { id: 'h1', x: 0.3, y: 0.4, radius: 0.01, source: null, feather: 80, path: [] as number[] };
+    const spot = { id: 'h1', x: 0.3, y: 0.4, radius: 0.01, source: null, feather: 80, opacity: 100, mode: 'heal' as const, path: [] as number[] };
     const brushLayer = { ...newBrushLayer('Face'), adjust: { ...NO_ADJUST, exposure: 0.5 }, strokes: [{ id: 's1', erase: false, auto: false, radius: 0.05, hardness: 50, flow: 100, points: [0.5, 0.5] }] };
     const oldGrad = { ...newLinearLayer('Old'), adjust: { ...NO_ADJUST, exposure: -0.5 } };
     const presetGrad = { ...newLinearLayer('Sky'), adjust: { ...NO_ADJUST, exposure: -1 } };

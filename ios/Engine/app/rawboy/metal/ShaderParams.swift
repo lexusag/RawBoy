@@ -212,7 +212,7 @@ public final class ShaderParams: @unchecked Sendable {
                             brushFor: (MaskLayer) -> BrushRaster? = { _ in nil },
                             film: FilmData? = nil, flareSource: PreviewImage? = nil,
                             bokehSource: PreviewImage? = nil, retouchMap: RetouchMap? = nil,
-                            depthMap: DepthMap? = nil) -> ShaderParams {
+                            depthMap: DepthMap? = nil, checkView: Int = 0) -> ShaderParams {
         let filmUsed = film.flatMap { $0.stock.id == p.film ? $0 : nil }
         let sourceWhite = WhiteBalance.xyFromTempTint(Double(asShot.temperature), Double(asShot.tint))
         let targetWhite = WhiteBalance.xyFromTempTint(Double(p.temperature), Double(p.tint))
@@ -253,7 +253,7 @@ public final class ShaderParams: @unchecked Sendable {
             displaySource: asShot.displaySource ? 1 : 0,
             layers: packLayers(p.masks, imageWidth: lens.width, imageHeight: lens.height, kelvin: p.temperature,
                                tint: p.tint, clarityReady: base != nil, viewId: maskView, brushFor: brushFor,
-                               retouchMapStrength: retouchMap?.strength ?? 0),
+                               retouchMapStrength: retouchMap?.strength ?? 0, checkView: checkView),
             leaks: LightLeaks.pack(p.leaks, imageWidth: lens.width, imageHeight: lens.height),
             filmLeaks: FilmLeaks.pack(p.filmLeaks, imageWidth: lens.width, imageHeight: lens.height),
             fx: LightEffects.pack(p.fx, imageWidth: lens.width, imageHeight: lens.height),
@@ -267,7 +267,7 @@ public final class ShaderParams: @unchecked Sendable {
             anamorphicTint: p.anamorphicColor.tintVec(ghosts: p.anamorphicGhosts),
             anamorphicLength: p.anamorphicColor.lengthVec, anamorphicBar: p.anamorphicColor.barVec,
             flareSource: flareSource, bokehSource: bokehSource, retouchMap: retouchMap,
-            skinFix: PortraitRetouch.skinFix(strength: p.portraitRetouch, map: retouchMap),
+            skinFix: PortraitRetouch.skinFix(params: p, map: retouchMap),
             lumaContrast: powf(2, p.lumaContrast / 100 * 0.7) - 1,
             monoFx: isMono(p) ? 1 : 0,
             depthMap: depthMap,
@@ -293,10 +293,17 @@ public final class ShaderParams: @unchecked Sendable {
     public static func packLayers(_ masks: [MaskLayer], imageWidth: Int, imageHeight: Int, kelvin: Float, tint: Float,
                                   clarityReady: Bool, viewId: String? = nil,
                                   brushFor: (MaskLayer) -> BrushRaster? = { _ in nil },
-                                  retouchMapStrength: Float = 0) -> LayerUniforms {
+                                  retouchMapStrength: Float = 0, checkView: Int = 0) -> LayerUniforms {
         let used = Array(masks.filter { $0.hasMask && (!$0.isIdentity || ($0.id == viewId && $0.enabled)) }
             .prefix(Masks.maxLayers))
-        if used.isEmpty { return .none }
+        if used.isEmpty {
+            if checkView < 0 {
+                var empty = LayerUniforms.none
+                empty.view = checkView
+                return empty
+            }
+            return .none
+        }
         let n = Masks.maxLayers
         var geom = [Float](repeating: 0, count: n * 4)
         var shape = [Float](repeating: 0, count: n * 4)
@@ -360,6 +367,7 @@ public final class ShaderParams: @unchecked Sendable {
             if l.id == viewId { view = i + 1 }
             if !l.strokes.isEmpty { brush[i] = brushFor(l) }
         }
+        if view == 0 && checkView < 0 { view = checkView }
         return LayerUniforms(count: used.count, geom: geom, shape: shape, tone: tone, color: color, whiteBalance: wbs,
                              view: view, brush: brush, form: form, blur: blur, retouch: retouch)
     }
@@ -385,8 +393,8 @@ public struct LayerUniforms: @unchecked Sendable {
     public let color: [Float]
     /** Masks.maxLayers column-major 3x3 matrices. */
     public let whiteBalance: [Float]
-    /** 0 = off, else the shown layer's packed index + 1. */
-    public let view: Int
+    /** 0 = off, >0 = shown layer's packed index + 1, <0 = retouch check view mode. */
+    public var view: Int
     /** Painted mask of each packed layer (nil = no strokes); slot i of the brush atlas. */
     public let brush: [BrushRaster?]
     /** Stripe only: bend curvature (1/px), taper -1..1, end feather (in half lengths), 0 (`uMaskForm`). */

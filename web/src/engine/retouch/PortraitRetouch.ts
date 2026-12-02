@@ -1,75 +1,128 @@
+import type { DevelopParams } from '../develop/DevelopParams';
 import type { PreviewImage } from '../gl/PreviewImage';
 import { halfToFloat } from '../util/half';
 import type { SkinMask } from './SkinMask';
 
 /**
- * Portrait retouch: a natural, high-end skin clean-up modelled on what Reblum's Natural preset does at 40 (measured on
- * the owner's before/after pairs, see the retouch plan). Four corrections, all on skin only and in sizes relative to
- * the face width fw, so they look the same on a headshot and a full-length portrait:
- *  1. spots: dark or red outliers about 0.25-1.2% of fw (spots, small marks, light bumps half) healed to their
- *     surroundings, in brightness and colour; moles (very dark, sharp) and tattoo ink (less red than skin) are kept;
- *  2. under-eyes: dark shading in the band below the lower lids (from the face landmarks) lifted part-way;
- *  3. lines: dark mid-scale lines in the frown, forehead, nasolabial and marionette areas softened;
- *  4. evening: a light reduction of mid-scale unevenness inside the skin, away from its outline, half on the body.
- * Fine texture under ~0.3% of fw (pores, grain) is never touched.
- *
- * The result is a map of per-channel gains (log2, linear Rec.2020) at about the session preview's size, packed with the
- * skin mask into the skin texture (MaskTexture) and multiplied into the image by the develop shader (`uSkinFix`), so
- * the preview, the 100% view and the export all get the same correction.
+ * Independent Portrait Retouch controls (each 0..100).
+ * Composed in real time (< 5 ms) from a single cached per-photo [PortraitBasis], with zero threshold snapping
+ * and zero extra GPU texture units (packed into unit 6 RGBA16F uSkinMask: R = skin mask, GBA = log2 RGB gains).
+ */
+export interface PortraitWeights {
+  /** Small dark/red/light skin blemishes (preserves micro-pores, sharp moles, and tattoo ink). */
+  blemishes: number;
+  /** Mid-scale luminance evening (Dodge & Burn), preserving pores and macro 3D facial form. */
+  skinEven: number;
+  /** Dedicated CIE Lab a* / b* chromatic evening: clears redness, magenta cheeks, and blotchy colour. */
+  redness: number;
+  /** Dark-circle softening + subtle cool-tint neutralization below the lower eyelids (head-roll aware). */
+  underEye: number;
+  /** Softening of anatomical lines (glabella, forehead, nasolabial, crow's feet, marionette; head-roll aware). */
+  lines: number;
+  /** Oily specular hot-spot reduction on forehead/nose/cheeks with surrounding skin chroma restoration. */
+  shine: number;
+}
+
+export const ZERO_RETOUCH_WEIGHTS: Readonly<PortraitWeights> = Object.freeze({
+  blemishes: 0,
+  skinEven: 0,
+  redness: 0,
+  underEye: 0,
+  lines: 0,
+  shine: 0,
+});
+
+export function retouchWeightsFromMaster(strength: number): PortraitWeights {
+  const s = Math.min(100, Math.max(0, strength));
+  return {
+    blemishes: s,
+    skinEven: s * 0.75,
+    redness: s * 0.55,
+    underEye: s * 0.75,
+    lines: s * 0.75,
+    shine: 0,
+  };
+}
+
+/** Effective modular weights from [p] (combines legacy/Auto master `portraitRetouch` with independent Pro sliders). */
+export function retouchWeightsOf(p: DevelopParams): PortraitWeights {
+  const m = Math.min(100, Math.max(0, p.portraitRetouch ?? 0));
+  const c = (v: number) => Math.min(100, Math.max(0, v));
+  return {
+    blemishes: c(m + (p.retouchBlemishes ?? 0)),
+    skinEven: c(m * 0.75 + (p.retouchSkinEven ?? 0)),
+    redness: c(m * 0.55 + (p.retouchRedness ?? 0)),
+    underEye: c(m * 0.75 + (p.retouchUnderEye ?? 0)),
+    lines: c(m * 0.75 + (p.retouchLines ?? 0)),
+    shine: c(p.retouchShine ?? 0),
+  };
+}
+
+export function anyRetouchWeight(w: PortraitWeights): boolean {
+  return w.blemishes > 0 || w.skinEven > 0 || w.redness > 0 || w.underEye > 0 || w.lines > 0 || w.shine > 0;
+}
+
+export function retouchWeightsKey(w: PortraitWeights): string {
+  return `${Math.round(w.blemishes)},${Math.round(w.skinEven)},${Math.round(w.redness)},${Math.round(w.underEye)},${Math.round(w.lines)},${Math.round(w.shine)}`;
+}
+
+/**
+ * Packed GPU retouch map uploaded into unit 6 (RGBA16F uSkinMask).
+ * r = skin mask, g/b/a = log2 linear Rec.2020 R/G/B gains.
  */
 export interface RetouchMap {
   width: number;
   height: number;
-  /** RGBA per pixel: r = the skin mask (as SkinMask.data, resampled), g, b, a = log2 gain of linear R, G, B. */
   data: Float32Array;
-  /** The Portrait retouch value (1..100) the map was made for; the shader scales it for others until it is redone. */
+  /** Effective reference strength (100 for composed modular maps; >0 for legacy skinFixOf scaling). */
   strength: number;
 }
 
-/** Tuned at strength 40 on the owner's Reblum Natural 40 pairs (proto/best.json). */
-const P40 = {
-  evenFace: [0.04, 0.08, 0.06, 0, 0],
-  evenBody: [0.02, 0.04, 0.03, 0, 0],
-  spotSigma: [0.0025, 0.012],
-  spotZ: [3.0, 5.0],
-  spotGain: 1.0,
-  spotLight: 0.5,
-  underEyeBands: [2, 3, 4],
-  underEyeGain: 0.6,
-  lineBands: [1, 2, 3],
-  lineZ: [0.5, 3.0],
-  lineGain: 0.7,
-  lineLight: 0.6,
-  mole: [0.5, 0.85],
-  ink: [3.0, 8.0],
-  maxEv: 0.45,
-};
+/**
+ * Cached per-photo multi-band portrait analysis. Built once per photo (off the main thread), then linearly
+ * composed via [composeRetouchMap] in < 5 ms whenever any Portrait slider moves.
+ */
+export interface PortraitBasis {
+  mapW: number;
+  mapH: number;
+  x0: number;
+  y0: number;
+  w: number;
+  h: number;
+  /** Full-map resized skin probability (mapW * mapH). */
+  fullMask: Float32Array;
+  /** Exposure normalization scale k used for Lab conversion. */
+  k: number;
+  /** Scene linear Rec.2020 RGB inside box (w * h * 3). */
+  scene: Float32Array;
+  /** Exposure-normalized linear sRGB inside box (w * h * 3). */
+  lin: Float32Array;
+  /** Skin interior core * mole/ink protection weight inside box (w * h). */
+  coreKeep: Float32Array;
+  // Orthogonal full-strength (100) deltas in (log2 L, Lab a*, Lab b*) inside the skin bounding box:
+  spotL: Float32Array;
+  spotA: Float32Array;
+  spotB: Float32Array;
+  evenL: Float32Array;
+  redA: Float32Array;
+  redB: Float32Array;
+  underEyeL: Float32Array;
+  underEyeA: Float32Array;
+  underEyeB: Float32Array;
+  linesL: Float32Array;
+  shineL: Float32Array;
+  shineA: Float32Array;
+  shineB: Float32Array;
+}
 
 /** Detail bands: band k lies between Gaussians of these sigmas (fractions of the face width). */
-const BANDS = [0.003, 0.006, 0.012, 0.024, 0.048, 0.09];
-/** Faces larger than this (work pixels) are retouched on a downscaled copy: the bands are relative anyway. */
-const MAX_FACE_PX = 600;
+const BANDS = [0.0025, 0.0055, 0.012, 0.024, 0.048, 0.09];
+/** Higher work resolution (1000 px per face vs old 600 px) keeps spots & fine details crisp at 100%. */
+const MAX_FACE_PX = 1000;
 
-// MediaPipe face mesh: lower lids (outer to inner corner) and the points the line areas hang on.
+// MediaPipe 478-point face mesh indices.
 const RIGHT_LOWER_LID = [33, 7, 163, 144, 145, 153, 154, 155, 133];
 const LEFT_LOWER_LID = [263, 249, 390, 373, 374, 380, 381, 382, 362];
-
-/** The slider at [strength] 1..100 (40 = the tuned Natural look): gains scale with it, thresholds loosen above 40. */
-function paramsAt(strength: number) {
-  const k = strength / 40;
-  const g = (x: number) => Math.min(0.95, x * k);
-  const shift = 0.5 * Math.log2(Math.max(k, 1e-3));
-  return {
-    ...P40,
-    evenFace: P40.evenFace.map(g),
-    evenBody: P40.evenBody.map(g),
-    spotGain: g(P40.spotGain),
-    underEyeGain: g(P40.underEyeGain),
-    lineGain: g(P40.lineGain),
-    spotZ: P40.spotZ.map((z) => Math.max(0.8, z - shift)),
-    lineZ: P40.lineZ.map((z) => Math.max(0.4, z - shift)),
-  };
-}
 
 const smoothstep = (a: number, b: number, x: number) => {
   const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
@@ -77,39 +130,32 @@ const smoothstep = (a: number, b: number, x: number) => {
 };
 
 /**
- * The retouch map for [preview] (the session preview, linear Rec.2020) with [skin] (SkinSegmenter's mask, faces and
- * landmarks) at Portrait retouch [strength] 1..100, or null when there's no face to size it by.
+ * Stage 1: Computes the cached orthogonal [PortraitBasis] for [preview] + [skin].
+ * Expensive multi-scale blurs run ONCE here; slider drags only call [composeRetouchMap].
  */
-export function buildRetouchMap(preview: PreviewImage, skin: SkinMask, strength: number): RetouchMap | null {
-  if (strength <= 0 || !skin.hasSkin) return null;
+export function analyzePortrait(preview: PreviewImage, skin: SkinMask): PortraitBasis | null {
+  if (!skin.hasSkin) return null;
   const faces = skin.faces ?? [];
   let fwPreview = 0;
   for (const f of faces) {
-    let lo = Infinity;
-    let hi = -Infinity;
-    for (let i = 0; i < f.length; i += 2) {
-      lo = Math.min(lo, f[i]);
-      hi = Math.max(hi, f[i]);
-    }
-    fwPreview = Math.max(fwPreview, (hi - lo) * preview.width);
+    fwPreview = Math.max(fwPreview, faceExtentPx(f, preview.width, preview.height));
   }
-  // No landmarks (a face seen side on, or only skin): the face-skin area's diameter stands in for the width.
   if (fwPreview <= 0) fwPreview = (skin.faceDiameterPx * preview.width) / preview.fullWidth;
   if (!(fwPreview > 8)) return null;
 
   const step = Math.max(1, Math.ceil(fwPreview / MAX_FACE_PX));
   const fw = fwPreview / step;
-  // Only the skin's bounding box (plus the widest blur's reach) is worked on: the rest of the map stays 0.
-  const box = skinBox(skin, preview.width / step, preview.height / step, 0.3 * fw);
+  const fullW = Math.floor(preview.width / step);
+  const fullH = Math.floor(preview.height / step);
+  const box = skinBox(skin, fullW, fullH, 0.3 * fw);
   if (!box) return null;
   const [x0, y0, w, h] = box;
   const n = w * h;
-  const q = paramsAt(strength);
 
-  // Scene pixels (Rec.2020) at the work size, and an sRGB-primaries linear copy at a skin-friendly exposure for Lab.
   const scene = new Float32Array(n * 3);
   downscale(preview, step, x0, y0, w, h, scene);
-  const mask = resizeRegion(skin.data, skin.width, skin.height, preview.width / step, preview.height / step, x0, y0, w, h);
+  const mask = resizeRegion(skin.data, skin.width, skin.height, fullW, fullH, x0, y0, w, h);
+
   let logSum = 0;
   let wSum = 0;
   for (let i = 0; i < n; i++) {
@@ -119,7 +165,7 @@ export function buildRetouchMap(preview: PreviewImage, skin: SkinMask, strength:
     wSum += m;
   }
   if (wSum < 16) return null;
-  // Skin at about sRGB 0.62, where the Lab thresholds were tuned (on developed JPEGs).
+
   const k = 0.35 / Math.exp(logSum / wSum);
   const lin = new Float32Array(n * 3);
   const L = new Float32Array(n);
@@ -153,49 +199,38 @@ export function buildRetouchMap(preview: PreviewImage, skin: SkinMask, strength:
     return sq.map((v) => Math.sqrt(Math.max(0, v)) + 0.012);
   });
 
-  const faceConf = skin.face ? resize(skin.face, skin.width, skin.height, w, h) : S;
+  const faceConf = skin.face ? resizeRegion(skin.face, skin.width, skin.height, fullW, fullH, x0, y0, w, h) : S;
   const isFace = gauss(faceConf, w, h, 0.02 * fw).map((v) => Math.min(1, Math.max(0, v)));
-  // Evening stays inside the skin, away from its outline (jaw, hairline), where shading is form.
   const solid = S.map((v) => (v > 0.5 ? 1 : 0));
-  const inner = gauss(minFilter(solid, w, h, Math.trunc((Math.trunc(0.08 * fw) | 1) / 2)), w, h, 0.03 * fw);
+  const inner = gauss(minFilter(solid, w, h, Math.trunc((Math.trunc(0.06 * fw) | 1) / 2)), w, h, 0.03 * fw);
 
+  // Per-face head-roll-aware anatomical masks (each face uses its own orientation and width!).
   const underEye = new Float32Array(n);
   const lines = new Float32Array(n);
-  const fullW = Math.floor(preview.width / step);
-  const fullH = Math.floor(preview.height / step);
   for (const f of faces) {
     const pt = (i: number): [number, number] => [f[i * 2] * fullW - x0, f[i * 2 + 1] * fullH - y0];
-    maxInto(underEye, underEyeMask(pt, w, h, fw));
-    maxInto(lines, linesMask(pt, w, h, fw));
+    const frame = faceFrameFromMesh(pt, faceExtentPx(f, fullW, fullH));
+    maxInto(underEye, underEyeMaskRotated(pt, frame, w, h));
+    maxInto(lines, linesMaskRotated(pt, frame, w, h));
   }
 
-  // Kept: tattoo ink (clearly less red than the skin around it) and moles (very dark, sharp).
+  // Protection mask: preserve sharp dark moles and non-skin-hue tattoo ink.
   const aWide = blur.masked(A, 0.06 * fw);
   const aFine = gauss(A, w, h, 0.004 * fw);
   const moleRaw = new Float32Array(n);
-  for (let i = 0; i < n; i++) moleRaw[i] = smoothstep(q.mole[0], q.mole[1], -(bl[0][i] - bl[2][i]));
+  for (let i = 0; i < n; i++) moleRaw[i] = smoothstep(0.5, 0.85, -(bl[0][i] - bl[2][i]));
   const mole = gauss(moleRaw, w, h, 0.006 * fw);
-  const keep = new Float32Array(n);
+  const core = gauss(minFilter(S, w, h, Math.trunc((Math.max(3, Math.trunc(0.018 * fw)) | 1) / 2)), w, h, 0.01 * fw);
+  const coreKeep = new Float32Array(n);
   for (let i = 0; i < n; i++) {
-    const ink = smoothstep(q.ink[0], q.ink[1], aWide[i] - aFine[i]);
-    keep[i] = (1 - ink) * (1 - Math.min(1, Math.max(0, mole[i] * 2)));
+    const ink = smoothstep(3.0, 8.0, aWide[i] - aFine[i]);
+    const keep = (1 - ink) * (1 - Math.min(1, Math.max(0, mole[i] * 2)));
+    coreKeep[i] = Math.min(1, Math.max(0, core[i])) * keep;
   }
 
-  const dL = new Float32Array(n);
-  const dA = new Float32Array(n);
-  const dB = new Float32Array(n);
-  // 4. evening: only small, texture-like deviations; edges (jaw, nose) keep their shape.
-  for (let j = 0; j < d.length; j++) {
-    const ef = q.evenFace[j];
-    const eb = q.evenBody[j];
-    if (ef === 0 && eb === 0) continue;
-    for (let i = 0; i < n; i++) {
-      const calm = (1 - smoothstep(1.0, 2.2, Math.abs(d[j][i] / spread[j][i]))) * inner[i];
-      dL[i] -= d[j][i] * calm * (ef * isFace[i] + eb * (1 - isFace[i]));
-    }
-  }
-  // 1. spots: dark, or red even if not dark (light ones by half), in one blob band.
-  const [s0, s1] = [q.spotSigma[0] * fw, q.spotSigma[1] * fw];
+  // 1. Blemishes / Spots basis (at reference full strength = 100)
+  const s0 = 0.0022 * fw;
+  const s1 = 0.0125 * fw;
   const D = sub(blur.masked(L, s0), blur.masked(L, s1));
   const DA = sub(blur.masked(A, s0), blur.masked(A, s1));
   const DB = sub(blur.masked(B, s0), blur.masked(B, s1));
@@ -205,49 +240,173 @@ export function buildRetouchMap(preview: PreviewImage, skin: SkinMask, strength:
   for (let i = 0; i < n; i++) {
     const z = D[i] / (Math.sqrt(Math.max(0, spD[i])) + 0.01);
     const zr = DA[i] / (Math.sqrt(Math.max(0, spA[i])) + 0.3);
-    wRaw[i] = Math.max(smoothstep(q.spotZ[0], q.spotZ[1], -z), smoothstep(q.spotZ[0], q.spotZ[1], zr)) + q.spotLight * smoothstep(q.spotZ[0], q.spotZ[1], z);
+    wRaw[i] =
+      Math.max(smoothstep(2.4, 4.4, -z), smoothstep(2.4, 4.4, zr)) + 0.5 * smoothstep(2.6, 4.6, z);
   }
-  const spot = gauss(wRaw, w, h, s0);
+  const spotMask = gauss(wRaw, w, h, s0);
+  const spotL = new Float32Array(n);
+  const spotA = new Float32Array(n);
+  const spotB = new Float32Array(n);
   for (let i = 0; i < n; i++) {
-    // A healed spot takes the surrounding colour as well as its brightness (lifting luma alone turned brown marks orange).
-    const wt = Math.min(1, Math.max(0, spot[i] * 1.5)) * q.spotGain;
-    dL[i] -= D[i] * wt;
-    dA[i] -= DA[i] * wt;
-    dB[i] -= DB[i] * wt;
+    const wt = Math.min(1, Math.max(0, spotMask[i] * 1.55));
+    spotL[i] = -D[i] * wt;
+    spotA[i] = -DA[i] * wt;
+    spotB[i] = -DB[i] * wt;
   }
-  // 2. under-eyes: dark mid-scale shading lifted.
-  for (const j of q.underEyeBands) for (let i = 0; i < n; i++) dL[i] -= Math.min(d[j][i], 0) * underEye[i] * q.underEyeGain;
-  // 3. lines: dark ones, light ones in part.
-  for (const j of q.lineBands) {
+
+  // 2. Skin Tone Even (luminance Dodge & Burn, preserving micro-pores & 3D contour form)
+  const evenFaceGain = [0.06, 0.16, 0.14, 0.06, 0];
+  const evenBodyGain = [0.03, 0.09, 0.08, 0.03, 0];
+  const evenL = new Float32Array(n);
+  for (let j = 0; j < d.length; j++) {
+    const ef = evenFaceGain[j];
+    const eb = evenBodyGain[j];
+    if (ef === 0 && eb === 0) continue;
     for (let i = 0; i < n; i++) {
-      if (lines[i] <= 0) continue;
-      const z = d[j][i] / spread[j][i];
-      dL[i] -= d[j][i] * (smoothstep(q.lineZ[0], q.lineZ[1], -z) + q.lineLight * smoothstep(q.lineZ[0], q.lineZ[1], z)) * lines[i] * q.lineGain;
+      const calm = (1 - smoothstep(1.0, 2.3, Math.abs(d[j][i] / spread[j][i]))) * inner[i];
+      evenL[i] -= d[j][i] * calm * (ef * isFace[i] + eb * (1 - isFace[i]));
     }
   }
 
-  // Only well inside the skin, and never past ±0.45 EV.
-  const core = gauss(minFilter(S, w, h, Math.trunc((Math.max(3, Math.trunc(0.02 * fw)) | 1) / 2)), w, h, 0.01 * fw);
-  const mapW = fullW;
-  const mapH = fullH;
-  const out = new Float32Array(mapW * mapH * 4);
-  const fullMask = resize(skin.data, skin.width, skin.height, mapW, mapH);
-  for (let i = 0; i < mapW * mapH; i++) out[i * 4] = fullMask[i];
+  // 3. Skin Colour / Redness Even (dedicated CIE Lab a* and b* mid-frequency chromatic evening!)
+  const aMid = blur.masked(A, 0.008 * fw);
+  const bMid = blur.masked(B, 0.008 * fw);
+  const bWide = blur.masked(B, 0.06 * fw);
+  const devA = sub(aMid, aWide);
+  const devB = sub(bMid, bWide);
+  const spDevA = blur.masked(mul(devA, devA), 0.1 * fw);
+  const spDevB = blur.masked(mul(devB, devB), 0.1 * fw);
+  const redA = new Float32Array(n);
+  const redB = new Float32Array(n);
   for (let i = 0; i < n; i++) {
-    const o = ((y0 + Math.trunc(i / w)) * mapW + x0 + (i % w)) * 4;
-    const c = Math.min(1, Math.max(0, core[i])) * keep[i];
-    if (c <= 0) continue;
-    const el = Math.min(q.maxEv, Math.max(-q.maxEv, dL[i] * c));
-    const ea = dA[i] * c;
-    const eb = dB[i] * c;
+    // Protect only very sharp chroma boundaries (e.g., blush/lip edge) while cleanly clearing localized red blotches.
+    const za = Math.abs(devA[i]) / (Math.sqrt(Math.max(0, spDevA[i])) + 1.2);
+    const zb = Math.abs(devB[i]) / (Math.sqrt(Math.max(0, spDevB[i])) + 1.2);
+    const calmA = (1 - smoothstep(3.2, 6.0, za)) * (0.35 + 0.65 * inner[i]);
+    const calmB = (1 - smoothstep(2.6, 5.0, zb)) * (0.35 + 0.65 * inner[i]);
+    // Extra priority on positive redness (devA > 0) which causes blotchy cheeks/nose.
+    const redBoost = devA[i] > 0 ? 0.9 : 0.55;
+    redA[i] = -devA[i] * calmA * redBoost;
+    redB[i] = -devB[i] * calmB * 0.55;
+  }
+
+  // 4. Under-Eyes (dark circle lift + subtle cool/blue-violet tint neutralization)
+  const underEyeL = new Float32Array(n);
+  const underEyeA = new Float32Array(n);
+  const underEyeB = new Float32Array(n);
+  for (const j of [2, 3, 4]) {
+    for (let i = 0; i < n; i++) {
+      if (underEye[i] <= 0) continue;
+      underEyeL[i] -= Math.min(d[j][i], 0) * underEye[i] * 0.85;
+    }
+  }
+  for (let i = 0; i < n; i++) {
+    if (underEye[i] <= 0) continue;
+    // Neutralize cool/purplish shadows under eyes (pull negative b* slightly warmer & excess magenta back to local skin).
+    if (devB[i] < 0) underEyeB[i] = -devB[i] * underEye[i] * 0.5;
+    if (devA[i] > 0) underEyeA[i] = -devA[i] * underEye[i] * 0.35;
+  }
+
+  // 5. Anatomical Lines & Wrinkles (head-roll rotated ribbons)
+  const linesL = new Float32Array(n);
+  for (const j of [1, 2, 3]) {
+    for (let i = 0; i < n; i++) {
+      if (lines[i] <= 0) continue;
+      const z = d[j][i] / spread[j][i];
+      linesL[i] -= d[j][i] * (smoothstep(0.4, 2.6, -z) + 0.55 * smoothstep(0.4, 2.6, z)) * lines[i] * 0.85;
+    }
+  }
+
+  // 6. Shine / Oily Hot-Spots (high local luminance + dropped chroma relative to surrounding skin)
+  const shineL = new Float32Array(n);
+  const shineA = new Float32Array(n);
+  const shineB = new Float32Array(n);
+  const lWide = bl[4]; // ~0.048 fw smooth skin tone
+  const lFine = bl[1]; // ~0.0055 fw preserves fine pores while capturing specular sheen
+  for (let i = 0; i < n; i++) {
+    const excessL = lFine[i] - lWide[i];
+    if (excessL <= 0.14) continue;
+    const chromaLocal = Math.hypot(A[i], B[i]);
+    const chromaSurround = Math.hypot(aWide[i], bWide[i]);
+    const desatRatio = chromaLocal / Math.max(chromaSurround, 2.0);
+    // Specular glare is both noticeably brighter than surrounding skin AND desaturated compared to skin chroma.
+    const lGate = smoothstep(0.16, 0.55, excessL);
+    const cGate = 1 - smoothstep(0.65, 1.05, desatRatio);
+    const wt = lGate * (0.35 + 0.65 * cGate) * (0.4 + 0.6 * inner[i]);
+    if (wt <= 1e-3) continue;
+    shineL[i] = -excessL * wt * 0.72;
+    // Restore underlying surrounding skin chroma so knocked-down glare never turns grey/muddy.
+    shineA[i] = (aWide[i] - A[i]) * wt * 0.55;
+    shineB[i] = (bWide[i] - B[i]) * wt * 0.55;
+  }
+
+  const fullMask = resize(skin.data, skin.width, skin.height, fullW, fullH);
+  return {
+    mapW: fullW,
+    mapH: fullH,
+    x0,
+    y0,
+    w,
+    h,
+    fullMask,
+    k,
+    scene,
+    lin,
+    coreKeep,
+    spotL,
+    spotA,
+    spotB,
+    evenL,
+    redA,
+    redB,
+    underEyeL,
+    underEyeA,
+    underEyeB,
+    linesL,
+    shineL,
+    shineA,
+    shineB,
+  };
+}
+
+/**
+ * Stage 2: Fast synchronous composition (< 5 ms) of [basis] at modular [weights] into a GPU-ready [RetouchMap].
+ */
+export function composeRetouchMap(basis: PortraitBasis, weights: PortraitWeights): RetouchMap {
+  const { mapW, mapH, x0, y0, w, h, fullMask, k, scene, lin, coreKeep } = basis;
+  const out = new Float32Array(mapW * mapH * 4);
+  for (let i = 0; i < mapW * mapH; i++) out[i * 4] = fullMask[i];
+
+  const wb = Math.min(1.5, Math.max(0, weights.blemishes / 100));
+  const we = Math.min(1.5, Math.max(0, weights.skinEven / 100));
+  const wr = Math.min(1.5, Math.max(0, weights.redness / 100));
+  const wu = Math.min(1.5, Math.max(0, weights.underEye / 100));
+  const wl = Math.min(1.5, Math.max(0, weights.lines / 100));
+  const ws = Math.min(1.5, Math.max(0, weights.shine / 100));
+  if (wb === 0 && we === 0 && wr === 0 && wu === 0 && wl === 0 && ws === 0) {
+    return { width: mapW, height: mapH, data: out, strength: 100 };
+  }
+
+  const maxEv = 0.65;
+  const n = w * h;
+  const { spotL, spotA, spotB, evenL, redA, redB, underEyeL, underEyeA, underEyeB, linesL, shineL, shineA, shineB } = basis;
+  for (let i = 0; i < n; i++) {
+    const c = coreKeep[i];
+    if (c <= 1e-4) continue;
+    const dL = wb * spotL[i] + we * evenL[i] + wu * underEyeL[i] + wl * linesL[i] + ws * shineL[i];
+    const dA = wb * spotA[i] + wr * redA[i] + wu * underEyeA[i] + ws * shineA[i];
+    const dB = wb * spotB[i] + wr * redB[i] + wu * underEyeB[i] + ws * shineB[i];
+    const el = Math.min(maxEv, Math.max(-maxEv, dL * c));
+    const ea = Math.min(18, Math.max(-18, dA * c));
+    const eb = Math.min(18, Math.max(-18, dB * c));
     if (Math.abs(el) < 1e-4 && Math.abs(ea) < 1e-3 && Math.abs(eb) < 1e-3) continue;
+
     const gain = 2 ** el;
     const r0 = lin[i * 3];
     const g0 = lin[i * 3 + 1];
     const b0 = lin[i * 3 + 2];
     const lab = toLab(r0 * gain, g0 * gain, b0 * gain);
     const [r1, g1, b1] = fromLab(lab[0], lab[1] + ea, lab[2] + eb);
-    // Back to scene Rec.2020: the original pixel times the change, through the sRGB -> Rec.2020 primaries.
     const dr = r1 - r0;
     const dg = g1 - g0;
     const db = b1 - b0;
@@ -257,11 +416,26 @@ export function buildRetouchMap(preview: PreviewImage, skin: SkinMask, strength:
     const nr = R + (0.6274 * dr + 0.3293 * dg + 0.0433 * db) / k;
     const ng = G + (0.0691 * dr + 0.9195 * dg + 0.0114 * db) / k;
     const nb = Bc + (0.0164 * dr + 0.088 * dg + 0.8956 * db) / k;
+    const o = ((y0 + Math.trunc(i / w)) * mapW + x0 + (i % w)) * 4;
     out[o + 1] = logRatio(nr, R);
     out[o + 2] = logRatio(ng, G);
     out[o + 3] = logRatio(nb, Bc);
   }
-  return { width: mapW, height: mapH, data: out, strength };
+  return { width: mapW, height: mapH, data: out, strength: 100 };
+}
+
+/**
+ * Convenience one-shot builder (used by Auto batch export and legacy callers/tests):
+ * accepts either a single master [strength] (0..100) or explicit [PortraitWeights].
+ */
+export function buildRetouchMap(preview: PreviewImage, skin: SkinMask, strengthOrWeights: number | PortraitWeights): RetouchMap | null {
+  const weights = typeof strengthOrWeights === 'number' ? retouchWeightsFromMaster(strengthOrWeights) : strengthOrWeights;
+  if (!anyRetouchWeight(weights) || !skin.hasSkin) return null;
+  const basis = analyzePortrait(preview, skin);
+  if (!basis) return null;
+  const map = composeRetouchMap(basis, weights);
+  if (typeof strengthOrWeights === 'number') map.strength = strengthOrWeights;
+  return map;
 }
 
 /** log2(to / from), limited to ±1 EV; 0 where the pixel is (near) black. */
@@ -270,37 +444,122 @@ function logRatio(to: number, from: number): number {
   return Math.min(1, Math.max(-1, Math.log2(Math.max(to, from / 2) / from)));
 }
 
-// ---- Face regions (work pixels) ----
+// ---- Head-roll-aware face coordinate frames & anatomical regions ----
 
-function underEyeMask(pt: (i: number) => [number, number], w: number, h: number, fw: number): Float32Array {
+interface FaceFrame {
+  rx: number;
+  ry: number;
+  dx: number;
+  dy: number;
+  fw: number;
+}
+
+/** True Euclidean face span in pixels (stays accurate even when a head is tilted 45°–90°). */
+function faceExtentPx(f: Float32Array, w: number, h: number): number {
+  if (f.length >= 478 * 2) {
+    // Cheekbone-to-cheekbone (234 <-> 454) gives roll-invariant face width; fallback to bbox extent for synthetic test meshes.
+    const dCheek = Math.hypot((f[454 * 2] - f[234 * 2]) * w, (f[454 * 2 + 1] - f[234 * 2 + 1]) * h);
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    for (let i = 0; i < f.length; i += 2) {
+      minX = Math.min(minX, f[i] * w);
+      maxX = Math.max(maxX, f[i] * w);
+      minY = Math.min(minY, f[i + 1] * h);
+      maxY = Math.max(maxY, f[i + 1] * h);
+    }
+    return Math.max(dCheek, maxX - minX, (maxY - minY) * 0.75);
+  }
+  return 0;
+}
+
+/** Builds an orthonormal (right, down) face basis in work pixels so masks follow tilted/rotated heads accurately. */
+function faceFrameFromMesh(pt: (i: number) => [number, number], fw: number): FaceFrame {
+  const rOuter = pt(33);
+  const lOuter = pt(263);
+  const ex = lOuter[0] - rOuter[0];
+  const ey = lOuter[1] - rOuter[1];
+  const eLen = Math.hypot(ex, ey);
+  const rx = eLen > 1e-3 ? ex / eLen : 1;
+  const ry = eLen > 1e-3 ? ey / eLen : 0;
+  // Perpendicular to eye line, oriented toward the chin (landmark 152 vs glabella 9).
+  let dx = -ry;
+  let dy = rx;
+  const glab = pt(9);
+  const chin = pt(152);
+  if ((chin[0] - glab[0]) * dx + (chin[1] - glab[1]) * dy < 0) {
+    dx = -dx;
+    dy = -dy;
+  }
+  return { rx, ry, dx, dy, fw };
+}
+
+function underEyeMaskRotated(pt: (i: number) => [number, number], frame: FaceFrame, w: number, h: number): Float32Array {
   const m = new Float32Array(w * h);
+  const { dx, dy, fw } = frame;
   const depth = 0.11;
   for (const lid of [RIGHT_LOWER_LID, LEFT_LOWER_LID]) {
     const pts = lid.map(pt);
     const cx = pts.reduce((s, p) => s + p[0], 0) / pts.length;
-    // From just under the lashes to a curve a little wider than the eye, ~0.14 fw down.
-    const top = pts.map(([x, y]): [number, number] => [x, y + 0.035 * fw]);
-    const bottom = pts.map(([x, y]): [number, number] => [cx + (x - cx) * 1.15, y + (depth + 0.03) * fw]).reverse();
+    const cy = pts.reduce((s, p) => s + p[1], 0) / pts.length;
+    const top = pts.map(([x, y]): [number, number] => [x + dx * 0.032 * fw, y + dy * 0.032 * fw]);
+    const bottom = pts
+      .map(([x, y]): [number, number] => [
+        cx + (x - cx) * 1.15 + dx * (depth + 0.03) * fw,
+        cy + (y - cy) * 1.15 + dy * (depth + 0.03) * fw,
+      ])
+      .reverse();
     fillPolygon(m, w, h, [...top, ...bottom]);
   }
   return gauss(m, w, h, 0.02 * fw);
 }
 
-function linesMask(pt: (i: number) => [number, number], w: number, h: number, fw: number): Float32Array {
+function linesMaskRotated(pt: (i: number) => [number, number], frame: FaceFrame, w: number, h: number): Float32Array {
   const m = new Float32Array(w * h);
+  const { rx, ry, dx, dy, fw } = frame;
   const mid = (a: number, b: number): [number, number] => [(pt(a)[0] + pt(b)[0]) / 2, (pt(a)[1] + pt(b)[1]) / 2];
   const toward = (a: number, b: number, t: number): [number, number] => [pt(a)[0] + (pt(b)[0] - pt(a)[0]) * t, pt(a)[1] + (pt(b)[1] - pt(a)[1]) * t];
-  fillCircle(m, w, h, mid(9, 8), 0.09 * fw); // glabella (frown lines)
-  fillCircle(m, w, h, toward(151, 9, -0.3), 0.18 * fw); // forehead
-  fillCircle(m, w, h, mid(205, 216), 0.07 * fw); // nasolabial
-  fillCircle(m, w, h, mid(425, 436), 0.07 * fw);
-  fillCircle(m, w, h, toward(57, 152, 0.35), 0.06 * fw); // marionette
-  fillCircle(m, w, h, toward(287, 152, 0.35), 0.06 * fw);
-  return gauss(m, w, h, 0.03 * fw);
+
+  // Glabella (between brows)
+  fillCircle(m, w, h, mid(9, 8), 0.075 * fw);
+  // Forehead: rotated horizontal capsule above brows (along face right vector, shifted upward along -down)
+  const fh = toward(151, 9, -0.25);
+  fillCapsule(m, w, h, [fh[0] - rx * 0.22 * fw, fh[1] - ry * 0.22 * fw], [fh[0] + rx * 0.22 * fw, fh[1] + ry * 0.22 * fw], 0.085 * fw);
+  // Nasolabial folds: anatomical capsules from nose wing to mouth corner
+  fillCapsule(m, w, h, pt(205), pt(216), 0.048 * fw);
+  fillCapsule(m, w, h, pt(425), pt(436), 0.048 * fw);
+  // Crow's feet: outer eye corners swept outward along ±rightVec
+  const rOut = pt(33);
+  const lOut = pt(263);
+  fillCapsule(m, w, h, [rOut[0] - rx * 0.03 * fw, rOut[1] - ry * 0.03 * fw], [rOut[0] - rx * 0.11 * fw, rOut[1] - ry * 0.11 * fw], 0.042 * fw);
+  fillCapsule(m, w, h, [lOut[0] + rx * 0.03 * fw, lOut[1] + ry * 0.03 * fw], [lOut[0] + rx * 0.11 * fw, lOut[1] + ry * 0.11 * fw], 0.042 * fw);
+  // Marionette lines: from mouth corners downward along face down vector
+  const mR = pt(57);
+  const mL = pt(287);
+  fillCapsule(m, w, h, [mR[0] + dx * 0.02 * fw, mR[1] + dy * 0.02 * fw], [mR[0] + dx * 0.11 * fw, mR[1] + dy * 0.11 * fw], 0.045 * fw);
+  fillCapsule(m, w, h, [mL[0] + dx * 0.02 * fw, mL[1] + dy * 0.02 * fw], [mL[0] + dx * 0.11 * fw, mL[1] + dy * 0.11 * fw], 0.045 * fw);
+  return gauss(m, w, h, 0.026 * fw);
+}
+
+function fillCapsule(m: Float32Array, w: number, h: number, [ax, ay]: [number, number], [bx, by]: [number, number], r: number) {
+  const vx = bx - ax;
+  const vy = by - ay;
+  const len2 = vx * vx + vy * vy;
+  const r2 = r * r;
+  const x0 = Math.max(0, Math.floor(Math.min(ax, bx) - r));
+  const x1 = Math.min(w - 1, Math.ceil(Math.max(ax, bx) + r));
+  const y0 = Math.max(0, Math.floor(Math.min(ay, by) - r));
+  const y1 = Math.min(h - 1, Math.ceil(Math.max(ay, by) + r));
+  for (let y = y0; y <= y1; y++) {
+    for (let x = x0; x <= x1; x++) {
+      const t = len2 > 1e-6 ? Math.min(1, Math.max(0, ((x - ax) * vx + (y - ay) * vy) / len2)) : 0;
+      const ex = x - (ax + t * vx);
+      const ey = y - (ay + t * vy);
+      if (ex * ex + ey * ey <= r2) m[y * w + x] = 1;
+    }
+  }
 }
 
 function fillCircle(m: Float32Array, w: number, h: number, [cx, cy]: [number, number], r: number) {
-  const r2 = Math.trunc(r) ** 2;
+  const r2 = r * r;
   for (let y = Math.max(0, Math.floor(cy - r)); y <= Math.min(h - 1, Math.ceil(cy + r)); y++) {
     for (let x = Math.max(0, Math.floor(cx - r)); x <= Math.min(w - 1, Math.ceil(cx + r)); x++) {
       if ((x - cx) ** 2 + (y - cy) ** 2 <= r2) m[y * w + x] = 1;
@@ -375,10 +634,6 @@ export function fromLab(l: number, a: number, bb: number): [number, number, numb
 
 // ---- Image helpers ----
 
-/**
- * The work region [x0, y0, w, h] (pixels of a [mapW] x [mapH] map): where [skin] has any skin, grown by [margin], or
- * null without skin.
- */
 function skinBox(skin: SkinMask, mapW: number, mapH: number, margin: number): [number, number, number, number] | null {
   let minX = Infinity;
   let minY = Infinity;
@@ -405,7 +660,6 @@ function skinBox(skin: SkinMask, mapW: number, mapH: number, margin: number): [n
   return x1 > x0 && y1 > y0 ? [x0, y0, x1 - x0, y1 - y0] : null;
 }
 
-/** The [x0, y0, w, h] part of [src] (sw x sh) resized bilinearly to [fullW] x [fullH]. */
 function resizeRegion(src: Float32Array, sw: number, sh: number, fullW: number, fullH: number, x0: number, y0: number, w: number, h: number): Float32Array {
   const out = new Float32Array(w * h);
   const W = Math.floor(fullW);
@@ -428,7 +682,6 @@ function resizeRegion(src: Float32Array, sw: number, sh: number, fullW: number, 
   return out;
 }
 
-/** [step] x [step] block averages of [image] from (x0, y0) of the downscaled grid into [out] (RGB floats, w x h). */
 function downscale(image: PreviewImage, step: number, x0: number, y0: number, w: number, h: number, out: Float32Array) {
   const px = image.pixels;
   const sw = image.width;
@@ -454,7 +707,6 @@ function downscale(image: PreviewImage, step: number, x0: number, y0: number, w:
   }
 }
 
-/** Bilinear resize of a single-channel map (pixel centres aligned). */
 export function resize(src: Float32Array, sw: number, sh: number, dw: number, dh: number): Float32Array {
   const out = new Float32Array(dw * dh);
   for (let y = 0; y < dh; y++) {
@@ -475,7 +727,6 @@ export function resize(src: Float32Array, sw: number, sh: number, dw: number, dh
   return out;
 }
 
-/** Gaussian blurs normalised by a weight map (skin only), caching the blurred weights per sigma. */
 class Blur {
   private readonly weights = new Map<number, Float32Array>();
 
@@ -493,14 +744,9 @@ class Blur {
   }
 }
 
-/**
- * Gaussian blur, edges clamped: an exact kernel for small sigmas, three box passes (each axis) for larger ones,
- * whose cost doesn't grow with the radius. Vertical passes run row by row (all columns at once) to stay in cache.
- */
 export function gauss(src: Float32Array, w: number, h: number, sigma: number): Float32Array {
   const s = Math.max(0.4, sigma);
   if (s >= 6 && w >= 32 && h >= 32) {
-    // Wide blurs at half size: the 2x2 averaging and the bilinear way back add about one full-size pixel of blur.
     const hw = Math.ceil(w / 2);
     const hh = Math.ceil(h / 2);
     return up2(gauss(down2(src, w, h), hw, hh, Math.sqrt(s * s - 1) / 2), hw, hh, w, h);
@@ -528,7 +774,6 @@ export function gauss(src: Float32Array, w: number, h: number, sigma: number): F
   return a;
 }
 
-/** 2x2 block means (a last odd row or column averages with itself). */
 function down2(src: Float32Array, w: number, h: number): Float32Array {
   const hw = Math.ceil(w / 2);
   const hh = Math.ceil(h / 2);
@@ -545,7 +790,6 @@ function down2(src: Float32Array, w: number, h: number): Float32Array {
   return out;
 }
 
-/** Bilinear 2x upsampling of [down2]'s grid back to w x h (pixel centres aligned, edges clamped). */
 function up2(half: Float32Array, hw: number, hh: number, w: number, h: number): Float32Array {
   const rows = new Float32Array(hh * w);
   for (let y = 0; y < hh; y++) {
@@ -568,7 +812,6 @@ function up2(half: Float32Array, hw: number, hh: number, w: number, h: number): 
   return out;
 }
 
-/** Widths of [n] box filters whose sum approximates a Gaussian of [sigma]. */
 function boxSizes(sigma: number, n: number): number[] {
   let wl = Math.floor(Math.sqrt((12 * sigma * sigma) / n + 1));
   if (wl % 2 === 0) wl--;
@@ -610,7 +853,6 @@ function convolveV(src: Float32Array, dst: Float32Array, w: number, h: number, k
   }
 }
 
-/** Running box mean of radius [r] along rows, edges clamped. */
 function boxH(src: Float32Array, dst: Float32Array, w: number, h: number, r: number) {
   const inv = 1 / (2 * r + 1);
   const last = w - 1;
@@ -627,7 +869,6 @@ function boxH(src: Float32Array, dst: Float32Array, w: number, h: number, r: num
   }
 }
 
-/** Running box mean of radius [r] down the columns, all columns at once ([acc]: w doubles of scratch). */
 function boxV(src: Float32Array, dst: Float32Array, w: number, h: number, r: number, acc: Float64Array) {
   const inv = 1 / (2 * r + 1);
   const last = h - 1;
@@ -647,7 +888,6 @@ function boxV(src: Float32Array, dst: Float32Array, w: number, h: number, r: num
   }
 }
 
-/** Grey erosion with a (2r+1)^2 square (separable running minimum; outside the image doesn't count). */
 export function minFilter(src: Float32Array, w: number, h: number, r: number): Float32Array {
   if (r <= 0) return new Float32Array(src);
   const tmp = new Float32Array(src.length);
@@ -657,7 +897,6 @@ export function minFilter(src: Float32Array, w: number, h: number, r: number): F
   return out;
 }
 
-/** van Herk / Gil-Werman running minimum along lines. */
 function minPass(src: Float32Array, dst: Float32Array, len: number, lines: number, r: number, step: number, lineStep: number) {
   const k = 2 * r + 1;
   const padded = len + 2 * r;
@@ -675,25 +914,23 @@ function minPass(src: Float32Array, dst: Float32Array, len: number, lines: numbe
       hh[s + k - 1] = v[s + k - 1];
       for (let i = s + k - 2; i >= s; i--) hh[i] = Math.min(hh[i + 1], v[i]);
     }
-    // Window [i, i + 2r] in padded coordinates = source pixels i - r .. i + r.
     for (let i = 0; i < len; i++) dst[o + i * step] = Math.min(hh[i], g[i + 2 * r]);
   }
 }
 
-// ---- Running it off the page's thread ----
+// ---- Running Stage 1 analysis off the page's thread ----
 
-/** One retouch worker; calls run one at a time there. */
 class RetouchWorker {
   private readonly worker = new Worker(new URL('../../worker/retouch.worker.ts', import.meta.url), { type: 'module' });
   private nextId = 1;
-  private readonly pending = new Map<number, { resolve: (m: RetouchMap | null) => void; reject: (e: Error) => void }>();
+  private readonly pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
 
   constructor() {
-    this.worker.onmessage = (ev: MessageEvent<{ id: number; map?: RetouchMap | null; error?: string }>) => {
+    this.worker.onmessage = (ev: MessageEvent<{ id: number; result?: unknown; error?: string }>) => {
       const p = this.pending.get(ev.data.id);
       if (!p) return;
       this.pending.delete(ev.data.id);
-      if (ev.data.error === undefined) p.resolve(ev.data.map ?? null);
+      if (ev.data.error === undefined) p.resolve(ev.data.result ?? null);
       else p.reject(new Error(ev.data.error));
     };
     this.worker.onerror = () => {
@@ -703,11 +940,19 @@ class RetouchWorker {
     };
   }
 
-  build(preview: PreviewImage, skin: SkinMask, strength: number): Promise<RetouchMap | null> {
+  analyze(preview: PreviewImage, skin: SkinMask): Promise<PortraitBasis | null> {
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
-      this.worker.postMessage({ id, preview, skin, strength });
+      this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject });
+      this.worker.postMessage({ op: 'analyze', id, preview, skin });
+    });
+  }
+
+  build(preview: PreviewImage, skin: SkinMask, weights: number | PortraitWeights): Promise<RetouchMap | null> {
+    const id = this.nextId++;
+    return new Promise((resolve, reject) => {
+      this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject });
+      this.worker.postMessage({ op: 'build', id, preview, skin, weights });
     });
   }
 }
@@ -715,21 +960,57 @@ class RetouchWorker {
 let worker: RetouchWorker | null = null;
 let broken = false;
 
-/** buildRetouchMap in a worker (about a second of CPU on a portrait), on this thread where workers can't run. */
-export function retouchMap(preview: PreviewImage, skin: SkinMask, strength: number): Promise<RetouchMap | null> {
+/** Computes [PortraitBasis] in the background worker (once per photo), so slider drags compose in < 5 ms. */
+export function portraitBasis(preview: PreviewImage, skin: SkinMask): Promise<PortraitBasis | null> {
   if (!broken && typeof Worker !== 'undefined') {
     try {
       worker ??= new RetouchWorker();
-      return worker.build(preview, skin, strength).catch(() => buildRetouchMap(preview, skin, strength));
+      return worker.analyze(preview, skin).catch(() => analyzePortrait(preview, skin));
     } catch {
       broken = true;
     }
   }
-  return Promise.resolve().then(() => buildRetouchMap(preview, skin, strength));
+  return Promise.resolve().then(() => analyzePortrait(preview, skin));
 }
 
-/** The shader's `uSkinFix` for Portrait retouch [strength] 0..100 with [map]: the map scaled until it is redone. */
+/** One-shot [buildRetouchMap] in the worker (used by Auto batch export). */
+export function retouchMap(preview: PreviewImage, skin: SkinMask, weights: number | PortraitWeights): Promise<RetouchMap | null> {
+  if (!broken && typeof Worker !== 'undefined') {
+    try {
+      worker ??= new RetouchWorker();
+      return worker.build(preview, skin, weights).catch(() => buildRetouchMap(preview, skin, weights));
+    } catch {
+      broken = true;
+    }
+  }
+  return Promise.resolve().then(() => buildRetouchMap(preview, skin, weights));
+}
+
+/** The shader's `uSkinFix` for legacy Portrait retouch [strength] 0..100 with [map]. */
 export function skinFixOf(strength: number, map: RetouchMap | null): number {
   if (!map || strength <= 0 || map.strength <= 0) return 0;
   return Math.min(2.5, strength / map.strength);
+}
+
+/** Whether any of Pro's modular Portrait retouch sliders is set (else only the master `portraitRetouch` counts). */
+export function hasModularRetouch(p: DevelopParams): boolean {
+  return (
+    (p.retouchBlemishes ?? 0) > 0 ||
+    (p.retouchSkinEven ?? 0) > 0 ||
+    (p.retouchRedness ?? 0) > 0 ||
+    (p.retouchUnderEye ?? 0) > 0 ||
+    (p.retouchLines ?? 0) > 0 ||
+    (p.retouchShine ?? 0) > 0
+  );
+}
+
+/**
+ * The shader's `uSkinFix` for [p] with [map]: 1.0 when modular weights are baked into [map]; with the master slider
+ * only, the map is made at max(master, strongest mask layer) (its `strength`) and the master scales it, as before.
+ */
+export function skinFixForParams(p: DevelopParams, map: RetouchMap | null): number {
+  if (!map || map.strength <= 0) return 0;
+  if (!anyRetouchWeight(retouchWeightsOf(p))) return 0;
+  if (hasModularRetouch(p)) return 1.0;
+  return Math.min(2.5, (p.portraitRetouch ?? 0) / map.strength);
 }

@@ -1,16 +1,27 @@
 import Foundation
 
+/** How a healing/retouch stroke repairs pixels inside its mask (mirrors web's HealMode). */
+public enum HealMode: String, Equatable, Sendable, CaseIterable {
+    /** Seamless Poisson cloning in log-RGB: preserves donor texture and local shading while matching boundary tone. */
+    case heal
+    /** Direct feathered linear-RGB copy from source: edge-safe near eyelids, jawlines, collars, horizons. */
+    case clone
+    /** High-pass donor texture + harmonic smooth tone fill: best for isolated blemishes on uniform skin. */
+    case spot
+
+    var nativeCode: Float {
+        switch self {
+        case .heal: return 0
+        case .clone: return 1
+        case .spot: return 2
+        }
+    }
+}
+
 /**
- * Healing brush (Pro, Desktop): strokes painted over dust, blemishes and small objects. Port of web's HealSpots.ts; the
- * edits JSON is the same. A click is a disk on the photo, a drag a stroke of such disks along a path (`path`: the
- * points after the first, flat x, y pairs). A disk's centre (x, y) is in fractions of the decoded image (display
- * orientation, before crop and lens, like masks), radius a fraction of its long side. It is healed in the
- * full-resolution image (`RawImage.healBlemishes`) by seamless cloning: inside the disk the picture takes the detail of
- * a source area and the tone of its surroundings.
- *
- * `source`: where the texture comes from (image fractions, the stroke's first point; the rest of the stroke keeps the
- * same offset, clone-stamp style), nil to let the engine pick the cleanest same-size area nearby for each disk.
- * `feather` 0..100 only sets how much of the old picture stays near the edge.
+ * Healing / clone brush (Pro, Desktop): strokes painted over dust, blemishes, stray hairs and unwanted objects.
+ * Port of web's HealSpots.ts; the edits JSON is identical. A click is a disk, a drag a continuous polyline capsule
+ * solved as a single unified domain in full-resolution linear Rec.2020 pixels (engine/src/main/cpp/blemish.cpp).
  *
  * Spots belong to one photo's content: they reset for each new photo and presets don't keep them (edits sidecars do).
  */
@@ -21,30 +32,37 @@ public struct HealSpot: Equatable, Sendable, Identifiable {
     public var radius: Float
     public var source: [Float]?
     public var feather: Float
+    public var opacity: Float
+    public var mode: HealMode
     public var path: [Float]
 
     public init(id: String = Masks.newId(), x: Float, y: Float, radius: Float, source: [Float]? = nil,
-                feather: Float = HealSpots.defaultFeather, path: [Float] = []) {
+                feather: Float = HealSpots.defaultFeather, opacity: Float = HealSpots.defaultOpacity,
+                mode: HealMode = HealSpots.defaultMode, path: [Float] = []) {
         self.id = id
         self.x = x
         self.y = y
         self.radius = radius
         self.source = source
         self.feather = feather
+        self.opacity = opacity
+        self.mode = mode
         self.path = path
     }
 }
 
 public enum HealSpots {
-    /** Strokes per photo: every one is healed again whenever the list changes. */
-    public static let maxSpots = 64
-    /** Points per stroke (a longer drag stops adding), and disks per photo's healing (the spacing widens past it). */
+    /** Maximum retouch strokes per photo (incremental healing keeps large counts fast). */
+    public static let maxSpots = 512
+    /** Points per stroke (a longer drag stops adding). */
     public static let maxPoints = 1500
     static let maxDabs = 3000
     /** The brush radius range, fractions of the image's long side (the engine floors a disk at 2 px). */
     public static let radiusMin: Float = 0.0004
-    public static let radiusMax: Float = 0.03
-    public static let defaultFeather: Float = 80
+    public static let radiusMax: Float = 0.05
+    public static let defaultFeather: Float = 75
+    public static let defaultOpacity: Float = 100
+    public static let defaultMode: HealMode = .heal
 
     /** Brush size slider 0..100 <-> radius, exponential so small spots are easy to set. */
     public static func sizeValue(_ r: Float) -> Float {
@@ -59,7 +77,8 @@ public enum HealSpots {
         spots.map { s in
             ["x": Masks.num(s.x), "y": Masks.num(s.y), "radius": Masks.num(s.radius),
              "source": s.source.map { $0.map { Masks.num($0) } as Any } ?? NSNull(),
-             "feather": Masks.num(s.feather), "path": s.path.map { Masks.num($0) }]
+             "feather": Masks.num(s.feather), "opacity": Masks.num(s.opacity), "mode": s.mode.rawValue,
+             "path": s.path.map { Masks.num($0) }]
         }
     }
 
@@ -83,9 +102,11 @@ public enum HealSpots {
                 path = p.prefix(maxPoints * 2).map { number($0)?.clamped(0, 1) ?? 0 }
                 path = Array(path.prefix(p.count / 2 * 2))
             }
+            let mode = (o["mode"] as? String).flatMap(HealMode.init(rawValue:)) ?? defaultMode
             out.append(HealSpot(x: x.clamped(0, 1), y: y.clamped(0, 1), radius: r.clamped(radiusMin, radiusMax),
                                 source: source, feather: number(o["feather"])?.clamped(0, 100) ?? defaultFeather,
-                                path: path))
+                                opacity: number(o["opacity"])?.clamped(0, 100) ?? defaultOpacity,
+                                mode: mode, path: path))
             if out.count >= maxSpots { break }
         }
         return out
@@ -94,10 +115,36 @@ public enum HealSpots {
     // MARK: - What the engine heals
 
     /**
-     * The disks the engine heals for [spots], in order: (x, y, radius, srcX, srcY, feather) per disk in full-resolution
-     * pixels of an image [width] x [height]; srcX is -1 without a source. A stroke is cut into disks a third of a
-     * radius apart (wider on very long ones), each with the stroke's source offset.
+     * Packs unified polyline strokes for rawboy::syncHealing / rawboy::unpackPolyStrokes:
+     *   per stroke: [pointCount, radiusPx, hasSource(1/0), srcX, srcY, feather01, opacity01, modeCode, x0, y0, ...]
      */
+    public static func packStrokes(_ spots: [HealSpot], width: Int, height: Int) -> [Float] {
+        let w = Float(width), h = Float(height), long = max(w, h)
+        var out: [Float] = []
+        out.reserveCapacity(spots.reduce(0) { $0 + 10 + ($1.path.count / 2) * 2 })
+        for s in spots {
+            let extraPts = s.path.count / 2
+            out.append(Float(1 + extraPts))
+            out.append(max(2, s.radius * long))
+            out.append(s.source != nil ? 1 : 0)
+            out.append(s.source.map { $0[0] * w } ?? 0)
+            out.append(s.source.map { $0[1] * h } ?? 0)
+            out.append(s.feather.clamped(0, 100) / 100)
+            out.append(s.opacity.clamped(0, 100) / 100)
+            out.append(s.mode.nativeCode)
+            out.append(s.x * w)
+            out.append(s.y * h)
+            var i = 0
+            while i + 1 < extraPts * 2 {
+                out.append(s.path[i] * w)
+                out.append(s.path[i + 1] * h)
+                i += 2
+            }
+        }
+        return out
+    }
+
+    /** Legacy disk-list packer (kept for tests / compatibility). */
     public static func strokes(_ spots: [HealSpot], width: Int, height: Int) -> [Float] {
         let w = Double(width), h = Double(height), long = max(w, h)
         let polylines: [[(Double, Double)]] = spots.map { s in
@@ -133,7 +180,7 @@ public enum HealSpots {
                         s.feather / 100]
             }
             dab(pts[0].0, pts[0].1)
-            var toNext = step  // distance along the path to the next disk
+            var toNext = step
             for k in 1..<max(pts.count, 1) {
                 let (x0, y0) = pts[k - 1]
                 let len = hypot(pts[k].0 - x0, pts[k].1 - y0)
@@ -144,7 +191,6 @@ public enum HealSpots {
                 }
                 toNext = d - len
             }
-            // The stroke's end gets a disk too.
             if pts.count > 1 { dab(pts[pts.count - 1].0, pts[pts.count - 1].1) }
         }
         return out
@@ -156,7 +202,7 @@ public enum HealSpots {
         return spots.map { s in
             let src = s.source.map { "\(f($0[0], 5)),\(f($0[1], 5))" } ?? "-"
             let path = s.path.isEmpty ? "" : ",\(s.path.count):\(s.path.map { f($0, 4) }.joined(separator: " "))"
-            return "\(f(s.x, 5)),\(f(s.y, 5)),\(f(s.radius, 5)),\(src),\(Int(s.feather.rounded()))" + path
+            return "\(s.mode.rawValue.prefix(1)):\(f(s.x, 5)),\(f(s.y, 5)),\(f(s.radius, 5)),\(src),\(Int(s.feather.rounded())),\(Int(s.opacity.rounded()))" + path
         }.joined(separator: ";")
     }
 }

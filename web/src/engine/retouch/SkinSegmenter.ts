@@ -3,6 +3,7 @@ import { FaceLandmarker, FilesetResolver, ImageSegmenter } from '@mediapipe/task
 type WasmFileset = Awaited<ReturnType<typeof FilesetResolver.forVisionTasks>>;
 import type { PreviewImage } from '../gl/PreviewImage';
 import { toDisplayImage } from './DisplayImage';
+import { refineFacesWithParser } from './FaceParser';
 import type { SkinMask } from './SkinMask';
 
 /**
@@ -136,11 +137,9 @@ async function segment(image: PreviewImage, fullWidth: number, fullHeight: numbe
   const t0 = performance.now();
   const w = image.width;
   const h = image.height;
-  const { bitmap, gray } = toDisplayImage(image);
+  const { bitmap } = toDisplayImage(image);
 
   const skin = new Float32Array(w * h);
-  let faceArea = 0;
-  let skinArea = 0;
   const result = (await getSegmenter()).segment(bitmap);
   const masks = result.confidenceMasks;
   if (!masks) return empty(w, h);
@@ -155,20 +154,35 @@ async function segment(image: PreviewImage, fullWidth: number, fullHeight: numbe
   result.close();
   for (let i = 0; i < skin.length; i++) {
     skin[i] = Math.min(1, Math.max(0, face[i] + body[i]));
-    // Count only confident face pixels: summed, the model's faint confidence everywhere else adds up to a "face" of
-    // about 2% of every frame.
-    if (face[i] > 0.5) faceArea++;
-    skinArea += skin[i];
   }
   const tSeg = performance.now();
-  // Snap the low-resolution mask to edges in the photo (hairline, brows, jaw).
-  const refined = guidedFilter(gray, skin, w, h, 3, 1e-3);
+
+  // Detect face landmarks first so optional 512x512 per-face parsing can crop every face accurately.
+  const { faces, keep } = await detectFacialFeatures(bitmap, w, h);
+  const tLandmarks = performance.now();
+
+  // Optional high-res 512x512 CelebAMask-HQ semantic face parser (hairlines, glasses, beards, lips).
+  const parsed = await refineFacesWithParser(bitmap, faces, face, skin, assetUrl);
+  const tParse = performance.now();
+
+  // 3-channel RGB colour guided filter (He et al.): snaps mask boundaries to colour edges (hair, collars, glasses).
+  const refined = guidedFilterColor(bitmap.data, skin, w, h, 4, 1e-3);
+  if (keep) {
+    for (let i = 0; i < refined.length; i++) refined[i] *= keep[i];
+  }
   const tGuided = performance.now();
 
-  // Cut eyes, brows, lips and nostrils out of the mask: the segmentation model labels them face skin, but they
-  // must not be smoothed or healed.
-  const faces = await excludeFacialFeatures(bitmap, refined, w, h);
-  console.debug(`skin: segmentation ${Math.round(tSeg - t0)} ms, guided filter ${Math.round(tGuided - tSeg)} ms, landmarks ${Math.round(performance.now() - tGuided)} ms`);
+  let faceArea = 0;
+  let skinArea = 0;
+  for (let i = 0; i < refined.length; i++) {
+    if (face[i] > 0.5) faceArea++;
+    skinArea += refined[i];
+  }
+  console.debug(
+    `skin: seg ${Math.round(tSeg - t0)} ms, landmarks ${Math.round(tLandmarks - tSeg)} ms, ` +
+      `faceParser(${parsed ? 'on' : 'fallback'}) ${Math.round(tParse - tLandmarks)} ms, ` +
+      `colorGuided ${Math.round(tGuided - tParse)} ms`,
+  );
 
   // Smoothing scale from the face size: ~1.2% of the face diameter.
   const scale = fullWidth / w;
@@ -179,13 +193,17 @@ async function segment(image: PreviewImage, fullWidth: number, fullHeight: numbe
 }
 
 /**
- * Zeroes the mask inside each facial feature (polygon grown around its centre), with a soft edge. Returns the faces'
- * landmarks (x, y pairs, fractions of the image) for Portrait retouch.
+ * Detects face landmarks and builds a soft feature-exclusion mask protecting eyes, brows, lips, and nostrils.
+ * Returns the faces' landmarks (x, y pairs, fractions of the image) for Portrait retouch and per-face parsing.
  */
-async function excludeFacialFeatures(image: ImageData, mask: Float32Array, w: number, h: number): Promise<Float32Array[]> {
+async function detectFacialFeatures(
+  image: ImageData,
+  w: number,
+  h: number,
+): Promise<{ faces: Float32Array[]; keep: Float32Array | null }> {
   const faces = (await getLandmarker()).detect(image).faceLandmarks;
   console.debug(`Face landmarker: ${faces.length} face(s); protecting eyes, brows, lips, nostrils`);
-  if (faces.length === 0) return [];
+  if (faces.length === 0) return { faces: [], keep: null };
   const keep = new Float32Array(w * h).fill(1);
   for (const face of faces) {
     for (const [indices, grow] of FEATURES) {
@@ -201,9 +219,10 @@ async function excludeFacialFeatures(image: ImageData, mask: Float32Array, w: nu
     }
   }
   // Soften the cut so smoothing fades out instead of stopping at a hard line.
-  const soft = box(keep, w, h, 1);
-  for (let i = 0; i < mask.length; i++) mask[i] *= soft[i];
-  return faces.map((face) => Float32Array.from(face.flatMap((p) => [p.x, p.y])));
+  return {
+    faces: faces.map((face) => Float32Array.from(face.flatMap((p) => [p.x, p.y]))),
+    keep: box(keep, w, h, 1),
+  };
 }
 
 /** Sets [keep] to 0 inside the convex hull of the points (monotone chain hull). */
@@ -269,30 +288,112 @@ function resize(src: Float32Array, sw: number, sh: number, dw: number, dh: numbe
   return out;
 }
 
-/** Guided filter (He et al.): edge-preserving refinement of [p] using guide [g]. */
-function guidedFilter(g: Float32Array, p: Float32Array, w: number, h: number, radius: number, eps: number): Float32Array {
-  const n = g.length;
-  const gp = new Float32Array(n);
-  const gg = new Float32Array(n);
-  for (let i = 0; i < n; i++) {
-    gp[i] = g[i] * p[i];
-    gg[i] = g[i] * g[i];
-  }
-  const meanG = box(g, w, h, radius);
-  const meanP = box(p, w, h, radius);
-  const corrGP = box(gp, w, h, radius);
-  const corrGG = box(gg, w, h, radius);
-  const a = new Float32Array(n);
+/**
+ * 3-channel RGB colour guided filter (He et al. 2013): refines mask [p] using RGBA8 colour guide [rgba].
+ * Solves the 3x3 symmetric positive-definite covariance system (Sigma + eps*I) a = cov(I, p) per pixel so
+ * isoluminant colour boundaries (hairlines, red clothing, dark glasses rims, beards) stay razor-sharp.
+ */
+export function guidedFilterColor(
+  rgba: Uint8ClampedArray,
+  p: Float32Array,
+  w: number,
+  h: number,
+  radius: number,
+  eps: number,
+): Float32Array {
+  const n = w * h;
+  const r = new Float32Array(n);
+  const g = new Float32Array(n);
   const b = new Float32Array(n);
+  const rp = new Float32Array(n);
+  const gp = new Float32Array(n);
+  const bp = new Float32Array(n);
+  const rr = new Float32Array(n);
+  const rg = new Float32Array(n);
+  const rb = new Float32Array(n);
+  const gg = new Float32Array(n);
+  const gb = new Float32Array(n);
+  const bb = new Float32Array(n);
+
   for (let i = 0; i < n; i++) {
-    const variance = corrGG[i] - meanG[i] * meanG[i];
-    a[i] = (corrGP[i] - meanG[i] * meanP[i]) / (variance + eps);
-    b[i] = meanP[i] - a[i] * meanG[i];
+    const rv = rgba[i * 4] / 255;
+    const gv = rgba[i * 4 + 1] / 255;
+    const bv = rgba[i * 4 + 2] / 255;
+    const pv = p[i];
+    r[i] = rv;
+    g[i] = gv;
+    b[i] = bv;
+    rp[i] = rv * pv;
+    gp[i] = gv * pv;
+    bp[i] = bv * pv;
+    rr[i] = rv * rv;
+    rg[i] = rv * gv;
+    rb[i] = rv * bv;
+    gg[i] = gv * gv;
+    gb[i] = gv * bv;
+    bb[i] = bv * bv;
   }
-  const meanA = box(a, w, h, radius);
-  const meanB = box(b, w, h, radius);
+
+  const mR = box(r, w, h, radius);
+  const mG = box(g, w, h, radius);
+  const mB = box(b, w, h, radius);
+  const mP = box(p, w, h, radius);
+  const mRP = box(rp, w, h, radius);
+  const mGP = box(gp, w, h, radius);
+  const mBP = box(bp, w, h, radius);
+  const mRR = box(rr, w, h, radius);
+  const mRG = box(rg, w, h, radius);
+  const mRB = box(rb, w, h, radius);
+  const mGG = box(gg, w, h, radius);
+  const mGB = box(gb, w, h, radius);
+  const mBB = box(bb, w, h, radius);
+
+  const aR = new Float32Array(n);
+  const aG = new Float32Array(n);
+  const aB = new Float32Array(n);
+  const bias = new Float32Array(n);
+
+  for (let i = 0; i < n; i++) {
+    const mr = mR[i], mg = mG[i], mb = mB[i], mp = mP[i];
+    const sRR = mRR[i] - mr * mr + eps;
+    const sRG = mRG[i] - mr * mg;
+    const sRB = mRB[i] - mr * mb;
+    const sGG = mGG[i] - mg * mg + eps;
+    const sGB = mGB[i] - mg * mb;
+    const sBB = mBB[i] - mb * mb + eps;
+
+    // Adjugate of symmetric 3x3 matrix Sigma + eps*I
+    const c00 = sGG * sBB - sGB * sGB;
+    const c01 = sRB * sGB - sRG * sBB;
+    const c02 = sRG * sGB - sRB * sGG;
+    const c11 = sRR * sBB - sRB * sRB;
+    const c12 = sRG * sRB - sRR * sGB;
+    const c22 = sRR * sGG - sRG * sRG;
+    const det = sRR * c00 + sRG * c01 + sRB * c02;
+    const invDet = det > 1e-12 ? 1 / det : 0;
+
+    const covR = mRP[i] - mr * mp;
+    const covG = mGP[i] - mg * mp;
+    const covB = mBP[i] - mb * mp;
+
+    const ar = (c00 * covR + c01 * covG + c02 * covB) * invDet;
+    const ag = (c01 * covR + c11 * covG + c12 * covB) * invDet;
+    const ab = (c02 * covR + c12 * covG + c22 * covB) * invDet;
+    aR[i] = ar;
+    aG[i] = ag;
+    aB[i] = ab;
+    bias[i] = mp - ar * mr - ag * mg - ab * mb;
+  }
+
+  const maR = box(aR, w, h, radius);
+  const maG = box(aG, w, h, radius);
+  const maB = box(aB, w, h, radius);
+  const mBias = box(bias, w, h, radius);
+
   const out = new Float32Array(n);
-  for (let i = 0; i < n; i++) out[i] = Math.min(1, Math.max(0, meanA[i] * g[i] + meanB[i]));
+  for (let i = 0; i < n; i++) {
+    out[i] = Math.min(1, Math.max(0, maR[i] * r[i] + maG[i] * g[i] + maB[i] * b[i] + mBias[i]));
+  }
   return out;
 }
 
