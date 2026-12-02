@@ -320,7 +320,7 @@ enum VideoDevelopPolicy {
      * while photo mode deliberately meters a key of 0.043 x 2^0.7 = 0.07 ("film looks read better darker", AutoTone) and
      * a face at 0.09 x 1.62 = 0.15. Video at Exposure 0 came out about a stop brighter than the same scene as a photo
      * (white fur and windows clipped on the print). A fixed offset (no pumping) closes that gap; Exposure still adds to it.
-     * Estimated from those targets, to be checked on an iPhone 17 Pro.
+     * Estimated from those targets, kept at -1.0 after the owner tried -1.5 on an iPhone 17 Pro.
      */
     static let appleLogExposureOffsetEv: Float = -1.0
 
