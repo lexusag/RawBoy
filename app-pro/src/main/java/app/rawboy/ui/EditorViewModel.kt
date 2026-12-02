@@ -132,6 +132,12 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     val bloomSources = session.bloomSources
     val bokehSource = session.bokehSource
     val flareSource = session.flareSource
+
+    /** The open photo's portrait depth map (RawBoy Camera DNG), or null: Portrait blur needs one. */
+    val depthMap get() = session.depthMap
+
+    /** Portrait blur's disc radius for [p] in full-resolution pixels. */
+    fun depthBlurPx(p: DevelopParams) = session.depthBlurPx(p)
     val zoomCenter = session.zoomCenter
     val zoomScale = session.zoomScale
     val detail = session.detail
@@ -333,6 +339,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 masks = newDefaults.masks,
                 leaks = newDefaults.leaks,
                 fx = newDefaults.fx,
+                // The focus depth is where this photo's camera focused.
+                depthFocus = newDefaults.depthFocus,
             )
             .withCrop(newDefaults.crop)
         val wbEdited = p.temperature != previous.defaults.temperature || p.tint != previous.defaults.tint

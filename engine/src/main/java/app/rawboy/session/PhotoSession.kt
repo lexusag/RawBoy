@@ -12,7 +12,9 @@ import app.rawboy.develop.BrushGuide
 import app.rawboy.develop.BrushRaster
 import app.rawboy.develop.DevelopParams
 import app.rawboy.develop.MaskLayer
+import app.rawboy.develop.Masks
 import app.rawboy.develop.crop
+import app.rawboy.export.DepthMap
 import app.rawboy.export.ExportSettings
 import app.rawboy.export.Exporter
 import app.rawboy.export.OutputNaming
@@ -35,7 +37,9 @@ import app.rawboy.raw.RawImage
 import app.rawboy.retouch.SkinMask
 import app.rawboy.retouch.SkinSegmenter
 import kotlin.math.abs
+import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -227,13 +231,25 @@ class PhotoSession(
             p, defaults, lut, lensFor(p), _base.value, _bloomSources.value, (_skin.value as? SkinState.Ready)?.mask,
             maskView = maskView, brushFor = ::brushRaster, film = film, bokehSource = _bokehSource.value,
             flareSource = _flareSource.value,
+            depthMap = depthMap, depthBlurPx = depthBlurPx(p), depthFocus = (p.depthFocus / 100f).coerceIn(0f, 1f),
+            depthFalloff = (p.depthFalloff / 100f).coerceIn(0f, 1f), depthEdge = (p.depthEdge / 100f).coerceIn(0f, 1f),
         )
 
-    /** Starts making the lens blur's source copy once a mask layer of [p] blurs (see BokehTexture). */
+    /** The photo's portrait depth map (RawBoy Camera DNG), or null: the Portrait blur controls need one. */
+    val depthMap: DepthMap? get() = image?.depth
+
+    /** Portrait blur's largest disc radius in full-resolution pixels (`uDepthBlur.x`), like a mask layer's lens blur. */
+    fun depthBlurPx(p: DevelopParams): Float {
+        val img = image ?: return 0f
+        return p.depthBlur / 100f * Masks.MAX_LENS_BLUR * max(img.width, img.height)
+    }
+
+    /** Starts making the lens blur's source copy once a mask layer of [p] or Portrait blur blurs (see BokehTexture). */
     private fun ensureBokehSource(p: DevelopParams = params) {
         val img = image ?: return
         if (_bokehSource.value != null || bokehJob?.isActive == true) return
-        if (p.masks.none { it.enabled && it.opacity > 0f && it.adjust.lensBlur > 0f }) return
+        val depthBlurs = p.depthBlur > 0f && depthMap != null
+        if (!depthBlurs && p.masks.none { it.enabled && it.opacity > 0f && it.adjust.lensBlur > 0f }) return
         bokehJob = scope.launch {
             try {
                 val source = withContext(Dispatchers.Default) {
@@ -703,6 +719,9 @@ class PhotoSession(
             return DevelopParams(
                 temperature = kelvin.toFloat(), tint = tint.toFloat(), displaySource = image.displayReferred,
                 clipLevel = image.clipLevel,
+                // Portrait blur's focus starts on what the camera focused on (a RawBoy Camera DNG's depth map).
+                depthFocus = image.depth?.let { (it.focusDepth.coerceIn(0f, 1f) * 100f).roundToInt().toFloat() }
+                    ?: DevelopParams().depthFocus,
             )
         }
 

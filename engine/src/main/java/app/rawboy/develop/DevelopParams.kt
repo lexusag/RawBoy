@@ -91,6 +91,14 @@ data class DevelopParams(
     val anamorphicGhosts: Boolean = false,
     val skinRetouch: Float = 0f,
     val blemishRemoval: Float = 0f,
+    /** Portrait blur 0..100 from the depth map in a RawBoy Camera DNG (no map: no effect), 0 = off. */
+    val depthBlur: Float = 0f,
+    /** Depth kept sharp, 0..100 (0 = near, 100 = far); the as-shot default is the camera's own focus (not in presets/edits). */
+    val depthFocus: Float = 20f,
+    /** How fast the blur grows away from the focus depth, 0..100 (shallow = steep). */
+    val depthFalloff: Float = 50f,
+    /** How gradually the blur starts at a subject's edge, 0..100 (0 = a crisp edge). */
+    val depthEdge: Float = 30f,
     val lut: String? = null,
     val lutAmount: Float = 100f,
     val film: String? = null,

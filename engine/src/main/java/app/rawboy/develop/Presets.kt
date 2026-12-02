@@ -33,6 +33,7 @@ enum class PresetGroup(val key: String, val label: String, val fields: List<Stri
         listOf(
             "localContrast", "highpassContrast",
             "grain", "grainSize", "grainRoughness", "grainColor", "bloom", "anamorphic", "anamorphicColor", "anamorphicGhosts",
+            "depthBlur", "depthFalloff", "depthEdge",
         ),
     ),
     // Its own group, off by default: RawBoy Auto measures denoise and sharpening on each photo (its ISO and noise), and
@@ -283,6 +284,9 @@ object Presets {
         "anamorphic" -> p.anamorphic
         "anamorphicColor" -> p.anamorphicColor.key
         "anamorphicGhosts" -> p.anamorphicGhosts
+        "depthBlur" -> p.depthBlur
+        "depthFalloff" -> p.depthFalloff
+        "depthEdge" -> p.depthEdge
         "skinRetouch" -> p.skinRetouch
         "blemishRemoval" -> p.blemishRemoval
         "lut" -> p.lut
@@ -360,6 +364,9 @@ object Presets {
             "grainColor" -> p.copy(grainColor = f)
             "bloom" -> p.copy(bloom = f)
             "anamorphic" -> p.copy(anamorphic = f)
+            "depthBlur" -> p.copy(depthBlur = f)
+            "depthFalloff" -> p.copy(depthFalloff = f)
+            "depthEdge" -> p.copy(depthEdge = f)
             "skinRetouch" -> p.copy(skinRetouch = f)
             "blemishRemoval" -> p.copy(blemishRemoval = f)
             "lutAmount" -> p.copy(lutAmount = f)
