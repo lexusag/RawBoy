@@ -219,7 +219,6 @@ class VideoRecorder private constructor(
     private fun enqueueSample(sample: MuxEvent.Sample) {
         muxerQueue.put(sample)
     }
-    }
 
     private fun runMuxer() {
         var videoTrack = -1
