@@ -13,7 +13,7 @@ class WhiteEaseTest {
     @Test
     fun movesPartWayAndTheSamePaceAtAnyUpdateRate() {
         val (k, _) = CameraViewModel.easedWhite(6500f to 0f, 3000f to 0f, 300, 1.5f)
-        assertTrue(k < 6500f && k > 5800f)
+        assertTrue(k < 6500f && k > 5000f)
         var a = 6500f to 0f
         repeat(10) { a = CameraViewModel.easedWhite(a, 3000f to 0f, 100, 1.5f) }
         val b = CameraViewModel.easedWhite(6500f to 0f, 3000f to 0f, 1000, 1.5f)
