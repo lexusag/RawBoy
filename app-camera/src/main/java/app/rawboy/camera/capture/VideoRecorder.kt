@@ -603,13 +603,12 @@ class VideoRecorder private constructor(
             val bitrate = if (uhd) uhdBitrate(quality, flat) else quality.bitrate(flat)
 
             var actualTenBit = tenBit && !variant.softwareAvc && debug?.forceAvc != true && hardwareHevcMain10Supported()
-            var video: MediaCodec? = null
             // Configure the video encoder before creating the MediaStore entry so we know actualTenBit (flat naming)
             // and never leave empty entries when an encoder refuses.
-            try {
+            val video: MediaCodec = try {
                 // HEVC first: the Pixel's player stalled for seconds on this app's grainy H.264 High files, while HEVC
                 // plays smoothly. H.264 stays as the fallback for a device without an HEVC encoder.
-                video = if (uhd) {
+                (if (uhd) {
                     if (variant.softwareAvc) throw NoEncoderException("No 4K with the software encoder")
                     val tries = buildList {
                         if (actualTenBit) add(MediaFormat.MIMETYPE_VIDEO_HEVC to true)
@@ -656,11 +655,10 @@ class VideoRecorder private constructor(
                                 ?: videoCodecOf(width, height, MediaFormat.MIMETYPE_VIDEO_AVC, flat, bitrate, fps = fps, tenBit = false)
                         }
                     }
-                } ?: throw NoEncoderException(
+                }) ?: throw NoEncoderException(
                     if (uhd) "No 4K encoder" else if (variant.softwareAvc) "No software H.264 encoder" else "No video encoder",
                 )
             } catch (e: Exception) {
-                runCatching { video?.release() }
                 throw if (e is IOException) e else NoEncoderException(e.message ?: "Could not start the recording", e)
             }
 
