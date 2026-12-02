@@ -5,7 +5,7 @@ import app.rawboy.develop.DevelopParams
 import app.rawboy.gl.PreviewImage
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.nio.FloatBuffer
+import java.nio.ShortBuffer
 import kotlin.math.abs
 import kotlin.math.cbrt
 import kotlin.math.ceil
@@ -75,21 +75,29 @@ data class PortraitWeights(
 /**
  * Packed GPU retouch map uploaded into unit 6 (`MaskTexture`, RGBA16F).
  * RGBA per pixel: r = skin mask, g/b/a = log2 gain of linear Rec.2020 R, G, B.
+ *
+ * Held only as half floats in a direct buffer, ready for `glTexImage2D(GL_HALF_FLOAT)`: the map is preview-sized
+ * (up to 2048 x 1365) and made again on every Portrait slider step, so 32-bit floats plus their upload copy
+ * (90 MB a step) ran Android's Java heap out of memory.
  */
 class RetouchMap(
     val width: Int,
     val height: Int,
-    /** RGBA per pixel: r = the skin mask (as SkinMask.data, resampled), g, b, a = log2 gain of linear R, G, B. */
-    val data: FloatArray,
+    /** RGBA half floats, `width * height * 4`, read from index 0 (absolute reads only: the buffer may be shared). */
+    val halves: ShortBuffer,
     /** Effective reference strength (100 for composed modular maps; >0 for legacy `skinFix` scaling). */
     val strength: Float,
 ) {
-    /** Direct FloatBuffer copy for GLES `glTexImage2D` upload, lazily built once per map. */
-    val buffer: FloatBuffer by lazy(LazyThreadSafetyMode.PUBLICATION) {
-        ByteBuffer.allocateDirect(data.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer().apply {
-            put(data)
-            position(0)
-        }
+    /** From 32-bit floats (tests). */
+    constructor(width: Int, height: Int, data: FloatArray, strength: Float) :
+        this(width, height, PortraitRetouch.encodeHalves(data), strength)
+
+    /** The same pixels with another reference [strength] (shares the buffer). */
+    fun withStrength(strength: Float) = RetouchMap(width, height, halves, strength)
+
+    /** RGBA per pixel as floats: r = the skin mask (as SkinMask.data, resampled), g, b, a = log2 gain of R, G, B. */
+    val data: FloatArray by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        FloatArray(width * height * 4) { PortraitRetouch.halfToFloat(halves.get(it)) }
     }
 }
 
@@ -104,7 +112,8 @@ class PortraitBasis internal constructor(
     internal val y0: Int,
     internal val w: Int,
     internal val h: Int,
-    internal val fullMask: FloatArray,
+    /** The map with no retouch: the skin mask in r, zero gains (RGBA half floats, see [RetouchMap]). */
+    internal val template: ShortArray,
     internal val k: Float,
     internal val scene: FloatArray,
     internal val lin: FloatArray,
@@ -129,6 +138,12 @@ object PortraitRetouch {
     private val BANDS = floatArrayOf(0.0025f, 0.0055f, 0.012f, 0.024f, 0.048f, 0.09f)
     /** Higher work resolution (1000 px per face) keeps spots & fine details crisp at 100%. */
     private const val MAX_FACE_PX = 1000f
+    /**
+     * Most work pixels (the skin's bounding box at the work scale): the analysis holds ~40 float planes of it, so a
+     * close portrait at 1000 px per face (a 2048 x 1365 box) needed over 512 MB and crashed Android with
+     * OutOfMemoryError. Past this the work scale steps down, as for a face wider than [MAX_FACE_PX].
+     */
+    internal const val MAX_WORK_PIXELS = 700_000
     private val INV_LN2 = (1.0 / ln(2.0)).toFloat()
 
     internal fun smoothstep(a: Float, b: Float, x: Float): Float {
@@ -175,12 +190,19 @@ object PortraitRetouch {
         if (fwPreview <= 0f) fwPreview = skin.faceDiameterPx * preview.width / max(preview.fullWidth, 1)
         if (fwPreview <= 8f) return null
 
-        val step = max(1, ceil(fwPreview / MAX_FACE_PX).toInt())
+        var step = max(1, ceil(fwPreview / MAX_FACE_PX).toInt())
+        var box: Box
+        while (true) {
+            val sw = preview.width / step
+            val sh = preview.height / step
+            if (sw <= 0 || sh <= 0) return null
+            box = skinBox(skinData, skin.width, skin.height, sw.toFloat(), sh.toFloat(), 0.3f * fwPreview / step) ?: return null
+            if (box.w.toLong() * box.h <= MAX_WORK_PIXELS) break
+            step++
+        }
         val fw = fwPreview / step
         val fullW = preview.width / step
         val fullH = preview.height / step
-        if (fullW <= 0 || fullH <= 0) return null
-        val box = skinBox(skinData, skin.width, skin.height, fullW.toFloat(), fullH.toFloat(), 0.3f * fw) ?: return null
         val (x0, y0, w, h) = box
         val n = w * h
 
@@ -379,9 +401,11 @@ object PortraitRetouch {
         }
 
         val fullMask = resize(skinData, skin.width, skin.height, fullW, fullH)
+        val template = ShortArray(fullW * fullH * 4)
+        for (i in fullMask.indices) template[i * 4] = floatToHalf(fullMask[i])
         return PortraitBasis(
             mapW = fullW, mapH = fullH, x0 = x0, y0 = y0, w = w, h = h,
-            fullMask = fullMask, k = k, scene = scene, lin = lin, coreKeep = coreKeep,
+            template = template, k = k, scene = scene, lin = lin, coreKeep = coreKeep,
             spotL = spotL, spotA = spotA, spotB = spotB,
             evenL = evenL, redA = redA, redB = redB,
             underEyeL = underEyeL, underEyeA = underEyeA, underEyeB = underEyeB,
@@ -395,8 +419,8 @@ object PortraitRetouch {
     fun compose(basis: PortraitBasis, weights: PortraitWeights): RetouchMap {
         val mapW = basis.mapW
         val mapH = basis.mapH
-        val out = FloatArray(mapW * mapH * 4)
-        for (i in 0 until mapW * mapH) out[i * 4] = basis.fullMask[i]
+        val out = ByteBuffer.allocateDirect(mapW * mapH * 8).order(ByteOrder.nativeOrder()).asShortBuffer()
+        out.put(basis.template).position(0)
 
         val wb = (weights.blemishes / 100f).coerceIn(0f, 1.5f)
         val we = (weights.skinEven / 100f).coerceIn(0f, 1.5f)
@@ -441,9 +465,9 @@ object PortraitRetouch {
             val ng = gS + (0.0691f * dr + 0.9195f * dg + 0.0114f * db) / k
             val nb = bS + (0.0164f * dr + 0.088f * dg + 0.8956f * db) / k
             val o = ((basis.y0 + i / basis.w) * mapW + basis.x0 + (i % basis.w)) * 4
-            out[o + 1] = logRatio(nr, rS)
-            out[o + 2] = logRatio(ng, gS)
-            out[o + 3] = logRatio(nb, bS)
+            out.put(o + 1, floatToHalf(logRatio(nr, rS)))
+            out.put(o + 2, floatToHalf(logRatio(ng, gS)))
+            out.put(o + 3, floatToHalf(logRatio(nb, bS)))
         }
         return RetouchMap(mapW, mapH, out, 100f)
     }
@@ -460,11 +484,56 @@ object PortraitRetouch {
         val weights = PortraitWeights.fromMaster(strength)
         if (!weights.isActive || !skin.hasSkin) return null
         val basis = analyze(preview, skin) ?: return null
-        val m = compose(basis, weights)
-        return RetouchMap(m.width, m.height, m.data, strength)
+        return compose(basis, weights).withStrength(strength)
     }
 
     private fun log2(x: Float): Float = ln(x) * INV_LN2
+
+    /** IEEE binary16 of [f], rounded to nearest even (no NaN payloads; overflow to infinity). */
+    internal fun floatToHalf(f: Float): Short {
+        val bits = f.toRawBits()
+        val sign = (bits ushr 16) and 0x8000
+        val abs = bits and 0x7FFFFFFF
+        if (abs >= 0x7F800000) return (sign or 0x7C00 or (if (abs > 0x7F800000) 0x200 else 0)).toShort()
+        if (abs >= 0x477FF000) return (sign or 0x7C00).toShort() // rounds past 65504
+        if (abs < 0x38800000) { // subnormal half (or zero)
+            if (abs < 0x33000000) return sign.toShort()
+            val e = abs ushr 23
+            val m = (abs and 0x7FFFFF) or 0x800000
+            val shift = 126 - e
+            val half = m ushr shift
+            val rem = m and ((1 shl shift) - 1)
+            val mid = 1 shl (shift - 1)
+            val rounded = if (rem > mid || (rem == mid && (half and 1) != 0)) half + 1 else half
+            return (sign or rounded).toShort()
+        }
+        val e = (abs ushr 23) - 112
+        val m = abs and 0x7FFFFF
+        var h = (e shl 10) or (m ushr 13)
+        val rem = m and 0x1FFF
+        if (rem > 0x1000 || (rem == 0x1000 && (h and 1) != 0)) h++
+        return (sign or h).toShort()
+    }
+
+    internal fun halfToFloat(h: Short): Float {
+        val bits = h.toInt() and 0xFFFF
+        val sign = if (bits and 0x8000 != 0) -1f else 1f
+        val e = (bits ushr 10) and 0x1F
+        val m = bits and 0x3FF
+        return when (e) {
+            0 -> sign * m * HALF_SUBNORMAL
+            31 -> if (m == 0) sign * Float.POSITIVE_INFINITY else Float.NaN
+            else -> sign * Float.fromBits(((e + 112) shl 23) or (m shl 13))
+        }
+    }
+
+    private const val HALF_SUBNORMAL = 5.9604645e-8f // 2^-24
+
+    internal fun encodeHalves(data: FloatArray): ShortBuffer {
+        val out = ByteBuffer.allocateDirect(data.size * 2).order(ByteOrder.nativeOrder()).asShortBuffer()
+        for (i in data.indices) out.put(i, floatToHalf(data[i]))
+        return out
+    }
 
     /** log2(to / from), limited to +-1 EV; 0 where the pixel is (near) black. */
     private fun logRatio(to: Float, from: Float): Float {
@@ -913,7 +982,11 @@ object PortraitRetouch {
     }
 
     private class Blur(private val w: Int, private val h: Int, private val weight: FloatArray) {
-        private val weights = HashMap<Float, FloatArray>()
+        // Only the last two sigmas: the calls that share one come in pairs, and keeping all ~19 blurred weight planes
+        // was a large part of the analysis's memory.
+        private val weights = object : LinkedHashMap<Float, FloatArray>(4, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Float, FloatArray>?) = size > 2
+        }
 
         fun masked(x: FloatArray, sigma: Float): FloatArray {
             val ws = weights.getOrPut(sigma) { gauss(weight, w, h, sigma) }

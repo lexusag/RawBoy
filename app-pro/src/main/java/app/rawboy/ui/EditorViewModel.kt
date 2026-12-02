@@ -133,6 +133,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     val resolvedHealSources = session.resolvedHealSources
     val retouchMap = session.retouchMap
     val retouchWorking = session.retouchWorking
+    val retouchFailed = session.retouchFailed
     val bloomSources = session.bloomSources
     val bokehSource = session.bokehSource
     val flareSource = session.flareSource

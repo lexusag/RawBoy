@@ -86,6 +86,7 @@ fun ControlsPanel(
     blemish: BlemishState,
     retouchWorking: Boolean = false,
     retouchReady: Boolean = false,
+    retouchFailed: Boolean = false,
     portraitCheckView: Int = 0,
     onPortraitCheckView: (Int) -> Unit = {},
     modifier: Modifier = Modifier,
@@ -339,8 +340,11 @@ fun ControlsPanel(
                 if (anyRetouch || portraitCheckView == -1) {
                     val portraitNote = when {
                         baseSkinNote != null -> baseSkinNote
-                        anyRetouch && retouchWorking -> "Analyzing portrait…"
+                        anyRetouch && retouchWorking -> "Analysing portrait…"
+                        anyRetouch && retouchFailed -> "Portrait retouch failed (the report is in Help)"
+                        anyRetouch && skin is SkinState.NotComputed -> "Finding skin…"
                         anyRetouch && skin is SkinState.Ready && !retouchReady -> "No face found to size the retouch by"
+                        anyRetouch && retouchReady -> "Portrait retouch applied"
                         else -> null
                     }
                     if (portraitNote != null) {

@@ -778,6 +778,16 @@ Gradle modules: `:engine` (Android library, namespace `app.rawboy.engine`; Kotli
   (they were visible as blocks on a 50 MP photo; an in-segment zigzag was tried first). Segments beyond `reach` skip their
   erf work, and the light is dithered ±1 level (hashed from the full-res pixel): a wide glow on a dark picture banded.
   New effects start `FX_START_SCALE` (1.75) times the photo (`fxCoverSize(aspect)`), most of the pattern out of frame, so the generators are dense (`MAX_SEGMENTS` 1280: only the middle ~57% shows). Not in presets; kept in edits sidecars.
+- **Crash reports without a cable** (Android Pro and Auto, 2026-12-02): `diagnostics/CrashLog.kt` (installed first in each
+  activity's `onCreate`) writes uncaught exceptions to `files/crash/` (last 5, heap numbers, the `CrashLog.note` steps
+  before it) and `report()` adds `ActivityManager.getHistoricalProcessExitReasons` (native crashes, low-memory kills,
+  ANRs). `view/CrashReport.kt`: `CrashReportPrompt` asks once after a crash on the next start, `ShareCrashReportButton`
+  sits in the "?" help sheet; shared as plain text. `CrashLog.nonFatal` records failures the app survives (Portrait
+  retouch, healing). Camera doesn't install it yet (its Settings strings need Ukrainian lines).
+- Android Java heap: `allocateDirect` counts against it and Pro/Auto run with `largeHeap`. Portrait retouch's analysis
+  holds ~40 float planes of its work area, so `PortraitRetouch.MAX_WORK_PIXELS` (0.7 MP) steps the work scale down past
+  it (a close portrait at 1000 px per face needed > 512 MB and crashed on the first slider move); the map is RGBA half
+  floats (`RetouchMap.halves`, `GL_HALF_FLOAT`), composed off the main thread one at a time (`PhotoSession.scheduleRetouch`).
 - Engine JVM tests: `./gradlew :engine:testDebugUnitTest` (`engine/src/test`, junit + org.json; `retouch/Filters.kt`
   keeps `box` out of `SkinSegmenter`, which loads MediaPipe).
 - Portrait retouch (web, 2026-11-09; `engine/retouch/PortraitRetouch.ts`, `worker/retouch.worker.ts`): Reblum-Natural-like

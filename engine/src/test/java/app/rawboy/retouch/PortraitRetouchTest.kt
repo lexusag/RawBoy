@@ -128,4 +128,41 @@ class PortraitRetouchTest {
         assertEquals(1.5f, PortraitRetouch.skinFix(DevelopParams(portraitRetouch = 60f), map40), 1e-6f)
         assertTrue(abs(PortraitRetouch.skinFix(DevelopParams(portraitRetouch = 80f), map100) - 1f) < 1e-6f)
     }
+
+    @Test
+    fun largeSkinAreaStaysWithinTheWorkBudget() {
+        // A close portrait: skin over most of a 2048 x 1365 preview, the face ~750 px wide. At full scale the analysis
+        // needed over 512 MB of heap and crashed Android; it must step the work scale down instead.
+        val w = 2048
+        val h = 1365
+        val preview = makePreview(w, h) { x, y -> val v = 0.2f + 0.05f * ((x * 7 + y * 13) % 17) / 17f; Triple(v * 1.2f, v, v * 0.8f) }
+        val sw = 512
+        val sh = 341
+        val data = ByteBuffer.allocateDirect(sw * sh * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
+        for (y in 0 until sh) for (x in 0 until sw) {
+            data.put(if (hypot((x - sw / 2f) / (sw * 0.45f), (y - sh / 2f) / (sh * 0.45f)) <= 1f) 1f else 0f)
+        }
+        data.position(0)
+        val skin = SkinMask(sw, sh, data, sigmaPx = 12f, hasSkin = true, faceDiameterPx = 1500f)
+        val basis = PortraitRetouch.analyze(preview, skin)
+        assertNotNull(basis)
+        basis!!
+        assertTrue("work ${basis.w}x${basis.h}", basis.w.toLong() * basis.h <= PortraitRetouch.MAX_WORK_PIXELS)
+        val map = PortraitRetouch.compose(basis, PortraitWeights(50f, 50f, 50f, 50f, 50f, 50f))
+        assertEquals(basis.mapW * basis.mapH * 4, map.halves.capacity())
+    }
+
+    @Test
+    fun halfFloatsRoundTrip() {
+        for (v in floatArrayOf(0f, -0f, 1f, -1f, 0.5f, 0.1f, -0.65f, 1e-5f, 3e-8f, 65504f, 1e6f, -2.5f)) {
+            val back = PortraitRetouch.halfToFloat(PortraitRetouch.floatToHalf(v))
+            when {
+                abs(v) > 65520f -> assertTrue(back.isInfinite())
+                abs(v) < 6.2e-5f -> assertEquals(v, back, 3e-8f)
+                else -> assertEquals(v, back, abs(v) / 1024f)
+            }
+        }
+        // Rounds to nearest even: 1 + 1/2048 is halfway between 1 and the next half.
+        assertEquals(1f, PortraitRetouch.halfToFloat(PortraitRetouch.floatToHalf(1f + 1f / 2048f)), 0f)
+    }
 }

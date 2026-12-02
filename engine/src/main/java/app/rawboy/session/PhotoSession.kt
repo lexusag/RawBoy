@@ -7,6 +7,7 @@ import app.rawboy.auto.analysis.AutoTone
 import app.rawboy.auto.analysis.NoiseLevel
 import app.rawboy.color.WhiteBalance
 import app.rawboy.color.WhitePicker
+import app.rawboy.diagnostics.CrashLog
 import app.rawboy.develop.CropRect
 import app.rawboy.develop.BrushGuide
 import app.rawboy.develop.BrushRaster
@@ -117,11 +118,17 @@ class PhotoSession(
     private val _retouchWorking = MutableStateFlow(false)
     val retouchWorking = _retouchWorking.asStateFlow()
 
+    /** The last Portrait retouch analysis or compose for this photo failed (e.g. out of memory); shown under the sliders. */
+    private val _retouchFailed = MutableStateFlow(false)
+    val retouchFailed = _retouchFailed.asStateFlow()
+
     private var retouchJob: Job? = null
     private var retouchBasis: Pair<PreviewImage, PortraitBasis?>? = null
     private var retouchFor: Pair<PreviewImage, PortraitWeights>? = null
     private var retouchAnalyzing = false
     private var retouchAgain = false
+    /** A fast-path compose loop is running (see [scheduleRetouch]). */
+    private var composing = false
 
     /** Highlight-boosted small copies that bloom scatters light from. */
     private val _bloomSources = MutableStateFlow<BloomSources?>(null)
@@ -245,6 +252,7 @@ class PhotoSession(
         retouchAgain = false
         _retouchMap.value = null
         _retouchWorking.value = false
+        _retouchFailed.value = false
         brushes.clear()
         guide = null
         guideSource = null
@@ -644,8 +652,13 @@ class PhotoSession(
             val img = image
             try {
                 withContext(NonCancellable) { healPending() }
-            } catch (e: IllegalStateException) {
-                if (image === img) throw e // else another photo was opened and this one closed mid-heal
+            } catch (e: Throwable) {
+                // Another photo was opened and this one closed mid-heal: nothing to report.
+                if (image !== img && e is IllegalStateException) return@launch
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                _blemish.update { it.copy(working = false) }
+                CrashLog.nonFatal(context, "Healing failed", e)
+                onMessage(if (e is OutOfMemoryError) "Healing ran out of memory" else "Healing failed: ${e.message ?: e.javaClass.simpleName}")
             }
         }
     }
@@ -724,6 +737,7 @@ class PhotoSession(
         curDetail: DetailTile?,
         hasBloom: Boolean,
     ): HealRebuilt = withContext(NonCancellable + Dispatchers.Default) {
+        CrashLog.note("Heal: ${wanted.size / 4} blemishes, $strokeCount strokes on ${img.width}x${img.height}")
         val res = img.syncHeal(wanted, packed, strokeCount, skinMask)
         val dirty = res.dirty
         if (dirty == null) {
@@ -774,14 +788,43 @@ class PhotoSession(
         val mask = (_skin.value as? SkinState.Ready)?.mask ?: return
         retouchFor?.let { (p, w) -> if (p === preview && w == weights) return }
 
-        // Fast path: cached basis for this preview -> synchronous real-time composition!
+        // Fast path: cached basis for this preview. Composing a whole preview-sized map takes tens of ms on a phone,
+        // so it runs off the main thread, one at a time: after each, the newest slider values are composed if they
+        // changed meanwhile (steps in between are skipped, never queued).
         retouchBasis?.let { (p, basis) ->
             if (p === preview) {
+                if (basis == null) {
+                    retouchJob?.cancel()
+                    retouchJob = null
+                    _retouchMap.value = null
+                    retouchFor = preview to weights
+                    _retouchWorking.value = false
+                    return
+                }
+                if (composing && retouchJob?.isActive == true) return // the running loop picks the new values up
                 retouchJob?.cancel()
-                retouchJob = null
-                _retouchMap.value = basis?.let { composeFor(it, weights, params) }
-                retouchFor = preview to weights
-                _retouchWorking.value = false
+                composing = true
+                retouchJob = scope.launch {
+                    try {
+                        while (true) {
+                            if (image !== img || _preview.value !== preview) return@launch
+                            val w = effectiveRetouchWeights(params) ?: return@launch
+                            if (retouchFor?.let { (fp, fw) -> fp === preview && fw == w } == true) return@launch
+                            val forParams = params
+                            val map = withContext(Dispatchers.Default) { composeFor(basis, w, forParams) }
+                            if (image !== img || _preview.value !== preview) return@launch
+                            _retouchMap.value = map
+                            _retouchFailed.value = false
+                            retouchFor = preview to w
+                        }
+                    } catch (e: Throwable) {
+                        if (e is kotlinx.coroutines.CancellationException) throw e
+                        retouchFailed(e)
+                    } finally {
+                        composing = false
+                        _retouchWorking.value = false
+                    }
+                }
                 return
             }
         }
@@ -798,11 +841,21 @@ class PhotoSession(
             _retouchWorking.value = true
             retouchAnalyzing = true
             retouchAgain = false
+            CrashLog.note("Portrait retouch: analysing ${preview.width}x${preview.height}")
             val basis = try {
                 withContext(Dispatchers.Default) { PortraitRetouch.analyze(preview, mask) }
+            } catch (e: Throwable) {
+                // Out of memory or a bug in the analysis: report it and leave the photo unretouched, never crash.
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                retouchBasis = preview to null
+                retouchFor = preview to weights
+                _retouchMap.value = null
+                retouchFailed(e)
+                return@launch
             } finally {
                 retouchAnalyzing = false
             }
+            CrashLog.note("Portrait retouch: analysed, work ${basis?.w ?: 0}x${basis?.h ?: 0} of map ${basis?.mapW ?: 0}x${basis?.mapH ?: 0}")
             if (retouchAgain) {
                 retouchAgain = false
                 scheduleRetouch(waitMs = 0L)
@@ -814,10 +867,24 @@ class PhotoSession(
                 _retouchWorking.value = false
                 return@launch
             }
-            _retouchMap.value = basis?.let { composeFor(it, latest, params) }
+            _retouchMap.value = try {
+                basis?.let { withContext(Dispatchers.Default) { composeFor(it, latest, params) } }
+            } catch (e: Throwable) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                retouchFailed(e)
+                return@launch
+            }
             retouchFor = preview to latest
+            _retouchFailed.value = false
             _retouchWorking.value = false
         }
+    }
+
+    private fun retouchFailed(e: Throwable) {
+        _retouchWorking.value = false
+        _retouchFailed.value = true
+        CrashLog.nonFatal(context, "Portrait retouch failed", e)
+        onMessage(if (e is OutOfMemoryError) "Portrait retouch ran out of memory" else "Portrait retouch failed: ${e.message ?: e.javaClass.simpleName}")
     }
 
     /** The Portrait retouch map for exporting [p]: reuses current map or cached basis when valid, else builds now. */
@@ -829,7 +896,7 @@ class PhotoSession(
         retouchBasis?.let { (prev, basis) -> if (prev === preview) return basis?.let { composeFor(it, weights, p) } }
         val strength = if (PortraitRetouch.hasModular(p)) 100f else weights.blemishes
         val map = withContext(Dispatchers.Default) { PortraitRetouch.buildMap(preview, mask, weights) }
-        return map?.let { RetouchMap(it.width, it.height, it.data, strength) }
+        return map?.withStrength(strength)
     }
 
     /** Source pixels needed around a region for the spatial effects (see ShaderParams.spatialMargin). */
@@ -987,7 +1054,7 @@ class PhotoSession(
         fun composeFor(basis: PortraitBasis, w: PortraitWeights, p: DevelopParams): RetouchMap {
             val m = PortraitRetouch.compose(basis, w)
             val strength = if (PortraitRetouch.hasModular(p)) 100f else w.blemishes
-            return RetouchMap(m.width, m.height, m.data, strength)
+            return m.withStrength(strength)
         }
 
         /** The file's own white balance as slider defaults; everything else untouched. */

@@ -108,6 +108,7 @@ private fun HelpSheet(title: String, sections: List<HelpSection>, onLicences: ((
                 if (onLicences != null) {
                     TextButton(onClick = onLicences, modifier = Modifier.padding(top = 8.dp)) { Text("Open-source licences") }
                 }
+                ShareCrashReportButton()
                 // A plain link: the browser opens it, nothing from Ko-fi is loaded into the app.
                 val uriHandler = LocalUriHandler.current
                 TextButton(onClick = { uriHandler.openUri(KOFI_URL) }) { Text("Support me on Ko-fi") }

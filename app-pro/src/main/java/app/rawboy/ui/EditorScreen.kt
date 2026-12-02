@@ -98,6 +98,7 @@ fun EditorScreen(vm: EditorViewModel) {
     val resolvedHealSources by vm.resolvedHealSources.collectAsStateWithLifecycle()
     val retouchMap by vm.retouchMap.collectAsStateWithLifecycle()
     val retouchWorking by vm.retouchWorking.collectAsStateWithLifecycle()
+    val retouchFailed by vm.retouchFailed.collectAsStateWithLifecycle()
     val skinMask = (skin as? SkinState.Ready)?.mask
     val luts by vm.luts.collectAsStateWithLifecycle()
     val presets by vm.presets.collectAsStateWithLifecycle()
@@ -806,6 +807,7 @@ fun EditorScreen(vm: EditorViewModel) {
                     hasDepthMap = vm.depthMap != null,
                     retouchWorking = retouchWorking,
                     retouchReady = retouchMap != null,
+                    retouchFailed = retouchFailed,
                     portraitCheckView = portraitCheckView,
                     onPortraitCheckView = { code ->
                         portraitCheckView = code
