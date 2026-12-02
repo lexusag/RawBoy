@@ -449,6 +449,24 @@ final class CameraViewModel: ObservableObject {
     private static let minFocusMove = 0.004
     /** Most the live develop's exposure moves per update (~3 a second), EV. */
     private static let maxEvStep: Float = 0.3
+    /** Time constants (seconds) of the live as-shot white's ease: the phone's AWB swings faster than a picture should. */
+    private static let photoWhiteTau: Float = 1.5
+    private static let videoWhiteTau: Float = 3
+    private var whiteEasedAt: TimeInterval = 0
+
+    /**
+     * The as-shot (temperature K, tint) eased from [last] towards [target] over [tau] seconds since [lastAt] (an
+     * exponential approach, so any update rate gives the same pace). Temperature moves in mireds, which is how a colour
+     * shift reads evenly. No [last] = the target at once.
+     */
+    static func easedWhite(last: (Float, Float)?, target: (Float, Float), now: TimeInterval, lastAt: TimeInterval,
+                           tau: Float) -> (Float, Float) {
+        guard let last, lastAt > 0 else { return target }
+        let k = 1 - expf(-Float(max(0, min(now - lastAt, 5))) / tau)
+        let m0 = 1e6 / max(last.0, 1), m1 = 1e6 / max(target.0, 1)
+        return (1e6 / (m0 + (m1 - m0) * k), last.1 + (target.1 - last.1) * k)
+    }
+
     /** Video eases much slower: a 0.3 EV step every 300 ms would pump visibly in a recording (Android's VIDEO_EV_STEP). */
     private static let videoEvStep: Float = 0.05
 
@@ -584,17 +602,19 @@ final class CameraViewModel: ObservableObject {
             var changed = renderer.params == nil
             if !exposureLocked, let xy = state.whiteXY {
                 let tt = WhiteBalance.tempTintFromXY(xy[0], xy[1])
-                let newTemp = Float(tt[0])
-                let newTint = Float(tt[1])
-                let nextTemp = videoBase == nil ? newTemp : videoDefaults.temperature + 0.2 * (newTemp - videoDefaults.temperature)
-                let nextTint = videoBase == nil ? newTint : videoDefaults.tint + 0.2 * (newTint - videoDefaults.tint)
+                let eased = Self.easedWhite(last: videoBase == nil ? nil : (videoDefaults.temperature, videoDefaults.tint),
+                                            target: (Float(tt[0]), Float(tt[1])), now: ProcessInfo.processInfo.systemUptime,
+                                            lastAt: whiteEasedAt, tau: Self.videoWhiteTau)
+                let nextTemp = eased.0
+                let nextTint = eased.1
                 if abs(nextTemp - videoDefaults.temperature) > 5 || abs(nextTint - videoDefaults.tint) > 0.2 {
                     videoDefaults.temperature = nextTemp
                     videoDefaults.tint = nextTint
+                    whiteEasedAt = ProcessInfo.processInfo.systemUptime
                     changed = true
                 }
             }
-            if videoBase == nil { changed = true }
+            if videoBase == nil { changed = true; whiteEasedAt = ProcessInfo.processInfo.systemUptime }
             videoBase = base
             if changed || settings.showHistogram { publish() }
             return
@@ -610,12 +630,19 @@ final class CameraViewModel: ObservableObject {
         let state = controller.frames
         let meter = meterArea
         analysing = true
+        // The as-shot white eases (see easedWhite): the phone's AWB can swing between two frames.
+        let lastWhite = live.map { ($0.defaults.temperature, $0.defaults.tint) }
+        let lastWhiteAt = whiteEasedAt
+        let nowUptime = ProcessInfo.processInfo.systemUptime
+        whiteEasedAt = nowUptime
         Task.detached(priority: .userInitiated) { [weak self] in
             var defaults = DevelopParams()
             if let xy = state.whiteXY {
                 let tt = WhiteBalance.tempTintFromXY(xy[0], xy[1])
-                defaults.temperature = Float(tt[0])
-                defaults.tint = Float(tt[1])
+                let e = Self.easedWhite(last: lastWhite, target: (Float(tt[0]), Float(tt[1])), now: nowUptime,
+                                        lastAt: lastWhiteAt, tau: Self.photoWhiteTau)
+                defaults.temperature = e.0
+                defaults.tint = e.1
             }
             let skin = state.faces.isEmpty ? nil : Self.faceMask(state.faces, base)
             let stats = SceneAnalyzer.analyze(base, skin: skin, iso: state.iso, meter: meter)

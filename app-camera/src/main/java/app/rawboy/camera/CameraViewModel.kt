@@ -1775,9 +1775,17 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         liveJob = viewModelScope.launch(Dispatchers.Default) {
             val base = ViewfinderBase.from(width, height, rgba, f.fullWidth, f.fullHeight)
             val state = controller.frames.value
+            // The as-shot white eases (see easedWhite): the phone's AWB can swing between two frames.
+            val nowMs = SystemClock.uptimeMillis()
             val defaults = state?.whiteXY?.let { xy ->
                 val (kelvin, tint) = CameraController.tempTint(xy)
-                DevelopParams(temperature = kelvin, tint = tint)
+                val last = live?.defaults
+                val (k, t) = easedWhite(
+                    last?.let { it.temperature to it.tint }, kelvin to tint, nowMs - whiteEasedAtMs,
+                    if (_videoMode.value) VIDEO_WHITE_TAU else PHOTO_WHITE_TAU,
+                )
+                whiteEasedAtMs = nowMs
+                DevelopParams(temperature = k, tint = t)
             } ?: DevelopParams()
             val skin = state?.faces?.takeIf { it.isNotEmpty() }?.let { faceMask(it, base) }
             val stats = SceneAnalyzer.analyze(base.base, skin, state?.iso ?: 0f, meterArea())
@@ -1840,6 +1848,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
      */
     private fun neutralFloor(state: CameraController.FrameState?): Float =
         state?.neutral?.minOrNull()?.takeIf { it > 0.0 }?.toFloat() ?: 1f
+
+    private var whiteEasedAtMs = 0L
 
     /** [sceneKey]'s last reading from a frame the AE preview made (not a long exposure's manual frames, which come after the shutter). */
     private var sceneKeyHeld: Float? = null
@@ -2859,6 +2869,23 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         private val SCALE_FADE_STEP = 2f.pow(0.25f)
         private const val SCENE_KEY_SETTLE_MS = 2000L
         private const val MAX_EV_STEP = 0.3f
+
+        /** Time constants (seconds) of the live as-shot white's ease: the phone's AWB swings faster than a picture should. */
+        private const val PHOTO_WHITE_TAU = 1.5f
+        private const val VIDEO_WHITE_TAU = 3f
+
+        /**
+         * The as-shot (temperature K, tint) eased from [last] towards [target] over [tau] seconds after [dtMs] (an
+         * exponential approach, so any update rate gives the same pace). Temperature moves in mireds, which is how a
+         * colour shift reads evenly. No [last] = the target at once.
+         */
+        internal fun easedWhite(last: Pair<Float, Float>?, target: Pair<Float, Float>, dtMs: Long, tau: Float): Pair<Float, Float> {
+            if (last == null) return target
+            val k = 1f - kotlin.math.exp(-(dtMs.coerceIn(0L, 5000L) / 1000f) / tau)
+            val m0 = 1e6f / last.first.coerceAtLeast(1f)
+            val m1 = 1e6f / target.first.coerceAtLeast(1f)
+            return 1e6f / (m0 + (m1 - m0) * k) to (last.second + (target.second - last.second) * k)
+        }
 
         /** The most the viewfinder's backlight lift moves per update (Shadows units): 0 to the full 80 in ~1.6 s. */
         private const val SHADOW_LIFT_STEP = 15f
