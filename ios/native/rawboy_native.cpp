@@ -214,34 +214,6 @@ float* rb_detect_blemishes(const RBImage* image, const float* mask, int maskW, i
 
 void rb_free_floats(float* values) { std::free(values); }
 
-void rb_heal_blemishes(RBImage* image, const float* spots, size_t count) {
-    DecodedImage& img = image->image;
-    try {
-        rawboy::restoreBackups(img, img.healBackups);
-        for (size_t i = 0; i + 3 < count; i += 4) {
-            rawboy::healBlemish(img, {spots[i], spots[i + 1], spots[i + 2], spots[i + 3]}, img.healBackups);
-        }
-    } catch (const std::exception&) {
-        // Out of memory for a backup: the spots healed so far stay healed and undoable.
-    }
-}
-
-void rb_heal(RBImage* image, const float* spots, size_t count, const float* strokes, size_t strokeCount) {
-    DecodedImage& img = image->image;
-    try {
-        rawboy::restoreBackups(img, img.healBackups);
-        for (size_t i = 0; i + 3 < count; i += 4) {
-            rawboy::healBlemish(img, {spots[i], spots[i + 1], spots[i + 2], spots[i + 3]}, img.healBackups);
-        }
-        for (size_t i = 0; i + 5 < strokeCount; i += 6) {
-            const float* m = strokes + i;
-            rawboy::healStroke(img, {m[0], m[1], m[2], m[3] >= 0, m[3], m[4], m[5]}, img.healBackups);
-        }
-    } catch (const std::exception&) {
-        // Out of memory for a backup: the disks healed so far stay healed and undoable.
-    }
-}
-
 bool rb_downsample_region(const RBImage* image, int dstW, int dstH, int ox, int oy, int ow, int oh, uint16_t* dst,
                           bool boostHighlights) {
     if (!image || !dst || dstW <= 0 || dstH <= 0 || ow <= 0 || oh <= 0 || ox < 0 || oy < 0 || ox + ow > dstW ||

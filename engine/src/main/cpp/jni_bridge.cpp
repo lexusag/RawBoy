@@ -205,17 +205,6 @@ JNIEXPORT jfloatArray JNICALL Java_app_rawboy_raw_RawNative_detectBlemishes(JNIE
     return result;
 }
 
-// Undoes any previous healing, then heals the given spots (x, y, radius, score)*n.
-JNIEXPORT void JNICALL Java_app_rawboy_raw_RawNative_healBlemishes(JNIEnv* env, jclass, jlong handle,
-                                                                    jfloatArray spots) {
-    DecodedImage* img = fromHandle(handle);
-    rawboy::restoreBackups(*img, img->healBackups);
-    const jsize n = env->GetArrayLength(spots);
-    std::vector<float> v(n);
-    if (n) env->GetFloatArrayRegion(spots, 0, n, v.data());
-    for (jsize i = 0; i + 3 < n; i += 4) rawboy::healBlemish(*img, {v[i], v[i + 1], v[i + 2], v[i + 3]}, img->healBackups);
-}
-
 // Incremental unified polyline healing/cloning. Writes [x, y, width, height] into dirtyOut (length >= 4)
 // and returns flat (srcX, srcY) pixel coordinates per stroke.
 JNIEXPORT jfloatArray JNICALL Java_app_rawboy_raw_RawNative_syncHeal(JNIEnv* env, jclass, jlong handle,

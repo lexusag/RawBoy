@@ -56,7 +56,6 @@ public enum HealSpots {
     public static let maxSpots = 512
     /** Points per stroke (a longer drag stops adding). */
     public static let maxPoints = 1500
-    static let maxDabs = 3000
     /** The brush radius range, fractions of the image's long side (the engine floors a disk at 2 px). */
     public static let radiusMin: Float = 0.0004
     public static let radiusMax: Float = 0.05
@@ -140,58 +139,6 @@ public enum HealSpots {
                 out.append(s.path[i + 1] * h)
                 i += 2
             }
-        }
-        return out
-    }
-
-    /** Legacy disk-list packer (kept for tests / compatibility). */
-    public static func strokes(_ spots: [HealSpot], width: Int, height: Int) -> [Float] {
-        let w = Double(width), h = Double(height), long = max(w, h)
-        let polylines: [[(Double, Double)]] = spots.map { s in
-            var pts = [(Double(s.x) * w, Double(s.y) * h)]
-            var i = 0
-            while i + 1 < s.path.count {
-                pts.append((Double(s.path[i]) * w, Double(s.path[i + 1]) * h))
-                i += 2
-            }
-            return pts
-        }
-        func length(_ pts: [(Double, Double)]) -> Double {
-            var sum = 0.0
-            for i in 1..<max(pts.count, 1) { sum += hypot(pts[i].0 - pts[i - 1].0, pts[i].1 - pts[i - 1].1) }
-            return sum
-        }
-        var spacing = 1.0 / 3
-        func count(_ k: Double) -> Int {
-            spots.enumerated().reduce(0) { sum, e in
-                sum + 1 + Int((length(polylines[e.offset]) / max(1, max(2, Double(e.element.radius) * long) * k)).rounded(.up))
-            }
-        }
-        while count(spacing) > maxDabs { spacing *= 1.5 }
-        var out: [Float] = []
-        for (i, s) in spots.enumerated() {
-            let r = max(2, Double(s.radius) * long)
-            let step = max(1, r * spacing)
-            let pts = polylines[i]
-            let dx = s.source.map { (Double($0[0]) - Double(s.x)) * w } ?? 0
-            let dy = s.source.map { (Double($0[1]) - Double(s.y)) * h } ?? 0
-            func dab(_ x: Double, _ y: Double) {
-                out += [Float(x), Float(y), Float(r), s.source != nil ? Float(x + dx) : -1, s.source != nil ? Float(y + dy) : 0,
-                        s.feather / 100]
-            }
-            dab(pts[0].0, pts[0].1)
-            var toNext = step
-            for k in 1..<max(pts.count, 1) {
-                let (x0, y0) = pts[k - 1]
-                let len = hypot(pts[k].0 - x0, pts[k].1 - y0)
-                var d = toNext
-                while d <= len {
-                    dab(x0 + (pts[k].0 - x0) * d / len, y0 + (pts[k].1 - y0) * d / len)
-                    d += step
-                }
-                toNext = d - len
-            }
-            if pts.count > 1 { dab(pts[pts.count - 1].0, pts[pts.count - 1].1) }
         }
         return out
     }

@@ -196,11 +196,6 @@ public final class RawImage: @unchecked Sendable {
                             fullWidth: preview.fullWidth, fullHeight: preview.fullHeight)
     }
 
-    /** Replaces any earlier healing with healing of exactly [spots] (detected blemishes) and [strokes] (legacy disks). */
-    public func healBlemishes(_ spots: [Float], strokes: [Float] = []) {
-        _ = withOpenHandle { rb_heal($0, spots, spots.count, strokes, strokes.count) }
-    }
-
     /**
      * Incremental unified polyline healing/cloning. Returns the dirty full-res rectangle (nil if nothing changed)
      * and resolved source anchors (image fractions) for each input stroke.

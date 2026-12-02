@@ -18,7 +18,7 @@ final class HealBrushTests: XCTestCase {
         stroke.path = [0.54, 0.5]
         var chosen = HealSpot(x: 0.25, y: 0.3, radius: 0.01, source: [0.3, 0.3], feather: 80)
         chosen.path = [0.28, 0.3]
-        image.healBlemishes([], strokes: HealSpots.strokes([stroke, chosen], width: image.width, height: image.height))
+        _ = image.syncHeal([], packedStrokes: HealSpots.packStrokes([stroke, chosen], width: image.width, height: image.height), strokeCount: 2)
         let after = image.createPreview(maxDimension: 1024)
         XCTAssertEqual(before.pixels.count, after.pixels.count)
 
@@ -39,7 +39,7 @@ final class HealBrushTests: XCTestCase {
         XCTAssertEqual(changed(0.8, 0.8, 1.0, 1.0), 0)
 
         // No strokes again: the original pixels are back (healing is undoable).
-        image.healBlemishes([], strokes: [])
+        _ = image.syncHeal([], packedStrokes: [], strokeCount: 0)
         XCTAssertEqual(image.createPreview(maxDimension: 1024).pixels, before.pixels)
     }
 
@@ -80,7 +80,7 @@ final class ClosedImageTests: XCTestCase {
         guard let file = files.first else { throw XCTSkip("no test file in \(dir.path)") }
         let image = try RawImage.open(url: file)
         image.close()
-        image.healBlemishes([], strokes: [])
+        _ = image.syncHeal([], packedStrokes: [], strokeCount: 0)
         let preview = image.createPreview(maxDimension: 256)
         XCTAssertEqual(preview.pixels.count, preview.width * preview.height * 3)
         XCTAssertEqual(image.measureNoise().luma, 0)

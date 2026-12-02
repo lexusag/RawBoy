@@ -134,12 +134,6 @@ class RawImage private constructor(private var handle: Long) : AutoCloseable {
         RawNative.detectBlemishes(handle, mask.data, mask.width, mask.height, mask.faceDiameterPx)
     }
 
-    /** Replaces any earlier healing with healing of exactly [spots]. Previews must be rebuilt afterwards. */
-    fun healBlemishes(spots: FloatArray) = synchronized(this) {
-        check(handle != 0L) { "image closed" }
-        RawNative.healBlemishes(handle, spots)
-    }
-
     /** Patches only the sub-rectangle of [preview] covered by full-resolution [dirty], avoiding a full downsample. */
     fun patchPreview(preview: PreviewImage, dirty: PixelRect, boostHighlights: Boolean = false): PreviewImage {
         val ox = max(0, (dirty.x * preview.width) / max(width, 1) - 1)

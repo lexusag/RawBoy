@@ -13,17 +13,6 @@ struct Blemish {
     float x, y, radius, score;
 };
 
-/**
- * Legacy single-disk healing stroke (kept for backwards-compatible callers).
- * New callers should use [HealPolyStroke] + [syncHealing].
- */
-struct HealStroke {
-    float x, y, radius;
-    bool hasSource;
-    float srcX, srcY;
-    float feather;
-};
-
 /** How a healing/retouch stroke repairs pixels inside its mask. */
 enum class HealMode : int {
     /** Seamless Poisson cloning in log-RGB (preserves donor texture + shading, matches boundary tone). */
@@ -94,12 +83,6 @@ struct SkinMaskView {
 
 std::vector<Blemish> detectBlemishes(const DecodedImage& img, const SkinMaskView& mask, float faceDiameter);
 
-/** Heals one automatic spot in place, recording the original pixels in [backups]. */
-void healBlemish(DecodedImage& img, const Blemish& spot, std::vector<HealBackup>& backups);
-
-/** Legacy single-disk heal, routed through the unified solver. */
-void healStroke(DecodedImage& img, const HealStroke& spot, std::vector<HealBackup>& backups);
-
 /**
  * Incrementally synchronizes [img]'s healed pixels to match exactly [blemishes] followed by [strokes].
  * Unwinds backups only back to the first changed operation and applies only new/changed operations.
@@ -113,8 +96,5 @@ SyncHealResult syncHealing(DecodedImage& img, const std::vector<Blemish>& blemis
  *   per stroke: [pointCount, radius, hasSource(1/0), srcX, srcY, feather, opacity, mode(0/1/2), x0, y0, ...]
  */
 std::vector<HealPolyStroke> unpackPolyStrokes(const float* data, size_t count);
-
-/** Undoes all healing recorded in [backups]. */
-void restoreBackups(DecodedImage& img, std::vector<HealBackup>& backups);
 
 }  // namespace rawboy

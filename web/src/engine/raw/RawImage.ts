@@ -161,22 +161,12 @@ export class RawImage {
   }
 
   /**
-   * Replaces any earlier healing with healing of exactly [spots] (detected blemishes) and [strokes] (legacy disk list).
-   * Prefer syncHeal() for incremental unified stroke healing.
-   */
-  async healBlemishes(spots: Float32Array, strokes: Float32Array = new Float32Array(0)): Promise<void> {
-    this.check(true);
-    await this.worker.call({ op: 'healBlemishes', handle: this.handle, spots, strokes });
-  }
-
-  /**
    * Incremental unified polyline healing/cloning. Returns the dirty full-res rectangle (null if nothing changed)
    * and resolved source anchors (image fractions) for each input stroke.
    */
   async syncHeal(
     spots: Float32Array,
     packedStrokes: Float32Array,
-    legacyStrokes: Float32Array,
     skin: SkinMask | null = null,
   ): Promise<{ dirty: PixelRect | null; resolvedSources: readonly [number, number][] }> {
     this.check(true);
@@ -185,7 +175,6 @@ export class RawImage {
       handle: this.handle,
       spots,
       packedStrokes,
-      legacyStrokes,
       mask: skin && skin.width >= 2 && skin.height >= 2 ? skin.data : new Float32Array(0),
       maskW: skin?.width ?? 0,
       maskH: skin?.height ?? 0,

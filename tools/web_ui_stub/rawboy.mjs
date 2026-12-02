@@ -17,11 +17,14 @@ export default async function create() {
     downsample: (h, w, hh) => { const out = new Uint16Array(w * hh * 3);
       for (let y = 0; y < hh; y++) for (let x = 0; x < w; x++) { const s = sample(h, Math.floor(x * W / w), Math.floor(y * H / hh)); const o = (y * w + x) * 3;
         out[o] = src[s]; out[o + 1] = src[s + 1]; out[o + 2] = src[s + 2]; } return out; },
+    downsampleRegion: (h, w, hh, ox, oy, ow, oh) => { const out = new Uint16Array(ow * oh * 3);
+      for (let y = 0; y < oh; y++) for (let x = 0; x < ow; x++) { const s = sample(h, Math.floor((ox + x) * W / w), Math.floor((oy + y) * H / hh)); const o = (y * ow + x) * 3;
+        out[o] = src[s]; out[o + 1] = src[s + 1]; out[o + 2] = src[s + 2]; } return out; },
     copyTile: (h, x0, y0, w, hh) => { const out = new Uint16Array(w * hh * 3);
       for (let y = 0; y < hh; y++) for (let x = 0; x < w; x++) { const s = sample(h, x0 + x, y0 + y); const o = (y * w + x) * 3;
         out[o] = src[s]; out[o + 1] = src[s + 1]; out[o + 2] = src[s + 2]; } return out; },
     noiseLevel: () => new Float32Array([0.004, 0.003]),
-    detectBlemishes: () => new Float32Array(0), healBlemishes: () => {},
+    detectBlemishes: () => new Float32Array(0), syncHeal: () => new Float32Array([0, 0, 0, 0]),
     getExceptionMessage: () => ['', 'stub'],
   };
   m.Downscaler = class { constructor(a, b, c, d) { this.w = c; this.h = d; } push() { return new Uint16Array(0); } finish() { return new Uint16Array(this.w * this.h * 3); } delete() {} };
