@@ -21,16 +21,17 @@
 namespace rawboy::uhdr {
 
 /**
- * log2 of the largest boost the gain map asks for (4x). Version 1 (2 EV, 0.75..1.0) was invisible on film stocks
- * whose paper white is ~0.86; version 2 (3 EV, 0.6..0.9, smoothstep) compensated by pulling the knee into midtones
- * and pushing 8x headroom, which blew out bright surfaces. Normalizing by the look's white luma keeps film and
- * non-film consistent while keeping the boost in the top highlights.
+ * log2 of the largest boost the gain map asks for (~2.83x). Version 1 (2 EV, 0.75..1.0) was invisible on film stocks
+ * whose paper white is ~0.86; version 2 (3 EV, 0.6..0.9, smoothstep) blew out bright surfaces; version 3 (2 EV,
+ * 0.72..0.98, quadratic t^2) had a ~5.7x local contrast spike right before a hard corner at 0.98 and amplified fine
+ * highlight grain. 1.5 EV across 0.60..1.00 with C1 smoothstep caps local contrast amplification around ~2.4x with a
+ * soft rolloff to white, while normalizing by the look's white luma keeps film and non-film consistent.
  */
-constexpr float kHeadroomEv = 2.0f;
-/** Normalized display-encoded luma (y / whiteY) where the boost starts. */
-constexpr float kKnee = 0.72f;
-/** Normalized display-encoded luma (y / whiteY) that gets the full boost. */
-constexpr float kWhite = 0.98f;
+constexpr float kHeadroomEv = 1.5f;
+/** Normalized display-encoded highlight level (level / whiteY) where the boost starts. */
+constexpr float kKnee = 0.60f;
+/** Normalized display-encoded highlight level (level / whiteY) that gets the full boost. */
+constexpr float kWhite = 1.00f;
 /** The gain map is this many times smaller than the picture on each side. */
 constexpr int kScale = 4;
 /** hdrgm:OffsetSDR / OffsetHDR (libultrahdr's default). */
@@ -38,10 +39,10 @@ constexpr float kOffset = 1.0f / 64.0f;
 /** A gain map whose largest value is below this (of 255) asks for nothing visible: the file stays a plain JPEG. */
 constexpr int kMinPeak = 3;
 
-/** Share of kHeadroomEv asked for a pixel of normalized display-encoded luma [y] (0..1): 0 below the knee, 1 from kWhite up. */
+/** Share of kHeadroomEv asked for a normalized display-encoded highlight level [y] (0..1): 0 below kKnee, 1 at kWhite. */
 inline float gainWeight(float y) {
     const float t = std::clamp((y - kKnee) / (kWhite - kKnee), 0.0f, 1.0f);
-    return t * t;  // quadratic ease-in: gentle in upper-midtones, full pop in specular highlights
+    return t * t * (3.0f - 2.0f * t);  // C1 smoothstep: gentle entry above midtones, soft rolloff into white
 }
 
 /**
@@ -53,11 +54,8 @@ class GainMapBuilder {
 public:
     GainMapBuilder(int width, int height, float whiteY = 1.0f)
         : width_(width), height_(height), gw_((width + kScale - 1) / kScale), gh_((height + kScale - 1) / kScale),
-          sum_(static_cast<size_t>(gw_) * gh_, 0) {
-        const float invWhite = 1.0f / std::clamp(whiteY, 0.5f, 1.0f);
-        for (int i = 0; i < 4096; ++i)
-            lut_[i] = static_cast<uint16_t>(std::lround(gainWeight(((i + 0.5f) / 4096.0f) * invWhite) * 4095.0f));
-    }
+          invWhite_(1.0f / std::clamp(whiteY, 0.5f, 1.0f)),
+          sum_(static_cast<size_t>(gw_) * gh_, 0) {}
 
     int mapWidth() const { return gw_; }
     int mapHeight() const { return gh_; }
@@ -69,20 +67,49 @@ public:
             const uint16_t* p = rgb + static_cast<size_t>(r) * width_ * 3;
             for (int x = 0; x < width_; ++x, p += 3) {
                 const uint32_t luma = (13933u * p[0] + 46871u * p[1] + 4732u * p[2]) >> 16;  // Rec.709 weights /65536
-                acc[x / kScale] += lut_[luma >> 4];
+                const uint32_t peak = std::max({p[0], p[1], p[2]});
+                // 0.75 * luma + 0.25 * maxRGB: identical for neutral tones, softens contrast cliffs on saturated light sources.
+                acc[x / kScale] += (3u * luma + peak + 2u) >> 2;
             }
         }
     }
 
     /** The mapWidth() x mapHeight() 8-bit map: 0 = no boost, 255 = the full kHeadroomEv. */
     std::vector<uint8_t> finish() const {
-        std::vector<uint8_t> out(sum_.size());
+        const size_t n = sum_.size();
+        std::vector<float> field(n);
         for (int by = 0; by < gh_; ++by) {
             const int rows = std::min(kScale, height_ - by * kScale);
             for (int bx = 0; bx < gw_; ++bx) {
                 const int cols = std::min(kScale, width_ - bx * kScale);
-                const double mean = double(sum_[static_cast<size_t>(by) * gw_ + bx]) / (double(rows) * cols * 4095.0);
-                out[static_cast<size_t>(by) * gw_ + bx] = static_cast<uint8_t>(std::lround(std::clamp(mean, 0.0, 1.0) * 255.0));
+                const size_t idx = static_cast<size_t>(by) * gw_ + bx;
+                const float meanLevel = static_cast<float>(sum_[idx]) / (static_cast<float>(rows * cols) * 65535.0f);
+                field[idx] = gainWeight(meanLevel * invWhite_);
+            }
+        }
+        // Separable 5-tap Gaussian [1, 4, 6, 4, 1] / 16 (sigma ~1 gain-map px = 4 photo px): damps film grain and
+        // block-edge aliasing in the gain map without spilling wide halos onto dark foreground edges.
+        std::vector<float> tmp(n);
+        for (int y = 0; y < gh_; ++y) {
+            const size_t rowOff = static_cast<size_t>(y) * gw_;
+            for (int x = 0; x < gw_; ++x) {
+                const int xm2 = std::max(0, x - 2), xm1 = std::max(0, x - 1);
+                const int xp1 = std::min(gw_ - 1, x + 1), xp2 = std::min(gw_ - 1, x + 2);
+                tmp[rowOff + x] = (field[rowOff + xm2] + 4.0f * field[rowOff + xm1] + 6.0f * field[rowOff + x] +
+                                   4.0f * field[rowOff + xp1] + field[rowOff + xp2]) * (1.0f / 16.0f);
+            }
+        }
+        std::vector<uint8_t> out(n);
+        for (int y = 0; y < gh_; ++y) {
+            const size_t ym2 = static_cast<size_t>(std::max(0, y - 2)) * gw_;
+            const size_t ym1 = static_cast<size_t>(std::max(0, y - 1)) * gw_;
+            const size_t y0 = static_cast<size_t>(y) * gw_;
+            const size_t yp1 = static_cast<size_t>(std::min(gh_ - 1, y + 1)) * gw_;
+            const size_t yp2 = static_cast<size_t>(std::min(gh_ - 1, y + 2)) * gw_;
+            for (int x = 0; x < gw_; ++x) {
+                const float v = (tmp[ym2 + x] + 4.0f * tmp[ym1 + x] + 6.0f * tmp[y0 + x] +
+                                 4.0f * tmp[yp1 + x] + tmp[yp2 + x]) * (1.0f / 16.0f);
+                out[y0 + x] = static_cast<uint8_t>(std::lround(std::clamp(v, 0.0f, 1.0f) * 255.0f));
             }
         }
         return out;
@@ -90,9 +117,9 @@ public:
 
 private:
     int width_, height_, gw_, gh_;
+    float invWhite_;
     int row_ = 0;
     std::vector<uint32_t> sum_;
-    uint16_t lut_[4096];
 };
 
 namespace detail {
