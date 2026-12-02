@@ -1461,6 +1461,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 )
                 _status.value = CameraStatus.READY
                 hasOpenedCamera = true
+                if (live != null) republish()
                 StartupTrace.mark("cameraReady", "${inf.label} cached=${usedFastCache != null}")
                 if (inf.isFront != _settings.value.front || inf.label != _settings.value.lens) {
                     _settings.value = _settings.value.copy(front = inf.isFront, lens = inf.label)
@@ -1767,10 +1768,14 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             wasExposing = exposing
             val scale = if (!first && !longSwitched && f.scale > 0f && target > 0f) f.scale * (target / f.scale).coerceIn(1f / SCALE_FADE_STEP, SCALE_FADE_STEP) else target
             // The raw's colours for the ISP's current white balance and colour matrix (they follow AWB).
-            val color = if (f.raw) null else state?.previewColor
+            val color = if (f.raw) null else state?.takeIf { !it.hlg10 }?.previewColor
             if (scale != f.scale || !color.contentEquals(f.color)) _frame.value = f.copy(scale = scale, color = color)
-        } else if (f.scale != VideoTransferMath.HLG_RAW_SCALE || f.color != null) {
-            _frame.value = f.copy(scale = VideoTransferMath.HLG_RAW_SCALE, color = null)
+        } else {
+            // Undo the ISP's vivid colour matrix on HLG10 streams too (linear Rec.2020 -> DNG Rec.2020); null stays identity.
+            val color = state?.takeIf { it.hlg10 }?.previewColor
+            if (f.scale != VideoTransferMath.HLG_RAW_SCALE || !color.contentEquals(f.color)) {
+                _frame.value = f.copy(scale = VideoTransferMath.HLG_RAW_SCALE, color = color)
+            }
         }
         liveJob = viewModelScope.launch(Dispatchers.Default) {
             val base = ViewfinderBase.from(width, height, rgba, f.fullWidth, f.fullHeight)

@@ -78,4 +78,28 @@ class PreviewColorTest {
     fun saturationOneIsIdentity() {
         assertArrayEquals(identity, CameraSaturation.saturation(1.0), 1e-12)
     }
+
+    @Test
+    fun rec2020ToRec2020UndoesIspColorOnHlg10Streams() {
+        assertNull(SrgbPreviewColor.rec2020ToRec2020(PreviewColorInput(rgbCam, ispMatrix, gains, neutral)))
+
+        // Neutral ISP -> identity Rec.2020.
+        val neutralM = UndoIspPreviewColor.rec2020ToRec2020(
+            PreviewColorInput(identity, identity, doubleArrayOf(1 / 0.5, 1.0, 1 / 0.8), doubleArrayOf(0.5, 1.0, 0.8)),
+        )!!
+        assertArrayEquals(identity, neutralM, 1e-5)
+
+        // Vivid ISP rendering into Rec.2020 (SRGB_TO_REC2020 * ispMatrix * gains): rec2020ToRec2020 recovers the raw decoder's Rec.2020.
+        val m = UndoIspPreviewColor.rec2020ToRec2020(PreviewColorInput(rgbCam, ispMatrix, gains, neutral))!!
+        assertEquals(1.0, luma(Mat3.apply(m, doubleArrayOf(1.0, 1.0, 1.0))), 1e-5)
+        val decoder = Mat3.multiply(UndoIspPreviewColor.SRGB_TO_REC2020, Mat3.multiply(rgbCam, Mat3.diagonal(1 / neutral[0], 1 / neutral[1], 1 / neutral[2])))
+        val ispSrgb = Mat3.multiply(ispMatrix, Mat3.diagonal(gains[0], gains[1], gains[2]))
+        val ispRec2020 = Mat3.multiply(SRGB_TO_REC2020_ROWS, ispSrgb)
+        val scale = luma(Mat3.apply(decoder, Mat3.apply(Mat3.inverse(ispSrgb), doubleArrayOf(1.0, 1.0, 1.0))))
+        for (camera in listOf(doubleArrayOf(0.2, 0.5, 0.1), doubleArrayOf(0.9, 0.3, 0.6), doubleArrayOf(0.05, 0.05, 0.4))) {
+            val viaHlg = Mat3.apply(m, Mat3.apply(ispRec2020, camera))
+            val direct = Mat3.apply(decoder, camera).map { it / scale }.toDoubleArray()
+            assertArrayEquals(direct, viaHlg, 1e-5)
+        }
+    }
 }

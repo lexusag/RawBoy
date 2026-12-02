@@ -59,27 +59,42 @@ object VideoDevelopPolicy {
     const val GRAIN_SIZE_SCALE = 1.0f
 
     /**
+     * HLG10 grey placement. [VideoTransferMath.HLG_RAW_SCALE] puts HLG diffuse white (E = 0.75) on 1.0 after RawBoy's
+     * +0.7 EV base lift (18% reflectance at 0.18), whereas photo mode meters a normal scene's key at
+     * `0.06 x 2^0.7 = 0.0975` (`AutoTone.PHONE_KEY`), and Android's HLG10 ISP exposes midtones brightly for HDR
+     * displays. A fixed -1.0 EV offset closes that ~1-stop gap without per-frame pumping (matching iOS Apple Log).
+     */
+    const val HLG_EXPOSURE_OFFSET_EV = -1.0f
+
+    /**
      * Builds the base [DevelopParams] for video mode before `CameraSettings.develop(...)` applies the active look
      * and sliders. [appliedHardwareBiasEv] is the EV already put onto the sensor by hardware AE compensation (0 when
      * AE/WB is locked), subtracted so the Exposure slider's brightness adjustment only applies any unapplied residual.
+     *
+     * On Android, both HLG10 and SDR (`SRGB_CURVE`) linearise to scene-linear Rec.2020 (neither uses `displaySource`),
+     * so SDR receives the same fixed base contrast/saturation as photo mode (`AutoTone`), and HLG10 LUT/Natural looks
+     * receive the fixed AgX base while HLG10 Film keeps 0 (the HLG10 ISP already carries its own contrast curve).
      */
     fun baseParams(
         tier: VideoTier,
         asShot: DevelopParams,
         isFilmLook: Boolean,
         appliedHardwareBiasEv: Float,
-    ): DevelopParams = asShot.copy(
-        exposure = -appliedHardwareBiasEv,
-        highlights = 0f,
-        shadows = 0f,
-        denoise = 0f,
-        colorDenoise = 0f,
-        sharpening = 0f,
-        skinRetouch = 0f,
-        grain = BASE_GRAIN,
-        contrast = if (tier == VideoTier.HLG10 && !isFilmLook) AGX_BASE_CONTRAST else 0f,
-        saturation = if (tier == VideoTier.HLG10 && !isFilmLook) AGX_BASE_SATURATION else 0f,
-    )
+    ): DevelopParams {
+        val useBaseTone = !isFilmLook || tier == VideoTier.SDR
+        return asShot.copy(
+            exposure = -appliedHardwareBiasEv + if (tier == VideoTier.HLG10) HLG_EXPOSURE_OFFSET_EV else 0f,
+            highlights = 0f,
+            shadows = 0f,
+            denoise = 0f,
+            colorDenoise = 0f,
+            sharpening = 0f,
+            skinRetouch = 0f,
+            grain = BASE_GRAIN,
+            contrast = if (useBaseTone) AGX_BASE_CONTRAST else 0f,
+            saturation = if (useBaseTone) AGX_BASE_SATURATION else 0f,
+        )
+    }
 }
 
 /**
