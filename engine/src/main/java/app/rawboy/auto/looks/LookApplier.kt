@@ -12,7 +12,7 @@ import kotlin.math.roundToInt
 
 /**
  * The user's controls on top of the auto develop and the look; all 0 = as suggested. [brightness] -100..100 shifts
- * exposure; [warmth] -100..100 warms or cools; [tint] -50..50 (+ = magenta), [contrast] -50..50, [saturation]
+ * exposure; [warmth] -100..100 warms or cools; [tint] -50..50 (+ = magenta), [contrast] -50..50, [lumaContrast] -50..50 (contrast on luminance only, colour saturation holds), [saturation]
  * -100..100 and [grain] -50..50 are added to the slider values the auto develop and the look arrive at, except negative
  * [saturation], which moves the saturation they arrive at towards -100 (-100 = black and white). [denoise] -100..100
  * shifts the auto luma and colour denoise, colour first (see [LookApplier.denoise]).
@@ -25,6 +25,7 @@ data class Adjustments(
     val warmth: Float = 0f,
     val tint: Float = 0f,
     val contrast: Float = 0f,
+    val lumaContrast: Float = 0f,
     val saturation: Float = 0f,
     val grain: Float = 0f,
     val denoise: Float = 0f,
@@ -82,6 +83,7 @@ object LookApplier {
         val developed = base.copy(
             exposure = (base.exposure + look.exposure * k + adjust.brightness / 100f * BRIGHTNESS_EV).coerceIn(-5f, 5f),
             contrast = (base.contrast + look.contrast * k + adjust.contrast).coerceIn(-100f, 100f),
+            lumaContrast = (base.lumaContrast + adjust.lumaContrast).coerceIn(-100f, 100f),
             saturation = saturation(base.saturation + look.saturation * k, adjust.saturation),
             denoise = lumaDenoise,
             colorDenoise = colorDenoise,
@@ -138,6 +140,7 @@ object LookApplier {
         val developed = p.copy(
             exposure = (p.exposure + adjust.brightness / 100f * BRIGHTNESS_EV).coerceIn(-5f, 5f),
             contrast = (p.contrast + adjust.contrast).coerceIn(-100f, 100f),
+            lumaContrast = (p.lumaContrast + adjust.lumaContrast).coerceIn(-100f, 100f),
             saturation = saturation(p.saturation, adjust.saturation),
             denoise = lumaDenoise,
             colorDenoise = colorDenoise,

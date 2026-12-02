@@ -32,6 +32,8 @@ class ShaderParams(
     val whiteBalance: FloatArray, // column-major 3x3
     val exposure: Float,
     val contrast: Float,
+    /** Exponent of the luminance-only contrast gain, `pow(Y / 0.18, lumaContrast)`; 0 = neutral. */
+    val lumaContrast: Float,
     val saturation: Float,
     val shadows: Float,
     val highlights: Float,
@@ -196,6 +198,7 @@ class ShaderParams(
                 ),
                 exposure = 2f.pow(p.exposure + BASE_EXPOSURE_EV),
                 contrast = 2f.pow(p.contrast / 100f * 0.7f),
+                lumaContrast = 2f.pow(p.lumaContrast / 100f * 0.7f) - 1f,
                 saturation = 1f + p.saturation / 100f,
                 shadows = p.shadows / 100f,
                 highlights = p.highlights / 100f,

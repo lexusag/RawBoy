@@ -14,6 +14,7 @@ import app.rawboy.color.BwFilter
  *   grainRoughness: 0..100 clumping (0 = even grain); grainColor: 0..100 per-channel colour in the grain (0 = mono)
  * - colorDenoise: 0..100 colour (chroma) noise, Pro's own slider; null = follows denoise (Auto, Camera, older edits)
  * - localContrast: -100..100 edge-aware mid-frequency detail (texture a few pixels across), 0 = off
+ * - lumaContrast: -100..+100 contrast on luminance only (colour ratios kept), 0 = off
  * - highpassContrast: -100..100 local (clarity-style) contrast, 0 = off
  * - bloom: 0..100 diffusion-filter glow, 0 = off
  * - anamorphic: 0..100 horizontal anamorphic lens flare, 0 = off; anamorphicColor: [AnamorphicColor] coating;
@@ -57,6 +58,7 @@ data class DevelopParams(
     val toneMapper: ToneMapper = ToneMapper.AGX,
     val exposure: Float = 0f,
     val contrast: Float = 0f,
+    val lumaContrast: Float = 0f,
     val highlights: Float = 0f,
     val shadows: Float = 0f,
     val whites: Float = 0f,
