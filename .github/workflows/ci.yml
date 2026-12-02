@@ -386,6 +386,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
+      # Host test of the healing solver (blemish.cpp, image_ops.cpp), shared by every app's Blemish removal and brush.
+      - name: Healing unit tests (host)
+        run: sh tools/heal_test/run.sh
+
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           distribution: temurin

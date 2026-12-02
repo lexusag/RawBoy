@@ -992,17 +992,25 @@ export function skinFixOf(strength: number, map: RetouchMap | null): number {
   return Math.min(2.5, strength / map.strength);
 }
 
-/** The shader's `uSkinFix` for [p] with [map]: 1.0 when modular weights are baked into [map]. */
-export function skinFixForParams(p: DevelopParams, map: RetouchMap | null): number {
-  if (!map || map.strength <= 0) return 0;
-  if (!anyRetouchWeight(retouchWeightsOf(p))) return 0;
-  const hasModular =
+/** Whether any of Pro's modular Portrait retouch sliders is set (else only the master `portraitRetouch` counts). */
+export function hasModularRetouch(p: DevelopParams): boolean {
+  return (
     (p.retouchBlemishes ?? 0) > 0 ||
     (p.retouchSkinEven ?? 0) > 0 ||
     (p.retouchRedness ?? 0) > 0 ||
     (p.retouchUnderEye ?? 0) > 0 ||
     (p.retouchLines ?? 0) > 0 ||
-    (p.retouchShine ?? 0) > 0;
-  if (hasModular || map.strength === 100) return 1.0;
+    (p.retouchShine ?? 0) > 0
+  );
+}
+
+/**
+ * The shader's `uSkinFix` for [p] with [map]: 1.0 when modular weights are baked into [map]; with the master slider
+ * only, the map is made at max(master, strongest mask layer) (its `strength`) and the master scales it, as before.
+ */
+export function skinFixForParams(p: DevelopParams, map: RetouchMap | null): number {
+  if (!map || map.strength <= 0) return 0;
+  if (!anyRetouchWeight(retouchWeightsOf(p))) return 0;
+  if (hasModularRetouch(p)) return 1.0;
   return Math.min(2.5, (p.portraitRetouch ?? 0) / map.strength);
 }

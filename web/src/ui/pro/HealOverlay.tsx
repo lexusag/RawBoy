@@ -119,11 +119,13 @@ export function HealOverlay(props: Props) {
     const b = e.currentTarget.getBoundingClientRect();
     return [e.clientX - b.left, e.clientY - b.top];
   };
+  /** A disk radius [rad] (fraction of the long side) in overlay pixels, measured at image fractions (x, y). */
   const radiusPx = (x: number, y: number, rad: number) => {
     const c = toScreen(x * W, y * H);
     const e = toScreen(x * W + rad * long, y * H);
     return Math.max(MIN_DRAW, Math.hypot(e[0] - c[0], e[1] - c[1]));
   };
+  /** Whether [p] lies on the photo (strokes start only there; the frame and margin belong to the preview). */
   const onPhoto = (p: Pt) => {
     const ix = (p[0] - r![0]) / r![2];
     const iy = (p[1] - r![1]) / r![3];
@@ -131,6 +133,7 @@ export function HealOverlay(props: Props) {
   };
   const clamp01 = (v: number) => Math.min(1, Math.max(0, v));
 
+  /** A stroke's points as overlay pixels, shifted by [shift] (image fractions). */
   const points = (s: HealSpot, shift: readonly [number, number] = [0, 0]): Pt[] => {
     const out: Pt[] = [toScreen((s.x + shift[0]) * W, (s.y + shift[1]) * H)];
     for (let i = 0; i + 1 < s.path.length; i += 2) out.push(toScreen((s.path[i] + shift[0]) * W, (s.path[i + 1] + shift[1]) * H));
@@ -167,10 +170,12 @@ export function HealOverlay(props: Props) {
     return [clamp01(x + sourceOffset[0]), clamp01(y + sourceOffset[1])];
   };
 
+  /** A stroke's outline: a thick round-capped path with its inside cut out, so only a ring of it shows. */
   const outline = (key: string, pts: Pt[], rad: number, sel: boolean, dashed: boolean, faint = false) => {
     const id = `heal-${uid}-${key}`;
     const w = 2 * rad;
     const dash = dashed ? '7 6' : undefined;
+    // The stroke being painted is shown as a red see-through band (one path, so overlaps don't darken) until the pointer lifts.
     const live = painting.current?.id === key;
     const strokeAlpha = faint ? 0.45 : sel ? 1 : 0.72;
     return (
@@ -311,6 +316,8 @@ export function HealOverlay(props: Props) {
         if (e.isPrimary) down.current.clear();
         down.current.add(e.pointerId);
         if (down.current.size > 1) {
+          // A second finger is a pinch for the preview: give up what the first one started. A stroke just begun is
+          // dropped (the pinch's first finger), a longer one kept; a source drag goes back.
           const p = painting.current;
           const d = draggingSource.current;
           painting.current = null;

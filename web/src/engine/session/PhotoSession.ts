@@ -28,8 +28,8 @@ import { loadLutCached } from '../lut/LutRepository';
 import { RawImage } from '../raw/RawImage';
 import { shotInfoLine } from '../raw/ShotInfo';
 import {
-  anyRetouchWeight,
   composeRetouchMap,
+  hasModularRetouch,
   portraitBasis,
   retouchMap,
   retouchWeightsFromMaster,
@@ -172,6 +172,11 @@ export class PhotoSession {
   private flareJob: Promise<void> | null = null;
   /** The healing pass in progress, so export waits for restored or newly painted strokes. */
   private blemishJob: Promise<void> | null = null;
+  /**
+   * Serialises heal runs: each one patches the previews it finds in the state after healing, so a run must not start
+   * before the previous one has stored its patched previews, or that run's area would show unhealed pixels again.
+   */
+  private healChain: Promise<void> = Promise.resolve();
   private viewWidth = 0;
   private viewHeight = 0;
   /** The frame the zoomed view keeps around the photo, device pixels (ZoomMath's [frame]). */
@@ -196,6 +201,14 @@ export class PhotoSession {
   private retouchRun = 0;
   private retouchBasis: { preview: PreviewImage; basis: PortraitBasis | null } | null = null;
   private retouchFor: { preview: PreviewImage; key: string } | null = null;
+  /**
+   * One Stage 1 analysis at a time: slider events (no debounce) and heals each asked for a new one, and the worker
+   * queued them all. A request made meanwhile only marks [retouchAgain]; the running one checks again when it ends.
+   */
+  private retouchPending = false;
+  /** Small heals skip rebuilding the bloom copies while bloom and film are off; they are made again when one turns on. */
+  private bloomStale = false;
+  private retouchAgain = false;
 
   /** [onMessage]: soft failures to show the user (e.g. skin detection failing). */
   constructor(private readonly onMessage: (message: string) => void) {}
@@ -296,6 +309,7 @@ export class PhotoSession {
     this.guide = null;
     this.retouchRun++;
     this.retouchBasis = null;
+    this.bloomStale = false;
     this.retouchFor = null;
     const defaults = asShotDefaults(img);
     this.update({
@@ -333,6 +347,7 @@ export class PhotoSession {
     if (newParams.skinRetouch > 0 || newParams.blemishRemoval > 0 || nextW != null) this.ensureSkinMask();
     if (newParams.blemishRemoval !== before.blemishRemoval || healKey(healSpotsOf(newParams)) !== healKey(healSpotsOf(before))) this.scheduleBlemishes();
     if (weightsKeyOf(nextW) !== weightsKeyOf(prevW)) this.scheduleRetouch();
+    if (this.bloomStale && (newParams.bloom > 0 || newParams.film != null)) this.refreshBloom();
     this.ensureDepthMap();
     this.ensureBokehSource();
     this.ensureFlareSource();
@@ -733,6 +748,9 @@ export class PhotoSession {
         }
       }
       const count = wanted.length / 4;
+      await this.withHealLock(async () => {
+      // A newer run (scheduled while this one waited) heals the latest strokes; this one has nothing left to do.
+      if (run !== this.blemishRun || this.image !== img) return;
       const key = `${count}|${healKey(brush)}`;
       if (key === this.healedKey) {
         this.update({ blemish: { ...this._state.blemish, working: false } });
@@ -768,6 +786,7 @@ export class PhotoSession {
       // Only rebuild bloom sources when bloom/film is active or the dirty region is large.
       const needBloom = !smallDirty || this.params.bloom > 0 || this.params.film != null || this._state.bloomSources == null;
       const bloom = needBloom ? await bloomSourcesOf(img) : this._state.bloomSources;
+      this.bloomStale = !needBloom;
       // Keep the 100% zoom tile crisp without flashing back to the preview: refresh it in place only if overlapped.
       const curDetail = this._state.detail;
       let detail = curDetail;
@@ -789,10 +808,37 @@ export class PhotoSession {
       this.ensureFlareSource();
       this.recheckZoomTile();
       this.scheduleRetouch(0); // the healed preview changes what's left to retouch
+      });
     })().catch((e: unknown) => {
       this.onMessage(`Blemish removal failed: ${e instanceof Error ? e.message : String(e)}`);
       this.update({ blemish: { ...this._state.blemish, working: false } });
     });
+  }
+
+  /** Makes the bloom copies again from the healed image (see bloomStale), in turn with the heal runs. */
+  private refreshBloom() {
+    this.bloomStale = false;
+    void this.withHealLock(async () => {
+      const img = this.image;
+      if (!img) return;
+      const bloom = await bloomSourcesOf(img);
+      if (this.image === img) this.update({ bloomSources: bloom });
+    }).catch(() => {
+      this.bloomStale = true;
+    });
+  }
+
+  /** Runs [fn] after every earlier heal run has finished (see healChain). */
+  private async withHealLock(fn: () => Promise<void>): Promise<void> {
+    const prev = this.healChain;
+    let release!: () => void;
+    this.healChain = new Promise<void>((r) => (release = r));
+    try {
+      await prev;
+      await fn();
+    } finally {
+      release();
+    }
   }
 
   /**
@@ -812,13 +858,19 @@ export class PhotoSession {
     // Fast path: cached basis for this preview -> synchronous real-time composition!
     if (this.retouchBasis && this.retouchBasis.preview === preview) {
       this.retouchRun++;
-      const map = this.retouchBasis.basis ? composeRetouchMap(this.retouchBasis.basis, weights) : null;
+      const map = this.retouchBasis.basis ? composeFor(this.retouchBasis.basis, weights, this.params) : null;
       this.retouchFor = { preview, key };
       this.update({ retouchMap: map, retouchWorking: false });
       return;
     }
 
     // Slow path (once per photo or after healing updates preview): compute PortraitBasis off-thread.
+    if (this.retouchPending) {
+      this.retouchAgain = true;
+      return;
+    }
+    this.retouchPending = true;
+    this.retouchAgain = false;
     const run = ++this.retouchRun;
     void (async () => {
       try {
@@ -833,11 +885,16 @@ export class PhotoSession {
           this.update({ retouchWorking: false });
           return;
         }
-        const map = basis ? composeRetouchMap(basis, latestWeights) : null;
+        const map = basis ? composeFor(basis, latestWeights, this.params) : null;
         this.retouchFor = { preview, key: retouchWeightsKey(latestWeights) };
         this.update({ retouchMap: map, retouchWorking: false });
       } finally {
+        this.retouchPending = false;
         if (run === this.retouchRun && this._state.retouchWorking) this.update({ retouchWorking: false });
+        if (this.retouchAgain) {
+          this.retouchAgain = false;
+          this.scheduleRetouch(0);
+        }
       }
     })().catch((e: unknown) => this.onMessage(`Portrait retouch failed: ${e instanceof Error ? e.message : String(e)}`));
   }
@@ -852,9 +909,10 @@ export class PhotoSession {
     const key = retouchWeightsKey(weights);
     if (this.retouchFor && this.retouchFor.preview === preview && this.retouchFor.key === key) return this._state.retouchMap;
     if (this.retouchBasis && this.retouchBasis.preview === preview) {
-      return this.retouchBasis.basis ? composeRetouchMap(this.retouchBasis.basis, weights) : null;
+      return this.retouchBasis.basis ? composeFor(this.retouchBasis.basis, weights, p) : null;
     }
-    return retouchMap(preview, mask, weights);
+    const map = await retouchMap(preview, mask, weights);
+    return map && { ...map, strength: retouchReference(p, weights) };
   }
 
   /** Source pixels needed around a region for the spatial effects (see ShaderParams.spatialMargin). */
@@ -937,6 +995,7 @@ export class PhotoSession {
     if (!img) throw new Error('No photo open');
     p = effectiveParams(p, defaults);
     await this.blemishJob;
+    await this.healChain;
     const lut = p.lut && p.film == null ? await loadLutCached(p.lut) : null;
     const film = p.film ? await FilmStocks.load(p.film) : null;
     this.ensureBokehSource(p);
@@ -1079,12 +1138,25 @@ export function autoWhiteArea(
   return WhitePicker.pickFromSum(sumR, sumG, sumB, n, defaults.temperature, defaults.tint);
 }
 
-/** Effective Portrait retouch weights to compose: global weights if any, else master-100 if any mask layer retouches. */
+/**
+ * Effective Portrait retouch weights to compose. With modular sliders set, those (mask layers scale that map). With the
+ * master slider only, the master mix at max(master, strongest mask layer), as the single-strength map was made before,
+ * so a layer stronger than the global slider still gets its own strength (see skinFixForParams).
+ */
 function effectiveRetouchWeights(p: DevelopParams): PortraitWeights | null {
-  const w = retouchWeightsOf(p);
-  if (anyRetouchWeight(w)) return w;
-  if (maxLayerRetouch(p.masks) > 0) return retouchWeightsFromMaster(100);
-  return null;
+  if (hasModularRetouch(p)) return retouchWeightsOf(p);
+  const s = Math.max(p.portraitRetouch ?? 0, maxLayerRetouch(p.masks));
+  return s > 0 ? retouchWeightsFromMaster(s) : null;
+}
+
+/** The map's reference strength for [p]: 100 for modular weights, else the master mix's strength. */
+function retouchReference(p: DevelopParams, w: PortraitWeights): number {
+  return hasModularRetouch(p) ? 100 : w.blemishes;
+}
+
+/** [basis] composed at [w], with the reference strength [p] needs. */
+function composeFor(basis: PortraitBasis, w: PortraitWeights, p: DevelopParams): RetouchMap {
+  return { ...composeRetouchMap(basis, w), strength: retouchReference(p, w) };
 }
 
 const weightsKeyOf = (w: PortraitWeights | null): string => (w ? retouchWeightsKey(w) : '');

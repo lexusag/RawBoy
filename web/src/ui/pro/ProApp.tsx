@@ -167,7 +167,11 @@ export function ProApp({ store, backToAuto, onSendToAuto }: { store: ProStore; b
       else if (k.masksMode) setMasksMode(false);
       else if (k.leaksMode) setLeaksMode(false);
       else if (k.fxMode) setFxMode(false);
-      else if (k.healMode) setHealMode(false);
+      else if (k.healMode) {
+        // The first Esc lets go of the selected stroke, the next one puts the healing brush down.
+        if (escHealId.current) setSelectedHeal(null);
+        else setHealMode(false);
+      }
       else if (k.censorMode) setCensorMode(false);
       else if (k.presetsMode) setPresetsMode(false);
       else return;
@@ -190,6 +194,8 @@ export function ProApp({ store, backToAuto, onSendToAuto }: { store: ProStore; b
   const [selectedLeak, setSelectedLeak] = useState<string | null>(null);
   const [selectedFx, setSelectedFx] = useState<string | null>(null);
   const [selectedHeal, setSelectedHeal] = useState<string | null>(null);
+  /** The selected healing stroke, for the Esc handler (it is set up before healId is worked out). */
+  const escHealId = useRef<string | null>(null);
   const [selectedCensor, setSelectedCensor] = useState<string | null>(null);
   const [censorTool, setCensorTool] = useState<CensorTool>('paint');
   const [censorBrush, setCensorBrush] = useState<CensorBrush>(DEFAULT_CENSOR_BRUSH);
@@ -226,6 +232,7 @@ export function ProApp({ store, backToAuto, onSendToAuto }: { store: ProStore; b
   const effects = state.params.fx;
   const healSpots = state.params.healSpots;
   const healId = healSpots.some((h) => h.id === selectedHeal) ? selectedHeal : null;
+  escHealId.current = healId;
   const censorLayers = state.params.censor;
   const censorId = censorLayers.some((l) => l.id === selectedCensor) ? selectedCensor : (censorLayers[censorLayers.length - 1]?.id ?? null);
   const censorLayer = censorLayers.find((l) => l.id === censorId) ?? null;
@@ -550,7 +557,8 @@ export function ProApp({ store, backToAuto, onSendToAuto }: { store: ProStore; b
       }
       if (!isTabShown('pro') || typing(e.target) || e.metaKey || e.ctrlKey || e.altKey) return;
       const k = healKeys.current;
-      const key = shortcutKey(e);
+      // With Shift, Latin layouts give { and } for the bracket keys: match those by the physical key.
+      const key = e.shiftKey && (e.code === 'BracketLeft' || e.code === 'BracketRight') ? (e.code === 'BracketLeft' ? '[' : ']') : shortcutKey(e);
       const selSpot = k.healId ? k.healSpots.find((s) => s.id === k.healId) ?? null : null;
       if (key === ' ') {
         setSpaceHeld(true);
@@ -574,9 +582,6 @@ export function ProApp({ store, backToAuto, onSendToAuto }: { store: ProStore; b
         setHealPinVisibility(next);
       } else if (!e.shiftKey && !e.repeat && key === 'v') {
         setRetouchCheckMode(k.retouchCheckMode === 'spots' ? 'off' : 'spots');
-      } else if (e.key === 'Escape' && k.healId) {
-        // First Esc deselects the current spot; second Esc falls through to the global handler to exit Heal mode.
-        setSelectedHeal(null);
       } else if (e.key === 'Enter' && !e.shiftKey && !e.repeat && !(e.target instanceof HTMLButtonElement)) {
         setHealMode(false);
       } else if ((e.key === 'Delete' || e.key === 'Backspace') && k.healId) {

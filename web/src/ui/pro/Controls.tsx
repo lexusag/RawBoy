@@ -74,7 +74,7 @@ interface Props {
 /** The editor's tabs Light, Color, Detail, LUTs, Lens (port of app-pro's Controls.kt). */
 export function ControlsPanel({
   params, defaults, onChange, lutLoading, onSelectLut, filmLoading, onToneMapper, onFilm, onSelectFilm, onStepFilm,
-  lens, lensfun, skin, retouch, depthMap = null, depthSource = 'none', pickingDepth = false, onPickDepth,
+  lens, lensfun, skin, blemish, retouch, depthMap = null, depthSource = 'none', pickingDepth = false, onPickDepth,
   pickingWhite, onPickWhite, autoWb, onAutoWb, onResetWb, onSaveLensPreset,
   portraitCheckView = 0, onPortraitCheckView, chosenTab, onTab: setTab,
 }: Props) {
@@ -181,6 +181,11 @@ export function ControlsPanel({
     if (skin.kind === 'ready' && !skin.mask.hasSkin) return 'No skin found in this photo';
     return null;
   };
+  // Skin retouch and Blemish removal left the panel for the modular sliders, but older edits and Auto's looks still set
+  // them: they show (as legacy) while set, so the effect can be seen and taken back.
+  const blemishNote =
+    skinNote(params.blemishRemoval > 0) ??
+    (params.blemishRemoval <= 0 ? null : blemish.working ? 'Removing blemishes…' : blemish.healed === 1 ? '1 spot removed' : `${blemish.healed} spots removed`);
   const retouchNote =
     skinNote(anyPortraitRetouch || portraitCheckView === -1) ??
     (!anyPortraitRetouch ? null : retouch.working ? 'Analyzing portrait…' : skin.kind === 'ready' && !retouch.ready ? 'No face found to size the retouch by' : null);
@@ -317,6 +322,10 @@ export function ControlsPanel({
             {slider('Sharpening', 'sharpening', 0, 100, formatPlain)}
             {slider('Local contrast', 'localContrast', -100, 100)}
             {slider('High-pass contrast', 'highpassContrast', -100, 100)}
+            {params.skinRetouch > 0 && slider('Skin retouch (legacy)', 'skinRetouch', 0, 100, formatPlain)}
+            {params.skinRetouch > 0 && skinNote(true) && <Note>{skinNote(true)}</Note>}
+            {params.blemishRemoval > 0 && slider('Blemish removal (legacy)', 'blemishRemoval', 0, 100, formatPlain)}
+            {blemishNote && <Note>{blemishNote}</Note>}
             <SectionLabel>Portrait retouch</SectionLabel>
             {onPortraitCheckView && (
               <div className="chips">

@@ -45,5 +45,8 @@ python3 tools/face_parsing/export_model.py \
 CelebAMask-HQ order above and upsamples logits to `512×512` inside the graph so Web and Core ML share identical
 post-processing.
 
-> **Licensing note**: Before bundling any exported weights in a public release, verify the upstream model card's
-> license (MIT / Apache 2.0) and add its attribution to `licenses/THIRD_PARTY_NOTICES.txt`.
+> **Licensing note**: don't bundle weights before their licence is checked. CelebAMask-HQ, the dataset these 19
+> classes come from, is released for non-commercial research use, and models trained on it (SegFormer and BiSeNet
+> ports included) may carry that restriction or their own (SegFormer's code and weights come under NVIDIA's licence).
+> RawBoy's apps are under the PolyForm Shield licence, so only weights whose terms allow that use may ship; add their
+> attribution to `licenses/THIRD_PARTY_NOTICES.txt`.

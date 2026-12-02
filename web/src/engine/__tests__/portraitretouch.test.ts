@@ -161,6 +161,10 @@ describe('PortraitRetouch', () => {
     const modMap = { width: 1, height: 1, data: new Float32Array(4), strength: 100 };
     expect(skinFixForParams(developParams(), modMap)).toBe(0);
     expect(skinFixForParams(developParams({ retouchRedness: 45 }), modMap)).toBe(1);
+    // Master slider only, map made at a stronger mask layer's strength: the global slider scales it, as before.
+    const layerMap = { width: 1, height: 1, data: new Float32Array(4), strength: 80 };
+    expect(skinFixForParams(developParams({ portraitRetouch: 40 }), layerMap)).toBeCloseTo(0.5);
+    expect(skinFixForParams(developParams({ portraitRetouch: 40 }), { ...layerMap, strength: 40 })).toBe(1);
   });
 
   it('has helpers that agree with their definitions', () => {
