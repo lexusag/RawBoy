@@ -200,7 +200,7 @@ data class CameraSettings(
      */
     val rawViewfinder: Boolean = false,
     /**
-     * Experimental (Android-only): keep a rolling ring buffer of streamed RAW_SENSOR frames while the viewfinder is
+     * Android-only: keep a rolling ring buffer of streamed RAW_SENSOR frames while the viewfinder is
      * open and stack them on shutter press (zero-shutter-lag burst merge, falling back to a normal burst if too few
      * frames are buffered). Offered only where the phone profile allows RAW streaming (`PreviewProfile.rawViewfinder`).
      * Uses ~200 MB more native RAM and more battery while active.

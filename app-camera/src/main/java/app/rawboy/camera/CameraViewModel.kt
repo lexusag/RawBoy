@@ -205,7 +205,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     val shutterQueued = _shutterQueued.asStateFlow()
 
     /**
-     * Whether the experimental continuous RAW ring buffer should be streaming for ZSL burst stacking right now.
+     * Whether the continuous RAW ring buffer should be streaming for ZSL burst stacking right now.
      */
     private fun zslBurstOn(s: CameraSettings, lowLightNow: Boolean = lowLight.value): Boolean {
         val e = s.effectiveFor(isStreetActive)
@@ -2360,7 +2360,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         if (activeCaptures == 0) restartCamera() else restartAfterCapture = true
     }
 
-    /** Experimental continuous RAW ring buffer (zero-shutter-lag burst stacking) on or off. */
+    /** Continuous RAW ring buffer (zero-shutter-lag burst stacking) on or off. */
     fun setZslBurst(on: Boolean) {
         if (_recordingMs.value != null) return
         change { it.copy(zslBurst = on) }

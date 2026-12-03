@@ -53,9 +53,11 @@ import app.rawboy.raw.BurstNative
 import app.rawboy.raw.LongExposureNative
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -2111,6 +2113,7 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
         val white = (c.get(CameraCharacteristics.SENSOR_INFO_WHITE_LEVEL) ?: 1023).toFloat()
         val staticBlack = c.get(CameraCharacteristics.SENSOR_BLACK_LEVEL_PATTERN)
         val started = System.nanoTime()
+        _burstProgress.value = 0f
 
         data class Drained(val handle: Long, val width: Int, val height: Int, val reference: CaptureResult, val count: Int)
         val drained = CompletableDeferred<Drained?>()
@@ -2163,10 +2166,28 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
             }
         }
         if (!posted) return null
-        val d = drained.await() ?: return null
+        val d = drained.await()
+        if (d == null) {
+            _burstProgress.value = null
+            return null
+        }
         onSubmitted()
+        // The native merge reports nothing while it runs: ease towards the end over the time it usually takes.
+        val easing = CoroutineScope(Dispatchers.Default).launch {
+            val t0 = System.nanoTime()
+            while (true) {
+                val t = (System.nanoTime() - t0) / 1e9f
+                _burstProgress.value = BURST_PROGRESS_FRAMES * (1f - kotlin.math.exp(-t / ZSL_MERGE_EASE_S))
+                delay(50)
+            }
+        }
         try {
-            val merged = withContext(Dispatchers.Default) { BurstNative.finish(d.handle, d.width, d.height) }
+            val merged = try {
+                withContext(Dispatchers.Default) { BurstNative.finish(d.handle, d.width, d.height) }
+            } finally {
+                easing.cancel()
+            }
+            _burstProgress.value = 0.97f
             val weights = BurstNative.frameWeights(d.handle)
             Log.d(
                 TAG,
@@ -2184,6 +2205,7 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
                 description = description, depth = null, dualPixel = null,
             )
         } finally {
+            _burstProgress.value = null
             BurstNative.destroy(d.handle)
             handler.post { rawRingPaused = false }
         }
@@ -3274,6 +3296,9 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
 
         /** Share of the merge progress line the arriving frames fill; the final pass and the DNG write take the rest. */
         private const val BURST_PROGRESS_FRAMES = 0.9f
+
+        /** Time constant of the ring buffer merge's progress line (its native merge reports no progress). */
+        private const val ZSL_MERGE_EASE_S = 0.8f
         /** Continuous RAW ring buffer: capacity (8 for burst merge, 3 for lightweight Street single-frame ZSL). */
         const val RAW_RING_CAPACITY = 8
         const val STREET_RING_CAPACITY = 3
