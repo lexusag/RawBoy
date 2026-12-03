@@ -114,7 +114,8 @@ export const DateStamp = {
 
     const redLed = style === 'RED_LED';
     const shortSide = Math.min(width, height);
-    const charH = Math.max(14, shortSide * (redLed ? 0.036 : 0.028));
+    // 1.5x smaller than the first version (0.036 / 0.028 of the short side, floor 14 px).
+    const charH = Math.max(9.3333, shortSide * (redLed ? 0.024 : 0.0186667));
     const charW = charH * (redLed ? 0.6 : 0.52);
     const thick = charH * (redLed ? 0.19 : 0.115);
     const gap = charH * (redLed ? 0.26 : 0.22);

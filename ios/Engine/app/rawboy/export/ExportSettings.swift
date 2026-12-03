@@ -411,7 +411,8 @@ public enum DateStamp {
 
         let redLed = style == .redLed
         let shortSide = Float(min(width, height))
-        let charH = max(14 as Float, shortSide * (redLed ? 0.036 : 0.028))
+        // 1.5x smaller than the first version (0.036 / 0.028 of the short side, floor 14 px).
+        let charH = max(9.3333 as Float, shortSide * (redLed ? 0.024 : 0.0186667))
         let charW = charH * (redLed ? 0.60 : 0.52)
         let thick = charH * (redLed ? 0.19 : 0.115)
         let gap = charH * (redLed ? 0.26 : 0.22)

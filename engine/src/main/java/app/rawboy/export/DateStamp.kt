@@ -125,7 +125,8 @@ object DateStamp {
 
         val redLed = style == DateStampStyle.RED_LED
         val shortSide = minOf(width, height).toFloat()
-        val charH = (shortSide * if (redLed) 0.036f else 0.028f).coerceAtLeast(14f)
+        // 1.5x smaller than the first version (0.036 / 0.028 of the short side, floor 14 px).
+        val charH = (shortSide * if (redLed) 0.024f else 0.0186667f).coerceAtLeast(9.3333f)
         val charW = charH * if (redLed) 0.60f else 0.52f
         val thick = charH * if (redLed) 0.19f else 0.115f
         val gap = charH * if (redLed) 0.26f else 0.22f
