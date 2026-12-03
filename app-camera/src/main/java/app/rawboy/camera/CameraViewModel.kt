@@ -1,6 +1,7 @@
 package app.rawboy.camera
 
 import android.app.Application
+import app.rawboy.device.DeviceMemory
 import app.rawboy.camera.i18n.AppLanguage
 import app.rawboy.camera.i18n.Strings
 import app.rawboy.camera.i18n.tr
@@ -178,7 +179,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     /** Reads the phone's RAM before any setting is resolved ([CameraSettings.effectiveFor] hides heavy features under 6 GB). */
     @Suppress("unused")
-    private val memoryClass = app.rawboy.device.DeviceMemory.init(application)
+    private val memoryClass = DeviceMemory.init(application)
 
     private val _settings = MutableStateFlow(CameraSettingsStore.load(application, platform.calibrationSlot, platform.preview.level))
     val settings = _settings.asStateFlow()

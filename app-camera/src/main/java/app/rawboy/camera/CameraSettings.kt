@@ -2,6 +2,7 @@ package app.rawboy.camera
 
 import android.content.Context
 import android.content.SharedPreferences
+import app.rawboy.device.DeviceMemory
 import app.rawboy.camera.i18n.AppLanguage
 import app.rawboy.auto.looks.Adjustments
 import app.rawboy.auto.looks.Look
@@ -373,10 +374,10 @@ data class CameraSettings(
     /**
      * Phones under 6 GB (`DeviceMemory`) never run the features that need hundreds of MB on top of the shot: burst
      * merge, the raw ring buffer, 4K, motion data and stabilization, the depth map and Portrait. Stored values stay,
-     * so they apply again if the user shows everything ([app.rawboy.device.DeviceMemory.setShowAll]).
+     * so they apply again if the user shows everything ([DeviceMemory.setShowAll]).
      */
     private fun forMemory(s: CameraSettings): CameraSettings =
-        if (app.rawboy.device.DeviceMemory.heavyFeatures) s else s.copy(
+        if (DeviceMemory.heavyFeatures) s else s.copy(
             burstMode = BurstMode.OFF,
             zslBurst = false,
             video4k = false,
