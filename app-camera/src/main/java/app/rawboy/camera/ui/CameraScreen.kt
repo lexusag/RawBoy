@@ -2229,9 +2229,13 @@ private fun SettingsContent(settings: CameraSettings, vm: CameraViewModel, recor
             if (vm.rawViewfinderAvailable && DeviceMemory.heavyFeatures) {
                 SettingSwitch(
                     title = "Continuous RAW ring buffer",
-                    subtitle = "Zero-shutter-lag frame stacking; uses ~200 MB more RAM and more battery",
+                    subtitle = if (settings.burstMode == BurstMode.OFF) {
+                        "Turn on Merge frames above to use zero-shutter-lag stacking"
+                    } else {
+                        "Zero-shutter-lag frame stacking; uses ~200 MB more RAM and more battery"
+                    },
                     checked = settings.zslBurst,
-                    enabled = !recording,
+                    enabled = !recording && settings.burstMode != BurstMode.OFF,
                     onChange = vm::setZslBurst,
                 )
             }

@@ -53,8 +53,8 @@ import app.rawboy.raw.BurstNative
 import app.rawboy.raw.LongExposureNative
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
@@ -486,6 +486,9 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
     /** True while a ZSL merge is running so the ring does not reallocate ~200 MB on top of BurstMerger. Camera thread. */
     private var rawRingPaused = false
 
+    /** Uptime (ms) until which ring refilling is paused after Android memory pressure. Camera thread. */
+    private var rawRingCooldownUntilMs = 0L
+
     /** Recent repeating-request results keyed by SENSOR_TIMESTAMP, paired with [rawRingHandle] on shutter press. Camera thread. */
     private val rawRingResults = LinkedHashMap<Long, CaptureResult>()
 
@@ -850,8 +853,9 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
                 else -> ImageFormat.RAW_SENSOR
             },
             // The raw viewfinder and ZSL ring copy each streamed frame out at once, but a still may hold one while
-            // frames go on and up to MAX_PARKED wait to be claimed ([parked]).
-            if (info.hiRes) 1 else if (info.raw && (rawViewfinder || rawRingWanted)) 2 + MAX_PARKED else 2,
+            // frames go on and up to MAX_PARKED wait to be claimed ([parked]). Size for streaming whenever the phone
+            // can turn raw streaming on mid-session (e.g. Auto burst entering low light) without restarting the camera.
+            if (info.hiRes) 1 else if (info.raw && (rawViewfinder || rawRingWanted || platform.preview.rawViewfinder)) 2 + MAX_PARKED else 2,
         ).also { r ->
             r.setOnImageAvailableListener({ rd ->
                 val image = rd.acquireNextImage() ?: return@setOnImageAvailableListener
@@ -1162,10 +1166,7 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
         if (rawViewfinder == on) return
         rawViewfinder = on
         handler.post {
-            if (!on) {
-                streamLevels = null
-                if (!rawRingWanted) streamStamps.clear()
-            }
+            if (!on) streamLevels = null
             if (session != null) repeatPreview()
         }
     }
@@ -1183,7 +1184,6 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
         handler.post {
             if (!on) {
                 destroyRawRingOnHandler()
-                if (!rawViewfinder) streamStamps.clear()
             } else if (rawRingHandle != 0L && rawRingAllocatedCapacity != cap) {
                 destroyRawRingOnHandler()
             }
@@ -1210,9 +1210,14 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
         }
     }
 
-    /** Drops any buffered ZSL ring frames (e.g. on memory pressure, EV/focus change, or pause). */
-    fun clearRawRing() {
-        handler.post { clearRawRingOnHandler() }
+    /** Drops any buffered ZSL ring frames (e.g. on memory pressure, EV/focus change, or pause), optionally pausing refilling for [cooldownMs]. */
+    fun clearRawRing(cooldownMs: Long = 0L) {
+        handler.post {
+            if (cooldownMs > 0L) {
+                rawRingCooldownUntilMs = maxOf(rawRingCooldownUntilMs, SystemClock.uptimeMillis() + cooldownMs)
+            }
+            clearRawRingOnHandler()
+        }
     }
 
     private fun clearRawRingOnHandler() {
@@ -1230,7 +1235,12 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
         }
         rawRingResults.clear()
         rawRingPaused = false
+        rawRingCooldownUntilMs = 0L
     }
+
+    /** Whether the ring buffer is currently allowed to accept new frames (not merging and not in a low-memory cooldown). Camera thread. */
+    private fun rawRingAccepting(): Boolean =
+        !rawRingPaused && SystemClock.uptimeMillis() >= rawRingCooldownUntilMs
 
     /**
      * Wants a depth stream with each still: the camera's hardware depth ([DepthSource.SENSOR]) or the sensor's
@@ -1268,7 +1278,7 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
                 )
             }
         }
-        if (rawRingStreams(inf) && !rawRingPaused) {
+        if (rawRingStreams(inf) && rawRingAccepting()) {
             val cap = rawRingCapacity
             if (rawRingHandle == 0L || rawRingWidth != img.width || rawRingHeight != img.height || rawRingAllocatedCapacity != cap) {
                 if (rawRingHandle != 0L) BurstNative.ringDestroy(rawRingHandle)
@@ -1388,7 +1398,8 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
             }
         }.build()
         if (!raw) {
-            streamStamps.clear()
+            // Keep streamStamps so 1-3 in-flight frames from the previous repeating request are still recognized and
+            // discarded instead of falling through to toStill(); stop() clears it when the session closes.
             releaseParked()
         }
         streamingRaw = raw
@@ -1404,7 +1415,7 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
             override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
                 val lens = lensResult(result)
                 if (viewfinderRaw) keepStreamLevels(inf, lens)
-                if (ringRaw && !rawRingPaused) keepRingResult(lens)
+                if (ringRaw && rawRingAccepting()) keepRingResult(lens)
                 lastPreviewResult = lens
                 motionListener?.invoke(lens)
                 val state = frameState(inf, lens, result.get(CaptureResult.CONTROL_AE_EXPOSURE_COMPENSATION))
@@ -1789,57 +1800,63 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
      * Street mode single-frame ZSL. Returns null if no recent paired frame is ready or if its exposure is slower
      * than [maxExposureNs] (so [captureDng] falls back to a fresh manual-floor still).
      */
-    private suspend fun grabZslSingle(inf: Info, maxExposureNs: Long?): ZslSingleFrame? {
-        val out = CompletableDeferred<ZslSingleFrame?>()
-        val posted = handler.post {
-            val ring = rawRingHandle
-            val w = rawRingWidth
-            val h = rawRingHeight
-            if (ring == 0L || w < 2 || h < 2) {
-                out.complete(null)
-                return@post
-            }
-            val stamps = BurstNative.ringTimestamps(ring)
-            if (stamps.isEmpty()) {
-                out.complete(null)
-                return@post
-            }
-            val newest = stamps.last()
-            var chosenTs = 0L
-            var result: CaptureResult? = null
-            for (i in stamps.lastIndex downTo 0) {
-                val ts = stamps[i]
-                if ((newest - ts) > RAW_RING_MAX_AGE_NS) break
-                val r = rawRingResults[ts]
-                if (r != null) {
-                    chosenTs = ts
-                    result = r
-                    break
+    private suspend fun grabZslSingle(inf: Info, maxExposureNs: Long?): ZslSingleFrame? =
+        suspendCancellableCoroutine { cont ->
+            val posted = handler.post {
+                if (!cont.isActive) return@post
+                val ring = rawRingHandle
+                val w = rawRingWidth
+                val h = rawRingHeight
+                if (ring == 0L || w < 2 || h < 2) {
+                    cont.resume(null)
+                    return@post
                 }
+                val stamps = BurstNative.ringTimestamps(ring)
+                if (stamps.isEmpty()) {
+                    cont.resume(null)
+                    return@post
+                }
+                val newest = stamps.last()
+                val previewTs = lastPreviewResult?.get(CaptureResult.SENSOR_TIMESTAMP)
+                if (previewTs != null && (previewTs - newest) > RAW_RING_MAX_AGE_NS) {
+                    Log.d(TAG, "street zsl: newest ring frame stale (${(previewTs - newest) / 1_000_000} ms old); taking fresh still")
+                    cont.resume(null)
+                    return@post
+                }
+                var chosenTs = 0L
+                var result: CaptureResult? = null
+                for (i in stamps.lastIndex downTo 0) {
+                    val ts = stamps[i]
+                    if ((newest - ts) > RAW_RING_MAX_AGE_NS) break
+                    val r = rawRingResults[ts]
+                    if (r != null) {
+                        chosenTs = ts
+                        result = r
+                        break
+                    }
+                }
+                if (chosenTs == 0L || result == null) {
+                    cont.resume(null)
+                    return@post
+                }
+                val expNs = result.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 0L
+                if (maxExposureNs != null && expNs > maxExposureNs) {
+                    Log.d(TAG, "street zsl: ring frame exposure ${expNs / 1000} µs > floor ${maxExposureNs / 1000} µs; taking fresh still")
+                    cont.resume(null)
+                    return@post
+                }
+                val buf = ByteBuffer.allocateDirect(w * h * 2)
+                val copied = BurstNative.ringCopyFrame(ring, chosenTs, buf)
+                if (copied == 0L) {
+                    cont.resume(null)
+                    return@post
+                }
+                buf.position(0)
+                Log.d(TAG, "street zsl: grabbed ${w}x${h} frame (${expNs / 1000} µs, ISO ${result.get(CaptureResult.SENSOR_SENSITIVITY)})")
+                cont.resume(ZslSingleFrame(result, w, h, buf))
             }
-            if (chosenTs == 0L || result == null) {
-                out.complete(null)
-                return@post
-            }
-            val expNs = result.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 0L
-            if (maxExposureNs != null && expNs > maxExposureNs) {
-                Log.d(TAG, "street zsl: ring frame exposure ${expNs / 1000} µs > floor ${maxExposureNs / 1000} µs; taking fresh still")
-                out.complete(null)
-                return@post
-            }
-            val buf = ByteBuffer.allocateDirect(w * h * 2)
-            val copied = BurstNative.ringCopyFrame(ring, chosenTs, buf)
-            if (copied == 0L) {
-                out.complete(null)
-                return@post
-            }
-            buf.position(0)
-            Log.d(TAG, "street zsl: grabbed ${w}x${h} frame (${expNs / 1000} µs, ISO ${result.get(CaptureResult.SENSOR_SENSITIVITY)})")
-            out.complete(ZslSingleFrame(result, w, h, buf))
+            if (!posted) cont.resume(null)
         }
-        if (!posted) return null
-        return out.await()
-    }
 
     private class CapturedStill(val result: CaptureResult, val width: Int, val height: Int, val rawBuffer: ByteBuffer?)
 
@@ -2116,76 +2133,92 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
         _burstProgress.value = 0f
 
         data class Drained(val handle: Long, val width: Int, val height: Int, val reference: CaptureResult, val count: Int)
-        val drained = CompletableDeferred<Drained?>()
-        val posted = handler.post {
-            val ring = rawRingHandle
-            if (ring == 0L || rawRingWidth < 2 || rawRingHeight < 2) {
-                drained.complete(null)
-                return@post
+        val d: Drained? = try {
+            suspendCancellableCoroutine { cont ->
+                val posted = handler.post {
+                    if (!cont.isActive) return@post
+                    val ring = rawRingHandle
+                    if (ring == 0L || rawRingWidth < 2 || rawRingHeight < 2) {
+                        cont.resume(null)
+                        return@post
+                    }
+                    val stamps = BurstNative.ringTimestamps(ring)
+                    if (stamps.isEmpty()) {
+                        cont.resume(null)
+                        return@post
+                    }
+                    val newest = stamps.last()
+                    val previewTs = lastPreviewResult?.get(CaptureResult.SENSOR_TIMESTAMP)
+                    if (previewTs != null && (previewTs - newest) > RAW_RING_MAX_AGE_NS) {
+                        Log.d(TAG, "zsl ring: newest frame stale (${(previewTs - newest) / 1_000_000} ms old); falling back to burst")
+                        cont.resume(null)
+                        return@post
+                    }
+                    // Keep frames that have a paired CaptureResult and are recent relative to the newest buffered frame.
+                    val paired = stamps.filter { ts ->
+                        rawRingResults.containsKey(ts) && (newest - ts) <= RAW_RING_MAX_AGE_NS
+                    }
+                    if (paired.size < RAW_RING_MIN_FRAMES) {
+                        Log.d(TAG, "zsl ring: only ${paired.size}/${stamps.size} paired frames ready; falling back to burst")
+                        cont.resume(null)
+                        return@post
+                    }
+                    // Newest frame first (index 0 = reference at shutter press), then preceding frames newest-to-oldest.
+                    val ordered = paired.takeLast(frames).reversed().toLongArray()
+                    val black = FloatArray(4) { i -> staticBlack?.getOffsetForIndex(i % 2, i / 2)?.toFloat() ?: 64f }
+                    val h = BurstNative.create(rawRingWidth, rawRingHeight, black, white)
+                    rawRingPaused = true
+                    val moved = BurstNative.ringDrainTo(ring, h, ordered)
+                    val reference = moved.firstOrNull()?.let { rawRingResults[it] }
+                    if (moved.size < RAW_RING_MIN_FRAMES || reference == null) {
+                        BurstNative.destroy(h)
+                        rawRingPaused = false
+                        cont.resume(null)
+                        return@post
+                    }
+                    val noise = noiseModel(reference)
+                    BurstNative.setLevels(
+                        h, reference.get(CaptureResult.SENSOR_DYNAMIC_BLACK_LEVEL)?.takeIf { it.size == 4 },
+                        noise.first, noise.second,
+                    )
+                    for (i in moved.indices) {
+                        rawRingResults[moved[i]]?.let { r -> gainOf(r)?.let { g -> BurstNative.setGain(h, i, g) } }
+                    }
+                    rawRingResults.clear()
+                    val result = Drained(h, rawRingWidth, rawRingHeight, reference, moved.size)
+                    cont.resume(result) { _, _, _ ->
+                        // Caller was cancelled before resuming with result: release native merger and unpause ring.
+                        BurstNative.destroy(result.handle)
+                        handler.post { rawRingPaused = false }
+                    }
+                }
+                if (!posted) cont.resume(null)
             }
-            val stamps = BurstNative.ringTimestamps(ring)
-            if (stamps.isEmpty()) {
-                drained.complete(null)
-                return@post
-            }
-            val newest = stamps.last()
-            // Keep frames that have a paired CaptureResult and are recent relative to the newest buffered frame.
-            val paired = stamps.filter { ts ->
-                rawRingResults.containsKey(ts) && (newest - ts) <= RAW_RING_MAX_AGE_NS
-            }
-            if (paired.size < RAW_RING_MIN_FRAMES) {
-                Log.d(TAG, "zsl ring: only ${paired.size}/${stamps.size} paired frames ready; falling back to burst")
-                drained.complete(null)
-                return@post
-            }
-            // Newest frame first (index 0 = reference at shutter press), then preceding frames newest-to-oldest.
-            val ordered = paired.takeLast(frames).reversed().toLongArray()
-            val black = FloatArray(4) { i -> staticBlack?.getOffsetForIndex(i % 2, i / 2)?.toFloat() ?: 64f }
-            val h = BurstNative.create(rawRingWidth, rawRingHeight, black, white)
-            rawRingPaused = true
-            val moved = BurstNative.ringDrainTo(ring, h, ordered)
-            val reference = moved.firstOrNull()?.let { rawRingResults[it] }
-            if (moved.size < RAW_RING_MIN_FRAMES || reference == null) {
-                BurstNative.destroy(h)
-                rawRingPaused = false
-                drained.complete(null)
-                return@post
-            }
-            val noise = noiseModel(reference)
-            BurstNative.setLevels(
-                h, reference.get(CaptureResult.SENSOR_DYNAMIC_BLACK_LEVEL)?.takeIf { it.size == 4 },
-                noise.first, noise.second,
-            )
-            for (i in moved.indices) {
-                rawRingResults[moved[i]]?.let { r -> gainOf(r)?.let { g -> BurstNative.setGain(h, i, g) } }
-            }
-            rawRingResults.clear()
-            if (!drained.complete(Drained(h, rawRingWidth, rawRingHeight, reference, moved.size))) {
-                BurstNative.destroy(h)
-                rawRingPaused = false
-            }
+        } catch (t: Throwable) {
+            _burstProgress.value = null
+            throw t
         }
-        if (!posted) return null
-        val d = drained.await()
         if (d == null) {
             _burstProgress.value = null
             return null
         }
-        onSubmitted()
-        // The native merge reports nothing while it runs: ease towards the end over the time it usually takes.
-        val easing = CoroutineScope(Dispatchers.Default).launch {
-            val t0 = System.nanoTime()
-            while (true) {
-                val t = (System.nanoTime() - t0) / 1e9f
-                _burstProgress.value = BURST_PROGRESS_FRAMES * (1f - kotlin.math.exp(-t / ZSL_MERGE_EASE_S))
-                delay(50)
-            }
-        }
         try {
-            val merged = try {
-                withContext(Dispatchers.Default) { BurstNative.finish(d.handle, d.width, d.height) }
-            } finally {
-                easing.cancel()
+            onSubmitted()
+            // The native merge reports nothing while it runs: ease towards the end over the time it usually takes.
+            val merged = coroutineScope {
+                val easing = launch(Dispatchers.Default) {
+                    val t0 = System.nanoTime()
+                    while (true) {
+                        val t = (System.nanoTime() - t0) / 1e9f
+                        _burstProgress.value = BURST_PROGRESS_FRAMES * (1f - kotlin.math.exp(-t / ZSL_MERGE_EASE_S))
+                        delay(50)
+                    }
+                }
+                try {
+                    withContext(Dispatchers.Default) { BurstNative.finish(d.handle, d.width, d.height) }
+                } finally {
+                    easing.cancel()
+                }
             }
             _burstProgress.value = 0.97f
             val weights = BurstNative.frameWeights(d.handle)
@@ -3305,6 +3338,8 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
         private const val RAW_RING_RESULT_LIMIT = 16
         private const val RAW_RING_MIN_FRAMES = 2
         private const val RAW_RING_MAX_AGE_NS = 1_500_000_000L
+        /** How long to pause ring refilling after Android memory pressure so the ~200 MB buffer isn't reallocated at once. */
+        const val RAW_RING_LOW_MEMORY_COOLDOWN_MS = 10_000L
 
         /** A long exposure submits [LONG_EXPOSURE_CHUNK] requests whenever fewer than [LONG_EXPOSURE_QUEUE] are in flight. */
         /** The live preview's frame is this many times shorter than a still's (ISO higher to match), to leave the sensor to the stills. */

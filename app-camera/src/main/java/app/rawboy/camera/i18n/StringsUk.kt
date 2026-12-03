@@ -364,6 +364,8 @@ internal val UKRAINIAN: Map<String, String> = mapOf(
         "Безперервний буфер RAW-кадрів",
     "Zero-shutter-lag frame stacking; uses ~200 MB more RAM and more battery" to
         "Стекінг кадрів без затримки затвора; потребує ~200 МБ ОЗП і більше заряду",
+    "Turn on Merge frames above to use zero-shutter-lag stacking" to
+        "Увімкніть злиття кадрів вище, щоб використовувати стекінг без затримки затвора",
     "Viewfinder from RAW" to
         "Видошукач із RAW",
     "Builds the viewfinder from the sensor's raw data, like the photo (prototype)" to
