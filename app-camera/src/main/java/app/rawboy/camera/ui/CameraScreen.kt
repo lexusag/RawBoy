@@ -1089,6 +1089,7 @@ fun CameraScreen(
             onOpenExternal = openPhoto,
             onShare = shareMedia,
             onEditInRawBoy = editInRawBoy,
+            onStabilize = { item, motion -> vm.stabilizeAgain(item.primary.displayName, Uri.parse(item.primary.id), motion) },
         )
     }
 }

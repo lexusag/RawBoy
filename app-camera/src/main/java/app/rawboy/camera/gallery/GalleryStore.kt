@@ -47,6 +47,18 @@ data class GalleryExif(
  * only shots captured during that locked session are shown.
  */
 class GalleryStore(private val app: Context) {
+    /**
+     * The `.motion` file recorded with a video (named after it), if it is still there: what "Stabilize" in the gallery
+     * needs. Null for photos, for videos recorded without motion data, and for stabilized copies.
+     */
+    fun motionFileOf(item: GalleryItemGroup): java.io.File? {
+        if (!item.primary.isVideo) return null
+        val name = item.primary.displayName.substringBeforeLast('.')
+        if (name.endsWith("-stab")) return null
+        val file = java.io.File(app.getExternalFilesDir("motion") ?: return null, "$name.motion")
+        return file.takeIf { it.isFile && it.length() > 0 }
+    }
+
     private val _items = MutableStateFlow<List<GalleryItemGroup>>(emptyList())
     val items = _items.asStateFlow()
 

@@ -137,6 +137,7 @@ fun GalleryScreen(
     onOpenExternal: (Uri, String) -> Unit,
     onShare: (List<Uri>, String) -> Unit,
     onEditInRawBoy: (Uri, String) -> Unit,
+    onStabilize: (GalleryItemGroup, java.io.File) -> Unit = { _, _ -> },
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -264,6 +265,8 @@ fun GalleryScreen(
                     onOpenExternal(Uri.parse(item.primary.id), GalleryStore.mimeTypeOf(item, preferRaw = false))
                 },
                 onInfo = { exifItem = it },
+                onStabilize = { item -> store.motionFileOf(item)?.let { onStabilize(item, it) } },
+                canStabilize = { store.motionFileOf(it) != null },
                 onDelete = { confirmDelete = listOf(it) },
                 onDismiss = onDismiss,
             )
@@ -334,6 +337,8 @@ private fun GalleryPagerView(
     onEditInRawBoy: (GalleryItemGroup) -> Unit,
     onOpenExternal: (GalleryItemGroup) -> Unit,
     onInfo: (GalleryItemGroup) -> Unit,
+    onStabilize: (GalleryItemGroup) -> Unit,
+    canStabilize: (GalleryItemGroup) -> Boolean,
     onDelete: (GalleryItemGroup) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -518,6 +523,12 @@ private fun GalleryPagerView(
                             icon = Icons.Filled.Edit,
                             label = tr("Edit"),
                             onClick = { onEditInRawBoy(currentItem) },
+                        )
+                    }
+                    if (remember(currentItem.id) { canStabilize(currentItem) }) {
+                        GalleryTextActionButton(
+                            label = tr("Stabilize"),
+                            onClick = { onStabilize(currentItem) },
                         )
                     }
                     GalleryActionButton(

@@ -1062,9 +1062,6 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 withContext(Dispatchers.IO + NonCancellable) {
                     if (uri != null) mr.finish(r.startNs, r.clockOffsetNs.takeIf { it != Long.MIN_VALUE } ?: 0L) else mr.abort()
                 }
-                if (uri != null && current.videoStabilizeAfter) {
-                    VideoStabilizer.enqueue(app, uri, r.name, mr.file, platform.lenses.motionGain) { _message.value = it }
-                }
             }
             if (uri != null) {
                 _sessionGalleryUris.update { it + uri }
@@ -1086,7 +1083,17 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 failure != null -> failure
                 else -> tr("Nothing was recorded")
             }
+            // Last, so a quick "can't be stabilized" can't be overwritten by the saved-video message above.
+            if (uri != null && m != null && current.videoStabilizeAfter) {
+                VideoStabilizer.enqueue(app, uri, r.name, m.file, platform.lenses.motionGain) { _message.value = it }
+            }
         }
+    }
+
+    /** Gallery's "Stabilize": renders a stabilized copy again from the video and its `.motion` file (after a failure, or on demand). */
+    fun stabilizeAgain(displayName: String, video: Uri, motion: java.io.File) {
+        _message.value = tr("Stabilizing a copy…")
+        VideoStabilizer.enqueue(app, video, displayName.substringBeforeLast('.'), motion, platform.lenses.motionGain) { _message.value = it }
     }
 
     private val _shutterEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 4)

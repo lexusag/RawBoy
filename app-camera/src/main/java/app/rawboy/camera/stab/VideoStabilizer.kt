@@ -14,6 +14,7 @@ import android.provider.MediaStore
 import android.util.Log
 import app.rawboy.camera.Edition
 import app.rawboy.camera.capture.MotionData
+import app.rawboy.camera.i18n.tr
 import app.rawboy.camera.platform.MotionGain
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -75,16 +76,23 @@ object VideoStabilizer {
     fun enqueue(context: Context, video: Uri, name: String, motion: File, gain: Map<String, MotionGain>, done: (String) -> Unit) {
         val app = context.applicationContext
         _pending.value++
+        // A foreground service keeps the process alive after the camera screen goes: a render of a long take is
+        // otherwise frozen or killed in the background and the stabilized copy never appears.
+        StabilizeService.start(app)
         executor.execute {
             val lock = app.getSystemService(PowerManager::class.java)
                 .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "RawBoyCamera:stabilize")
             lock.acquire(WAKE_MS)
             try {
                 waitWhileRecording()
-                done(stabilize(app, video, name, motion, gain))
+                val (text, saved) = stabilize(app, video, name, motion, gain)
+                StabilizeService.report(app, text, failed = !saved)
+                done(text)
             } catch (e: Throwable) {
                 Log.w(TAG, "stabilizing $name failed", e)
-                done("Couldn't stabilize the video: ${e.message ?: e.javaClass.simpleName}")
+                val text = tr("Couldn't stabilize the video: %s", e.message ?: e.javaClass.simpleName)
+                StabilizeService.report(app, text, failed = true)
+                done(text)
             } finally {
                 if (lock.isHeld) lock.release()
                 _pending.value--
@@ -92,15 +100,15 @@ object VideoStabilizer {
         }
     }
 
-    private fun stabilize(context: Context, video: Uri, name: String, motion: File, gain: Map<String, MotionGain>): String {
+    private fun stabilize(context: Context, video: Uri, name: String, motion: File, gain: Map<String, MotionGain>): Pair<String, Boolean> {
         val started = SystemClock.elapsedRealtime()
         val data = BufferedInputStream(FileInputStream(motion), 1 shl 16).use { MotionData.read(it) }
         val input = inputOf(data.headerJson)
-        if (StabPlan.unreadOis(data)) return "Not stabilized: ${input.label} keeps its optical stabilization"
+        if (StabPlan.unreadOis(data)) return tr("Not stabilized: %s keeps its optical stabilization", input.label) to false
         val g = gain[input.label]
         val crop = if (input.outWidth != input.width || input.outHeight != input.height) CROP_16_9 else CROP
         val plan = StabPlan.make(input, data, crop, floatArrayOf(g?.x ?: 1f, g?.y ?: 1f))
-            ?: return "This video can't be stabilized (selfie camera or no motion data)"
+            ?: return tr("This video can't be stabilized (selfie camera or no motion data)") to false
         val h = JSONObject(data.headerJson)
         val rec = h.getJSONObject("recording")
         val bitrate = rec.optInt("bitrate", 0)
@@ -160,7 +168,7 @@ object VideoStabilizer {
         }
         val seconds = (SystemClock.elapsedRealtime() - started) / 1000f
         Log.i(TAG, "$name: stabilized in ${"%.1f".format(seconds)} s")
-        return "Stabilized copy saved to Movies/${Edition.FOLDER}"
+        return tr("Stabilized copy saved to Movies/%s", Edition.FOLDER) to true
     }
 
     /** [Mp4Times.Io] on a descriptor ([FileDescriptor] streams can only read or only write). */
