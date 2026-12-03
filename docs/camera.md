@@ -103,7 +103,7 @@ shows them.
   moved, fewer frames go in; those parts get extra noise reduction so they don't stand out as a noisier border. Hold still while the burst runs. The frames are merged while the burst is
   still coming in, so the DNG follows soon after the last frame; the JPEG comes out about as fast as from one frame
   (less denoise work). It needs ~200 MB of memory at its peak, so Android may close other apps to make room. The
-  shutter greys out ("Merging frames…") until the merged DNG is written, so bursts never overlap. A thin amber line along the top of the viewfinder fills as the burst's frames arrive and merge (Android).
+  shutter greys out ("Merging frames…") until the merged DNG is written, so bursts never overlap. A thin amber line along the top of the viewfinder fills as the burst's frames arrive and merge (Android). **Settings › Capture › Continuous RAW ring buffer** (off by default, Android, phones that stream raw, 6 GB or more of RAM) keeps recent raw frames so the shutter merges the frames from just before the press (zero shutter lag, ~200 MB more RAM); the same line shows while it merges.
   The button cycles **On → Auto → Off**. **Auto** (small "A") merges only in low light; the icon is coloured when the
   next shot will merge and gray when it won't (On is always coloured, Off always gray).
   - *Low-light criteria (Auto), for tuning* (`LowLight` in `CameraSettings.kt`): the measure is the preview's

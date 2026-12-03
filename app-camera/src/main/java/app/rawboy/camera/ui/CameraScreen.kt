@@ -2226,6 +2226,15 @@ private fun SettingsContent(settings: CameraSettings, vm: CameraViewModel, recor
                     onSelect = vm::setBurstMode,
                 )
             }
+            if (vm.rawViewfinderAvailable && DeviceMemory.heavyFeatures) {
+                SettingSwitch(
+                    title = "Continuous RAW ring buffer",
+                    subtitle = "Zero-shutter-lag frame stacking; uses ~200 MB more RAM and more battery",
+                    checked = settings.zslBurst,
+                    enabled = !recording,
+                    onChange = vm::setZslBurst,
+                )
+            }
             ShutterSoundSetting(settings, vm)
             GeotagSetting(settings, vm, requestLocation)
             SettingSwitch(
@@ -2377,16 +2386,6 @@ private fun SettingsContent(settings: CameraSettings, vm: CameraViewModel, recor
                     label = { if (it) "Lighten (trails)" else "Average (water)" },
                     onSelect = vm::setLongExposureLighten,
                     indent = true,
-                )
-            }
-            if (vm.rawViewfinderAvailable && DeviceMemory.heavyFeatures) {
-                SettingSwitch(
-                    title = "Continuous RAW ring buffer",
-                    subtitle = "Zero-shutter-lag frame stacking; uses ~200 MB more RAM and more battery",
-                    checked = settings.zslBurst,
-                    enabled = !recording,
-                    accent = EXPERIMENTAL_ORANGE,
-                    onChange = vm::setZslBurst,
                 )
             }
             // Only where a lens streams 3840 x 2160 at 30 fps and a hardware encoder takes it (docs/video-4k30.md).
