@@ -612,6 +612,15 @@ internal val UKRAINIAN: Map<String, String> = mapOf(
         "4K недоступне на цьому об'єктиві: запис у 1080p",
     "%s. Video saved to Movies/%s" to
         "%s. Відео збережено в Movies/%s",
+    "Stabilize" to "Стабілізувати",
+    "Stabilizing a copy…" to "Стабілізація копії…",
+    "Stabilizing video…" to "Стабілізація відео…",
+    "Video not stabilized" to "Відео не стабілізовано",
+    "Video stabilized" to "Відео стабілізовано",
+    "Couldn't stabilize the video: %s" to "Не вдалося стабілізувати відео: %s",
+    "Not stabilized: %s keeps its optical stabilization" to "Не стабілізовано: %s зберігає оптичну стабілізацію",
+    "This video can't be stabilized (selfie camera or no motion data)" to "Це відео не можна стабілізувати (фронтальна камера або немає даних руху)",
+    "Stabilized copy saved to Movies/%s" to "Стабілізовану копію збережено в Movies/%s",
     "Video saved to Movies/%s; stabilizing a copy…" to
         "Відео збережено в Movies/%s; стабілізація копії…",
     "Video saved to Movies/%s (motion data saved too)" to
