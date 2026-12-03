@@ -175,3 +175,47 @@ object GalleryPairing {
         else String.format(Locale.ROOT, "%d:%02d", m, s)
     }
 }
+
+/** Result of a vertical swipe in the single-photo / video gallery pager (at 1× zoom). */
+enum class GalleryVerticalSwipe {
+    NONE,
+    DOWN,
+    UP,
+}
+
+/** Pure gesture math for standard gallery swipes (swipe down → All Photos grid, swipe up → EXIF info). */
+object GalleryGestures {
+    /**
+     * Classifies a completed drag vector ([dx], [dy]) with release vertical velocity [velocityY]
+     * (all in dp/pt or consistent units; positive Y is downward).
+     */
+    fun classifyVerticalSwipe(
+        dx: Float,
+        dy: Float,
+        velocityY: Float = 0f,
+        downThreshold: Float = 90f,
+        upThreshold: Float = 70f,
+        velocityThreshold: Float = 650f,
+        minSlope: Float = 1.25f,
+    ): GalleryVerticalSwipe {
+        val absDy = kotlin.math.abs(dy)
+        val absDx = kotlin.math.abs(dx)
+        if (absDy < absDx * minSlope) return GalleryVerticalSwipe.NONE
+        if (dy >= downThreshold || (dy > 24f && velocityY >= velocityThreshold)) {
+            return GalleryVerticalSwipe.DOWN
+        }
+        if (dy <= -upThreshold || (dy < -24f && velocityY <= -velocityThreshold)) {
+            return GalleryVerticalSwipe.UP
+        }
+        return GalleryVerticalSwipe.NONE
+    }
+
+    /** Subtle shrink while interactively dragging a photo downward toward the grid. */
+    fun dragDownScale(dragY: Float): Float =
+        if (dragY <= 0f) 1f else 1f - (dragY / 1400f).coerceIn(0f, 0.18f)
+
+    /** Backdrop opacity while interactively dragging a photo downward toward the grid. */
+    fun dragDownBackdropAlpha(dragY: Float): Float =
+        if (dragY <= 0f) 1f else 1f - (dragY / 420f).coerceIn(0f, 0.55f)
+}
+

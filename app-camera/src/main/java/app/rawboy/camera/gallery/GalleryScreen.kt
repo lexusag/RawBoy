@@ -6,15 +6,18 @@ import android.widget.MediaController
 import android.widget.VideoView
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -77,14 +80,21 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -93,6 +103,7 @@ import app.rawboy.camera.Edition
 import app.rawboy.camera.i18n.tr
 import java.text.DateFormat
 import java.util.Date
+import kotlin.math.abs
 import kotlinx.coroutines.launch
 
 private val GalleryBg = Color(0xFF121212)
@@ -192,6 +203,10 @@ fun GalleryScreen(
                         showChrome = true
                         showGrid = false
                     }
+                },
+                onItemLongClick = { item ->
+                    if (!selecting) selecting = true
+                    selectedIds = selectedIds + item.id
                 },
                 onBatchShare = {
                     val chosen = visibleItems.filter { it.id in selectedIds }
@@ -322,8 +337,14 @@ private fun GalleryPagerView(
     }
 
     val currentItem = items.getOrNull(pagerState.currentPage)
+    val density = LocalDensity.current
+    var dragYDp by remember { mutableFloatStateOf(0f) }
 
-    Box(Modifier.fillMaxSize()) {
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(GalleryBg.copy(alpha = GalleryGestures.dragDownBackdropAlpha(dragYDp))),
+    ) {
         if (items.isEmpty()) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 if (loading) {
@@ -336,7 +357,14 @@ private fun GalleryPagerView(
             HorizontalPager(
                 state = pagerState,
                 key = { items[it].id },
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        val s = GalleryGestures.dragDownScale(dragYDp)
+                        scaleX = s
+                        scaleY = s
+                        translationY = with(density) { dragYDp.dp.toPx() }
+                    },
             ) { page ->
                 val item = items[page]
                 if (item.primary.isVideo) {
@@ -344,18 +372,38 @@ private fun GalleryPagerView(
                         uri = Uri.parse(item.primary.id),
                         isCurrent = page == pagerState.currentPage,
                         onSingleTap = onToggleChrome,
+                        onVerticalDrag = { dragYDp = it.coerceAtLeast(0f) },
+                        onVerticalDragCancel = { dragYDp = 0f },
+                        onSwipeDown = {
+                            dragYDp = 0f
+                            onOpenGrid()
+                        },
+                        onSwipeUp = {
+                            dragYDp = 0f
+                            onInfo(item)
+                        },
                     )
                 } else {
                     GalleryPhotoPage(
                         store = store,
                         item = item,
                         onSingleTap = onToggleChrome,
+                        onVerticalDrag = { dragYDp = it.coerceAtLeast(0f) },
+                        onVerticalDragCancel = { dragYDp = 0f },
+                        onSwipeDown = {
+                            dragYDp = 0f
+                            onOpenGrid()
+                        },
+                        onSwipeUp = {
+                            dragYDp = 0f
+                            onInfo(item)
+                        },
                     )
                 }
             }
         }
 
-        if (showChrome || items.isEmpty()) {
+        if ((showChrome || items.isEmpty()) && dragYDp < 8f) {
             // Top bar
             Row(
                 modifier = Modifier
@@ -517,6 +565,10 @@ private fun GalleryPhotoPage(
     store: GalleryStore,
     item: GalleryItemGroup,
     onSingleTap: () -> Unit,
+    onVerticalDrag: (Float) -> Unit,
+    onVerticalDragCancel: () -> Unit,
+    onSwipeDown: () -> Unit,
+    onSwipeUp: () -> Unit,
 ) {
     var bitmap by remember(item.id) { mutableStateOf<Bitmap?>(null) }
     LaunchedEffect(item.id) {
@@ -526,6 +578,7 @@ private fun GalleryPhotoPage(
     var scale by remember(item.id) { mutableFloatStateOf(1f) }
     var offset by remember(item.id) { mutableStateOf(Offset.Zero) }
     var boxSize by remember { mutableStateOf(IntSize.Zero) }
+    val density = LocalDensity.current
 
     Box(
         modifier = Modifier
@@ -553,15 +606,25 @@ private fun GalleryPhotoPage(
                 )
             }
             .pointerInput(item.id) {
-                // Only consume drags when multi-touching or zoomed in, so HorizontalPager swipes cleanly at 1x.
+                // Multi-touch or zoomed: pinch-zoom & 2D pan. At 1x single-finger: claim vertical swipes only,
+                // leaving horizontal swipes unconsumed so HorizontalPager pages cleanly.
                 awaitEachGesture {
                     awaitFirstDown(requireUnconsumed = false)
+                    var verticalLocked = false
+                    var horizontalLocked = false
+                    var totalDxPx = 0f
+                    var totalDyPx = 0f
+                    val pxPerDp = density.density.coerceAtLeast(1f)
                     do {
                         val event = awaitPointerEvent()
                         val pointerCount = event.changes.count { it.pressed }
                         val zoomChange = event.calculateZoom()
                         val panChange = event.calculatePan()
                         if (pointerCount > 1 || scale > 1.02f) {
+                            if (verticalLocked) {
+                                verticalLocked = false
+                                onVerticalDragCancel()
+                            }
                             val nextScale = (scale * zoomChange).coerceIn(1f, 5f)
                             val maxX = boxSize.width * (nextScale - 1f) / 2f
                             val maxY = boxSize.height * (nextScale - 1f) / 2f
@@ -576,8 +639,34 @@ private fun GalleryPhotoPage(
                             scale = nextScale
                             offset = nextOffset
                             event.changes.forEach { if (it.positionChanged()) it.consume() }
+                        } else if (!horizontalLocked) {
+                            totalDxPx += panChange.x
+                            totalDyPx += panChange.y
+                            val dxDp = totalDxPx / pxPerDp
+                            val dyDp = totalDyPx / pxPerDp
+                            if (!verticalLocked) {
+                                if (abs(dyDp) > 12f && abs(dyDp) > abs(dxDp) * 1.25f) {
+                                    verticalLocked = true
+                                } else if (abs(dxDp) > 12f && abs(dxDp) > abs(dyDp)) {
+                                    horizontalLocked = true
+                                }
+                            }
+                            if (verticalLocked) {
+                                onVerticalDrag(dyDp.coerceAtLeast(0f))
+                                event.changes.forEach { if (it.positionChanged()) it.consume() }
+                            }
                         }
                     } while (event.changes.any { it.pressed })
+
+                    if (verticalLocked) {
+                        val dxDp = totalDxPx / pxPerDp
+                        val dyDp = totalDyPx / pxPerDp
+                        when (GalleryGestures.classifyVerticalSwipe(dx = dxDp, dy = dyDp)) {
+                            GalleryVerticalSwipe.DOWN -> onSwipeDown()
+                            GalleryVerticalSwipe.UP -> onSwipeUp()
+                            GalleryVerticalSwipe.NONE -> onVerticalDragCancel()
+                        }
+                    }
                 }
             },
         contentAlignment = Alignment.Center,
@@ -608,8 +697,13 @@ private fun GalleryVideoPage(
     uri: Uri,
     isCurrent: Boolean,
     onSingleTap: () -> Unit,
+    onVerticalDrag: (Float) -> Unit,
+    onVerticalDragCancel: () -> Unit,
+    onSwipeDown: () -> Unit,
+    onSwipeUp: () -> Unit,
 ) {
     var videoViewRef by remember { mutableStateOf<VideoView?>(null) }
+    val density = LocalDensity.current
 
     LaunchedEffect(isCurrent, videoViewRef) {
         val vv = videoViewRef ?: return@LaunchedEffect
@@ -630,6 +724,30 @@ private fun GalleryVideoPage(
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .pointerInput(uri) {
+                var totalDyPx = 0f
+                val pxPerDp = density.density.coerceAtLeast(1f)
+                detectVerticalDragGestures(
+                    onDragStart = { totalDyPx = 0f },
+                    onVerticalDrag = { _, dragAmount ->
+                        totalDyPx += dragAmount
+                        onVerticalDrag((totalDyPx / pxPerDp).coerceAtLeast(0f))
+                    },
+                    onDragCancel = {
+                        totalDyPx = 0f
+                        onVerticalDragCancel()
+                    },
+                    onDragEnd = {
+                        val dyDp = totalDyPx / pxPerDp
+                        totalDyPx = 0f
+                        when (GalleryGestures.classifyVerticalSwipe(dx = 0f, dy = dyDp)) {
+                            GalleryVerticalSwipe.DOWN -> onSwipeDown()
+                            GalleryVerticalSwipe.UP -> onSwipeUp()
+                            GalleryVerticalSwipe.NONE -> onVerticalDragCancel()
+                        }
+                    },
+                )
+            }
             .clickable { onSingleTap() },
         contentAlignment = Alignment.Center,
     ) {
@@ -652,6 +770,7 @@ private fun GalleryVideoPage(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun GalleryGridView(
     store: GalleryStore,
@@ -665,37 +784,108 @@ private fun GalleryGridView(
     onFilterChange: (GalleryFilter) -> Unit,
     onToggleSelectMode: () -> Unit,
     onItemClick: (GalleryItemGroup) -> Unit,
+    onItemLongClick: (GalleryItemGroup) -> Unit,
     onBatchShare: () -> Unit,
     onBatchDelete: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    Column(Modifier.fillMaxSize()) {
-        // Top bar
-        Row(
+    val density = LocalDensity.current
+    val haptics = LocalHapticFeedback.current
+    var pullDownDp by remember { mutableFloatStateOf(0f) }
+
+    val pullToDismiss = remember(density) {
+        object : NestedScrollConnection {
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput && available.y > 0f) {
+                    pullDownDp = (pullDownDp + available.y / density.density).coerceAtMost(220f)
+                    return Offset(0f, available.y)
+                }
+                if (available.y < 0f && pullDownDp > 0f) {
+                    pullDownDp = (pullDownDp + available.y / density.density).coerceAtLeast(0f)
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                if (pullDownDp >= 90f) {
+                    pullDownDp = 0f
+                    onDismiss()
+                } else {
+                    pullDownDp = 0f
+                }
+                return Velocity.Zero
+            }
+        }
+    }
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .graphicsLayer { translationY = with(density) { (pullDownDp * 0.45f).dp.toPx() } },
+    ) {
+        // Top bar with subtle drag handle; dragging down dismisses back to camera.
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(GallerySurface)
                 .statusBarsPadding()
-                .padding(horizontal = 8.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            IconButton(onClick = onDismiss) {
-                Icon(Icons.Filled.Close, contentDescription = tr("Close"), tint = Color.White)
-            }
-            Text(
-                text = Edition.FOLDER,
-                color = Color.White,
-                fontSize = 17.sp,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.weight(1f),
-            )
-            if (items.isNotEmpty()) {
-                TextButton(onClick = onToggleSelectMode) {
-                    Text(
-                        text = if (selecting) tr("Done") else tr("Select"),
-                        color = GalleryAccent,
-                        fontWeight = FontWeight.SemiBold,
+                .pointerInput(Unit) {
+                    var totalDyPx = 0f
+                    val pxPerDp = density.density.coerceAtLeast(1f)
+                    detectVerticalDragGestures(
+                        onDragStart = { totalDyPx = 0f },
+                        onVerticalDrag = { _, dy ->
+                            totalDyPx += dy
+                            pullDownDp = (totalDyPx / pxPerDp).coerceIn(0f, 220f)
+                        },
+                        onDragCancel = {
+                            totalDyPx = 0f
+                            pullDownDp = 0f
+                        },
+                        onDragEnd = {
+                            val dyDp = totalDyPx / pxPerDp
+                            totalDyPx = 0f
+                            pullDownDp = 0f
+                            if (GalleryGestures.classifyVerticalSwipe(dx = 0f, dy = dyDp) == GalleryVerticalSwipe.DOWN) {
+                                onDismiss()
+                            }
+                        },
                     )
+                },
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Box(
+                modifier = Modifier
+                    .padding(top = 6.dp)
+                    .width(36.dp)
+                    .height(4.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(Color.White.copy(alpha = 0.28f)),
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Filled.Close, contentDescription = tr("Close"), tint = Color.White)
+                }
+                Text(
+                    text = Edition.FOLDER,
+                    color = Color.White,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f),
+                )
+                if (items.isNotEmpty()) {
+                    TextButton(onClick = onToggleSelectMode) {
+                        Text(
+                            text = if (selecting) tr("Done") else tr("Select"),
+                            color = GalleryAccent,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
                 }
             }
         }
@@ -761,7 +951,9 @@ private fun GalleryGridView(
                     contentPadding = PaddingValues(bottom = if (selecting) 12.dp else 24.dp),
                     horizontalArrangement = Arrangement.spacedBy(2.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .nestedScroll(pullToDismiss),
                 ) {
                     items(items, key = { it.id }) { item ->
                         GalleryGridTile(
@@ -770,6 +962,10 @@ private fun GalleryGridView(
                             selecting = selecting,
                             selected = item.id in selectedIds,
                             onClick = { onItemClick(item) },
+                            onLongClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onItemLongClick(item)
+                            },
                         )
                     }
                 }
@@ -811,6 +1007,7 @@ private fun GalleryGridView(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun GalleryGridTile(
     store: GalleryStore,
@@ -818,6 +1015,7 @@ private fun GalleryGridTile(
     selecting: Boolean,
     selected: Boolean,
     onClick: () -> Unit,
+    onLongClick: () -> Unit,
 ) {
     var thumb by remember(item.id) { mutableStateOf<Bitmap?>(null) }
     LaunchedEffect(item.id) {
@@ -829,7 +1027,7 @@ private fun GalleryGridTile(
             .aspectRatio(1f)
             .background(GalleryRaised)
             .then(if (selected) Modifier.border(2.5.dp, GalleryAccent) else Modifier)
-            .clickable(onClick = onClick),
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick),
     ) {
         thumb?.let { bmp ->
             Image(

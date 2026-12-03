@@ -84,9 +84,11 @@ shows them.
   frame (width and height); a focus lock meters at its point instead.
 - **Internal gallery** (Android and iOS): tapping the thumbnail opens your recent photos and videos directly inside the
   camera without leaving the app or restarting the camera session. Opens straight on the latest shot with pinch-to-zoom,
-  double-tap zoom, horizontal paging, inline video playback, EXIF details (camera, lens, exposure, dimensions, file size,
-  location), sharing (including **Share RAW** when paired), paired deletion, and a 3-column grid with media filters
-  (**All** / **Photos** / **RAW** / **Video**) and multi-select batch share/delete. Paired RAW + JPEG/HEIC captures
+  double-tap zoom, horizontal paging, **swipe down** to jump to the All Photos grid, **swipe up** for EXIF details
+  (camera, lens, exposure, dimensions, file size, location), inline video playback, sharing (including **Share RAW** when
+  paired), paired deletion, and a 3-column grid with media filters (**All** / **Photos** / **RAW** / **Video**),
+  **long-press** to start multi-select batch share/delete, and **pull down from the top** (or the header bar) to return
+  to the camera. Paired RAW + JPEG/HEIC captures
   appear as a single entry with a `RAW+JPG` / `RAW+HEIC` badge. On launch, the shutter thumbnail loads the latest saved
   shot automatically and also updates after video recording. On **iOS**, PhotoKit reads the `RawBoy Camera` and
   `RawBoy Camera RAW` albums (with an in-session preview fallback if only add-only Photos access was granted). On

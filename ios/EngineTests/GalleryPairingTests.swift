@@ -60,4 +60,15 @@ final class GalleryPairingTests: XCTestCase {
         XCTAssertEqual(GalleryPairing.formatDuration(65), "1:05")
         XCTAssertEqual(GalleryPairing.formatDuration(3723), "1:02:03")
     }
+
+    func testClassifiesStandardVerticalSwipesAndIgnoresHorizontal() {
+        XCTAssertEqual(GalleryGestures.classifyVerticalSwipe(dx: 10, dy: 100), .down)
+        XCTAssertEqual(GalleryGestures.classifyVerticalSwipe(dx: 5, dy: 40, velocityY: 800), .down)
+        XCTAssertEqual(GalleryGestures.classifyVerticalSwipe(dx: -8, dy: -80), .up)
+        XCTAssertEqual(GalleryGestures.classifyVerticalSwipe(dx: 0, dy: -30, velocityY: -750), .up)
+        XCTAssertEqual(GalleryGestures.classifyVerticalSwipe(dx: 120, dy: 95), .none)
+        XCTAssertEqual(GalleryGestures.classifyVerticalSwipe(dx: 2, dy: 30, velocityY: 100), .none)
+        XCTAssertEqual(GalleryGestures.dragDownScale(0), 1, accuracy: 1e-4)
+        XCTAssertEqual(GalleryGestures.dragDownBackdropAlpha(-20), 1, accuracy: 1e-4)
+    }
 }

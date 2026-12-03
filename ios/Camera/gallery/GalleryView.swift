@@ -15,6 +15,8 @@ struct GalleryView: View {
     @State private var selectedId: String?
     @State private var showGrid = false
     @State private var showChrome = true
+    @State private var pagerDragY: CGFloat = 0
+    @State private var gridPullDismissed = false
     @State private var filter: GalleryFilter = .all
     @State private var selecting = false
     @State private var selectedIds: Set<String> = []
@@ -41,7 +43,9 @@ struct GalleryView: View {
 
     var body: some View {
         ZStack {
-            Color(red: 0.07, green: 0.07, blue: 0.07).ignoresSafeArea()
+            Color(red: 0.07, green: 0.07, blue: 0.07)
+                .opacity(showGrid ? 1 : GalleryGestures.dragDownBackdropAlpha(Double(pagerDragY)))
+                .ignoresSafeArea()
 
             if showGrid {
                 gridContent
@@ -106,16 +110,31 @@ struct GalleryView: View {
                             store: store,
                             item: item,
                             isCurrent: item.id == (selectedId ?? visibleItems.first?.id),
-                            onSingleTap: { withAnimation(.easeInOut(duration: 0.18)) { showChrome.toggle() } }
+                            onSingleTap: { withAnimation(.easeInOut(duration: 0.18)) { showChrome.toggle() } },
+                            onVerticalDrag: { dy in pagerDragY = max(0, dy) },
+                            onVerticalDragCancel: {
+                                withAnimation(.spring(response: 0.25, dampingFraction: 0.82)) { pagerDragY = 0 }
+                            },
+                            onSwipeDown: {
+                                pagerDragY = 0
+                                gridPullDismissed = false
+                                withAnimation(.easeInOut(duration: 0.2)) { showGrid = true }
+                            },
+                            onSwipeUp: {
+                                pagerDragY = 0
+                                exifItem = item
+                            }
                         )
                         .tag(item.id)
                     }
                 }
                 .tabViewStyle(.page(indexDisplayMode: .never))
+                .scaleEffect(GalleryGestures.dragDownScale(Double(pagerDragY)))
+                .offset(y: pagerDragY)
                 .ignoresSafeArea()
             }
 
-            if showChrome || visibleItems.isEmpty {
+            if (showChrome || visibleItems.isEmpty) && pagerDragY < 8 {
                 VStack(spacing: 0) {
                     pagerTopBar
                     Spacer()
@@ -282,6 +301,18 @@ struct GalleryView: View {
                 emptyState
             } else {
                 ScrollView {
+                    GeometryReader { geo in
+                        let minY = geo.frame(in: .named("galleryGrid")).minY
+                        Color.clear
+                            .onChange(of: minY) { _, y in
+                                if y > 95 && !gridPullDismissed {
+                                    gridPullDismissed = true
+                                    onDismiss()
+                                }
+                            }
+                    }
+                    .frame(height: 0)
+
                     LazyVGrid(
                         columns: Array(repeating: GridItem(.flexible(), spacing: 2), count: 3),
                         spacing: 2
@@ -306,10 +337,16 @@ struct GalleryView: View {
                                     withAnimation(.easeInOut(duration: 0.18)) { showGrid = false }
                                 }
                             }
+                            .onLongPressGesture(minimumDuration: 0.35) {
+                                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                                if !selecting { selecting = true }
+                                selectedIds.insert(item.id)
+                            }
                         }
                     }
                     .padding(.bottom, selecting ? 72 : 12)
                 }
+                .coordinateSpace(name: "galleryGrid")
             }
 
             if selecting {
@@ -350,33 +387,50 @@ struct GalleryView: View {
     }
 
     private var gridTopBar: some View {
-        HStack {
-            Button(action: onDismiss) {
-                Image(systemName: "xmark")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundColor(.white)
-                    .frame(width: 36, height: 36)
-            }
-            .accessibilityLabel("Close gallery")
-
-            Text(Edition.album)
-                .font(.headline)
-                .foregroundColor(.white)
-
-            Spacer()
-
-            if !visibleItems.isEmpty {
-                Button(selecting ? "Done" : "Select") {
-                    selecting.toggle()
-                    if !selecting { selectedIds.removeAll() }
+        VStack(spacing: 4) {
+            Capsule()
+                .fill(Color.white.opacity(0.28))
+                .frame(width: 36, height: 4)
+                .padding(.top, 6)
+            HStack {
+                Button(action: onDismiss) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundColor(.white)
+                        .frame(width: 36, height: 36)
                 }
-                .font(.subheadline.weight(.semibold))
-                .foregroundColor(.accentColor)
+                .accessibilityLabel("Close gallery")
+
+                Text(Edition.album)
+                    .font(.headline)
+                    .foregroundColor(.white)
+
+                Spacer()
+
+                if !visibleItems.isEmpty {
+                    Button(selecting ? "Done" : "Select") {
+                        selecting.toggle()
+                        if !selecting { selectedIds.removeAll() }
+                    }
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundColor(.accentColor)
+                }
             }
+            .padding(.horizontal, 14)
+            .padding(.bottom, 8)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
         .background(Color(white: 0.11))
+        .contentShape(Rectangle())
+        .gesture(
+            DragGesture(minimumDistance: 24).onEnded { drag in
+                if GalleryGestures.classifyVerticalSwipe(
+                    dx: Double(drag.translation.width),
+                    dy: Double(drag.translation.height)
+                ) == .down {
+                    onDismiss()
+                }
+            }
+        )
     }
 
     private var emptyState: some View {
@@ -441,6 +495,10 @@ private struct GalleryPageView: View {
     let item: GalleryItemGroup
     let isCurrent: Bool
     let onSingleTap: () -> Void
+    let onVerticalDrag: (CGFloat) -> Void
+    let onVerticalDragCancel: () -> Void
+    let onSwipeDown: () -> Void
+    let onSwipeUp: () -> Void
 
     @State private var image: UIImage?
     @State private var requestId: PHImageRequestID = PHInvalidImageRequestID
@@ -448,11 +506,27 @@ private struct GalleryPageView: View {
     var body: some View {
         Group {
             if item.kind == .video {
-                GalleryVideoPageView(store: store, item: item, isCurrent: isCurrent, onSingleTap: onSingleTap)
+                GalleryVideoPageView(
+                    store: store,
+                    item: item,
+                    isCurrent: isCurrent,
+                    onSingleTap: onSingleTap,
+                    onVerticalDrag: onVerticalDrag,
+                    onVerticalDragCancel: onVerticalDragCancel,
+                    onSwipeDown: onSwipeDown,
+                    onSwipeUp: onSwipeUp
+                )
             } else {
                 ZStack {
                     if let image {
-                        ZoomablePhotoView(image: image, onSingleTap: onSingleTap)
+                        ZoomablePhotoView(
+                            image: image,
+                            onSingleTap: onSingleTap,
+                            onVerticalDrag: onVerticalDrag,
+                            onVerticalDragCancel: onVerticalDragCancel,
+                            onSwipeDown: onSwipeDown,
+                            onSwipeUp: onSwipeUp
+                        )
                     } else {
                         ProgressView().tint(.white)
                     }
@@ -482,6 +556,10 @@ private struct GalleryVideoPageView: View {
     let item: GalleryItemGroup
     let isCurrent: Bool
     let onSingleTap: () -> Void
+    let onVerticalDrag: (CGFloat) -> Void
+    let onVerticalDragCancel: () -> Void
+    let onSwipeDown: () -> Void
+    let onSwipeUp: () -> Void
 
     @State private var player: AVPlayer?
 
@@ -495,6 +573,24 @@ private struct GalleryVideoPageView: View {
                 ProgressView().tint(.white)
             }
         }
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 24)
+                .onChanged { drag in
+                    if abs(drag.translation.height) > abs(drag.translation.width) * 1.25, drag.translation.height > 0 {
+                        onVerticalDrag(drag.translation.height)
+                    }
+                }
+                .onEnded { drag in
+                    let dx = Double(drag.translation.width)
+                    let dy = Double(drag.translation.height)
+                    let predDelta = Double(drag.predictedEndTranslation.height - drag.translation.height) * 4.0
+                    switch GalleryGestures.classifyVerticalSwipe(dx: dx, dy: dy, velocityY: predDelta) {
+                    case .down: onSwipeDown()
+                    case .up: onSwipeUp()
+                    case .none: onVerticalDragCancel()
+                    }
+                }
+        )
         .task(id: item.id) {
             if let playerItem = await store.loadPlayerItem(for: item) {
                 let p = AVPlayer(playerItem: playerItem)
@@ -517,8 +613,20 @@ private struct GalleryVideoPageView: View {
 private struct ZoomablePhotoView: UIViewRepresentable {
     let image: UIImage
     let onSingleTap: () -> Void
+    let onVerticalDrag: (CGFloat) -> Void
+    let onVerticalDragCancel: () -> Void
+    let onSwipeDown: () -> Void
+    let onSwipeUp: () -> Void
 
-    func makeCoordinator() -> Coordinator { Coordinator(onSingleTap: onSingleTap) }
+    func makeCoordinator() -> Coordinator {
+        Coordinator(
+            onSingleTap: onSingleTap,
+            onVerticalDrag: onVerticalDrag,
+            onVerticalDragCancel: onVerticalDragCancel,
+            onSwipeDown: onSwipeDown,
+            onSwipeUp: onSwipeUp
+        )
+    }
 
     func makeUIView(context: Context) -> UIScrollView {
         let scroll = UIScrollView()
@@ -556,26 +664,57 @@ private struct ZoomablePhotoView: UIViewRepresentable {
         singleTap.require(toFail: doubleTap)
         scroll.addGestureRecognizer(singleTap)
 
+        let verticalPan = UIPanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleVerticalPan(_:)))
+        verticalPan.delegate = context.coordinator
+        scroll.addGestureRecognizer(verticalPan)
+        context.coordinator.verticalPan = verticalPan
+
         return scroll
     }
 
     func updateUIView(_ scroll: UIScrollView, context: Context) {
         context.coordinator.onSingleTap = onSingleTap
+        context.coordinator.onVerticalDrag = onVerticalDrag
+        context.coordinator.onVerticalDragCancel = onVerticalDragCancel
+        context.coordinator.onSwipeDown = onSwipeDown
+        context.coordinator.onSwipeUp = onSwipeUp
         if context.coordinator.imageView?.image !== image {
             context.coordinator.imageView?.image = image
         }
     }
 
-    final class Coordinator: NSObject, UIScrollViewDelegate {
+    final class Coordinator: NSObject, UIScrollViewDelegate, UIGestureRecognizerDelegate {
         weak var imageView: UIImageView?
         weak var scrollView: UIScrollView?
+        weak var verticalPan: UIPanGestureRecognizer?
         var onSingleTap: () -> Void
+        var onVerticalDrag: (CGFloat) -> Void
+        var onVerticalDragCancel: () -> Void
+        var onSwipeDown: () -> Void
+        var onSwipeUp: () -> Void
 
-        init(onSingleTap: @escaping () -> Void) {
+        init(
+            onSingleTap: @escaping () -> Void,
+            onVerticalDrag: @escaping (CGFloat) -> Void,
+            onVerticalDragCancel: @escaping () -> Void,
+            onSwipeDown: @escaping () -> Void,
+            onSwipeUp: @escaping () -> Void
+        ) {
             self.onSingleTap = onSingleTap
+            self.onVerticalDrag = onVerticalDrag
+            self.onVerticalDragCancel = onVerticalDragCancel
+            self.onSwipeDown = onSwipeDown
+            self.onSwipeUp = onSwipeUp
         }
 
         func viewForZooming(in scrollView: UIScrollView) -> UIView? { imageView }
+
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard gestureRecognizer === verticalPan, let pan = verticalPan, let scroll = scrollView else { return true }
+            if scroll.zoomScale > 1.02 { return false }
+            let v = pan.velocity(in: scroll)
+            return abs(v.y) > abs(v.x) * 1.25
+        }
 
         @objc func handleSingleTap() { onSingleTap() }
 
@@ -590,6 +729,26 @@ private struct ZoomablePhotoView: UIViewRepresentable {
                 let h = scroll.bounds.height / scale
                 let rect = CGRect(x: point.x - w / 2, y: point.y - h / 2, width: w, height: h)
                 scroll.zoom(to: rect, animated: true)
+            }
+        }
+
+        @objc func handleVerticalPan(_ gesture: UIPanGestureRecognizer) {
+            guard let scroll = scrollView else { return }
+            let t = gesture.translation(in: scroll)
+            let v = gesture.velocity(in: scroll)
+            switch gesture.state {
+            case .changed:
+                onVerticalDrag(max(0, t.y))
+            case .ended:
+                switch GalleryGestures.classifyVerticalSwipe(dx: Double(t.x), dy: Double(t.y), velocityY: Double(v.y)) {
+                case .down: onSwipeDown()
+                case .up: onSwipeUp()
+                case .none: onVerticalDragCancel()
+                }
+            case .cancelled, .failed:
+                onVerticalDragCancel()
+            default:
+                break
             }
         }
     }

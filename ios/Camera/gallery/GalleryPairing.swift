@@ -198,3 +198,51 @@ enum GalleryPairing {
         return String(format: "%d:%02d", m, s)
     }
 }
+
+/** Result of a vertical swipe in the single-photo / video gallery pager (at 1× zoom). */
+enum GalleryVerticalSwipe: Equatable, Sendable {
+    case none
+    case down
+    case up
+}
+
+/** Pure gesture math for standard gallery swipes (swipe down → All Photos grid, swipe up → EXIF info). */
+enum GalleryGestures {
+    /**
+     * Classifies a completed drag vector ([dx], [dy]) with release vertical velocity [velocityY]
+     * (all in pt; positive Y is downward).
+     */
+    static func classifyVerticalSwipe(
+        dx: Double,
+        dy: Double,
+        velocityY: Double = 0,
+        downThreshold: Double = 90,
+        upThreshold: Double = 70,
+        velocityThreshold: Double = 650,
+        minSlope: Double = 1.25
+    ) -> GalleryVerticalSwipe {
+        let absDy = abs(dy)
+        let absDx = abs(dx)
+        if absDy < absDx * minSlope { return .none }
+        if dy >= downThreshold || (dy > 24 && velocityY >= velocityThreshold) {
+            return .down
+        }
+        if dy <= -upThreshold || (dy < -24 && velocityY <= -velocityThreshold) {
+            return .up
+        }
+        return .none
+    }
+
+    /** Subtle shrink while interactively dragging a photo downward toward the grid. */
+    static func dragDownScale(_ dragY: Double) -> Double {
+        guard dragY > 0 else { return 1 }
+        return 1 - min(0.18, max(0, dragY / 1400))
+    }
+
+    /** Backdrop opacity while interactively dragging a photo downward toward the grid. */
+    static func dragDownBackdropAlpha(_ dragY: Double) -> Double {
+        guard dragY > 0 else { return 1 }
+        return 1 - min(0.55, max(0, dragY / 420))
+    }
+}
+
