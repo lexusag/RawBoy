@@ -20,6 +20,7 @@ class AutoActivity : ComponentActivity() {
     private val viewModel: AutoViewModel by viewModels()
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        app.rawboy.device.DeviceMemory.init(this)
         CrashLog.install(this)
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()

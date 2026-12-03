@@ -1045,6 +1045,8 @@ class PhotoSession(
 
         /** Effective Portrait retouch weights to compose (mirrors Swift's PhotoSession.effectiveRetouchWeights). */
         fun effectiveRetouchWeights(p: DevelopParams): PortraitWeights? {
+            // Under 6 GB the analysis (and its MediaPipe models) is hidden: edits or presets that carry it stay unapplied.
+            if (!app.rawboy.device.DeviceMemory.heavyFeatures) return null
             if (PortraitRetouch.hasModular(p)) return PortraitWeights.of(p)
             val s = max(p.portraitRetouch, Masks.maxLayerRetouch(p.masks))
             return if (s > 0f) PortraitWeights.fromMaster(s) else null

@@ -368,7 +368,26 @@ data class CameraSettings(
      * B&W stocks, single-frame capture (`BurstMode.OFF`), flash OFF, no QR/histogram/depth/portrait/HDR/max-res/timer/
      * long-exposure/tracking/video-motion, while keeping grid, level, RAW, frames, size, quality, grain, and lens.
      */
-    fun effectiveFor(streetActive: Boolean): CameraSettings = when {
+    fun effectiveFor(streetActive: Boolean): CameraSettings = forMemory(forMode(streetActive))
+
+    /**
+     * Phones under 6 GB (`DeviceMemory`) never run the features that need hundreds of MB on top of the shot: burst
+     * merge, the raw ring buffer, 4K, motion data and stabilization, the depth map and Portrait. Stored values stay,
+     * so they apply again if the user shows everything ([app.rawboy.device.DeviceMemory.setShowAll]).
+     */
+    private fun forMemory(s: CameraSettings): CameraSettings =
+        if (app.rawboy.device.DeviceMemory.heavyFeatures) s else s.copy(
+            burstMode = BurstMode.OFF,
+            zslBurst = false,
+            video4k = false,
+            videoMotionData = false,
+            videoStabilizeAfter = false,
+            videoHorizonLock = false,
+            saveDepth = false,
+            depthPortrait = false,
+        )
+
+    private fun forMode(streetActive: Boolean): CameraSettings = when {
         streetActive -> copy(
             film = true,
             filmLookId = Edition.defaultFilmLookId,

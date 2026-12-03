@@ -176,6 +176,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     /** Ephemeral Street mode session (e.g. double-press power button or Street shortcut) without mutating stored settings. */
     private val _streetSession = MutableStateFlow(false)
 
+    /** Reads the phone's RAM before any setting is resolved ([CameraSettings.effectiveFor] hides heavy features under 6 GB). */
+    @Suppress("unused")
+    private val memoryClass = app.rawboy.device.DeviceMemory.init(application)
+
     private val _settings = MutableStateFlow(CameraSettingsStore.load(application, platform.calibrationSlot, platform.preview.level))
     val settings = _settings.asStateFlow()
 

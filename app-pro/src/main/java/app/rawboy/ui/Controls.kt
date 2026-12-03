@@ -290,65 +290,68 @@ fun ControlsPanel(
                     }
                     Text(blemishNote, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                DepthBlurSliders(params, defaults, hasDepthMap, onChange)
-                SectionLabel("Portrait retouch")
-                Row(
-                    Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    FilterChip(
-                        selected = portraitCheckView == -1,
-                        onClick = { onPortraitCheckView(if (portraitCheckView == -1) 0 else -1) },
-                        label = { Text("Skin mask") },
-                    )
-                    FilterChip(
-                        selected = portraitCheckView == -2,
-                        onClick = { onPortraitCheckView(if (portraitCheckView == -2) 0 else -2) },
-                        label = { Text("Tone") },
-                    )
-                    FilterChip(
-                        selected = portraitCheckView == -3,
-                        onClick = { onPortraitCheckView(if (portraitCheckView == -3) 0 else -3) },
-                        label = { Text("Colour") },
-                    )
-                }
-                ParamSlider("Blemishes", params.retouchBlemishes, 0f..100f, defaults.retouchBlemishes, ::formatPlain) {
-                    onChange(params.copy(retouchBlemishes = it))
-                }
-                ParamSlider("Skin even", params.retouchSkinEven, 0f..100f, defaults.retouchSkinEven, ::formatPlain) {
-                    onChange(params.copy(retouchSkinEven = it))
-                }
-                ParamSlider("Redness", params.retouchRedness, 0f..100f, defaults.retouchRedness, ::formatPlain) {
-                    onChange(params.copy(retouchRedness = it))
-                }
-                ParamSlider("Under-eyes", params.retouchUnderEye, 0f..100f, defaults.retouchUnderEye, ::formatPlain) {
-                    onChange(params.copy(retouchUnderEye = it))
-                }
-                ParamSlider("Lines", params.retouchLines, 0f..100f, defaults.retouchLines, ::formatPlain) {
-                    onChange(params.copy(retouchLines = it))
-                }
-                ParamSlider("Shine", params.retouchShine, 0f..100f, defaults.retouchShine, ::formatPlain) {
-                    onChange(params.copy(retouchShine = it))
-                }
-                if (legacyNow.portraitRetouch) {
-                    ParamSlider("Portrait (legacy)", params.portraitRetouch, 0f..100f, defaults.portraitRetouch, ::formatPlain) {
-                        onChange(params.copy(portraitRetouch = it))
+                // Portrait blur and retouch (depth map, MediaPipe models, the analysis) are hidden under 6 GB of RAM.
+                if (app.rawboy.device.DeviceMemory.heavyFeatures) {
+                    DepthBlurSliders(params, defaults, hasDepthMap, onChange)
+                    SectionLabel("Portrait retouch")
+                    Row(
+                        Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        FilterChip(
+                            selected = portraitCheckView == -1,
+                            onClick = { onPortraitCheckView(if (portraitCheckView == -1) 0 else -1) },
+                            label = { Text("Skin mask") },
+                        )
+                        FilterChip(
+                            selected = portraitCheckView == -2,
+                            onClick = { onPortraitCheckView(if (portraitCheckView == -2) 0 else -2) },
+                            label = { Text("Tone") },
+                        )
+                        FilterChip(
+                            selected = portraitCheckView == -3,
+                            onClick = { onPortraitCheckView(if (portraitCheckView == -3) 0 else -3) },
+                            label = { Text("Colour") },
+                        )
                     }
-                }
-                val anyRetouch = app.rawboy.retouch.PortraitWeights.of(params).isActive
-                if (anyRetouch || portraitCheckView == -1) {
-                    val portraitNote = when {
-                        baseSkinNote != null -> baseSkinNote
-                        anyRetouch && retouchWorking -> "Analysing portrait…"
-                        anyRetouch && retouchFailed -> "Portrait retouch failed (the report is in Help)"
-                        anyRetouch && skin is SkinState.NotComputed -> "Finding skin…"
-                        anyRetouch && skin is SkinState.Ready && !retouchReady -> "No face found to size the retouch by"
-                        anyRetouch && retouchReady -> "Portrait retouch applied"
-                        else -> null
+                    ParamSlider("Blemishes", params.retouchBlemishes, 0f..100f, defaults.retouchBlemishes, ::formatPlain) {
+                        onChange(params.copy(retouchBlemishes = it))
                     }
-                    if (portraitNote != null) {
-                        Text(portraitNote, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    ParamSlider("Skin even", params.retouchSkinEven, 0f..100f, defaults.retouchSkinEven, ::formatPlain) {
+                        onChange(params.copy(retouchSkinEven = it))
+                    }
+                    ParamSlider("Redness", params.retouchRedness, 0f..100f, defaults.retouchRedness, ::formatPlain) {
+                        onChange(params.copy(retouchRedness = it))
+                    }
+                    ParamSlider("Under-eyes", params.retouchUnderEye, 0f..100f, defaults.retouchUnderEye, ::formatPlain) {
+                        onChange(params.copy(retouchUnderEye = it))
+                    }
+                    ParamSlider("Lines", params.retouchLines, 0f..100f, defaults.retouchLines, ::formatPlain) {
+                        onChange(params.copy(retouchLines = it))
+                    }
+                    ParamSlider("Shine", params.retouchShine, 0f..100f, defaults.retouchShine, ::formatPlain) {
+                        onChange(params.copy(retouchShine = it))
+                    }
+                    if (legacyNow.portraitRetouch) {
+                        ParamSlider("Portrait (legacy)", params.portraitRetouch, 0f..100f, defaults.portraitRetouch, ::formatPlain) {
+                            onChange(params.copy(portraitRetouch = it))
+                        }
+                    }
+                    val anyRetouch = app.rawboy.retouch.PortraitWeights.of(params).isActive
+                    if (anyRetouch || portraitCheckView == -1) {
+                        val portraitNote = when {
+                            baseSkinNote != null -> baseSkinNote
+                            anyRetouch && retouchWorking -> "Analysing portrait…"
+                            anyRetouch && retouchFailed -> "Portrait retouch failed (the report is in Help)"
+                            anyRetouch && skin is SkinState.NotComputed -> "Finding skin…"
+                            anyRetouch && skin is SkinState.Ready && !retouchReady -> "No face found to size the retouch by"
+                            anyRetouch && retouchReady -> "Portrait retouch applied"
+                            else -> null
+                        }
+                        if (portraitNote != null) {
+                            Text(portraitNote, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                     }
                 }
                 ParamSlider("Bloom", params.bloom, 0f..100f, defaults.bloom, ::formatPlain) {
