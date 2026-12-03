@@ -497,7 +497,9 @@ JNIEXPORT jboolean JNICALL Java_app_rawboy_raw_BurstNative_ringPush(JNIEnv* env,
 }
 
 JNIEXPORT jlongArray JNICALL Java_app_rawboy_raw_BurstNative_ringTimestamps(JNIEnv* env, jclass, jlong handle) {
-    const std::vector<int64_t> ts = ringOf(handle)->timestamps();
+    auto* ring = ringOf(handle);
+    if (!ring) return env->NewLongArray(0);
+    const std::vector<int64_t> ts = ring->timestamps();
     jlongArray out = env->NewLongArray(static_cast<jsize>(ts.size()));
     if (!ts.empty()) {
         std::vector<jlong> tmp(ts.begin(), ts.end());
@@ -509,6 +511,9 @@ JNIEXPORT jlongArray JNICALL Java_app_rawboy_raw_BurstNative_ringTimestamps(JNIE
 JNIEXPORT jlongArray JNICALL Java_app_rawboy_raw_BurstNative_ringDrainTo(JNIEnv* env, jclass, jlong ringHandle,
                                                                          jlong mergerHandle,
                                                                          jlongArray orderedTimestamps) {
+    auto* ring = ringOf(ringHandle);
+    auto* merger = burstOf(mergerHandle);
+    if (!ring || !merger || !orderedTimestamps) return env->NewLongArray(0);
     const jsize n = env->GetArrayLength(orderedTimestamps);
     std::vector<int64_t> req(static_cast<size_t>(n));
     if (n > 0) {
@@ -516,7 +521,7 @@ JNIEXPORT jlongArray JNICALL Java_app_rawboy_raw_BurstNative_ringDrainTo(JNIEnv*
         env->GetLongArrayRegion(orderedTimestamps, 0, n, tmp.data());
         for (jsize i = 0; i < n; ++i) req[static_cast<size_t>(i)] = static_cast<int64_t>(tmp[static_cast<size_t>(i)]);
     }
-    const std::vector<int64_t> moved = ringOf(ringHandle)->drainTo(*burstOf(mergerHandle), req);
+    const std::vector<int64_t> moved = ring->drainTo(*merger, req);
     jlongArray out = env->NewLongArray(static_cast<jsize>(moved.size()));
     if (!moved.empty()) {
         std::vector<jlong> tmp(moved.begin(), moved.end());
@@ -536,7 +541,7 @@ JNIEXPORT jlong JNICALL Java_app_rawboy_raw_BurstNative_ringCopyFrame(JNIEnv* en
 }
 
 JNIEXPORT void JNICALL Java_app_rawboy_raw_BurstNative_ringClear(JNIEnv*, jclass, jlong handle) {
-    ringOf(handle)->clear();
+    if (auto* ring = ringOf(handle)) ring->clear();
 }
 
 JNIEXPORT void JNICALL Java_app_rawboy_raw_BurstNative_ringDestroy(JNIEnv*, jclass, jlong handle) {

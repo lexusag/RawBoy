@@ -209,9 +209,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
      */
     private fun zslBurstOn(s: CameraSettings, lowLightNow: Boolean = lowLight.value): Boolean {
         val e = s.effectiveFor(isStreetActive)
+        val hardwareDepth = e.saveDepth && e.depthSource != DepthSource.AI
         return platform.preview.rawViewfinder && e.zslBurst && !_videoMode.value &&
             e.burstMode.merges(lowLightNow) && e.flash == FlashMode.OFF && !e.maxRes &&
-            !(e.experimental && e.longExposure > 0)
+            !(e.experimental && e.longExposure > 0) && !hardwareDepth
     }
 
     /** Lightweight 3-frame continuous RAW ring buffer for 0 ms shutter lag in Street mode. */
@@ -233,9 +234,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         controller.setSnapFocus(if (isStreetActive) _settings.value.streetSnapFocus else SnapFocus.AF)
     }
 
-    /** Releases buffered ZSL ring frames under Android memory pressure; next shot falls back to a normal capture. */
+    /** Releases buffered ZSL ring frames under Android memory pressure and pauses refilling briefly; next shot falls back to a normal capture. */
     fun onLowMemory() {
-        controller.clearRawRing()
+        controller.clearRawRing(CameraController.RAW_RING_LOW_MEMORY_COOLDOWN_MS)
     }
 
     /** The depth stream the controller should add to stills: the chosen source while Save depth map is on. */
