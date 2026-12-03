@@ -68,4 +68,18 @@ class GalleryPairingTest {
         assertEquals("1:05", GalleryPairing.formatDuration(65.0))
         assertEquals("1:02:03", GalleryPairing.formatDuration(3723.0))
     }
+
+    @Test
+    fun classifiesStandardVerticalSwipesAndIgnoresHorizontal() {
+        assertEquals(GalleryVerticalSwipe.DOWN, GalleryGestures.classifyVerticalSwipe(dx = 10f, dy = 100f))
+        assertEquals(GalleryVerticalSwipe.DOWN, GalleryGestures.classifyVerticalSwipe(dx = 5f, dy = 40f, velocityY = 800f))
+        assertEquals(GalleryVerticalSwipe.UP, GalleryGestures.classifyVerticalSwipe(dx = -8f, dy = -80f))
+        assertEquals(GalleryVerticalSwipe.UP, GalleryGestures.classifyVerticalSwipe(dx = 0f, dy = -30f, velocityY = -750f))
+        // Horizontal swipe should never trigger vertical actions
+        assertEquals(GalleryVerticalSwipe.NONE, GalleryGestures.classifyVerticalSwipe(dx = 120f, dy = 95f))
+        // Small jitter below threshold cancels
+        assertEquals(GalleryVerticalSwipe.NONE, GalleryGestures.classifyVerticalSwipe(dx = 2f, dy = 30f, velocityY = 100f))
+        assertEquals(1f, GalleryGestures.dragDownScale(0f), 1e-4f)
+        assertEquals(1f, GalleryGestures.dragDownBackdropAlpha(-20f), 1e-4f)
+    }
 }

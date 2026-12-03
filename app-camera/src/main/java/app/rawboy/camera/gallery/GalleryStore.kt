@@ -59,6 +59,16 @@ class GalleryStore(private val app: Context) {
     private val rawPath = Environment.DIRECTORY_PICTURES + "/" + Edition.FOLDER + "/RAW/"
     private val videoPath = Environment.DIRECTORY_MOVIES + "/" + Edition.FOLDER + "/"
 
+    /** Synchronously drops any items not in [sessionUris] (used immediately on lock-screen launches). */
+    fun restrictTo(sessionUris: Set<Uri>) {
+        if (sessionUris.isEmpty()) {
+            _items.value = emptyList()
+            return
+        }
+        val allowed = sessionUris.mapTo(HashSet()) { it.toString() }
+        _items.value = _items.value.filter { it.primary.id in allowed }
+    }
+
     /** Re-queries MediaStore for RawBoy Camera's shots. If [sessionOnlyUris] is non-null, keeps only those URIs. */
     suspend fun refresh(sessionOnlyUris: Set<Uri>? = null) {
         if (_items.value.isEmpty()) _loading.value = true

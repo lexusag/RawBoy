@@ -331,7 +331,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     fun setLockScreenSession(overLockScreen: Boolean, fresh: Boolean) {
         _sessionOnlyGallery.value = overLockScreen
         if (overLockScreen) {
-            if (fresh) forgetLastShot()
+            if (fresh) forgetLastShot() else gallery.restrictTo(_sessionGalleryUris.value)
         } else if (_lastShot.value == null) {
             viewModelScope.launch {
                 val startup = gallery.loadStartupThumbnail()
@@ -347,6 +347,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         hiddenUpToId.value = ShotSaver.latestId
         _sessionGalleryUris.value = emptySet()
         _lastShot.value = null
+        gallery.restrictTo(emptySet())
     }
 
     /** Refreshes the shutter thumbnail after closing the internal gallery (e.g. after deleting the latest shot). */

@@ -862,4 +862,6 @@ internal val UKRAINIAN: Map<String, String> = mapOf(
         "Об’єктив",
     "Location" to
         "Місце",
+    "Play" to
+        "Відтворити",
 )
