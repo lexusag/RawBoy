@@ -227,6 +227,7 @@ fun CameraScreen(
     val selfTimerLeft by vm.selfTimerLeft.collectAsStateWithLifecycle()
     val longExposing by vm.longExposing.collectAsStateWithLifecycle()
     val longProgress by vm.longExposureProgress.collectAsStateWithLifecycle()
+    val mergeProgress by vm.burstProgress.collectAsStateWithLifecycle()
     val lastShot by vm.lastShot.collectAsStateWithLifecycle()
     val sessionOnlyGallery by vm.sessionOnlyGallery.collectAsStateWithLifecycle()
     val sessionGalleryUris by vm.sessionGalleryUris.collectAsStateWithLifecycle()
@@ -558,6 +559,19 @@ fun CameraScreen(
                             progress = { longProgress ?: 0f },
                             modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(bottom = vfCoverBottom).padding(16.dp),
                         )
+                    }
+                    // A merging burst's progress as a thin line along the top edge of the picture.
+                    if (merging) {
+                        mergeProgress?.let { p ->
+                            Box(
+                                Modifier
+                                    .align(Alignment.TopStart)
+                                    .padding(top = vfCoverTop)
+                                    .fillMaxWidth(p.coerceIn(0f, 1f))
+                                    .height(2.dp)
+                                    .background(MaterialTheme.colorScheme.primary),
+                            )
+                        }
                     }
                     // Shade what a 16:9 clip will crop off only when the camera streams 4:3 without motion data.
                     if (videoMode && !video16x9Stream && !shown.videoMotionData) VideoFrameMask(if (turns % 2 == 1) 16f / 9f else 9f / 16f)

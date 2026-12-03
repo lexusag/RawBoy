@@ -2513,6 +2513,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     /** Progress 0..1 of the running long exposure. */
     val longExposureProgress = controller.longExposureProgress
 
+    /** Progress of the burst being merged, 0..1; null when none. */
+    val burstProgress = controller.burstProgress
+
     private fun cancelSelfTimer() {
         selfTimerJob?.cancel()
         selfTimerJob = null
