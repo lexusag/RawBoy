@@ -356,6 +356,10 @@ internal val UKRAINIAN: Map<String, String> = mapOf(
         "Зберігати дані руху з відео",
     "Whole 4:3 frame + a gyro file, to stabilize later" to
         "Увесь кадр 4:3 + файл гіроскопа, щоб стабілізувати пізніше",
+    "Show memory-hungry features" to
+        "Показувати ресурсомісткі функції",
+    "This phone has %s MB of RAM, so merge, 4K, motion data and depth are hidden. Applies after a restart; showing them can close the camera" to
+        "У цьому телефоні %s МБ ОЗП, тому злиття кадрів, 4K, дані руху та глибина приховані. Діє після перезапуску; з ними камера може закриватися",
     "Continuous RAW ring buffer" to
         "Безперервний буфер RAW-кадрів",
     "Zero-shutter-lag frame stacking; uses ~200 MB more RAM and more battery" to

@@ -1,5 +1,6 @@
 package app.rawboy.camera.ui
 
+import app.rawboy.device.DeviceMemory
 import app.rawboy.camera.RawPreview
 import app.rawboy.camera.i18n.AppLanguage
 import app.rawboy.camera.i18n.tr
@@ -365,8 +366,11 @@ fun CameraScreen(
             } else if (!videoMode) {
                 RawButton(settings.keepDng) { vm.setKeepDng(!settings.keepDng) }
                 FrameButton(settings.photoFrame) { vm.togglePhotoFrame() }
-                PortraitButton(settings.portraitActive, vm::togglePortrait)
-                BurstButton(settings.burstMode, lowLight, hiRes, flashAvailable && settings.flash != FlashMode.OFF) { vm.setBurstMode(settings.burstMode.next()) }
+                // Portrait (depth map) and burst merge need hundreds of MB: hidden under 6 GB (DeviceMemory).
+                if (DeviceMemory.heavyFeatures) {
+                    PortraitButton(settings.portraitActive, vm::togglePortrait)
+                    BurstButton(settings.burstMode, lowLight, hiRes, flashAvailable && settings.flash != FlashMode.OFF) { vm.setBurstMode(settings.burstMode.next()) }
+                }
                 if (flashAvailable) FlashButton(settings.flash, screenFlashCamera, vm::cycleFlash)
             }
             if (!easy && !street) HelpButton(appName, CAMERA_HELP, onOpenChange = { showHelp = it })
@@ -2198,14 +2202,16 @@ private fun SettingsContent(settings: CameraSettings, vm: CameraViewModel, recor
             }
 
             SettingsSection("Capture")
-            SettingChoice(
-                title = tr("Merge %s frames", CameraSettings.BURST_FRAMES),
-                subtitle = "Less noise; hold still. Auto: low light only. Not with flash",
-                options = listOf(BurstMode.ON, BurstMode.AUTO, BurstMode.OFF),
-                selected = settings.burstMode,
-                label = { it.name.lowercase().replaceFirstChar { c -> c.uppercase() } },
-                onSelect = vm::setBurstMode,
-            )
+            if (DeviceMemory.heavyFeatures) {
+                SettingChoice(
+                    title = tr("Merge %s frames", CameraSettings.BURST_FRAMES),
+                    subtitle = "Less noise; hold still. Auto: low light only. Not with flash",
+                    options = listOf(BurstMode.ON, BurstMode.AUTO, BurstMode.OFF),
+                    selected = settings.burstMode,
+                    label = { it.name.lowercase().replaceFirstChar { c -> c.uppercase() } },
+                    onSelect = vm::setBurstMode,
+                )
+            }
             ShutterSoundSetting(settings, vm)
             GeotagSetting(settings, vm, requestLocation)
             SettingSwitch(
@@ -2340,6 +2346,7 @@ private fun SettingsContent(settings: CameraSettings, vm: CameraViewModel, recor
 
             // Experimental sits last: its extra controls open below the switch.
             SettingsSection("Experimental")
+            LowRamNotice()
             SettingSwitch(
                 title = "Self-timer and long exposure",
                 subtitle = "Two buttons beside the Photo / Video switch",
@@ -2358,7 +2365,7 @@ private fun SettingsContent(settings: CameraSettings, vm: CameraViewModel, recor
                     indent = true,
                 )
             }
-            if (vm.rawViewfinderAvailable) {
+            if (vm.rawViewfinderAvailable && DeviceMemory.heavyFeatures) {
                 SettingSwitch(
                     title = "Continuous RAW ring buffer",
                     subtitle = "Zero-shutter-lag frame stacking; uses ~200 MB more RAM and more battery",
@@ -2369,7 +2376,7 @@ private fun SettingsContent(settings: CameraSettings, vm: CameraViewModel, recor
                 )
             }
             // Only where a lens streams 3840 x 2160 at 30 fps and a hardware encoder takes it (docs/video-4k30.md).
-            if (video4k) {
+            if (video4k && DeviceMemory.heavyFeatures) {
                 SettingSwitch(
                     title = "4K video",
                     subtitle = "3840 × 2160; no RAW meanwhile; with motion data videos stay 1080p",
@@ -2379,6 +2386,7 @@ private fun SettingsContent(settings: CameraSettings, vm: CameraViewModel, recor
                     onChange = vm::setVideo4k,
                 )
             }
+            if (DeviceMemory.heavyFeatures) {
             SettingSwitch(
                 title = "Save motion data with videos",
                 subtitle = "Whole 4:3 frame + a gyro file, to stabilize later",
@@ -2458,6 +2466,7 @@ private fun SettingsContent(settings: CameraSettings, vm: CameraViewModel, recor
                     onChange = vm::setDepthPortrait,
                     indent = true,
                 )
+            }
             }
 
             var confirmReset by remember { mutableStateOf(false) }
@@ -3563,3 +3572,27 @@ private fun LiveHistogramOverlay(vm: CameraViewModel, modifier: Modifier) {
     HistogramView(histogram, modifier, background = Color(0x99000000))
 }
 
+
+
+/**
+ * Under 6 GB of RAM (`DeviceMemory`) burst merge, the raw ring buffer, 4K, motion data, stabilization and the depth map
+ * are hidden; this line says so and lets the user bring them back at their own risk.
+ */
+@Composable
+private fun LowRamNotice() {
+    if (!DeviceMemory.isLowRamPhone) return
+    val context = LocalContext.current
+    var showAll by remember { mutableStateOf(DeviceMemory.showAllFeatures) }
+    SettingSwitch(
+        title = "Show memory-hungry features",
+        subtitle = tr(
+            "This phone has %s MB of RAM, so merge, 4K, motion data and depth are hidden. Applies after a restart; showing them can close the camera",
+            DeviceMemory.totalMegabytes,
+        ),
+        checked = showAll,
+        onChange = {
+            showAll = it
+            DeviceMemory.setShowAll(context, it)
+        },
+    )
+}
