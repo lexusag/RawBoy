@@ -2255,6 +2255,7 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
             gainOf(r)?.let { BurstNative.setGain(handle, index, it) }
         }
         val started = System.nanoTime()
+        _burstProgress.value = 0f
         handler.post {
             pendingBurst = done
             burstSink = sink@{ img ->
@@ -2270,6 +2271,8 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
                     stamps += img.timestamp
                     indexOf[img.timestamp] = index
                     pair(img.timestamp)
+                    // Frames are merged as they arrive; the last tenth is the final pass and the DNG write.
+                    _burstProgress.value = (stamps.size.toFloat() / frames * BURST_PROGRESS_FRAMES).coerceAtMost(BURST_PROGRESS_FRAMES)
                 }
                 checkDone()
             }
@@ -2294,6 +2297,7 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
             // A frame takes at most 1/15 s plus readout; allow plenty, then go on with what arrived.
             withTimeoutOrNull(BURST_TIMEOUT_MS + frames * BURST_FRAME_TIMEOUT_MS) { done.await() }
         } catch (e: CancellationException) {
+            _burstProgress.value = null
             handler.post {
                 burstSink = null
                 if (pendingBurst === done) pendingBurst = null
@@ -2311,10 +2315,15 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
             state.complete(handle to stamps.firstOrNull()?.let { results[it] })
         }) state.completeExceptionally(IOException("Camera closed"))
         val (h, reference) = state.await()
-        if (h == 0L) throw IOException("Burst: no frames")
+        if (h == 0L) {
+            _burstProgress.value = null
+            throw IOException("Burst: no frames")
+        }
         try {
             if (reference == null) throw IOException("Burst: no result for the first frame")
+            _burstProgress.value = BURST_PROGRESS_FRAMES
             val merged = withContext(Dispatchers.Default) { BurstNative.finish(h, width, height) }
+            _burstProgress.value = 0.97f
             val weights = BurstNative.frameWeights(h)
             Log.d(TAG, "burst: ${weights.size + 1} of $frames frames, ${(System.nanoTime() - started) / 1_000_000} ms from submit to merged, " +
                 "at most ${BurstNative.maxQueued(h)} waiting, frame weights ${weights.joinToString(" ") { "%.2f".format(it) }}, " +
@@ -2330,8 +2339,13 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
             )
         } finally {
             BurstNative.destroy(h)
+            _burstProgress.value = null
         }
     }
+
+    /** Progress of a running [burstDng] (frames in, then the final merge), 0..1; null when none runs. */
+    private val _burstProgress = MutableStateFlow<Float?>(null)
+    val burstProgress = _burstProgress.asStateFlow()
 
     /** Progress of a running [longExposureDng], 0..1; null when none runs. */
     private val _longExposureProgress = MutableStateFlow<Float?>(null)
@@ -3257,6 +3271,9 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
         /** A burst waits this long plus [BURST_FRAME_TIMEOUT_MS] per frame for its frames, then merges what came. */
         private const val BURST_TIMEOUT_MS = 2000L
         private const val BURST_FRAME_TIMEOUT_MS = 250L
+
+        /** Share of the merge progress line the arriving frames fill; the final pass and the DNG write take the rest. */
+        private const val BURST_PROGRESS_FRAMES = 0.9f
         /** Continuous RAW ring buffer: capacity (8 for burst merge, 3 for lightweight Street single-frame ZSL). */
         const val RAW_RING_CAPACITY = 8
         const val STREET_RING_CAPACITY = 3
