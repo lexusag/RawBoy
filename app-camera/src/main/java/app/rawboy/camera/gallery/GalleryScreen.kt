@@ -1,9 +1,11 @@
 package app.rawboy.camera.gallery
 
 import android.graphics.Bitmap
+import android.graphics.SurfaceTexture
+import android.media.MediaPlayer
 import android.net.Uri
-import android.widget.MediaController
-import android.widget.VideoView
+import android.view.Surface
+import android.view.TextureView
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -58,6 +60,8 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -65,9 +69,11 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -86,6 +92,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
@@ -104,6 +111,7 @@ import app.rawboy.camera.i18n.tr
 import java.text.DateFormat
 import java.util.Date
 import kotlin.math.abs
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private val GalleryBg = Color(0xFF121212)
@@ -146,12 +154,21 @@ fun GalleryScreen(
     var confirmDelete by remember { mutableStateOf<List<GalleryItemGroup>?>(null) }
 
     LaunchedEffect(sessionOnly, sessionUris) {
+        if (sessionOnly) store.restrictTo(sessionUris.orEmpty())
         store.refresh(if (sessionOnly) sessionUris.orEmpty() else null)
     }
 
-    val visibleItems = remember(allItems, filter) { GalleryPairing.filter(allItems, filter) }
-    val showFilterBar = remember(allItems) {
-        val kinds = allItems.mapTo(HashSet()) { it.kind }
+    val scopedItems = remember(allItems, sessionOnly, sessionUris) {
+        if (!sessionOnly) {
+            allItems
+        } else {
+            val allowed = sessionUris.orEmpty().mapTo(HashSet()) { it.toString() }
+            allItems.filter { it.primary.id in allowed }
+        }
+    }
+    val visibleItems = remember(scopedItems, filter) { GalleryPairing.filter(scopedItems, filter) }
+    val showFilterBar = remember(scopedItems) {
+        val kinds = scopedItems.mapTo(HashSet()) { it.kind }
         kinds.size > 1 || GalleryMediaKind.RAW_PLUS_PHOTO in kinds
     }
 
@@ -371,6 +388,7 @@ private fun GalleryPagerView(
                     GalleryVideoPage(
                         uri = Uri.parse(item.primary.id),
                         isCurrent = page == pagerState.currentPage,
+                        showControls = showChrome && dragYDp < 8f,
                         onSingleTap = onToggleChrome,
                         onVerticalDrag = { dragYDp = it.coerceAtLeast(0f) },
                         onVerticalDragCancel = { dragYDp = 0f },
@@ -609,22 +627,30 @@ private fun GalleryPhotoPage(
                 // Multi-touch or zoomed: pinch-zoom & 2D pan. At 1x single-finger: claim vertical swipes only,
                 // leaving horizontal swipes unconsumed so HorizontalPager pages cleanly.
                 awaitEachGesture {
-                    awaitFirstDown(requireUnconsumed = false)
+                    val down = awaitFirstDown(requireUnconsumed = false)
                     var verticalLocked = false
                     var horizontalLocked = false
+                    var hadMultiTouch = false
                     var totalDxPx = 0f
                     var totalDyPx = 0f
                     val pxPerDp = density.density.coerceAtLeast(1f)
+                    val velocityTracker = VelocityTracker()
+                    velocityTracker.addPosition(down.uptimeMillis, down.position)
                     do {
                         val event = awaitPointerEvent()
-                        val pointerCount = event.changes.count { it.pressed }
+                        val pressed = event.changes.filter { it.pressed }
+                        val pointerCount = pressed.size
                         val zoomChange = event.calculateZoom()
                         val panChange = event.calculatePan()
                         if (pointerCount > 1 || scale > 1.02f) {
+                            hadMultiTouch = true
                             if (verticalLocked) {
                                 verticalLocked = false
                                 onVerticalDragCancel()
                             }
+                            totalDxPx = 0f
+                            totalDyPx = 0f
+                            velocityTracker.resetTracking()
                             val nextScale = (scale * zoomChange).coerceIn(1f, 5f)
                             val maxX = boxSize.width * (nextScale - 1f) / 2f
                             val maxY = boxSize.height * (nextScale - 1f) / 2f
@@ -639,7 +665,8 @@ private fun GalleryPhotoPage(
                             scale = nextScale
                             offset = nextOffset
                             event.changes.forEach { if (it.positionChanged()) it.consume() }
-                        } else if (!horizontalLocked) {
+                        } else if (!horizontalLocked && !hadMultiTouch) {
+                            pressed.firstOrNull()?.let { velocityTracker.addPosition(it.uptimeMillis, it.position) }
                             totalDxPx += panChange.x
                             totalDyPx += panChange.y
                             val dxDp = totalDxPx / pxPerDp
@@ -661,7 +688,8 @@ private fun GalleryPhotoPage(
                     if (verticalLocked) {
                         val dxDp = totalDxPx / pxPerDp
                         val dyDp = totalDyPx / pxPerDp
-                        when (GalleryGestures.classifyVerticalSwipe(dx = dxDp, dy = dyDp)) {
+                        val velYDp = velocityTracker.calculateVelocity().y / pxPerDp
+                        when (GalleryGestures.classifyVerticalSwipe(dx = dxDp, dy = dyDp, velocityY = velYDp)) {
                             GalleryVerticalSwipe.DOWN -> onSwipeDown()
                             GalleryVerticalSwipe.UP -> onSwipeUp()
                             GalleryVerticalSwipe.NONE -> onVerticalDragCancel()
@@ -692,32 +720,68 @@ private fun GalleryPhotoPage(
     }
 }
 
+/**
+ * Video page rendered on a [TextureView] + [MediaPlayer] so the surface follows Compose's
+ * [graphicsLayer] scale and translation during swipe-down (unlike a SurfaceView-backed VideoView),
+ * with Compose playback controls that don't fight vertical swipes or HorizontalPager.
+ */
 @Composable
 private fun GalleryVideoPage(
     uri: Uri,
     isCurrent: Boolean,
+    showControls: Boolean,
     onSingleTap: () -> Unit,
     onVerticalDrag: (Float) -> Unit,
     onVerticalDragCancel: () -> Unit,
     onSwipeDown: () -> Unit,
     onSwipeUp: () -> Unit,
 ) {
-    var videoViewRef by remember { mutableStateOf<VideoView?>(null) }
+    val context = LocalContext.current
     val density = LocalDensity.current
+    val currentIsCurrent by rememberUpdatedState(isCurrent)
 
-    LaunchedEffect(isCurrent, videoViewRef) {
-        val vv = videoViewRef ?: return@LaunchedEffect
+    var player by remember(uri) { mutableStateOf<MediaPlayer?>(null) }
+    var prepared by remember(uri) { mutableStateOf(false) }
+    var playing by remember(uri) { mutableStateOf(false) }
+    var durationMs by remember(uri) { mutableIntStateOf(0) }
+    var positionMs by remember(uri) { mutableIntStateOf(0) }
+    var scrubbing by remember(uri) { mutableStateOf(false) }
+    var videoAspect by remember(uri) { mutableFloatStateOf(9f / 16f) }
+
+    LaunchedEffect(isCurrent, prepared, player) {
+        val mp = player ?: return@LaunchedEffect
+        if (!prepared) return@LaunchedEffect
         if (isCurrent) {
-            if (!vv.isPlaying) vv.start()
+            if (!mp.isPlaying) {
+                runCatching { mp.start() }
+                playing = mp.isPlaying
+            }
         } else {
-            if (vv.isPlaying) vv.pause()
+            if (mp.isPlaying) {
+                runCatching { mp.pause() }
+                playing = false
+            }
+        }
+    }
+
+    LaunchedEffect(playing, scrubbing, player) {
+        while (playing && !scrubbing) {
+            player?.let { mp ->
+                runCatching {
+                    positionMs = mp.currentPosition
+                    playing = mp.isPlaying
+                }
+            }
+            delay(200)
         }
     }
 
     DisposableEffect(uri) {
         onDispose {
-            videoViewRef?.stopPlayback()
-            videoViewRef = null
+            runCatching { player?.release() }
+            player = null
+            prepared = false
+            playing = false
         }
     }
 
@@ -725,48 +789,207 @@ private fun GalleryVideoPage(
         modifier = Modifier
             .fillMaxSize()
             .pointerInput(uri) {
-                var totalDyPx = 0f
-                val pxPerDp = density.density.coerceAtLeast(1f)
-                detectVerticalDragGestures(
-                    onDragStart = { totalDyPx = 0f },
-                    onVerticalDrag = { _, dragAmount ->
-                        totalDyPx += dragAmount
-                        onVerticalDrag((totalDyPx / pxPerDp).coerceAtLeast(0f))
-                    },
-                    onDragCancel = {
-                        totalDyPx = 0f
-                        onVerticalDragCancel()
-                    },
-                    onDragEnd = {
+                detectTapGestures(onTap = { onSingleTap() })
+            }
+            .pointerInput(uri) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    var verticalLocked = false
+                    var horizontalLocked = false
+                    var totalDxPx = 0f
+                    var totalDyPx = 0f
+                    val pxPerDp = density.density.coerceAtLeast(1f)
+                    val velocityTracker = VelocityTracker()
+                    velocityTracker.addPosition(down.uptimeMillis, down.position)
+                    do {
+                        val event = awaitPointerEvent()
+                        val pressed = event.changes.filter { it.pressed }
+                        if (pressed.size > 1) {
+                            if (verticalLocked) {
+                                verticalLocked = false
+                                onVerticalDragCancel()
+                            }
+                            horizontalLocked = true
+                            totalDxPx = 0f
+                            totalDyPx = 0f
+                            velocityTracker.resetTracking()
+                            continue
+                        }
+                        if (!horizontalLocked) {
+                            val pan = event.calculatePan()
+                            pressed.firstOrNull()?.let { velocityTracker.addPosition(it.uptimeMillis, it.position) }
+                            totalDxPx += pan.x
+                            totalDyPx += pan.y
+                            val dxDp = totalDxPx / pxPerDp
+                            val dyDp = totalDyPx / pxPerDp
+                            if (!verticalLocked) {
+                                if (abs(dyDp) > 12f && abs(dyDp) > abs(dxDp) * 1.25f) {
+                                    verticalLocked = true
+                                } else if (abs(dxDp) > 12f && abs(dxDp) > abs(dyDp)) {
+                                    horizontalLocked = true
+                                }
+                            }
+                            if (verticalLocked) {
+                                onVerticalDrag(dyDp.coerceAtLeast(0f))
+                                event.changes.forEach { if (it.positionChanged()) it.consume() }
+                            }
+                        }
+                    } while (event.changes.any { it.pressed })
+
+                    if (verticalLocked) {
+                        val dxDp = totalDxPx / pxPerDp
                         val dyDp = totalDyPx / pxPerDp
-                        totalDyPx = 0f
-                        when (GalleryGestures.classifyVerticalSwipe(dx = 0f, dy = dyDp)) {
+                        val velYDp = velocityTracker.calculateVelocity().y / pxPerDp
+                        when (GalleryGestures.classifyVerticalSwipe(dx = dxDp, dy = dyDp, velocityY = velYDp)) {
                             GalleryVerticalSwipe.DOWN -> onSwipeDown()
                             GalleryVerticalSwipe.UP -> onSwipeUp()
                             GalleryVerticalSwipe.NONE -> onVerticalDragCancel()
                         }
-                    },
-                )
-            }
-            .clickable { onSingleTap() },
+                    }
+                }
+            },
         contentAlignment = Alignment.Center,
     ) {
         AndroidView(
             factory = { ctx ->
-                VideoView(ctx).apply {
-                    val controller = MediaController(ctx)
-                    controller.setAnchorView(this)
-                    setMediaController(controller)
-                    setVideoURI(uri)
-                    setOnPreparedListener { mp ->
-                        mp.isLooping = false
-                        if (isCurrent) start()
+                TextureView(ctx).apply {
+                    isOpaque = false
+                    surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                        private var surface: Surface? = null
+
+                        override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
+                            val s = Surface(st)
+                            surface = s
+                            val mp = MediaPlayer()
+                            runCatching {
+                                mp.setDataSource(context, uri)
+                                mp.setSurface(s)
+                                mp.setOnVideoSizeChangedListener { _, w, h ->
+                                    if (w > 0 && h > 0) videoAspect = w.toFloat() / h.toFloat()
+                                }
+                                mp.setOnPreparedListener { ready ->
+                                    if (ready.videoWidth > 0 && ready.videoHeight > 0) {
+                                        videoAspect = ready.videoWidth.toFloat() / ready.videoHeight.toFloat()
+                                    }
+                                    durationMs = ready.duration.coerceAtLeast(0)
+                                    prepared = true
+                                    if (currentIsCurrent) {
+                                        ready.start()
+                                        playing = true
+                                    }
+                                }
+                                mp.setOnCompletionListener {
+                                    playing = false
+                                    positionMs = durationMs
+                                }
+                                mp.prepareAsync()
+                                player = mp
+                            }.onFailure {
+                                runCatching { mp.release() }
+                            }
+                        }
+
+                        override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) = Unit
+
+                        override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                            runCatching { player?.setSurface(null) }
+                            surface?.release()
+                            surface = null
+                            return true
+                        }
+
+                        override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit
                     }
-                    videoViewRef = this
                 }
             },
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(videoAspect.coerceIn(0.3f, 3.5f)),
         )
+
+        if (!prepared) {
+            CircularProgressIndicator(color = GalleryAccent)
+        }
+
+        if (showControls && prepared) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(start = 16.dp, end = 16.dp, bottom = 76.dp)
+                    .fillMaxWidth()
+                    .background(Color(0xA6000000), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(
+                    onClick = {
+                        val mp = player ?: return@IconButton
+                        runCatching {
+                            if (mp.isPlaying) {
+                                mp.pause()
+                                playing = false
+                            } else {
+                                if (durationMs > 0 && positionMs >= durationMs - 150) mp.seekTo(0)
+                                mp.start()
+                                playing = true
+                            }
+                        }
+                    },
+                    modifier = Modifier.size(36.dp),
+                ) {
+                    if (playing) {
+                        PauseIcon(tint = Color.White)
+                    } else {
+                        Icon(Icons.Filled.PlayArrow, contentDescription = tr("Play"), tint = Color.White)
+                    }
+                }
+
+                Text(
+                    text = GalleryPairing.formatDuration(positionMs / 1000.0),
+                    color = Color.White,
+                    fontSize = 11.sp,
+                )
+
+                Slider(
+                    value = positionMs.toFloat().coerceIn(0f, durationMs.coerceAtLeast(1).toFloat()),
+                    onValueChange = { next ->
+                        scrubbing = true
+                        positionMs = next.toInt()
+                        runCatching { player?.seekTo(positionMs) }
+                    },
+                    onValueChangeFinished = { scrubbing = false },
+                    valueRange = 0f..durationMs.coerceAtLeast(1).toFloat(),
+                    colors = SliderDefaults.colors(
+                        thumbColor = GalleryAccent,
+                        activeTrackColor = GalleryAccent,
+                        inactiveTrackColor = Color.White.copy(alpha = 0.3f),
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(horizontal = 8.dp),
+                )
+
+                Text(
+                    text = GalleryPairing.formatDuration(durationMs / 1000.0),
+                    color = Color.White.copy(alpha = 0.75f),
+                    fontSize = 11.sp,
+                )
+            }
+        }
+    }
+}
+
+/** Crisp two-bar pause icon drawn directly so we don't depend on material-icons-extended. */
+@Composable
+private fun PauseIcon(tint: Color) {
+    Canvas(Modifier.size(18.dp)) {
+        val barW = size.width * 0.26f
+        val gap = size.width * 0.22f
+        val left = (size.width - barW * 2f - gap) / 2f
+        val radius = CornerRadius(barW * 0.25f, barW * 0.25f)
+        drawRoundRect(tint, Offset(left, size.height * 0.14f), Size(barW, size.height * 0.72f), radius)
+        drawRoundRect(tint, Offset(left + barW + gap, size.height * 0.14f), Size(barW, size.height * 0.72f), radius)
     }
 }
 
@@ -791,17 +1014,26 @@ private fun GalleryGridView(
 ) {
     val density = LocalDensity.current
     val haptics = LocalHapticFeedback.current
+    val currentOnDismiss by rememberUpdatedState(onDismiss)
     var pullDownDp by remember { mutableFloatStateOf(0f) }
 
     val pullToDismiss = remember(density) {
         object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                // Unwind pull-down offset before the grid scrolls upward.
+                if (available.y < 0f && pullDownDp > 0f) {
+                    val pullPx = pullDownDp * density.density
+                    val consumedY = available.y.coerceAtLeast(-pullPx)
+                    pullDownDp = ((pullPx + consumedY) / density.density).coerceAtLeast(0f)
+                    return Offset(0f, consumedY)
+                }
+                return Offset.Zero
+            }
+
             override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
                 if (source == NestedScrollSource.UserInput && available.y > 0f) {
                     pullDownDp = (pullDownDp + available.y / density.density).coerceAtMost(220f)
                     return Offset(0f, available.y)
-                }
-                if (available.y < 0f && pullDownDp > 0f) {
-                    pullDownDp = (pullDownDp + available.y / density.density).coerceAtLeast(0f)
                 }
                 return Offset.Zero
             }
@@ -809,7 +1041,7 @@ private fun GalleryGridView(
             override suspend fun onPreFling(available: Velocity): Velocity {
                 if (pullDownDp >= 90f) {
                     pullDownDp = 0f
-                    onDismiss()
+                    currentOnDismiss()
                 } else {
                     pullDownDp = 0f
                 }

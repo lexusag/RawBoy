@@ -16,7 +16,8 @@ struct GalleryView: View {
     @State private var showGrid = false
     @State private var showChrome = true
     @State private var pagerDragY: CGFloat = 0
-    @State private var gridPullDismissed = false
+    @State private var gridScrollAtTop = true
+    @State private var gridPullY: CGFloat = 0
     @State private var filter: GalleryFilter = .all
     @State private var selecting = false
     @State private var selectedIds: Set<String> = []
@@ -117,7 +118,8 @@ struct GalleryView: View {
                             },
                             onSwipeDown: {
                                 pagerDragY = 0
-                                gridPullDismissed = false
+                                gridPullY = 0
+                                gridScrollAtTop = true
                                 withAnimation(.easeInOut(duration: 0.2)) { showGrid = true }
                             },
                             onSwipeUp: {
@@ -304,11 +306,9 @@ struct GalleryView: View {
                     GeometryReader { geo in
                         let minY = geo.frame(in: .named("galleryGrid")).minY
                         Color.clear
+                            .onAppear { gridScrollAtTop = minY >= -2 }
                             .onChange(of: minY) { _, y in
-                                if y > 95 && !gridPullDismissed {
-                                    gridPullDismissed = true
-                                    onDismiss()
-                                }
+                                gridScrollAtTop = y >= -2
                             }
                     }
                     .frame(height: 0)
@@ -347,6 +347,31 @@ struct GalleryView: View {
                     .padding(.bottom, selecting ? 72 : 12)
                 }
                 .coordinateSpace(name: "galleryGrid")
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 12, coordinateSpace: .global)
+                        .onChanged { drag in
+                            if gridScrollAtTop,
+                               drag.translation.height > 0,
+                               abs(drag.translation.height) > abs(drag.translation.width) * 1.25 {
+                                gridPullY = min(220, drag.translation.height)
+                            }
+                        }
+                        .onEnded { drag in
+                            guard gridPullY > 0 else { return }
+                            let predVel = Double(drag.predictedEndTranslation.height - drag.translation.height) * 4.0
+                            let swipe = GalleryGestures.classifyVerticalSwipe(
+                                dx: Double(drag.translation.width),
+                                dy: Double(drag.translation.height),
+                                velocityY: predVel
+                            )
+                            if swipe == .down {
+                                gridPullY = 0
+                                onDismiss()
+                            } else {
+                                withAnimation(.spring(response: 0.25, dampingFraction: 0.82)) { gridPullY = 0 }
+                            }
+                        }
+                )
             }
 
             if selecting {
@@ -384,6 +409,7 @@ struct GalleryView: View {
                 .background(Color(white: 0.11))
             }
         }
+        .offset(y: gridPullY * 0.45)
     }
 
     private var gridTopBar: some View {
@@ -422,14 +448,26 @@ struct GalleryView: View {
         .background(Color(white: 0.11))
         .contentShape(Rectangle())
         .gesture(
-            DragGesture(minimumDistance: 24).onEnded { drag in
-                if GalleryGestures.classifyVerticalSwipe(
-                    dx: Double(drag.translation.width),
-                    dy: Double(drag.translation.height)
-                ) == .down {
-                    onDismiss()
+            DragGesture(minimumDistance: 12, coordinateSpace: .global)
+                .onChanged { drag in
+                    if drag.translation.height > 0 {
+                        gridPullY = min(220, drag.translation.height)
+                    }
                 }
-            }
+                .onEnded { drag in
+                    let predVel = Double(drag.predictedEndTranslation.height - drag.translation.height) * 4.0
+                    let swipe = GalleryGestures.classifyVerticalSwipe(
+                        dx: Double(drag.translation.width),
+                        dy: Double(drag.translation.height),
+                        velocityY: predVel
+                    )
+                    if swipe == .down {
+                        gridPullY = 0
+                        onDismiss()
+                    } else {
+                        withAnimation(.spring(response: 0.25, dampingFraction: 0.82)) { gridPullY = 0 }
+                    }
+                }
         )
     }
 
@@ -574,7 +612,7 @@ private struct GalleryVideoPageView: View {
             }
         }
         .simultaneousGesture(
-            DragGesture(minimumDistance: 24)
+            DragGesture(minimumDistance: 24, coordinateSpace: .global)
                 .onChanged { drag in
                     if abs(drag.translation.height) > abs(drag.translation.width) * 1.25, drag.translation.height > 0 {
                         onVerticalDrag(drag.translation.height)
@@ -712,7 +750,8 @@ private struct ZoomablePhotoView: UIViewRepresentable {
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
             guard gestureRecognizer === verticalPan, let pan = verticalPan, let scroll = scrollView else { return true }
             if scroll.zoomScale > 1.02 { return false }
-            let v = pan.velocity(in: scroll)
+            let refView = scroll.window ?? scroll.superview ?? scroll
+            let v = pan.velocity(in: refView)
             return abs(v.y) > abs(v.x) * 1.25
         }
 
@@ -734,8 +773,11 @@ private struct ZoomablePhotoView: UIViewRepresentable {
 
         @objc func handleVerticalPan(_ gesture: UIPanGestureRecognizer) {
             guard let scroll = scrollView else { return }
-            let t = gesture.translation(in: scroll)
-            let v = gesture.velocity(in: scroll)
+            // Measure in fixed window/superview coordinates so SwiftUI's offset + scaleEffect on this view
+            // doesn't feed back into the measured translation.
+            let refView = scroll.window ?? scroll.superview ?? scroll
+            let t = gesture.translation(in: refView)
+            let v = gesture.velocity(in: refView)
             switch gesture.state {
             case .changed:
                 onVerticalDrag(max(0, t.y))
