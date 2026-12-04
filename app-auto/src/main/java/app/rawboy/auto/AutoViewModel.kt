@@ -1236,6 +1236,59 @@ class AutoViewModel(application: Application) : AndroidViewModel(application) {
         private const val KEY_EXPORT_FRAME_COLOR = "exportFrameColor"
         private const val KEY_FRAME = "frame"
         private const val KEY_SORT = "sort"
+        private const val BATCH_SAVE_DELAY_MS = 1000L
+    }
+
+    // ---- Keeping the batch across a killed process ----
+
+    private val batchFile = java.io.File(application.filesDir, "auto-batch.json")
+    private var batchRestored = false
+
+    private fun snapshotOf(photos: List<AutoPhoto>) = BatchSnapshot(photos.map { p ->
+        BatchSnapshot.Entry(
+            uri = p.uri.toString(), name = p.name, date = p.date, mode = p.mode.name, lookId = p.look.id,
+            filmLookId = p.filmLook.id, strength = p.strength, looksApplied = p.looksApplied,
+        )
+    })
+
+    init {
+        // Restore what a killed process left (photos the system no longer lets us read are dropped), then keep it current.
+        val saved = runCatching { batchFile.takeIf { it.exists() }?.readText() }.getOrNull()
+        viewModelScope.launch {
+            val app = getApplication<Application>()
+            val entries = BatchSnapshot.parse(saved).photos
+            val restored = withContext(Dispatchers.IO) {
+                entries.filter { e -> runCatching { app.contentResolver.openInputStream(Uri.parse(e.uri))?.close() ?: error("") }.isSuccess }
+                    .map { e ->
+                        val mode = runCatching { LookMode.valueOf(e.mode) }.getOrDefault(LookMode.LOOKS)
+                        AutoPhoto(
+                            uri = Uri.parse(e.uri), name = e.name, date = e.date, mode = mode,
+                            look = Looks.byId(e.lookId), filmLook = FilmLooks.byId(e.filmLookId),
+                            strength = e.strength, looksApplied = e.looksApplied,
+                        )
+                    }
+            }
+            val known = _photos.value.map { it.id }.toSet()
+            val fresh = restored.filter { it.id !in known }
+            if (fresh.isNotEmpty()) {
+                _photos.update { sorted(it + fresh) }
+                processQueue()
+            }
+            batchRestored = true
+            var last: BatchSnapshot? = null
+            _photos.collect { list ->
+                val snap = snapshotOf(list)
+                if (snap == last) return@collect
+                last = snap
+                delay(BATCH_SAVE_DELAY_MS) // a burst of changes is one write; collect drops nothing, it just paces writes
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        if (snap.photos.isEmpty()) batchFile.delete()
+                        else java.io.File(batchFile.path + ".tmp").also { it.writeText(snap.toJson()) }.renameTo(batchFile)
+                    }
+                }
+            }
+        }
     }
 }
 
