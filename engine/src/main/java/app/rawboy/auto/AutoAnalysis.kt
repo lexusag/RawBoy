@@ -18,16 +18,51 @@ import app.rawboy.retouch.SkinMask
 import app.rawboy.retouch.SkinSegmenter
 import app.rawboy.session.PhotoSession
 
+/**
+ * The whole-image copies an [Analysis] keeps: the 512 px base, the bloom sources and the skin mask, a few MB per photo.
+ * [HeldCopies] keeps them in memory (RawBoy Camera); RawBoy Auto swaps in a version that spills them to disk, since a
+ * batch of hundreds of photos can't hold them all at once. Reading may block on a disk read: not on the main thread.
+ */
+interface AnalysisCopies {
+    val base: PreviewImage
+    val bloom: BloomSources
+    val skin: SkinMask?
+
+    /** The base's size, known without reading anything. */
+    val baseWidth: Int
+    val baseHeight: Int
+}
+
+/** [AnalysisCopies] held in memory. */
+class HeldCopies(
+    override val base: PreviewImage,
+    override val bloom: BloomSources,
+    override val skin: SkinMask?,
+) : AnalysisCopies {
+    override val baseWidth: Int get() = base.width
+    override val baseHeight: Int get() = base.height
+}
+
 /** Everything learned from a photo once; enough to render it small and to export it. */
 class Analysis(
     val defaults: DevelopParams,
     val autoBase: DevelopParams,
     val stats: SceneStats,
     val lens: LensInfo,
-    val base: PreviewImage,
-    val bloom: BloomSources,
-    val skin: SkinMask?,
-)
+    val copies: AnalysisCopies,
+) {
+    constructor(
+        defaults: DevelopParams, autoBase: DevelopParams, stats: SceneStats, lens: LensInfo,
+        base: PreviewImage, bloom: BloomSources, skin: SkinMask?,
+    ) : this(defaults, autoBase, stats, lens, HeldCopies(base, bloom, skin))
+
+    val base: PreviewImage get() = copies.base
+    val bloom: BloomSources get() = copies.bloom
+    val skin: SkinMask? get() = copies.skin
+
+    /** The same analysis with its copies kept elsewhere (see [AnalysisCopies]). */
+    fun withCopies(copies: AnalysisCopies) = Analysis(defaults, autoBase, stats, lens, copies)
+}
 
 /** The automatic develop of one raw, shared by RawBoy Auto and RawBoy Camera. */
 object AutoAnalysis {

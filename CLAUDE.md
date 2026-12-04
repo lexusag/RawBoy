@@ -120,6 +120,7 @@ Gradle modules: `:engine` (Android library, namespace `app.rawboy.engine`; Kotli
   applied on Camera's live viewfinder and phone-AE shots on Android and iOS), `looks/` (`Looks` catalogue on the bundled
   LUTs, `LookApplier` = auto base + look × Strength + the user's `Adjustments`, `LookSuggester`).
 - `app-auto/src/main/java/app/rawboy/auto/` — `AutoViewModel.kt` (batch queue, export all), `ui/` (grid, detail).
+  Memory per batch (2026-12-04): an `Analysis`'s whole-image copies (`AnalysisCopies`: 512 px base, bloom halo + tail, skin mask, 3-4 MB) are spilled to `cacheDir/auto-copies` by `CopiesStore` (~48 MB resident, LRU) and read back on use, off the main thread (`AutoViewModel.readCopies`); 259 photos held in memory ran the app out of its 512 MB heap. Anything new that keeps a buffer per photo must stay bounded the same way.
   RawBoy edits in Auto (Android, web and RawBoy Desktop: `AutoPhoto.edits`, `LookApplier.applyEdits`/`applyEditsDevelop`; Desktop: Edit in Pro opens with `AutoPhoto.params`, To Auto calls `AutoViewModel.receiveEdits`, edited photos export through `PhotoSession` (`healNow`)): one photo's whole
   develop in place of its look. Android: Pro's Export › Send to Auto → `Edits.ACTION_SEND_TO_AUTO` with the photo and an
   `Edits.kt` JSON file (same format as web's `Edits.ts`; strokes and leaks kept) as extras, read grants via ClipData;
