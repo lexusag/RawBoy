@@ -45,6 +45,43 @@ export const PRESET_GROUPS: readonly { key: PresetGroup; label: string; fields: 
 ];
 
 /**
+ * Parts of a preset that can be measured on each photo instead of copied (the Auto button's develop): applying a preset
+ * with one of these marked Auto gives those fields the photo's own measured values (Pro: autoBase; Auto: its auto
+ * develop is already the base, so the preset just leaves them alone). Each belongs to the preset group of the same key,
+ * and only that group's fields listed here are measured (Color: saturation; the primaries stay as saved).
+ */
+export type AutoPart = 'light' | 'whiteBalance' | 'color' | 'denoise';
+
+export const AUTO_PARTS: readonly { key: AutoPart; fields: readonly (keyof DevelopParams)[] }[] = [
+  { key: 'light', fields: ['exposure', 'contrast', 'highlights', 'shadows', 'whites', 'blacks'] },
+  { key: 'whiteBalance', fields: ['temperature', 'tint'] },
+  { key: 'color', fields: ['saturation'] },
+  { key: 'denoise', fields: ['denoise', 'colorDenoise', 'sharpening'] },
+];
+
+/**
+ * What a preset measures on each photo: [parts] (see AutoPart) and the healing brush's automatic finds, by sensitivity
+ * 0..100 (Blemish removal's scale: 100 heals the faintest; absent = off): [bumps] shadowed skin bumps as Bump spots,
+ * [spots] dark or red spots as Spot spots. Saved as the preset file's "auto" object; apps that don't know it apply the
+ * values saved with the preset instead.
+ */
+export interface PresetAuto {
+  parts: AutoPart[];
+  bumps?: number;
+  spots?: number;
+}
+
+/** The fields applying [preset] measures on the photo instead of copying (its Auto parts' fields). */
+export function autoFieldsOf(preset: Preset): Set<keyof DevelopParams> {
+  const out = new Set<keyof DevelopParams>();
+  for (const part of AUTO_PARTS) if (preset.auto?.parts.includes(part.key) && preset.groups.includes(part.key)) part.fields.forEach((f) => out.add(f));
+  return out;
+}
+
+/** The preset finds heal spots on each photo (bumps or spots). */
+export const findsHeals = (preset: Preset): boolean => preset.auto?.bumps != null || preset.auto?.spots != null;
+
+/**
  * What the save dialog ticks first: lens corrections are usually specific to one camera and lens, masks and generated
  * leaks to one composition, denoise to one photo's noise (Auto measures it per photo), and Detail (grain, bloom, flare)
  * is a look rather than a correction, so it is a deliberate choice.
@@ -62,6 +99,8 @@ export interface Preset {
   groups: PresetGroup[];
   values: Partial<Record<keyof DevelopParams, number | boolean | string | null | readonly MaskLayer[] | readonly FilmLeak[] | ToneCurves>>;
   lens?: string;
+  /** What it measures on each photo (absent = nothing: every value as saved). */
+  auto?: PresetAuto;
 }
 
 /**
@@ -100,7 +139,7 @@ export const PRESET_VERSION = 1;
 const newId = (): string =>
   typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
-export function capturePreset(name: string, params: DevelopParams, groups: readonly PresetGroup[], lens?: string): Preset {
+export function capturePreset(name: string, params: DevelopParams, groups: readonly PresetGroup[], lens?: string, auto?: PresetAuto): Preset {
   const values: Preset['values'] = {};
   const chosen = PRESET_GROUPS.filter((g) => groups.includes(g.key));
   for (const g of chosen) {
@@ -111,6 +150,8 @@ export function capturePreset(name: string, params: DevelopParams, groups: reado
   }
   const preset: Preset = { id: newId(), name: name.trim(), groups: chosen.map((g) => g.key), values };
   if (lens !== undefined) preset.lens = lens.trim();
+  const tidy = auto && tidyAuto(auto, preset.groups);
+  if (tidy) preset.auto = tidy;
   return preset;
 }
 
@@ -186,6 +227,10 @@ export function layerPreset(under: Preset, over: Preset): Preset {
   const groups = PRESET_GROUPS.map((g) => g.key).filter((k) => under.groups.includes(k) || over.groups.includes(k));
   const preset: Preset = { id: newId(), name: `${under.name} + ${over.name}`, groups, values };
   if (under.lens !== undefined) preset.lens = under.lens;
+  // Measuring follows the same rule: over decides for its groups (and its finds), under for the rest.
+  const parts = [...(under.auto?.parts ?? []).filter((k) => !over.groups.includes(k)), ...(over.auto?.parts ?? [])];
+  const auto = tidyAuto({ parts, bumps: over.auto?.bumps ?? under.auto?.bumps, spots: over.auto?.spots ?? under.auto?.spots }, groups);
+  if (auto) preset.auto = auto;
   return preset;
 }
 
@@ -196,7 +241,10 @@ export const hasBrush = (params: DevelopParams): boolean =>
 /** params with the preset's stored fields; a value of the wrong type (a hand-edited file) leaves the field. */
 export function applyPreset(preset: Preset, params: DevelopParams): DevelopParams {
   const p: Record<string, unknown> = { ...params };
+  // Measured fields keep params' values: Auto's base is its own auto develop; Pro puts its measurement on top.
+  const measured = autoFieldsOf(preset);
   for (const [field, value] of Object.entries(preset.values)) {
+    if (measured.has(field as keyof DevelopParams)) continue;
     if (field === 'masks') {
       // Fresh ids on the preset's gradients; existing brush layers belong to the photo and stay.
       const brush = params.masks.filter((l) => l.shape.kind === 'brush');
@@ -232,7 +280,21 @@ const toJson = (p: Preset) => ({
   ...(p.lens !== undefined ? { lens: p.lens } : {}),
   groups: PRESET_GROUPS.map((g) => g.key).filter((k) => p.groups.includes(k)),
   values: p.values,
+  ...(p.auto ? { auto: p.auto } : {}),
 });
+
+const sensitivity = (v: unknown): number | undefined =>
+  typeof v === 'number' && Number.isFinite(v) ? Math.min(100, Math.max(0, v)) : undefined;
+
+/** [auto] with only parts whose group [groups] holds, in AUTO_PARTS order, and finds in range; undefined if empty. */
+function tidyAuto(auto: { parts?: unknown; bumps?: unknown; spots?: unknown }, groups: readonly PresetGroup[]): PresetAuto | undefined {
+  const raw = Array.isArray(auto.parts) ? auto.parts : [];
+  const parts = AUTO_PARTS.map((a) => a.key).filter((k) => raw.includes(k) && groups.includes(k));
+  const bumps = sensitivity(auto.bumps);
+  const spots = sensitivity(auto.spots);
+  if (!parts.length && bumps == null && spots == null) return undefined;
+  return { parts, ...(bumps != null ? { bumps } : {}), ...(spots != null ? { spots } : {}) };
+}
 
 /** One preset as an object, several as an array (what "Export all" writes). */
 export function encodePresets(presets: readonly Preset[]): string {
@@ -248,7 +310,7 @@ export function decodePresets(text: string): Preset[] {
   const objects = Array.isArray(parsed) ? parsed : [parsed];
   return objects.map((o) => {
     if (!o || typeof o !== 'object' || (o as { format?: unknown }).format !== PRESET_FORMAT) throw new Error('Not a RawBoy preset');
-    const { name, lens, groups: rawGroups, values: rawValues } = o as { name?: unknown; lens?: unknown; groups?: unknown; values?: unknown };
+    const { name, lens, groups: rawGroups, values: rawValues, auto: rawAuto } = o as { name?: unknown; lens?: unknown; groups?: unknown; values?: unknown; auto?: unknown };
     const groupKeys = Array.isArray(rawGroups) ? [...rawGroups] : [];
     const v = rawValues && typeof rawValues === 'object' ? (rawValues as Record<string, unknown>) : {};
     // Before denoise had its own group it was part of Detail (Android's presets still keep it there). A preset with
@@ -273,6 +335,8 @@ export function decodePresets(text: string): Preset[] {
     if ('denoise' in values && groups.some((g) => g.fields.includes('colorDenoise')) && !('colorDenoise' in v)) values.colorDenoise = null;
     const preset: Preset = { id: newId(), name: typeof name === 'string' && name.trim() ? name : 'Preset', groups: groups.map((g) => g.key), values };
     if (typeof lens === 'string') preset.lens = lens;
+    const auto = rawAuto && typeof rawAuto === 'object' ? tidyAuto(rawAuto as Record<string, unknown>, preset.groups) : undefined;
+    if (auto) preset.auto = auto;
     return preset;
   });
 }
