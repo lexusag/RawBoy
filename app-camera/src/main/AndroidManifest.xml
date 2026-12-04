@@ -81,7 +81,7 @@
         <activity
             android:name=".depth.DepthCalibrationActivity"
             android:exported="false"
-            android:screenOrientation="portrait" />
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden" />
 
         <activity-alias
             android:name=".LockScreenCameraActivity"
