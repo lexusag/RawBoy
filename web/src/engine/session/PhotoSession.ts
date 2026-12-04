@@ -260,6 +260,22 @@ export class PhotoSession {
     return s.kind === 'ready' ? s.mask : null;
   }
 
+  /**
+   * Blemish candidates on the photo as it stands (rawboy::detectBlemishes: (x, y, radius, score) per spot, a negative
+   * radius = a shadowed bump), for the Heal brush's Find bumps; null without skin. Runs under the heal lock, so it
+   * sees the photo with the current strokes healed, never half-way through a heal.
+   */
+  async findBlemishes(): Promise<Float32Array | null> {
+    const img = this.image;
+    const mask = await this.skinMask();
+    if (!img || this.image !== img || !mask?.hasSkin) return null;
+    let spots: Float32Array | null = null;
+    await this.withHealLock(async () => {
+      if (this.image === img) spots = await img.detectBlemishes(mask);
+    });
+    return spots;
+  }
+
   get rawImage(): RawImage | null {
     return this.image;
   }

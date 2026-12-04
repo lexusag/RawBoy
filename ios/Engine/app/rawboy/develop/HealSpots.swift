@@ -8,12 +8,18 @@ public enum HealMode: String, Equatable, Sendable, CaseIterable {
     case clone
     /** High-pass donor texture + harmonic smooth tone fill: best for isolated blemishes on uniform skin. */
     case spot
+    /**
+     * Flattens a raised bump's highlight and shadow (side light), keeping its colour and finest grain; no donor, since
+     * bumps come in patches where the skin next to one is as bumpy. What the web's Find bumps adds.
+     */
+    case relief
 
     var nativeCode: Float {
         switch self {
         case .heal: return 0
         case .clone: return 1
         case .spot: return 2
+        case .relief: return 3
         }
     }
 }

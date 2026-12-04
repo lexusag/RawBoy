@@ -573,8 +573,8 @@ export function ProApp({ store, backToAuto, onSendToAuto }: { store: ProStore; b
         const radius = Math.min(HEAL_RADIUS_MAX, Math.max(HEAL_RADIUS_MIN, healSize.from(Math.min(100, Math.max(0, size)))));
         setHealBrush({ ...k.healBrush, radius });
         if (selSpot) store.updateHeal(selSpot.id, (s) => ({ ...s, radius }));
-      } else if (!e.shiftKey && !e.repeat && (key === '1' || key === '2' || key === '3')) {
-        const m = key === '1' ? 'heal' : key === '2' ? 'clone' : 'spot';
+      } else if (!e.shiftKey && !e.repeat && (key === '1' || key === '2' || key === '3' || key === '4')) {
+        const m = key === '1' ? 'heal' : key === '2' ? 'clone' : key === '3' ? 'spot' : 'relief';
         setHealBrush({ ...k.healBrush, mode: m, chooseSource: m === 'clone' ? true : k.healBrush.chooseSource });
         if (selSpot) store.updateHeal(selSpot.id, (s) => ({ ...s, mode: m }), true);
       } else if (!e.shiftKey && !e.repeat && key === 'h') {
@@ -1186,6 +1186,7 @@ export function ProApp({ store, backToAuto, onSendToAuto }: { store: ProStore; b
                   setSelectedHeal(null);
                 }}
                 onDone={() => setHealMode(false)}
+                onFindBumps={store.findBumps}
               />
             ) : censorMode ? (
               <CensorPanel

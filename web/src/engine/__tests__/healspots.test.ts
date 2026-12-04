@@ -8,6 +8,7 @@ import {
   HEAL_RADIUS_MAX,
   HEAL_RADIUS_MIN,
   MAX_HEAL_SPOTS,
+  bumpHealSpots,
   healKey,
   newHealSpot,
   packHealStrokes,
@@ -72,5 +73,26 @@ describe('healing brush spots', () => {
     expect(healKey([a])).not.toBe(healKey([{ ...a, mode: 'clone' }]));
     expect(healKey([a])).not.toBe(healKey([{ ...a, opacity: 50 }]));
     expect(healKey([])).toBe('');
+  });
+
+  it('keeps Bump (relief) spots through JSON and packs them as mode 3', () => {
+    const [s] = parseHealSpots([{ x: 0.5, y: 0.5, radius: 0.01, mode: 'relief' }]);
+    expect(s.mode).toBe('relief');
+    expect(packHealStrokes([s], 600, 400)[7]).toBe(3);
+    expect(healKey([s])).not.toBe(healKey([{ ...s, mode: 'spot' }]));
+  });
+
+  it('turns detected shadowed bumps (negative radius) into Bump spots, once', () => {
+    // (x, y, radius, score): a bump, a dark spot, a faint bump, a bump on top of the first
+    const found = new Float32Array([300, 200, -3, 6, 100, 100, 3, 9, 50, 50, -3, 2, 302, 201, -3, 5]);
+    const spots = bumpHealSpots(found, 600, 400, []);
+    expect(spots).toHaveLength(1);
+    expect(spots[0].mode).toBe('relief');
+    expect(spots[0].x).toBeCloseTo(0.5);
+    expect(spots[0].y).toBeCloseTo(0.5);
+    expect(spots[0].radius * 600).toBeCloseTo(6); // syncHealing's disc for a detected blemish: 2 x |radius|
+    expect(spots[0].source).toBeNull();
+    // Finding again adds nothing new.
+    expect(bumpHealSpots(found, 600, 400, spots)).toHaveLength(0);
   });
 });

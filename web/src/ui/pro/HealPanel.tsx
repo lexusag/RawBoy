@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import {
   DEFAULT_HEAL_FEATHER,
   DEFAULT_HEAL_MODE,
@@ -60,18 +61,22 @@ interface Props {
   onRemove: (id: string) => void;
   onClear: () => void;
   onDone: () => void;
+  /** Adds a Bump spot on each shadowed bump found on skin; resolves to how many, or null when there's no skin. */
+  onFindBumps: () => Promise<number | null>;
 }
 
 const MODE_LABELS: Record<HealMode, string> = {
   heal: 'Heal',
   clone: 'Clone',
   spot: 'Spot',
+  relief: 'Bump',
 };
 
 const MODE_HINTS: Record<HealMode, string> = {
   heal: 'Seamless Poisson clone: preserves donor texture & shading while matching surrounding tone.',
   clone: 'Direct feathered copy: exact pixels, zero edge bleed near eyelids, jawlines, or collars.',
   spot: 'Smooth tone fill + donor micro-texture: ideal for isolated blemishes on even skin.',
+  relief: 'Flattens a raised bump\'s highlight and shadow under side light, keeping colour and fine texture: ideal for patches of bumpy skin.',
 };
 
 /**
@@ -97,7 +102,30 @@ export function HealPanel({
   onRemove,
   onClear,
   onDone,
+  onFindBumps,
 }: Props) {
+  const [bumpNote, setBumpNote] = useState<string | null>(null);
+  const [finding, setFinding] = useState(false);
+  const findBumps = () => {
+    setFinding(true);
+    setBumpNote(null);
+    onFindBumps().then(
+      (n) => {
+        setFinding(false);
+        setBumpNote(
+          n == null
+            ? 'No skin found on this photo.'
+            : n === 0
+              ? 'No new bumps found (they need light from one side to cast a shadow).'
+              : `${n} ${n === 1 ? 'bump' : 'bumps'} added.`,
+        );
+      },
+      () => {
+        setFinding(false);
+        setBumpNote('Finding bumps failed.');
+      },
+    );
+  };
   const spotIndex = spots.findIndex((s) => s.id === selectedId);
   const spot = spotIndex >= 0 ? spots[spotIndex] : null;
 
@@ -148,7 +176,7 @@ export function HealPanel({
       </div>
 
       <div className="segmented" role="group" aria-label="Retouch mode">
-        {(['heal', 'clone', 'spot'] as const).map((m) => (
+        {(['heal', 'clone', 'spot', 'relief'] as const).map((m) => (
           <button
             key={m}
             type="button"
@@ -160,6 +188,18 @@ export function HealPanel({
           </button>
         ))}
       </div>
+
+      <div className="button-row">
+        <button
+          type="button"
+          disabled={finding || full}
+          onClick={findBumps}
+          title="Finds small raised bumps that cast a shadow under side light and adds a Bump spot on each"
+        >
+          {finding ? 'Finding bumps…' : 'Find bumps'}
+        </button>
+      </div>
+      {bumpNote && <Note>{bumpNote}</Note>}
 
       {spot && (
         <div className="button-row" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
@@ -282,7 +322,7 @@ export function HealPanel({
       {spots.length === 0 ? (
         <Note>
           {MODE_HINTS[mode]} Click for a spot or drag to paint a continuous stroke. Hold Alt/Option and click to pick a source point. Press
-          \ to compare Before/After, H to hide pins, V to visualize spots, [ ] for size, Shift+[ ] for feather, 1/2/3 for mode.
+          \ to compare Before/After, H to hide pins, V to visualize spots, [ ] for size, Shift+[ ] for feather, 1/2/3/4 for mode. Find bumps adds a Bump spot on every shadowed bump on the skin.
         </Note>
       ) : (
         <>

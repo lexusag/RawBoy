@@ -4,11 +4,13 @@ import { newId } from './Masks';
  * How a healing/retouch stroke repairs pixels inside its mask:
  * - 'heal': seamless Poisson cloning in log-RGB (preserves donor texture + local shading while matching boundary tone);
  * - 'clone': direct feathered linear-RGB copy from source (edge-safe near eyelids, jawlines, collars, horizons);
- * - 'spot': high-pass donor texture + smooth harmonic tone fill (best for isolated blemishes on uniform skin).
+ * - 'spot': high-pass donor texture + smooth harmonic tone fill (best for isolated blemishes on uniform skin);
+ * - 'relief': flattens a raised bump's highlight and shadow (side light), keeping its colour and finest grain; no donor,
+ *   since bumps come in patches where the skin next to one is as bumpy. What Find bumps adds.
  */
-export type HealMode = 'heal' | 'clone' | 'spot';
+export type HealMode = 'heal' | 'clone' | 'spot' | 'relief';
 
-export const HEAL_MODES: readonly HealMode[] = ['heal', 'clone', 'spot'];
+export const HEAL_MODES: readonly HealMode[] = ['heal', 'clone', 'spot', 'relief'];
 
 /**
  * Healing / clone brush (Pro): strokes painted over dust, blemishes, stray hairs and unwanted objects.
@@ -59,7 +61,8 @@ export const newHealSpot = (
 
 const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
-const parseMode = (v: unknown): HealMode => (v === 'clone' || v === 'spot' || v === 'heal' ? v : DEFAULT_HEAL_MODE);
+const parseMode = (v: unknown): HealMode =>
+  v === 'clone' || v === 'spot' || v === 'heal' || v === 'relief' ? v : DEFAULT_HEAL_MODE;
 
 /** Spots from untrusted JSON: invalid ones are dropped, at most MAX_HEAL_SPOTS kept, values brought into range. */
 export function parseHealSpots(v: unknown): HealSpot[] {
@@ -93,7 +96,7 @@ export function parseHealSpots(v: unknown): HealSpot[] {
   return out;
 }
 
-const modeCode = (m: HealMode): number => (m === 'clone' ? 1 : m === 'spot' ? 2 : 0);
+const modeCode = (m: HealMode): number => (m === 'clone' ? 1 : m === 'spot' ? 2 : m === 'relief' ? 3 : 0);
 
 /**
  * Packs unified polyline strokes for rawboy::syncHealing / rawboy::unpackPolyStrokes:
@@ -135,3 +138,38 @@ export const healKey = (spots: readonly HealSpot[]): string =>
         (s.path.length ? `,${s.path.length}:${s.path.map((v) => v.toFixed(4)).join(' ')}` : ''),
     )
     .join(';');
+
+/** Bump score Find bumps keeps: Blemish removal's threshold at 100 (scores are local significance, z). */
+export const BUMP_MIN_SCORE = 3;
+
+/**
+ * Relief spots for the shadowed bumps among [spots] (rawboy::detectBlemishes' (x, y, radius, score) quadruples, a
+ * negative radius = a bump) scoring at least [minScore], in image fractions; bumps within the radius of one of
+ * [existing] are skipped, so finding bumps again adds only new ones.
+ */
+export function bumpHealSpots(
+  spots: Float32Array,
+  width: number,
+  height: number,
+  existing: readonly HealSpot[],
+  minScore = BUMP_MIN_SCORE,
+): HealSpot[] {
+  const long = Math.max(width, height);
+  const out: HealSpot[] = [];
+  const taken = [...existing];
+  for (let i = 0; i + 3 < spots.length; i += 4) {
+    const r = spots[i + 2];
+    if (r >= 0 || spots[i + 3] < minScore) continue;
+    // The same disc rawboy::syncHealing heals a detected blemish with.
+    const radius = clamp(Math.max(3, 2 * -r) / long, HEAL_RADIUS_MIN, HEAL_RADIUS_MAX);
+    const x = spots[i] / width;
+    const y = spots[i + 1] / height;
+    const near = taken.some((s) => Math.hypot((s.x - x) * width, (s.y - y) * height) < Math.max(s.radius, radius) * long);
+    if (near) continue;
+    const spot = newHealSpot(x, y, radius, null, 80, DEFAULT_HEAL_OPACITY, 'relief');
+    out.push(spot);
+    taken.push(spot);
+    if (existing.length + out.length >= MAX_HEAL_SPOTS) break;
+  }
+  return out;
+}

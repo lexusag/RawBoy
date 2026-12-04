@@ -10,7 +10,7 @@ import { MAX_LAYERS, SHAPE_NAMES, newBrushLayer, newLinearLayer, newRadialLayer,
 import { MAX_CENSOR_LAYERS, MAX_CENSOR_POINTS, MAX_CENSOR_STROKES, newCensorLayer, type CensorEffect, type CensorLayer, type CensorStroke } from '../../engine/develop/Censor';
 import { MAX_EFFECTS, newLightEffect, type FxKind, type LightEffect } from '../../engine/develop/LightEffects';
 import { randomFilmLeak, randomFilmRoll, type FilmLeak, type FilmLeakType } from '../../engine/develop/FilmLeaks';
-import { MAX_HEAL_POINTS, MAX_HEAL_SPOTS, type HealSpot } from '../../engine/develop/HealSpots';
+import { MAX_HEAL_POINTS, MAX_HEAL_SPOTS, bumpHealSpots, type HealSpot } from '../../engine/develop/HealSpots';
 import { MAX_LEAKS, newLightLeak, type LeakKind, type LightLeak } from '../../engine/develop/LightLeaks';
 import { copiedEdits, copyEdits } from '../common/EditClipboard';
 import { applyPreset, captureLensPreset, capturePreset, decodePresets, encodePresets, putLensPreset, type Preset, type PresetGroup } from '../../engine/develop/Presets';
@@ -624,6 +624,21 @@ export class ProStore {
     this.flushHeal();
     const p = this._state.params;
     this.commit({ ...p, healSpots: p.healSpots.filter((s) => s.id !== id) }, true);
+  };
+
+  /**
+   * Find bumps: detects the shadowed bumps on the photo's skin (small raised spots casting a shadow under side light)
+   * and adds a Bump (relief) spot on each as one undo step. Returns how many were added, or null without skin.
+   */
+  findBumps = async (): Promise<number | null> => {
+    this.flushHeal();
+    const img = this.session.rawImage;
+    const spots = await this.session.findBlemishes();
+    if (!spots || !img || this.session.rawImage !== img) return null;
+    const p = this._state.params;
+    const added = bumpHealSpots(spots, img.width, img.height, p.healSpots);
+    if (added.length) this.commit({ ...p, healSpots: [...p.healSpots, ...added] }, true);
+    return added.length;
   };
 
   clearHeal = () => {
