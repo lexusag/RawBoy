@@ -1,3 +1,4 @@
+#include <cstring>
 #include "exif_reader.h"
 #include "rawboy.h"
 
@@ -79,6 +80,18 @@ void copyDngDepthTrailer(const uint8_t* src, size_t srcSize, std::vector<uint8_t
     dst.insert(dst.end(), src + payloadOffset, src + srcSize);
 }
 
+// Nikon's High Efficiency / High Efficiency* NEFs (Z 8, Z 9...) store the raw as an intoPIX TicoRAW stream: a JPEG XS
+// codestream (SOC FF10, CAP FF50 with "CONTACT_INTOPIX_") under TIFF compression 34713. Neither LibRaw nor the DNG SDK
+// reads it, so it is named instead of failing with "not a RAW file".
+static bool looksLikeNikonTicoRaw(const uint8_t* data, size_t size) {
+    static const uint8_t kMagic[] = {0xFF, 0x10, 0xFF, 0x50, 0x00, 0x22, 'C', 'O', 'N', 'T', 'A', 'C', 'T', '_', 'I', 'N', 'T', 'O', 'P', 'I', 'X', '_'};
+    if (size < sizeof(kMagic)) return false;
+    for (size_t i = 0; i + sizeof(kMagic) <= size; i++) {
+        if (data[i] == 0xFF && memcmp(data + i, kMagic, sizeof(kMagic)) == 0) return true;
+    }
+    return false;
+}
+
 bool decodeAny(const uint8_t* data, size_t size, DecodedImage& out, std::string& error, float extraBlack, bool draft,
                const BlackFix& black) {
     // JPEGs first: LibRaw would refuse them (or misread a camera's embedded preview structure).
@@ -107,6 +120,9 @@ bool decodeAny(const uint8_t* data, size_t size, DecodedImage& out, std::string&
             return true;
         }
         error += "; as an image TIFF: " + tiffError;
+    }
+    if (!ok && looksLikeTiff(data, size) && looksLikeNikonTicoRaw(data, size)) {
+        error = "Nikon High Efficiency (HE/HE*) NEF is not supported yet. Shoot Lossless compressed or uncompressed NEF";
     }
     if (ok) readDngDepth(data, size, out.depth);
     return ok;
