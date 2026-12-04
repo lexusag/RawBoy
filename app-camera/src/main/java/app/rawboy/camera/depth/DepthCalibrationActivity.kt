@@ -24,6 +24,8 @@ import android.util.Log
 import android.view.Gravity
 import android.view.Surface
 import android.view.WindowManager
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -123,6 +125,13 @@ class DepthCalibrationActivity : Activity(), GLSurfaceView.Renderer {
             addView(instructions)
             addView(status)
             addView(finishButton, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { gravity = Gravity.END; setMargins(0, 24, 48, 0) })
+        }
+        // Edge-to-edge is forced from SDK 35: the camera image fills the screen, the text and button stay clear of
+        // the system bars and the cutout (any orientation: the activity may be turned or resized on a large screen).
+        ViewCompat.setOnApplyWindowInsetsListener(overlay) { v, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            v.setPadding(bars.left, 0, bars.right, bars.bottom)
+            insets
         }
         setContentView(FrameLayout(this).apply {
             addView(glView)
