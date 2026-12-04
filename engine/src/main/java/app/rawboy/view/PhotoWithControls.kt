@@ -27,10 +27,14 @@ import androidx.compose.ui.unit.min
 /** Width of the controls panel beside the photo in landscape (the web's sidebar is 340 px). */
 val SIDE_PANEL_WIDTH = 360.dp
 
+/** A window whose short side is at least this wide (sw600dp: tablets) keeps the side panel in portrait too. */
+const val TABLET_MIN_SHORT_SIDE_DP = 600
+private val TABLET_MIN_SHORT_SIDE = TABLET_MIN_SHORT_SIDE_DP.dp
+
 /**
  * The photo and its controls, laid out by the window's shape: taller than wide (portrait) puts the controls under
  * the photo, capped at [maxPanelHeight] so the photo keeps the rest; wider than tall (landscape: a phone turned
- * sideways, a tablet, a desktop window) puts them in a panel on the right, at most [sidePanelWidth] and never more
+ * sideways, a tablet, a desktop window; also a tablet-sized window, short side ≥ 600 dp, in portrait) puts them in a panel on the right, at most [sidePanelWidth] and never more
  * than 45% of the width, and the photo takes the rest. Pro and Auto use it (iOS: `PhotoWithControls.swift`; web:
  * `@media (orientation: portrait)` in styles.css).
  *
@@ -52,7 +56,7 @@ fun PhotoWithControls(
     controls: @Composable ColumnScope.(panel: Modifier) -> Unit,
 ) {
     BoxWithConstraints(modifier) {
-        if (maxWidth > maxHeight) {
+        if (maxWidth > maxHeight || minOf(maxWidth, maxHeight) >= TABLET_MIN_SHORT_SIDE) {
             val panelWidth = min(sidePanelWidth, maxWidth * 0.45f)
             val cutout = WindowInsets.displayCutout.exclude(WindowInsets.systemBars).only(WindowInsetsSides.Horizontal)
             Row(Modifier.fillMaxSize().windowInsetsPadding(cutout)) {
