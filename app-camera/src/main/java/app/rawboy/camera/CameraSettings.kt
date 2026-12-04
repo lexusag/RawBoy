@@ -224,8 +224,7 @@ data class CameraSettings(
     /** Where [saveDepth]'s map comes from; a source the active lens lacks falls back ([DepthSource.usable]). */
     val depthSource: DepthSource = DepthSource.AI,
     /**
-     * Experimental, with [saveDepth]: when a person or pet is detected, apply natural portrait bokeh blur to the saved
-     * JPEG in camera.
+     * Experimental, with [saveDepth]: blur the background of saved JPEGs from the depth map around the focused subject.
      */
     val depthPortrait: Boolean = false,
     /** Video stabilization mode while recording: Off, Optical (OIS only), or Standard (Camera2 EIS + OIS). */

@@ -41,6 +41,8 @@ class SkinMask(
     /** MediaPipe's 478-point face meshes (x, y pairs in fractions of the image), as the web keeps them: Portrait retouch
      *  builds its regions from these exactly as the web does, and falls back to [faces] without them. */
     val meshes: List<FloatArray> = emptyList(),
+    /** Optional person foreground confidence (1 - background, same size as the 512 px base copy) when requested. */
+    val person: FloatArray? = null,
 ) {
     /** Copies [data] into a plain [FloatArray] without mutating [data]'s position. */
     fun toFloatArray(): FloatArray {
@@ -144,7 +146,7 @@ object SkinSegmenter {
 
     /** [image]: the small linear Rec.2020 copy of the photo; [fullWidth]/[fullHeight]: full-resolution size. */
     @Synchronized
-    fun segment(context: Context, image: PreviewImage, fullWidth: Int, fullHeight: Int): SkinMask {
+    fun segment(context: Context, image: PreviewImage, fullWidth: Int, fullHeight: Int, includePerson: Boolean = false): SkinMask {
         val tStart = System.nanoTime()
         val w = image.width
         val h = image.height
@@ -152,6 +154,7 @@ object SkinSegmenter {
         try {
             val skin = FloatArray(w * h)
             var face: FloatArray
+            var person: FloatArray? = null
             var faceArea = 0.0
             var skinArea = 0.0
             segmenter(context).let { segmenter ->
@@ -164,6 +167,10 @@ object SkinSegmenter {
                     buffer.position(0)
                     buffer.get(out)
                     return if (mask.width == w && mask.height == h) out else resize(out, mask.width, mask.height, w, h)
+                }
+                if (includePerson) {
+                    val bg = read(0)
+                    person = FloatArray(bg.size) { (1f - bg[it]).coerceIn(0f, 1f) }
                 }
                 face = read(FACE_SKIN)
                 val body = read(BODY_SKIN)
@@ -193,7 +200,7 @@ object SkinSegmenter {
                 // No skin in the frame: skip guided filter, face landmarker (and its ~15 MB model load), and the
                 // 800 KB mask buffer. Every caller checks hasSkin before reading data.
                 Log.d(TAG, "skin: segmentation ${(tSeg - tStart) / 1_000_000} ms (no skin)")
-                return empty(sigma.toFloat(), faceDiameter.toFloat())
+                return empty(sigma.toFloat(), faceDiameter.toFloat(), person)
             }
 
             // Snap the low-resolution mask to full RGB colour boundaries (hairline, brows, jaw, glasses, collars).
@@ -216,7 +223,7 @@ object SkinSegmenter {
 
             val buffer = ByteBuffer.allocateDirect(refined.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
             buffer.put(refined).position(0)
-            return SkinMask(w, h, buffer, sigma.toFloat(), hasSkin = true, faceDiameter.toFloat(), face = face, faces = faceShapes, meshes = faceMeshes)
+            return SkinMask(w, h, buffer, sigma.toFloat(), hasSkin = true, faceDiameter.toFloat(), face = face, faces = faceShapes, meshes = faceMeshes, person = person)
         } finally {
             bitmap.recycle()
         }
@@ -323,8 +330,9 @@ object SkinSegmenter {
         }
     }
 
-    private fun empty(sigmaPx: Float = 3f, faceDiameterPx: Float = 0f) = SkinMask(
+    private fun empty(sigmaPx: Float = 3f, faceDiameterPx: Float = 0f, person: FloatArray? = null) = SkinMask(
         1, 1, ByteBuffer.allocateDirect(4).order(ByteOrder.nativeOrder()).asFloatBuffer(), sigmaPx, false, faceDiameterPx,
+        person = person,
     )
 
     /** Linear Rec.2020 half floats -> an ordinary-looking sRGB bitmap for the model, plus interleaved 0..1 sRGB floats. */
