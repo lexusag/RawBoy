@@ -800,7 +800,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         syncDepthStream(prev, _settings.value)
     }
 
-    /** Experimental, with [setSaveDepth]: apply portrait bokeh blur in camera when a person or pet is detected. */
+    /** Experimental, with [setSaveDepth]: blur the background of saved JPEGs from the depth map around the focused subject. */
     fun setDepthPortrait(on: Boolean) = change { it.copy(depthPortrait = on) }
 
     init {

@@ -103,12 +103,13 @@ object AutoAnalysis {
         phoneAe: Boolean = false,
         captureEv: Float = 0f,
         splitLuma: Boolean = true,
+        includePerson: Boolean = false,
     ): Analysis {
         val t0 = System.nanoTime()
         val (base, bloom) = copiesOf(image)
         Log.d(TAG, "small copies: ${(System.nanoTime() - t0) / 1_000_000} ms")
         val info = Info.of(image).let { Info(it.lens, if (it.iso > 0f) it.iso else fallbackIso, it.defaults, phoneAe = phoneAe, captureEv = captureEv) }
-        return analyze(context, base, bloom, info, label, noiseIsoScale, detectSkin, meter, splitLuma)
+        return analyze(context, base, bloom, info, label, noiseIsoScale, detectSkin, meter, splitLuma, includePerson)
     }
 
     /**
@@ -179,10 +180,11 @@ object AutoAnalysis {
         detectSkin: Boolean = true,
         meter: MeterArea? = null,
         splitLuma: Boolean = true,
+        includePerson: Boolean = false,
     ): Analysis {
         val t0 = System.nanoTime()
         val skin = if (!detectSkin) null else try {
-            SkinSegmenter.segment(context, base, base.fullWidth, base.fullHeight)
+            SkinSegmenter.segment(context, base, base.fullWidth, base.fullHeight, includePerson = includePerson)
         } catch (e: Throwable) {
             null // MediaPipe can fail with Errors too; the photo is just treated as having no face
         }

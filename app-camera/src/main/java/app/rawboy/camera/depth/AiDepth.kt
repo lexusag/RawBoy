@@ -49,12 +49,22 @@ object AiDepth {
         env.createSession(bytes, options)
     }.also { session = it }
 
+    /** Closes the cached ONNX session (19 MB model + runtime buffers), e.g. on memory trim when idle. */
+    @Synchronized
+    fun release() {
+        runCatching { session?.close() }
+        session = null
+    }
+
     /**
      * The upright depth map of the photo whose small linear copy is [base] (display orientation, as [DepthMap]
      * wants), or null if the model fails. Blocking, ~1-3 s on a phone: call from a background thread.
+     *
+     * [personMask]: optional person foreground confidence (`0..1`, same size as [base]) already computed during
+     * analysis; when null, MediaPipe segmentation runs here.
      */
     @Synchronized
-    fun estimate(context: Context, base: PreviewImage): DepthMap? = try {
+    fun estimate(context: Context, base: PreviewImage, personMask: FloatArray? = null): DepthMap? = try {
         val start = System.nanoTime()
         val scale = INPUT_LONG.toFloat() / max(base.width, base.height)
         val w = max(PATCH, (base.width * scale / PATCH).roundToInt() * PATCH)
@@ -88,8 +98,9 @@ object AiDepth {
         val (ow, oh) = size
         val depth = toDepth(inv)
         // The person mask on the same grid as the model's output.
-        val person = SkinSegmenter.personMask(context, base)?.let { resample(it, base.width, base.height, ow, oh) }
-        val (subject, focus) = person?.let { applyPerson(depth, it) } ?: (false to depth[(oh / 2) * ow + ow / 2])
+        val rawPerson = personMask?.takeIf { it.size == base.width * base.height } ?: SkinSegmenter.personMask(context, base)
+        val person = rawPerson?.let { resample(it, base.width, base.height, ow, oh) }
+        val (subject, focus) = person?.let { applyPerson(depth, it, ow, oh) } ?: (false to depth[(oh / 2) * ow + ow / 2])
         Log.d(TAG, "AI depth ${ow}x$oh: model ${(tModel - start) / 1_000_000} ms, total ${(System.nanoTime() - start) / 1_000_000} ms, " +
             "person $subject, focus ${"%.2f".format(focus)}")
         val bytes = ByteArray(depth.size) { (depth[it] * 255f).roundToInt().coerceIn(0, 255).toByte() }
@@ -114,9 +125,9 @@ object AiDepth {
      * median + [PERSON_SLACK], blended by the mask's confidence. Returns whether a person is the subject, and the focus
      * depth (their median, or the middle of the frame without one).
      */
-    internal fun applyPerson(depth: FloatArray, person: FloatArray): Pair<Boolean, Float> {
+    internal fun applyPerson(depth: FloatArray, person: FloatArray, width: Int, height: Int): Pair<Boolean, Float> {
         val inside = depth.indices.filter { person[it] > 0.5f }
-        if (inside.size < depth.size * PERSON_AREA) return false to depth[depth.size / 2]
+        if (inside.size < depth.size * PERSON_AREA) return false to depth[(height / 2) * width + width / 2]
         val median = inside.map { depth[it] }.sorted()[inside.size / 2]
         val cap = median + PERSON_SLACK
         for (i in depth.indices) {

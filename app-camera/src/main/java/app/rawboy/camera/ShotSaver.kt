@@ -168,7 +168,7 @@ internal object ShotSaver {
     private const val MIN_FLASH_GUIDE = 1e-2f
     private const val MAX_FLASH_GUIDE = 1e4f
 
-    /** In-camera portrait bokeh blur strength (`0..1` of [Masks.MAX_LENS_BLUR]) when a person or pet is detected. */
+    /** In-camera portrait bokeh blur strength (`0..1` of [Masks.MAX_LENS_BLUR]) applied from the depth map. */
     private const val PORTRAIT_BLUR = 0.20f
 
     /** In-camera portrait blur edge softness (`0..1`, the slider's 50): how gradually the blur starts at a subject's edge. */
@@ -344,6 +344,7 @@ internal object ShotSaver {
                     if (_pending.value == 0) {
                         releaseGpuIfIdle()
                         scope.launch { lutLock.withLock { luts.clear(); films.clear() } }
+                        scope.launch(decodeDispatcher) { if (_pending.value == 0) AiDepth.release() }
                     }
                 }
             }
@@ -356,6 +357,7 @@ internal object ShotSaver {
                 if (_pending.value == 0) {
                     releaseGpuIfIdle()
                     scope.launch { lutLock.withLock { luts.clear(); films.clear() } }
+                    scope.launch(decodeDispatcher) { if (_pending.value == 0) AiDepth.release() }
                 }
             }
         })
@@ -454,15 +456,49 @@ internal object ShotSaver {
     fun enqueue(app: Application, shot: Shot) {
         registerTrim(app)
         if (shot.settings.pureRaw) {
-            // Pure RAW: no standalone JPEG and no embedded preview -> skip decode, analysis and GPU develop entirely.
+            // Pure RAW: no standalone JPEG and no embedded preview -> skip analysis and GPU develop.
             shot.pureRawThumbnail?.let { _lastShot.value = SavedShot(shot.id, LastShot(shot.dng, it)) }
-            if (shot.settings.saveDepth && shot.hardwareDepth != null) {
-                compressExecutor.execute {
-                    writeDepthToDng(app, shot.dng, shot.hardwareDepth)
-                    if (shot.settings.lossyDng && shot.temporary == null) {
-                        rewriteDng(app, shot, lossyJxl = true, previewJpeg = null)
+            if (shot.settings.saveDepth) {
+                val hardware = shot.hardwareDepth
+                if (hardware != null) {
+                    val focused = (shot.meter as? MeterArea.Spot)?.let { hardware.withFocus(hardware.sampleUv(it.x, it.y)) } ?: hardware
+                    compressExecutor.execute {
+                        try {
+                            writeDepthToDng(app, shot.dng, focused)
+                            if (shot.settings.lossyDng && shot.temporary == null) {
+                                rewriteDng(app, shot, lossyJxl = true, previewJpeg = null)
+                            }
+                        } finally {
+                            shotDone(shot)
+                        }
                     }
-                    shotDone(shot)
+                } else {
+                    scope.launch(decodeDispatcher) {
+                        try {
+                            val depth = RawImage.open(
+                                app, shot.dng, shot.platform.still.extraBlack,
+                                ShotDevelop.blackFix(shot.platform.still, shot.cameraId, shot.iso),
+                            ).use { img ->
+                                val base = img.createPreview(512)
+                                depthOf(app, shot, base, img.width, img.height)
+                            }
+                            if (depth != null) writeDepthToDng(app, shot.dng, depth)
+                        } catch (t: Throwable) {
+                            Log.w(TAG, "${shot.name}: pure RAW depth failed", t)
+                        } finally {
+                            if (shot.settings.lossyDng && shot.temporary == null) {
+                                compressExecutor.execute {
+                                    try {
+                                        rewriteDng(app, shot, lossyJxl = true, previewJpeg = null)
+                                    } finally {
+                                        shotDone(shot)
+                                    }
+                                }
+                            } else {
+                                shotDone(shot)
+                            }
+                        }
+                    }
                 }
             } else if (shot.settings.lossyDng && shot.temporary == null) {
                 compressExecutor.execute {
@@ -513,7 +549,14 @@ internal object ShotSaver {
      * the chosen stream brought no frame). Focused where the shot was metered (a tap), else where the source puts it
      * (the middle; the dual-pixel focus plane; the person the AI found). [width]/[height]: the decoded photo, upright.
      */
-    private fun depthOf(app: Application, shot: Shot, base: app.rawboy.gl.PreviewImage, width: Int, height: Int): DepthMap? {
+    private fun depthOf(
+        app: Application,
+        shot: Shot,
+        base: app.rawboy.gl.PreviewImage,
+        width: Int,
+        height: Int,
+        personMask: FloatArray? = null,
+    ): DepthMap? {
         val start = System.nanoTime()
         var source = "AI"
         val map = shot.hardwareDepth?.also { source = "sensor" } ?: shot.dualPixel?.let { f ->
@@ -524,13 +567,13 @@ internal object ShotSaver {
             val calibration = shot.cameraId?.let { DualPixelCalibrations.get(app, it) }
             val focus = shot.focusDiopters
             val metric = if (calibration != null && focus != null && focus > 0f) {
-                AiDepth.estimate(app, base)?.let { ai -> DualPixelMetric.millimetres(m, ai, calibration, focus, f.exifOrientation) }
+                AiDepth.estimate(app, base, personMask)?.let { ai -> DualPixelMetric.millimetres(m, ai, calibration, focus, f.exifOrientation) }
             } else {
                 null
             }
             source = if (metric != null) "dual pixel + AI, mm (focus ${"%.2f".format(focus)} D)" else "dual pixel"
             metric ?: DualPixelDepth.toMap(m, sensorAspect, f.exifOrientation)
-        } ?: AiDepth.estimate(app, base) ?: return null
+        } ?: AiDepth.estimate(app, base, personMask) ?: return null
         Log.d(TAG, "${shot.name}: depth from $source ${map.width}x${map.height} in ${(System.nanoTime() - start) / 1_000_000} ms")
         val tap = (shot.meter as? MeterArea.Spot)?.let { map.sampleUv(it.x, it.y) }
         return if (tap == null) map else map.withFocus(tap)
@@ -556,6 +599,7 @@ internal object ShotSaver {
             val a = AutoAnalysis.analyze(
                 app, img, shot.name, noiseScale, shot.iso, detectSkin = shot.mayHaveFace, meter = shot.meter,
                 phoneAe = shot.flashGuide == null, captureEv = shot.compensationEv, splitLuma = false,
+                includePerson = s.saveDepth,
             )
             val analysisMs = ms(analysisStart)
             val rawNote = "lens ${s.lensKey(shot.hiRes)} key ${a.stats.key} iso ${shot.iso} frames ${shot.effectiveFrames} " +
@@ -592,7 +636,7 @@ internal object ShotSaver {
             val lut = params.lut?.let { loadLut(app, it) }
             val film = params.film?.let { loadFilm(app, it) }
             val depthMap = if (s.saveDepth) {
-                depthOf(app, shot, a.base, img.width, img.height)?.also { if (s.keepDng) writeDepthToDng(app, shot.dng, it) }
+                depthOf(app, shot, a.base, img.width, img.height, a.skin?.person)?.also { if (s.keepDng) writeDepthToDng(app, shot.dng, it) }
             } else {
                 null
             }
