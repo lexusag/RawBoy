@@ -291,6 +291,8 @@ class AutoViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Each analysed photo's detail preview, so a photo shows at once while [session] decodes it. */
     private val previews = PreviewCache(File(application.cacheDir, "auto-previews"))
+    /** Each analysed photo's small whole-image copies, on disk with a few in memory. */
+    private val copiesStore = CopiesStore(File(application.cacheDir, "auto-copies"))
     private val _cachedPreview = MutableStateFlow<Pair<String, PreviewImage>?>(null)
     /** The selected photo's cached preview (photo id to image) while [session] is still decoding it; else null. */
     val cachedPreview = _cachedPreview.asStateFlow()
@@ -614,6 +616,7 @@ class AutoViewModel(application: Application) : AndroidViewModel(application) {
         if (_opening.value in ids) _opening.value = null
         ids.forEach { id -> thumbJobs.remove(id)?.cancel() }
         ids.forEach(previews::remove)
+        ids.forEach(copiesStore::remove)
         if (_cachedPreview.value?.first in ids) _cachedPreview.value = null
         lookThumbs.keys.removeAll { it.first in ids }
         histories.keys.removeAll(ids)
@@ -645,9 +648,16 @@ class AutoViewModel(application: Application) : AndroidViewModel(application) {
                 updatePhoto(next.id) { it.copy(status = PhotoStatus.ANALYZING) }
                 try {
                     val analysis = decodeLock.withLock {
-                        withContext(Dispatchers.Default) { AutoAnalysis.analyze(getApplication(), next.uri) { previews.put(next.id, it) } }
+                        withContext(Dispatchers.Default) {
+                            // The copies go to disk: a batch of hundreds of photos can't keep them all in memory.
+                            val made = AutoAnalysis.analyze(getApplication(), next.uri) { previews.put(next.id, it) }
+                            made.withCopies(copiesStore.spill(next.id, made.copies))
+                        }
                     }
-                    if (photo(next.id) == null) previews.remove(next.id) // removed while it was analysed
+                    if (photo(next.id) == null) { // removed while it was analysed
+                        previews.remove(next.id)
+                        copiesStore.remove(next.id)
+                    }
                     val look = LookSuggester.suggest(analysis.stats, analysis.defaults.temperature)
                     val film = LookSuggester.suggestFilm(analysis.stats, analysis.defaults.temperature)
                     updatePhoto(next.id) {
@@ -705,7 +715,7 @@ class AutoViewModel(application: Application) : AndroidViewModel(application) {
 
     fun rollFilmLeak(id: String, shortSideSprockets: Boolean = false) {
         val aspect = photo(id)?.analysis?.let {
-            it.base.width.toFloat() / it.base.height.coerceAtLeast(1)
+            it.copies.baseWidth.toFloat() / it.copies.baseHeight.coerceAtLeast(1)
         } ?: 1.5f
         changeDevelop(id, force = true) {
             it.copy(filmLeaks = FilmLeaks.randomRoll(aspect, FilmLeaks.newSeed(), shortSideSprockets = shortSideSprockets))
@@ -867,6 +877,8 @@ class AutoViewModel(application: Application) : AndroidViewModel(application) {
         refreshThumbnail(id, immediate = false)
     }
 
+    private fun gridThumbnailSize() = if (_photos.value.size > LARGE_BATCH) GRID_THUMBNAIL_LARGE_BATCH else GRID_THUMBNAIL
+
     /** Re-renders the grid thumbnail; slider drags are debounced. */
     private fun refreshThumbnail(id: String, immediate: Boolean) {
         thumbJobs[id]?.cancel()
@@ -874,7 +886,7 @@ class AutoViewModel(application: Application) : AndroidViewModel(application) {
             if (!immediate) delay(250)
             val p = photo(id) ?: return@launch
             val bitmap = try {
-                render(p, p.params ?: return@launch, GRID_THUMBNAIL)
+                render(p, p.params ?: return@launch, gridThumbnailSize())
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -910,7 +922,8 @@ class AutoViewModel(application: Application) : AndroidViewModel(application) {
         val a = p.analysis ?: throw IllegalStateException("not analysed")
         val lut = params.lut?.let { loadLut(it) }
         val film = params.film?.let { loadFilm(it) }
-        return thumbnails.render(smallShader(p.id, a, params, lut, film), a.base, size)
+        val base = readCopies(a).base
+        return thumbnails.render(smallShader(p.id, a, params, lut, film), base, size)
     }
 
     /** Painted masks of each photo's RawBoy edits on its 512 px base, for the mask list they were made for. */
@@ -921,18 +934,22 @@ class AutoViewModel(application: Application) : AndroidViewModel(application) {
      * are rasterised on the 512 px base (once per edit) and their lens blur starts from the 512 px base copy, so a
      * thumbnail shows them as the export will, only coarser.
      */
-    private fun smallShader(id: String, a: Analysis, params: DevelopParams, lut: LutData?, film: FilmData?): ShaderParams {
+    private suspend fun smallShader(id: String, a: Analysis, params: DevelopParams, lut: LutData?, film: FilmData?): ShaderParams {
+        val copies = readCopies(a)
         val brushFor: (MaskLayer) -> BrushRaster? = if (params.masks.none { it.strokes.isNotEmpty() }) {
             { null }
         } else {
             smallBrushes[id]?.takeIf { it.first === params.masks }?.second
-                ?: brushLookup(a.base, params.masks).also { smallBrushes[id] = params.masks to it }
+                ?: brushLookup(copies.base, params.masks).also { smallBrushes[id] = params.masks to it }
         }
         return ShaderParams.from(
-            params, a.defaults, lut, LensTransform(a.lens, params), a.base, a.bloom, a.skin, film = film, brushFor = brushFor,
-            bokehSource = a.base,
+            params, a.defaults, lut, LensTransform(a.lens, params), copies.base, copies.bloom, copies.skin, film = film, brushFor = brushFor,
+            bokehSource = copies.base,
         )
     }
+
+    /** [a]'s copies, read back from disk if they were spilled ([copiesStore]), off the main thread. */
+    private suspend fun readCopies(a: Analysis): HeldCopies = withContext(Dispatchers.IO) { HeldCopies(a.base, a.bloom, a.skin) }
 
     private suspend fun loadLut(id: String): LutData = lutLock.withLock {
         luts[id] ?: withContext(Dispatchers.IO) { LutLoader.load(getApplication(), id) }.also { luts[id] = it }
@@ -1138,7 +1155,8 @@ class AutoViewModel(application: Application) : AndroidViewModel(application) {
         withContext(dispatcher) {
             RawImage.open(getApplication(), p.uri).use { img ->
                 // A preset's Blemish removal or Pro edits' healing brush heals the full-resolution image, as Pro does.
-                val skin = a.skin
+                val copies = a.copies
+                val skin = copies.skin
                 val autoBlemishes = if (params.blemishRemoval > 0f && skin != null && skin.hasSkin) {
                     blemishesToHeal(img.detectBlemishes(skin), params.blemishRemoval)
                 } else {
@@ -1161,7 +1179,7 @@ class AutoViewModel(application: Application) : AndroidViewModel(application) {
                 val textures = editTexturesOf(img, params)
                 // The stored 512/128 px copies were made from this same file, so they match.
                 val shader = ShaderParams.from(
-                    params, a.defaults, lut, LensTransform(img.lens, params), a.base, a.bloom, a.skin, film = film,
+                    params, a.defaults, lut, LensTransform(img.lens, params), copies.base, copies.bloom, skin, film = film,
                     brushFor = textures.brushFor, bokehSource = textures.bokehSource, flareSource = textures.flareSource,
                     retouchMap = retouchMap,
                 )
@@ -1185,6 +1203,7 @@ class AutoViewModel(application: Application) : AndroidViewModel(application) {
         session.close()
         thumbnails.close()
         previews.clear()
+        copiesStore.clear()
     }
 
     companion object {
@@ -1194,6 +1213,9 @@ class AutoViewModel(application: Application) : AndroidViewModel(application) {
         /** Export sizes offered (long side in pixels; null = full resolution). */
         val EXPORT_SIZES = listOf(null, 5600, 4096, 2048, 1080)
         const val GRID_THUMBNAIL = 512
+        /** Past this many photos the grid thumbnails are smaller (see [GRID_THUMBNAIL_LARGE_BATCH]): 259 of 512 px are ~180 MB. */
+        private const val LARGE_BATCH = 100
+        private const val GRID_THUMBNAIL_LARGE_BATCH = 384
         const val LOOK_THUMBNAIL = 192
         /** Look-strip thumbnails kept (192 px, ~100 KB each): the strips of the last ~6 photos. */
         private const val LOOK_THUMB_CACHE_SIZE = 256
