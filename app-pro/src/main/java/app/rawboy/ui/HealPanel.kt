@@ -322,6 +322,7 @@ private fun modeHint(m: HealMode): String = when (m) {
     HealMode.HEAL -> "Seamless Poisson clone: preserves donor texture and shading while matching surrounding tone."
     HealMode.CLONE -> "Direct feathered copy: exact pixels, zero edge bleed near eyelids, jawlines, or collars."
     HealMode.SPOT -> "Smooth tone fill + donor micro-texture: ideal for isolated blemishes on even skin."
+    HealMode.RELIEF -> "Flattens a raised bump's highlight and shadow under side light, keeping colour and fine texture."
 }
 
 @Composable

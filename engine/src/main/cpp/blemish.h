@@ -8,9 +8,15 @@
 
 namespace rawboy {
 
-/** A detected spot in full-resolution (display-oriented) pixels; higher score = more obvious. */
+/**
+ * A detected spot in full-resolution (display-oriented) pixels; higher score = more obvious.
+ * A negative [radius] marks a shadowed bump (a small raised spot under side light, see detectBlemishes), healed by
+ * flattening its light and shade ([HealMode::Relief]) instead of patching in donor skin: |radius| is its size. The
+ * sign keeps the (x, y, radius, score) float layout the bridges and app code already pass around.
+ */
 struct Blemish {
     float x, y, radius, score;
+    bool isBump() const { return radius < 0; }
 };
 
 /** How a healing/retouch stroke repairs pixels inside its mask. */
@@ -21,6 +27,12 @@ enum class HealMode : int {
     Clone = 1,
     /** High-pass donor texture + harmonic smooth tone fill (best for isolated blemishes on uniform skin). */
     Spot = 2,
+    /**
+     * Shadowed bumps (Blemish removal's bumps, the brush's Bump mode): takes out most of the bump-sized luminance band (about R/6..R) inside the
+     * mask, keeping colour and the finest grain. Donor patches don't work there: bumps come in fields, and the donor
+     * skin next to one is as bumpy as the bump.
+     */
+    Relief = 3,
 };
 
 /**
@@ -81,6 +93,10 @@ struct SkinMaskView {
     bool valid() const { return data != nullptr && width >= 2 && height >= 2; }
 };
 
+/**
+ * Blemish candidates on skin, most obvious first: dark/red spots, plus shadowed bumps (negative radius) when the face
+ * is lit from one side: a small highlight next to a small shadow along the light's direction, round (not a crease).
+ */
 std::vector<Blemish> detectBlemishes(const DecodedImage& img, const SkinMaskView& mask, float faceDiameter);
 
 /**
@@ -93,7 +109,7 @@ SyncHealResult syncHealing(DecodedImage& img, const std::vector<Blemish>& blemis
 
 /**
  * Unpacks flat float buffer of unified strokes:
- *   per stroke: [pointCount, radius, hasSource(1/0), srcX, srcY, feather, opacity, mode(0/1/2), x0, y0, ...]
+ *   per stroke: [pointCount, radius, hasSource(1/0), srcX, srcY, feather, opacity, mode(0 heal / 1 clone / 2 spot / 3 relief), x0, y0, ...]
  */
 std::vector<HealPolyStroke> unpackPolyStrokes(const float* data, size_t count);
 

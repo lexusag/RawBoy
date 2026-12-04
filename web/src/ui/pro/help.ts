@@ -72,10 +72,11 @@ export const PRO_HELP: HelpSection[] = [
     title: 'Healing brush',
     items: [
       { how: 'Paint on the photo', text: 'Click for one spot, drag to paint a continuous stroke over dust, blemishes, hairs or small objects (up to 512 strokes a photo). Heals incrementally in full resolution with dirty-rect preview updates; Compare (\\ or press-and-hold) shows the unhealed original. Zoom in (double-click, Z, wheel or pinch) for fine work; Space or middle-drag pans.' },
-      { how: 'Heal, Clone, Spot', text: 'Heal (1) uses seamless multi-grid Poisson blending to match tone and exposure while borrowing donor texture. Clone (2) copies donor pixels directly with zero boundary bleed (ideal next to sharp hair/eyes/edges). Spot (3) fills harmonic surrounding tone with donor micro-detail. Opacity blends partially with the original.' },
+      { how: 'Heal, Clone, Spot', text: 'Heal (1) uses seamless multi-grid Poisson blending to match tone and exposure while borrowing donor texture. Clone (2) copies donor pixels directly with zero boundary bleed (ideal next to sharp hair/eyes/edges). Spot (3) fills harmonic surrounding tone with donor micro-detail. Bump (4) flattens a raised bump\'s highlight and shadow, keeping its colour and fine texture. Opacity blends partially with the original.' },
+      { how: 'Find bumps', text: 'Finds the small raised bumps on the skin that cast a shadow under side light and adds a Bump spot on each (one undo step; delete any you want kept). Needs light from one side: under flat light bumps cast no shadow and none are found.' },
       { how: 'Source sampling & pins', text: 'Hold Alt and click to sample a donor source (clone-stamp workflow) with a live synchronized source reticle while painting, or drag the dashed donor pin on canvas. Click any pin to select and adjust its mode, size, feather, opacity or position; press H to cycle pin visibility (Auto / Always / Hidden). Check View (V) offers Visualize Spots, Tone check and Colour check.' },
       { keys: ['B'], text: 'Open or close the Healing brush (inside Masks, B is that tool\'s brush)' },
-      { keys: ['1', '2', '3'], text: 'Switch between Heal, Clone and Spot modes' },
+      { keys: ['1', '2', '3', '4'], text: 'Switch between Heal, Clone, Spot and Bump modes' },
       { keys: ['[', ']'], text: 'Smaller or larger brush (with Shift: softer or harder feather)' },
       { keys: ['H'], text: 'Cycle stroke pin visibility (Auto / Always / Hidden)' },
       { keys: ['V'], text: 'Toggle Visualize Spots relief check view' },

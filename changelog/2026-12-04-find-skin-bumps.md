@@ -1,0 +1,8 @@
+**Find bumps: shadowed skin bumps are found and flattened (Web Pro; engine for all platforms, 2026-12-04)**
+
+- Healing brush: **Find bumps** finds the small raised bumps on the skin that cast a shadow under side light and adds a **Bump** spot on each, as one undo step. Each is an ordinary spot: select it to change its size or opacity, or delete it to keep that bump. Under flat, frontal light bumps cast no shadow and none are found.
+- New brush mode **Bump** (`4`): flattens a bump's highlight and shadow (the bump-sized light and shade) and keeps its colour and finest grain. It takes no donor skin, because bumps come in patches where the skin next to one is just as bumpy and Heal or Spot copied that back in.
+- The legacy Blemish removal slider (old edits, Auto looks that set it) now also heals shadowed bumps, not only dark or red spots.
+- Android, iOS and Desktop heal Bump spots from edits sidecars and offer the mode; their Find bumps button comes later.
+- How it finds them: the light's axis is the main axis of the skin's small-scale shading (its sign from the face's broad shading); a bump is a round highlight-then-shadow pair along it, significant against the skin around it, on lit skin, not a crease or an edge. Tuned on a side-lit close portrait (host harness, a hand-drawn skin mask in place of MediaPipe): 47 bumps at Find bumps' threshold, where the dark-spot detector found 2 spots.
+- Code: `engine/src/main/cpp/blemish.cpp/.h` (`detectShadowBumps`, `HealMode::Relief`), `web/src/engine/develop/HealSpots.ts` (`bumpHealSpots`), `PhotoSession.ts` (`findBlemishes`), `ProStore.findBumps`, `HealPanel.tsx`, `HealSpots.kt/.swift` + Android/iOS `HealPanel`; Tests: `healspots.test.ts`.

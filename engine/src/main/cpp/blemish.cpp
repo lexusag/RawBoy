@@ -647,6 +647,12 @@ DonorOffset findSmartDonor(const DecodedImage& img, const HealPolyStroke& stroke
  */
 inline float spotSigma(float R) { return std::clamp(R * 0.35f, 2.0f, 32.0f); }
 
+/** Relief mode's band: luminance detail between these Gaussian sigmas is the bump's light and shade. */
+inline float reliefFine(float R) { return R * 0.12f; }
+inline float reliefWide(float R) { return std::clamp(R, 2.0f, 32.0f); }
+/** Share of the band Relief mode takes out: all of it read as retouched (no skin relief left at all). */
+constexpr float kReliefAmount = 0.8f;
+
 /**
  * Applies a single unified polyline stroke in place, recording its original pixels in [backups].
  * Returns the modified full-resolution rectangle and the resolved source anchor (srcX, srcY).
@@ -673,7 +679,7 @@ HealRect applyUnifiedStroke(DecodedImage& img, const HealPolyStroke& stroke, con
         dx = static_cast<int>(std::lround(stroke.srcX - stroke.points[0]));
         dy = static_cast<int>(std::lround(stroke.srcY - stroke.points[1]));
         hasDonor = true;
-    } else {
+    } else if (stroke.mode != HealMode::Relief) {
         const DonorOffset found = findSmartDonor(img, stroke, skin);
         if (found.valid) {
             dx = found.dx;
@@ -695,8 +701,9 @@ HealRect applyUnifiedStroke(DecodedImage& img, const HealPolyStroke& stroke, con
     }
 
     // Extra padding: 3 pixels for Poisson boundary (and 3*sigma for Spot high-pass blur).
-    const int pad = (stroke.mode == HealMode::Spot) ? (static_cast<int>(std::ceil(R + 3.0f * sigma)) + 3)
-                                                    : (static_cast<int>(std::ceil(R)) + 4);
+    const int pad = (stroke.mode == HealMode::Spot)     ? (static_cast<int>(std::ceil(R + 3.0f * sigma)) + 3)
+                    : (stroke.mode == HealMode::Relief) ? (static_cast<int>(std::ceil(R + 3.0f * reliefWide(R))) + 3)
+                                                        : (static_cast<int>(std::ceil(R)) + 4);
     const int bx0 = static_cast<int>(std::floor(minX)) - pad;
     const int by0 = static_cast<int>(std::floor(minY)) - pad;
     const int bx1 = static_cast<int>(std::ceil(maxX)) + pad + 1;
@@ -721,6 +728,42 @@ HealRect applyUnifiedStroke(DecodedImage& img, const HealPolyStroke& stroke, con
 
     // Exact signed distance to the whole polyline inside the patch.
     const Plane dist = polylineDistanceField(stroke.points, bx0, by0, pw, ph, R + 2.0f);
+
+    // ---- Mode: Relief (flatten a shadowed bump's light and shade, keep its colour and finest grain) ----
+    if (stroke.mode == HealMode::Relief) {
+        Plane L(cells);
+        for (int y = 0; y < ph; ++y) {
+            const int sy = std::clamp(by0 + y, 0, H - 1);
+            for (int x = 0; x < pw; ++x) {
+                const int sx = std::clamp(bx0 + x, 0, W - 1);
+                const uint16_t* p = img.rgb.data() + (static_cast<size_t>(sy) * W + sx) * 3;
+                const float Y = 0.2627f * halfToFloat(p[0]) + 0.6780f * halfToFloat(p[1]) + 0.0593f * halfToFloat(p[2]);
+                L[static_cast<size_t>(y) * pw + x] = std::log(std::max(Y, 1e-5f));
+            }
+        }
+        // [gaussian]'s smallest blur is sigma ~1.4 (three radius-1 boxes), more than a small bump's own highlight:
+        // below sigma 1 the grain kept is the pixels themselves.
+        const Plane fine = reliefFine(R) < 1.0f ? L : gaussian(L, pw, ph, reliefFine(R));
+        const Plane wide = gaussian(L, pw, ph, reliefWide(R));
+        const float fade = std::max(0.75f, feather * 0.5f * R);
+        for (int y = iy0; y < iy1; ++y) {
+            const int py = y - by0;
+            for (int x = ix0; x < ix1; ++x) {
+                const int px = x - bx0;
+                const size_t i = static_cast<size_t>(py) * pw + px;
+                const float d = dist[i];
+                if (d >= R) continue;
+                float a = std::clamp((R - d) / fade, 0.0f, 1.0f);
+                a = a * a * (3.0f - 2.0f * a) * opacity;
+                // One gain for all three channels: the colour stays, only the shading goes.
+                const float gain = std::exp(-kReliefAmount * a * (fine[i] - wide[i]));
+                const size_t dstOff = (static_cast<size_t>(y) * W + x) * 3;
+                for (int c = 0; c < 3; ++c) img.rgb[dstOff + c] = floatToHalf(halfToFloat(img.rgb[dstOff + c]) * gain);
+            }
+        }
+        backups.push_back(std::move(backup));
+        return {ix0, iy0, ix1 - ix0, iy1 - iy0};
+    }
 
     // ---- Mode: Clone (direct feathered linear-RGB copy, zero edge bleed) ----
     if (stroke.mode == HealMode::Clone) {
@@ -912,7 +955,9 @@ std::vector<HealPolyStroke> splitIfOversized(const HealPolyStroke& stroke) {
     const size_t nPts = stroke.points.size() / 2;
     if (nPts <= 1) return {stroke};
     const float R = std::max(2.0f, stroke.radius);
-    const float pad = (stroke.mode == HealMode::Spot) ? (R + 3.0f * spotSigma(R) + 4.0f) : (R + 5.0f);
+    const float pad = (stroke.mode == HealMode::Spot)     ? (R + 3.0f * spotSigma(R) + 4.0f)
+                      : (stroke.mode == HealMode::Relief) ? (R + 3.0f * reliefWide(R) + 4.0f)
+                                                          : (R + 5.0f);
 
     auto bboxCells = [&](size_t from, size_t to) -> int64_t {
         float x0 = stroke.points[from * 2], x1 = x0;
@@ -949,6 +994,198 @@ std::vector<HealPolyStroke> splitIfOversized(const HealPolyStroke& stroke) {
     }
     return chunks;
 }
+
+/** Side light needed for shadowed bumps: the main axis's share of the bump-scale gradients over its fair share. */
+constexpr double kBumpMinSideLight = 1.4;
+/** How far below the brighter skin (80th percentile, log luminance) bumps are still looked for: ~1.7 stops. */
+constexpr float kBumpLitRange = 1.2f;
+/** Bump response (log units) above which it's a hole or an edge, not a bump. */
+constexpr float kBumpMaxResponse = 0.5f;
+/** Local significance a bump needs to be kept at all (blemishesToHeal's slider picks among these). */
+constexpr float kBumpMinZ = 2.0f;
+/** Response two sigma across the light, as a share of the centre's, above which the spot is a crease. */
+constexpr float kBumpMaxCrossShare = 0.6f;
+/** Response at 2.5x the smallest dark-spot radius, as a share of the bump's, above which it's an edge. */
+constexpr float kBumpMaxLargeShare = 0.75f;
+/** Bump z to blemish score: the slider's thresholds (3 at 100, 5 at 0) were set on dark spots' z. */
+constexpr float kBumpScoreScale = 1.0f;
+
+// ---- Shadowed bumps ----
+
+/**
+ * Small raised spots on skin under side light: each shows a highlight on the side facing the light and a shadow on
+ * the other, a dipole along the light's direction, which the centre-minus-surround dark-spot detector mostly cancels.
+ * Works on the face box at the dark-spot detector's reduced resolution ([bx0], [by0], factor [f], [w] x [h]).
+ * Spots are returned with a negative radius (see [Blemish]). Tuned on a side-lit close portrait (2026-12-04): the
+ * candidates were reviewed by eye and the rules below reject what was turned down (hair, lid creases, nostrils, lip
+ * corners, the face's edge).
+ */
+std::vector<Blemish> detectShadowBumps(const DecodedImage& img, const SkinMaskView& mask, float faceDiameter, int bx0,
+                                       int by0, int f, int w, int h) {
+    std::vector<Blemish> out;
+    const int W = img.width, H = img.height;
+    const size_t n = static_cast<size_t>(w) * h;
+    Plane L(n), skinW(n);
+    parallelRows(h, [&](int r0, int r1) {
+        for (int y = r0; y < r1; ++y)
+            for (int x = 0; x < w; ++x) {
+                float acc = 0;
+                for (int dy = 0; dy < f; ++dy) {
+                    const uint16_t* p = img.rgb.data() + (static_cast<size_t>(by0 + y * f + dy) * W + bx0 + x * f) * 3;
+                    for (int dx = 0; dx < f; ++dx, p += 3)
+                        acc += 0.2627f * halfToFloat(p[0]) + 0.6780f * halfToFloat(p[1]) + 0.0593f * halfToFloat(p[2]);
+                }
+                const size_t i = static_cast<size_t>(y) * w + x;
+                L[i] = std::log(std::max(acc / (f * f), 1e-5f));
+                skinW[i] = maskAt(mask, bx0 + (x + 0.5f) * f, by0 + (y + 0.5f) * f, W, H);
+            }
+    });
+
+    // Bump-scale detail: log luminance minus its surroundings.
+    const float rmin = 0.004f * faceDiameter;  // the dark-spot detector's smallest radius
+    Plane hp = gaussian(L, w, h, 4.0f * rmin / f);
+    for (size_t i = 0; i < n; ++i) hp[i] = L[i] - hp[i];
+
+    // Only skin in the direct light: on the shadow side a bump casts no shadow, and what the response finds there is
+    // noise and compression blocks. Lit = broad shading within kBumpLitRange (log) of the brighter skin.
+    const Plane broad = gaussian(L, w, h, 0.05f * faceDiameter / f);
+    std::vector<float> lit;
+    for (size_t i = 0; i < n; ++i)
+        if (skinW[i] >= 0.8f) lit.push_back(broad[i]);
+    if (lit.size() < 64) return out;
+    std::nth_element(lit.begin(), lit.begin() + lit.size() * 8 / 10, lit.end());
+    const float litFloor = lit[lit.size() * 8 / 10] - kBumpLitRange;
+
+    // The light's axis: under side light, the skin's small relief is shaded mostly along one axis (each bump and pit
+    // is a highlight-shadow pair along it); a histogram of the bump-scale gradients' axes over lit skin finds it.
+    // Under flat, frontal light there's no dominant axis and bumps cast no shadow worth healing: nothing to do.
+    // Which way along the axis the light travels (a bump lit from one side looks like a pit lit from the other)
+    // comes from the face's broad shading: brighter towards the light.
+    constexpr int kAxes = 8;
+    double axisW[kAxes] = {};
+    double gx = 0, gy = 0;
+    {
+        const Plane g = gaussian(hp, w, h, rmin / f);
+        for (int y = 1; y < h - 1; ++y)
+            for (int x = 1; x < w - 1; ++x) {
+                const size_t i = static_cast<size_t>(y) * w + x;
+                if (skinW[i] < 0.8f || broad[i] < litFloor) continue;
+                const float dx = g[i + 1] - g[i - 1], dy = g[i + w] - g[i - w];
+                float ang = std::atan2(dy, dx);
+                if (ang < 0) ang += 3.14159265f;
+                axisW[std::min(kAxes - 1, static_cast<int>(ang / 3.14159265f * kAxes + 0.5f) % kAxes)] +=
+                    std::sqrt(dx * dx + dy * dy);
+                gx += broad[i + 1] - broad[i - 1];
+                gy += broad[i + w] - broad[i - w];
+            }
+    }
+    int axis = 0;
+    double total = 0;
+    for (int k = 0; k < kAxes; ++k) {
+        total += axisW[k];
+        if (axisW[k] > axisW[axis]) axis = k;
+    }
+    if (total <= 0 || axisW[axis] * kAxes / total < kBumpMinSideLight) return out;
+    float lx = std::cos(axis * 3.14159265f / kAxes), ly = std::sin(axis * 3.14159265f / kAxes);
+    if (lx * gx + ly * gy > 0) {  // the broad shading brightens along +axis: the light travels the other way
+        lx = -lx;
+        ly = -ly;
+    }
+
+    // Scale-normalised derivative along the light (positive = brightness falls the way the light goes), best of three
+    // scales; the cross-light derivative must be smaller (the dipole points within 45 degrees of the light).
+    constexpr int kScales = 3;
+    Plane best(n, 0.0f), bestS(n, 0.0f), bestCross(n, 0.0f);
+    std::vector<Plane> along(kScales);
+    for (int k = 0; k < kScales; ++k) {
+        const float s = rmin * (0.6f + 0.4f * k) / f;
+        const Plane g = gaussian(hp, w, h, s);
+        along[k].assign(n, 0.0f);
+        for (int y = 1; y < h - 1; ++y)
+            for (int x = 1; x < w - 1; ++x) {
+                const size_t i = static_cast<size_t>(y) * w + x;
+                const float dx = 0.5f * (g[i + 1] - g[i - 1]), dy = 0.5f * (g[i + w] - g[i - w]);
+                const float a = -(dx * lx + dy * ly) * s;
+                const float c = std::abs(-dx * ly + dy * lx) * s;
+                along[k][i] = a;
+                if (a > best[i] && c < a && skinW[i] >= 0.85f && broad[i] >= litFloor) {
+                    best[i] = a;
+                    bestS[i] = s;
+                    bestCross[i] = c;
+                }
+            }
+    }
+
+    // The same derivative at a scale well above a bump's: a bump's (scale-normalised) response falls there, an edge's
+    // (the hairline, a lid, the side of the nose) doesn't.
+    Plane large(n, 0.0f);
+    {
+        const float s = 2.5f * rmin / f;
+        const Plane g = gaussian(hp, w, h, s);
+        for (int y = 1; y < h - 1; ++y)
+            for (int x = 1; x < w - 1; ++x) {
+                const size_t i = static_cast<size_t>(y) * w + x;
+                large[i] = -(0.5f * (g[i + 1] - g[i - 1]) * lx + 0.5f * (g[i + w] - g[i - w]) * ly) * s;
+            }
+    }
+
+    // Significance against the local spread of the same response (skin texture, noise).
+    const float win = 6.0f * rmin / f;
+    const Plane mean = gaussian(best, w, h, win);
+    Plane sq(n);
+    for (size_t i = 0; i < n; ++i) sq[i] = best[i] * best[i];
+    sq = gaussian(sq, w, h, win);
+
+    const int nms = std::max(1, static_cast<int>(std::lround(2.0f * rmin / f)));
+    for (int y = nms + 2; y < h - nms - 2; ++y) {
+        for (int x = nms + 2; x < w - nms - 2; ++x) {
+            const size_t i = static_cast<size_t>(y) * w + x;
+            const float b = best[i];
+            if (b <= 0 || b > kBumpMaxResponse) continue;  // too strong: a nostril, the face's edge, hair on skin
+            const float sd = std::sqrt(std::max(sq[i] - mean[i] * mean[i], 1e-8f));
+            const float z = (b - mean[i]) / sd;
+            if (z < kBumpMinZ) continue;
+            bool isMax = true;
+            for (int dy = -nms; dy <= nms && isMax; ++dy)
+                for (int dx = -nms; dx <= nms; ++dx)
+                    if ((dx || dy) && best[i + static_cast<ptrdiff_t>(dy) * w + dx] > b) {
+                        isMax = false;
+                        break;
+                    }
+            if (!isMax) continue;
+            if (large[i] > kBumpMaxLargeShare * b) continue;
+
+            // Round, not a crease: across the light, the response must fall off within ~2 sigma on both sides.
+            const float s = bestS[i];
+            const int k = std::clamp(static_cast<int>(std::lround((s * f / rmin - 0.6f) / 0.4f)), 0, kScales - 1);
+            bool round = true;
+            for (int side = -1; side <= 1 && round; side += 2) {
+                const int ox = static_cast<int>(std::lround(x - side * 2.0f * s * ly));
+                const int oy = static_cast<int>(std::lround(y + side * 2.0f * s * lx));
+                if (ox < 0 || oy < 0 || ox >= w || oy >= h) {
+                    round = false;
+                    break;
+                }
+                round = along[k][static_cast<size_t>(oy) * w + ox] < kBumpMaxCrossShare * b;
+            }
+            if (!round) continue;
+
+            // The whole neighbourhood must be skin (keeps away from eyes, lips, hairline), as for dark spots.
+            const float r = 1.4f * s * f;
+            const float fx = bx0 + (x + 0.5f) * f, fy = by0 + (y + 0.5f) * f;
+            bool skin = true;
+            for (int a = 0; a < 8 && skin; ++a) {
+                const float ang = a * 0.785398f;
+                skin = maskAt(mask, fx + std::cos(ang) * 2.5f * r, fy + std::sin(ang) * 2.5f * r, W, H) >= 0.6f;
+            }
+            if (!skin) continue;
+            out.push_back({fx, fy, -r, z * kBumpScoreScale});
+        }
+    }
+
+    return out;
+}
+
 
 }  // namespace
 
@@ -1063,6 +1300,18 @@ std::vector<Blemish> detectBlemishes(const DecodedImage& img, const SkinMaskView
             spots.push_back({fx, fy, r, z});
         }
     }
+    // Shadowed bumps, unless a dark spot already covers the place.
+    for (const Blemish& b : detectShadowBumps(img, mask, faceDiameter, bx0, by0, f, w, h)) {
+        bool covered = false;
+        for (const Blemish& d : spots) {
+            const float rr = std::abs(d.radius) + std::abs(b.radius);
+            if (!d.isBump() && (d.x - b.x) * (d.x - b.x) + (d.y - b.y) * (d.y - b.y) < rr * rr) {
+                covered = true;
+                break;
+            }
+        }
+        if (!covered) spots.push_back(b);
+    }
     std::sort(spots.begin(), spots.end(), [](const Blemish& a, const Blemish& b) { return a.score > b.score; });
     return spots;
 }
@@ -1085,11 +1334,11 @@ SyncHealResult syncHealing(DecodedImage& img, const std::vector<Blemish>& blemis
     for (const auto& b : blemishes) {
         HealPolyStroke s;
         s.points = {b.x, b.y};
-        s.radius = std::max(3.0f, 2.0f * b.radius);
+        s.radius = std::max(3.0f, 2.0f * std::abs(b.radius));
         s.hasSource = false;
         s.feather = 0.8f;
         s.opacity = 1.0f;
-        s.mode = HealMode::Spot;
+        s.mode = b.isBump() ? HealMode::Relief : HealMode::Spot;
         ops.push_back({std::move(s), hashBlemish(b), -1, true});
     }
 
@@ -1171,7 +1420,7 @@ std::vector<HealPolyStroke> unpackPolyStrokes(const float* data, size_t count) {
         s.feather = std::clamp(data[i + 5], 0.0f, 1.0f);
         s.opacity = std::clamp(data[i + 6], 0.0f, 1.0f);
         const int m = static_cast<int>(std::lround(data[i + 7]));
-        s.mode = (m == 1) ? HealMode::Clone : (m == 2 ? HealMode::Spot : HealMode::Heal);
+        s.mode = m == 1 ? HealMode::Clone : m == 2 ? HealMode::Spot : m == 3 ? HealMode::Relief : HealMode::Heal;
         s.points.assign(data + i + 8, data + i + 8 + static_cast<size_t>(nPts) * 2);
         out.push_back(std::move(s));
         i += 8 + static_cast<size_t>(nPts) * 2;

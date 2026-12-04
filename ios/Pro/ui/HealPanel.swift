@@ -90,6 +90,7 @@ struct HealPanel: View {
                         Text("Heal").tag(HealMode.heal)
                         Text("Clone").tag(HealMode.clone)
                         Text("Spot").tag(HealMode.spot)
+                        Text("Bump").tag(HealMode.relief)
                     }
                     .pickerStyle(.segmented)
                     .neutralSegments()
@@ -245,6 +246,7 @@ struct HealPanel: View {
         case .heal: return "Heal"
         case .clone: return "Clone"
         case .spot: return "Spot"
+        case .relief: return "Bump"
         }
     }
 
@@ -253,6 +255,7 @@ struct HealPanel: View {
         case .heal: return "Seamless Poisson clone: preserves donor texture and shading while matching surrounding tone."
         case .clone: return "Direct feathered copy: exact pixels, zero edge bleed near eyelids, jawlines, or collars."
         case .spot: return "Smooth tone fill + donor micro-texture: ideal for isolated blemishes on even skin."
+        case .relief: return "Flattens a raised bump's highlight and shadow under side light, keeping colour and fine texture."
         }
     }
 

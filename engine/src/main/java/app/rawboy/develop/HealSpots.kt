@@ -16,6 +16,11 @@ enum class HealMode(val key: String, val label: String, val nativeCode: Float) {
     CLONE("clone", "Clone", 1f),
     /** High-pass donor texture + harmonic smooth tone fill: best for isolated blemishes on uniform skin. */
     SPOT("spot", "Spot", 2f),
+    /**
+     * Flattens a raised bump's highlight and shadow (side light), keeping its colour and finest grain; no donor, since
+     * bumps come in patches where the skin next to one is as bumpy. What the web's Find bumps adds.
+     */
+    RELIEF("relief", "Bump", 3f),
     ;
 
     companion object {
