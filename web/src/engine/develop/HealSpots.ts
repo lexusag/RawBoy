@@ -142,49 +142,34 @@ export const healKey = (spots: readonly HealSpot[]): string =>
 /** Bump score Find bumps keeps: Blemish removal's threshold at 100 (scores are local significance, z). */
 export const BUMP_MIN_SCORE = 3;
 
-/** The score a find keeps at [sensitivity] 0..100: Blemish removal's scale (100 = 3, the faintest; 0 = 5). */
-export const findMinScore = (sensitivity: number): number => 5 - (2 * Math.min(100, Math.max(0, sensitivity))) / 100;
-
 /**
- * Heal spots for rawboy::detectBlemishes' finds ((x, y, radius, score) quadruples, a negative radius = a shadowed
- * bump): bumps scoring at least [minScore.bumps] as Bump (relief) spots, dark or red spots scoring at least
- * [minScore.spots] as Spot spots (either absent = none of that kind), in image fractions. Finds within the radius of
- * one of [existing] are skipped, so finding again adds only new ones.
+ * Relief spots for the shadowed bumps among [spots] (rawboy::detectBlemishes' (x, y, radius, score) quadruples, a
+ * negative radius = a bump) scoring at least [minScore], in image fractions; bumps within the radius of one of
+ * [existing] are skipped, so finding bumps again adds only new ones.
  */
-export function foundHealSpots(
+export function bumpHealSpots(
   spots: Float32Array,
   width: number,
   height: number,
   existing: readonly HealSpot[],
-  minScore: { bumps?: number; spots?: number },
+  minScore = BUMP_MIN_SCORE,
 ): HealSpot[] {
   const long = Math.max(width, height);
   const out: HealSpot[] = [];
   const taken = [...existing];
   for (let i = 0; i + 3 < spots.length; i += 4) {
     const r = spots[i + 2];
-    const bump = r < 0;
-    const min = bump ? minScore.bumps : minScore.spots;
-    if (min == null || spots[i + 3] < min) continue;
+    if (r >= 0 || spots[i + 3] < minScore) continue;
     // The same disc rawboy::syncHealing heals a detected blemish with.
-    const radius = clamp(Math.max(3, 2 * Math.abs(r)) / long, HEAL_RADIUS_MIN, HEAL_RADIUS_MAX);
+    const radius = clamp(Math.max(3, 2 * -r) / long, HEAL_RADIUS_MIN, HEAL_RADIUS_MAX);
     const x = spots[i] / width;
     const y = spots[i + 1] / height;
     const near = taken.some((s) => Math.hypot((s.x - x) * width, (s.y - y) * height) < Math.max(s.radius, radius) * long);
     if (near) continue;
-    const spot = newHealSpot(x, y, radius, null, 80, DEFAULT_HEAL_OPACITY, bump ? 'relief' : 'spot');
+    const spot = newHealSpot(x, y, radius, null, 80, DEFAULT_HEAL_OPACITY, 'relief');
     out.push(spot);
     taken.push(spot);
     if (existing.length + out.length >= MAX_HEAL_SPOTS) break;
   }
   return out;
 }
-
-/** Find bumps: [foundHealSpots] for shadowed bumps only. */
-export const bumpHealSpots = (
-  spots: Float32Array,
-  width: number,
-  height: number,
-  existing: readonly HealSpot[],
-  minScore = BUMP_MIN_SCORE,
-): HealSpot[] => foundHealSpots(spots, width, height, existing, { bumps: minScore });

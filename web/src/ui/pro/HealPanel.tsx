@@ -61,10 +61,8 @@ interface Props {
   onRemove: (id: string) => void;
   onClear: () => void;
   onDone: () => void;
-  /** Adds a Bump spot on each shadowed bump found on skin at a sensitivity 0..100; resolves to how many, or null when there's no skin. */
-  onFindBumps: (sensitivity: number) => Promise<number | null>;
-  /** As onFindBumps, for dark or red spots (Spot spots). */
-  onFindSpots: (sensitivity: number) => Promise<number | null>;
+  /** Adds a Bump spot on each shadowed bump found on skin; resolves to how many, or null when there's no skin. */
+  onFindBumps: () => Promise<number | null>;
 }
 
 const MODE_LABELS: Record<HealMode, string> = {
@@ -105,31 +103,26 @@ export function HealPanel({
   onClear,
   onDone,
   onFindBumps,
-  onFindSpots,
 }: Props) {
   const [bumpNote, setBumpNote] = useState<string | null>(null);
-  const [finding, setFinding] = useState<'bumps' | 'spots' | null>(null);
-  const [sensitivity, setSensitivity] = useState(100);
-  const find = (kind: 'bumps' | 'spots') => {
-    setFinding(kind);
+  const [finding, setFinding] = useState(false);
+  const findBumps = () => {
+    setFinding(true);
     setBumpNote(null);
-    (kind === 'bumps' ? onFindBumps : onFindSpots)(sensitivity).then(
+    onFindBumps().then(
       (n) => {
-        setFinding(null);
-        const one = kind === 'bumps' ? 'bump' : 'spot';
+        setFinding(false);
         setBumpNote(
           n == null
             ? 'No skin found on this photo.'
             : n === 0
-              ? kind === 'bumps'
-                ? 'No new bumps found (they need light from one side to cast a shadow).'
-                : 'No new spots found.'
-              : `${n} ${n === 1 ? one : `${one}s`} added.`,
+              ? 'No new bumps found (they need light from one side to cast a shadow).'
+              : `${n} ${n === 1 ? 'bump' : 'bumps'} added.`,
         );
       },
       () => {
-        setFinding(null);
-        setBumpNote(`Finding ${kind} failed.`);
+        setFinding(false);
+        setBumpNote('Finding bumps failed.');
       },
     );
   };
@@ -199,30 +192,13 @@ export function HealPanel({
       <div className="button-row">
         <button
           type="button"
-          disabled={finding != null || full}
-          onClick={() => find('bumps')}
+          disabled={finding || full}
+          onClick={findBumps}
           title="Finds small raised bumps that cast a shadow under side light and adds a Bump spot on each"
         >
-          {finding === 'bumps' ? 'Finding bumps…' : 'Find bumps'}
-        </button>
-        <button
-          type="button"
-          disabled={finding != null || full}
-          onClick={() => find('spots')}
-          title="Finds dark or red spots on the skin and adds a Spot spot on each"
-        >
-          {finding === 'spots' ? 'Finding spots…' : 'Find spots'}
+          {finding ? 'Finding bumps…' : 'Find bumps'}
         </button>
       </div>
-      <ParamSlider
-        label="Find sensitivity"
-        value={sensitivity}
-        min={0}
-        max={100}
-        defaultValue={100}
-        format={(v) => `${Math.round(v)}`}
-        onChange={setSensitivity}
-      />
       {bumpNote && <Note>{bumpNote}</Note>}
 
       {spot && (

@@ -10,10 +10,10 @@ import { MAX_LAYERS, SHAPE_NAMES, newBrushLayer, newLinearLayer, newRadialLayer,
 import { MAX_CENSOR_LAYERS, MAX_CENSOR_POINTS, MAX_CENSOR_STROKES, newCensorLayer, type CensorEffect, type CensorLayer, type CensorStroke } from '../../engine/develop/Censor';
 import { MAX_EFFECTS, newLightEffect, type FxKind, type LightEffect } from '../../engine/develop/LightEffects';
 import { randomFilmLeak, randomFilmRoll, type FilmLeak, type FilmLeakType } from '../../engine/develop/FilmLeaks';
-import { MAX_HEAL_POINTS, MAX_HEAL_SPOTS, findMinScore, foundHealSpots, type HealSpot } from '../../engine/develop/HealSpots';
+import { MAX_HEAL_POINTS, MAX_HEAL_SPOTS, bumpHealSpots, type HealSpot } from '../../engine/develop/HealSpots';
 import { MAX_LEAKS, newLightLeak, type LeakKind, type LightLeak } from '../../engine/develop/LightLeaks';
 import { copiedEdits, copyEdits } from '../common/EditClipboard';
-import { applyPreset, autoFieldsOf, captureLensPreset, capturePreset, decodePresets, encodePresets, findsHeals, putLensPreset, type Preset, type PresetAuto, type PresetGroup } from '../../engine/develop/Presets';
+import { applyPreset, captureLensPreset, capturePreset, decodePresets, encodePresets, putLensPreset, type Preset, type PresetGroup } from '../../engine/develop/Presets';
 import { EXTENSIONS, ExportSettingsStore, baseNameOf, fileName, type ExportSettings } from '../../engine/export/ExportSettings';
 import { FrameColors } from '../../engine/gl/DevelopRenderer';
 import { PhotoSession } from '../../engine/session/PhotoSession';
@@ -447,27 +447,19 @@ export class ProStore {
    * look; the LUT and everything else the user set stay. Faces steer exposure, as in Auto.
    */
   applyAuto = async () => {
-    if (!this.session.state.base || !this.hasImage || this.busy) return;
+    const base = this.session.state.base;
+    if (!base || !this.hasImage || this.busy) return;
     this.set({ autoRunning: true });
     try {
-      const auto = await this.measureAuto();
+      const skin = await this.session.skinMask();
+      const noise = await this.session.measureNoise();
+      const auto = autoBase(base, skin, this.session.iso, this._state.defaults, this.session.cameraMetered, noise);
       this.set({ autoRunning: false });
-      if (!auto) return;
       this.commit(applyAuto(this._state.params, auto), true);
     } catch (e) {
       this.set({ autoRunning: false, message: `Auto failed: ${e instanceof Error ? e.message : String(e)}` });
     }
   };
-
-  /** RawBoy Auto's develop of the open photo (what Auto and presets' Auto parts measure); null without a photo. */
-  private async measureAuto(): Promise<DevelopParams | null> {
-    const base = this.session.state.base;
-    if (!base) return null;
-    const skin = await this.session.skinMask();
-    const noise = await this.session.measureNoise();
-    if (this.session.state.base !== base) return null;
-    return autoBase(base, skin, this.session.iso, this._state.defaults, this.session.cameraMetered, noise);
-  }
 
   rotate = (quarterTurns: number) => {
     const p = this._state.params;
@@ -638,30 +630,16 @@ export class ProStore {
    * Find bumps: detects the shadowed bumps on the photo's skin (small raised spots casting a shadow under side light)
    * and adds a Bump (relief) spot on each as one undo step. Returns how many were added, or null without skin.
    */
-  findBumps = (sensitivity = 100): Promise<number | null> => this.findHeals({ bumps: sensitivity });
-
-  /** Find spots: as findBumps, for dark or red spots (Spot spots). */
-  findSpots = (sensitivity = 100): Promise<number | null> => this.findHeals({ spots: sensitivity });
-
-  private async findHeals(sensitivity: { bumps?: number; spots?: number }): Promise<number | null> {
+  findBumps = async (): Promise<number | null> => {
     this.flushHeal();
-    const added = await this.foundHeals(sensitivity);
-    if (!added) return null;
-    const p = this._state.params;
-    if (added.length) this.commit({ ...p, healSpots: [...p.healSpots, ...added].slice(0, MAX_HEAL_SPOTS) }, true);
-    return added.length;
-  }
-
-  /** New heal spots for what the photo's skin holds at [sensitivity] (see foundHealSpots); null without skin. */
-  private async foundHeals(sensitivity: { bumps?: number; spots?: number }, existing = this._state.params.healSpots): Promise<HealSpot[] | null> {
     const img = this.session.rawImage;
     const spots = await this.session.findBlemishes();
     if (!spots || !img || this.session.rawImage !== img) return null;
-    return foundHealSpots(spots, img.width, img.height, existing, {
-      bumps: sensitivity.bumps != null ? findMinScore(sensitivity.bumps) : undefined,
-      spots: sensitivity.spots != null ? findMinScore(sensitivity.spots) : undefined,
-    });
-  }
+    const p = this._state.params;
+    const added = bumpHealSpots(spots, img.width, img.height, p.healSpots);
+    if (added.length) this.commit({ ...p, healSpots: [...p.healSpots, ...added] }, true);
+    return added.length;
+  };
 
   clearHeal = () => {
     const p = this._state.params;
@@ -832,8 +810,8 @@ export class ProStore {
   }
 
   /** Saves the current edits of groups as a new preset. */
-  savePreset = (name: string, groups: PresetGroup[], auto?: PresetAuto) =>
-    this.setPresets([...this._state.presets, capturePreset(name, this._state.params, groups, this.session.state.lensInfo.lensName, auto)]);
+  savePreset = (name: string, groups: PresetGroup[]) =>
+    this.setPresets([...this._state.presets, capturePreset(name, this._state.params, groups, this.session.state.lensInfo.lensName)]);
 
   /**
    * Saves the Lens tab's settings as the lens preset called name for this photo's lens (replacing the one saved for it
@@ -851,7 +829,7 @@ export class ProStore {
 
   /** Overwrites a preset's values with the current edits (same groups). */
   updatePreset = (id: string) =>
-    this.setPresets(this._state.presets.map((p) => (p.id === id ? { ...capturePreset(p.name, this._state.params, p.groups, p.lens ?? this.session.state.lensInfo.lensName, p.auto), id } : p)));
+    this.setPresets(this._state.presets.map((p) => (p.id === id ? { ...capturePreset(p.name, this._state.params, p.groups, p.lens ?? this.session.state.lensInfo.lensName), id } : p)));
 
   renamePreset = (id: string, name: string) =>
     this.setPresets(this._state.presets.map((p) => (p.id === id ? { ...p, name: name.trim() } : p)));
@@ -864,35 +842,11 @@ export class ProStore {
   };
 
   /** Applies the preset's groups to the current photo; a LUT goes through selectLut (load, error message). */
-  applyPreset = async (preset: Preset) => {
+  applyPreset = (preset: Preset) => {
     this.flushStroke();
     this.flushHeal();
-    const measured = autoFieldsOf(preset);
-    if (!measured.size && !findsHeals(preset)) {
-      this.commit(applyPreset(preset, this._state.params), true);
-      this.set({ message: `Applied ${preset.name}` });
-      return;
-    }
-    // Measured on this photo: the Auto parts' fields from the Auto develop, heal spots from what its skin holds. One
-    // undo step, made once both are in.
-    const base = this.session.state.base;
-    if (!base || this.busy) return;
-    this.set({ autoRunning: true, message: `Applying ${preset.name}…` });
-    try {
-      const auto = measured.size ? await this.measureAuto() : null;
-      const found = findsHeals(preset) ? await this.foundHeals({ bumps: preset.auto?.bumps, spots: preset.auto?.spots }) : null;
-      this.set({ autoRunning: false });
-      if (this.session.state.base !== base) return;
-      const next: Record<string, unknown> = { ...applyPreset(preset, this._state.params) };
-      if (auto) for (const f of measured) next[f] = auto[f];
-      const p = next as unknown as DevelopParams;
-      const healSpots = found?.length ? [...p.healSpots, ...found].slice(0, MAX_HEAL_SPOTS) : p.healSpots;
-      this.commit({ ...p, healSpots }, true);
-      const notes = [measured.size ? 'measured on this photo' : '', found?.length ? `${found.length} heal ${found.length === 1 ? 'spot' : 'spots'} found` : ''].filter(Boolean);
-      this.set({ message: `Applied ${preset.name}${notes.length ? ` (${notes.join(', ')})` : ''}` });
-    } catch (e) {
-      this.set({ autoRunning: false, message: `Applying ${preset.name} failed: ${e instanceof Error ? e.message : String(e)}` });
-    }
+    this.commit(applyPreset(preset, this._state.params), true);
+    this.set({ message: `Applied ${preset.name}` });
   };
 
   async importPresets(file: File) {

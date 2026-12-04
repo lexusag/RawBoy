@@ -1156,8 +1156,9 @@ sealed interface SkinState {
  */
 fun blemishesToHeal(spots: FloatArray, level: Float): FloatArray {
     val minScore = 5f - 2f * level / 100f
-    val count = (0 until spots.size / 4).count { spots[it * 4 + 3] >= minScore }
-    return spots.copyOf(count * 4)
+    // Shadowed bumps (negative radius) are the web's Auto bumps (bumpRemoval), not ported here: leave them out.
+    val keep = (0 until spots.size / 4).filter { spots[it * 4 + 2] >= 0f && spots[it * 4 + 3] >= minScore }
+    return FloatArray(keep.size * 4) { spots[keep[it / 4] * 4 + it % 4] }
 }
 
 data class BlemishState(

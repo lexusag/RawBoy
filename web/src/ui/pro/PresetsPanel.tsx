@@ -1,13 +1,12 @@
 import { useEffect, useState } from 'react';
-import { AUTO_PARTS, DEFAULT_PRESET_GROUPS, PRESET_GROUPS, presetSections, type AutoPart, type Preset, type PresetAuto, type PresetGroup } from '../../engine/develop/Presets';
-import { ParamSlider } from '../common/ParamSlider';
+import { DEFAULT_PRESET_GROUPS, PRESET_GROUPS, presetSections, type Preset, type PresetGroup } from '../../engine/develop/Presets';
 import { pickFiles } from '../common/files';
 import { Note, SectionLabel } from './Controls';
 
 /** What the Presets panel can do (port of app-pro's PresetActions). */
 export interface PresetActions {
   apply: (p: Preset) => void;
-  save: (name: string, groups: PresetGroup[], auto?: PresetAuto) => void;
+  save: (name: string, groups: PresetGroup[]) => void;
   update: (p: Preset) => void;
   rename: (p: Preset, name: string) => void;
   delete: (p: Preset) => void;
@@ -16,24 +15,7 @@ export interface PresetActions {
   import: (file: File) => void;
 }
 
-/** The preset's groups, "(auto)" after measured ones, then its finds: "Light (auto) · LUT · Finds bumps". */
-export const groupSummary = (p: Preset) =>
-  [
-    ...PRESET_GROUPS.filter((g) => p.groups.includes(g.key)).map((g) =>
-      p.auto?.parts.includes(g.key as AutoPart) ? `${g.label} (auto)` : g.label,
-    ),
-    ...(p.auto?.bumps != null || p.auto?.spots != null
-      ? [`Finds ${[p.auto?.bumps != null ? 'bumps' : '', p.auto?.spots != null ? 'spots' : ''].filter(Boolean).join(' and ')}`]
-      : []),
-  ].join(' · ');
-
-const AUTO_KEYS: readonly PresetGroup[] = AUTO_PARTS.map((a) => a.key);
-const AUTO_HINTS: Record<AutoPart, string> = {
-  light: 'Exposure, contrast, highlights, shadows, whites and blacks measured on each photo, as the Auto button does',
-  whiteBalance: 'Temperature and tint measured on each photo',
-  color: 'Saturation measured on each photo (the primaries stay as saved)',
-  denoise: 'Denoise, colour denoise and sharpening measured on each photo’s noise',
-};
+export const groupSummary = (p: Preset) => PRESET_GROUPS.filter((g) => p.groups.includes(g.key)).map((g) => g.label).join(' · ');
 
 /**
  * Opened from the top bar in place of the slider tabs: saved presets (click to apply, menu to update, rename, export
@@ -226,9 +208,9 @@ export function PresetsPanel({ presets, actions, onDone, hasStrokes = false, has
           withGroups
           hasStrokes={hasStrokes}
           onDismiss={() => setSaving(false)}
-          onConfirm={(name, groups, auto) => {
+          onConfirm={(name, groups) => {
             setSaving(false);
-            actions.save(name, groups, auto);
+            actions.save(name, groups);
           }}
         />
       )}
@@ -256,23 +238,13 @@ function PresetDialog({ title, confirm, initialName, withGroups, hasStrokes = fa
   withGroups: boolean;
   hasStrokes?: boolean;
   onDismiss: () => void;
-  onConfirm: (name: string, groups: PresetGroup[], auto?: PresetAuto) => void;
+  onConfirm: (name: string, groups: PresetGroup[]) => void;
 }) {
   const [name, setName] = useState(initialName);
   const [groups, setGroups] = useState<PresetGroup[]>([...DEFAULT_PRESET_GROUPS]);
-  const [autoParts, setAutoParts] = useState<AutoPart[]>([]);
-  const [bumps, setBumps] = useState<number | null>(null);
-  const [spots, setSpots] = useState<number | null>(null);
-  const finds = bumps != null || spots != null;
-  const valid = name.trim() !== '' && (!withGroups || groups.length > 0 || finds);
+  const valid = name.trim() !== '' && (!withGroups || groups.length > 0);
   const allGroups = groups.length === PRESET_GROUPS.length;
-  const submit = () => {
-    if (!valid) return;
-    const parts = autoParts.filter((k) => groups.includes(k));
-    const auto: PresetAuto | undefined =
-      parts.length || finds ? { parts, ...(bumps != null ? { bumps } : {}), ...(spots != null ? { spots } : {}) } : undefined;
-    onConfirm(name, groups, auto);
-  };
+  const submit = () => valid && onConfirm(name, groups);
   return (
     <div className="dialog-backdrop" onClick={onDismiss}>
       <div className="dialog" onClick={(e) => e.stopPropagation()} role="dialog" aria-label={title}>
@@ -290,47 +262,15 @@ function PresetDialog({ title, confirm, initialName, withGroups, hasStrokes = fa
               </button>
             </div>
             {PRESET_GROUPS.map((g) => (
-              <div key={g.key} className="preset-include">
-                <label className="preset-group">
-                  <input
-                    type="checkbox"
-                    checked={groups.includes(g.key)}
-                    onChange={(e) => setGroups(e.target.checked ? [...groups, g.key] : groups.filter((k) => k !== g.key))}
-                  />
-                  {g.label}
-                </label>
-                {AUTO_KEYS.includes(g.key) && groups.includes(g.key) && (
-                  <label className="preset-group" title={AUTO_HINTS[g.key as AutoPart]}>
-                    <input
-                      type="checkbox"
-                      checked={autoParts.includes(g.key as AutoPart)}
-                      onChange={(e) =>
-                        setAutoParts(e.target.checked ? [...autoParts, g.key as AutoPart] : autoParts.filter((k) => k !== g.key))
-                      }
-                    />
-                    Auto
-                  </label>
-                )}
-              </div>
+              <label key={g.key} className="preset-group">
+                <input
+                  type="checkbox"
+                  checked={groups.includes(g.key)}
+                  onChange={(e) => setGroups(e.target.checked ? [...groups, g.key] : groups.filter((k) => k !== g.key))}
+                />
+                {g.label}
+              </label>
             ))}
-            {autoParts.some((k) => groups.includes(k)) && <small>Auto: measured on each photo the preset is applied to, as the Auto button does.</small>}
-            <div className="preset-include">
-              <span>Find on each photo</span>
-            </div>
-            <label className="preset-group" title="Adds a Bump heal spot on each shadowed skin bump">
-              <input type="checkbox" checked={bumps != null} onChange={(e) => setBumps(e.target.checked ? 100 : null)} />
-              Bumps (shadowed skin bumps)
-            </label>
-            {bumps != null && (
-              <ParamSlider label="Bump sensitivity" value={bumps} min={0} max={100} defaultValue={100} format={(v) => `${Math.round(v)}`} onChange={setBumps} />
-            )}
-            <label className="preset-group" title="Adds a Spot heal spot on each dark or red spot on the skin">
-              <input type="checkbox" checked={spots != null} onChange={(e) => setSpots(e.target.checked ? 100 : null)} />
-              Spots (dark or red blemishes)
-            </label>
-            {spots != null && (
-              <ParamSlider label="Spot sensitivity" value={spots} min={0} max={100} defaultValue={100} format={(v) => `${Math.round(v)}`} onChange={setSpots} />
-            )}
             {hasStrokes && groups.includes('masks') && <small>Brush strokes aren’t saved in presets: they belong to this photo.</small>}
           </div>
         )}

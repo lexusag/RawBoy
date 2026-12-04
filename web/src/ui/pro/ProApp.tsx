@@ -1187,7 +1187,6 @@ export function ProApp({ store, backToAuto, onSendToAuto }: { store: ProStore; b
                 }}
                 onDone={() => setHealMode(false)}
                 onFindBumps={store.findBumps}
-                onFindSpots={store.findSpots}
               />
             ) : censorMode ? (
               <CensorPanel

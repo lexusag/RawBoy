@@ -80,7 +80,9 @@ export const anamorphicBarOf = (c: AnamorphicColor): Float32Array => new Float32
  * - bloom: 0..100 diffusion-filter glow, 0 = off
  * - anamorphic: 0..100 horizontal anamorphic lens flare, 0 = off; anamorphicColor: 'neutral' | 'blue' | 'golden' | 'magenta'; anamorphicGhosts: faint oval ghosts of the lights
  * - skinRetouch: 0..100 smoothing of skin (found by a segmentation model), 0 = off
- * - blemishRemoval: 0..100 automatic spot healing on skin; higher heals fainter spots, 0 = off
+ * - blemishRemoval: 0..100 automatic healing of dark or red spots on skin; higher heals fainter spots, 0 = off
+ * - bumpRemoval: 0..100 automatic flattening of shadowed skin bumps (side light; Bump heal mode); higher heals fainter
+ *   bumps, 0 = off. Both are found on each photo, so a preset (Healing group) or carry-over repeats them on a series
  * - portraitRetouch: 0..100 natural portrait retouch (spots, under-eyes, lines, evening; PortraitRetouch), 0 = off,
  *   40 = about Reblum's Natural preset at 40
  * - lut: LutEntry id or null for "No LUT"; lutAmount: 0..100 strength
@@ -169,6 +171,7 @@ export interface DevelopParams {
   depthEdge: number;
   skinRetouch: number;
   blemishRemoval: number;
+  bumpRemoval: number;
   portraitRetouch: number;
   retouchBlemishes: number;
   retouchSkinEven: number;
@@ -272,6 +275,7 @@ export const DEFAULT_PARAMS: Readonly<DevelopParams> = Object.freeze({
   depthEdge: 30,
   skinRetouch: 0,
   blemishRemoval: 0,
+  bumpRemoval: 0,
   portraitRetouch: 0,
   retouchBlemishes: 0,
   retouchSkinEven: 0,
