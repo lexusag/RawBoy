@@ -58,6 +58,7 @@ fun CaptureScreen(
     onSelectLens: (RawVideoCameraController.RawLens) -> Unit,
     onSelectCrop: (RbrawFormat.CropPreset) -> Unit,
     onToggleLossless: () -> Unit,
+    onToggleMotionData: () -> Unit,
     onSelectMonitorMode: (MonitorMode) -> Unit,
     onCycleMonitorMode: () -> Unit,
     onSelectShutter: (RbrawFormat.ShutterPreset) -> Unit,
@@ -236,6 +237,12 @@ fun CaptureScreen(
                         selected = state.losslessCompression,
                         enabled = !state.recording,
                         onClick = onToggleLossless,
+                    )
+                    CompactChip(
+                        label = "GYRO",
+                        selected = state.motionData,
+                        enabled = !state.recording,
+                        onClick = onToggleMotionData,
                     )
                     CompactChip(
                         label = state.monitorMode.chipLabel,
