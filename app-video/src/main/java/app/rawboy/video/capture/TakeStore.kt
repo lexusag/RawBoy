@@ -8,7 +8,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/** Summary of a recorded take stored under `getExternalFilesDir("takes")/<id>/`. */
+/** Summary of a recorded take stored under direct `/data` (`filesDir/takes/<id>/`) or legacy external takes. */
 data class TakeSummary(
     val id: String,
     val dir: File,
@@ -30,10 +30,22 @@ data class TakeSummary(
     val audioSource: String,
 )
 
-/** Manages take folders, `take.json` metadata manifests, and free-space queries. */
+/**
+ * Manages take folders, `take.json` metadata manifests, and free-space queries.
+ *
+ * Writes new takes into [takesRoot] (`context.filesDir/takes`, direct F2FS/ext4 on `/data`) instead of
+ * `getExternalFilesDir()` (`/sdcard/Android/data/...`), which routes through Android's userspace FUSE
+ * daemon and caps sequential writes on Pixel 9 Pro at ~125 MB/s. Existing takes on external storage are
+ * still discovered and playable via [listTakes].
+ */
 class TakeStore(private val context: Context) {
+    /** Direct `/data` takes root (bypasses Android FUSE for full UFS 3.1 sequential write speed). */
     val takesRoot: File
-        get() = (context.getExternalFilesDir("takes") ?: File(context.filesDir, "takes")).apply { mkdirs() }
+        get() = File(context.filesDir, "takes").apply { mkdirs() }
+
+    /** Legacy external (FUSE) takes root — scanned for earlier takes and used for A/B speed benchmarking. */
+    val externalTakesRoot: File?
+        get() = context.getExternalFilesDir("takes")?.apply { mkdirs() }
 
     fun createTakeDir(): File {
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
@@ -71,7 +83,8 @@ class TakeStore(private val context: Context) {
     }
 
     fun listTakes(): List<TakeSummary> {
-        val dirs = takesRoot.listFiles()?.filter { it.isDirectory } ?: return emptyList()
+        val roots = listOfNotNull(takesRoot, externalTakesRoot).distinctBy { it.absolutePath }
+        val dirs = roots.flatMap { root -> root.listFiles()?.filter { it.isDirectory }.orEmpty() }
         return dirs.mapNotNull { dir ->
             val rbraw = File(dir, "take.rbraw")
             if (!rbraw.exists() || rbraw.length() < 4096) return@mapNotNull null
@@ -102,7 +115,6 @@ class TakeStore(private val context: Context) {
                     )
                 }.getOrNull()
             } else {
-                // Recovered take without take.json (e.g. process killed mid-recording)
                 TakeSummary(
                     id = dir.name,
                     dir = dir,

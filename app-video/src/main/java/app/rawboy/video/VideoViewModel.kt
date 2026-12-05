@@ -51,6 +51,7 @@ data class VideoUiState(
     val lenses: List<RawVideoCameraController.RawLens> = emptyList(),
     val activeLens: RawVideoCameraController.RawLens? = null,
     val cropPreset: RbrawFormat.CropPreset = RbrawFormat.CropPreset.UHD_4K_16_9,
+    val losslessCompression: Boolean = true,
     val exposure: RawVideoCameraController.ExposureControl = RawVideoCameraController.ExposureControl(),
     val telemetry: RawVideoCameraController.LiveTelemetry = RawVideoCameraController.LiveTelemetry(),
     val viewfinderFrame: ViewfinderRenderer.Frame? = null,
@@ -69,7 +70,7 @@ data class VideoUiState(
     val thermalLevel: ThermalMonitor.Level = ThermalMonitor.Level.COOL,
     val availableBytes: Long = 0L,
     val remainingSec: Long = 0L,
-    val estimatedMBps: Double = 249.0,
+    val estimatedMBps: Double = 132.0,
     val takes: List<TakeSummary> = emptyList(),
     // Playback state
     val playerTake: TakeSummary? = null,
@@ -84,6 +85,7 @@ data class VideoUiState(
     val diagnosticsText: String = "",
     val benchmarkRunning: Boolean = false,
     val benchmarkMBps: Double? = null,
+    val fuseBenchmarkMBps: Double? = null,
     val toastMessage: String? = null,
 )
 
@@ -113,9 +115,17 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
 
     private var clipPlayer: RawClipPlayer? = null
 
+    @Volatile
+    private var lastAppliedBoostEv: Float = 0f
+
     init {
         camera.onTelemetry = { tel ->
             _ui.update { it.copy(telemetry = tel) }
+            val boostEv = boostToEv(tel.postRawBoost)
+            if (kotlin.math.abs(boostEv - lastAppliedBoostEv) >= 0.08f && _ui.value.screen == AppScreen.CAPTURE) {
+                lastAppliedBoostEv = boostEv
+                rebuildShaderParams()
+            }
         }
         camera.onViewfinderFrame = { frame ->
             _ui.update { it.copy(viewfinderFrame = frame) }
@@ -177,6 +187,15 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
         _ui.update { it.copy(cropPreset = preset) }
         refreshStorageEstimate()
     }
+
+    fun toggleLossless() {
+        if (_ui.value.recording) return
+        _ui.update { it.copy(losslessCompression = !it.losslessCompression) }
+        refreshStorageEstimate()
+    }
+
+    private fun activePixelFormat(): Int =
+        if (_ui.value.losslessCompression) RawVideoNative.PIXEL_LOSSLESS10 else RawVideoNative.PIXEL_PACKED10
 
     fun selectShutter(preset: RbrawFormat.ShutterPreset) {
         val cur = _ui.value.exposure
@@ -283,7 +302,8 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
             }
         }
 
-        val hdr = camera.startRecording(rbraw, audioSr, audioCh)
+        val pxFmt = activePixelFormat()
+        val hdr = camera.startRecording(rbraw, audioSr, audioCh, pxFmt)
         if (hdr == null) {
             audioRec?.stop()
             dir.deleteRecursively()
@@ -303,6 +323,7 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
                 recordingElapsedSec = 0L,
                 writerStats = RbrawWriterStats(ringCapacity = RbrawFormat.recommendedRingCapacity(
                     RbrawFormat.computeCrop(hdr.sensorWidth, hdr.sensorHeight, it.cropPreset),
+                    pxFmt,
                 )),
                 audioActiveSource = audioSrc,
             )
@@ -320,6 +341,7 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
                     RbrawFormat.estimatedRemainingSeconds(
                         free,
                         RbrawFormat.computeCrop(lens.rawSize.width, lens.rawSize.height, _ui.value.cropPreset),
+                        pixelFormat = pxFmt,
                     )
                 } else 0L
 
@@ -427,6 +449,13 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
                     rawFrames = playerRawFrames,
                     onProgress = { idx, meta ->
                         _ui.update { it.copy(playerFrameIndex = idx, playerFrameMeta = meta) }
+                        if (meta != null) {
+                            val boostEv = boostToEv(meta.postRawBoost)
+                            if (kotlin.math.abs(boostEv - lastAppliedBoostEv) >= 0.08f) {
+                                lastAppliedBoostEv = boostEv
+                                rebuildShaderParams()
+                            }
+                        }
                     },
                     onPlayingChanged = { isPlaying ->
                         _ui.update { it.copy(playerPlaying = isPlaying) }
@@ -526,7 +555,7 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
     // --- Diagnostics & Phase 0 Storage Benchmark ---
 
     fun openDiagnostics() {
-        val text = camera.buildDiagnosticsReport(_ui.value.benchmarkMBps)
+        val text = camera.buildDiagnosticsReport(_ui.value.benchmarkMBps, _ui.value.fuseBenchmarkMBps)
         _ui.update { it.copy(showDiagnostics = true, diagnosticsText = text) }
     }
 
@@ -538,14 +567,21 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
         if (_ui.value.benchmarkRunning) return
         _ui.update { it.copy(benchmarkRunning = true) }
         viewModelScope.launch(Dispatchers.IO) {
-            val tmp = File(takeStore.takesRoot, ".bench_256mb.tmp")
-            val mbps = runCatching { RawVideoNative.benchmarkWrite(tmp.absolutePath, 256) }.getOrDefault(-1.0)
-            val report = camera.buildDiagnosticsReport(mbps.takeIf { it > 0.0 })
+            val directTmp = File(takeStore.takesRoot, ".bench_256mb.tmp")
+            val directMbps = runCatching { RawVideoNative.benchmarkWrite(directTmp.absolutePath, 256) }
+                .getOrDefault(-1.0).takeIf { it > 0.0 }
+            val fuseMbps = takeStore.externalTakesRoot?.let { ext ->
+                val fuseTmp = File(ext, ".bench_128mb.tmp")
+                runCatching { RawVideoNative.benchmarkWrite(fuseTmp.absolutePath, 128) }
+                    .getOrDefault(-1.0).takeIf { it > 0.0 }
+            }
+            val report = camera.buildDiagnosticsReport(directMbps, fuseMbps)
             withContext(Dispatchers.Main) {
                 _ui.update {
                     it.copy(
                         benchmarkRunning = false,
-                        benchmarkMBps = mbps.takeIf { v -> v > 0.0 },
+                        benchmarkMBps = directMbps,
+                        fuseBenchmarkMBps = fuseMbps,
                         diagnosticsText = report,
                     )
                 }
@@ -557,7 +593,9 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
         return runCatching {
             val dir = File(app.cacheDir, "reports").apply { mkdirs() }
             val file = File(dir, "rawboy-video-diagnostics.txt")
-            file.writeText(_ui.value.diagnosticsText.ifBlank { camera.buildDiagnosticsReport(_ui.value.benchmarkMBps) })
+            file.writeText(_ui.value.diagnosticsText.ifBlank {
+                camera.buildDiagnosticsReport(_ui.value.benchmarkMBps, _ui.value.fuseBenchmarkMBps)
+            })
             val uri: Uri = FileProvider.getUriForFile(app, "${app.packageName}.files", file)
             Intent(Intent.ACTION_SEND).apply {
                 type = "text/plain"
@@ -586,6 +624,7 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
     private fun refreshStorageEstimate() {
         val free = takeStore.availableBytes()
         val lens = _ui.value.activeLens
+        val pxFmt = activePixelFormat()
         val crop = if (lens != null) {
             RbrawFormat.computeCrop(lens.rawSize.width, lens.rawSize.height, _ui.value.cropPreset)
         } else {
@@ -594,8 +633,8 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
         _ui.update {
             it.copy(
                 availableBytes = free,
-                estimatedMBps = RbrawFormat.estimatedMBps(crop),
-                remainingSec = RbrawFormat.estimatedRemainingSeconds(free, crop),
+                estimatedMBps = RbrawFormat.estimatedMBps(crop, pixelFormat = pxFmt),
+                remainingSec = RbrawFormat.estimatedRemainingSeconds(free, crop, pixelFormat = pxFmt),
             )
         }
     }
@@ -613,10 +652,16 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
                     runCatching { FilmStocks.load(app, stock) }.getOrNull()?.also { filmCache[id] = it }
                 }
             }
+            val boost = if (state.screen == AppScreen.PLAYER) {
+                state.playerFrameMeta?.postRawBoost ?: 100
+            } else {
+                state.telemetry.postRawBoost
+            }
+            val boostEv = boostToEv(boost)
             val baseTemp = 5500f
             val asShot = DevelopParams(temperature = baseTemp, tint = 0f)
             val p = DevelopParams(
-                exposure = state.monitorExposureEv,
+                exposure = (state.monitorExposureEv + boostEv).coerceIn(-5f, 5f),
                 temperature = (baseTemp + state.monitorWarmth * 45f).coerceIn(2000f, 12000f),
                 tint = 0f,
                 contrast = if (filmData == null) 12f else 0f,
@@ -641,6 +686,11 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
             )
             _ui.update { it.copy(shaderParams = shaderParams) }
         }
+    }
+
+    private fun boostToEv(postRawBoost: Int): Float {
+        val ratio = (postRawBoost / 100f).coerceIn(1f, 8f)
+        return (kotlin.math.ln(ratio.toDouble()) / kotlin.math.ln(2.0)).toFloat()
     }
 
     override fun onCleared() {

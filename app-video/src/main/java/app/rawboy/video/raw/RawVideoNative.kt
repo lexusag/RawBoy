@@ -13,6 +13,7 @@ object RawVideoNative {
 
     const val PIXEL_PACKED10 = 1
     const val PIXEL_RAW16 = 2
+    const val PIXEL_LOSSLESS10 = 3
 
     const val FLAG_AE_LOCKED = 1 shl 0
     const val FLAG_MANUAL_EXPOSURE = 1 shl 1

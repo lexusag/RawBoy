@@ -86,7 +86,7 @@ static void testWriteReadAndCrashRecovery() {
     std::vector<float> shading2(4 * 3 * 4, 1.75f);
 
     {
-        RawVideoWriter writer(fd, hdr, 8, 3);
+        RawVideoWriter writer(fd, hdr, NUM_FRAMES, 3);
         assert(writer.isOpen());
 
         for (int f = 0; f < NUM_FRAMES; ++f) {
@@ -192,10 +192,119 @@ static void testPack4kSpeed() {
               << " MB)\n";
 }
 
+static void testLossless10RoundtripAndBench() {
+    constexpr uint32_t W = 3840;
+    constexpr uint32_t H = 2160;
+    const uint32_t rawRowBytes = packedRowBytes(W, PIXEL_PACKED10);
+
+    // Test 1: edge cases (extremes, alternating 0/1023, smooth ramps, pure random fallback)
+    std::vector<uint16_t> edgeRow(W);
+    std::vector<uint8_t> encRow(rawRowBytes);
+    std::vector<uint16_t> decRow(W);
+    for (int pattern = 0; pattern < 4; ++pattern) {
+        uint32_t rng = 0xCAFEBABEu + pattern * 1337u;
+        for (uint32_t x = 0; x < W; ++x) {
+            if (pattern == 0) edgeRow[x] = (x & 2) ? 1023u : 0u;  // worst-case alternating +/-1023 spikes
+            else if (pattern == 1) edgeRow[x] = static_cast<uint16_t>((x / 4) % 1024);  // smooth Bayer ramp
+            else if (pattern == 2) {
+                rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5;
+                edgeRow[x] = static_cast<uint16_t>(rng & 1023u);  // pure incompressible white noise -> RAW fallback
+            } else {
+                // Realistic 10-bit Bayer scene: distinct R/G levels + gentle gradient + ~4 DN sensor noise + speculars
+                rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5;
+                int base = (x & 1) ? 320 : 180;
+                int grad = static_cast<int>((x * 200u) / W);
+                int noise = static_cast<int>(rng % 9u) - 4;
+                int val = (x % 500 == 0) ? 1023 : std::clamp(base + grad + noise, 64, 1023);
+                edgeRow[x] = static_cast<uint16_t>(val);
+            }
+        }
+        uint32_t desc = encodeLossless10Row(edgeRow.data(), encRow.data(), W);
+        assert(decodeLossless10Row(encRow.data(), desc, decRow.data(), W));
+        for (uint32_t x = 0; x < W; ++x) {
+            if (edgeRow[x] != decRow[x]) {
+                std::cerr << "Lossless mismatch pattern=" << pattern << " x=" << x
+                          << " exp=" << edgeRow[x] << " got=" << decRow[x] << "\n";
+                std::exit(1);
+            }
+        }
+        if (pattern == 2) {
+            assert((desc & ROW_FLAG_RAW_PACKED10) != 0u);  // pure noise falls back cleanly
+        }
+    }
+
+    // Test 2: Full 4K 16:9 writer + reader roundtrip & throughput/ratio benchmark on realistic noisy Bayer frame
+    std::vector<uint16_t> frame(static_cast<size_t>(W) * H);
+    uint32_t rng = 0x12345678u;
+    for (uint32_t y = 0; y < H; ++y) {
+        uint16_t* row = frame.data() + static_cast<size_t>(y) * W;
+        const int rowGrad = static_cast<int>((y * 160u) / H);
+        for (uint32_t x = 0; x < W; ++x) {
+            rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5;
+            const int chBase = ((y & 1) ? 260 : 160) + ((x & 1) ? 90 : 0);
+            const int noise = static_cast<int>(rng % 11u) - 5;  // +/- 5 DN read+shot noise
+            row[x] = static_cast<uint16_t>(std::clamp(chBase + rowGrad + static_cast<int>((x * 120u) / W) + noise, 64, 1023));
+        }
+    }
+
+    const std::string path = "/tmp/test_rbraw_lossless10.rbraw";
+    ::unlink(path.c_str());
+    int fd = ::open(path.c_str(), O_CREAT | O_TRUNC | O_RDWR, 0644);
+    assert(fd >= 0);
+
+    RbrawFileHeader hdr{};
+    hdr.sensorWidth = W; hdr.sensorHeight = H;
+    hdr.cropX = 0; hdr.cropY = 0; hdr.cropWidth = W; hdr.cropHeight = H;
+    hdr.cfaPattern = 0;
+    hdr.pixelFormat = PIXEL_LOSSLESS10;
+    hdr.whiteLevel = 1023;
+    hdr.sensorOrientation = 90;
+    hdr.targetFpsNum = 24; hdr.targetFpsDen = 1;
+
+    double encMs = 0.0;
+    uint64_t compBytes = 0;
+    {
+        RawVideoWriter writer(fd, hdr, 6, 4);
+        assert(writer.isOpen());
+        FrameMetadata m{};
+        m.timestampNs = 1000000000LL;
+        m.exposureTimeNs = 20833333LL;
+        m.iso = 200;
+        assert(writer.submitFrame(reinterpret_cast<const uint8_t*>(frame.data()), W, H, W * 2, m));
+        WriterStats st = writer.finish(0);
+        assert(!st.ioError && st.framesWritten == 1);
+        encMs = st.lastPackMs;
+        compBytes = st.bytesWritten;
+    }
+
+    {
+        RawVideoReader reader;
+        assert(reader.openPath(path));
+        assert(reader.frameCount() == 1);
+        std::vector<uint16_t> out(static_cast<size_t>(W) * H);
+        DecodedFrameMeta dm{};
+        const auto t0 = std::chrono::steady_clock::now();
+        assert(reader.readFrameUnpacked(0, out.data(), dm));
+        const auto t1 = std::chrono::steady_clock::now();
+        const double decMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
+        assert(out == frame);
+
+        const double packedMB = (static_cast<double>(W) * H * 1.25) / (1024.0 * 1024.0);
+        const double lossMB = static_cast<double>(dm.header.payloadSize) / (1024.0 * 1024.0);
+        std::cout << "[BENCH] 4K LOSSLESS10: " << lossMB << " MB vs " << packedMB << " MB ("
+                  << (packedMB / lossMB) << "x, ~" << (lossMB * 24.0) << " MB/s @ 24fps), 4-thread enc="
+                  << encMs << " ms, 1-thread dec=" << decMs << " ms\n";
+        (void)compBytes;
+    }
+    ::unlink(path.c_str());
+    std::cout << "[PASS] testLossless10RoundtripAndBench\n";
+}
+
 int main() {
     testPackUnpackRoundtrip();
     testWriteReadAndCrashRecovery();
     testPack4kSpeed();
+    testLossless10RoundtripAndBench();
     std::cout << "All rbraw native tests passed.\n";
     return 0;
 }

@@ -33,8 +33,10 @@ class RbrawMathTest {
         assertEquals(120, crop.x)
         assertEquals(456, crop.y)
         assertEquals(10_368_000L, crop.packed10FrameBytes)
-        val mbps = RbrawFormat.estimatedMBps(crop, fps = 24, pixelFormat = RawVideoNative.PIXEL_PACKED10)
-        assertTrue("4K 24fps PACKED10 should be ~237-245 MiB/s, got $mbps", mbps in 235.0..248.0)
+        val mbpsPacked = RbrawFormat.estimatedMBps(crop, fps = 24, pixelFormat = RawVideoNative.PIXEL_PACKED10)
+        assertTrue("4K 24fps PACKED10 should be ~237-248 MiB/s, got $mbpsPacked", mbpsPacked in 235.0..248.0)
+        val mbpsLossless = RbrawFormat.estimatedMBps(crop, fps = 24, pixelFormat = RawVideoNative.PIXEL_LOSSLESS10)
+        assertTrue("4K 24fps LOSSLESS10 should be ~125-140 MiB/s, got $mbpsLossless", mbpsLossless in 125.0..140.0)
     }
 
     @Test

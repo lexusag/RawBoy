@@ -84,6 +84,7 @@ jobs:
       pro: ${{ steps.check.outputs.pro }}
       auto: ${{ steps.check.outputs.auto }}
       camera: ${{ steps.check.outputs.camera }}
+      video: ${{ steps.check.outputs.video }}
     env:
       TAG: ${{ inputs.tag }}
       FORCE: ${{ inputs.force_apks }}
@@ -101,20 +102,20 @@ jobs:
       - name: Check for app changes
         id: check
         run: |
-          out() {  # out <pro> <auto> <camera>: which apps to build
-            echo "pro=$1" >> "$GITHUB_OUTPUT"; echo "auto=$2" >> "$GITHUB_OUTPUT"; echo "camera=$3" >> "$GITHUB_OUTPUT"
-            [ "$1$2$3" = falsefalsefalse ] && echo "build=false" >> "$GITHUB_OUTPUT" || echo "build=true" >> "$GITHUB_OUTPUT"
+          out() {  # out <pro> <auto> <camera> <video>: which apps to build
+            echo "pro=$1" >> "$GITHUB_OUTPUT"; echo "auto=$2" >> "$GITHUB_OUTPUT"; echo "camera=$3" >> "$GITHUB_OUTPUT"; echo "video=$4" >> "$GITHUB_OUTPUT"
+            [ "$1$2$3$4" = falsefalsefalsefalse ] && echo "build=false" >> "$GITHUB_OUTPUT" || echo "build=true" >> "$GITHUB_OUTPUT"
           }
-          [ "$FORCE" = true ] && { echo "Forced build"; out true true true; exit 0; }
+          [ "$FORCE" = true ] && { echo "Forced build"; out true true true true; exit 0; }
           base=
           for t in $(gh release list --exclude-drafts --limit 50 --json tagName -q '.[].tagName'); do
             [ "$t" = "$TAG" ] && continue
             n=$(gh release view "$t" --json assets -q '[.assets[].name | select(endswith(".apk"))] | length')
             [ "$n" -gt 0 ] && { base=$t; break; }
           done
-          [ -n "$base" ] || { echo "No earlier release with APKs"; out true true true; exit 0; }
+          [ -n "$base" ] || { echo "No earlier release with APKs"; out true true true true; exit 0; }
           echo "base=$base" >> "$GITHUB_OUTPUT"
-          git fetch --quiet --depth 1 origin tag "$base" || { echo "Tag $base not found"; out true true true; exit 0; }
+          git fetch --quiet --depth 1 origin tag "$base" || { echo "Tag $base not found"; out true true true true; exit 0; }
           assets=$(gh release view "$base" --json assets -q '.assets[].name')
           shared=$(git diff --name-only "$base" HEAD -- . $NOT_APP_PATHS)
           [ -n "$shared" ] && echo "Shared changes since $base (every app rebuilds):" && echo "$shared"
@@ -128,11 +129,12 @@ jobs:
           decide pro app-pro RawBoy
           decide auto app-auto RawBoy-Auto
           decide camera app-camera RawBoy-Camera
-          out $pro $auto $camera
+          decide video app-video RawBoy-Video
+          out $pro $auto $camera $video
           {
             echo "### APKs for $TAG (compared with ${base:-no earlier release})"
             echo "| App | Action |"; echo "|---|---|"
-            for a in "Pro:$pro" "Auto:$auto" "Camera:$camera"; do
+            for a in "Pro:$pro" "Auto:$auto" "Camera:$camera" "Video:$video"; do
               [ "${a#*:}" = true ] && echo "| ${a%%:*} | build |" || echo "| ${a%%:*} | reuse from $base |"
             done
             echo; echo "The \`apks\` job builds the apps marked build; \`apks-reuse\` copies the others. Both run when the release is mixed."
@@ -142,7 +144,7 @@ jobs:
   apks-reuse:
     name: "Reuse APKs from ${{ needs.apk-changes.outputs.base }} (unchanged apps only)"
     needs: apk-changes
-    if: needs.apk-changes.outputs.pro == 'false' || needs.apk-changes.outputs.auto == 'false' || needs.apk-changes.outputs.camera == 'false'
+    if: needs.apk-changes.outputs.pro == 'false' || needs.apk-changes.outputs.auto == 'false' || needs.apk-changes.outputs.camera == 'false' || needs.apk-changes.outputs.video == 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
@@ -151,6 +153,7 @@ jobs:
       PRO: ${{ needs.apk-changes.outputs.pro }}
       AUTO: ${{ needs.apk-changes.outputs.auto }}
       CAMERA: ${{ needs.apk-changes.outputs.camera }}
+      VIDEO: ${{ needs.apk-changes.outputs.video }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - name: Copy APKs from ${{ needs.apk-changes.outputs.base }}
@@ -166,10 +169,11 @@ jobs:
           reuse "$PRO" RawBoy
           reuse "$AUTO" RawBoy-Auto
           reuse "$CAMERA" RawBoy-Camera
+          reuse "$VIDEO" RawBoy-Video
           ls dist 2>/dev/null && gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" dist/*.apk || true
 
   apks:
-    name: "Build APKs (changed apps only: Pro ${{ needs.apk-changes.outputs.pro }}, Auto ${{ needs.apk-changes.outputs.auto }}, Camera ${{ needs.apk-changes.outputs.camera }})"
+    name: "Build APKs (changed apps only: Pro ${{ needs.apk-changes.outputs.pro }}, Auto ${{ needs.apk-changes.outputs.auto }}, Camera ${{ needs.apk-changes.outputs.camera }}, Video ${{ needs.apk-changes.outputs.video }})"
     needs: apk-changes
     if: needs.apk-changes.outputs.build == 'true'
     runs-on: ubuntu-latest
@@ -179,6 +183,7 @@ jobs:
       PRO: ${{ needs.apk-changes.outputs.pro }}
       AUTO: ${{ needs.apk-changes.outputs.auto }}
       CAMERA: ${{ needs.apk-changes.outputs.camera }}
+      VIDEO: ${{ needs.apk-changes.outputs.video }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -243,7 +248,7 @@ jobs:
       # CMake reads the launcher from the environment; AGP's CMake inherits it through the Gradle daemon.
       # COMPILERCHECK=content: the NDK is unpacked afresh each run, so its mtime (ccache's default check) changes.
       # Release APKs are arm64 only (x86_64 is for emulators; local builds keep it). Lint vital is skipped and
-      # the three apps' R8 runs in parallel (more heap for that).
+      # the apps' R8 runs in parallel (more heap for that).
       - name: Build release APKs
         env:
           CMAKE_C_COMPILER_LAUNCHER: ccache
@@ -256,6 +261,7 @@ jobs:
           [ "$PRO" = true ] && tasks="$tasks :app-pro:assembleRelease"
           [ "$AUTO" = true ] && tasks="$tasks :app-auto:assembleRelease"
           [ "$CAMERA" = true ] && tasks="$tasks :app-camera:assembleRelease"
+          [ "$VIDEO" = true ] && tasks="$tasks :app-video:assembleRelease"
           ./gradlew --parallel -Dorg.gradle.jvmargs="-Xmx8g -Dfile.encoding=UTF-8" \
             -x lintVitalRelease \
             -Prawboy.versionName="$VERSION_NAME" -Prawboy.versionCode="$VERSION_CODE" \
@@ -268,6 +274,7 @@ jobs:
           [ "$PRO" = true ] && cp app-pro/build/outputs/apk/release/app-pro-release.apk "dist/RawBoy-$TAG.apk"
           [ "$AUTO" = true ] && cp app-auto/build/outputs/apk/release/app-auto-release.apk "dist/RawBoy-Auto-$TAG.apk"
           [ "$CAMERA" = true ] && cp app-camera/build/outputs/apk/release/app-camera-release.apk "dist/RawBoy-Camera-$TAG.apk"
+          [ "$VIDEO" = true ] && cp app-video/build/outputs/apk/release/app-video-release.apk "dist/RawBoy-Video-$TAG.apk"
           true
 
       - name: Upload to release

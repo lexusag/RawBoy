@@ -24,6 +24,8 @@ FRAME_HEADER_SIZE = 128
 FRAME_ALIGN = 4096
 PIXEL_PACKED10 = 1
 PIXEL_RAW16 = 2
+PIXEL_LOSSLESS10 = 3
+ROW_FLAG_RAW_PACKED10 = 0x80000000
 
 HEADER_FMT = "<8s16I63f3f64s16s4IqQ2I"
 FRAME_FMT = "<4sI3q2If4f3f2f2H3I8I"
@@ -127,20 +129,85 @@ def parse_frame_header(buf: bytes) -> dict:
     }
 
 
+def unpack10_row(row: bytes, width: int) -> bytes:
+    row_packed = ((width + 3) // 4) * 5
+    out = bytearray(width * 2)
+    out_pos = 0
+    for i in range(0, row_packed, 5):
+        w = (row[i] | (row[i + 1] << 8) | (row[i + 2] << 16) |
+             (row[i + 3] << 24) | (row[i + 4] << 32))
+        struct.pack_into(
+            "<4H", out, out_pos,
+            w & 0x3FF, (w >> 10) & 0x3FF, (w >> 20) & 0x3FF, (w >> 30) & 0x3FF,
+        )
+        out_pos += 8
+    return bytes(out)
+
+
 def unpack10_frame(packed: bytes, width: int, height: int) -> bytes:
     row_packed = ((width + 3) // 4) * 5
+    chunks = [unpack10_row(packed[y * row_packed:(y + 1) * row_packed], width) for y in range(height)]
+    return b"".join(chunks)
+
+
+def _unpack_block_bits(src: bytes, count: int, bits: int) -> list[int]:
+    if bits == 0:
+        return [0] * count
+    val = int.from_bytes(src, "little")
+    mask = (1 << bits) - 1
+    out = []
+    for _ in range(count):
+        out.append(val & mask)
+        val >>= bits
+    return out
+
+
+def unpack_lossless10_frame(payload: bytes, width: int, height: int) -> bytes:
+    table_bytes = height * 4
+    descs = struct.unpack_from(f"<{height}I", payload, 0)
+    pos = table_bytes
     out = bytearray(width * height * 2)
-    out_pos = 0
     for y in range(height):
-        row = packed[y * row_packed:(y + 1) * row_packed]
-        for i in range(0, row_packed, 5):
-            w = (row[i] | (row[i + 1] << 8) | (row[i + 2] << 16) |
-                 (row[i + 3] << 24) | (row[i + 4] << 32))
-            struct.pack_into(
-                "<4H", out, out_pos,
-                w & 0x3FF, (w >> 10) & 0x3FF, (w >> 20) & 0x3FF, (w >> 30) & 0x3FF,
-            )
-            out_pos += 8
+        desc = descs[y]
+        row_len = desc & 0x7FFFFFFF
+        row_bytes = payload[pos:pos + row_len]
+        pos += row_len
+        if desc & ROW_FLAG_RAW_PACKED10:
+            raw_row = unpack10_row(row_bytes, width)
+            out[y * width * 2:(y + 1) * width * 2] = raw_row
+            continue
+
+        seed = row_bytes[0] | (row_bytes[1] << 8) | (row_bytes[2] << 16)
+        prev0 = seed & 0x3FF
+        prev1 = (seed >> 10) & 0x3FF
+        px = [0] * width
+        px[0] = prev0
+        px[1] = prev1
+        in_pos = 3
+        x = 2
+        while x < width:
+            hdr = row_bytes[in_pos]
+            in_pos += 1
+            b0 = hdr & 0x0F
+            b1 = (hdr >> 4) & 0x0F
+            pairs = min(16, (width - x) >> 1)
+            bytes0 = (pairs * b0 + 7) >> 3
+            bytes1 = (pairs * b1 + 7) >> 3
+            u0 = _unpack_block_bits(row_bytes[in_pos:in_pos + bytes0], pairs, b0)
+            in_pos += bytes0
+            u1 = _unpack_block_bits(row_bytes[in_pos:in_pos + bytes1], pairs, b1)
+            in_pos += bytes1
+            for i in range(pairs):
+                z0 = u0[i]
+                z1 = u1[i]
+                d0 = (z0 >> 1) ^ -(z0 & 1)
+                d1 = (z1 >> 1) ^ -(z1 & 1)
+                prev0 += d0
+                prev1 += d1
+                px[x] = prev0
+                px[x + 1] = prev1
+                x += 2
+        struct.pack_into(f"<{width}H", out, y * width * 2, *px)
     return bytes(out)
 
 
@@ -295,7 +362,10 @@ def cmd_inspect(rbraw_path: Path) -> None:
     print(f"Camera:      {header['cameraModel']} ({header['lensLabel']})")
     print(f"Sensor/Crop: {header['sensorWidth']}x{header['sensorHeight']} -> "
           f"{header['cropWidth']}x{header['cropHeight']} @ ({header['cropX']},{header['cropY']})")
-    print(f"Format:      {'PACKED10' if header['pixelFormat'] == PIXEL_PACKED10 else 'RAW16'}, "
+    fmt_name = {PIXEL_PACKED10: "PACKED10", PIXEL_RAW16: "RAW16", PIXEL_LOSSLESS10: "LOSSLESS10"}.get(
+        header["pixelFormat"], f"UNKNOWN({header['pixelFormat']})"
+    )
+    print(f"Format:      {fmt_name}, "
           f"CFA={header['cfaPattern']}, white={header['whiteLevel']}, orient={header['sensorOrientation']} deg")
     print(f"Target FPS:  {header['targetFpsNum']}/{header['targetFpsDen']}")
     print(f"Frames:      {len(entries)} recorded, {header['droppedFrames']} dropped "
@@ -335,8 +405,12 @@ def cmd_unpack(src: Path, dst: Path, cfr: bool) -> None:
             if fh["shadingBytes"] > 0:
                 f.seek(fh["shadingBytes"], os.SEEK_CUR)
             payload = f.read(fh["payloadSize"])
-            raw16 = (unpack10_frame(payload, header["cropWidth"], header["cropHeight"])
-                     if header["pixelFormat"] == PIXEL_PACKED10 else payload)
+            if header["pixelFormat"] == PIXEL_LOSSLESS10:
+                raw16 = unpack_lossless10_frame(payload, header["cropWidth"], header["cropHeight"])
+            elif header["pixelFormat"] == PIXEL_PACKED10:
+                raw16 = unpack10_frame(payload, header["cropWidth"], header["cropHeight"])
+            else:
+                raw16 = payload
 
             repeat = 1
             if cfr and i > 0:

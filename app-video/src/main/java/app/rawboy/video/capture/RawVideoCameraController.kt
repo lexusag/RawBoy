@@ -83,6 +83,7 @@ class RawVideoCameraController(
         val exposureTimeNs: Long = 0L,
         val frameDurationNs: Long = 0L,
         val iso: Int = 100,
+        val postRawBoost: Int = 100,
         val focusDistance: Float = 0f,
         val aeLocked: Boolean = false,
         val manualExposure: Boolean = false,
@@ -283,6 +284,7 @@ class RawVideoCameraController(
         rbrawFile: File,
         audioSampleRate: Int,
         audioChannels: Int,
+        pixelFormat: Int = RawVideoNative.PIXEL_LOSSLESS10,
     ): RbrawHeader? {
         val resultRef = AtomicReference<RbrawHeader?>(null)
         val latch = CountDownLatch(1)
@@ -292,8 +294,8 @@ class RawVideoCameraController(
                 if (writerHandle != 0L) return@post
 
                 val crop = RbrawFormat.computeCrop(lens.rawSize.width, lens.rawSize.height, cropPreset)
-                val ringCap = RbrawFormat.recommendedRingCapacity(crop, RawVideoNative.PIXEL_PACKED10)
-                val hdr = buildHeader(lens, crop, audioSampleRate, audioChannels)
+                val ringCap = RbrawFormat.recommendedRingCapacity(crop, pixelFormat)
+                val hdr = buildHeader(lens, crop, audioSampleRate, audioChannels, pixelFormat)
                 val handle = RawVideoNative.writerOpen(
                     path = rbrawFile.absolutePath,
                     headerInts = hdr.toIntArray(),
@@ -301,7 +303,7 @@ class RawVideoCameraController(
                     cameraModel = hdr.cameraModel,
                     lensLabel = hdr.lensLabel,
                     ringCapacity = ringCap,
-                    packThreads = 3,
+                    packThreads = 4,
                 )
                 if (handle == 0L) {
                     onError?.invoke("Failed to open .rbraw writer at ${rbrawFile.name}")
@@ -398,7 +400,7 @@ class RawVideoCameraController(
     }
 
     /** Builds a detailed Phase 0 hardware capability report for Pixel 9 Pro / current device. */
-    fun buildDiagnosticsReport(benchmarkMBps: Double? = null): String = buildString {
+    fun buildDiagnosticsReport(directMBps: Double? = null, fuseMBps: Double? = null): String = buildString {
         appendLine("RawBoy Video Diagnostics")
         appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL} (${Build.DEVICE})")
         appendLine("Build: ${Build.DISPLAY} · SDK ${Build.VERSION.SDK_INT}")
@@ -406,8 +408,11 @@ class RawVideoCameraController(
             appendLine("SoC: ${Build.SOC_MANUFACTURER} ${Build.SOC_MODEL}")
         }
         appendLine("Session mode: ${if (usingRawOnly) "RAW-only (no ISP preview)" else "RAW + preview fallback"}")
-        if (benchmarkMBps != null) {
-            appendLine(String.format(Locale.ROOT, "Storage 256 MB sequential write: %.1f MB/s", benchmarkMBps))
+        if (directMBps != null) {
+            appendLine(String.format(Locale.ROOT, "Direct /data 256 MB sequential write: %.1f MB/s", directMBps))
+        }
+        if (fuseMBps != null) {
+            appendLine(String.format(Locale.ROOT, "External FUSE 128 MB sequential write: %.1f MB/s", fuseMBps))
         }
         appendLine()
         appendLine("Back RAW Lenses (${lenses.size}):")
@@ -521,13 +526,14 @@ class RawVideoCameraController(
 
     private fun publishViewfinderFrame(lens: RawLens) {
         val crop = RbrawFormat.computeCrop(lens.rawSize.width, lens.rawSize.height, cropPreset)
+        val swap = lens.sensorOrientation % 180 != 0
         onViewfinderFrame?.invoke(
             ViewfinderRenderer.Frame(
                 bufferWidth = crop.width / 2,
                 bufferHeight = crop.height / 2,
                 rotation = lens.sensorOrientation,
-                fullWidth = crop.width,
-                fullHeight = crop.height,
+                fullWidth = if (swap) crop.height else crop.width,
+                fullHeight = if (swap) crop.width else crop.height,
                 scale = 1f,
                 raw = true,
                 rawCropX = crop.width.toFloat() / lens.rawSize.width.toFloat(),
@@ -725,6 +731,7 @@ class RawVideoCameraController(
                         exposureTimeNs = expNs,
                         frameDurationNs = durNs,
                         iso = iso,
+                        postRawBoost = boost,
                         focusDistance = focus,
                         aeLocked = ctrl.aeLocked,
                         manualExposure = ctrl.shutterPreset.exposureNs != null || ctrl.manualIso != null,
@@ -838,6 +845,7 @@ class RawVideoCameraController(
         crop: RbrawFormat.CropRect,
         audioSampleRate: Int,
         audioChannels: Int,
+        pixelFormat: Int,
     ): RbrawHeader {
         val c = lens.characteristics
         val cm1 = c.get(CameraCharacteristics.SENSOR_COLOR_TRANSFORM1)?.let(::toFloats) ?: RbrawHeader.identity3()
@@ -856,7 +864,7 @@ class RawVideoCameraController(
             cropWidth = crop.width,
             cropHeight = crop.height,
             cfaPattern = lens.cfa,
-            pixelFormat = RawVideoNative.PIXEL_PACKED10,
+            pixelFormat = pixelFormat,
             whiteLevel = lens.whiteLevel,
             sensorOrientation = lens.sensorOrientation,
             targetFpsNum = RbrawFormat.TARGET_FPS,

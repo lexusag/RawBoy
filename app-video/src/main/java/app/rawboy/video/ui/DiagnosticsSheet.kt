@@ -31,6 +31,7 @@ fun DiagnosticsDialog(
     reportText: String,
     benchmarkRunning: Boolean,
     benchmarkMBps: Double?,
+    fuseBenchmarkMBps: Double?,
     onRunBenchmark: () -> Unit,
     onShare: () -> Unit,
     onDismiss: () -> Unit,
@@ -67,7 +68,7 @@ fun DiagnosticsDialog(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 CompactChip(
-                    label = if (benchmarkRunning) "Benchmarking 256 MB…" else "Run 256 MB Write Bench",
+                    label = if (benchmarkRunning) "Benchmarking…" else "Run UFS Bench (/data vs FUSE)",
                     selected = true,
                     enabled = !benchmarkRunning,
                     onClick = onRunBenchmark,
@@ -77,13 +78,14 @@ fun DiagnosticsDialog(
 
             if (benchmarkMBps != null) {
                 val verdict = when {
-                    benchmarkMBps >= 260.0 -> "Ready for 4K 16:9 24fps RAW10 (~249 MB/s)"
-                    benchmarkMBps >= 210.0 -> "Ready for 2.39 Scope (~209 MB/s); 4K tight"
-                    else -> "Use 2K 2× Crop (~71 MB/s) for long takes"
+                    benchmarkMBps >= 260.0 -> "4K L10 (~130 MB/s) & P10 (~240 MB/s) ready"
+                    benchmarkMBps >= 145.0 -> "4K L10 (~130 MB/s) ready!"
+                    else -> "Use 2K 2× Crop (~40 MB/s) for long takes"
                 }
+                val fuseNote = fuseBenchmarkMBps?.let { String.format(Locale.US, " · FUSE: %.0f MB/s", it) }.orEmpty()
                 Text(
-                    text = String.format(Locale.US, "Sustained write: %.1f MB/s — %s", benchmarkMBps, verdict),
-                    color = if (benchmarkMBps >= 250.0) VideoColors.HealthyGreen else VideoColors.SafelightAmber,
+                    text = String.format(Locale.US, "Direct /data: %.0f MB/s%s — %s", benchmarkMBps, fuseNote, verdict),
+                    color = if (benchmarkMBps >= 145.0) VideoColors.HealthyGreen else VideoColors.SafelightAmber,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
                 )
