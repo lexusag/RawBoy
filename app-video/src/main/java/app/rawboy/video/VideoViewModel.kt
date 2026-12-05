@@ -1,0 +1,662 @@
+package app.rawboy.video
+
+import android.app.Application
+import android.content.Intent
+import android.graphics.SurfaceTexture
+import android.net.Uri
+import android.os.Environment
+import android.os.SystemClock
+import android.util.Log
+import androidx.core.content.FileProvider
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import app.rawboy.auto.looks.FilmLooks
+import app.rawboy.auto.looks.Look
+import app.rawboy.develop.DevelopParams
+import app.rawboy.film.FilmData
+import app.rawboy.film.FilmStocks
+import app.rawboy.gl.RawPreviewFrames
+import app.rawboy.gl.ShaderParams
+import app.rawboy.gl.ViewfinderRenderer
+import app.rawboy.lens.LensInfo
+import app.rawboy.lens.LensTransform
+import app.rawboy.video.capture.AudioWavRecorder
+import app.rawboy.video.capture.RawVideoCameraController
+import app.rawboy.video.capture.TakeStore
+import app.rawboy.video.capture.TakeSummary
+import app.rawboy.video.capture.ThermalMonitor
+import app.rawboy.video.playback.RawClipPlayer
+import app.rawboy.video.raw.RawVideoNative
+import app.rawboy.video.raw.RbrawFormat
+import app.rawboy.video.raw.RbrawFrameMeta
+import app.rawboy.video.raw.RbrawWriterStats
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+
+enum class AppScreen { CAPTURE, CLIPS, PLAYER }
+
+data class VideoUiState(
+    val screen: AppScreen = AppScreen.CAPTURE,
+    val lenses: List<RawVideoCameraController.RawLens> = emptyList(),
+    val activeLens: RawVideoCameraController.RawLens? = null,
+    val cropPreset: RbrawFormat.CropPreset = RbrawFormat.CropPreset.UHD_4K_16_9,
+    val exposure: RawVideoCameraController.ExposureControl = RawVideoCameraController.ExposureControl(),
+    val telemetry: RawVideoCameraController.LiveTelemetry = RawVideoCameraController.LiveTelemetry(),
+    val viewfinderFrame: ViewfinderRenderer.Frame? = null,
+    val shaderParams: ShaderParams? = null,
+    val looks: List<Look> = FilmLooks.ALL,
+    val selectedLook: Look = FilmLooks.ALL.firstOrNull { it.id == "vision250d" } ?: FilmLooks.PORTRA_400,
+    val monitorExposureEv: Float = 0.0f,
+    val monitorWarmth: Float = 0.0f,
+    val recording: Boolean = false,
+    val recordingElapsedSec: Long = 0L,
+    val writerStats: RbrawWriterStats = RbrawWriterStats(),
+    val audioLeftDb: Float = -60f,
+    val audioRightDb: Float = -60f,
+    val audioEnabled: Boolean = true,
+    val audioActiveSource: String = "",
+    val thermalLevel: ThermalMonitor.Level = ThermalMonitor.Level.COOL,
+    val availableBytes: Long = 0L,
+    val remainingSec: Long = 0L,
+    val estimatedMBps: Double = 249.0,
+    val takes: List<TakeSummary> = emptyList(),
+    // Playback state
+    val playerTake: TakeSummary? = null,
+    val playerFrameCount: Int = 0,
+    val playerFrameIndex: Int = 0,
+    val playerFrameMeta: RbrawFrameMeta? = null,
+    val playerPlaying: Boolean = false,
+    val playerViewfinderFrame: ViewfinderRenderer.Frame? = null,
+    val exportStatus: String? = null,
+    // Diagnostics / Phase 0
+    val showDiagnostics: Boolean = false,
+    val diagnosticsText: String = "",
+    val benchmarkRunning: Boolean = false,
+    val benchmarkMBps: Double? = null,
+    val toastMessage: String? = null,
+)
+
+class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
+    val captureRawFrames = RawPreviewFrames(poolSize = 3)
+    val playerRawFrames = RawPreviewFrames(poolSize = 2)
+
+    private val takeStore = TakeStore(app)
+    private val camera = RawVideoCameraController(app, captureRawFrames)
+    private val thermal = ThermalMonitor(app) { level ->
+        _ui.update { it.copy(thermalLevel = level) }
+        if (level.shouldStop && _ui.value.recording) {
+            stopRecording(reason = "Stopped: device reached thermal limit")
+        }
+    }
+
+    private val filmCache = ConcurrentHashMap<String, FilmData>()
+    private val _ui = MutableStateFlow(VideoUiState())
+    val ui: StateFlow<VideoUiState> = _ui.asStateFlow()
+
+    private var audioRecorder: AudioWavRecorder? = null
+    private var activeTakeDir: File? = null
+    private var activeRbrawFile: File? = null
+    private var activeWavFile: File? = null
+    private var recordingStartMs: Long = 0L
+    private var statsJob: Job? = null
+
+    private var clipPlayer: RawClipPlayer? = null
+
+    init {
+        camera.onTelemetry = { tel ->
+            _ui.update { it.copy(telemetry = tel) }
+        }
+        camera.onViewfinderFrame = { frame ->
+            _ui.update { it.copy(viewfinderFrame = frame) }
+            rebuildShaderParams()
+        }
+        camera.onError = { msg ->
+            showToast(msg)
+        }
+
+        val initialLens = camera.activeLens
+        _ui.update {
+            it.copy(
+                lenses = camera.lenses,
+                activeLens = initialLens,
+                takes = takeStore.listTakes(),
+            )
+        }
+        refreshStorageEstimate()
+        rebuildShaderParams()
+        thermal.start()
+    }
+
+    fun onPermissionsReady(hasAudio: Boolean) {
+        _ui.update { it.copy(audioEnabled = hasAudio) }
+        if (_ui.value.screen == AppScreen.CAPTURE) {
+            camera.start()
+        }
+    }
+
+    fun onSurfaceTexture(st: SurfaceTexture) {
+        camera.setSurfaceTexture(st)
+    }
+
+    fun onActivityPause() {
+        if (_ui.value.recording) {
+            stopRecording(reason = "Recording finalized on pause")
+        }
+        clipPlayer?.pause()
+        camera.stop()
+    }
+
+    fun onActivityResume(hasCamera: Boolean) {
+        refreshStorageEstimate()
+        if (hasCamera && _ui.value.screen == AppScreen.CAPTURE) {
+            camera.start()
+        }
+    }
+
+    fun selectLens(lens: RawVideoCameraController.RawLens) {
+        if (_ui.value.recording) return
+        camera.selectLens(lens)
+        _ui.update { it.copy(activeLens = lens) }
+        refreshStorageEstimate()
+    }
+
+    fun selectCrop(preset: RbrawFormat.CropPreset) {
+        if (_ui.value.recording) return
+        camera.setCropPreset(preset)
+        _ui.update { it.copy(cropPreset = preset) }
+        refreshStorageEstimate()
+    }
+
+    fun selectShutter(preset: RbrawFormat.ShutterPreset) {
+        val cur = _ui.value.exposure
+        val updated = if (preset == RbrawFormat.ShutterPreset.AUTO) {
+            cur.copy(shutterPreset = preset, manualIso = null)
+        } else {
+            cur.copy(shutterPreset = preset, manualIso = cur.manualIso ?: _ui.value.telemetry.iso.coerceIn(50, 3200))
+        }
+        camera.updateExposure(updated)
+        _ui.update { it.copy(exposure = updated) }
+    }
+
+    fun setManualIso(iso: Int?) {
+        val cur = _ui.value.exposure
+        val updated = if (iso == null) {
+            cur.copy(manualIso = null, shutterPreset = RbrawFormat.ShutterPreset.AUTO)
+        } else {
+            val shutter = if (cur.shutterPreset == RbrawFormat.ShutterPreset.AUTO) {
+                RbrawFormat.ShutterPreset.ANGLE_180
+            } else cur.shutterPreset
+            cur.copy(manualIso = iso, shutterPreset = shutter)
+        }
+        camera.updateExposure(updated)
+        _ui.update { it.copy(exposure = updated) }
+    }
+
+    fun toggleAeLock() {
+        val cur = _ui.value.exposure
+        val updated = cur.copy(aeLocked = !cur.aeLocked)
+        camera.updateExposure(updated)
+        _ui.update { it.copy(exposure = updated) }
+    }
+
+    fun setEvCompensation(ev: Float) {
+        val clamped = (ev.coerceIn(-3f, 3f) * 3f).toInt() / 3f
+        val cur = _ui.value.exposure
+        val updated = cur.copy(evCompensation = clamped)
+        camera.updateExposure(updated)
+        _ui.update { it.copy(exposure = updated) }
+    }
+
+    fun toggleOis() {
+        val cur = _ui.value.exposure
+        val updated = cur.copy(oisEnabled = !cur.oisEnabled)
+        camera.updateExposure(updated)
+        _ui.update { it.copy(exposure = updated) }
+    }
+
+    fun focusAt(nx: Float, ny: Float) {
+        camera.focusAt(nx, ny)
+    }
+
+    fun selectLook(look: Look) {
+        _ui.update { it.copy(selectedLook = look) }
+        rebuildShaderParams()
+    }
+
+    fun setMonitorExposure(ev: Float) {
+        _ui.update { it.copy(monitorExposureEv = ev.coerceIn(-2f, 2f)) }
+        rebuildShaderParams()
+    }
+
+    fun setMonitorWarmth(warmth: Float) {
+        _ui.update { it.copy(monitorWarmth = warmth.coerceIn(-30f, 30f)) }
+        rebuildShaderParams()
+    }
+
+    fun toggleRecording(hasAudioPermission: Boolean) {
+        if (_ui.value.recording) {
+            stopRecording()
+        } else {
+            startRecording(hasAudioPermission)
+        }
+    }
+
+    private fun startRecording(hasAudioPermission: Boolean) {
+        if (_ui.value.recording) return
+        val avail = takeStore.availableBytes()
+        if (avail < MIN_FREE_BYTES) {
+            showToast("Low storage (< 1 GB free)")
+            return
+        }
+
+        val dir = takeStore.createTakeDir()
+        val rbraw = File(dir, "take.rbraw")
+        val wav = File(dir, "take.wav")
+
+        // Start audio first so CLOCK_BOOTTIME audio samples cover frame 0 cleanly (trimmed via audioOffsetUs).
+        var audioRec: AudioWavRecorder? = null
+        var audioSr = AudioWavRecorder.SAMPLE_RATE
+        var audioCh = 2
+        var audioSrc = "OFF"
+        if (hasAudioPermission) {
+            val rec = AudioWavRecorder(wav) { lDb, rDb ->
+                _ui.update { it.copy(audioLeftDb = lDb, audioRightDb = rDb) }
+            }
+            if (rec.start()) {
+                audioRec = rec
+                audioSr = rec.sampleRate
+                audioCh = rec.channels
+                audioSrc = rec.sourceName
+            } else {
+                showToast("Mic unavailable — recording silent RAW")
+            }
+        }
+
+        val hdr = camera.startRecording(rbraw, audioSr, audioCh)
+        if (hdr == null) {
+            audioRec?.stop()
+            dir.deleteRecursively()
+            showToast("Failed to start RAW writer")
+            return
+        }
+
+        audioRecorder = audioRec
+        activeTakeDir = dir
+        activeRbrawFile = rbraw
+        activeWavFile = wav
+        recordingStartMs = SystemClock.elapsedRealtime()
+
+        _ui.update {
+            it.copy(
+                recording = true,
+                recordingElapsedSec = 0L,
+                writerStats = RbrawWriterStats(ringCapacity = RbrawFormat.recommendedRingCapacity(
+                    RbrawFormat.computeCrop(hdr.sensorWidth, hdr.sensorHeight, it.cropPreset),
+                )),
+                audioActiveSource = audioSrc,
+            )
+        }
+
+        statsJob?.cancel()
+        statsJob = viewModelScope.launch {
+            while (isActive && _ui.value.recording) {
+                delay(200)
+                val st = camera.currentWriterStats()
+                val elapsed = (SystemClock.elapsedRealtime() - recordingStartMs) / 1000L
+                val free = takeStore.availableBytes()
+                val lens = _ui.value.activeLens
+                val remSec = if (lens != null) {
+                    RbrawFormat.estimatedRemainingSeconds(
+                        free,
+                        RbrawFormat.computeCrop(lens.rawSize.width, lens.rawSize.height, _ui.value.cropPreset),
+                    )
+                } else 0L
+
+                _ui.update { cur ->
+                    cur.copy(
+                        recordingElapsedSec = elapsed,
+                        writerStats = st ?: cur.writerStats,
+                        availableBytes = free,
+                        remainingSec = remSec,
+                    )
+                }
+                if (st?.ioError == true) {
+                    stopRecording(reason = "Stopped: storage write error")
+                    break
+                }
+                if (free < MIN_FREE_BYTES / 2) {
+                    stopRecording(reason = "Stopped: storage full")
+                    break
+                }
+            }
+        }
+    }
+
+    fun stopRecording(reason: String? = null) {
+        if (!_ui.value.recording) return
+        statsJob?.cancel()
+        statsJob = null
+        _ui.update { it.copy(recording = false, audioLeftDb = -60f, audioRightDb = -60f) }
+
+        val dir = activeTakeDir
+        val rbraw = activeRbrawFile
+        val wav = activeWavFile
+        val aRec = audioRecorder
+        audioRecorder = null
+        activeTakeDir = null
+        activeRbrawFile = null
+        activeWavFile = null
+
+        viewModelScope.launch(Dispatchers.IO) {
+            val audioRes = aRec?.stop()
+            val outcome = camera.stopRecording(audioRes)
+            if (outcome != null && dir != null && rbraw != null) {
+                val summary = TakeSummary(
+                    id = dir.name,
+                    dir = dir,
+                    rbrawFile = rbraw,
+                    wavFile = wav?.takeIf { it.exists() && it.length() > 44 },
+                    createdMs = System.currentTimeMillis(),
+                    lensLabel = outcome.header.lensLabel,
+                    width = outcome.header.cropWidth,
+                    height = outcome.header.cropHeight,
+                    frameCount = outcome.stats.framesWritten,
+                    droppedFrames = outcome.stats.droppedFrames,
+                    targetFps = outcome.header.targetFpsNum,
+                    actualFps = outcome.actualFps,
+                    durationSec = outcome.durationSec,
+                    totalBytes = rbraw.length() + (wav?.takeIf { it.exists() }?.length() ?: 0L),
+                    audioOffsetUs = outcome.audioOffsetUs,
+                    hasAudio = audioRes != null && wav != null && wav.exists(),
+                    avgWriteMBps = outcome.stats.throughputMBps,
+                    audioSource = audioRes?.sourceName ?: "NONE",
+                )
+                takeStore.writeManifest(summary)
+                val msg = reason ?: outcome.error ?: String.format(
+                    Locale.US,
+                    "Saved %d frames (%.2f fps, %d drops, sync %+.1f ms)",
+                    summary.frameCount,
+                    summary.actualFps,
+                    summary.droppedFrames,
+                    summary.audioOffsetUs / 1000.0,
+                )
+                withContext(Dispatchers.Main) {
+                    _ui.update { it.copy(takes = takeStore.listTakes()) }
+                    refreshStorageEstimate()
+                    showToast(msg)
+                }
+            }
+        }
+    }
+
+    // --- Navigation & Clips / Playback ---
+
+    fun openClips() {
+        if (_ui.value.recording) return
+        closePlayer()
+        camera.stop()
+        _ui.update { it.copy(screen = AppScreen.CLIPS, takes = takeStore.listTakes()) }
+        refreshStorageEstimate()
+    }
+
+    fun backToCapture() {
+        closePlayer()
+        _ui.update { it.copy(screen = AppScreen.CAPTURE) }
+        camera.start()
+        refreshStorageEstimate()
+    }
+
+    fun openPlayer(take: TakeSummary) {
+        closePlayer()
+        camera.stop()
+        viewModelScope.launch(Dispatchers.IO) {
+            val player = runCatching {
+                RawClipPlayer(
+                    take = take,
+                    rawFrames = playerRawFrames,
+                    onProgress = { idx, meta ->
+                        _ui.update { it.copy(playerFrameIndex = idx, playerFrameMeta = meta) }
+                    },
+                    onPlayingChanged = { isPlaying ->
+                        _ui.update { it.copy(playerPlaying = isPlaying) }
+                    },
+                )
+            }.onFailure {
+                Log.e(TAG, "Failed to open player for ${take.id}", it)
+            }.getOrNull()
+
+            withContext(Dispatchers.Main) {
+                if (player == null) {
+                    showToast("Cannot open ${take.id}")
+                    return@withContext
+                }
+                clipPlayer = player
+                _ui.update {
+                    it.copy(
+                        screen = AppScreen.PLAYER,
+                        playerTake = take,
+                        playerFrameCount = player.frameCount,
+                        playerFrameIndex = 0,
+                        playerPlaying = false,
+                        playerViewfinderFrame = player.viewfinderFrame,
+                    )
+                }
+                rebuildShaderParams()
+                viewModelScope.launch(Dispatchers.IO) {
+                    player.seekTo(0)
+                }
+            }
+        }
+    }
+
+    fun togglePlayerPlay() {
+        val p = clipPlayer ?: return
+        if (p.isPlaying) p.pause() else p.play()
+    }
+
+    fun seekPlayer(index: Int) {
+        val p = clipPlayer ?: return
+        viewModelScope.launch(Dispatchers.IO) { p.seekTo(index) }
+    }
+
+    fun stepPlayer(delta: Int) {
+        val p = clipPlayer ?: return
+        viewModelScope.launch(Dispatchers.IO) { p.step(delta) }
+    }
+
+    fun savePlayerFrameDng() {
+        val p = clipPlayer ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            _ui.update { it.copy(exportStatus = "Saving DNG frame…") }
+            val uri = runCatching { p.saveCurrentFrameAsDng(app) }
+                .onFailure { Log.e(TAG, "DNG grab failed", it) }
+                .getOrNull()
+            withContext(Dispatchers.Main) {
+                _ui.update { it.copy(exportStatus = null) }
+                showToast(if (uri != null) "Saved frame to Pictures/RawBoy Video" else "DNG save failed")
+            }
+        }
+    }
+
+    fun exportPlayerCinemaDng() {
+        val p = clipPlayer ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            val outRoot = File(
+                app.getExternalFilesDir(Environment.DIRECTORY_MOVIES) ?: app.filesDir,
+                "CinemaDNG/${p.take.id}",
+            )
+            _ui.update { it.copy(exportStatus = "Exporting CinemaDNG 0/${p.frameCount}…") }
+            val count = runCatching {
+                p.exportCinemaDng(outRoot) { done, total ->
+                    if (done % 4 == 0 || done == total) {
+                        _ui.update { it.copy(exportStatus = "Exporting CinemaDNG $done/$total…") }
+                    }
+                }
+            }.onFailure { Log.e(TAG, "CinemaDNG export failed", it) }.getOrDefault(0)
+            withContext(Dispatchers.Main) {
+                _ui.update { it.copy(exportStatus = null) }
+                showToast(if (count > 0) "Exported $count DNGs + synced WAV to ${outRoot.name}" else "Export failed")
+            }
+        }
+    }
+
+    fun deleteTake(take: TakeSummary) {
+        if (_ui.value.playerTake?.id == take.id) closePlayer()
+        viewModelScope.launch(Dispatchers.IO) {
+            takeStore.deleteTake(take)
+            withContext(Dispatchers.Main) {
+                _ui.update { it.copy(takes = takeStore.listTakes()) }
+                refreshStorageEstimate()
+                showToast("Deleted ${take.id}")
+            }
+        }
+    }
+
+    // --- Diagnostics & Phase 0 Storage Benchmark ---
+
+    fun openDiagnostics() {
+        val text = camera.buildDiagnosticsReport(_ui.value.benchmarkMBps)
+        _ui.update { it.copy(showDiagnostics = true, diagnosticsText = text) }
+    }
+
+    fun closeDiagnostics() {
+        _ui.update { it.copy(showDiagnostics = false) }
+    }
+
+    fun runStorageBenchmark() {
+        if (_ui.value.benchmarkRunning) return
+        _ui.update { it.copy(benchmarkRunning = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            val tmp = File(takeStore.takesRoot, ".bench_256mb.tmp")
+            val mbps = runCatching { RawVideoNative.benchmarkWrite(tmp.absolutePath, 256) }.getOrDefault(-1.0)
+            val report = camera.buildDiagnosticsReport(mbps.takeIf { it > 0.0 })
+            withContext(Dispatchers.Main) {
+                _ui.update {
+                    it.copy(
+                        benchmarkRunning = false,
+                        benchmarkMBps = mbps.takeIf { v -> v > 0.0 },
+                        diagnosticsText = report,
+                    )
+                }
+            }
+        }
+    }
+
+    fun shareDiagnosticsIntent(): Intent? {
+        return runCatching {
+            val dir = File(app.cacheDir, "reports").apply { mkdirs() }
+            val file = File(dir, "rawboy-video-diagnostics.txt")
+            file.writeText(_ui.value.diagnosticsText.ifBlank { camera.buildDiagnosticsReport(_ui.value.benchmarkMBps) })
+            val uri: Uri = FileProvider.getUriForFile(app, "${app.packageName}.files", file)
+            Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                putExtra(Intent.EXTRA_SUBJECT, "RawBoy Video Diagnostics")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        }.getOrNull()
+    }
+
+    fun consumeToast() {
+        _ui.update { it.copy(toastMessage = null) }
+    }
+
+    private fun showToast(msg: String) {
+        _ui.update { it.copy(toastMessage = msg) }
+    }
+
+    private fun closePlayer() {
+        clipPlayer?.close()
+        clipPlayer = null
+        playerRawFrames.clear()
+        _ui.update { it.copy(playerTake = null, playerPlaying = false, playerViewfinderFrame = null) }
+    }
+
+    private fun refreshStorageEstimate() {
+        val free = takeStore.availableBytes()
+        val lens = _ui.value.activeLens
+        val crop = if (lens != null) {
+            RbrawFormat.computeCrop(lens.rawSize.width, lens.rawSize.height, _ui.value.cropPreset)
+        } else {
+            RbrawFormat.CropRect(0, 0, 3840, 2160)
+        }
+        _ui.update {
+            it.copy(
+                availableBytes = free,
+                estimatedMBps = RbrawFormat.estimatedMBps(crop),
+                remainingSec = RbrawFormat.estimatedRemainingSeconds(free, crop),
+            )
+        }
+    }
+
+    private fun rebuildShaderParams() {
+        val state = _ui.value
+        val frame = if (state.screen == AppScreen.PLAYER) state.playerViewfinderFrame else state.viewfinderFrame
+        val fullW = frame?.fullWidth ?: 3840
+        val fullH = frame?.fullHeight ?: 2160
+        val look = state.selectedLook
+
+        viewModelScope.launch(Dispatchers.IO) {
+            val filmData: FilmData? = look.film?.let { id ->
+                filmCache[id] ?: FilmStocks.byId(app, id)?.let { stock ->
+                    runCatching { FilmStocks.load(app, stock) }.getOrNull()?.also { filmCache[id] = it }
+                }
+            }
+            val baseTemp = 5500f
+            val asShot = DevelopParams(temperature = baseTemp, tint = 0f)
+            val p = DevelopParams(
+                exposure = state.monitorExposureEv,
+                temperature = (baseTemp + state.monitorWarmth * 45f).coerceIn(2000f, 12000f),
+                tint = 0f,
+                contrast = if (filmData == null) 12f else 0f,
+                saturation = if (filmData == null) 10f else 0f,
+                film = filmData?.stock?.id,
+                filmAmount = if (filmData != null) 100f else 0f,
+                filmGrain = if (filmData != null) 45f else 0f,
+                halation = if (filmData != null) 70f else 0f,
+            )
+            val lensTransform = LensTransform(LensInfo.none(fullW, fullH), p)
+            val shaderParams = ShaderParams.from(
+                p = p,
+                asShot = asShot,
+                lut = null,
+                lens = lensTransform,
+                base = null,
+                bloomSources = null,
+                skinMask = null,
+                grainSizeScale = 1f,
+                grainStrength = 1f,
+                film = filmData,
+            )
+            _ui.update { it.copy(shaderParams = shaderParams) }
+        }
+    }
+
+    override fun onCleared() {
+        statsJob?.cancel()
+        if (_ui.value.recording) {
+            audioRecorder?.stop()
+            camera.stopRecording(null)
+        }
+        closePlayer()
+        thermal.stop()
+        camera.release()
+        super.onCleared()
+    }
+
+    companion object {
+        private const val TAG = "RawBoyVideoVM"
+        private const val MIN_FREE_BYTES = 1024L * 1024L * 1024L // 1 GB safety floor
+    }
+}

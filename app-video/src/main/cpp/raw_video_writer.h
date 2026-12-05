@@ -1,0 +1,140 @@
+#pragma once
+
+#include "rbraw_format.h"
+
+#include <atomic>
+#include <condition_variable>
+#include <cstdint>
+#include <deque>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace rbraw {
+
+struct FrameMetadata {
+    int64_t timestampNs = 0;
+    int64_t exposureTimeNs = 0;
+    int64_t frameDurationNs = 0;
+    uint32_t iso = 100;
+    uint32_t postRawBoost = 100;
+    float focusDistance = 0.0f;
+    float blackLevel[4] = {64.f, 64.f, 64.f, 64.f};
+    float asShotNeutral[3] = {1.f, 1.f, 1.f};
+    float noiseProfile[2] = {0.f, 0.f};
+    uint16_t shadingCols = 0;
+    uint16_t shadingRows = 0;
+    const float* shading = nullptr;  // shadingCols * shadingRows * 4 floats, or nullptr
+    uint32_t flags = 0;
+};
+
+struct WriterStats {
+    uint32_t framesWritten = 0;
+    uint32_t droppedFrames = 0;
+    uint32_t queuedFrames = 0;
+    uint32_t maxQueueDepth = 0;
+    uint32_t ringCapacity = 0;
+    uint64_t bytesWritten = 0;
+    double throughputMBps = 0.0;
+    double lastPackMs = 0.0;
+    bool ioError = false;
+};
+
+/**
+ * Asynchronous sequential .rbraw v1 recorder.
+ *
+ * Preallocates a fixed ring of packed frame buffers off the JVM heap. `submitFrame` crops and packs
+ * the incoming RAW_SENSOR buffer across a small worker pool into a free ring slot without blocking
+ * on disk I/O (dropping the frame cleanly if the ring is full), while a dedicated writer thread
+ * streams slots sequentially to disk and appends the RBIX footer index on `finish`.
+ */
+class RawVideoWriter {
+public:
+    RawVideoWriter(int fd, const RbrawFileHeader& header, uint32_t ringCapacity, uint32_t packThreads = 3);
+    ~RawVideoWriter();
+
+    RawVideoWriter(const RawVideoWriter&) = delete;
+    RawVideoWriter& operator=(const RawVideoWriter&) = delete;
+
+    bool isOpen() const { return open_.load(std::memory_order_acquire); }
+
+    // Crops and packs a 16-bit RAW_SENSOR plane into a free ring slot and enqueues it for disk I/O.
+    // Returns false if dropped (ring full, writer closed, or I/O error).
+    bool submitFrame(const uint8_t* rawPlane, uint32_t rawWidth, uint32_t rawHeight, uint32_t rowStrideBytes,
+                     const FrameMetadata& meta);
+
+    // Flushes remaining queued frames, writes the RBIX index, patches the file header (including
+    // audioOffsetUs), fsyncs, and closes the file descriptor. Returns final writer stats.
+    WriterStats finish(int64_t audioOffsetUs);
+
+    WriterStats stats() const;
+    std::string lastError() const;
+
+private:
+    struct Slot {
+        RbrawFrameHeader header{};
+        std::vector<float> shading;
+        std::vector<uint8_t> payload;
+    };
+
+    void writerLoop();
+    bool writeAll(const void* data, size_t len);
+    void packBands(const uint8_t* rawPlane, uint32_t rowStrideBytes, uint8_t* dstPayload);
+    void packWorkerLoop(uint32_t workerIdx);
+
+    int fd_ = -1;
+    RbrawFileHeader header_{};
+    uint32_t ringCapacity_ = 0;
+    uint32_t payloadSize_ = 0;
+    uint32_t packThreads_ = 1;
+
+    std::vector<std::unique_ptr<Slot>> pool_;
+    std::deque<Slot*> freeSlots_;
+    std::deque<Slot*> readySlots_;
+
+    mutable std::mutex queueMu_;
+    std::condition_variable readyCv_;
+    bool stopping_ = false;
+    std::atomic<bool> open_{false};
+
+    // Persistent pack stripe workers (zero per-frame thread spawn).
+    struct PackJob {
+        const uint8_t* rawPlane = nullptr;
+        uint32_t rowStrideBytes = 0;
+        uint8_t* dstPayload = nullptr;
+        uint64_t generation = 0;
+    };
+    std::mutex packMu_;
+    std::condition_variable packStartCv_;
+    std::condition_variable packDoneCv_;
+    PackJob packJob_{};
+    uint32_t packRemaining_ = 0;
+    bool packShutdown_ = false;
+    std::vector<std::thread> packWorkers_;
+
+    std::thread writerThread_;
+
+    // Writer-thread-only state
+    std::vector<RbrawIndexEntry> index_;
+    std::vector<float> lastShading_;
+    uint16_t lastShadingCols_ = 0;
+    uint16_t lastShadingRows_ = 0;
+    uint64_t currentOffset_ = 0;
+
+    // Atomic stats
+    std::atomic<uint32_t> frameSeq_{0};
+    std::atomic<uint32_t> framesWritten_{0};
+    std::atomic<uint32_t> droppedFrames_{0};
+    std::atomic<uint32_t> queuedFrames_{0};
+    std::atomic<uint32_t> maxQueueDepth_{0};
+    std::atomic<uint64_t> bytesWritten_{0};
+    std::atomic<double> throughputMBps_{0.0};
+    std::atomic<double> lastPackMs_{0.0};
+    std::atomic<bool> ioError_{false};
+    mutable std::mutex errMu_;
+    std::string lastError_;
+};
+
+}  // namespace rbraw

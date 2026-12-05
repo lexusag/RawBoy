@@ -91,7 +91,8 @@ jobs:
       NOT_APP_PATHS: >-
         :!web :!ios :!docs :!changelog :!tools :!branding :!*.md :!.dockerignore :!.gitignore
         :!.claude :!.impeccable :!.github/workflows/ci.yml :!.github/workflows/cloudflare-cleanup.yml
-        :!.github/workflows/play.yml :!.github/workflows/testflight.yml :!app-pro :!app-auto :!app-camera
+        :!.github/workflows/play.yml :!.github/workflows/testflight.yml :!.github/workflows/video-apk.yml
+        :!app-pro :!app-auto :!app-camera :!app-video
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
