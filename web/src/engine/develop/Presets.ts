@@ -9,7 +9,7 @@ import { parseCurves, type ToneCurves } from './ToneCurve';
  * Groups of sliders a preset can hold (port of develop/Presets.kt). Geometry (rotation, flips, straighten, crop) belongs
  * to one photo and is never part of a preset. The key is the name in preset files (shared with Android).
  */
-export type PresetGroup = 'light' | 'whiteBalance' | 'curves' | 'color' | 'detail' | 'denoise' | 'retouch' | 'lut' | 'lens' | 'masks' | 'leaks';
+export type PresetGroup = 'light' | 'whiteBalance' | 'curves' | 'color' | 'detail' | 'denoise' | 'retouch' | 'healing' | 'lut' | 'lens' | 'masks' | 'leaks';
 
 export const PRESET_GROUPS: readonly { key: PresetGroup; label: string; fields: readonly (keyof DevelopParams)[] }[] = [
   {
@@ -36,8 +36,11 @@ export const PRESET_GROUPS: readonly { key: PresetGroup; label: string; fields: 
   {
     key: 'retouch',
     label: 'Retouch',
-    fields: ['skinRetouch', 'blemishRemoval', 'portraitRetouch', 'retouchBlemishes', 'retouchSkinEven', 'retouchRedness', 'retouchUnderEye', 'retouchLines', 'retouchShine'],
+    fields: ['skinRetouch', 'portraitRetouch', 'retouchBlemishes', 'retouchSkinEven', 'retouchRedness', 'retouchUnderEye', 'retouchLines', 'retouchShine'],
   },
+  // Automatic healing: spots and bumps found on each photo at these amounts, so one preset heals a series of the same
+  // face. Blemish removal was in Retouch before (Android and iOS still keep it there; decodePresets moves it).
+  { key: 'healing', label: 'Healing (found on each photo)', fields: ['blemishRemoval', 'bumpRemoval'] },
   { key: 'lut', label: 'LUT', fields: ['lut', 'lutAmount'] },
   { key: 'lens', label: 'Lens', fields: ['lensProfile', 'lensDistortion', 'lensAnamorphic', 'lensFisheye', 'lensFisheyeFov', 'lensFisheyeAuto', 'lensFisheyeCircle', 'lensFisheyeX', 'lensFisheyeY', 'lensCrop', 'caRed', 'caBlue', 'vignetteAmount', 'vignetteMidpoint'] },
   { key: 'masks', label: 'Masks (gradients only)', fields: ['masks'] },
@@ -255,6 +258,8 @@ export function decodePresets(text: string): Preset[] {
     // Detail but no Light (a denoise or grain preset) keeps its denoise; one with Light leaves denoise to Auto, as it did.
     const oldDetail = groupKeys.includes('detail') && !groupKeys.includes('denoise') && ['denoise', 'colorDenoise', 'sharpening'].some((f) => f in v);
     if (oldDetail && !groupKeys.includes('light')) groupKeys.push('denoise');
+    // Blemish removal used to be in Retouch: a Retouch preset holding it gets the Healing group.
+    if (groupKeys.includes('retouch') && 'blemishRemoval' in v && !groupKeys.includes('healing')) groupKeys.push('healing');
     const groups = PRESET_GROUPS.filter((g) => groupKeys.includes(g.key));
     const values: Preset['values'] = {};
     for (const g of groups) {

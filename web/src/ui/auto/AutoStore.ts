@@ -1680,11 +1680,12 @@ export class AutoStore {
       const wanted = Math.max(params.portraitRetouch, maxLayerRetouch(params.masks));
       const needsRetouch = modular || wanted > 0;
       // A photo added As is has no skin mask; RawBoy edits with skin retouch, portrait retouch or blemish removal still need one.
-      const skin = a.skin ?? (params.skinRetouch > 0 || params.blemishRemoval > 0 || needsRetouch
+      const skin = a.skin ?? (params.skinRetouch > 0 || params.blemishRemoval > 0 || params.bumpRemoval > 0 || needsRetouch
         ? await segmentSkin(a.base, img.width, img.height).catch(() => null) : null);
-      // A preset's Blemish removal heals the full-resolution image, as the detail view does.
+      // A preset's Blemish and Bump removal heal the full-resolution image, as the detail view does.
       // RawBoy edits' healing brush strokes go in with it via the unified solver.
-      const auto = params.blemishRemoval > 0 && skin?.hasSkin ? blemishesToHeal(await img.detectBlemishes(skin), params.blemishRemoval) : null;
+      const auto = (params.blemishRemoval > 0 || params.bumpRemoval > 0) && skin?.hasSkin
+        ? blemishesToHeal(await img.detectBlemishes(skin), params.blemishRemoval, params.bumpRemoval) : null;
       const spots = healSpotsOf(params);
       if (auto || spots.length) {
         await img.syncHeal(auto ?? new Float32Array(0), packHealStrokes(spots, img.width, img.height), skin);

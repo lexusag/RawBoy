@@ -15,7 +15,7 @@ export const EDIT_SECTION_FIELDS: Record<EditSectionId, readonly (keyof DevelopP
   primaries: ['redHue', 'redPurity', 'greenHue', 'greenPurity', 'blueHue', 'bluePurity', 'tintHue', 'tintPurity'],
   detail: ['denoise', 'colorDenoise', 'sharpening', 'localContrast', 'highpassContrast'],
   portrait: [
-    'depthBlur', 'depthFocus', 'depthFalloff', 'depthEdge', 'skinRetouch', 'blemishRemoval', 'portraitRetouch',
+    'depthBlur', 'depthFocus', 'depthFalloff', 'depthEdge', 'skinRetouch', 'blemishRemoval', 'bumpRemoval', 'portraitRetouch',
     'retouchBlemishes', 'retouchSkinEven', 'retouchRedness', 'retouchUnderEye', 'retouchLines', 'retouchShine',
   ],
   effects: ['bloom', 'anamorphic', 'anamorphicColor', 'anamorphicGhosts', 'grain', 'grainSize', 'grainRoughness', 'grainColor'],

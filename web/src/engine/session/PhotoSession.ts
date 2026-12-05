@@ -360,8 +360,8 @@ export class PhotoSession {
     this.params = newParams;
     const nextW = effectiveRetouchWeights(newParams);
     const prevW = effectiveRetouchWeights(before);
-    if (newParams.skinRetouch > 0 || newParams.blemishRemoval > 0 || nextW != null) this.ensureSkinMask();
-    if (newParams.blemishRemoval !== before.blemishRemoval || healKey(healSpotsOf(newParams)) !== healKey(healSpotsOf(before))) this.scheduleBlemishes();
+    if (newParams.skinRetouch > 0 || newParams.blemishRemoval > 0 || newParams.bumpRemoval > 0 || nextW != null) this.ensureSkinMask();
+    if (newParams.blemishRemoval !== before.blemishRemoval || newParams.bumpRemoval !== before.bumpRemoval || healKey(healSpotsOf(newParams)) !== healKey(healSpotsOf(before))) this.scheduleBlemishes();
     if (weightsKeyOf(nextW) !== weightsKeyOf(prevW)) this.scheduleRetouch();
     if (this.bloomStale && (newParams.bloom > 0 || newParams.film != null)) this.refreshBloom();
     this.ensureDepthMap();
@@ -711,7 +711,7 @@ export class PhotoSession {
    */
   private ensureSkinMask(force = false) {
     const p = this.params;
-    const wanted = p.skinRetouch > 0 || p.blemishRemoval > 0 || effectiveRetouchWeights(p) != null;
+    const wanted = p.skinRetouch > 0 || p.blemishRemoval > 0 || p.bumpRemoval > 0 || effectiveRetouchWeights(p) != null;
     if ((!force && !wanted) || this._state.skin.kind !== 'notComputed') return;
     const img = this.image;
     const base = this._state.base;
@@ -745,10 +745,11 @@ export class PhotoSession {
       const img = this.image;
       if (run !== this.blemishRun || !img) return;
       const level = this.params.blemishRemoval;
+      const bumpLevel = this.params.bumpRemoval;
       const brush = healSpotsOf(this.params);
       let wanted: Float32Array = new Float32Array(0);
       const skinMask = this._state.skin.kind === 'ready' ? this._state.skin.mask : null;
-      if (level > 0) {
+      if (level > 0 || bumpLevel > 0) {
         if (!skinMask && !brush.length) return; // runs again when the mask is ready
         if (skinMask?.hasSkin) {
           if (!this.blemishSpots) {
@@ -758,7 +759,7 @@ export class PhotoSession {
             this.blemishSpots = spots;
             if (run !== this.blemishRun) return;
           }
-          wanted = blemishesToHeal(this.blemishSpots, level);
+          wanted = blemishesToHeal(this.blemishSpots, level, bumpLevel);
         } else if (!brush.length) {
           return;
         }
@@ -767,7 +768,8 @@ export class PhotoSession {
       await this.withHealLock(async () => {
       // A newer run (scheduled while this one waited) heals the latest strokes; this one has nothing left to do.
       if (run !== this.blemishRun || this.image !== img) return;
-      const key = `${count}|${healKey(brush)}`;
+      // The levels pick which finds heal (count alone could match another set of the same size).
+      const key = `${level}|${bumpLevel}|${count}|${healKey(brush)}`;
       if (key === this.healedKey) {
         this.update({ blemish: { ...this._state.blemish, working: false } });
         return;
@@ -1028,14 +1030,17 @@ export class PhotoSession {
 }
 
 /**
- * The detected [spots] (x, y, radius, score; strongest first) that Blemish removal [level] 1..100 heals: those that
- * stand out at least 5 .. 3 standard deviations from the surrounding skin texture (low values: only the most obvious ones).
+ * The detected [spots] (x, y, radius, score; a negative radius = a shadowed bump) that Blemish removal [level] and Bump
+ * removal [bumpLevel] (1..100, 0 = off) heal: dark or red spots, and bumps, that stand out at least 5 .. 3 standard
+ * deviations from the surrounding skin texture (low values: only the most obvious ones).
  */
-export function blemishesToHeal(spots: Float32Array, level: number): Float32Array {
-  const minScore = 5 - (2 * level) / 100;
-  let count = 0;
-  for (let i = 0; i < spots.length / 4; i++) if (spots[i * 4 + 3] >= minScore) count++;
-  return spots.slice(0, count * 4);
+export function blemishesToHeal(spots: Float32Array, level: number, bumpLevel = 0): Float32Array {
+  const out: number[] = [];
+  for (let i = 0; i + 3 < spots.length; i += 4) {
+    const l = spots[i + 2] < 0 ? bumpLevel : level;
+    if (l > 0 && spots[i + 3] >= 5 - (2 * l) / 100) out.push(spots[i], spots[i + 1], spots[i + 2], spots[i + 3]);
+  }
+  return new Float32Array(out);
 }
 
 /**

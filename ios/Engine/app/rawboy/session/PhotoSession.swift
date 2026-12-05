@@ -926,8 +926,10 @@ public final class PhotoSession: ObservableObject {
  */
 public func blemishesToHeal(_ spots: [Float], level: Float) -> [Float] {
     let minScore = 5 - 2 * level / 100
-    let count = (0..<(spots.count / 4)).filter { spots[$0 * 4 + 3] >= minScore }.count
-    return Array(spots.prefix(count * 4))
+    // Shadowed bumps (negative radius) are the web's Auto bumps (bumpRemoval), not ported here: leave them out.
+    return (0..<(spots.count / 4))
+        .filter { spots[$0 * 4 + 2] >= 0 && spots[$0 * 4 + 3] >= minScore }
+        .flatMap { spots[($0 * 4)..<($0 * 4 + 4)] }
 }
 
 public extension Optional {

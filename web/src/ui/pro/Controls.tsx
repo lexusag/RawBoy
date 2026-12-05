@@ -181,11 +181,13 @@ export function ControlsPanel({
     if (skin.kind === 'ready' && !skin.mask.hasSkin) return 'No skin found in this photo';
     return null;
   };
-  // Skin retouch and Blemish removal left the panel for the modular sliders, but older edits and Auto's looks still set
-  // them: they show (as legacy) while set, so the effect can be seen and taken back.
+  // Skin retouch left the panel for the modular sliders, but older edits and Auto's looks still set it: it shows (as
+  // legacy) while set. Auto spots / Auto bumps heal what the detector finds on each photo, so a Healing preset carries
+  // them to every photo of the same face.
+  const autoHeal = params.blemishRemoval > 0 || params.bumpRemoval > 0;
   const blemishNote =
-    skinNote(params.blemishRemoval > 0) ??
-    (params.blemishRemoval <= 0 ? null : blemish.working ? 'Removing blemishes…' : blemish.healed === 1 ? '1 spot removed' : `${blemish.healed} spots removed`);
+    skinNote(autoHeal) ??
+    (!autoHeal ? null : blemish.working ? 'Healing…' : blemish.healed === 1 ? '1 spot healed' : `${blemish.healed} spots healed`);
   const retouchNote =
     skinNote(anyPortraitRetouch || portraitCheckView === -1) ??
     (!anyPortraitRetouch ? null : retouch.working ? 'Analyzing portrait…' : skin.kind === 'ready' && !retouch.ready ? 'No face found to size the retouch by' : null);
@@ -324,7 +326,9 @@ export function ControlsPanel({
             {slider('High-pass contrast', 'highpassContrast', -100, 100)}
             {params.skinRetouch > 0 && slider('Skin retouch (legacy)', 'skinRetouch', 0, 100, formatPlain)}
             {params.skinRetouch > 0 && skinNote(true) && <Note>{skinNote(true)}</Note>}
-            {params.blemishRemoval > 0 && slider('Blemish removal (legacy)', 'blemishRemoval', 0, 100, formatPlain)}
+            <SectionLabel>Auto healing</SectionLabel>
+            {slider('Auto spots', 'blemishRemoval', 0, 100, formatPlain)}
+            {slider('Auto bumps', 'bumpRemoval', 0, 100, formatPlain)}
             {blemishNote && <Note>{blemishNote}</Note>}
             <SectionLabel>Portrait retouch</SectionLabel>
             {onPortraitCheckView && (
