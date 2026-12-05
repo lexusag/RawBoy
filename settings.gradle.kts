@@ -15,4 +15,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "RawBoy"
-include(":engine", ":app-pro", ":app-auto", ":app-camera")
+include(":engine", ":app-pro", ":app-auto", ":app-camera", ":app-video")

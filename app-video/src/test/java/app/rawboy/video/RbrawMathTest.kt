@@ -1,0 +1,82 @@
+package app.rawboy.video
+
+import app.rawboy.video.raw.RawVideoNative
+import app.rawboy.video.raw.RbrawFormat
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+
+class RbrawMathTest {
+    @Test
+    fun cropsPreserveEvenBayerOriginAndQuadWidth() {
+        val sensors = listOf(4080 to 3072, 4000 to 3000, 4032 to 3024, 3440 to 2448)
+        for ((w, h) in sensors) {
+            for (preset in RbrawFormat.CropPreset.entries) {
+                val crop = RbrawFormat.computeCrop(w, h, preset)
+                assertEquals("x even for $preset on ${w}x$h", 0, crop.x % 2)
+                assertEquals("y even for $preset on ${w}x$h", 0, crop.y % 2)
+                assertEquals("width % 4 == 0 for $preset on ${w}x$h", 0, crop.width % 4)
+                assertEquals("height even for $preset on ${w}x$h", 0, crop.height % 2)
+                assertTrue("crop fits X", crop.x + crop.width <= w)
+                assertTrue("crop fits Y", crop.y + crop.height <= h)
+            }
+        }
+    }
+
+    @Test
+    fun pixel9Pro4kCropIsExactUhd() {
+        val crop = RbrawFormat.computeCrop(4080, 3072, RbrawFormat.CropPreset.UHD_4K_16_9)
+        assertEquals(3840, crop.width)
+        assertEquals(2160, crop.height)
+        assertEquals(120, crop.x)
+        assertEquals(456, crop.y)
+        assertEquals(10_368_000L, crop.packed10FrameBytes)
+        val mbps = RbrawFormat.estimatedMBps(crop, fps = 24, pixelFormat = RawVideoNative.PIXEL_PACKED10)
+        assertTrue("4K 24fps PACKED10 should be ~237-245 MiB/s, got $mbps", mbps in 235.0..248.0)
+    }
+
+    @Test
+    fun ringCapacityStaysBoundedWithinBudget() {
+        val crop4k = RbrawFormat.computeCrop(4080, 3072, RbrawFormat.CropPreset.UHD_4K_16_9)
+        val cap = RbrawFormat.recommendedRingCapacity(crop4k)
+        assertTrue("4K ring capacity should be 16..28, got $cap", cap in 16..28)
+        assertTrue("Ring RAM stays within budget", cap * crop4k.packed10FrameBytes <= RbrawFormat.MAX_RING_BYTES)
+    }
+
+    @Test
+    fun audioSyncOffsetComputesMidpointAndSamplesAccurately() {
+        // Frame 0 starts at 10.000 s with 20 ms exposure -> midpoint = 10.010 s.
+        // Audio started 15 ms earlier at 9.995 s -> offset = -15,000 us (-720 samples at 48 kHz).
+        val offsetUs = RbrawFormat.computeAudioOffsetUs(
+            audioStartBoottimeNs = 9_995_000_000L,
+            frame0TimestampNs = 10_000_000_000L,
+            frame0ExposureNs = 20_000_000L,
+        )
+        assertEquals(-15_000L, offsetUs)
+        assertEquals(-720L, RbrawFormat.audioOffsetSamples(offsetUs, 48_000))
+    }
+
+    @Test
+    fun wavHeaderHasValidRiffLayout() {
+        val dataBytes = 48_000L * 4L // 1 second stereo 16-bit
+        val hdr = RbrawFormat.buildWavHeader(dataBytes, 48_000, 2, 16)
+        assertEquals(44, hdr.size)
+        assertEquals("RIFF", String(hdr, 0, 4, Charsets.US_ASCII))
+        assertEquals("WAVE", String(hdr, 8, 4, Charsets.US_ASCII))
+        assertEquals("fmt ", String(hdr, 12, 4, Charsets.US_ASCII))
+        assertEquals("data", String(hdr, 36, 4, Charsets.US_ASCII))
+        val bb = ByteBuffer.wrap(hdr).order(ByteOrder.LITTLE_ENDIAN)
+        assertEquals((36 + dataBytes).toInt(), bb.getInt(4))
+        assertEquals(48_000, bb.getInt(24))
+        assertEquals(dataBytes.toInt(), bb.getInt(40))
+    }
+
+    @Test
+    fun shutterFormattingMatchesCinemaAngles() {
+        assertEquals("1/48", RbrawFormat.formatShutter(20_833_333L))
+        assertEquals("180°", RbrawFormat.formatShutterAngle(20_833_333L, 24))
+        assertEquals("90°", RbrawFormat.formatShutterAngle(10_416_667L, 24))
+    }
+}

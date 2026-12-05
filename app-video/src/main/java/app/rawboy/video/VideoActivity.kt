@@ -1,0 +1,237 @@
+package app.rawboy.video
+
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.hardware.display.DisplayManager
+import android.os.Bundle
+import android.view.KeyEvent
+import android.view.Surface
+import android.view.WindowManager
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Surface as M3Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import app.rawboy.video.ui.CaptureScreen
+import app.rawboy.video.ui.ClipsScreen
+import app.rawboy.video.ui.CompactChip
+import app.rawboy.video.ui.DiagnosticsDialog
+import app.rawboy.video.ui.PlayerScreen
+import app.rawboy.video.ui.RawBoyVideoTheme
+import app.rawboy.video.ui.VideoColors
+
+class VideoActivity : ComponentActivity() {
+    private val vm: VideoViewModel by viewModels()
+    private var hasCamera by mutableStateOf(false)
+    private var hasAudio by mutableStateOf(false)
+
+    private val permissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) { results ->
+        hasCamera = results[Manifest.permission.CAMERA] == true || hasPermission(Manifest.permission.CAMERA)
+        hasAudio = results[Manifest.permission.RECORD_AUDIO] == true || hasPermission(Manifest.permission.RECORD_AUDIO)
+        if (hasCamera) {
+            vm.onPermissionsReady(hasAudio)
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+
+        hasCamera = hasPermission(Manifest.permission.CAMERA)
+        hasAudio = hasPermission(Manifest.permission.RECORD_AUDIO)
+        if (!hasCamera || !hasAudio) {
+            permissionLauncher.launch(arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO))
+        } else {
+            vm.onPermissionsReady(hasAudio)
+        }
+
+        setContent {
+            RawBoyVideoTheme {
+                val state by vm.ui.collectAsState()
+                val turns = rememberViewfinderTurns()
+
+                LaunchedEffect(state.toastMessage) {
+                    state.toastMessage?.let { msg ->
+                        Toast.makeText(this@VideoActivity, msg, Toast.LENGTH_LONG).show()
+                        vm.consumeToast()
+                    }
+                }
+
+                if (!hasCamera) {
+                    PermissionPrompt(
+                        onGrant = {
+                            permissionLauncher.launch(
+                                arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO),
+                            )
+                        },
+                    )
+                } else {
+                    when (state.screen) {
+                        AppScreen.CAPTURE -> CaptureScreen(
+                            state = state,
+                            rawFrames = vm.captureRawFrames,
+                            displayTurns = turns,
+                            onSurfaceTexture = vm::onSurfaceTexture,
+                            onSelectLens = vm::selectLens,
+                            onSelectCrop = vm::selectCrop,
+                            onSelectShutter = vm::selectShutter,
+                            onSelectIso = vm::setManualIso,
+                            onToggleAeLock = vm::toggleAeLock,
+                            onEvCompensation = vm::setEvCompensation,
+                            onToggleOis = vm::toggleOis,
+                            onFocusAt = vm::focusAt,
+                            onSelectLook = vm::selectLook,
+                            onMonitorExposure = vm::setMonitorExposure,
+                            onRecordClick = { vm.toggleRecording(hasAudio) },
+                            onOpenClips = vm::openClips,
+                            onOpenDiagnostics = vm::openDiagnostics,
+                        )
+                        AppScreen.CLIPS -> ClipsScreen(
+                            takes = state.takes,
+                            availableBytes = state.availableBytes,
+                            onBack = vm::backToCapture,
+                            onPlay = vm::openPlayer,
+                            onDelete = vm::deleteTake,
+                        )
+                        AppScreen.PLAYER -> PlayerScreen(
+                            state = state,
+                            rawFrames = vm.playerRawFrames,
+                            displayTurns = turns,
+                            onBack = vm::openClips,
+                            onTogglePlay = vm::togglePlayerPlay,
+                            onSeek = vm::seekPlayer,
+                            onStep = vm::stepPlayer,
+                            onSelectLook = vm::selectLook,
+                            onExposure = vm::setMonitorExposure,
+                            onWarmth = vm::setMonitorWarmth,
+                            onSaveDng = vm::savePlayerFrameDng,
+                            onExportCinemaDng = vm::exportPlayerCinemaDng,
+                        )
+                    }
+
+                    if (state.showDiagnostics) {
+                        DiagnosticsDialog(
+                            reportText = state.diagnosticsText,
+                            benchmarkRunning = state.benchmarkRunning,
+                            benchmarkMBps = state.benchmarkMBps,
+                            onRunBenchmark = vm::runStorageBenchmark,
+                            onShare = {
+                                vm.shareDiagnosticsIntent()?.let { intent ->
+                                    startActivity(android.content.Intent.createChooser(intent, "Share Diagnostics"))
+                                }
+                            },
+                            onDismiss = vm::closeDiagnostics,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        hasCamera = hasPermission(Manifest.permission.CAMERA)
+        hasAudio = hasPermission(Manifest.permission.RECORD_AUDIO)
+        vm.onActivityResume(hasCamera)
+    }
+
+    override fun onPause() {
+        vm.onActivityPause()
+        super.onPause()
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        if ((keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) &&
+            hasCamera && vm.ui.value.screen == AppScreen.CAPTURE
+        ) {
+            if (event?.repeatCount == 0) {
+                vm.toggleRecording(hasAudio)
+            }
+            return true
+        }
+        return super.onKeyDown(keyCode, event)
+    }
+
+    private fun hasPermission(permission: String): Boolean =
+        ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
+}
+
+@Composable
+private fun rememberViewfinderTurns(): Int {
+    val context = LocalContext.current
+    fun currentTurns(): Int {
+        val rot = if (android.os.Build.VERSION.SDK_INT >= 30) {
+            context.display.rotation
+        } else {
+            @Suppress("DEPRECATION")
+            (context.getSystemService(Context.WINDOW_SERVICE) as WindowManager).defaultDisplay.rotation
+        }
+        return (4 - rot) % 4
+    }
+
+    var turns by remember { mutableIntStateOf(currentTurns()) }
+    DisposableEffect(context) {
+        val dm = context.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
+        val listener = object : DisplayManager.DisplayListener {
+            override fun onDisplayAdded(displayId: Int) = Unit
+            override fun onDisplayRemoved(displayId: Int) = Unit
+            override fun onDisplayChanged(displayId: Int) {
+                turns = currentTurns()
+            }
+        }
+        dm.registerDisplayListener(listener, null)
+        onDispose { dm.unregisterDisplayListener(listener) }
+    }
+    return turns
+}
+
+@Composable
+private fun PermissionPrompt(onGrant: () -> Unit) {
+    M3Surface(color = VideoColors.InkBlack, modifier = Modifier.fillMaxSize()) {
+        Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text("RawBoy Video", color = VideoColors.PaperWhite, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    "Camera and microphone access are required to shoot 24 fps RAW video with synced audio.",
+                    color = VideoColors.AshMuted,
+                    fontSize = 14.sp,
+                )
+                Spacer(Modifier.height(8.dp))
+                CompactChip(label = "Grant Permissions", selected = true, enabled = true, onClick = onGrant)
+            }
+        }
+    }
+}

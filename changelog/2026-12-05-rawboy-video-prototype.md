@@ -1,0 +1,6 @@
+**RawBoy Video prototype (`:app-video`, Android, 2026-12-05)**
+
+- Added the standalone `:app-video` (`app.rawboy.video`, **RawBoy Video**) prototype module for 24 fps RAW video recording with synced 48 kHz stereo PCM audio, aimed at the Pixel 9 Pro, along with the full architecture plan in `docs/raw-video.md`.
+- Added native C++ `librawboyvideo.so` (`app-video/src/main/cpp/`) implementing the `.rbraw` v1 sequential container, parallel 10-bit Bayer packing (`PACKED10`, 4 px → 5 bytes), preallocated off-heap ring buffer, async writer with footer index and crash recovery, random-access reader, and a 256 MB sequential UFS write benchmark.
+- Added Camera2 24 fps `RAW_SENSOR` streaming (UW / W / T lenses, 4K 16:9 / 2.39:1 Scope / Open Gate 4:3 / 2K 2× crop presets, Auto and Manual shutter-angle / ISO controls, AE lock, OIS toggle, tap-to-focus), live RawBoy Film/AgX viewfinder monitoring, `CLOCK_BOOTTIME`-anchored WAV audio recording with live VU meter, on-phone 24 fps RAW + synced audio playback, single-frame DNG / CinemaDNG export, and `tools/rbraw/unpack_cdng.py`.
+- Added `.github/workflows/video-apk.yml` to build, verify (signature + 16 KB page alignment), and upload a release-signed `RawBoy-Video-*.apk` artifact in CI, and wired `:app-video` compile, JVM, and host C++ tests into `ci.yml`.

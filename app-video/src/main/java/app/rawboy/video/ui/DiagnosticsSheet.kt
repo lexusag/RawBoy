@@ -1,0 +1,112 @@
+package app.rawboy.video.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import java.util.Locale
+
+@Composable
+fun DiagnosticsDialog(
+    reportText: String,
+    benchmarkRunning: Boolean,
+    benchmarkMBps: Double?,
+    onRunBenchmark: () -> Unit,
+    onShare: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(VideoColors.GraphiteSurface)
+                .border(1.dp, VideoColors.Hairline, RoundedCornerShape(12.dp))
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Hardware Probe & UFS Bench",
+                    color = VideoColors.PaperWhite,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                CompactChip(label = "Close", selected = false, enabled = true, onClick = onDismiss)
+            }
+
+            HorizontalDivider(color = VideoColors.Hairline)
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                CompactChip(
+                    label = if (benchmarkRunning) "Benchmarking 256 MB…" else "Run 256 MB Write Bench",
+                    selected = true,
+                    enabled = !benchmarkRunning,
+                    onClick = onRunBenchmark,
+                )
+                CompactChip(label = "Share", selected = false, enabled = true, onClick = onShare)
+            }
+
+            if (benchmarkMBps != null) {
+                val verdict = when {
+                    benchmarkMBps >= 260.0 -> "Ready for 4K 16:9 24fps RAW10 (~249 MB/s)"
+                    benchmarkMBps >= 210.0 -> "Ready for 2.39 Scope (~209 MB/s); 4K tight"
+                    else -> "Use 2K 2× Crop (~71 MB/s) for long takes"
+                }
+                Text(
+                    text = String.format(Locale.US, "Sustained write: %.1f MB/s — %s", benchmarkMBps, verdict),
+                    color = if (benchmarkMBps >= 250.0) VideoColors.HealthyGreen else VideoColors.SafelightAmber,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 360.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(VideoColors.InkBlack)
+                    .verticalScroll(rememberScrollState())
+                    .padding(10.dp),
+            ) {
+                Text(
+                    text = reportText,
+                    color = VideoColors.PaperWhite,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 11.sp,
+                    lineHeight = 15.sp,
+                )
+            }
+            Spacer(Modifier.height(2.dp))
+        }
+    }
+}

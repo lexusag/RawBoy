@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Cinema 16:9 viewfinder frame in Safelight Amber -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFE8A33D"
+        android:strokeWidth="3.5"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M28,40 L28,34 L36,34 M72,34 L80,34 L80,40 M28,68 L28,74 L36,74 M72,74 L80,74 L80,68" />
+    <!-- Subtle inner lens ring -->
+    <path
+        android:fillColor="#FF1C1C1E"
+        android:strokeColor="#FF333338"
+        android:strokeWidth="2"
+        android:pathData="M54,40 A14,14 0 1,0 54,68 A14,14 0 1,0 54,40 Z" />
+    <!-- Recording red dot -->
+    <path
+        android:fillColor="#FFFF5252"
+        android:pathData="M54,47 A7,7 0 1,0 54,61 A7,7 0 1,0 54,47 Z" />
+</vector>

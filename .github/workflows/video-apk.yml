@@ -1,0 +1,166 @@
+# Builds a release-signed arm64-v8a APK of the RawBoy Video prototype (:app-video) and uploads it as a
+# workflow artifact so it can be downloaded and installed directly on the Pixel 9 Pro without a PC.
+# Uses the shared signing secrets (KEYSTORE_FILE, KEYSTORE_PASS, keyAlias "rawboy") and shares the
+# Android NDK ccache + DNG SDK zip caches with ci.yml and release.yml.
+name: RawBoy Video APK
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'app-video/**'
+      - 'engine/**'
+      - 'shaders/**'
+      - 'luts/**'
+      - 'licenses/**'
+      - 'gradle/**'
+      - 'build.gradle.kts'
+      - 'settings.gradle.kts'
+      - 'gradle.properties'
+      - '.github/workflows/video-apk.yml'
+  workflow_dispatch:
+    inputs:
+      version_name:
+        description: Optional versionName override (default 0.1.0-proto.<run_number>)
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: video-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-signed-apk:
+    name: Build signed RawBoy Video release APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Run rbraw host C++ unit tests
+        run: sh tools/rbraw/run_tests.sh
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
+        with:
+          packages: platform-tools build-tools;36.0.0 ndk;27.2.12479018 cmake;3.22.1
+
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6
+        with:
+          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
+
+      - uses: hendrikmuhs/ccache-action@e91f31892a1d1b8c44424b1a94c0b7f52d337168 # v1.2
+        with:
+          key: android-ndk27
+          max-size: 1G
+          save: ${{ github.ref == 'refs/heads/main' }}
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: third_party/dng_sdk_1_7_1.zip
+          key: dng_sdk_1_7_1.zip
+
+      - name: Download Adobe DNG SDK
+        env:
+          DNG_SDK_URL: ${{ vars.DNG_SDK_URL }}
+        run: tools/ci/fetch-dng-sdk.sh
+
+      - name: Set up release signing
+        env:
+          KEYSTORE_FILE: ${{ secrets.KEYSTORE_FILE }}
+          KEYSTORE_PASS: ${{ secrets.KEYSTORE_PASS }}
+        run: |
+          if [ -z "$KEYSTORE_FILE" ] || [ -z "$KEYSTORE_PASS" ]; then
+            echo "::error::KEYSTORE_FILE / KEYSTORE_PASS secrets are required to sign the release APK"
+            exit 1
+          fi
+          echo "$KEYSTORE_FILE" | base64 -d > "$RUNNER_TEMP/release.jks"
+          {
+            echo "storeFile=$RUNNER_TEMP/release.jks"
+            echo "storePassword=$KEYSTORE_PASS"
+            echo "keyAlias=rawboy"
+            echo "keyPassword=$KEYSTORE_PASS"
+          } > keystore.properties
+
+      - name: Compute version metadata
+        env:
+          INPUT_VERSION: ${{ inputs.version_name }}
+          RUN_NUMBER: ${{ github.run_number }}
+          SHA: ${{ github.sha }}
+        run: |
+          short_sha="${SHA:0:7}"
+          version_name="${INPUT_VERSION:-0.1.0-proto.${RUN_NUMBER}}"
+          version_code=$(( 100 + RUN_NUMBER ))
+          echo "VERSION_NAME=$version_name" >> "$GITHUB_ENV"
+          echo "VERSION_CODE=$version_code" >> "$GITHUB_ENV"
+          echo "APK_NAME=RawBoy-Video-${version_name}-${short_sha}.apk" >> "$GITHUB_ENV"
+          echo "versionName=$version_name versionCode=$version_code"
+
+      - name: Run :app-video JVM unit tests
+        run: ./gradlew --console=plain :app-video:testDebugUnitTest
+
+      - name: Build signed release APK (arm64-v8a)
+        env:
+          CMAKE_C_COMPILER_LAUNCHER: ccache
+          CMAKE_CXX_COMPILER_LAUNCHER: ccache
+          CCACHE_BASEDIR: ${{ github.workspace }}
+          CCACHE_NOHASHDIR: "true"
+          CCACHE_COMPILERCHECK: content
+        run: |
+          ./gradlew --parallel --console=plain -Dorg.gradle.jvmargs="-Xmx6g -Dfile.encoding=UTF-8" \
+            -x lintVitalRelease \
+            -Prawboy.versionName="$VERSION_NAME" \
+            -Prawboy.versionCode="$VERSION_CODE" \
+            -Prawboy.abis=arm64-v8a \
+            :app-video:assembleRelease
+
+      - name: Check 16 KB page alignment & APK signature
+        run: |
+          apk="app-video/build/outputs/apk/release/app-video-release.apk"
+          [ -f "$apk" ] || { echo "::error::Signed release APK missing ($apk)"; exit 1; }
+
+          apksigner="$ANDROID_SDK_ROOT/build-tools/36.0.0/apksigner"
+          "$apksigner" verify --verbose "$apk"
+
+          readelf="$ANDROID_SDK_ROOT/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          tmp_so="$RUNNER_TEMP/apk_so"
+          rm -rf "$tmp_so"
+          unzip -q -j "$apk" 'lib/arm64-v8a/*.so' -d "$tmp_so"
+          bad=0
+          found=0
+          for so in "$tmp_so"/*.so; do
+            [ -e "$so" ] || continue
+            found=1
+            aligns=$("$readelf" -lW "$so" | awk '$1 == "LOAD" { print $NF }' | sort -u | tr '\n' ' ')
+            echo "$(basename "$so"): $aligns"
+            for a in $aligns; do
+              [ "$a" = 0x4000 ] || { echo "::error::$(basename "$so") LOAD alignment is $a, not 0x4000"; bad=1; }
+            done
+          done
+          [ "$found" -gt 0 ] || { echo "::error::No arm64-v8a .so found inside APK"; exit 1; }
+          exit $bad
+
+      - name: Stage artifact
+        run: |
+          mkdir -p dist
+          cp app-video/build/outputs/apk/release/app-video-release.apk "dist/$APK_NAME"
+          ls -lh "dist/$APK_NAME"
+
+      - name: Upload signed APK artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ${{ env.APK_NAME }}
+          path: dist/*.apk
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Remove signing files
+        if: always()
+        run: rm -f keystore.properties "$RUNNER_TEMP/release.jks"

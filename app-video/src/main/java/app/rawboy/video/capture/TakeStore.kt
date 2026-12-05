@@ -1,0 +1,131 @@
+package app.rawboy.video.capture
+
+import android.content.Context
+import android.os.StatFs
+import org.json.JSONObject
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/** Summary of a recorded take stored under `getExternalFilesDir("takes")/<id>/`. */
+data class TakeSummary(
+    val id: String,
+    val dir: File,
+    val rbrawFile: File,
+    val wavFile: File?,
+    val createdMs: Long,
+    val lensLabel: String,
+    val width: Int,
+    val height: Int,
+    val frameCount: Int,
+    val droppedFrames: Int,
+    val targetFps: Int,
+    val actualFps: Double,
+    val durationSec: Double,
+    val totalBytes: Long,
+    val audioOffsetUs: Long,
+    val hasAudio: Boolean,
+    val avgWriteMBps: Double,
+    val audioSource: String,
+)
+
+/** Manages take folders, `take.json` metadata manifests, and free-space queries. */
+class TakeStore(private val context: Context) {
+    val takesRoot: File
+        get() = (context.getExternalFilesDir("takes") ?: File(context.filesDir, "takes")).apply { mkdirs() }
+
+    fun createTakeDir(): File {
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+        var dir = File(takesRoot, "VID_$stamp")
+        var suffix = 1
+        while (dir.exists()) {
+            dir = File(takesRoot, "VID_${stamp}_$suffix")
+            suffix++
+        }
+        dir.mkdirs()
+        return dir
+    }
+
+    fun availableBytes(): Long = runCatching { StatFs(takesRoot.absolutePath).availableBytes }.getOrDefault(0L)
+
+    fun writeManifest(summary: TakeSummary) {
+        val json = JSONObject().apply {
+            put("id", summary.id)
+            put("createdMs", summary.createdMs)
+            put("lensLabel", summary.lensLabel)
+            put("width", summary.width)
+            put("height", summary.height)
+            put("frameCount", summary.frameCount)
+            put("droppedFrames", summary.droppedFrames)
+            put("targetFps", summary.targetFps)
+            put("actualFps", summary.actualFps)
+            put("durationSec", summary.durationSec)
+            put("totalBytes", summary.totalBytes)
+            put("audioOffsetUs", summary.audioOffsetUs)
+            put("hasAudio", summary.hasAudio)
+            put("avgWriteMBps", summary.avgWriteMBps)
+            put("audioSource", summary.audioSource)
+        }
+        File(summary.dir, "take.json").writeText(json.toString(2))
+    }
+
+    fun listTakes(): List<TakeSummary> {
+        val dirs = takesRoot.listFiles()?.filter { it.isDirectory } ?: return emptyList()
+        return dirs.mapNotNull { dir ->
+            val rbraw = File(dir, "take.rbraw")
+            if (!rbraw.exists() || rbraw.length() < 4096) return@mapNotNull null
+            val wav = File(dir, "take.wav").takeIf { it.exists() && it.length() > 44 }
+            val manifest = File(dir, "take.json")
+            if (manifest.exists()) {
+                runCatching {
+                    val j = JSONObject(manifest.readText())
+                    TakeSummary(
+                        id = j.optString("id", dir.name),
+                        dir = dir,
+                        rbrawFile = rbraw,
+                        wavFile = wav,
+                        createdMs = j.optLong("createdMs", rbraw.lastModified()),
+                        lensLabel = j.optString("lensLabel", "W"),
+                        width = j.optInt("width", 0),
+                        height = j.optInt("height", 0),
+                        frameCount = j.optInt("frameCount", 0),
+                        droppedFrames = j.optInt("droppedFrames", 0),
+                        targetFps = j.optInt("targetFps", 24),
+                        actualFps = j.optDouble("actualFps", 24.0),
+                        durationSec = j.optDouble("durationSec", 0.0),
+                        totalBytes = rbraw.length() + (wav?.length() ?: 0L),
+                        audioOffsetUs = j.optLong("audioOffsetUs", 0L),
+                        hasAudio = wav != null && j.optBoolean("hasAudio", true),
+                        avgWriteMBps = j.optDouble("avgWriteMBps", 0.0),
+                        audioSource = j.optString("audioSource", ""),
+                    )
+                }.getOrNull()
+            } else {
+                // Recovered take without take.json (e.g. process killed mid-recording)
+                TakeSummary(
+                    id = dir.name,
+                    dir = dir,
+                    rbrawFile = rbraw,
+                    wavFile = wav,
+                    createdMs = rbraw.lastModified(),
+                    lensLabel = "?",
+                    width = 0,
+                    height = 0,
+                    frameCount = 0,
+                    droppedFrames = 0,
+                    targetFps = 24,
+                    actualFps = 24.0,
+                    durationSec = 0.0,
+                    totalBytes = rbraw.length() + (wav?.length() ?: 0L),
+                    audioOffsetUs = 0L,
+                    hasAudio = wav != null,
+                    avgWriteMBps = 0.0,
+                    audioSource = "RECOVERED",
+                )
+            }
+        }.sortedByDescending { it.createdMs }
+    }
+
+    fun deleteTake(summary: TakeSummary): Boolean = summary.dir.deleteRecursively()
+}

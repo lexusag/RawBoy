@@ -1,0 +1,1026 @@
+package app.rawboy.video.capture
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.graphics.ImageFormat
+import android.graphics.SurfaceTexture
+import android.hardware.camera2.CameraCaptureSession
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraDevice
+import android.hardware.camera2.CameraManager
+import android.hardware.camera2.CameraMetadata
+import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.CaptureResult
+import android.hardware.camera2.TotalCaptureResult
+import android.hardware.camera2.params.ColorSpaceTransform
+import android.hardware.camera2.params.MeteringRectangle
+import android.hardware.camera2.params.OutputConfiguration
+import android.hardware.camera2.params.SessionConfiguration
+import android.media.Image
+import android.media.ImageReader
+import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
+import android.util.Log
+import android.util.Range
+import android.util.Size
+import android.view.Surface
+import app.rawboy.color.Mat3
+import app.rawboy.gl.RawPreviewFrames
+import app.rawboy.gl.ViewfinderRenderer
+import app.rawboy.video.raw.RawVideoNative
+import app.rawboy.video.raw.RbrawFormat
+import app.rawboy.video.raw.RbrawHeader
+import app.rawboy.video.raw.RbrawWriterStats
+import java.io.File
+import java.util.Locale
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executor
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.abs
+import kotlin.math.hypot
+import kotlin.math.roundToInt
+
+/**
+ * Pixel 9 Pro–focused Camera2 controller for 24 fps RAW_SENSOR streaming & recording.
+ *
+ * Opens a RAW-only repeating session (`maxImages = 10`, automatic fallback to adding a SurfaceTexture
+ * preview target if a device rejects RAW-only), locks 24 fps via `[24, 24]` AE range and/or explicit
+ * `SENSOR_FRAME_DURATION = 41_666_667 ns`, feeds [RawVideoNative] on the zero-allocation hot path,
+ * and feeds [RawPreviewFrames] for live RawBoy Film/AgX viewfinder monitoring.
+ */
+class RawVideoCameraController(
+    context: Context,
+    val rawFrames: RawPreviewFrames,
+) {
+    data class RawLens(
+        val label: String,
+        val cameraId: String,
+        val physicalId: String?,
+        val characteristics: CameraCharacteristics,
+        val rawSize: Size,
+        val raw10Sizes: List<Size>,
+        val sensorOrientation: Int,
+        val focalMm: Float,
+        val eqFocalMm: Float,
+        val fNumber: Float,
+        val cfa: Int,
+        val whiteLevel: Int,
+        val aeFpsRanges: List<Range<Int>>,
+        val hasExact24Fps: Boolean,
+        val isoRange: Range<Int>,
+        val exposureRangeNs: Range<Long>,
+        val minFrameDurationNs: Long,
+        val timestampSource: Int,
+        val hasOis: Boolean,
+        val cameraToSrgb: DoubleArray,
+        val extraBlack: Float,
+    )
+
+    data class LiveTelemetry(
+        val fps: Double = 0.0,
+        val exposureTimeNs: Long = 0L,
+        val frameDurationNs: Long = 0L,
+        val iso: Int = 100,
+        val focusDistance: Float = 0f,
+        val aeLocked: Boolean = false,
+        val manualExposure: Boolean = false,
+        val timestampSource: Int = 1,
+        val usingRawOnlySession: Boolean = true,
+    )
+
+    data class ExposureControl(
+        val shutterPreset: RbrawFormat.ShutterPreset = RbrawFormat.ShutterPreset.AUTO,
+        val manualIso: Int? = null,
+        val aeLocked: Boolean = false,
+        val evCompensation: Float = 0f,
+        val oisEnabled: Boolean = true,
+    )
+
+    data class RecordingOutcome(
+        val stats: RbrawWriterStats,
+        val header: RbrawHeader,
+        val firstFrameTsNs: Long,
+        val lastFrameTsNs: Long,
+        val actualFps: Double,
+        val durationSec: Double,
+        val audioOffsetUs: Long,
+        val error: String?,
+    )
+
+    private class MetaSnapshot(
+        val timestampNs: Long,
+        val exposureTimeNs: Long,
+        val frameDurationNs: Long,
+        val iso: Int,
+        val postRawBoost: Int,
+        val focusDistance: Float,
+        val black: FloatArray,
+        val white: Float,
+        val neutral: FloatArray,
+        val noise: FloatArray,
+        val shading: FloatArray?,
+        val shadingCols: Int,
+        val shadingRows: Int,
+    )
+
+    private val manager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+    private val thread = HandlerThread("RawBoyVideo-cam").apply { start() }
+    private val handler = Handler(thread.looper)
+    private val executor = Executor { command -> handler.post(command) }
+
+    val lenses: List<RawLens> = discoverBackRawLenses()
+
+    @Volatile
+    var activeLens: RawLens? = lenses.firstOrNull { it.label == "W" } ?: lenses.firstOrNull()
+        private set
+
+    @Volatile
+    var exposureControl: ExposureControl = ExposureControl()
+        private set
+
+    @Volatile
+    var cropPreset: RbrawFormat.CropPreset = RbrawFormat.CropPreset.UHD_4K_16_9
+        private set
+
+    @Volatile
+    var onTelemetry: ((LiveTelemetry) -> Unit)? = null
+
+    @Volatile
+    var onViewfinderFrame: ((ViewfinderRenderer.Frame) -> Unit)? = null
+
+    @Volatile
+    var onError: ((String) -> Unit)? = null
+
+    private var cameraDevice: CameraDevice? = null
+    private var session: CameraCaptureSession? = null
+    private var rawReader: ImageReader? = null
+    private var fallbackSurfaceTexture: SurfaceTexture? = null
+    private var fallbackSurface: Surface? = null
+    private var usingRawOnly = true
+    private var started = false
+    private var fallbackTried = false
+
+    // Recording state (camera thread only except handle read for stats)
+    @Volatile
+    private var writerHandle: Long = 0L
+    private var activeHeader: RbrawHeader? = null
+    private var firstRecTsNs: Long = 0L
+    private var firstRecExposureNs: Long = 0L
+    private var lastRecTsNs: Long = 0L
+    private var recSubmittedCount: Int = 0
+
+    // Per-frame metadata pairing & zero-alloc reusable JNI scratch buffers (camera thread only)
+    private val metaByTimestamp = LinkedHashMap<Long, MetaSnapshot>(24)
+    private var latestMeta: MetaSnapshot? = null
+    private var lastShadingRef: FloatArray? = null
+    private var lastShadingCols = 0
+    private var lastShadingRows = 0
+    private val jniMetaLongs = LongArray(3)
+    private val jniMetaInts = IntArray(3)
+    private val jniMetaFloats = FloatArray(10)
+
+    // FPS tracking (camera thread)
+    private var fpsWindowStartNs = 0L
+    private var fpsWindowFrames = 0
+    private var measuredFps = 0.0
+    private var lastTelemetryReportNs = 0L
+
+    // Focus point (normalised sensor coords, null = continuous centre)
+    private var focusRegion: MeteringRectangle? = null
+
+    fun setSurfaceTexture(st: SurfaceTexture) {
+        handler.post {
+            fallbackSurfaceTexture = st
+        }
+    }
+
+    fun start() {
+        handler.post {
+            if (started) return@post
+            started = true
+            val lens = activeLens ?: run {
+                onError?.invoke("No RAW-capable back camera found on this device.")
+                return@post
+            }
+            openCamera(lens)
+        }
+    }
+
+    fun stop() {
+        val latch = CountDownLatch(1)
+        handler.post {
+            started = false
+            closeSessionAndDevice()
+            latch.countDown()
+        }
+        latch.await(2, TimeUnit.SECONDS)
+    }
+
+    fun selectLens(lens: RawLens) {
+        handler.post {
+            if (writerHandle != 0L) return@post // don't switch lenses mid-take
+            if (activeLens == lens && cameraDevice != null) return@post
+            activeLens = lens
+            fallbackTried = false
+            focusRegion = null
+            if (started) {
+                closeSessionAndDevice()
+                openCamera(lens)
+            }
+        }
+    }
+
+    fun setCropPreset(preset: RbrawFormat.CropPreset) {
+        cropPreset = preset
+        handler.post {
+            activeLens?.let { publishViewfinderFrame(it) }
+        }
+    }
+
+    fun updateExposure(control: ExposureControl) {
+        exposureControl = control
+        handler.post {
+            applyRepeatingRequest()
+        }
+    }
+
+    /** Tap-to-focus in upright normalised viewfinder coordinates (0..1, y down). */
+    fun focusAt(nx: Float, ny: Float) {
+        handler.post {
+            val lens = activeLens ?: return@post
+            val activeArray = lens.characteristics.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE) ?: return@post
+            // Map upright portrait (nx, ny) -> sensor coords (inverse of clockwise sensorOrientation).
+            val (sx, sy) = when (lens.sensorOrientation) {
+                90 -> ny to (1f - nx)
+                180 -> (1f - nx) to (1f - ny)
+                270 -> (1f - ny) to nx
+                else -> nx to ny
+            }
+            val cx = (activeArray.left + sx * activeArray.width()).roundToInt()
+            val cy = (activeArray.top + sy * activeArray.height()).roundToInt()
+            val halfW = (activeArray.width() * 0.06f).roundToInt().coerceAtLeast(32)
+            val halfH = (activeArray.height() * 0.06f).roundToInt().coerceAtLeast(32)
+            val left = (cx - halfW).coerceIn(activeArray.left, activeArray.right - 2)
+            val top = (cy - halfH).coerceIn(activeArray.top, activeArray.bottom - 2)
+            val right = (cx + halfW).coerceIn(left + 2, activeArray.right)
+            val bottom = (cy + halfH).coerceIn(top + 2, activeArray.bottom)
+            focusRegion = MeteringRectangle(left, top, right - left, bottom - top, MeteringRectangle.METERING_WEIGHT_MAX)
+            triggerSingleFocus()
+        }
+    }
+
+    fun clearFocusLock() {
+        handler.post {
+            focusRegion = null
+            applyRepeatingRequest()
+        }
+    }
+
+    /** Starts native `.rbraw` recording into [rbrawFile]. Returns header if armed, or null on failure. */
+    fun startRecording(
+        rbrawFile: File,
+        audioSampleRate: Int,
+        audioChannels: Int,
+    ): RbrawHeader? {
+        val resultRef = AtomicReference<RbrawHeader?>(null)
+        val latch = CountDownLatch(1)
+        handler.post {
+            try {
+                val lens = activeLens ?: return@post
+                if (writerHandle != 0L) return@post
+
+                val crop = RbrawFormat.computeCrop(lens.rawSize.width, lens.rawSize.height, cropPreset)
+                val ringCap = RbrawFormat.recommendedRingCapacity(crop, RawVideoNative.PIXEL_PACKED10)
+                val hdr = buildHeader(lens, crop, audioSampleRate, audioChannels)
+                val handle = RawVideoNative.writerOpen(
+                    path = rbrawFile.absolutePath,
+                    headerInts = hdr.toIntArray(),
+                    headerFloats = hdr.toFloatArray(),
+                    cameraModel = hdr.cameraModel,
+                    lensLabel = hdr.lensLabel,
+                    ringCapacity = ringCap,
+                    packThreads = 3,
+                )
+                if (handle == 0L) {
+                    onError?.invoke("Failed to open .rbraw writer at ${rbrawFile.name}")
+                    return@post
+                }
+                firstRecTsNs = 0L
+                firstRecExposureNs = 0L
+                lastRecTsNs = 0L
+                recSubmittedCount = 0
+                activeHeader = hdr
+                writerHandle = handle
+                resultRef.set(hdr)
+            } finally {
+                latch.countDown()
+            }
+        }
+        latch.await(3, TimeUnit.SECONDS)
+        return resultRef.get()
+    }
+
+    /** Polls live native ring/write stats safely from any thread while recording. */
+    fun currentWriterStats(): RbrawWriterStats? {
+        val h = writerHandle
+        if (h == 0L) return null
+        val longs = LongArray(7)
+        val doubles = DoubleArray(2)
+        return if (RawVideoNative.writerStats(h, longs, doubles)) RbrawWriterStats.fromArrays(longs, doubles) else null
+    }
+
+    /** Stops recording, flushes queued frames, patches the `.rbraw` footer & A/V sync offset. */
+    fun stopRecording(audioResult: AudioWavRecorder.Result?): RecordingOutcome? {
+        val handleRef = AtomicReference<Long>(0L)
+        val hdrRef = AtomicReference<RbrawHeader?>(null)
+        var f0Ts = 0L
+        var f0Exp = 0L
+        var fLastTs = 0L
+        val latch = CountDownLatch(1)
+
+        handler.post {
+            handleRef.set(writerHandle)
+            hdrRef.set(activeHeader)
+            f0Ts = firstRecTsNs
+            f0Exp = firstRecExposureNs
+            fLastTs = lastRecTsNs
+            writerHandle = 0L
+            activeHeader = null
+            latch.countDown()
+        }
+        latch.await(2, TimeUnit.SECONDS)
+
+        val h = handleRef.get()
+        val hdr = hdrRef.get() ?: return null
+        if (h == 0L) return null
+
+        val audioOffsetUs = if (audioResult != null && f0Ts > 0L) {
+            RbrawFormat.computeAudioOffsetUs(audioResult.startBoottimeNs, f0Ts, f0Exp)
+        } else 0L
+
+        val longs = LongArray(7)
+        val doubles = DoubleArray(2)
+        val ok = RawVideoNative.writerFinish(h, audioOffsetUs, longs, doubles)
+        val err = if (ok) null else RawVideoNative.writerLastError(h).ifBlank { "I/O error finalizing .rbraw" }
+        RawVideoNative.writerDestroy(h)
+
+        val stats = RbrawWriterStats.fromArrays(longs, doubles)
+        val durationSec = if (f0Ts > 0L && fLastTs > f0Ts) {
+            (fLastTs - f0Ts) / 1_000_000_000.0
+        } else {
+            stats.framesWritten / RbrawFormat.TARGET_FPS.toDouble()
+        }
+        val actualFps = if (durationSec > 0.05 && stats.framesWritten > 1) {
+            (stats.framesWritten - 1) / durationSec
+        } else RbrawFormat.TARGET_FPS.toDouble()
+
+        return RecordingOutcome(
+            stats = stats,
+            header = hdr.copy(
+                frameCount = stats.framesWritten,
+                droppedFrames = stats.droppedFrames,
+                audioOffsetUs = audioOffsetUs,
+            ),
+            firstFrameTsNs = f0Ts,
+            lastFrameTsNs = fLastTs,
+            actualFps = actualFps,
+            durationSec = durationSec,
+            audioOffsetUs = audioOffsetUs,
+            error = err,
+        )
+    }
+
+    fun release() {
+        stop()
+        thread.quitSafely()
+    }
+
+    /** Builds a detailed Phase 0 hardware capability report for Pixel 9 Pro / current device. */
+    fun buildDiagnosticsReport(benchmarkMBps: Double? = null): String = buildString {
+        appendLine("RawBoy Video Diagnostics")
+        appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL} (${Build.DEVICE})")
+        appendLine("Build: ${Build.DISPLAY} · SDK ${Build.VERSION.SDK_INT}")
+        if (Build.VERSION.SDK_INT >= 31) {
+            appendLine("SoC: ${Build.SOC_MANUFACTURER} ${Build.SOC_MODEL}")
+        }
+        appendLine("Session mode: ${if (usingRawOnly) "RAW-only (no ISP preview)" else "RAW + preview fallback"}")
+        if (benchmarkMBps != null) {
+            appendLine(String.format(Locale.ROOT, "Storage 256 MB sequential write: %.1f MB/s", benchmarkMBps))
+        }
+        appendLine()
+        appendLine("Back RAW Lenses (${lenses.size}):")
+        for (l in lenses) {
+            val idStr = if (l.physicalId != null) "${l.cameraId}/${l.physicalId}" else l.cameraId
+            val maxFps = if (l.minFrameDurationNs > 0) 1_000_000_000.0 / l.minFrameDurationNs else 0.0
+            val tsName = if (l.timestampSource == CameraMetadata.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME) "REALTIME" else "UNKNOWN"
+            appendLine("  [${l.label}] id=$idStr · ${String.format(Locale.ROOT, "%.0fmm eq (%.2fmm f/%.2f)", l.eqFocalMm, l.focalMm, l.fNumber)}")
+            appendLine("      RAW_SENSOR: ${l.rawSize.width}x${l.rawSize.height} (max ~${String.format(Locale.ROOT, "%.1f", maxFps)} fps, white=${l.whiteLevel}, CFA=${l.cfa})")
+            if (l.raw10Sizes.isNotEmpty()) {
+                appendLine("      RAW10 sizes: ${l.raw10Sizes.joinToString { "${it.width}x${it.height}" }}")
+            } else {
+                appendLine("      RAW10 sizes: none")
+            }
+            appendLine("      AE FPS ranges: ${l.aeFpsRanges.joinToString { "[${it.lower},${it.upper}]" }} (exact 24: ${l.hasExact24Fps})")
+            appendLine("      ISO: ${l.isoRange.lower}..${l.isoRange.upper} · Exp: ${l.exposureRangeNs.lower / 1000}us..${l.exposureRangeNs.upper / 1_000_000}ms · OIS=${l.hasOis} · Clock=$tsName")
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun openCamera(lens: RawLens) {
+        try {
+            manager.openCamera(lens.cameraId, object : CameraDevice.StateCallback() {
+                override fun onOpened(camera: CameraDevice) {
+                    if (!started) {
+                        camera.close()
+                        return
+                    }
+                    cameraDevice = camera
+                    createSession(camera, lens, rawOnly = !fallbackTried)
+                }
+
+                override fun onDisconnected(camera: CameraDevice) {
+                    camera.close()
+                    if (cameraDevice == camera) cameraDevice = null
+                }
+
+                override fun onError(camera: CameraDevice, error: Int) {
+                    camera.close()
+                    if (cameraDevice == camera) cameraDevice = null
+                    onError?.invoke("Camera error ($error)")
+                }
+            }, handler)
+        } catch (t: Throwable) {
+            Log.e(TAG, "openCamera failed", t)
+            onError?.invoke("Cannot open camera: ${t.message}")
+        }
+    }
+
+    private fun createSession(camera: CameraDevice, lens: RawLens, rawOnly: Boolean) {
+        rawReader?.close()
+        val reader = ImageReader.newInstance(lens.rawSize.width, lens.rawSize.height, ImageFormat.RAW_SENSOR, MAX_IMAGES)
+        reader.setOnImageAvailableListener({ r -> onRawImage(lens, r) }, handler)
+        rawReader = reader
+        usingRawOnly = rawOnly
+
+        val outputs = ArrayList<OutputConfiguration>(2)
+        val rawOut = OutputConfiguration(reader.surface)
+        if (lens.physicalId != null) {
+            rawOut.setPhysicalCameraId(lens.physicalId)
+        }
+        outputs.add(rawOut)
+
+        if (!rawOnly) {
+            val st = fallbackSurfaceTexture
+            if (st != null) {
+                st.setDefaultBufferSize(1280, 960)
+                fallbackSurface?.release()
+                val surf = Surface(st)
+                fallbackSurface = surf
+                val prevOut = OutputConfiguration(surf)
+                if (lens.physicalId != null) prevOut.setPhysicalCameraId(lens.physicalId)
+                outputs.add(prevOut)
+            }
+        }
+
+        val config = SessionConfiguration(
+            SessionConfiguration.SESSION_REGULAR,
+            outputs,
+            executor,
+            object : CameraCaptureSession.StateCallback() {
+                override fun onConfigured(s: CameraCaptureSession) {
+                    if (!started || cameraDevice != camera) {
+                        s.close()
+                        return
+                    }
+                    session = s
+                    publishViewfinderFrame(lens)
+                    applyRepeatingRequest()
+                }
+
+                override fun onConfigureFailed(s: CameraCaptureSession) {
+                    s.close()
+                    if (rawOnly && !fallbackTried && fallbackSurfaceTexture != null) {
+                        Log.w(TAG, "RAW-only session rejected; retrying with preview surface fallback")
+                        fallbackTried = true
+                        createSession(camera, lens, rawOnly = false)
+                    } else {
+                        onError?.invoke("Camera session configuration failed for ${lens.label}")
+                    }
+                }
+            },
+        )
+        try {
+            camera.createCaptureSession(config)
+        } catch (t: Throwable) {
+            Log.e(TAG, "createCaptureSession failed", t)
+            onError?.invoke("Session error: ${t.message}")
+        }
+    }
+
+    private fun publishViewfinderFrame(lens: RawLens) {
+        val crop = RbrawFormat.computeCrop(lens.rawSize.width, lens.rawSize.height, cropPreset)
+        onViewfinderFrame?.invoke(
+            ViewfinderRenderer.Frame(
+                bufferWidth = crop.width / 2,
+                bufferHeight = crop.height / 2,
+                rotation = lens.sensorOrientation,
+                fullWidth = crop.width,
+                fullHeight = crop.height,
+                scale = 1f,
+                raw = true,
+                rawCropX = crop.width.toFloat() / lens.rawSize.width.toFloat(),
+                rawCropY = crop.height.toFloat() / lens.rawSize.height.toFloat(),
+            ),
+        )
+    }
+
+    private fun buildRequestBuilder(camera: CameraDevice, lens: RawLens, reader: ImageReader): CaptureRequest.Builder {
+        val builder = runCatching { camera.createCaptureRequest(CameraDevice.TEMPLATE_RECORD) }
+            .getOrElse { camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW) }
+        builder.addTarget(reader.surface)
+        if (!usingRawOnly) {
+            fallbackSurface?.let { builder.addTarget(it) }
+        }
+
+        val ctrl = exposureControl
+        val best24 = pick24FpsRange(lens.aeFpsRanges)
+        builder.set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO)
+        builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, best24)
+        builder.set(CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE, CameraMetadata.STATISTICS_LENS_SHADING_MAP_MODE_ON)
+        builder.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF)
+        if (lens.hasOis) {
+            builder.set(
+                CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
+                if (ctrl.oisEnabled) CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON
+                else CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_OFF,
+            )
+        }
+
+        val fr = focusRegion
+        if (fr != null) {
+            builder.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_AUTO)
+            builder.set(CaptureRequest.CONTROL_AF_REGIONS, arrayOf(fr))
+        } else {
+            builder.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
+        }
+
+        val isManual = ctrl.shutterPreset.exposureNs != null || ctrl.manualIso != null
+        if (isManual) {
+            builder.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF)
+            val expNs = (ctrl.shutterPreset.exposureNs ?: latestMeta?.exposureTimeNs ?: 20_833_333L)
+                .coerceIn(lens.exposureRangeNs.lower, minOf(lens.exposureRangeNs.upper, 41_000_000L))
+            val iso = (ctrl.manualIso ?: latestMeta?.iso ?: 100)
+                .coerceIn(lens.isoRange.lower, lens.isoRange.upper)
+            builder.set(CaptureRequest.SENSOR_FRAME_DURATION, RbrawFormat.FRAME_DURATION_24_NS)
+            builder.set(CaptureRequest.SENSOR_EXPOSURE_TIME, expNs)
+            builder.set(CaptureRequest.SENSOR_SENSITIVITY, iso)
+            builder.set(CaptureRequest.CONTROL_POST_RAW_SENSITIVITY_BOOST, 100)
+        } else {
+            builder.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_ON)
+            builder.set(CaptureRequest.CONTROL_AE_LOCK, ctrl.aeLocked)
+            val step = lens.characteristics.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP)?.toFloat() ?: (1f / 6f)
+            val range = lens.characteristics.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE)
+            if (range != null && step > 0f) {
+                val steps = (ctrl.evCompensation / step).roundToInt().coerceIn(range.lower, range.upper)
+                builder.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, steps)
+            }
+        }
+        return builder
+    }
+
+    private fun applyRepeatingRequest() {
+        val cam = cameraDevice ?: return
+        val s = session ?: return
+        val lens = activeLens ?: return
+        val reader = rawReader ?: return
+        try {
+            val req = buildRequestBuilder(cam, lens, reader).build()
+            s.setRepeatingRequest(req, captureCallback, handler)
+        } catch (t: Throwable) {
+            Log.e(TAG, "setRepeatingRequest failed", t)
+        }
+    }
+
+    private fun triggerSingleFocus() {
+        val cam = cameraDevice ?: return
+        val s = session ?: return
+        val lens = activeLens ?: return
+        val reader = rawReader ?: return
+        try {
+            val trig = buildRequestBuilder(cam, lens, reader)
+            trig.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_START)
+            s.capture(trig.build(), captureCallback, handler)
+            applyRepeatingRequest()
+        } catch (t: Throwable) {
+            Log.w(TAG, "focus trigger failed", t)
+        }
+    }
+
+    private val captureCallback = object : CameraCaptureSession.CaptureCallback() {
+        override fun onCaptureCompleted(
+            session: CameraCaptureSession,
+            request: CaptureRequest,
+            result: TotalCaptureResult,
+        ) {
+            val lens = activeLens ?: return
+            val ts = result.get(CaptureResult.SENSOR_TIMESTAMP) ?: return
+            val srcResult: CaptureResult = lens.physicalId?.let { result.physicalCameraTotalResults[it] } ?: result
+            val c = lens.characteristics
+
+            val black = srcResult.get(CaptureResult.SENSOR_DYNAMIC_BLACK_LEVEL)?.takeIf { it.size >= 4 }
+                ?: c.get(CameraCharacteristics.SENSOR_BLACK_LEVEL_PATTERN)?.let { p ->
+                    FloatArray(4) { i -> p.getOffsetForIndex(i % 2, i / 2).toFloat() }
+                } ?: floatArrayOf(64f, 64f, 64f, 64f)
+            val white = (srcResult.get(CaptureResult.SENSOR_DYNAMIC_WHITE_LEVEL)
+                ?: c.get(CameraCharacteristics.SENSOR_INFO_WHITE_LEVEL)
+                ?: 1023).toFloat()
+            val neutral = srcResult.get(CaptureResult.SENSOR_NEUTRAL_COLOR_POINT)?.takeIf { it.size >= 3 }
+                ?.let { n -> FloatArray(3) { i -> n[i].toFloat().coerceAtLeast(1e-4f) } }
+                ?: floatArrayOf(0.5f, 1f, 0.6f)
+
+            val map = srcResult.get(CaptureResult.STATISTICS_LENS_SHADING_CORRECTION_MAP)
+            var shading: FloatArray? = lastShadingRef
+            var sCols = lastShadingCols
+            var sRows = lastShadingRows
+            if (map != null) {
+                val vals = FloatArray(map.gainFactorCount)
+                map.copyGainFactors(vals, 0)
+                val rgba = FloatArray(map.columnCount * map.rowCount * 4) { i ->
+                    val pt = i / 4
+                    when (i % 4) {
+                        0 -> vals[pt * 4]
+                        1 -> (vals[pt * 4 + 1] + vals[pt * 4 + 2]) * 0.5f
+                        2 -> vals[pt * 4 + 3]
+                        else -> 1f
+                    }
+                }
+                if (lastShadingRef == null || lastShadingCols != map.columnCount || lastShadingRows != map.rowCount ||
+                    !rgba.contentEquals(lastShadingRef)
+                ) {
+                    lastShadingRef = rgba
+                    lastShadingCols = map.columnCount
+                    lastShadingRows = map.rowCount
+                }
+                shading = lastShadingRef
+                sCols = lastShadingCols
+                sRows = lastShadingRows
+            }
+
+            val noisePairs = srcResult.get(CaptureResult.SENSOR_NOISE_PROFILE)
+            val noise = if (noisePairs != null && noisePairs.isNotEmpty()) {
+                var sumS = 0.0
+                var sumO = 0.0
+                for (p in noisePairs) {
+                    sumS += p.first
+                    sumO += p.second
+                }
+                floatArrayOf((sumS / noisePairs.size).toFloat(), (sumO / noisePairs.size).toFloat())
+            } else floatArrayOf(0f, 0f)
+
+            val expNs = srcResult.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 0L
+            val durNs = srcResult.get(CaptureResult.SENSOR_FRAME_DURATION) ?: 0L
+            val iso = srcResult.get(CaptureResult.SENSOR_SENSITIVITY) ?: 100
+            val boost = srcResult.get(CaptureResult.CONTROL_POST_RAW_SENSITIVITY_BOOST) ?: 100
+            val focus = srcResult.get(CaptureResult.LENS_FOCUS_DISTANCE) ?: 0f
+
+            val snap = MetaSnapshot(
+                timestampNs = ts,
+                exposureTimeNs = expNs,
+                frameDurationNs = durNs,
+                iso = iso,
+                postRawBoost = boost,
+                focusDistance = focus,
+                black = black,
+                white = white,
+                neutral = neutral,
+                noise = noise,
+                shading = shading,
+                shadingCols = sCols,
+                shadingRows = sRows,
+            )
+            latestMeta = snap
+            metaByTimestamp[ts] = snap
+            while (metaByTimestamp.size > 16) {
+                val oldest = metaByTimestamp.keys.firstOrNull() ?: break
+                metaByTimestamp.remove(oldest)
+            }
+
+            // Rolling FPS & HUD telemetry (~6 Hz)
+            if (fpsWindowStartNs == 0L) fpsWindowStartNs = ts
+            fpsWindowFrames++
+            val winDt = ts - fpsWindowStartNs
+            if (winDt >= 500_000_000L) {
+                measuredFps = fpsWindowFrames * 1_000_000_000.0 / winDt.toDouble()
+                fpsWindowStartNs = ts
+                fpsWindowFrames = 0
+            }
+            if (ts - lastTelemetryReportNs >= 160_000_000L) {
+                lastTelemetryReportNs = ts
+                val ctrl = exposureControl
+                onTelemetry?.invoke(
+                    LiveTelemetry(
+                        fps = measuredFps,
+                        exposureTimeNs = expNs,
+                        frameDurationNs = durNs,
+                        iso = iso,
+                        focusDistance = focus,
+                        aeLocked = ctrl.aeLocked,
+                        manualExposure = ctrl.shutterPreset.exposureNs != null || ctrl.manualIso != null,
+                        timestampSource = lens.timestampSource,
+                        usingRawOnlySession = usingRawOnly,
+                    ),
+                )
+            }
+        }
+    }
+
+    private fun onRawImage(lens: RawLens, reader: ImageReader) {
+        val img: Image = try {
+            reader.acquireNextImage() ?: return
+        } catch (_: Throwable) {
+            return
+        }
+        try {
+            if (img.format != ImageFormat.RAW_SENSOR) return
+            val plane = img.planes[0]
+            val ts = img.timestamp
+            val meta = metaByTimestamp[ts] ?: latestMeta
+
+            // 1. Hot path: submit to native .rbraw ring writer if recording.
+            val handle = writerHandle
+            if (handle != 0L && meta != null) {
+                val ctrl = exposureControl
+                val flags = (if (ctrl.aeLocked) RawVideoNative.FLAG_AE_LOCKED else 0) or
+                    (if (ctrl.shutterPreset.exposureNs != null || ctrl.manualIso != null) RawVideoNative.FLAG_MANUAL_EXPOSURE else 0)
+                jniMetaLongs[0] = ts
+                jniMetaLongs[1] = meta.exposureTimeNs
+                jniMetaLongs[2] = meta.frameDurationNs
+                jniMetaInts[0] = meta.iso
+                jniMetaInts[1] = meta.postRawBoost
+                jniMetaInts[2] = flags
+                jniMetaFloats[0] = meta.focusDistance
+                jniMetaFloats[1] = meta.black[0]
+                jniMetaFloats[2] = meta.black[1]
+                jniMetaFloats[3] = meta.black[2]
+                jniMetaFloats[4] = meta.black[3]
+                jniMetaFloats[5] = meta.neutral[0]
+                jniMetaFloats[6] = meta.neutral[1]
+                jniMetaFloats[7] = meta.neutral[2]
+                jniMetaFloats[8] = meta.noise[0]
+                jniMetaFloats[9] = meta.noise[1]
+
+                val submitted = RawVideoNative.writerSubmit(
+                    handle = handle,
+                    rawBuffer = plane.buffer,
+                    rawWidth = img.width,
+                    rawHeight = img.height,
+                    rowStride = plane.rowStride,
+                    metaLongs = jniMetaLongs,
+                    metaInts = jniMetaInts,
+                    metaFloats = jniMetaFloats,
+                    shading = meta.shading,
+                    shadingCols = meta.shadingCols,
+                    shadingRows = meta.shadingRows,
+                )
+                if (submitted) {
+                    if (firstRecTsNs == 0L) {
+                        firstRecTsNs = ts
+                        firstRecExposureNs = meta.exposureTimeNs
+                    }
+                    lastRecTsNs = ts
+                    recSubmittedCount++
+                }
+            }
+
+            // 2. Live monitoring: feed RawPreviewFrames (non-blocking 3-slot pool).
+            if (meta != null) {
+                rawFrames.offer(
+                    plane = plane.buffer,
+                    width = img.width,
+                    height = img.height,
+                    rowStride = plane.rowStride,
+                    cfa = lens.cfa,
+                    black = meta.black,
+                    white = meta.white,
+                    neutral = meta.neutral,
+                    colorRowMajor = lens.cameraToSrgb,
+                    extraBlack = lens.extraBlack,
+                    shading = meta.shading,
+                    shadingCols = meta.shadingCols,
+                    shadingRows = meta.shadingRows,
+                    timestampNs = ts,
+                )
+            }
+        } finally {
+            img.close()
+        }
+    }
+
+    private fun closeSessionAndDevice() {
+        runCatching { session?.close() }
+        session = null
+        runCatching { cameraDevice?.close() }
+        cameraDevice = null
+        runCatching { rawReader?.close() }
+        rawReader = null
+        runCatching { fallbackSurface?.release() }
+        fallbackSurface = null
+        metaByTimestamp.clear()
+        latestMeta = null
+        fpsWindowStartNs = 0L
+        fpsWindowFrames = 0
+    }
+
+    private fun buildHeader(
+        lens: RawLens,
+        crop: RbrawFormat.CropRect,
+        audioSampleRate: Int,
+        audioChannels: Int,
+    ): RbrawHeader {
+        val c = lens.characteristics
+        val cm1 = c.get(CameraCharacteristics.SENSOR_COLOR_TRANSFORM1)?.let(::toFloats) ?: RbrawHeader.identity3()
+        val cm2 = c.get(CameraCharacteristics.SENSOR_COLOR_TRANSFORM2)?.let(::toFloats) ?: FloatArray(9)
+        val cal1 = c.get(CameraCharacteristics.SENSOR_CALIBRATION_TRANSFORM1)?.let(::toFloats) ?: RbrawHeader.identity3()
+        val cal2 = c.get(CameraCharacteristics.SENSOR_CALIBRATION_TRANSFORM2)?.let(::toFloats) ?: RbrawHeader.identity3()
+        val fm1 = c.get(CameraCharacteristics.SENSOR_FORWARD_MATRIX1)?.let(::toFloats) ?: FloatArray(9)
+        val fm2 = c.get(CameraCharacteristics.SENSOR_FORWARD_MATRIX2)?.let(::toFloats) ?: FloatArray(9)
+        val ill1 = c.get(CameraCharacteristics.SENSOR_REFERENCE_ILLUMINANT1) ?: 21
+        val ill2 = c.get(CameraCharacteristics.SENSOR_REFERENCE_ILLUMINANT2)?.toInt() ?: 0
+        return RbrawHeader(
+            sensorWidth = lens.rawSize.width,
+            sensorHeight = lens.rawSize.height,
+            cropX = crop.x,
+            cropY = crop.y,
+            cropWidth = crop.width,
+            cropHeight = crop.height,
+            cfaPattern = lens.cfa,
+            pixelFormat = RawVideoNative.PIXEL_PACKED10,
+            whiteLevel = lens.whiteLevel,
+            sensorOrientation = lens.sensorOrientation,
+            targetFpsNum = RbrawFormat.TARGET_FPS,
+            targetFpsDen = 1,
+            illuminant1 = ill1,
+            illuminant2 = ill2,
+            colorMatrix1 = cm1,
+            colorMatrix2 = cm2,
+            calibration1 = cal1,
+            calibration2 = cal2,
+            forwardMatrix1 = fm1,
+            forwardMatrix2 = fm2,
+            cameraToSrgb = FloatArray(9) { lens.cameraToSrgb[it].toFloat() },
+            focalLengthMm = lens.focalMm,
+            apertureF = lens.fNumber,
+            extraBlack = lens.extraBlack,
+            cameraModel = "${Build.MANUFACTURER} ${Build.MODEL}".trim(),
+            lensLabel = lens.label,
+            timestampSource = lens.timestampSource,
+            audioSampleRate = audioSampleRate,
+            audioChannels = audioChannels,
+            audioBitsPerSample = 16,
+        )
+    }
+
+    private fun discoverBackRawLenses(): List<RawLens> {
+        data class Cand(
+            val cameraId: String,
+            val physicalId: String?,
+            val logical: Boolean,
+            val c: CameraCharacteristics,
+            val rawSize: Size,
+            val raw10Sizes: List<Size>,
+            val focalMm: Float,
+            val eqFocalMm: Float,
+        )
+
+        val candidates = ArrayList<Cand>()
+        val isTensor = Build.VERSION.SDK_INT >= 31 &&
+            Build.SOC_MANUFACTURER.equals("Google", ignoreCase = true)
+
+        fun inspect(camId: String, physId: String?, c: CameraCharacteristics, logical: Boolean) {
+            if (c.get(CameraCharacteristics.LENS_FACING) != CameraCharacteristics.LENS_FACING_BACK) return
+            val caps = c.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: return
+            if (CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_RAW !in caps) return
+            val map = c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return
+            val rawSize = map.getOutputSizes(ImageFormat.RAW_SENSOR)
+                ?.maxByOrNull { it.width.toLong() * it.height } ?: return
+            val raw10Sizes = map.getOutputSizes(ImageFormat.RAW10)?.toList().orEmpty()
+            val focal = c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull() ?: 5f
+            val sensorSize = c.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
+            val diag = if (sensorSize != null && sensorSize.width > 0f && sensorSize.height > 0f) {
+                hypot(sensorSize.width.toDouble(), sensorSize.height.toDouble()).toFloat()
+            } else 8f
+            val eqFocal = focal * (43.2666f / diag)
+            candidates.add(Cand(camId, physId, logical, c, rawSize, raw10Sizes, focal, eqFocal))
+        }
+
+        for (id in manager.cameraIdList) {
+            val c = runCatching { manager.getCameraCharacteristics(id) }.getOrNull() ?: continue
+            val physIds = c.physicalCameraIds
+            val logical = physIds.size > 1
+            inspect(id, null, c, logical)
+            for (pid in physIds) {
+                val pc = runCatching { manager.getCameraCharacteristics(pid) }.getOrNull() ?: continue
+                inspect(id, pid, pc, logical = false)
+            }
+        }
+
+        // Deduplicate by 35mm focal length within 12%, preferring non-physical (logical) first.
+        val ordered = candidates.sortedBy { if (it.physicalId != null) 1 else 0 }
+        val kept = ArrayList<Cand>()
+        for (cand in ordered) {
+            if (kept.none { abs(it.eqFocalMm - cand.eqFocalMm) < 0.12f * cand.eqFocalMm }) {
+                kept.add(cand)
+            }
+        }
+        kept.sortBy { it.eqFocalMm }
+        if (kept.isEmpty()) return emptyList()
+
+        val main = kept.singleOrNull { it.logical } ?: kept.minBy { abs(it.eqFocalMm - 26f) }
+        val mainIdx = kept.indexOf(main)
+
+        return kept.mapIndexed { idx, cand ->
+            val label = when {
+                idx == mainIdx -> "W"
+                idx < mainIdx -> if (mainIdx - idx == 1) "UW" else "UW${mainIdx - idx}"
+                else -> if (idx - mainIdx == 1) "T" else "T${idx - mainIdx}"
+            }
+            val c = cand.c
+            val map = c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+            val fpsRanges = c.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)?.toList().orEmpty()
+            val isoRange = c.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE) ?: Range(50, 6400)
+            val expRange = c.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE) ?: Range(100_000L, 1_000_000_000L)
+            val oisModes = c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION) ?: IntArray(0)
+            RawLens(
+                label = label,
+                cameraId = cand.cameraId,
+                physicalId = cand.physicalId,
+                characteristics = c,
+                rawSize = cand.rawSize,
+                raw10Sizes = cand.raw10Sizes,
+                sensorOrientation = c.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90,
+                focalMm = cand.focalMm,
+                eqFocalMm = cand.eqFocalMm,
+                fNumber = c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_APERTURES)?.firstOrNull() ?: 1.8f,
+                cfa = c.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT) ?: 0,
+                whiteLevel = c.get(CameraCharacteristics.SENSOR_INFO_WHITE_LEVEL) ?: 1023,
+                aeFpsRanges = fpsRanges,
+                hasExact24Fps = fpsRanges.any { it.lower == 24 && it.upper == 24 },
+                isoRange = isoRange,
+                exposureRangeNs = expRange,
+                minFrameDurationNs = map?.getOutputMinFrameDuration(ImageFormat.RAW_SENSOR, cand.rawSize) ?: 0L,
+                timestampSource = c.get(CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE)
+                    ?: CameraMetadata.SENSOR_INFO_TIMESTAMP_SOURCE_UNKNOWN,
+                hasOis = CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON in oisModes,
+                cameraToSrgb = rawCameraToSrgb(c),
+                extraBlack = if (isTensor) 1.46e-3f else 0f,
+            )
+        }
+    }
+
+    companion object {
+        private const val TAG = "RawBoyVideoCam"
+        private const val MAX_IMAGES = 10
+        private const val ILLUMINANT_D65 = CameraMetadata.SENSOR_REFERENCE_ILLUMINANT1_D65
+
+        private val XYZ_FROM_SRGB = doubleArrayOf(
+            0.412453, 0.357580, 0.180423,
+            0.212671, 0.715160, 0.072169,
+            0.019334, 0.119193, 0.950227,
+        )
+
+        private fun pick24FpsRange(ranges: List<Range<Int>>): Range<Int> {
+            ranges.firstOrNull { it.lower == 24 && it.upper == 24 }?.let { return it }
+            ranges.firstOrNull { it.upper == 24 }?.let { return it }
+            ranges.firstOrNull { it.lower <= 24 && it.upper >= 24 }?.let { return it }
+            return ranges.firstOrNull { it.lower == 30 && it.upper == 30 } ?: Range(24, 24)
+        }
+
+        private fun toDoubles(t: ColorSpaceTransform) = DoubleArray(9) { i -> t.getElement(i % 3, i / 3).toDouble() }
+        private fun toFloats(t: ColorSpaceTransform) = FloatArray(9) { i -> t.getElement(i % 3, i / 3).toFloat() }
+
+        /** LibRaw-equivalent camera RGB -> linear sRGB matrix (row-normalised D65 ColorMatrix * Calibration, inverted). */
+        private fun rawCameraToSrgb(c: CameraCharacteristics): DoubleArray {
+            val m1 = c.get(CameraCharacteristics.SENSOR_COLOR_TRANSFORM1)
+            val m2 = c.get(CameraCharacteristics.SENSOR_COLOR_TRANSFORM2)
+            val i2 = c.get(CameraCharacteristics.SENSOR_REFERENCE_ILLUMINANT2)?.toInt()
+            val useSecond = (m2 != null && i2 == ILLUMINANT_D65) || m1 == null
+            val cm = (if (useSecond) m2 else m1)?.let(::toDoubles) ?: return doubleArrayOf(
+                1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0,
+            )
+            val cal = (if (useSecond) c.get(CameraCharacteristics.SENSOR_CALIBRATION_TRANSFORM2)
+            else c.get(CameraCharacteristics.SENSOR_CALIBRATION_TRANSFORM1))?.let(::toDoubles)
+            val camXyz = if (cal != null) Mat3.multiply(cal, cm) else cm
+            val camRgb = Mat3.multiply(camXyz, XYZ_FROM_SRGB)
+            for (row in 0 until 3) {
+                val sum = camRgb[row * 3] + camRgb[row * 3 + 1] + camRgb[row * 3 + 2]
+                if (!(sum > 1e-5)) return doubleArrayOf(1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0)
+                for (col in 0 until 3) camRgb[row * 3 + col] /= sum
+            }
+            return runCatching { Mat3.inverse(camRgb) }.getOrElse {
+                doubleArrayOf(1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0)
+            }
+        }
+    }
+}

@@ -36,6 +36,7 @@ jobs:
       pro: ${{ steps.filter.outputs.pro }}
       auto: ${{ steps.filter.outputs.auto }}
       camera: ${{ steps.filter.outputs.camera }}
+      video: ${{ steps.filter.outputs.video }}
       engine: ${{ steps.filter.outputs.engine }}
       desktop: ${{ steps.filter.outputs.desktop }}
       ios: ${{ steps.filter.outputs.ios }}
@@ -79,6 +80,10 @@ jobs:
             camera:
               - *shared
               - 'app-camera/**'
+            video:
+              - *shared
+              - 'app-video/**'
+              - 'tools/rbraw/**'
             # RawBoy Desktop (macOS): the Swift engine, Pro's and the Desktop's sources, bundled resources, shaders and native code.
             desktop:
               - 'ios/**'
@@ -167,7 +172,8 @@ jobs:
     needs: changes
     if: >-
       github.event_name == 'workflow_dispatch' || needs.changes.outputs.pro == 'true' ||
-      needs.changes.outputs.auto == 'true' || needs.changes.outputs.camera == 'true'
+      needs.changes.outputs.auto == 'true' || needs.changes.outputs.camera == 'true' ||
+      needs.changes.outputs.video == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -198,16 +204,21 @@ jobs:
           PRO: ${{ needs.changes.outputs.pro }}
           AUTO: ${{ needs.changes.outputs.auto }}
           CAMERA: ${{ needs.changes.outputs.camera }}
+          VIDEO: ${{ needs.changes.outputs.video }}
           ENGINE: ${{ needs.changes.outputs.engine }}
         run: |
           tasks=":engine:compileDebugKotlin"
-          [ "$ALL" = true ] && PRO=true AUTO=true CAMERA=true ENGINE=true
+          [ "$ALL" = true ] && PRO=true AUTO=true CAMERA=true VIDEO=true ENGINE=true
           [ "$ENGINE" = true ] && tasks="$tasks :engine:testDebugUnitTest"
           [ "$PRO" = true ] && tasks="$tasks :app-pro:compileDebugKotlin"
           [ "$AUTO" = true ] && tasks="$tasks :app-auto:compileDebugKotlin"
           [ "$CAMERA" = true ] && tasks="$tasks :app-camera:compileDebugKotlin :app-camera:testDebugUnitTest"
+          [ "$VIDEO" = true ] && tasks="$tasks :app-video:compileDebugKotlin :app-video:testDebugUnitTest"
           echo "Tasks: $tasks"
           ./gradlew --parallel --configuration-cache --console=plain $tasks
+          if [ "$VIDEO" = true ]; then
+            sh tools/rbraw/run_tests.sh
+          fi
 
   # RawBoy Desktop (macOS): builds the app and runs the Swift engine's tests on a Mac. The only check that compiles
   # the Swift code (iOS shares the engine and Pro's sources), so Swift written without a Mac at hand is checked here.
