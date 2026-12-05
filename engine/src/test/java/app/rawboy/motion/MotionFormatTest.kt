@@ -1,4 +1,4 @@
-package app.rawboy.camera.capture
+package app.rawboy.motion
 
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals

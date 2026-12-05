@@ -38,11 +38,12 @@ import app.rawboy.camera.capture.Video4kFacts
 import app.rawboy.camera.capture.VideoDevelopPolicy
 import app.rawboy.camera.capture.VideoTier
 import app.rawboy.camera.capture.VideoTransferMath
-import app.rawboy.camera.capture.MotionRecording
-import app.rawboy.camera.capture.MotionSensors
 import app.rawboy.camera.capture.SnapFocus
 import app.rawboy.camera.capture.StreetShutter
 import app.rawboy.camera.stab.VideoStabilizer
+import app.rawboy.motion.MotionLens
+import app.rawboy.motion.MotionRecording
+import app.rawboy.motion.MotionSensors
 import app.rawboy.camera.capture.ViewfinderGain
 import app.rawboy.camera.platform.ActivePlatform
 import app.rawboy.camera.report.DeviceReport
@@ -972,9 +973,15 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     /** Starts [r]'s motion data: sensors now, camera frames and encoded frames through the listeners. */
     private fun startMotion(r: VideoRecorder, turns: Int, flat: Boolean) {
         val lens = info ?: return
-        val m = motionSensors?.let {
+        val m = motionSensors?.let { sensors ->
+            val dir = app.getExternalFilesDir("motion") ?: return@let null
             MotionRecording.start(
-                app, it, r.name, lens, turns, r.sink.width, r.sink.height, flat,
+                app, sensors, java.io.File(dir, "${r.name}.motion"), r.name,
+                MotionLens(
+                    lens.label, lens.openId, lens.physicalId, lens.isFront, lens.sensorOrientation, lens.previewSize,
+                    lens.previewCropX, lens.previewCropY, lens.characteristics,
+                ),
+                turns, r.sink.width, r.sink.height, flat,
                 fps = r.fps, bitrate = r.videoBitrate, horizonLock = current.videoHorizonLock,
             )
         }

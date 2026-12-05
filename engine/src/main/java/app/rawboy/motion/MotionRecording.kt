@@ -1,4 +1,4 @@
-package app.rawboy.camera.capture
+package app.rawboy.motion
 
 import android.content.Context
 import android.hardware.Sensor
@@ -6,12 +6,29 @@ import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CaptureResult
 import android.os.Build
 import android.os.SystemClock
+import android.util.Size
 import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
+
+/**
+ * The streamed lens as [MotionRecording] describes it in the header (what [app.rawboy.stab.Stabilizer.inputOf] reads).
+ * [streamSize] is the stream's pixel size, [previewCropX]/[previewCropY] the share of the sensor the ISP crops from it.
+ */
+class MotionLens(
+    val label: String,
+    val openId: String,
+    val physicalId: String?,
+    val isFront: Boolean,
+    val sensorOrientation: Int,
+    val streamSize: Size,
+    val previewCropX: Float,
+    val previewCropY: Float,
+    val characteristics: CameraCharacteristics,
+)
 
 /**
  * The motion data of one recording ([MotionFormat]): gyroscope and accelerometer at their highest rate, each camera
@@ -29,12 +46,22 @@ class MotionRecording private constructor(
     val file: File,
     private val writer: MotionWriter,
     private val sensors: MotionSensors,
+    /** Active-array pixels to the video stream's own pixels (a raw crop of a binned or scaled sensor mode): intrinsics and OIS shifts. */
+    private val pixelScale: Float,
+    /** Where the stream's top left sits in the active array, in its own pixels (a raw crop). */
+    private val originX: Float,
+    private val originY: Float,
 ) : MotionSensors.Sink {
     @Volatile
     private var closed = false
 
     @Volatile
     var frames = 0
+        private set
+
+    /** Frames that went into the video so far ([onEncoded]). */
+    @Volatile
+    var encodedFrames = 0
         private set
 
     private var gyroSamples = 0
@@ -69,18 +96,31 @@ class MotionRecording private constructor(
                 oisMode = r.get(CaptureResult.LENS_OPTICAL_STABILIZATION_MODE) ?: -1,
                 physicalId = r.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID).orEmpty(),
                 crop = crop?.let { intArrayOf(it.left, it.top, it.right, it.bottom) } ?: intArrayOf(-1, -1, -1, -1),
-                intrinsics = r.get(CaptureResult.LENS_INTRINSIC_CALIBRATION) ?: FloatArray(0),
+                intrinsics = r.get(CaptureResult.LENS_INTRINSIC_CALIBRATION)?.let(::inStream) ?: FloatArray(0),
                 oisT = LongArray(ois.size) { ois[it].timestamp },
-                oisX = FloatArray(ois.size) { ois[it].xshift },
-                oisY = FloatArray(ois.size) { ois[it].yshift },
+                oisX = FloatArray(ois.size) { ois[it].xshift * pixelScale },
+                oisY = FloatArray(ois.size) { ois[it].yshift * pixelScale },
             ),
         )
         frames++
     }
 
+    /** `[fx, fy, cx, cy, skew]` of the active array, in the stream's pixels. */
+    private fun inStream(i: FloatArray): FloatArray =
+        if (pixelScale == 1f && originX == 0f && originY == 0f || i.size < 4) i
+        else i.copyOf().also {
+            it[0] *= pixelScale
+            it[1] *= pixelScale
+            it[2] = it[2] * pixelScale - originX
+            it[3] = it[3] * pixelScale - originY
+            if (it.size > 4) it[4] *= pixelScale
+        }
+
     /** A camera frame (its sensor timestamp) went into the video at [ptsNs]. GL thread. */
     fun onEncoded(sensorNs: Long, ptsNs: Long) {
-        if (!closed) writer.encoded(sensorNs, ptsNs)
+        if (closed) return
+        writer.encoded(sensorNs, ptsNs)
+        encodedFrames++
     }
 
     /** The recording ended and its file was kept: [recordingStartNs] is the video's time 0 on the camera clock (+ offset). */
@@ -111,15 +151,17 @@ class MotionRecording private constructor(
         private const val TAG = "RawBoyMotion"
 
         /**
-         * Starts recording motion for the video called [videoName] (no extension) from [sensors] (started here if they
-         * aren't running yet), or returns null when the file can't be made. [lens] is the streamed lens, [turns] the recording's quarter turns,
-         * [width] x [height] the video's size.
+         * Starts recording motion for the video called [videoName] (no extension) into [file] from [sensors] (started
+         * here if they aren't running yet), or returns null when the file can't be made. [lens] is the streamed lens,
+         * [turns] the recording's quarter turns, [width] x [height] the video's size. [activeArray] overrides the
+         * header's active array when the stream is a crop of it (with [pixelScale] and [originX]/[originY]).
          */
         fun start(
             context: Context,
             sensors: MotionSensors,
+            file: File,
             videoName: String,
-            lens: CameraController.Info,
+            lens: MotionLens,
             turns: Int,
             width: Int,
             height: Int,
@@ -127,13 +169,15 @@ class MotionRecording private constructor(
             fps: Int = 30,
             bitrate: Int = 0,
             horizonLock: Boolean = false,
+            activeArray: IntArray? = null,
+            pixelScale: Float = 1f,
+            originX: Float = 0f,
+            originY: Float = 0f,
         ): MotionRecording? {
-            val dir = context.getExternalFilesDir("motion") ?: return null
-            val file = File(dir, "$videoName.motion")
             return try {
-                val header = header(context, videoName, lens, turns, width, height, flat, fps, bitrate, horizonLock, sensors.gyro, sensors.accel)
+                val header = header(context, videoName, lens, turns, width, height, flat, fps, bitrate, horizonLock, sensors.gyro, sensors.accel, activeArray)
                 val writer = MotionWriter(BufferedOutputStream(FileOutputStream(file), 1 shl 16), header.toString(), async = true)
-                val recording = MotionRecording(file, writer, sensors)
+                val recording = MotionRecording(file, writer, sensors, pixelScale, originX, originY)
                 sensors.start()
                 sensors.attach(recording)
                 recording
@@ -145,8 +189,8 @@ class MotionRecording private constructor(
         }
 
         private fun header(
-            context: Context, videoName: String, lens: CameraController.Info, turns: Int, width: Int, height: Int,
-            flat: Boolean, fps: Int, bitrate: Int, horizonLock: Boolean, gyro: Sensor, accel: Sensor?,
+            context: Context, videoName: String, lens: MotionLens, turns: Int, width: Int, height: Int,
+            flat: Boolean, fps: Int, bitrate: Int, horizonLock: Boolean, gyro: Sensor, accel: Sensor?, activeOverride: IntArray?,
         ): JSONObject {
             val c = lens.characteristics
             fun floats(a: FloatArray?) = a?.let { JSONArray().apply { it.forEach { v -> put(v.toDouble()) } } }
@@ -174,13 +218,13 @@ class MotionRecording private constructor(
                     .put("label", lens.label).put("cameraId", lens.openId).put("physicalId", lens.physicalId ?: JSONObject.NULL)
                     .put("facing", if (lens.isFront) "front" else "back")
                     .put("sensorOrientation", lens.sensorOrientation)
-                    .put("streamWidth", lens.previewSize.width).put("streamHeight", lens.previewSize.height)
+                    .put("streamWidth", lens.streamSize.width).put("streamHeight", lens.streamSize.height)
                     .put("previewCropX", lens.previewCropX.toDouble()).put("previewCropY", lens.previewCropY.toDouble())
                     .put("timestampSource", when (c.get(CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE)) {
                         CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME -> "realtime"
                         else -> "unknown"
                     })
-                    .put("activeArray", active?.let { ints(intArrayOf(it.left, it.top, it.right, it.bottom)) } ?: JSONObject.NULL)
+                    .put("activeArray", activeOverride?.let(::ints) ?: active?.let { ints(intArrayOf(it.left, it.top, it.right, it.bottom)) } ?: JSONObject.NULL)
                     .put("pixelArray", pixels?.let { ints(intArrayOf(it.width, it.height)) } ?: JSONObject.NULL)
                     .put("physicalSizeMm", physical?.let { floats(floatArrayOf(it.width, it.height)) } ?: JSONObject.NULL)
                     .put("focalLengthsMm", floats(c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)) ?: JSONObject.NULL)

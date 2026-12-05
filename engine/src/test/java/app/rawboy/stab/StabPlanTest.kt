@@ -1,7 +1,7 @@
-package app.rawboy.camera.stab
+package app.rawboy.stab
 
-import app.rawboy.camera.capture.MotionData
-import app.rawboy.camera.capture.MotionFrame
+import app.rawboy.motion.MotionData
+import app.rawboy.motion.MotionFrame
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull

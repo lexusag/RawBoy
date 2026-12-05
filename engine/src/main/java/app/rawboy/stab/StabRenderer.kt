@@ -1,4 +1,4 @@
-package app.rawboy.camera.stab
+package app.rawboy.stab
 
 import android.graphics.SurfaceTexture
 import android.media.MediaCodec
@@ -196,11 +196,15 @@ class StabRenderer(
         (0 until e.trackCount).firstOrNull { e.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith(prefix) == true }
 
     private fun encoderFor(mime: String, width: Int, height: Int, source: MediaFormat): MediaCodec? {
-        val targetBitrate = when {
+        val requestedBitrate = when {
             bitrate > 0 -> bitrate
             source.containsKey(MediaFormat.KEY_BIT_RATE) -> source.getInteger(MediaFormat.KEY_BIT_RATE)
             else -> DEFAULT_BITRATE
         }
+        val codec = runCatching { MediaCodec.createEncoderByType(mime) }.getOrNull() ?: return null
+        val targetBitrate = runCatching {
+            codec.codecInfo.getCapabilitiesForType(mime).videoCapabilities?.bitrateRange?.clamp(requestedBitrate)
+        }.getOrNull() ?: requestedBitrate
         val format = MediaFormat.createVideoFormat(mime, width, height).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
             setInteger(MediaFormat.KEY_BIT_RATE, targetBitrate)
@@ -216,12 +220,11 @@ class StabRenderer(
             }
             color(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED)
         }
-        val codec = runCatching { MediaCodec.createEncoderByType(mime) }.getOrNull() ?: return null
         return try {
             codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             codec
         } catch (e: Exception) {
-            Log.w(TAG, "encoder $mime refused ${width}x$height", e)
+            Log.w(TAG, "encoder $mime refused ${width}x$height @ ${targetBitrate / 1_000_000} Mbps", e)
             codec.release()
             null
         }

@@ -3,9 +3,11 @@ package app.rawboy.video
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.hardware.SensorManager
 import android.hardware.display.DisplayManager
 import android.os.Bundle
 import android.view.KeyEvent
+import android.view.OrientationEventListener
 import android.view.Surface
 import android.view.WindowManager
 import android.widget.Toast
@@ -43,6 +45,7 @@ import app.rawboy.video.ui.CaptureScreen
 import app.rawboy.video.ui.ClipsScreen
 import app.rawboy.video.ui.CompactChip
 import app.rawboy.video.ui.DiagnosticsDialog
+import app.rawboy.video.ui.ExportDialog
 import app.rawboy.video.ui.PlayerScreen
 import app.rawboy.video.ui.RawBoyVideoTheme
 import app.rawboy.video.ui.VideoColors
@@ -125,7 +128,7 @@ class VideoActivity : ComponentActivity() {
                             exportStatus = state.exportStatus,
                             onBack = vm::backToCapture,
                             onPlay = vm::openPlayer,
-                            onExportMp4 = vm::exportMp4,
+                            onExportMp4 = vm::openExportDialog,
                             onExportRaw = vm::exportRawToDownloads,
                             onShare = { take ->
                                 vm.shareTakeIntent(take)?.let { intent ->
@@ -147,9 +150,25 @@ class VideoActivity : ComponentActivity() {
                             onExposure = vm::setMonitorExposure,
                             onWarmth = vm::setMonitorWarmth,
                             onSaveDng = vm::savePlayerFrameDng,
-                            onExportMp4 = { state.playerTake?.let(vm::exportMp4) },
+                            onExportMp4 = { state.playerTake?.let(vm::openExportDialog) },
                             onExportRaw = { state.playerTake?.let(vm::exportRawToDownloads) },
                             onExportCinemaDng = vm::exportPlayerCinemaDng,
+                        )
+                    }
+
+                    state.exportDialogTake?.let { take ->
+                        ExportDialog(
+                            take = take,
+                            settings = state.exportSettings,
+                            stabilizeUnavailableReason = state.exportStabilizeUnavailableReason,
+                            onChange = vm::changeExportSettings,
+                            onExport = {
+                                val settings = state.exportSettings
+                                val canStab = state.exportStabilizeUnavailableReason == null
+                                vm.dismissExportDialog()
+                                vm.exportMp4(take, settings.copy(stabilize = settings.stabilize && canStab))
+                            },
+                            onDismiss = vm::dismissExportDialog,
                         )
                     }
 
@@ -173,14 +192,32 @@ class VideoActivity : ComponentActivity() {
         }
     }
 
+    private val orientationListener by lazy {
+        object : OrientationEventListener(this, SensorManager.SENSOR_DELAY_UI) {
+            override fun onOrientationChanged(degrees: Int) {
+                if (degrees == ORIENTATION_UNKNOWN) return
+                vm.deviceDegrees = ((degrees + 45) / 90 * 90) % 360
+            }
+        }
+    }
+
     override fun onResume() {
         super.onResume()
+        val rot = if (android.os.Build.VERSION.SDK_INT >= 30) {
+            display?.rotation ?: Surface.ROTATION_0
+        } else {
+            @Suppress("DEPRECATION")
+            (getSystemService(Context.WINDOW_SERVICE) as WindowManager).defaultDisplay.rotation
+        }
+        vm.deviceDegrees = ((4 - rot) % 4) * 90
+        if (orientationListener.canDetectOrientation()) orientationListener.enable()
         hasCamera = hasPermission(Manifest.permission.CAMERA)
         hasAudio = hasPermission(Manifest.permission.RECORD_AUDIO)
         vm.onActivityResume(hasCamera)
     }
 
     override fun onPause() {
+        orientationListener.disable()
         vm.onActivityPause()
         super.onPause()
     }

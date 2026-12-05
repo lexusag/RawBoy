@@ -79,25 +79,31 @@ class RawVideoFrameRenderer(
         check(!closed) { "RawVideoFrameRenderer already closed" }
 
         val swap = rotation % 180 != 0
-        val linearW = (if (swap) frame.height else frame.width) / 2
-        val linearH = (if (swap) frame.width else frame.height) / 2
         val fullW = if (swap) frame.height else frame.width
         val fullH = if (swap) frame.width else frame.height
+        val fullRes = outputWidth > fullW / 2 || outputHeight > fullH / 2
+        val linearW = if (fullRes) fullW else fullW / 2
+        val linearH = if (fullRes) fullH else fullH / 2
 
-        // Pass 1: 16-bit Bayer RAW -> upright scene-linear Rec.2020 (RGBA16F, mipmapped)
+        // Pass 1: 16-bit Bayer RAW -> upright scene-linear Rec.2020 (RGBA16F, mipmapped).
+        // Uses full-res 5x5 Malvar-He-Cutler demosaic for 4K exports and fast 2x2 binning for 1080p.
         rawLinearize.upload(frame)
         linear.ensure(linearW, linearH, mipmapped = true)
         linear.bindForDrawing()
-        rawLinearize.draw(
-            quad = quad,
-            frame = frame,
-            rotation = rotation,
-            mirror = false,
-            zoom = 1f,
-            cropX = 1f,
-            cropY = 1f,
-            scale = 1f,
-        )
+        if (fullRes) {
+            rawLinearize.drawFullRes(quad = quad, frame = frame, rotation = rotation, scale = 1f)
+        } else {
+            rawLinearize.draw(
+                quad = quad,
+                frame = frame,
+                rotation = rotation,
+                mirror = false,
+                zoom = 1f,
+                cropX = 1f,
+                cropY = 1f,
+                scale = 1f,
+            )
+        }
 
         // Whole-image ~512 px base + highlight-boosted halation copy (matches ViewfinderRenderer)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, linear.texture)

@@ -25,7 +25,11 @@ import app.rawboy.video.capture.RawVideoCameraController
 import app.rawboy.video.capture.TakeStore
 import app.rawboy.video.capture.TakeSummary
 import app.rawboy.video.capture.ThermalMonitor
+import app.rawboy.video.playback.ExportResolution
+import app.rawboy.video.playback.MotionGains
+import app.rawboy.video.playback.ExportSettings
 import app.rawboy.video.playback.GradedMp4Exporter
+import app.rawboy.video.playback.StabilizedMp4Exporter
 import app.rawboy.video.playback.PublicTakeExporter
 import app.rawboy.video.playback.RawClipPlayer
 import app.rawboy.video.raw.RawVideoNative
@@ -97,6 +101,10 @@ data class VideoUiState(
     val playerFastPreview: Boolean = false,
     val playerViewfinderFrame: ViewfinderRenderer.Frame? = null,
     val exportStatus: String? = null,
+    /** The take whose MP4 export options are showing, with the choices. */
+    val exportDialogTake: TakeSummary? = null,
+    val exportSettings: ExportSettings = ExportSettings(),
+    val exportStabilizeUnavailableReason: String? = null,
     // Diagnostics / Phase 0
     val showDiagnostics: Boolean = false,
     val diagnosticsText: String = "",
@@ -159,6 +167,10 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
     private var statsJob: Job? = null
 
     private var clipPlayer: RawClipPlayer? = null
+
+    /** Physical clockwise device rotation (0, 90, 180, 270), updated by OrientationEventListener even when auto-rotate is off. */
+    @Volatile
+    var deviceDegrees: Int = 0
 
     @Volatile
     private var lastAppliedBoostEv: Float = 0f
@@ -363,7 +375,7 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
         }
 
         val pxFmt = activePixelFormat()
-        val hdr = camera.startRecording(rbraw, audioSr, audioCh, pxFmt)
+        val hdr = camera.startRecording(rbraw, audioSr, audioCh, pxFmt, deviceDegrees)
         if (hdr == null) {
             audioRec?.stop()
             dir.deleteRecursively()
@@ -578,32 +590,91 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun exportMp4(take: TakeSummary) {
+    /** Opens the size / bitrate / stabilization choice for [take]'s MP4 export. */
+    fun openExportDialog(take: TakeSummary) {
+        if (_ui.value.exportStatus != null) return
+        val cur = _ui.value.exportSettings
+        val longEdge = maxOf(take.width, take.height)
+        val hasMotionFile = StabilizedMp4Exporter.hasMotion(take)
+        val initialReason = if (hasMotionFile) null else {
+            "This take has no motion data (recorded before motion capture, or without a gyroscope)."
+        }
+        val settings = cur.copy(
+            stabilize = cur.stabilize && hasMotionFile,
+            resolution = if (ExportSettings.fits(cur.resolution, longEdge)) cur.resolution else ExportResolution.HD,
+            extraRotationDeg = 0,
+        )
+        _ui.update {
+            it.copy(
+                exportDialogTake = take,
+                exportSettings = settings,
+                exportStabilizeUnavailableReason = initialReason,
+            )
+        }
+        if (hasMotionFile) {
+            viewModelScope.launch(Dispatchers.IO) {
+                val reason = StabilizedMp4Exporter.unavailableReason(take)
+                withContext(Dispatchers.Main) {
+                    _ui.update { state ->
+                        if (state.exportDialogTake?.id != take.id) state
+                        else state.copy(
+                            exportStabilizeUnavailableReason = reason,
+                            exportSettings = if (reason != null) state.exportSettings.copy(stabilize = false) else state.exportSettings,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun changeExportSettings(settings: ExportSettings) {
+        _ui.update { it.copy(exportSettings = settings) }
+    }
+
+    fun dismissExportDialog() {
+        _ui.update { it.copy(exportDialogTake = null, exportStabilizeUnavailableReason = null) }
+    }
+
+    fun exportMp4(take: TakeSummary, settings: ExportSettings = _ui.value.exportSettings) {
         if (_ui.value.exportStatus != null) return
         clipPlayer?.pause()
         val state = _ui.value
+        val stabilize = settings.stabilize && StabilizedMp4Exporter.hasMotion(take)
         val opts = GradedMp4Exporter.Options(
             look = state.selectedLook,
             exposureEv = state.monitorExposureEv,
             warmth = state.monitorWarmth,
+            maxLongEdge = settings.resolution.maxLongEdge,
+            bitrateBps = settings.bitrateBps,
+            nameTag = "_${settings.resolution.tag}",
+            extraRotationDeg = settings.extraRotationDeg,
         )
+        val gain = MotionGains.forLens(take.lensLabel)
+        val what = "MP4 ${settings.resolution.label}${if (stabilize) " stabilized" else ""} (${opts.look.name})"
         viewModelScope.launch(Dispatchers.IO) {
-            _ui.update { it.copy(exportStatus = "Exporting MP4 (${opts.look.name}) 0/${take.frameCount}…") }
+            _ui.update { it.copy(exportStatus = "Exporting $what 0/${take.frameCount}…") }
             val result = runCatching {
-                GradedMp4Exporter.exportToMovies(
-                    context = app,
-                    take = take,
-                    options = opts,
-                ) { done, total ->
-                    if (done == 1 || done % 4 == 0 || done == total) {
-                        _ui.update { it.copy(exportStatus = "Exporting MP4 (${opts.look.name}) $done/$total…") }
+                if (stabilize) {
+                    StabilizedMp4Exporter.exportToMovies(app, take, opts, gain) { stage, done, total ->
+                        if (done == 0 || done == 1 || done % 4 == 0 || done == total) {
+                            val verb = if (stage == StabilizedMp4Exporter.Stage.GRADING) "Grading" else "Stabilizing"
+                            _ui.update { it.copy(exportStatus = "$verb $what $done/$total…") }
+                        }
                     }
+                } else {
+                    val r = GradedMp4Exporter.exportToMovies(context = app, take = take, options = opts) { done, total ->
+                        if (done == 1 || done % 4 == 0 || done == total) {
+                            _ui.update { it.copy(exportStatus = "Exporting $what $done/$total…") }
+                        }
+                    }
+                    StabilizedMp4Exporter.Result(r.displayName, r.uri, r.width, r.height, stabilized = false, note = null)
                 }
             }
             withContext(Dispatchers.Main) {
                 _ui.update { it.copy(exportStatus = null) }
                 result.onSuccess { res ->
-                    showToast("Saved to Movies/RawBoy Video/${res.displayName}")
+                    val note = res.note?.let { " ($it)" }.orEmpty()
+                    showToast("Saved ${res.width}×${res.height} to Movies/RawBoy Video/${res.displayName}$note")
                 }.onFailure { err ->
                     Log.e(TAG, "MP4 export failed", err)
                     showToast("MP4 export failed: ${err.message ?: "unknown error"}")

@@ -53,6 +53,12 @@ object GradedMp4Exporter {
         val warmth: Float = 0f,
         val maxLongEdge: Int = 1920,
         val bitrateBps: Int = 24_000_000,
+        /** Write here instead of into `Movies/RawBoy Video` (the stabilized export's intermediate). */
+        val outputFile: File? = null,
+        /** Added to the file name before the extension, e.g. the size ("4K"). */
+        val nameTag: String = "",
+        /** Extra clockwise rotation (0/90/180/270) added to header.sensorOrientation. */
+        val extraRotationDeg: Int = 0,
     )
 
     data class Result(
@@ -86,6 +92,7 @@ object GradedMp4Exporter {
         var pcmReader: SyncedPcmReader? = null
         var mediaUri: Uri? = null
         var muxerStarted = false
+        val outFile = options.outputFile
 
         val resolver = context.contentResolver
         try {
@@ -95,7 +102,8 @@ object GradedMp4Exporter {
 
             val fps = header.targetFpsNum.coerceIn(12, 60)
             val frameStepNs = 1_000_000_000L / fps
-            val swap = header.sensorOrientation % 180 != 0
+            val rotation = ((header.sensorOrientation + options.extraRotationDeg) % 360 + 360) % 360
+            val swap = rotation % 180 != 0
             val fullW = if (swap) header.cropHeight else header.cropWidth
             val fullH = if (swap) header.cropWidth else header.cropHeight
             val (outW, outH) = computeExportSize(fullW, fullH, options.maxLongEdge)
@@ -107,20 +115,27 @@ object GradedMp4Exporter {
             }
 
             val safeLookId = options.look.id.replace(Regex("[^a-zA-Z0-9_-]"), "_")
-            val displayName = "${take.id}_${safeLookId}.mp4"
+            val displayName = "${take.id}_${safeLookId}${options.nameTag}.mp4"
             val values = ContentValues().apply {
                 put(MediaStore.Video.Media.DISPLAY_NAME, displayName)
                 put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
                 put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/RawBoy Video")
                 put(MediaStore.Video.Media.IS_PENDING, 1)
             }
-            val uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
-                ?: error("MediaStore insert failed for $displayName")
-            mediaUri = uri
-
-            pfd = resolver.openFileDescriptor(uri, "rw")
-                ?: error("Cannot open file descriptor for $uri")
-            muxer = MediaMuxer(pfd.fileDescriptor, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            val uri: Uri
+            if (outFile != null) {
+                outFile.parentFile?.mkdirs()
+                outFile.delete()
+                muxer = MediaMuxer(outFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+                uri = Uri.fromFile(outFile)
+            } else {
+                uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
+                    ?: error("MediaStore insert failed for $displayName")
+                mediaUri = uri
+                pfd = resolver.openFileDescriptor(uri, "rw")
+                    ?: error("Cannot open file descriptor for $uri")
+                muxer = MediaMuxer(pfd.fileDescriptor, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            }
 
             val vEnc = createVideoEncoder(outW, outH, fps, options.bitrateBps)
             videoEncoder = vEnc
@@ -363,7 +378,7 @@ object GradedMp4Exporter {
                 try {
                     renderer.renderFrame(
                         frame = rf,
-                        rotation = header.sensorOrientation,
+                        rotation = rotation,
                         params = currentShaderParams,
                         presentationTimeNs = ptsNs,
                         frameIndex = i,
@@ -396,15 +411,18 @@ object GradedMp4Exporter {
                 muxerStarted = false
             }
 
-            values.clear()
-            values.put(MediaStore.Video.Media.IS_PENDING, 0)
-            resolver.update(uri, values, null, null)
-            mediaUri = null // keep saved file
+            if (outFile == null) {
+                values.clear()
+                values.put(MediaStore.Video.Media.IS_PENDING, 0)
+                resolver.update(uri, values, null, null)
+                mediaUri = null // keep saved file
+            }
 
             Log.i(TAG, "Exported graded MP4 $displayName ($framesEncoded frames, ${outW}x$outH)")
             return Result(uri = uri, displayName = displayName, framesEncoded = framesEncoded, width = outW, height = outH)
         } catch (t: Throwable) {
             mediaUri?.let { runCatching { resolver.delete(it, null, null) } }
+            outFile?.let { runCatching { it.delete() } }
             throw t
         } finally {
             runCatching { pcmReader?.close() }
