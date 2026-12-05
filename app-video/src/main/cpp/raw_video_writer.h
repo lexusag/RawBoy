@@ -45,14 +45,14 @@ struct WriterStats {
 /**
  * Asynchronous sequential .rbraw v1 recorder.
  *
- * Preallocates a fixed ring of packed frame buffers off the JVM heap. `submitFrame` crops and packs
- * the incoming RAW_SENSOR buffer across a small worker pool into a free ring slot without blocking
- * on disk I/O (dropping the frame cleanly if the ring is full), while a dedicated writer thread
- * streams slots sequentially to disk and appends the RBIX footer index on `finish`.
+ * Preallocates a fixed ring of frame buffers off the JVM heap. `submitFrame` crops and packs or
+ * losslessly compresses the incoming RAW_SENSOR buffer across a persistent worker pool into a free
+ * ring slot without blocking on disk I/O (dropping cleanly if the ring is full), while a dedicated
+ * writer thread streams slots sequentially to disk and appends the RBIX footer index on `finish`.
  */
 class RawVideoWriter {
 public:
-    RawVideoWriter(int fd, const RbrawFileHeader& header, uint32_t ringCapacity, uint32_t packThreads = 3);
+    RawVideoWriter(int fd, const RbrawFileHeader& header, uint32_t ringCapacity, uint32_t packThreads = 4);
     ~RawVideoWriter();
 
     RawVideoWriter(const RawVideoWriter&) = delete;
@@ -60,7 +60,7 @@ public:
 
     bool isOpen() const { return open_.load(std::memory_order_acquire); }
 
-    // Crops and packs a 16-bit RAW_SENSOR plane into a free ring slot and enqueues it for disk I/O.
+    // Crops and packs/compresses a 16-bit RAW_SENSOR plane into a free ring slot and enqueues it for disk I/O.
     // Returns false if dropped (ring full, writer closed, or I/O error).
     bool submitFrame(const uint8_t* rawPlane, uint32_t rawWidth, uint32_t rawHeight, uint32_t rowStrideBytes,
                      const FrameMetadata& meta);
@@ -81,18 +81,23 @@ private:
 
     void writerLoop();
     bool writeAll(const void* data, size_t len);
-    void packBands(const uint8_t* rawPlane, uint32_t rowStrideBytes, uint8_t* dstPayload);
+    uint32_t packBands(const uint8_t* rawPlane, uint32_t rowStrideBytes, uint8_t* dstPayload);
+    void encodeStripe(const uint8_t* rawPlane, uint32_t rowStrideBytes, uint8_t* dstPayload, uint32_t y0, uint32_t y1);
     void packWorkerLoop(uint32_t workerIdx);
 
     int fd_ = -1;
     RbrawFileHeader header_{};
     uint32_t ringCapacity_ = 0;
-    uint32_t payloadSize_ = 0;
+    uint32_t maxPayloadSize_ = 0;
     uint32_t packThreads_ = 1;
 
     std::vector<std::unique_ptr<Slot>> pool_;
     std::deque<Slot*> freeSlots_;
     std::deque<Slot*> readySlots_;
+
+    // Reusable scratch for parallel PIXEL_LOSSLESS10 row encoding (camera thread + pack workers only).
+    std::vector<uint8_t> losslessRowScratch_;
+    std::vector<uint32_t> losslessRowDesc_;
 
     mutable std::mutex queueMu_;
     std::condition_variable readyCv_;

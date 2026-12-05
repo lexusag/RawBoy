@@ -43,7 +43,7 @@ Facts already verified on the Pixel 9 Pro in RawBoy Camera (`Tensor.kt`):
 
 ## 3. Container Specification: `.rbraw` v1 + Sidecar `.wav`
 
-Each recorded take is stored in its own folder under `getExternalFilesDir("takes")/VID_YYYYMMDD_HHMMSS/`:
+Each recorded take is stored in its own folder under **`context.filesDir/takes/VID_YYYYMMDD_HHMMSS/`** (direct `/data` F2FS/ext4 on UFS 3.1, bypassing Android's userspace FUSE daemon on `getExternalFilesDir()` which caps Pixel 9 Pro sequential writes at ~126 MB/s):
 - `take.rbraw` — sequential append-only RAW video stream with footer index.
 - `take.wav` — standard 48 kHz, 16-bit, stereo (or mono fallback) PCM WAV.
 - `take.json` — human-readable summary and sync manifest (also reconstructible from `take.rbraw`).
@@ -58,7 +58,7 @@ Each recorded take is stored in its own folder under `getExternalFilesDir("takes
 | 16 | `uint32[2]` | `sensorWidth`, `sensorHeight` | Full `RAW_SENSOR` buffer size |
 | 24 | `uint32[4]` | `cropX`, `cropY`, `cropWidth`, `cropHeight` | Even Bayer crop recorded in payload |
 | 40 | `uint32` | `cfaPattern` | Camera2 CFA: `0`=RGGB, `1`=GRBG, `2`=GBRG, `3`=BGGR |
-| 44 | `uint32` | `pixelFormat` | `1`=`PACKED10` (4 px → 5 B), `2`=`RAW16`, `3`=reserved lossless |
+| 44 | `uint32` | `pixelFormat` | `1`=`PACKED10` (4 px → 5 B), `2`=`RAW16`, `3`=`LOSSLESS10` (default: row-independent same-CFA DPCM + 16-pixel block bitpacking, bit-exact 10-bit, ~2× smaller) |
 | 48 | `uint32` | `whiteLevel` | Sensor white level (e.g. `1023`) |
 | 52 | `uint32` | `sensorOrientation` | Clockwise degrees (`0`, `90`, `180`, `270`) |
 | 56 | `uint32[2]` | `targetFpsNum`, `targetFpsDen` | `24`, `1` |

@@ -195,8 +195,14 @@ bool RawVideoReader::readFrameUnpacked(uint32_t index, uint16_t* outRaw16, Decod
         return false;
     }
 
-    const uint32_t expectedBytes = payloadBytes(header_.cropWidth, header_.cropHeight, header_.pixelFormat);
-    if (outMeta.header.payloadSize != expectedBytes) {
+    const uint32_t maxBytes = maxPayloadBytes(header_.cropWidth, header_.cropHeight, header_.pixelFormat);
+    if (header_.pixelFormat == PIXEL_LOSSLESS10) {
+        const uint32_t tableBytes = header_.cropHeight * static_cast<uint32_t>(sizeof(uint32_t));
+        if (outMeta.header.payloadSize < tableBytes || outMeta.header.payloadSize > maxBytes) {
+            lastError_ = "Invalid lossless payload size";
+            return false;
+        }
+    } else if (outMeta.header.payloadSize != maxBytes) {
         lastError_ = "Unexpected payload size";
         return false;
     }
@@ -220,13 +226,33 @@ bool RawVideoReader::readFrameUnpacked(uint32_t index, uint16_t* outRaw16, Decod
 
     const uint64_t payloadOffset = entry.fileOffset + sizeof(outMeta.header) + outMeta.header.shadingBytes;
     if (header_.pixelFormat == PIXEL_RAW16) {
-        return readExactAt(payloadOffset, outRaw16, expectedBytes);
+        return readExactAt(payloadOffset, outRaw16, maxBytes);
     }
 
-    if (!readExactAt(payloadOffset, packedScratch_.data(), expectedBytes)) return false;
+    if (!readExactAt(payloadOffset, packedScratch_.data(), outMeta.header.payloadSize)) return false;
 
     const uint32_t w = header_.cropWidth;
     const uint32_t h = header_.cropHeight;
+    if (header_.pixelFormat == PIXEL_LOSSLESS10) {
+        const uint32_t tableBytes = h * static_cast<uint32_t>(sizeof(uint32_t));
+        uint32_t pos = tableBytes;
+        for (uint32_t y = 0; y < h; ++y) {
+            uint32_t desc = 0;
+            std::memcpy(&desc, packedScratch_.data() + static_cast<size_t>(y) * sizeof(uint32_t), sizeof(uint32_t));
+            const uint32_t rowLen = desc & 0x7FFFFFFFu;
+            if (pos + rowLen > outMeta.header.payloadSize) {
+                lastError_ = "Truncated lossless row";
+                return false;
+            }
+            if (!decodeLossless10Row(packedScratch_.data() + pos, desc, outRaw16 + static_cast<size_t>(y) * w, w)) {
+                lastError_ = "Failed to decode lossless row";
+                return false;
+            }
+            pos += rowLen;
+        }
+        return true;
+    }
+
     const uint32_t srcRowBytes = packedRowBytes(w, PIXEL_PACKED10);
     for (uint32_t y = 0; y < h; ++y) {
         unpack10Row(packedScratch_.data() + static_cast<size_t>(y) * srcRowBytes,

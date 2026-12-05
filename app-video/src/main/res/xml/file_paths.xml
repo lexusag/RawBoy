@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
+    <files-path name="internal_takes" path="takes/" />
     <external-files-path name="takes" path="takes/" />
     <cache-path name="reports" path="reports/" />
 </paths>

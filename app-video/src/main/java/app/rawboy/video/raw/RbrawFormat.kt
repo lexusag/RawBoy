@@ -83,15 +83,23 @@ object RbrawFormat {
     }
 
     /** Picks a safe ring capacity (slots) that stays within [MAX_RING_BYTES], at least 8 and at most 28. */
-    fun recommendedRingCapacity(crop: CropRect, pixelFormat: Int = RawVideoNative.PIXEL_PACKED10): Int {
-        val frameBytes = if (pixelFormat == RawVideoNative.PIXEL_PACKED10) crop.packed10FrameBytes else crop.raw16FrameBytes
+    fun recommendedRingCapacity(crop: CropRect, pixelFormat: Int = RawVideoNative.PIXEL_LOSSLESS10): Int {
+        val frameBytes = when (pixelFormat) {
+            RawVideoNative.PIXEL_LOSSLESS10 -> crop.packed10FrameBytes + crop.height.toLong() * 4L
+            RawVideoNative.PIXEL_PACKED10 -> crop.packed10FrameBytes
+            else -> crop.raw16FrameBytes
+        }
         if (frameBytes <= 0L) return 16
         return (MAX_RING_BYTES / frameBytes).toInt().coerceIn(8, 28)
     }
 
     /** Estimated sequential disk write rate in MiB/s at [fps] (including ~192 KB/s 48 kHz stereo PCM audio). */
-    fun estimatedMBps(crop: CropRect, fps: Int = TARGET_FPS, pixelFormat: Int = RawVideoNative.PIXEL_PACKED10): Double {
-        val frameBytes = if (pixelFormat == RawVideoNative.PIXEL_PACKED10) crop.packed10FrameBytes else crop.raw16FrameBytes
+    fun estimatedMBps(crop: CropRect, fps: Int = TARGET_FPS, pixelFormat: Int = RawVideoNative.PIXEL_LOSSLESS10): Double {
+        val frameBytes = when (pixelFormat) {
+            RawVideoNative.PIXEL_LOSSLESS10 -> (crop.packed10FrameBytes * 0.55).roundToLong()
+            RawVideoNative.PIXEL_PACKED10 -> crop.packed10FrameBytes
+            else -> crop.raw16FrameBytes
+        }
         val alignedFrame = ((frameBytes + 4095L) and 4095L.inv()) + 4096L // header + alignment overhead
         val audioBytesPerSec = 48_000L * 2L * 2L
         return (alignedFrame * fps.toLong() + audioBytesPerSec) / (1024.0 * 1024.0)
@@ -102,10 +110,11 @@ object RbrawFormat {
         availableBytes: Long,
         crop: CropRect,
         fps: Int = TARGET_FPS,
+        pixelFormat: Int = RawVideoNative.PIXEL_LOSSLESS10,
         reserveBytes: Long = 1024L * 1024L * 1024L,
     ): Long {
         val usable = (availableBytes - reserveBytes).coerceAtLeast(0L)
-        val bytesPerSec = estimatedMBps(crop, fps) * 1024.0 * 1024.0
+        val bytesPerSec = estimatedMBps(crop, fps, pixelFormat) * 1024.0 * 1024.0
         if (bytesPerSec <= 0.0) return 0L
         return (usable / bytesPerSec).toLong()
     }

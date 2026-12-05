@@ -56,6 +56,7 @@ fun CaptureScreen(
     onSurfaceTexture: (android.graphics.SurfaceTexture) -> Unit,
     onSelectLens: (RawVideoCameraController.RawLens) -> Unit,
     onSelectCrop: (RbrawFormat.CropPreset) -> Unit,
+    onToggleLossless: () -> Unit,
     onSelectShutter: (RbrawFormat.ShutterPreset) -> Unit,
     onSelectIso: (Int?) -> Unit,
     onToggleAeLock: () -> Unit,
@@ -122,8 +123,9 @@ fun CaptureScreen(
                             RbrawFormat.computeCrop(it.rawSize.width, it.rawSize.height, state.cropPreset)
                         }
                         val dimLabel = if (crop != null) "${crop.width}×${crop.height}" else "—"
+                        val codecTag = if (state.losslessCompression) "RAW10-L" else "RAW10"
                         HudPill(
-                            text = "RAW10 · $dimLabel · ~${String.format(Locale.US, "%.0f", state.estimatedMBps)} MB/s · ${
+                            text = "$codecTag · $dimLabel · ~${String.format(Locale.US, "%.0f", state.estimatedMBps)} MB/s · ${
                                 RbrawFormat.formatDuration(state.remainingSec)
                             } free",
                             accent = false,
@@ -192,7 +194,7 @@ fun CaptureScreen(
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                // Row 1: Lenses + Crop presets + AE Lock / OIS
+                // Row 1: Lenses + Crop presets + Lossless toggle + AE Lock / OIS
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -218,6 +220,13 @@ fun CaptureScreen(
                             onClick = { onSelectCrop(preset) },
                         )
                     }
+                    Spacer(Modifier.width(4.dp))
+                    CompactChip(
+                        label = if (state.losslessCompression) "L10" else "P10",
+                        selected = state.losslessCompression,
+                        enabled = !state.recording,
+                        onClick = onToggleLossless,
+                    )
                     Spacer(Modifier.width(4.dp))
                     CompactChip(
                         label = if (state.exposure.aeLocked) "AE LOCK" else "AE",

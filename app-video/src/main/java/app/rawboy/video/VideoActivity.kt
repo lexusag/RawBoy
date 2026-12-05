@@ -104,6 +104,7 @@ class VideoActivity : ComponentActivity() {
                             onSurfaceTexture = vm::onSurfaceTexture,
                             onSelectLens = vm::selectLens,
                             onSelectCrop = vm::selectCrop,
+                            onToggleLossless = vm::toggleLossless,
                             onSelectShutter = vm::selectShutter,
                             onSelectIso = vm::setManualIso,
                             onToggleAeLock = vm::toggleAeLock,
@@ -144,6 +145,7 @@ class VideoActivity : ComponentActivity() {
                             reportText = state.diagnosticsText,
                             benchmarkRunning = state.benchmarkRunning,
                             benchmarkMBps = state.benchmarkMBps,
+                            fuseBenchmarkMBps = state.fuseBenchmarkMBps,
                             onRunBenchmark = vm::runStorageBenchmark,
                             onShare = {
                                 vm.shareDiagnosticsIntent()?.let { intent ->
