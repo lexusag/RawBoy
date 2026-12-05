@@ -8,6 +8,8 @@
 # `build_number` if provided, otherwise GITHUB_RUN_NUMBER so every run gets a strictly higher build number.
 name: Publish to TestFlight
 
+run-name: Publish to TestFlight ${{ inputs.version }}
+
 on:
   workflow_dispatch:
     inputs:
@@ -36,7 +38,7 @@ concurrency:
 
 jobs:
   testflight:
-    name: RawBoy Camera (iOS TestFlight)
+    name: RawBoy Camera (iOS TestFlight) ${{ inputs.version }}
     runs-on: macos-26
     timeout-minutes: 60
     steps:

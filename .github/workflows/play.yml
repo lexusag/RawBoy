@@ -10,6 +10,8 @@
 # derives it from a tag (X*10000 + Y*100 + Z), so a GitHub release and a Play upload of the same version match.
 name: Publish to Google Play
 
+run-name: Publish to Google Play ${{ inputs.version_name }}
+
 on:
   workflow_dispatch:
     inputs:
@@ -67,6 +69,7 @@ concurrency:
 
 jobs:
   bundles:
+    name: Build bundles ${{ inputs.version_name }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     outputs:
@@ -196,6 +199,7 @@ jobs:
           retention-days: 7
 
   upload:
+    name: Upload ${{ matrix.package }} ${{ inputs.version_name }}
     needs: bundles
     if: inputs.upload
     runs-on: ubuntu-latest
