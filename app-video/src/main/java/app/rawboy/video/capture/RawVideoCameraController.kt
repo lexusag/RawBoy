@@ -83,6 +83,7 @@ class RawVideoCameraController(
         val exposureTimeNs: Long = 0L,
         val frameDurationNs: Long = 0L,
         val iso: Int = 100,
+        val postRawBoost: Int = 100,
         val focusDistance: Float = 0f,
         val aeLocked: Boolean = false,
         val manualExposure: Boolean = false,
@@ -521,13 +522,14 @@ class RawVideoCameraController(
 
     private fun publishViewfinderFrame(lens: RawLens) {
         val crop = RbrawFormat.computeCrop(lens.rawSize.width, lens.rawSize.height, cropPreset)
+        val swap = lens.sensorOrientation % 180 != 0
         onViewfinderFrame?.invoke(
             ViewfinderRenderer.Frame(
                 bufferWidth = crop.width / 2,
                 bufferHeight = crop.height / 2,
                 rotation = lens.sensorOrientation,
-                fullWidth = crop.width,
-                fullHeight = crop.height,
+                fullWidth = if (swap) crop.height else crop.width,
+                fullHeight = if (swap) crop.width else crop.height,
                 scale = 1f,
                 raw = true,
                 rawCropX = crop.width.toFloat() / lens.rawSize.width.toFloat(),
@@ -725,6 +727,7 @@ class RawVideoCameraController(
                         exposureTimeNs = expNs,
                         frameDurationNs = durNs,
                         iso = iso,
+                        postRawBoost = boost,
                         focusDistance = focus,
                         aeLocked = ctrl.aeLocked,
                         manualExposure = ctrl.shutterPreset.exposureNs != null || ctrl.manualIso != null,

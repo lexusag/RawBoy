@@ -72,12 +72,13 @@ class RawClipPlayer(
         raw16Buffer = ByteBuffer.allocateDirect(header.cropWidth * header.cropHeight * 2)
             .order(ByteOrder.nativeOrder())
 
+        val swap = header.sensorOrientation % 180 != 0
         viewfinderFrame = ViewfinderRenderer.Frame(
             bufferWidth = header.cropWidth / 2,
             bufferHeight = header.cropHeight / 2,
             rotation = header.sensorOrientation,
-            fullWidth = header.cropWidth,
-            fullHeight = header.cropHeight,
+            fullWidth = if (swap) header.cropHeight else header.cropWidth,
+            fullHeight = if (swap) header.cropWidth else header.cropHeight,
             scale = 1f,
             raw = true,
             rawCropX = 1f,

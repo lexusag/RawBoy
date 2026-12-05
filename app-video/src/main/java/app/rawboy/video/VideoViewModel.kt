@@ -113,9 +113,17 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
 
     private var clipPlayer: RawClipPlayer? = null
 
+    @Volatile
+    private var lastAppliedBoostEv: Float = 0f
+
     init {
         camera.onTelemetry = { tel ->
             _ui.update { it.copy(telemetry = tel) }
+            val boostEv = boostToEv(tel.postRawBoost)
+            if (kotlin.math.abs(boostEv - lastAppliedBoostEv) >= 0.08f && _ui.value.screen == AppScreen.CAPTURE) {
+                lastAppliedBoostEv = boostEv
+                rebuildShaderParams()
+            }
         }
         camera.onViewfinderFrame = { frame ->
             _ui.update { it.copy(viewfinderFrame = frame) }
@@ -427,6 +435,13 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
                     rawFrames = playerRawFrames,
                     onProgress = { idx, meta ->
                         _ui.update { it.copy(playerFrameIndex = idx, playerFrameMeta = meta) }
+                        if (meta != null) {
+                            val boostEv = boostToEv(meta.postRawBoost)
+                            if (kotlin.math.abs(boostEv - lastAppliedBoostEv) >= 0.08f) {
+                                lastAppliedBoostEv = boostEv
+                                rebuildShaderParams()
+                            }
+                        }
                     },
                     onPlayingChanged = { isPlaying ->
                         _ui.update { it.copy(playerPlaying = isPlaying) }
@@ -613,10 +628,16 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
                     runCatching { FilmStocks.load(app, stock) }.getOrNull()?.also { filmCache[id] = it }
                 }
             }
+            val boost = if (state.screen == AppScreen.PLAYER) {
+                state.playerFrameMeta?.postRawBoost ?: 100
+            } else {
+                state.telemetry.postRawBoost
+            }
+            val boostEv = boostToEv(boost)
             val baseTemp = 5500f
             val asShot = DevelopParams(temperature = baseTemp, tint = 0f)
             val p = DevelopParams(
-                exposure = state.monitorExposureEv,
+                exposure = (state.monitorExposureEv + boostEv).coerceIn(-5f, 5f),
                 temperature = (baseTemp + state.monitorWarmth * 45f).coerceIn(2000f, 12000f),
                 tint = 0f,
                 contrast = if (filmData == null) 12f else 0f,
@@ -641,6 +662,11 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
             )
             _ui.update { it.copy(shaderParams = shaderParams) }
         }
+    }
+
+    private fun boostToEv(postRawBoost: Int): Float {
+        val ratio = (postRawBoost / 100f).coerceIn(1f, 8f)
+        return (kotlin.math.ln(ratio.toDouble()) / kotlin.math.ln(2.0)).toFloat()
     }
 
     override fun onCleared() {
