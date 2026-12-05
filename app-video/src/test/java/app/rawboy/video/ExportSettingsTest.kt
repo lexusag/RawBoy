@@ -55,17 +55,18 @@ class ExportSettingsTest {
 
     @Test
     fun patchedHeaderDescribesTheExportedVideo() {
-        val patched = StabilizedMp4Exporter.patchHeader(header, 1920, 1080, 24, 24_000_000)
+        val patched = StabilizedMp4Exporter.patchHeader(header, 1920, 1080, 24, 24_000_000, turns = 3)
         val rec = JSONObject(patched).getJSONObject("recording")
         assertEquals(1920, rec.getInt("width"))
         assertEquals(1080, rec.getInt("height"))
-        assertEquals(0, rec.getInt("turns"))
+        assertEquals(3, rec.getInt("turns"))
         assertEquals(24_000_000, rec.getInt("bitrate"))
         assertEquals("W", JSONObject(patched).getJSONObject("lens").getString("label"))
 
         val input = Stabilizer.inputOf(patched)
         assertEquals(1920, input.width)
         assertEquals(1080, input.height)
+        assertEquals(3, input.turns)
         // 16:9 stays 16:9 (the stabilizer's 0.7 crop), only 4:3 recordings are cut to 16:9.
         assertEquals(1920, input.outWidth)
         assertEquals(1080, input.outHeight)
@@ -78,7 +79,7 @@ class ExportSettingsTest {
         val (w, h) = GradedMp4Exporter.computeExportSize(3072, 4080, ExportResolution.UHD.maxLongEdge)
         assertEquals(2888, w)
         assertEquals(3840, h)
-        val patched = StabilizedMp4Exporter.patchHeader(header, w, h, 24, 100_000_000)
+        val patched = StabilizedMp4Exporter.patchHeader(header, w, h, 24, 100_000_000, turns = 0)
         assertTrue(JSONObject(patched).getJSONObject("recording").getBoolean("fullFrame"))
         val input = Stabilizer.inputOf(patched)
         assertEquals(2160, input.outWidth)

@@ -51,16 +51,14 @@ object StabilizedMp4Exporter {
         }
         val data = runCatching { BufferedInputStream(FileInputStream(file), 1 shl 16).use { MotionData.read(it) } }
             .getOrNull() ?: return "This take's motion data could not be read."
-        val orientation = runCatching {
-            JSONObject(data.headerJson).getJSONObject("lens").optInt("sensorOrientation", 90)
-        }.getOrDefault(90)
+        val (orientation, turns) = effectiveOrientation(data.headerJson, extraRotationDeg = 0)
         val swap = orientation % 180 != 0
         val (w, h) = GradedMp4Exporter.computeExportSize(
             if (swap) take.height else take.width,
             if (swap) take.width else take.height,
             ExportResolution.HD.maxLongEdge,
         )
-        val expectedHeader = patchHeader(data.headerJson, w, h, take.targetFps, ExportSettings().bitrateBps)
+        val expectedHeader = patchHeader(data.headerJson, w, h, take.targetFps, ExportSettings().bitrateBps, turns)
         return Stabilizer.refusal(data, gain, expectedHeader)?.let(::refusalNote)
     }
 
@@ -86,16 +84,14 @@ object StabilizedMp4Exporter {
             }
 
         // The video's size is known before it exists: the take's raw crop turned upright and fitted to the choice.
-        val orientation = runCatching {
-            JSONObject(data.headerJson).getJSONObject("lens").optInt("sensorOrientation", 90)
-        }.getOrDefault(90)
+        val (orientation, turns) = effectiveOrientation(data.headerJson, options.extraRotationDeg)
         val swap = orientation % 180 != 0
         val (w, h) = GradedMp4Exporter.computeExportSize(
             if (swap) take.height else take.width,
             if (swap) take.width else take.height,
             options.maxLongEdge,
         )
-        val expectedHeader = patchHeader(data.headerJson, w, h, take.targetFps, options.bitrateBps)
+        val expectedHeader = patchHeader(data.headerJson, w, h, take.targetFps, options.bitrateBps, turns)
         Stabilizer.refusal(data, gain, expectedHeader)?.let { why -> return plain(refusalNote(why)) }
 
         val stabCacheDir = File(context.cacheDir, "stabilize").apply { mkdirs() }
@@ -108,7 +104,7 @@ object StabilizedMp4Exporter {
                 options.copy(bitrateBps = ExportSettings.intermediateBitrateBps(options.bitrateBps), outputFile = pre),
                 isCancelled,
             ) { d, t -> onProgress(Stage.GRADING, d, t) }
-            val header = patchHeader(data.headerJson, graded.width, graded.height, take.targetFps, options.bitrateBps)
+            val header = patchHeader(data.headerJson, graded.width, graded.height, take.targetFps, options.bitrateBps, turns)
             val finalInput = Stabilizer.inputOf(header)
             val name = graded.displayName.removeSuffix(".mp4")
             onProgress(Stage.STABILIZING, 0, 100)
@@ -132,20 +128,37 @@ object StabilizedMp4Exporter {
         }
     }
 
+    private fun effectiveOrientation(headerJson: String, extraRotationDeg: Int): Pair<Int, Int> {
+        val h = runCatching { JSONObject(headerJson) }.getOrNull()
+        val sensorOri = h?.optJSONObject("lens")?.optInt("sensorOrientation", 90) ?: 90
+        val baseTurns = h?.optJSONObject("recording")?.optInt("turns", 0) ?: 0
+        val turns = ((baseTurns + extraRotationDeg / 90) % 4 + 4) % 4
+        val uprightDeg = ((sensorOri + turns * 90) % 360 + 360) % 360
+        return uprightDeg to turns
+    }
+
     private fun refusalNote(o: Stabilizer.Outcome): String = when (o) {
         is Stabilizer.Outcome.KeepsOptical ->
             "${o.lens} had OIS ON without lens-shift data — toggle OIS OFF before recording to enable gyro stabilization."
         else -> "Not enough motion data to stabilize this take."
     }
 
-    /** The `.motion` header, with the recording's size, rate and bitrate as the exported video has them. */
-    internal fun patchHeader(headerJson: String, width: Int, height: Int, fps: Int, bitrateBps: Int): String {
+    /** The `.motion` header, with the recording's size, rate, bitrate, and orientation turns as the exported video has them. */
+    internal fun patchHeader(
+        headerJson: String,
+        width: Int,
+        height: Int,
+        fps: Int,
+        bitrateBps: Int,
+        turns: Int? = null,
+    ): String {
         val h = JSONObject(headerJson)
         val rec = h.getJSONObject("recording")
         val minSide = minOf(width, height).coerceAtLeast(1)
         val maxSide = maxOf(width, height)
         val fullFrame43 = kotlin.math.abs(maxSide.toDouble() / minSide.toDouble() - 4.0 / 3.0) < 0.02
-        rec.put("width", width).put("height", height).put("fps", fps).put("bitrate", bitrateBps).put("turns", 0)
+        rec.put("width", width).put("height", height).put("fps", fps).put("bitrate", bitrateBps)
+        if (turns != null) rec.put("turns", ((turns % 4) + 4) % 4)
         rec.put("fullFrame", fullFrame43)
         return h.toString()
     }

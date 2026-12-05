@@ -57,6 +57,8 @@ object GradedMp4Exporter {
         val outputFile: File? = null,
         /** Added to the file name before the extension, e.g. the size ("4K"). */
         val nameTag: String = "",
+        /** Extra clockwise rotation (0/90/180/270) added to header.sensorOrientation. */
+        val extraRotationDeg: Int = 0,
     )
 
     data class Result(
@@ -100,7 +102,8 @@ object GradedMp4Exporter {
 
             val fps = header.targetFpsNum.coerceIn(12, 60)
             val frameStepNs = 1_000_000_000L / fps
-            val swap = header.sensorOrientation % 180 != 0
+            val rotation = ((header.sensorOrientation + options.extraRotationDeg) % 360 + 360) % 360
+            val swap = rotation % 180 != 0
             val fullW = if (swap) header.cropHeight else header.cropWidth
             val fullH = if (swap) header.cropWidth else header.cropHeight
             val (outW, outH) = computeExportSize(fullW, fullH, options.maxLongEdge)
@@ -375,7 +378,7 @@ object GradedMp4Exporter {
                 try {
                     renderer.renderFrame(
                         frame = rf,
-                        rotation = header.sensorOrientation,
+                        rotation = rotation,
                         params = currentShaderParams,
                         presentationTimeNs = ptsNs,
                         frameIndex = i,

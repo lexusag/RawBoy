@@ -23,6 +23,8 @@ data class ExportSettings(
     val resolution: ExportResolution = ExportResolution.HD,
     val bitrate: ExportBitrate = ExportBitrate.STANDARD,
     val stabilize: Boolean = false,
+    /** Extra clockwise rotation in degrees (0, 90, 180, 270) applied on top of the take's recorded orientation. */
+    val extraRotationDeg: Int = 0,
 ) {
     val bitrateBps: Int get() = bitrateMbps(resolution, bitrate) * 1_000_000
 

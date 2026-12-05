@@ -113,7 +113,7 @@ fun PlayerScreen(
                     frame = state.playerDisplayFrame,
                     params = state.playerDisplayParams,
                     rawFrames = rawFrames,
-                    turns = displayTurns,
+                    turns = 0,
                     animateGrain = state.playerPlaying && !state.playerFastPreview,
                     modifier = Modifier.fillMaxSize(),
                 )

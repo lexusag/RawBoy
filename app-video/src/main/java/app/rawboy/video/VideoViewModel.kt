@@ -168,6 +168,10 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
 
     private var clipPlayer: RawClipPlayer? = null
 
+    /** Physical clockwise device rotation (0, 90, 180, 270), updated by OrientationEventListener even when auto-rotate is off. */
+    @Volatile
+    var deviceDegrees: Int = 0
+
     @Volatile
     private var lastAppliedBoostEv: Float = 0f
 
@@ -371,7 +375,7 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
         }
 
         val pxFmt = activePixelFormat()
-        val hdr = camera.startRecording(rbraw, audioSr, audioCh, pxFmt)
+        val hdr = camera.startRecording(rbraw, audioSr, audioCh, pxFmt, deviceDegrees)
         if (hdr == null) {
             audioRec?.stop()
             dir.deleteRecursively()
@@ -598,6 +602,7 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
         val settings = cur.copy(
             stabilize = cur.stabilize && hasMotionFile,
             resolution = if (ExportSettings.fits(cur.resolution, longEdge)) cur.resolution else ExportResolution.HD,
+            extraRotationDeg = 0,
         )
         _ui.update {
             it.copy(
@@ -642,6 +647,7 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
             maxLongEdge = settings.resolution.maxLongEdge,
             bitrateBps = settings.bitrateBps,
             nameTag = "_${settings.resolution.tag}",
+            extraRotationDeg = settings.extraRotationDeg,
         )
         val gain = MotionGains.forLens(take.lensLabel)
         val what = "MP4 ${settings.resolution.label}${if (stabilize) " stabilized" else ""} (${opts.look.name})"

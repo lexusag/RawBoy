@@ -321,6 +321,7 @@ class RawVideoCameraController(
         audioSampleRate: Int,
         audioChannels: Int,
         pixelFormat: Int = RawVideoNative.PIXEL_LOSSLESS10,
+        deviceDegrees: Int = 0,
     ): RbrawHeader? {
         val resultRef = AtomicReference<RbrawHeader?>(null)
         val latch = CountDownLatch(1)
@@ -331,7 +332,7 @@ class RawVideoCameraController(
 
                 val crop = RbrawFormat.computeCrop(lens.rawSize.width, lens.rawSize.height, cropPreset)
                 val ringCap = recommendedRingCapacity(crop, pixelFormat)
-                val hdr = buildHeader(lens, crop, audioSampleRate, audioChannels, pixelFormat)
+                val hdr = buildHeader(lens, crop, audioSampleRate, audioChannels, pixelFormat, deviceDegrees)
                 val handle = RawVideoNative.writerOpen(
                     path = rbrawFile.absolutePath,
                     headerInts = hdr.toIntArray(),
@@ -350,7 +351,7 @@ class RawVideoCameraController(
                 lastRecTsNs = 0L
                 recSubmittedCount = 0
                 activeHeader = hdr
-                motion = startMotion(lens, crop, File(rbrawFile.parentFile, MOTION_FILE_NAME))
+                motion = startMotion(lens, crop, File(rbrawFile.parentFile, MOTION_FILE_NAME), deviceDegrees)
                 writerHandle = handle
                 resultRef.set(hdr)
             } finally {
@@ -905,20 +906,27 @@ class RawVideoCameraController(
      * Starts the take's motion data, or null when the phone has no gyroscope or stamps frames on another clock than
      * the sensors' (then the take is simply not stabilizable). The stream is the raw [crop] of the raw buffer.
      */
-    private fun startMotion(lens: RawLens, crop: RbrawFormat.CropRect, file: File): MotionRecording? {
+    private fun startMotion(
+        lens: RawLens,
+        crop: RbrawFormat.CropRect,
+        file: File,
+        deviceDegrees: Int,
+    ): MotionRecording? {
         val sensors = motionSensors ?: return null
         if (lens.timestampSource != CameraMetadata.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME) return null
         val active = lens.characteristics.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
         // Intrinsics and OIS shifts are in active-array pixels; the raw buffer may be a scaled mode of it.
         val scale = if (active != null && active.width() > 0) lens.rawSize.width.toFloat() / active.width() else 1f
-        val swap = lens.sensorOrientation % 180 != 0
+        val turns = ((deviceDegrees / 90) % 4 + 4) % 4
+        val uprightDeg = ((lens.sensorOrientation + turns * 90) % 360 + 360) % 360
+        val swap = uprightDeg % 180 != 0
         return MotionRecording.start(
             appContext, sensors, file, "take",
             MotionLens(
                 lens.label, lens.cameraId, lens.physicalId, false, lens.sensorOrientation,
                 Size(crop.width, crop.height), 1f, 1f, lens.characteristics,
             ),
-            turns = 0,
+            turns = turns,
             width = if (swap) crop.height else crop.width,
             height = if (swap) crop.width else crop.height,
             flat = false,
@@ -936,6 +944,7 @@ class RawVideoCameraController(
         audioSampleRate: Int,
         audioChannels: Int,
         pixelFormat: Int,
+        deviceDegrees: Int,
     ): RbrawHeader {
         val c = lens.characteristics
         val cm1 = c.get(CameraCharacteristics.SENSOR_COLOR_TRANSFORM1)?.let(::toFloats) ?: RbrawHeader.identity3()
@@ -946,6 +955,7 @@ class RawVideoCameraController(
         val fm2 = c.get(CameraCharacteristics.SENSOR_FORWARD_MATRIX2)?.let(::toFloats) ?: FloatArray(9)
         val ill1 = c.get(CameraCharacteristics.SENSOR_REFERENCE_ILLUMINANT1) ?: 21
         val ill2 = c.get(CameraCharacteristics.SENSOR_REFERENCE_ILLUMINANT2)?.toInt() ?: 0
+        val uprightRotation = ((lens.sensorOrientation + deviceDegrees) % 360 + 360) % 360
         return RbrawHeader(
             sensorWidth = lens.rawSize.width,
             sensorHeight = lens.rawSize.height,
@@ -956,7 +966,7 @@ class RawVideoCameraController(
             cfaPattern = lens.cfa,
             pixelFormat = pixelFormat,
             whiteLevel = lens.whiteLevel,
-            sensorOrientation = lens.sensorOrientation,
+            sensorOrientation = uprightRotation,
             targetFpsNum = RbrawFormat.TARGET_FPS,
             targetFpsDen = 1,
             illuminant1 = ill1,

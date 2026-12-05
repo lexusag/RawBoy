@@ -91,6 +91,22 @@ fun ExportDialog(
                 fontSize = 12.sp,
             )
 
+            Label("Rotation")
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                val options = listOf(0 to "Auto", 270 to "90° CCW", 90 to "90° CW", 180 to "180°")
+                for ((deg, label) in options) {
+                    CompactChip(
+                        label = label,
+                        selected = settings.extraRotationDeg == deg,
+                        enabled = true,
+                        onClick = { onChange(settings.copy(extraRotationDeg = deg)) },
+                    )
+                }
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp, androidx.compose.ui.Alignment.End),

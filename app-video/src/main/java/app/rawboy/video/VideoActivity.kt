@@ -3,9 +3,11 @@ package app.rawboy.video
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.hardware.SensorManager
 import android.hardware.display.DisplayManager
 import android.os.Bundle
 import android.view.KeyEvent
+import android.view.OrientationEventListener
 import android.view.Surface
 import android.view.WindowManager
 import android.widget.Toast
@@ -190,14 +192,32 @@ class VideoActivity : ComponentActivity() {
         }
     }
 
+    private val orientationListener by lazy {
+        object : OrientationEventListener(this, SensorManager.SENSOR_DELAY_UI) {
+            override fun onOrientationChanged(degrees: Int) {
+                if (degrees == ORIENTATION_UNKNOWN) return
+                vm.deviceDegrees = ((degrees + 45) / 90 * 90) % 360
+            }
+        }
+    }
+
     override fun onResume() {
         super.onResume()
+        val rot = if (android.os.Build.VERSION.SDK_INT >= 30) {
+            display?.rotation ?: Surface.ROTATION_0
+        } else {
+            @Suppress("DEPRECATION")
+            (getSystemService(Context.WINDOW_SERVICE) as WindowManager).defaultDisplay.rotation
+        }
+        vm.deviceDegrees = ((4 - rot) % 4) * 90
+        if (orientationListener.canDetectOrientation()) orientationListener.enable()
         hasCamera = hasPermission(Manifest.permission.CAMERA)
         hasAudio = hasPermission(Manifest.permission.RECORD_AUDIO)
         vm.onActivityResume(hasCamera)
     }
 
     override fun onPause() {
+        orientationListener.disable()
         vm.onActivityPause()
         super.onPause()
     }
