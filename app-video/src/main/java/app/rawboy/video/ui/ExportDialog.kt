@@ -27,12 +27,13 @@ import app.rawboy.video.playback.ExportSettings
 fun ExportDialog(
     take: TakeSummary,
     settings: ExportSettings,
-    hasMotion: Boolean,
+    stabilizeUnavailableReason: String?,
     onChange: (ExportSettings) -> Unit,
     onExport: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val longEdge = maxOf(take.width, take.height)
+    val canStabilize = stabilizeUnavailableReason == null
     Dialog(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
@@ -75,16 +76,16 @@ fun ExportDialog(
                 CompactChip("Off", selected = !settings.stabilize, enabled = true, onClick = { onChange(settings.copy(stabilize = false)) })
                 CompactChip(
                     "On",
-                    selected = settings.stabilize,
-                    enabled = hasMotion,
+                    selected = settings.stabilize && canStabilize,
+                    enabled = canStabilize,
                     onClick = { onChange(settings.copy(stabilize = true)) },
                 )
             }
             Text(
                 text = when {
-                    !hasMotion -> "This take has no motion data (recorded before it existed, or without a gyroscope)."
-                    settings.stabilize -> "Grades first, then stabilizes from the gyro. Crops the picture to about 70% and takes about twice as long."
-                    else -> "Stabilizing needs the gyro recorded with the take."
+                    stabilizeUnavailableReason != null -> stabilizeUnavailableReason
+                    settings.stabilize -> "Grades first, then stabilizes from the gyro. Crops the picture to about 70% (88% for 4:3 Open Gate) and takes about twice as long."
+                    else -> "Uses the gyro recorded with the take."
                 },
                 color = VideoColors.AshMuted,
                 fontSize = 12.sp,

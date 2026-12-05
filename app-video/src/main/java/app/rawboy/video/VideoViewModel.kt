@@ -104,6 +104,7 @@ data class VideoUiState(
     /** The take whose MP4 export options are showing, with the choices. */
     val exportDialogTake: TakeSummary? = null,
     val exportSettings: ExportSettings = ExportSettings(),
+    val exportStabilizeUnavailableReason: String? = null,
     // Diagnostics / Phase 0
     val showDiagnostics: Boolean = false,
     val diagnosticsText: String = "",
@@ -589,13 +590,36 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
     fun openExportDialog(take: TakeSummary) {
         if (_ui.value.exportStatus != null) return
         val cur = _ui.value.exportSettings
-        // Stabilization only where the take has motion data; a 4K choice only where the take has the pixels.
         val longEdge = maxOf(take.width, take.height)
+        val hasMotionFile = StabilizedMp4Exporter.hasMotion(take)
+        val initialReason = if (hasMotionFile) null else {
+            "This take has no motion data (recorded before motion capture, or without a gyroscope)."
+        }
         val settings = cur.copy(
-            stabilize = cur.stabilize && StabilizedMp4Exporter.hasMotion(take),
+            stabilize = cur.stabilize && hasMotionFile,
             resolution = if (ExportSettings.fits(cur.resolution, longEdge)) cur.resolution else ExportResolution.HD,
         )
-        _ui.update { it.copy(exportDialogTake = take, exportSettings = settings) }
+        _ui.update {
+            it.copy(
+                exportDialogTake = take,
+                exportSettings = settings,
+                exportStabilizeUnavailableReason = initialReason,
+            )
+        }
+        if (hasMotionFile) {
+            viewModelScope.launch(Dispatchers.IO) {
+                val reason = StabilizedMp4Exporter.unavailableReason(take)
+                withContext(Dispatchers.Main) {
+                    _ui.update { state ->
+                        if (state.exportDialogTake?.id != take.id) state
+                        else state.copy(
+                            exportStabilizeUnavailableReason = reason,
+                            exportSettings = if (reason != null) state.exportSettings.copy(stabilize = false) else state.exportSettings,
+                        )
+                    }
+                }
+            }
+        }
     }
 
     fun changeExportSettings(settings: ExportSettings) {
@@ -603,14 +627,13 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     fun dismissExportDialog() {
-        _ui.update { it.copy(exportDialogTake = null) }
+        _ui.update { it.copy(exportDialogTake = null, exportStabilizeUnavailableReason = null) }
     }
 
-    fun exportMp4(take: TakeSummary) {
+    fun exportMp4(take: TakeSummary, settings: ExportSettings = _ui.value.exportSettings) {
         if (_ui.value.exportStatus != null) return
         clipPlayer?.pause()
         val state = _ui.value
-        val settings = state.exportSettings
         val stabilize = settings.stabilize && StabilizedMp4Exporter.hasMotion(take)
         val opts = GradedMp4Exporter.Options(
             look = state.selectedLook,

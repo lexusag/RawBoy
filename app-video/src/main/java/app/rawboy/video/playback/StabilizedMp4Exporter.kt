@@ -37,8 +37,32 @@ object StabilizedMp4Exporter {
 
     fun motionFile(take: TakeSummary) = File(take.dir, RawVideoCameraController.MOTION_FILE_NAME)
 
-    /** Whether [take] has motion data to stabilize with. */
+    /** Whether [take] has a non-empty motion file on disk. */
     fun hasMotion(take: TakeSummary): Boolean = motionFile(take).let { it.exists() && it.length() > 64 }
+
+    /**
+     * Checks whether [take] can be gyro-stabilized without rendering. Returns null when ready, or a
+     * clear user-facing explanation (e.g. OIS ON without lens-shift samples) when unavailable.
+     */
+    fun unavailableReason(take: TakeSummary, gain: FloatArray = MotionGains.forLens(take.lensLabel)): String? {
+        val file = motionFile(take)
+        if (!hasMotion(take)) {
+            return "This take has no motion data (recorded before motion capture, or without a gyroscope)."
+        }
+        val data = runCatching { BufferedInputStream(FileInputStream(file), 1 shl 16).use { MotionData.read(it) } }
+            .getOrNull() ?: return "This take's motion data could not be read."
+        val orientation = runCatching {
+            JSONObject(data.headerJson).getJSONObject("lens").optInt("sensorOrientation", 90)
+        }.getOrDefault(90)
+        val swap = orientation % 180 != 0
+        val (w, h) = GradedMp4Exporter.computeExportSize(
+            if (swap) take.height else take.width,
+            if (swap) take.width else take.height,
+            ExportResolution.HD.maxLongEdge,
+        )
+        val expectedHeader = patchHeader(data.headerJson, w, h, take.targetFps, ExportSettings().bitrateBps)
+        return Stabilizer.refusal(data, gain, expectedHeader)?.let(::refusalNote)
+    }
 
     fun exportToMovies(
         context: Context,
@@ -74,7 +98,10 @@ object StabilizedMp4Exporter {
         val expectedHeader = patchHeader(data.headerJson, w, h, take.targetFps, options.bitrateBps)
         Stabilizer.refusal(data, gain, expectedHeader)?.let { why -> return plain(refusalNote(why)) }
 
-        val pre = File(context.cacheDir, "stabilize/${take.id}.mp4")
+        val stabCacheDir = File(context.cacheDir, "stabilize").apply { mkdirs() }
+        // Clear any stale multi-GB intermediates left behind if an earlier export was interrupted.
+        stabCacheDir.listFiles()?.forEach { runCatching { it.delete() } }
+        val pre = File(stabCacheDir, "${take.id}.mp4")
         try {
             val graded = GradedMp4Exporter.exportToMovies(
                 context, take,
@@ -82,6 +109,7 @@ object StabilizedMp4Exporter {
                 isCancelled,
             ) { d, t -> onProgress(Stage.GRADING, d, t) }
             val header = patchHeader(data.headerJson, graded.width, graded.height, take.targetFps, options.bitrateBps)
+            val finalInput = Stabilizer.inputOf(header)
             val name = graded.displayName.removeSuffix(".mp4")
             onProgress(Stage.STABILIZING, 0, 100)
             val outcome = Stabilizer.render(
@@ -92,7 +120,7 @@ object StabilizedMp4Exporter {
             }
             return when (outcome) {
                 is Stabilizer.Outcome.Saved -> Result(
-                    "$name-stab.mp4", outcome.uri, graded.width, graded.height, stabilized = true, note = null,
+                    "$name-stab.mp4", outcome.uri, finalInput.outWidth, finalInput.outHeight, stabilized = true, note = null,
                 )
                 is Stabilizer.Outcome.KeepsOptical, Stabilizer.Outcome.NoPlan -> {
                     pre.delete()
@@ -105,16 +133,20 @@ object StabilizedMp4Exporter {
     }
 
     private fun refusalNote(o: Stabilizer.Outcome): String = when (o) {
-        is Stabilizer.Outcome.KeepsOptical -> "Not stabilized: ${o.lens} keeps its optical stabilization (no lens-shift data)"
-        else -> "Not stabilized: too little motion data"
+        is Stabilizer.Outcome.KeepsOptical ->
+            "${o.lens} had OIS ON without lens-shift data — toggle OIS OFF before recording to enable gyro stabilization."
+        else -> "Not enough motion data to stabilize this take."
     }
 
     /** The `.motion` header, with the recording's size, rate and bitrate as the exported video has them. */
     internal fun patchHeader(headerJson: String, width: Int, height: Int, fps: Int, bitrateBps: Int): String {
         val h = JSONObject(headerJson)
         val rec = h.getJSONObject("recording")
+        val minSide = minOf(width, height).coerceAtLeast(1)
+        val maxSide = maxOf(width, height)
+        val fullFrame43 = kotlin.math.abs(maxSide.toDouble() / minSide.toDouble() - 4.0 / 3.0) < 0.02
         rec.put("width", width).put("height", height).put("fps", fps).put("bitrate", bitrateBps).put("turns", 0)
-        rec.put("fullFrame", width * 3 == height * 4 || height * 3 == width * 4)
+        rec.put("fullFrame", fullFrame43)
         return h.toString()
     }
 }

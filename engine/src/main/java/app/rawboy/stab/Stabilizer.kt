@@ -154,10 +154,13 @@ object Stabilizer {
         val distortion = if (distArr != null && distArr.length() >= 5) {
             FloatArray(distArr.length()) { distArr.optDouble(it, 0.0).toFloat() }
         } else FloatArray(0)
-        // Full-frame 4:3 recordings (1920x1440 or 1440x1920) crop to 16:9 (1920x1080 / 1080x1920) for higher sharpness.
-        val fullFrame43 = width * 3 == height * 4 || height * 3 == width * 4
-        val outWidth = if (fullFrame43) if (width > height) width else (height * 9 / 16) else width
-        val outHeight = if (fullFrame43) if (width > height) (width * 9 / 16) else height else height
+        // Full-frame 4:3 recordings (1920x1440, 1440x1920, or 4K Open Gate 2888x3840) crop to 16:9 for higher sharpness.
+        val minSide = minOf(width, height).coerceAtLeast(1)
+        val maxSide = maxOf(width, height)
+        val fullFrame43 = kotlin.math.abs(maxSide.toDouble() / minSide.toDouble() - 4.0 / 3.0) < 0.02
+        val short16x9 = ((maxSide * 9 / 16) and 7.inv()).coerceAtLeast(16)
+        val outWidth = if (fullFrame43) if (width > height) width else short16x9 else width
+        val outHeight = if (fullFrame43) if (width > height) short16x9 else height else height
         return StabInput(
             width = width,
             height = height,

@@ -42,7 +42,6 @@ import androidx.core.content.ContextCompat
 import app.rawboy.video.ui.CaptureScreen
 import app.rawboy.video.ui.ClipsScreen
 import app.rawboy.video.ui.CompactChip
-import app.rawboy.video.playback.StabilizedMp4Exporter
 import app.rawboy.video.ui.DiagnosticsDialog
 import app.rawboy.video.ui.ExportDialog
 import app.rawboy.video.ui.PlayerScreen
@@ -159,11 +158,13 @@ class VideoActivity : ComponentActivity() {
                         ExportDialog(
                             take = take,
                             settings = state.exportSettings,
-                            hasMotion = remember(take) { StabilizedMp4Exporter.hasMotion(take) },
+                            stabilizeUnavailableReason = state.exportStabilizeUnavailableReason,
                             onChange = vm::changeExportSettings,
                             onExport = {
+                                val settings = state.exportSettings
+                                val canStab = state.exportStabilizeUnavailableReason == null
                                 vm.dismissExportDialog()
-                                vm.exportMp4(take)
+                                vm.exportMp4(take, settings.copy(stabilize = settings.stabilize && canStab))
                             },
                             onDismiss = vm::dismissExportDialog,
                         )

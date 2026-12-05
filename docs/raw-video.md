@@ -137,9 +137,9 @@ Because testing often happens away from a PC, the prototype includes full on-pho
 
 The **MP4** button (Clips and the player) opens an export sheet:
 
-- **Size:** 1080p (long edge 1920) or **4K** (3840). A take is never upscaled: a 2K-crop take exports at its own size, and the 4K choice is disabled for takes narrower than ~3600 px.
-- **Bitrate** (H.264, 24 fps): Low / Standard / High = 12 / 24 / 48 Mbit/s at 1080p and 50 / 100 / 150 Mbit/s at 4K. The encoder clamps to what the phone supports.
-- **Stabilization:** On renders the graded picture through RawBoy's stabilizer (the engine's `Stabilizer`, shared with RawBoy Camera: `StabPlan` + `StabRenderer`), using the gyro recorded with the take. It needs `take.motion`.
+- **Size:** 1080p (long edge 1920, fast 2×2 Bayer bin) or **4K** (3840, full-resolution 5×5 Malvar-He-Cutler GPU Bayer demosaic). A take is never upscaled: a 2K-crop take exports at its own size, and the 4K choice is disabled for takes narrower than ~3600 px.
+- **Bitrate** (H.264, 24 fps): Low / Standard / High = 12 / 24 / 48 Mbit/s at 1080p and 50 / 100 / 150 Mbit/s at 4K. Both `GradedMp4Exporter` and `StabRenderer` clamp to what the phone's encoder supports.
+- **Stabilization:** On renders the graded picture through RawBoy's stabilizer (the engine's `Stabilizer`, shared with RawBoy Camera: `StabPlan` + `StabRenderer`), using the gyro recorded with the take. It needs `take.motion` (and `OIS OFF` on lenses that do not report `STATISTICS_OIS_SAMPLES`, such as Pixel 9 Pro `W`; the export sheet checks this up front).
 
 How it works: every take now records motion data beside `take.rbraw` as `take.motion` (`RawVideoCameraController.startMotion` → engine `MotionRecording`, the same `.motion` format as RawBoy Camera: gyro + accelerometer at up to 400 Hz, each frame's exposure/rolling-shutter/intrinsics/OIS samples, and which frame went into the take at which time). Frames are timed as the exporter stamps them (time since the first frame). A stabilized export grades into a temporary MP4 at the final size and twice the bitrate (`StabilizedMp4Exporter`, `Options.outputFile`), then `Stabilizer.render` writes `<take>_<look>_<size>-stab.mp4` and the temporary file is deleted. The picture is cropped to about 70% (the stabilizer's margin) and the export takes roughly twice as long. Takes without motion data (recorded earlier, no gyroscope, camera timestamps not on the sensor clock) and lenses that keep their optical stabilization without sending lens-shift samples export as plain graded MP4s, with the reason in the toast.
 

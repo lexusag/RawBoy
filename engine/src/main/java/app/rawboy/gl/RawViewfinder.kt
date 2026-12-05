@@ -291,6 +291,64 @@ internal class RawLinearizeProgram {
         quad.draw()
     }
 
+    private var fullResProgram = 0
+    private var frRaw = -1
+    private var frShading = -1
+    private var frHasShading = -1
+    private var frRotation = -1
+    private var frRawSize = -1
+    private var frColourAt = -1
+    private var frBlack = -1
+    private var frRange = -1
+    private var frExtraBlack = -1
+    private var frWb = -1
+    private var frColor = -1
+    private var frScale = -1
+
+    /**
+     * Draws the last uploaded frame at full sensor resolution using a 5×5 Malvar-He-Cutler gradient-corrected
+     * Bayer demosaic (instead of 2×2 binning) for true 4K export sharpness.
+     */
+    fun drawFullRes(quad: FullscreenQuad, frame: RawPreviewFrame, rotation: Int, scale: Float = 1f) {
+        if (fullResProgram == 0) {
+            fullResProgram = GlUtil.createProgram(VERTEX, FULL_RES_FRAGMENT)
+            frRaw = GLES30.glGetUniformLocation(fullResProgram, "uRaw")
+            frShading = GLES30.glGetUniformLocation(fullResProgram, "uShadingMap")
+            frHasShading = GLES30.glGetUniformLocation(fullResProgram, "uHasShading")
+            frRotation = GLES30.glGetUniformLocation(fullResProgram, "uRotation")
+            frRawSize = GLES30.glGetUniformLocation(fullResProgram, "uRawSize")
+            frColourAt = GLES30.glGetUniformLocation(fullResProgram, "uColourAt")
+            frBlack = GLES30.glGetUniformLocation(fullResProgram, "uBlack")
+            frRange = GLES30.glGetUniformLocation(fullResProgram, "uRange")
+            frExtraBlack = GLES30.glGetUniformLocation(fullResProgram, "uExtraBlack")
+            frWb = GLES30.glGetUniformLocation(fullResProgram, "uWb")
+            frColor = GLES30.glGetUniformLocation(fullResProgram, "uColor")
+            frScale = GLES30.glGetUniformLocation(fullResProgram, "uScale")
+        }
+        GLES30.glUseProgram(fullResProgram)
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, rawTexture)
+        GLES30.glUniform1i(frRaw, 0)
+        val shaded = shadingTexture != 0 && frame.shadingCols > 0
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE1)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, if (shaded) shadingTexture else 0)
+        GLES30.glUniform1i(frShading, 1)
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+        GLES30.glUniform1f(frHasShading, if (shaded) 1f else 0f)
+        GLES30.glUniform1i(frRotation, ((rotation / 90) % 4 + 4) % 4)
+        GLES30.glUniform2i(frRawSize, frame.width, frame.height)
+        val colours = colourOf(frame.cfa)
+        GLES30.glUniform4i(frColourAt, colours[0], colours[1], colours[2], colours[3])
+        GLES30.glUniform4fv(frBlack, 1, frame.black, 0)
+        for (i in 0 until 4) levels[i] = 1f / (frame.white - frame.black[i]).coerceAtLeast(1f)
+        GLES30.glUniform4fv(frRange, 1, levels, 0)
+        GLES30.glUniform1f(frExtraBlack, frame.extraBlack)
+        GLES30.glUniform3fv(frWb, 1, frame.wb, 0)
+        GLES30.glUniformMatrix3fv(frColor, 1, false, frame.color, 0)
+        GLES30.glUniform1f(frScale, scale)
+        quad.draw()
+    }
+
     companion object {
         /** Colour (0 R, 1 G, 2 B) at each 2×2 position, row-major, as `RawMeter`. */
         fun colourOf(cfa: Int): IntArray = when (cfa) {
@@ -367,6 +425,85 @@ void main() {
     }
     cam *= uWb;
     // Blown channels to neutral, as the decoder blends clipped pixels (a simple stand-in for blendClipped).
+    float hi = max(max(cam.r, cam.g), cam.b);
+    cam = mix(cam, vec3(hi), smoothstep(0.9, 1.0, peak));
+    fragColor = vec4(uColor * max(cam, vec3(0.0)) * uScale, 1.0);
+}
+"""
+
+        /** Full-resolution 5x5 Malvar-He-Cutler gradient-corrected linear Bayer demosaic. */
+        private const val FULL_RES_FRAGMENT = """#version 300 es
+precision highp float;
+precision highp int;
+precision highp usampler2D;
+uniform usampler2D uRaw;
+uniform sampler2D uShadingMap;
+uniform float uHasShading;
+uniform int uRotation;
+uniform ivec2 uRawSize;
+uniform ivec4 uColourAt;
+uniform vec4 uBlack;
+uniform vec4 uRange;
+uniform float uExtraBlack;
+uniform vec3 uWb;
+uniform mat3 uColor;
+uniform float uScale;
+in vec2 vUp;
+out vec4 fragColor;
+
+float sampleNorm(ivec2 pos) {
+    ivec2 p = clamp(pos, ivec2(0), uRawSize - 1);
+    int q = (p.y & 1) * 2 + (p.x & 1);
+    return (float(texelFetch(uRaw, p, 0).r) - uBlack[q]) * uRange[q] - uExtraBlack;
+}
+
+void main() {
+    float u = vUp.x;
+    float v = vUp.y;
+    vec2 b;
+    if (uRotation == 1) b = vec2(v, 1.0 - u);
+    else if (uRotation == 2) b = vec2(1.0 - u, 1.0 - v);
+    else if (uRotation == 3) b = vec2(1.0 - v, u);
+    else b = vec2(u, v);
+
+    ivec2 p = clamp(ivec2(b * vec2(uRawSize)), ivec2(0), uRawSize - 1);
+    int q = (p.y & 1) * 2 + (p.x & 1);
+    int c = uColourAt[q];
+
+    float C  = sampleNorm(p);
+    float N  = sampleNorm(p + ivec2(0, -1));
+    float S  = sampleNorm(p + ivec2(0,  1));
+    float W  = sampleNorm(p + ivec2(-1, 0));
+    float E  = sampleNorm(p + ivec2( 1, 0));
+    float NW = sampleNorm(p + ivec2(-1, -1));
+    float NE = sampleNorm(p + ivec2( 1, -1));
+    float SW = sampleNorm(p + ivec2(-1,  1));
+    float SE = sampleNorm(p + ivec2( 1,  1));
+    float N2 = sampleNorm(p + ivec2(0, -2));
+    float S2 = sampleNorm(p + ivec2(0,  2));
+    float W2 = sampleNorm(p + ivec2(-2, 0));
+    float E2 = sampleNorm(p + ivec2( 2, 0));
+
+    vec3 cam;
+    if (c == 0 || c == 2) {
+        float g   = (4.0 * C + 2.0 * (N + S + E + W) - (N2 + S2 + E2 + W2)) * 0.125;
+        float opp = (6.0 * C + 2.0 * (NW + NE + SW + SE) - 1.5 * (N2 + S2 + E2 + W2)) * 0.125;
+        cam = (c == 0) ? vec3(C, g, opp) : vec3(opp, g, C);
+    } else {
+        int hCol = uColourAt[(p.y & 1) * 2 + ((p.x + 1) & 1)];
+        float horiz = (5.0 * C + 4.0 * (E + W) - (NW + NE + SW + SE + E2 + W2) + 0.5 * (N2 + S2)) * 0.125;
+        float vert  = (5.0 * C + 4.0 * (N + S) - (NW + NE + SW + SE + N2 + S2) + 0.5 * (E2 + W2)) * 0.125;
+        cam = (hCol == 0) ? vec3(horiz, C, vert) : vec3(vert, C, horiz);
+    }
+
+    cam = max(cam, vec3(0.0));
+    float peak = max(max(cam.r, cam.g), cam.b);
+    if (uHasShading > 0.5) {
+        vec2 grid = vec2(textureSize(uShadingMap, 0));
+        vec2 st = (b * (grid - 1.0) + 0.5) / grid;
+        cam *= texture(uShadingMap, st).rgb;
+    }
+    cam *= uWb;
     float hi = max(max(cam.r, cam.g), cam.b);
     cam = mix(cam, vec3(hi), smoothstep(0.9, 1.0, peak));
     fragColor = vec4(uColor * max(cam, vec3(0.0)) * uScale, 1.0);

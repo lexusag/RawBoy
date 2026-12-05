@@ -243,8 +243,11 @@ class RawVideoCameraController(
         handler.post {
             started = false
             closeSessionAndDevice()
-            motion?.abort()
-            motion = null
+            // Keep active motion recording intact while stopRecording() finalizes it on IO (e.g. onActivityPause).
+            if (writerHandle == 0L) {
+                motion?.abort()
+                motion = null
+            }
             motionSensors?.stop()
             motionSensors = null
             latch.countDown()

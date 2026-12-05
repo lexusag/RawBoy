@@ -72,4 +72,16 @@ class ExportSettingsTest {
         assertEquals(3840, input.activeWidth)
         assertEquals(90, input.sensorOrientation)
     }
+
+    @Test
+    fun openGate4kCropsTo16x9InStabilizer() {
+        val (w, h) = GradedMp4Exporter.computeExportSize(3072, 4080, ExportResolution.UHD.maxLongEdge)
+        assertEquals(2888, w)
+        assertEquals(3840, h)
+        val patched = StabilizedMp4Exporter.patchHeader(header, w, h, 24, 100_000_000)
+        assertTrue(JSONObject(patched).getJSONObject("recording").getBoolean("fullFrame"))
+        val input = Stabilizer.inputOf(patched)
+        assertEquals(2160, input.outWidth)
+        assertEquals(3840, input.outHeight)
+    }
 }

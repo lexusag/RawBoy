@@ -77,6 +77,14 @@ object PublicTakeExporter {
             }
         }
 
+        // 4. Copy take.motion sidecar if present
+        val motion = StabilizedMp4Exporter.motionFile(take)
+        if (motion.exists() && motion.length() > 0L) {
+            writeDownloadFile(context, relPath, motion.name, "application/octet-stream") { out ->
+                FileInputStream(motion).use { it.copyTo(out) }
+            }
+        }
+
         return "Downloads/RawBoy Video/${take.id}"
     }
 
