@@ -1,0 +1,101 @@
+name: Create release
+
+# Creates a GitHub release with auto-generated release notes for the next version. Runs only by hand:
+# Actions → "Create release" → Run workflow, pick major, minor or patch. The next version is the highest vX.Y.Z tag
+# plus that bump (v1.24.2 + minor = v1.25.0), the tag is made on the chosen branch's head.
+# Publishing the release triggers no other workflow when it is made with the workflow token, so this one dispatches
+# the "Release RawBoy" build itself for the new tag, as publishing a release by hand would.
+# The two publish workflows ("Publish to Google Play" and "Publish to TestFlight") stay manual: run them with the version this prints (without the "v").
+run-name: Create release (${{ inputs.bump }})
+
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Which part of the version to raise
+        type: choice
+        default: patch
+        options:
+          - patch
+          - minor
+          - major
+      prerelease:
+        description: Mark the release as a pre-release
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  actions: write
+
+# Two runs at once would pick the same next version.
+concurrency:
+  group: create-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Create release (${{ inputs.bump }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BUMP: ${{ inputs.bump }}
+      PRERELEASE: ${{ inputs.prerelease }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+
+      - name: Work out the next version
+        id: version
+        run: |
+          latest=$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)
+          if [ -z "$latest" ]; then
+            echo "::error::No vX.Y.Z tag found to count from"
+            exit 1
+          fi
+          IFS=. read -r major minor patch <<< "${latest#v}"
+          case "$BUMP" in
+            major) major=$((major + 1)); minor=0; patch=0 ;;
+            minor) minor=$((minor + 1)); patch=0 ;;
+            patch) patch=$((patch + 1)) ;;
+            *) echo "::error::Unknown bump $BUMP"; exit 1 ;;
+          esac
+          # versionCode is X*10000 + Y*100 + Z, so Y and Z must stay below 100.
+          if [ "$minor" -ge 100 ] || [ "$patch" -ge 100 ]; then
+            echo "::error::$major.$minor.$patch would overflow the version code (minor and patch must stay below 100)"
+            exit 1
+          fi
+          next="v$major.$minor.$patch"
+          echo "Latest $latest, $BUMP bump -> $next"
+          echo "latest=$latest" >> "$GITHUB_OUTPUT"
+          echo "tag=$next" >> "$GITHUB_OUTPUT"
+          echo "name=$major.$minor.$patch" >> "$GITHUB_OUTPUT"
+
+      - name: Create the release
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+          LATEST: ${{ steps.version.outputs.latest }}
+        run: |
+          args=(--target "$GITHUB_SHA" --title "$TAG" --generate-notes --notes-start-tag "$LATEST")
+          [ "$PRERELEASE" = true ] && args+=(--prerelease)
+          gh release create "$TAG" "${args[@]}"
+
+      - name: Start the build
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+        run: >
+          gh workflow run release.yml --repo "$GITHUB_REPOSITORY"
+          --ref "${{ github.event.repository.default_branch }}" -f tag="$TAG"
+
+      - name: Summary
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+          NAME: ${{ steps.version.outputs.name }}
+        run: |
+          {
+            echo "Created release [$TAG]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$TAG) and started its build."
+            echo
+            echo "To publish it to the stores, run the publish workflows with version \`$NAME\`."
+          } >> "$GITHUB_STEP_SUMMARY"
