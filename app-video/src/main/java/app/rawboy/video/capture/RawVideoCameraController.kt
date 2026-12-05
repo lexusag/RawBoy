@@ -1,6 +1,7 @@
 package app.rawboy.video.capture
 
 import android.annotation.SuppressLint
+import android.app.ActivityManager
 import android.content.Context
 import android.graphics.ImageFormat
 import android.graphics.SurfaceTexture
@@ -127,6 +128,18 @@ class RawVideoCameraController(
     )
 
     private val manager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+    val ringBudgetBytes: Long = runCatching {
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        val mi = ActivityManager.MemoryInfo()
+        if (am != null) {
+            am.getMemoryInfo(mi)
+            RbrawFormat.ringBudgetForTotalRam(mi.totalMem)
+        } else RbrawFormat.MAX_RING_BYTES
+    }.getOrDefault(RbrawFormat.MAX_RING_BYTES)
+
+    fun recommendedRingCapacity(crop: RbrawFormat.CropRect, pixelFormat: Int): Int =
+        RbrawFormat.recommendedRingCapacity(crop, pixelFormat, ringBudgetBytes)
+
     private val thread = HandlerThread("RawBoyVideo-cam").apply { start() }
     private val handler = Handler(thread.looper)
     private val executor = Executor { command -> handler.post(command) }
@@ -294,7 +307,7 @@ class RawVideoCameraController(
                 if (writerHandle != 0L) return@post
 
                 val crop = RbrawFormat.computeCrop(lens.rawSize.width, lens.rawSize.height, cropPreset)
-                val ringCap = RbrawFormat.recommendedRingCapacity(crop, pixelFormat)
+                val ringCap = recommendedRingCapacity(crop, pixelFormat)
                 val hdr = buildHeader(lens, crop, audioSampleRate, audioChannels, pixelFormat)
                 val handle = RawVideoNative.writerOpen(
                     path = rbrawFile.absolutePath,

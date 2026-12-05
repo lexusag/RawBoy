@@ -42,9 +42,17 @@ class RbrawMathTest {
     @Test
     fun ringCapacityStaysBoundedWithinBudget() {
         val crop4k = RbrawFormat.computeCrop(4080, 3072, RbrawFormat.CropPreset.UHD_4K_16_9)
-        val cap = RbrawFormat.recommendedRingCapacity(crop4k)
-        assertTrue("4K ring capacity should be 16..28, got $cap", cap in 16..28)
-        assertTrue("Ring RAM stays within budget", cap * crop4k.packed10FrameBytes <= RbrawFormat.MAX_RING_BYTES)
+        val capPacked = RbrawFormat.recommendedRingCapacity(crop4k, RawVideoNative.PIXEL_PACKED10)
+        assertTrue("4K PACKED10 ring capacity should be 16..28, got $capPacked", capPacked in 16..28)
+        assertTrue("PACKED10 ring RAM stays within budget", capPacked * crop4k.packed10FrameBytes <= RbrawFormat.MAX_RING_BYTES)
+
+        val capLosslessDefault = RbrawFormat.recommendedRingCapacity(crop4k, RawVideoNative.PIXEL_LOSSLESS10)
+        assertTrue("4K LOSSLESS10 default ring should be 32..46, got $capLosslessDefault", capLosslessDefault in 32..46)
+
+        val highRamBudget = RbrawFormat.ringBudgetForTotalRam(16L * 1024L * 1024L * 1024L)
+        assertEquals(RbrawFormat.HIGH_RAM_RING_BYTES, highRamBudget)
+        val capLosslessHighRam = RbrawFormat.recommendedRingCapacity(crop4k, RawVideoNative.PIXEL_LOSSLESS10, highRamBudget)
+        assertTrue("4K LOSSLESS10 16GB ring should be 54..64, got $capLosslessHighRam", capLosslessHighRam in 54..64)
     }
 
     @Test
@@ -80,5 +88,20 @@ class RbrawMathTest {
         assertEquals("1/48", RbrawFormat.formatShutter(20_833_333L))
         assertEquals("180°", RbrawFormat.formatShutterAngle(20_833_333L, 24))
         assertEquals("90°", RbrawFormat.formatShutterAngle(10_416_667L, 24))
+    }
+
+    @Test
+    fun gradedMp4ExportDimensionsAlignToEight() {
+        val (w4k, h4k) = app.rawboy.video.playback.GradedMp4Exporter.computeExportSize(2160, 3840, 1920)
+        assertEquals(1080, w4k)
+        assertEquals(1920, h4k)
+
+        val (wOpen, hOpen) = app.rawboy.video.playback.GradedMp4Exporter.computeExportSize(3072, 4080, 1920)
+        assertEquals(0, wOpen % 8)
+        assertEquals(1920, hOpen)
+
+        val (wScope, hScope) = app.rawboy.video.playback.GradedMp4Exporter.computeExportSize(1708, 4080, 1920)
+        assertEquals(0, wScope % 8)
+        assertEquals(1920, hScope)
     }
 }

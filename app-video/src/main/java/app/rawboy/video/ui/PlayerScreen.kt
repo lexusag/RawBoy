@@ -44,6 +44,8 @@ fun PlayerScreen(
     onExposure: (Float) -> Unit,
     onWarmth: (Float) -> Unit,
     onSaveDng: () -> Unit,
+    onExportMp4: () -> Unit,
+    onExportRaw: () -> Unit,
     onExportCinemaDng: () -> Unit,
 ) {
     val take = state.playerTake
@@ -62,28 +64,33 @@ fun PlayerScreen(
                     .fillMaxWidth()
                     .background(VideoColors.GraphiteSurface)
                     .padding(horizontal = 12.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                CompactChip(label = "← Clips", selected = false, enabled = state.exportStatus == null, onClick = onBack)
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .weight(1f)
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
                 ) {
-                    CompactChip(label = "← Clips", selected = false, enabled = state.exportStatus == null, onClick = onBack)
-                    Text(
-                        text = take?.id ?: "Player",
-                        color = VideoColors.PaperWhite,
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     CompactChip(
-                        label = "Save DNG",
+                        label = "Export MP4",
                         selected = true,
                         enabled = state.exportStatus == null && state.playerFrameCount > 0,
+                        onClick = onExportMp4,
+                    )
+                    CompactChip(
+                        label = "Save DNG",
+                        selected = false,
+                        enabled = state.exportStatus == null && state.playerFrameCount > 0,
                         onClick = onSaveDng,
+                    )
+                    CompactChip(
+                        label = "Save Raw",
+                        selected = false,
+                        enabled = state.exportStatus == null && state.playerFrameCount > 0,
+                        onClick = onExportRaw,
                     )
                     CompactChip(
                         label = "cDNG",

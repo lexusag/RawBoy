@@ -13,7 +13,16 @@ import kotlin.math.roundToLong
 object RbrawFormat {
     const val TARGET_FPS = 24
     const val FRAME_DURATION_24_NS = 41_666_667L // 1e9 / 24
-    const val MAX_RING_BYTES = 260L * 1024L * 1024L // ~260 MB native ring cap (comfortable on Pixel 9 Pro's 16 GB)
+    const val MAX_RING_BYTES = 260L * 1024L * 1024L // ~260 MB default native ring cap
+    const val HIGH_RAM_RING_BYTES = 384L * 1024L * 1024L // ~384 MB on 12-16 GB phones (~60 LOSSLESS10 4K slots = 2.5 s)
+    const val LOW_RAM_RING_BYTES = 200L * 1024L * 1024L
+
+    /** Picks a native ring RAM budget scaled to total physical device RAM. */
+    fun ringBudgetForTotalRam(totalRamBytes: Long): Long = when {
+        totalRamBytes >= 10L * 1024L * 1024L * 1024L -> HIGH_RAM_RING_BYTES
+        totalRamBytes >= 7L * 1024L * 1024L * 1024L -> MAX_RING_BYTES
+        else -> LOW_RAM_RING_BYTES
+    }
 
     enum class CropPreset(val label: String, val shortLabel: String, val aspect: Float) {
         UHD_4K_16_9("4K 16:9", "4K", 16f / 9f),
@@ -82,15 +91,20 @@ object RbrawFormat {
         return CropRect(x, y, w, h)
     }
 
-    /** Picks a safe ring capacity (slots) that stays within [MAX_RING_BYTES], at least 8 and at most 28. */
-    fun recommendedRingCapacity(crop: CropRect, pixelFormat: Int = RawVideoNative.PIXEL_LOSSLESS10): Int {
-        val frameBytes = when (pixelFormat) {
-            RawVideoNative.PIXEL_LOSSLESS10 -> crop.packed10FrameBytes + crop.height.toLong() * 4L
+    /** Picks a safe ring capacity (slots) that stays within [budgetBytes]: up to 64 slots (~2.7 s) for LOSSLESS10 on 12-16 GB phones. */
+    fun recommendedRingCapacity(
+        crop: CropRect,
+        pixelFormat: Int = RawVideoNative.PIXEL_LOSSLESS10,
+        budgetBytes: Long = MAX_RING_BYTES,
+    ): Int {
+        val slotBytes = when (pixelFormat) {
+            RawVideoNative.PIXEL_LOSSLESS10 -> (crop.packed10FrameBytes * 0.62).roundToLong() + 256L * 1024L
             RawVideoNative.PIXEL_PACKED10 -> crop.packed10FrameBytes
             else -> crop.raw16FrameBytes
         }
-        if (frameBytes <= 0L) return 16
-        return (MAX_RING_BYTES / frameBytes).toInt().coerceIn(8, 28)
+        if (slotBytes <= 0L) return 24
+        val capMax = if (pixelFormat == RawVideoNative.PIXEL_LOSSLESS10) 64 else 32
+        return (budgetBytes / slotBytes).toInt().coerceIn(12, capMax)
     }
 
     /** Estimated sequential disk write rate in MiB/s at [fps] (including ~192 KB/s 48 kHz stereo PCM audio). */

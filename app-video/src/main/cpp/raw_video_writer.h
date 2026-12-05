@@ -81,7 +81,7 @@ private:
 
     void writerLoop();
     bool writeAll(const void* data, size_t len);
-    uint32_t packBands(const uint8_t* rawPlane, uint32_t rowStrideBytes, uint8_t* dstPayload);
+    uint32_t packBands(const uint8_t* rawPlane, uint32_t rowStrideBytes, std::vector<uint8_t>& dstVec);
     void encodeStripe(const uint8_t* rawPlane, uint32_t rowStrideBytes, uint8_t* dstPayload, uint32_t y0, uint32_t y1);
     void packWorkerLoop(uint32_t workerIdx);
 

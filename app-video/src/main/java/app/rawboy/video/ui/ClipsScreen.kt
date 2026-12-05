@@ -3,6 +3,7 @@ package app.rawboy.video.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Surface
@@ -35,10 +37,16 @@ import java.util.Locale
 fun ClipsScreen(
     takes: List<TakeSummary>,
     availableBytes: Long,
+    exportStatus: String?,
     onBack: () -> Unit,
     onPlay: (TakeSummary) -> Unit,
+    onExportMp4: (TakeSummary) -> Unit,
+    onExportRaw: (TakeSummary) -> Unit,
+    onShare: (TakeSummary) -> Unit,
     onDelete: (TakeSummary) -> Unit,
 ) {
+    val busy = exportStatus != null
+
     Surface(color = VideoColors.InkBlack, modifier = Modifier.fillMaxSize()) {
         Column(
             modifier = Modifier
@@ -57,7 +65,7 @@ fun ClipsScreen(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    CompactChip(label = "← Camera", selected = false, enabled = true, onClick = onBack)
+                    CompactChip(label = "← Camera", selected = false, enabled = !busy, onClick = onBack)
                     Text(
                         text = "RAW Takes (${takes.size})",
                         color = VideoColors.PaperWhite,
@@ -74,13 +82,31 @@ fun ClipsScreen(
             }
             HorizontalDivider(color = VideoColors.Hairline, thickness = 1.dp)
 
+            if (exportStatus != null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(VideoColors.GraphiteRaised)
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                ) {
+                    Text(
+                        text = exportStatus,
+                        color = VideoColors.SafelightAmber,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+                HorizontalDivider(color = VideoColors.Hairline, thickness = 1.dp)
+            }
+
             if (takes.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text("No RAW takes yet", color = VideoColors.PaperWhite, fontSize = 16.sp, fontWeight = FontWeight.Medium)
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            "Shoot a 24 fps RAW clip to inspect and play it here.",
+                            "Shoot a 24 fps RAW clip to inspect and export it here.",
                             color = VideoColors.AshMuted,
                             fontSize = 13.sp,
                         )
@@ -94,7 +120,15 @@ fun ClipsScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     items(takes, key = { it.id }) { take ->
-                        TakeCard(take = take, onPlay = { onPlay(take) }, onDelete = { onDelete(take) })
+                        TakeCard(
+                            take = take,
+                            enabled = !busy,
+                            onPlay = { onPlay(take) },
+                            onExportMp4 = { onExportMp4(take) },
+                            onExportRaw = { onExportRaw(take) },
+                            onShare = { onShare(take) },
+                            onDelete = { onDelete(take) },
+                        )
                     }
                 }
             }
@@ -105,7 +139,11 @@ fun ClipsScreen(
 @Composable
 private fun TakeCard(
     take: TakeSummary,
+    enabled: Boolean,
     onPlay: () -> Unit,
+    onExportMp4: () -> Unit,
+    onExportRaw: () -> Unit,
+    onShare: () -> Unit,
     onDelete: () -> Unit,
 ) {
     val sizeMb = take.totalBytes / (1024.0 * 1024.0)
@@ -117,9 +155,9 @@ private fun TakeCard(
             .clip(RoundedCornerShape(10.dp))
             .background(VideoColors.GraphiteSurface)
             .border(1.dp, VideoColors.Hairline, RoundedCornerShape(10.dp))
-            .clickable(onClick = onPlay)
+            .clickable(enabled = enabled, onClick = onPlay)
             .padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -150,40 +188,42 @@ private fun TakeCard(
             fontSize = 13.sp,
         )
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(
+                text = "${take.droppedFrames} drops",
+                color = dropColor,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 12.sp,
+            )
+            Text(
+                text = if (take.hasAudio) {
+                    String.format(Locale.US, "WAV %+.1f ms", take.audioOffsetUs / 1000.0)
+                } else "No audio",
+                color = VideoColors.AshMuted,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 12.sp,
+            )
+            if (take.avgWriteMBps > 1.0) {
                 Text(
-                    text = "${take.droppedFrames} drops",
-                    color = dropColor,
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 12.sp,
-                )
-                Text(
-                    text = if (take.hasAudio) {
-                        String.format(Locale.US, "WAV %+.1f ms", take.audioOffsetUs / 1000.0)
-                    } else "No audio",
+                    text = String.format(Locale.US, "%.0f MB/s", take.avgWriteMBps),
                     color = VideoColors.AshMuted,
                     fontFamily = FontFamily.Monospace,
                     fontSize = 12.sp,
                 )
-                if (take.avgWriteMBps > 1.0) {
-                    Text(
-                        text = String.format(Locale.US, "%.0f MB/s", take.avgWriteMBps),
-                        color = VideoColors.AshMuted,
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 12.sp,
-                    )
-                }
             }
+        }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                CompactChip(label = "Play", selected = true, enabled = true, onClick = onPlay)
-                CompactChip(label = "Delete", selected = false, enabled = true, onClick = onDelete)
-            }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            CompactChip(label = "Play", selected = true, enabled = enabled, onClick = onPlay)
+            CompactChip(label = "MP4", selected = false, enabled = enabled, onClick = onExportMp4)
+            CompactChip(label = "Downloads", selected = false, enabled = enabled, onClick = onExportRaw)
+            CompactChip(label = "Share", selected = false, enabled = enabled, onClick = onShare)
+            CompactChip(label = "Delete", selected = false, enabled = enabled, onClick = onDelete)
         }
     }
 }

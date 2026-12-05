@@ -25,6 +25,8 @@ import app.rawboy.video.capture.RawVideoCameraController
 import app.rawboy.video.capture.TakeStore
 import app.rawboy.video.capture.TakeSummary
 import app.rawboy.video.capture.ThermalMonitor
+import app.rawboy.video.playback.GradedMp4Exporter
+import app.rawboy.video.playback.PublicTakeExporter
 import app.rawboy.video.playback.RawClipPlayer
 import app.rawboy.video.raw.RawVideoNative
 import app.rawboy.video.raw.RbrawFormat
@@ -321,7 +323,7 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
             it.copy(
                 recording = true,
                 recordingElapsedSec = 0L,
-                writerStats = RbrawWriterStats(ringCapacity = RbrawFormat.recommendedRingCapacity(
+                writerStats = RbrawWriterStats(ringCapacity = camera.recommendedRingCapacity(
                     RbrawFormat.computeCrop(hdr.sensorWidth, hdr.sensorHeight, it.cropPreset),
                     pxFmt,
                 )),
@@ -518,26 +520,117 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun exportPlayerCinemaDng() {
-        val p = clipPlayer ?: return
+    fun exportMp4(take: TakeSummary) {
+        if (_ui.value.exportStatus != null) return
+        clipPlayer?.pause()
+        val state = _ui.value
+        val opts = GradedMp4Exporter.Options(
+            look = state.selectedLook,
+            exposureEv = state.monitorExposureEv,
+            warmth = state.monitorWarmth,
+        )
         viewModelScope.launch(Dispatchers.IO) {
-            val outRoot = File(
-                app.getExternalFilesDir(Environment.DIRECTORY_MOVIES) ?: app.filesDir,
-                "CinemaDNG/${p.take.id}",
-            )
-            _ui.update { it.copy(exportStatus = "Exporting CinemaDNG 0/${p.frameCount}…") }
-            val count = runCatching {
-                p.exportCinemaDng(outRoot) { done, total ->
-                    if (done % 4 == 0 || done == total) {
-                        _ui.update { it.copy(exportStatus = "Exporting CinemaDNG $done/$total…") }
+            _ui.update { it.copy(exportStatus = "Exporting MP4 (${opts.look.name}) 0/${take.frameCount}…") }
+            val result = runCatching {
+                GradedMp4Exporter.exportToMovies(
+                    context = app,
+                    take = take,
+                    options = opts,
+                ) { done, total ->
+                    if (done == 1 || done % 4 == 0 || done == total) {
+                        _ui.update { it.copy(exportStatus = "Exporting MP4 (${opts.look.name}) $done/$total…") }
                     }
                 }
-            }.onFailure { Log.e(TAG, "CinemaDNG export failed", it) }.getOrDefault(0)
+            }
             withContext(Dispatchers.Main) {
                 _ui.update { it.copy(exportStatus = null) }
-                showToast(if (count > 0) "Exported $count DNGs + synced WAV to ${outRoot.name}" else "Export failed")
+                result.onSuccess { res ->
+                    showToast("Saved to Movies/RawBoy Video/${res.displayName}")
+                }.onFailure { err ->
+                    Log.e(TAG, "MP4 export failed", err)
+                    showToast("MP4 export failed: ${err.message ?: "unknown error"}")
+                }
             }
         }
+    }
+
+    fun exportRawToDownloads(take: TakeSummary) {
+        if (_ui.value.exportStatus != null) return
+        clipPlayer?.pause()
+        viewModelScope.launch(Dispatchers.IO) {
+            val totalMb = (take.totalBytes / (1024.0 * 1024.0)).coerceAtLeast(0.1)
+            _ui.update {
+                it.copy(exportStatus = String.format(Locale.US, "Saving RAW 0 / %.0f MB to Downloads…", totalMb))
+            }
+            val result = runCatching {
+                PublicTakeExporter.exportRawTakeToDownloads(app, take) { copied, total ->
+                    val cMb = copied / (1024.0 * 1024.0)
+                    val tMb = (total / (1024.0 * 1024.0)).coerceAtLeast(0.1)
+                    _ui.update {
+                        it.copy(exportStatus = String.format(Locale.US, "Saving RAW %.0f / %.0f MB to Downloads…", cMb, tMb))
+                    }
+                }
+            }
+            withContext(Dispatchers.Main) {
+                _ui.update { it.copy(exportStatus = null) }
+                result.onSuccess { path ->
+                    showToast("Saved RAW + synced WAV to $path")
+                }.onFailure { err ->
+                    Log.e(TAG, "Downloads RAW export failed", err)
+                    showToast("Downloads export failed: ${err.message ?: "unknown error"}")
+                }
+            }
+        }
+    }
+
+    fun exportPlayerCinemaDng() {
+        val p = clipPlayer ?: return
+        if (_ui.value.exportStatus != null) return
+        p.pause()
+        viewModelScope.launch(Dispatchers.IO) {
+            _ui.update { it.copy(exportStatus = "Exporting CinemaDNG 0/${p.frameCount} to Downloads…") }
+            val result = runCatching {
+                PublicTakeExporter.exportCinemaDngToDownloads(app, p.take) { done, total ->
+                    if (done % 4 == 0 || done == total) {
+                        _ui.update { it.copy(exportStatus = "Exporting CinemaDNG $done/$total to Downloads…") }
+                    }
+                }
+            }
+            withContext(Dispatchers.Main) {
+                _ui.update { it.copy(exportStatus = null) }
+                result.onSuccess { (count, path) ->
+                    showToast(if (count > 0) "Exported $count DNGs + synced WAV to $path" else "Export failed")
+                }.onFailure { err ->
+                    Log.e(TAG, "CinemaDNG export failed", err)
+                    showToast("CinemaDNG export failed: ${err.message ?: "unknown error"}")
+                }
+            }
+        }
+    }
+
+    fun shareTakeIntent(take: TakeSummary): Intent? {
+        return runCatching {
+            val uris = ArrayList<Uri>(2)
+            uris.add(FileProvider.getUriForFile(app, "${app.packageName}.files", take.rbrawFile))
+            take.wavFile?.takeIf { it.exists() && it.length() > 44 }?.let { wav ->
+                uris.add(FileProvider.getUriForFile(app, "${app.packageName}.files", wav))
+            }
+            if (uris.size == 1) {
+                Intent(Intent.ACTION_SEND).apply {
+                    type = "application/octet-stream"
+                    putExtra(Intent.EXTRA_STREAM, uris[0])
+                    putExtra(Intent.EXTRA_SUBJECT, take.id)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+            } else {
+                Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                    type = "*/*"
+                    putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+                    putExtra(Intent.EXTRA_SUBJECT, take.id)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+            }
+        }.onFailure { Log.e(TAG, "shareTakeIntent failed for ${take.id}", it) }.getOrNull()
     }
 
     fun deleteTake(take: TakeSummary) {
