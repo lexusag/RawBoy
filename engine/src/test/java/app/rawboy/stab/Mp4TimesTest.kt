@@ -1,4 +1,4 @@
-package app.rawboy.camera.stab
+package app.rawboy.stab
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull

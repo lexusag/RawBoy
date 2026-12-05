@@ -1,7 +1,7 @@
-package app.rawboy.camera.stab
+package app.rawboy.stab
 
-import app.rawboy.camera.capture.MotionData
-import app.rawboy.camera.capture.MotionFrame
+import app.rawboy.motion.MotionData
+import app.rawboy.motion.MotionFrame
 import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.min
@@ -10,7 +10,7 @@ import kotlin.math.sqrt
 
 /**
  * What [StabPlan] needs besides the motion data: the video's geometry and the lens. All of it is in the `.motion`
- * header ([VideoStabilizer.inputOf]).
+ * header ([Stabilizer.inputOf]).
  */
 class StabInput(
     /** The source video's pixel size (as encoded, turned to the recording's orientation). */

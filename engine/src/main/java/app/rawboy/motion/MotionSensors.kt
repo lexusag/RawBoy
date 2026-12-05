@@ -1,4 +1,4 @@
-package app.rawboy.camera.capture
+package app.rawboy.motion
 
 import android.content.Context
 import android.hardware.Sensor

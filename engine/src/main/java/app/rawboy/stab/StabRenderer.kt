@@ -1,4 +1,4 @@
-package app.rawboy.camera.stab
+package app.rawboy.stab
 
 import android.graphics.SurfaceTexture
 import android.media.MediaCodec

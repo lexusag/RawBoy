@@ -42,7 +42,9 @@ import androidx.core.content.ContextCompat
 import app.rawboy.video.ui.CaptureScreen
 import app.rawboy.video.ui.ClipsScreen
 import app.rawboy.video.ui.CompactChip
+import app.rawboy.video.playback.StabilizedMp4Exporter
 import app.rawboy.video.ui.DiagnosticsDialog
+import app.rawboy.video.ui.ExportDialog
 import app.rawboy.video.ui.PlayerScreen
 import app.rawboy.video.ui.RawBoyVideoTheme
 import app.rawboy.video.ui.VideoColors
@@ -125,7 +127,7 @@ class VideoActivity : ComponentActivity() {
                             exportStatus = state.exportStatus,
                             onBack = vm::backToCapture,
                             onPlay = vm::openPlayer,
-                            onExportMp4 = vm::exportMp4,
+                            onExportMp4 = vm::openExportDialog,
                             onExportRaw = vm::exportRawToDownloads,
                             onShare = { take ->
                                 vm.shareTakeIntent(take)?.let { intent ->
@@ -147,9 +149,23 @@ class VideoActivity : ComponentActivity() {
                             onExposure = vm::setMonitorExposure,
                             onWarmth = vm::setMonitorWarmth,
                             onSaveDng = vm::savePlayerFrameDng,
-                            onExportMp4 = { state.playerTake?.let(vm::exportMp4) },
+                            onExportMp4 = { state.playerTake?.let(vm::openExportDialog) },
                             onExportRaw = { state.playerTake?.let(vm::exportRawToDownloads) },
                             onExportCinemaDng = vm::exportPlayerCinemaDng,
+                        )
+                    }
+
+                    state.exportDialogTake?.let { take ->
+                        ExportDialog(
+                            take = take,
+                            settings = state.exportSettings,
+                            hasMotion = remember(take) { StabilizedMp4Exporter.hasMotion(take) },
+                            onChange = vm::changeExportSettings,
+                            onExport = {
+                                vm.dismissExportDialog()
+                                vm.exportMp4(take)
+                            },
+                            onDismiss = vm::dismissExportDialog,
                         )
                     }
 

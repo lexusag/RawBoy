@@ -19,6 +19,9 @@ import android.hardware.camera2.params.OutputConfiguration
 import android.hardware.camera2.params.SessionConfiguration
 import android.media.Image
 import android.media.ImageReader
+import app.rawboy.motion.MotionLens
+import app.rawboy.motion.MotionRecording
+import app.rawboy.motion.MotionSensors
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
@@ -55,6 +58,8 @@ class RawVideoCameraController(
     context: Context,
     val rawFrames: RawPreviewFrames,
 ) {
+    private val appContext = context.applicationContext
+
     data class RawLens(
         val label: String,
         val cameraId: String,
@@ -189,6 +194,11 @@ class RawVideoCameraController(
     private var lastRecTsNs: Long = 0L
     private var recSubmittedCount: Int = 0
 
+    /** Gyro / accelerometer / frame timing written beside the take as `take.motion` (stabilized export), or null. */
+    @Volatile
+    private var motion: MotionRecording? = null
+    private var motionSensors: MotionSensors? = null
+
     // Per-frame metadata pairing & zero-alloc reusable JNI scratch buffers (camera thread only)
     private val metaByTimestamp = LinkedHashMap<Long, MetaSnapshot>(24)
     private var latestMeta: MetaSnapshot? = null
@@ -218,6 +228,8 @@ class RawVideoCameraController(
         handler.post {
             if (started) return@post
             started = true
+            // Running before a take starts: its first frames then have gyro around them (MotionSensors keeps 0.5 s).
+            if (motionSensors == null) motionSensors = MotionSensors.create(appContext)?.also { it.start() }
             val lens = activeLens ?: run {
                 onError?.invoke("No RAW-capable back camera found on this device.")
                 return@post
@@ -231,6 +243,10 @@ class RawVideoCameraController(
         handler.post {
             started = false
             closeSessionAndDevice()
+            motion?.abort()
+            motion = null
+            motionSensors?.stop()
+            motionSensors = null
             latch.countDown()
         }
         latch.await(2, TimeUnit.SECONDS)
@@ -331,6 +347,7 @@ class RawVideoCameraController(
                 lastRecTsNs = 0L
                 recSubmittedCount = 0
                 activeHeader = hdr
+                motion = startMotion(lens, crop, File(rbrawFile.parentFile, MOTION_FILE_NAME))
                 writerHandle = handle
                 resultRef.set(hdr)
             } finally {
@@ -354,6 +371,7 @@ class RawVideoCameraController(
     fun stopRecording(audioResult: AudioWavRecorder.Result?): RecordingOutcome? {
         val handleRef = AtomicReference<Long>(0L)
         val hdrRef = AtomicReference<RbrawHeader?>(null)
+        val motionRef = AtomicReference<MotionRecording?>(null)
         var f0Ts = 0L
         var f0Exp = 0L
         var fLastTs = 0L
@@ -362,6 +380,8 @@ class RawVideoCameraController(
         handler.post {
             handleRef.set(writerHandle)
             hdrRef.set(activeHeader)
+            motionRef.set(motion)
+            motion = null
             f0Ts = firstRecTsNs
             f0Exp = firstRecExposureNs
             fLastTs = lastRecTsNs
@@ -372,8 +392,16 @@ class RawVideoCameraController(
         latch.await(2, TimeUnit.SECONDS)
 
         val h = handleRef.get()
-        val hdr = hdrRef.get() ?: return null
-        if (h == 0L) return null
+        val motionRec = motionRef.get()
+        val hdr = hdrRef.get()
+        if (hdr == null || h == 0L) {
+            motionRec?.abort()
+            return null
+        }
+        // Frame 0's time is the video's time 0 (RawVideoNative frame timestamps, as GradedMp4Exporter reads them).
+        if (motionRec != null) {
+            if (f0Ts > 0L && motionRec.encodedFrames > 3) motionRec.finish(f0Ts, 0L) else motionRec.abort()
+        }
 
         val audioOffsetUs = if (audioResult != null && f0Ts > 0L) {
             RbrawFormat.computeAudioOffsetUs(audioResult.startBoottimeNs, f0Ts, f0Exp)
@@ -581,6 +609,12 @@ class RawVideoCameraController(
             )
         }
 
+        // The lens's shift samples, which the stabilized export needs to undo the optical stabilization's part.
+        val oisData = lens.characteristics.get(CameraCharacteristics.STATISTICS_INFO_AVAILABLE_OIS_DATA_MODES)
+        if (oisData != null && CameraMetadata.STATISTICS_OIS_DATA_MODE_ON in oisData) {
+            builder.set(CaptureRequest.STATISTICS_OIS_DATA_MODE, CameraMetadata.STATISTICS_OIS_DATA_MODE_ON)
+        }
+
         val fr = focusRegion
         if (fr != null) {
             builder.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_AUTO)
@@ -724,6 +758,7 @@ class RawVideoCameraController(
                 shadingRows = sRows,
             )
             latestMeta = snap
+            motion?.onFrame(srcResult)
             metaByTimestamp[ts] = snap
             while (metaByTimestamp.size > 16) {
                 val oldest = metaByTimestamp.keys.firstOrNull() ?: break
@@ -815,6 +850,8 @@ class RawVideoCameraController(
                     }
                     lastRecTsNs = ts
                     recSubmittedCount++
+                    // Time in the exported video = time since the first frame, as GradedMp4Exporter stamps it.
+                    motion?.onEncoded(ts, ts - firstRecTsNs)
                 }
             }
 
@@ -859,6 +896,35 @@ class RawVideoCameraController(
         latestMeta = null
         fpsWindowStartNs = 0L
         fpsWindowFrames = 0
+    }
+
+    /**
+     * Starts the take's motion data, or null when the phone has no gyroscope or stamps frames on another clock than
+     * the sensors' (then the take is simply not stabilizable). The stream is the raw [crop] of the raw buffer.
+     */
+    private fun startMotion(lens: RawLens, crop: RbrawFormat.CropRect, file: File): MotionRecording? {
+        val sensors = motionSensors ?: return null
+        if (lens.timestampSource != CameraMetadata.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME) return null
+        val active = lens.characteristics.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
+        // Intrinsics and OIS shifts are in active-array pixels; the raw buffer may be a scaled mode of it.
+        val scale = if (active != null && active.width() > 0) lens.rawSize.width.toFloat() / active.width() else 1f
+        val swap = lens.sensorOrientation % 180 != 0
+        return MotionRecording.start(
+            appContext, sensors, file, "take",
+            MotionLens(
+                lens.label, lens.cameraId, lens.physicalId, false, lens.sensorOrientation,
+                Size(crop.width, crop.height), 1f, 1f, lens.characteristics,
+            ),
+            turns = 0,
+            width = if (swap) crop.height else crop.width,
+            height = if (swap) crop.width else crop.height,
+            flat = false,
+            fps = RbrawFormat.TARGET_FPS,
+            activeArray = intArrayOf(0, 0, crop.width, crop.height),
+            pixelScale = scale,
+            originX = crop.x.toFloat(),
+            originY = crop.y.toFloat(),
+        )
     }
 
     private fun buildHeader(
@@ -1009,6 +1075,9 @@ class RawVideoCameraController(
     }
 
     companion object {
+        /** The take's motion data, beside `take.rbraw`. */
+        const val MOTION_FILE_NAME = "take.motion"
+
         private const val TAG = "RawBoyVideoCam"
         private const val MAX_IMAGES = 10
         private const val ILLUMINANT_D65 = CameraMetadata.SENSOR_REFERENCE_ILLUMINANT1_D65

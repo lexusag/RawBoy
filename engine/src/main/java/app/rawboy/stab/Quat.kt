@@ -1,4 +1,4 @@
-package app.rawboy.camera.stab
+package app.rawboy.stab
 
 import kotlin.math.acos
 import kotlin.math.cos

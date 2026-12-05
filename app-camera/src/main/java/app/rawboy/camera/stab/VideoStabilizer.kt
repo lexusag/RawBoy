@@ -1,30 +1,20 @@
 package app.rawboy.camera.stab
 
-import android.content.ContentValues
 import android.content.Context
-import android.media.MediaMuxer
 import android.net.Uri
-import android.os.Environment
 import android.os.PowerManager
 import android.os.Process
-import android.system.Os
-import android.system.OsConstants
-import android.os.SystemClock
-import android.provider.MediaStore
 import android.util.Log
 import app.rawboy.camera.Edition
-import app.rawboy.camera.capture.MotionData
 import app.rawboy.camera.i18n.tr
 import app.rawboy.camera.platform.MotionGain
+import app.rawboy.motion.MotionData
+import app.rawboy.stab.Stabilizer
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.File
-import java.io.FileDescriptor
 import java.io.FileInputStream
-import java.nio.ByteBuffer
-import java.io.IOException
 import java.util.concurrent.Executors
 
 /**
@@ -36,12 +26,6 @@ import java.util.concurrent.Executors
  */
 object VideoStabilizer {
     private const val TAG = "RawBoyStab"
-
-    /** Fallback crop when output aspect matches source aspect. */
-    const val CROP = 0.7
-
-    /** Horizontal crop for 4:3 -> 16:9 output (keeps 88% horizontal detail and ~34% vertical stabilization margin). */
-    const val CROP_16_9 = 0.88
 
     /** Longest a render may hold the wake lock (covers 10+ minute takes). */
     private const val WAKE_MS = 30 * 60 * 1000L
@@ -101,112 +85,19 @@ object VideoStabilizer {
     }
 
     private fun stabilize(context: Context, video: Uri, name: String, motion: File, gain: Map<String, MotionGain>): Pair<String, Boolean> {
-        val started = SystemClock.elapsedRealtime()
         val data = BufferedInputStream(FileInputStream(motion), 1 shl 16).use { MotionData.read(it) }
-        val input = inputOf(data.headerJson)
-        if (StabPlan.unreadOis(data)) return tr("Not stabilized: %s keeps its optical stabilization", input.label) to false
-        val g = gain[input.label]
-        val crop = if (input.outWidth != input.width || input.outHeight != input.height) CROP_16_9 else CROP
-        val plan = StabPlan.make(input, data, crop, floatArrayOf(g?.x ?: 1f, g?.y ?: 1f))
-            ?: return tr("This video can't be stabilized (selfie camera or no motion data)") to false
-        val h = JSONObject(data.headerJson)
-        val rec = h.getJSONObject("recording")
-        val bitrate = rec.optInt("bitrate", 0)
-        val fps = rec.optInt("fps", 30).coerceIn(24, 60)
-        val flat = rec.optBoolean("flat", false)
-        Log.i(
-            TAG,
-            "$name: plan in ${SystemClock.elapsedRealtime() - started} ms, ${input.width}x${input.height} -> " +
-                "${input.outWidth}x${input.outHeight}, ${plan.outputs.size} frames, crop $crop, horizonLock=${input.horizonLock}, eased ${"%.2f".format(plan.eased)}",
-        )
-
-        val resolver = context.contentResolver
-        // The original's dates, so galleries show the copy right after it instead of at the time it was rendered.
-        val taken = runCatching {
-            resolver.query(video, arrayOf(MediaStore.MediaColumns.DATE_TAKEN), null, null, null)?.use { c ->
-                if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else null
-            }
-        }.getOrNull()
-        val fileTimes = runCatching {
-            resolver.openFileDescriptor(video, "r")?.use { fd -> Mp4Times.read(fdIo(fd.fileDescriptor)) }
-        }.getOrNull()
-        val values = ContentValues().apply {
-            put(MediaStore.MediaColumns.DISPLAY_NAME, "$name-stab.mp4")
-            taken?.let { put(MediaStore.MediaColumns.DATE_TAKEN, it + 1) }
-            put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4")
-            put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/" + Edition.FOLDER + "/")
-            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        val label = Stabilizer.inputOf(data.headerJson).label
+        val g = gain[label]
+        return when (
+            val outcome = Stabilizer.render(
+                context, video, name, data, Edition.FOLDER,
+                gain = floatArrayOf(g?.x ?: 1f, g?.y ?: 1f),
+                onProgress = { waitWhileRecording() },
+            )
+        ) {
+            is Stabilizer.Outcome.Saved -> tr("Stabilized copy saved to Movies/%s", Edition.FOLDER) to true
+            is Stabilizer.Outcome.KeepsOptical -> tr("Not stabilized: %s keeps its optical stabilization", outcome.lens) to false
+            Stabilizer.Outcome.NoPlan -> tr("This video can't be stabilized (selfie camera or no motion data)") to false
         }
-        val uri = resolver.insert(MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values)
-            ?: throw IOException("Could not create the stabilized file")
-        var ok = false
-        try {
-            resolver.openFileDescriptor(uri, "w").use { fd ->
-                fd ?: throw IOException("Could not open the stabilized file")
-                val muxer = MediaMuxer(fd.fileDescriptor, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
-                try {
-                    StabRenderer(plan, { it.setDataSource(context, video, null) }, muxer, bitrate = bitrate, fps = fps, flat = flat)
-                        .run { waitWhileRecording() }
-                    muxer.stop()
-                } finally {
-                    muxer.release()
-                }
-            }
-            fileTimes?.let { t ->
-                runCatching {
-                    resolver.openFileDescriptor(uri, "rw")?.use { fd -> Mp4Times.write(fdIo(fd.fileDescriptor), t) }
-                }.onFailure { Log.w(TAG, "$name: couldn't copy the capture time", it) }
-            }
-            resolver.update(uri, ContentValues().apply {
-                put(MediaStore.MediaColumns.IS_PENDING, 0)
-                // Publishing rescans the file, which can reset the date from its own header (same second as the original).
-                taken?.let { put(MediaStore.MediaColumns.DATE_TAKEN, it + 1) }
-            }, null, null)
-            ok = true
-        } finally {
-            if (!ok) runCatching { resolver.delete(uri, null, null) }
-        }
-        val seconds = (SystemClock.elapsedRealtime() - started) / 1000f
-        Log.i(TAG, "$name: stabilized in ${"%.1f".format(seconds)} s")
-        return tr("Stabilized copy saved to Movies/%s", Edition.FOLDER) to true
-    }
-
-    /** [Mp4Times.Io] on a descriptor ([FileDescriptor] streams can only read or only write). */
-    private fun fdIo(fd: FileDescriptor) = object : Mp4Times.Io {
-        override val size: Long get() = Os.lseek(fd, 0, OsConstants.SEEK_END)
-        override fun read(buffer: ByteBuffer, position: Long) = Os.pread(fd, buffer, position)
-        override fun write(buffer: ByteBuffer, position: Long) = Os.pwrite(fd, buffer, position)
-    }
-
-    /** The geometry and lens [StabPlan] needs, from a `.motion` header. */
-    fun inputOf(headerJson: String): StabInput {
-        val h = JSONObject(headerJson)
-        val rec = h.getJSONObject("recording")
-        val lens = h.getJSONObject("lens")
-        val width = rec.getInt("width")
-        val height = rec.getInt("height")
-        val active = lens.optJSONArray("activeArray")
-        val activeWidth = active?.let { it.getInt(2) - it.getInt(0) } ?: 0
-        val distArr = lens.optJSONArray("distortion")
-        val distortion = if (distArr != null && distArr.length() >= 5) {
-            FloatArray(distArr.length()) { distArr.optDouble(it, 0.0).toFloat() }
-        } else FloatArray(0)
-        // Full-frame 4:3 recordings (1920x1440 or 1440x1920) crop to 16:9 (1920x1080 / 1080x1920) for higher sharpness.
-        val fullFrame43 = width * 3 == height * 4 || height * 3 == width * 4
-        val outWidth = if (fullFrame43) if (width > height) width else (height * 9 / 16) else width
-        val outHeight = if (fullFrame43) if (width > height) (width * 9 / 16) else height else height
-        return StabInput(
-            width = width,
-            height = height,
-            turns = rec.getInt("turns"),
-            sensorOrientation = lens.optInt("sensorOrientation", 90),
-            front = lens.optString("facing") == "front",
-            activeWidth = activeWidth,
-            label = lens.optString("label"),
-            outWidth = outWidth,
-            outHeight = outHeight,
-            distortion = distortion,
-            horizonLock = rec.optBoolean("horizonLock", false),
-        )
     }
 }
