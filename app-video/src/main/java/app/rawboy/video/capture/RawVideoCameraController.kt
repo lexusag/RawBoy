@@ -199,6 +199,12 @@ class RawVideoCameraController(
     private var motion: MotionRecording? = null
     private var motionSensors: MotionSensors? = null
 
+    /**
+     * Records `take.motion` (gyro, accelerometer, OIS samples) for stabilized export. Off by default: the 400 Hz
+     * sensors, the OIS sample stream and a second file being written slowed capture down on the phone. Camera thread.
+     */
+    private var motionDataEnabled = false
+
     // Per-frame metadata pairing & zero-alloc reusable JNI scratch buffers (camera thread only)
     private val metaByTimestamp = LinkedHashMap<Long, MetaSnapshot>(24)
     private var latestMeta: MetaSnapshot? = null
@@ -229,7 +235,9 @@ class RawVideoCameraController(
             if (started) return@post
             started = true
             // Running before a take starts: its first frames then have gyro around them (MotionSensors keeps 0.5 s).
-            if (motionSensors == null) motionSensors = MotionSensors.create(appContext)?.also { it.start() }
+            if (motionDataEnabled && motionSensors == null) {
+                motionSensors = MotionSensors.create(appContext)?.also { it.start() }
+            }
             val lens = activeLens ?: run {
                 onError?.invoke("No RAW-capable back camera found on this device.")
                 return@post
@@ -273,6 +281,21 @@ class RawVideoCameraController(
         cropPreset = preset
         handler.post {
             activeLens?.let { publishViewfinderFrame(it) }
+        }
+    }
+
+    /** Turns motion data recording on or off; applies to the next take (ignored while one records). */
+    fun setMotionData(on: Boolean) {
+        handler.post {
+            if (writerHandle != 0L || motionDataEnabled == on) return@post
+            motionDataEnabled = on
+            if (on) {
+                if (started && motionSensors == null) motionSensors = MotionSensors.create(appContext)?.also { it.start() }
+            } else {
+                motionSensors?.stop()
+                motionSensors = null
+            }
+            if (started) applyRepeatingRequest()
         }
     }
 
@@ -615,7 +638,7 @@ class RawVideoCameraController(
 
         // The lens's shift samples, which the stabilized export needs to undo the optical stabilization's part.
         val oisData = lens.characteristics.get(CameraCharacteristics.STATISTICS_INFO_AVAILABLE_OIS_DATA_MODES)
-        if (oisData != null && CameraMetadata.STATISTICS_OIS_DATA_MODE_ON in oisData) {
+        if (motionDataEnabled && oisData != null && CameraMetadata.STATISTICS_OIS_DATA_MODE_ON in oisData) {
             builder.set(CaptureRequest.STATISTICS_OIS_DATA_MODE, CameraMetadata.STATISTICS_OIS_DATA_MODE_ON)
         }
 
@@ -912,6 +935,7 @@ class RawVideoCameraController(
         file: File,
         deviceDegrees: Int,
     ): MotionRecording? {
+        if (!motionDataEnabled) return null
         val sensors = motionSensors ?: return null
         if (lens.timestampSource != CameraMetadata.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME) return null
         val active = lens.characteristics.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)

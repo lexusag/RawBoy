@@ -71,6 +71,8 @@ data class VideoUiState(
     val activeLens: RawVideoCameraController.RawLens? = null,
     val cropPreset: RbrawFormat.CropPreset = RbrawFormat.CropPreset.UHD_4K_16_9,
     val losslessCompression: Boolean = true,
+    /** Record gyro/OIS motion data beside each take (needed for stabilized export). Off: it slowed capture down. */
+    val motionData: Boolean = false,
     val monitorMode: MonitorMode = MonitorMode.GRADED,
     val exposure: RawVideoCameraController.ExposureControl = RawVideoCameraController.ExposureControl(),
     val telemetry: RawVideoCameraController.LiveTelemetry = RawVideoCameraController.LiveTelemetry(),
@@ -249,6 +251,13 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
         if (_ui.value.recording) return
         _ui.update { it.copy(losslessCompression = !it.losslessCompression) }
         refreshStorageEstimate()
+    }
+
+    fun toggleMotionData() {
+        if (_ui.value.recording) return
+        val on = !_ui.value.motionData
+        camera.setMotionData(on)
+        _ui.update { it.copy(motionData = on) }
     }
 
     fun setMonitorMode(mode: MonitorMode) {
@@ -597,7 +606,7 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
         val longEdge = maxOf(take.width, take.height)
         val hasMotionFile = StabilizedMp4Exporter.hasMotion(take)
         val initialReason = if (hasMotionFile) null else {
-            "This take has no motion data (recorded before motion capture, or without a gyroscope)."
+            "This take has no motion data. Turn on GYRO on the capture screen before recording to stabilize later."
         }
         val settings = cur.copy(
             stabilize = cur.stabilize && hasMotionFile,

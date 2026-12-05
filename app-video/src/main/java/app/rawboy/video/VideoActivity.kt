@@ -108,6 +108,7 @@ class VideoActivity : ComponentActivity() {
                             onSelectLens = vm::selectLens,
                             onSelectCrop = vm::selectCrop,
                             onToggleLossless = vm::toggleLossless,
+                            onToggleMotionData = vm::toggleMotionData,
                             onSelectMonitorMode = vm::setMonitorMode,
                             onCycleMonitorMode = vm::cycleMonitorMode,
                             onSelectShutter = vm::selectShutter,
