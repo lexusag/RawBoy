@@ -167,6 +167,10 @@ class RawVideoCameraController(
     @Volatile
     var onError: ((String) -> Unit)? = null
 
+    /** Preview frame stride while actively recording (1 = full 24 fps monitor, 2 = 12 fps low-bandwidth monitor). */
+    @Volatile
+    var previewStrideWhileRecording: Int = 1
+
     private var cameraDevice: CameraDevice? = null
     private var session: CameraCaptureSession? = null
     private var rawReader: ImageReader? = null
@@ -815,7 +819,11 @@ class RawVideoCameraController(
             }
 
             // 2. Live monitoring: feed RawPreviewFrames (non-blocking 3-slot pool).
-            if (meta != null) {
+            // In low-power Fast monitor modes, throttle preview copies while recording (e.g. 12 fps)
+            // to halve the 25 MB/frame CPU memcpy + GPU texture upload bandwidth.
+            val stride = if (handle != 0L) previewStrideWhileRecording.coerceAtLeast(1) else 1
+            val shouldOfferPreview = stride <= 1 || (recSubmittedCount % stride == 0)
+            if (meta != null && shouldOfferPreview) {
                 rawFrames.offer(
                     plane = plane.buffer,
                     width = img.width,

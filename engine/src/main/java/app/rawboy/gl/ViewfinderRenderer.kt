@@ -467,7 +467,8 @@ class ViewfinderRenderer(
         // Pass 1: camera frame -> upright linear Rec.2020 in raw units.
         val w = f.uprightWidth
         val h = f.uprightHeight
-        linear.ensure(w, h, mipmapped = true)
+        val needCopies = p != null || !pauseAnalysis || onLuma != null || onTrackLuma != null
+        linear.ensure(w, h, mipmapped = needCopies)
         linear.bindForDrawing()
         val frameNs = if (f.raw) {
             // The newest raw frame instead of the ISP's preview (nothing drawn until the first arrives).
@@ -486,8 +487,7 @@ class ViewfinderRenderer(
 
         // The whole-image copies, from this frame: built from a readback instead, they lagged the image by
         // a few hundred ms and bright lights left a trailing glow when the camera moved.
-        // Skip the highlight-boosted halo and the heavy 6-band bloom tail scatter whenever the active look doesn't
-        // sample them (Film mode, B&W, Natural, and most LUT looks have bloom == 0).
+        // Skip mipmaps and copies entirely in fast ungraded monitor mode (p == null with analysis/luma off).
         val now = SystemClock.uptimeMillis()
         val scale = BASE_MAX_DIMENSION.toFloat() / max(w, h)
         val sw = max(1, (w * scale).roundToInt())
@@ -497,7 +497,9 @@ class ViewfinderRenderer(
         val th = max(1, (sh * tailScale).toInt())
         val needTail = p != null && p.bloom > 0f
         val needHalo = needTail || (p != null && p.film != null && p.filmAmount > 0f && p.halation > 0f)
-        makeCopies(sw, sh, tw, th, needHalo = needHalo, needTail = needTail)
+        if (needCopies) {
+            makeCopies(sw, sh, tw, th, needHalo = needHalo, needTail = needTail)
+        }
         timer?.end()
         drops.mark(DropLog.COPIES)
 

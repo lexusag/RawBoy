@@ -41,6 +41,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.rawboy.gl.RawPreviewFrames
+import app.rawboy.video.MonitorMode
 import app.rawboy.video.VideoUiState
 import app.rawboy.video.capture.RawVideoCameraController
 import app.rawboy.video.raw.RbrawFormat
@@ -57,6 +58,8 @@ fun CaptureScreen(
     onSelectLens: (RawVideoCameraController.RawLens) -> Unit,
     onSelectCrop: (RbrawFormat.CropPreset) -> Unit,
     onToggleLossless: () -> Unit,
+    onSelectMonitorMode: (MonitorMode) -> Unit,
+    onCycleMonitorMode: () -> Unit,
     onSelectShutter: (RbrawFormat.ShutterPreset) -> Unit,
     onSelectIso: (Int?) -> Unit,
     onToggleAeLock: () -> Unit,
@@ -100,12 +103,12 @@ fun CaptureScreen(
                     },
             ) {
                 VideoViewfinder(
-                    frame = state.viewfinderFrame,
-                    params = state.shaderParams,
+                    frame = state.captureDisplayFrame,
+                    params = state.captureDisplayParams,
                     rawFrames = rawFrames,
                     onSurfaceTexture = onSurfaceTexture,
                     turns = displayTurns,
-                    animateGrain = true,
+                    animateGrain = !state.isCaptureFastActive,
                     modifier = Modifier.fillMaxSize(),
                 )
 
@@ -145,10 +148,16 @@ fun CaptureScreen(
                     )
                 }
 
-                // Bottom-left active monitoring look badge
+                // Bottom-left active monitoring look / fast-preview badge
+                val monBadge = when {
+                    state.isCaptureFastActive && state.recording -> "MON: Fast Raw (12 fps)"
+                    state.isCaptureFastActive -> "MON: Fast Raw (ungraded)"
+                    state.monitorMode == MonitorMode.FAST_ON_REC -> "MON: ${state.selectedLook.name} · Fast REC"
+                    else -> "MON: ${state.selectedLook.name}"
+                }
                 HudPill(
-                    text = "MON: ${state.selectedLook.name}",
-                    accent = false,
+                    text = monBadge,
+                    accent = state.isCaptureFastActive,
                     modifier = Modifier
                         .align(Alignment.BottomStart)
                         .padding(10.dp),
@@ -180,6 +189,7 @@ fun CaptureScreen(
                 )
                 ControlTray.LOOK -> LookControlTray(
                     state = state,
+                    onSelectMonitorMode = onSelectMonitorMode,
                     onSelectLook = onSelectLook,
                     onMonitorExposure = onMonitorExposure,
                 )
@@ -194,7 +204,7 @@ fun CaptureScreen(
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                // Row 1: Lenses + Crop presets + Lossless toggle + AE Lock / OIS
+                // Row 1: Lenses + Crop presets + Lossless + Monitor mode + AE Lock / OIS
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -226,6 +236,12 @@ fun CaptureScreen(
                         selected = state.losslessCompression,
                         enabled = !state.recording,
                         onClick = onToggleLossless,
+                    )
+                    CompactChip(
+                        label = state.monitorMode.chipLabel,
+                        selected = state.monitorMode != MonitorMode.GRADED,
+                        enabled = true,
+                        onClick = onCycleMonitorMode,
                     )
                     Spacer(Modifier.width(4.dp))
                     CompactChip(
@@ -581,6 +597,7 @@ private fun ExposureControlTray(
 @Composable
 private fun LookControlTray(
     state: VideoUiState,
+    onSelectMonitorMode: (MonitorMode) -> Unit,
     onSelectLook: (app.rawboy.auto.looks.Look) -> Unit,
     onMonitorExposure: (Float) -> Unit,
 ) {
@@ -591,6 +608,28 @@ private fun LookControlTray(
             .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "Monitor:",
+                color = VideoColors.AshMuted,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 11.sp,
+            )
+            for (mode in MonitorMode.entries) {
+                CompactChip(
+                    label = mode.label,
+                    selected = state.monitorMode == mode,
+                    enabled = true,
+                    onClick = { onSelectMonitorMode(mode) },
+                )
+            }
+        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()

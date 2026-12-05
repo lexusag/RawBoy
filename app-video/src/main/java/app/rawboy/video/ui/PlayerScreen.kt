@@ -41,6 +41,7 @@ fun PlayerScreen(
     onSeek: (Int) -> Unit,
     onStep: (Int) -> Unit,
     onSelectLook: (Look) -> Unit,
+    onToggleFastPreview: () -> Unit,
     onExposure: (Float) -> Unit,
     onWarmth: (Float) -> Unit,
     onSaveDng: () -> Unit,
@@ -109,11 +110,11 @@ fun PlayerScreen(
                     .background(Color.Black),
             ) {
                 VideoViewfinder(
-                    frame = state.playerViewfinderFrame,
-                    params = state.shaderParams,
+                    frame = state.playerDisplayFrame,
+                    params = state.playerDisplayParams,
                     rawFrames = rawFrames,
                     turns = displayTurns,
-                    animateGrain = state.playerPlaying,
+                    animateGrain = state.playerPlaying && !state.playerFastPreview,
                     modifier = Modifier.fillMaxSize(),
                 )
 
@@ -192,6 +193,12 @@ fun PlayerScreen(
                             onClick = onTogglePlay,
                         )
                         CompactChip(label = "+1f", selected = false, enabled = !state.playerPlaying, onClick = { onStep(1) })
+                        CompactChip(
+                            label = if (state.playerFastPreview) "Fast Raw" else "Graded",
+                            selected = state.playerFastPreview,
+                            enabled = true,
+                            onClick = onToggleFastPreview,
+                        )
                     }
                 }
 
@@ -205,9 +212,12 @@ fun PlayerScreen(
                     for (look in state.looks) {
                         CompactChip(
                             label = look.name,
-                            selected = state.selectedLook.id == look.id,
+                            selected = !state.playerFastPreview && state.selectedLook.id == look.id,
                             enabled = true,
-                            onClick = { onSelectLook(look) },
+                            onClick = {
+                                if (state.playerFastPreview) onToggleFastPreview()
+                                onSelectLook(look)
+                            },
                         )
                     }
                 }

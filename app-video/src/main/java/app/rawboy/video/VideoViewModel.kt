@@ -46,7 +46,20 @@ import java.io.File
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
+import kotlin.math.pow
+
 enum class AppScreen { CAPTURE, CLIPS, PLAYER }
+
+enum class MonitorMode(val label: String, val chipLabel: String) {
+    /** Full Film/AgX shader live in standby and while recording. */
+    GRADED("Film Look", "MON Film"),
+
+    /** Full Film/AgX look while framing; switches to low-power ungraded 12 fps preview while recording. */
+    FAST_ON_REC("Fast on REC", "MON Auto"),
+
+    /** Always use low-power ungraded Rec.709 preview (and 12 fps preview while recording). */
+    FAST_ALWAYS("Fast Raw", "MON Fast"),
+}
 
 data class VideoUiState(
     val screen: AppScreen = AppScreen.CAPTURE,
@@ -54,6 +67,7 @@ data class VideoUiState(
     val activeLens: RawVideoCameraController.RawLens? = null,
     val cropPreset: RbrawFormat.CropPreset = RbrawFormat.CropPreset.UHD_4K_16_9,
     val losslessCompression: Boolean = true,
+    val monitorMode: MonitorMode = MonitorMode.GRADED,
     val exposure: RawVideoCameraController.ExposureControl = RawVideoCameraController.ExposureControl(),
     val telemetry: RawVideoCameraController.LiveTelemetry = RawVideoCameraController.LiveTelemetry(),
     val viewfinderFrame: ViewfinderRenderer.Frame? = null,
@@ -80,6 +94,7 @@ data class VideoUiState(
     val playerFrameIndex: Int = 0,
     val playerFrameMeta: RbrawFrameMeta? = null,
     val playerPlaying: Boolean = false,
+    val playerFastPreview: Boolean = false,
     val playerViewfinderFrame: ViewfinderRenderer.Frame? = null,
     val exportStatus: String? = null,
     // Diagnostics / Phase 0
@@ -89,7 +104,35 @@ data class VideoUiState(
     val benchmarkMBps: Double? = null,
     val fuseBenchmarkMBps: Double? = null,
     val toastMessage: String? = null,
-)
+) {
+    val isCaptureFastActive: Boolean
+        get() = monitorMode == MonitorMode.FAST_ALWAYS || (monitorMode == MonitorMode.FAST_ON_REC && recording)
+
+    val captureDisplayFrame: ViewfinderRenderer.Frame?
+        get() = if (isCaptureFastActive) {
+            viewfinderFrame?.copy(scale = fastPreviewGain(telemetry.postRawBoost, monitorExposureEv))
+        } else {
+            viewfinderFrame
+        }
+
+    val captureDisplayParams: ShaderParams?
+        get() = if (isCaptureFastActive) null else shaderParams
+
+    val playerDisplayFrame: ViewfinderRenderer.Frame?
+        get() = if (playerFastPreview) {
+            playerViewfinderFrame?.copy(scale = fastPreviewGain(playerFrameMeta?.postRawBoost ?: 100, monitorExposureEv))
+        } else {
+            playerViewfinderFrame
+        }
+
+    val playerDisplayParams: ShaderParams?
+        get() = if (playerFastPreview) null else shaderParams
+
+    private fun fastPreviewGain(postRawBoost: Int, exposureEv: Float): Float {
+        val boost = (postRawBoost / 100.0).coerceIn(1.0, 8.0)
+        return (boost * 2.0.pow(exposureEv.toDouble())).toFloat().coerceIn(0.125f, 16f)
+    }
+}
 
 class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
     val captureRawFrames = RawPreviewFrames(poolSize = 3)
@@ -194,6 +237,21 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
         if (_ui.value.recording) return
         _ui.update { it.copy(losslessCompression = !it.losslessCompression) }
         refreshStorageEstimate()
+    }
+
+    fun setMonitorMode(mode: MonitorMode) {
+        camera.previewStrideWhileRecording = if (mode == MonitorMode.GRADED) 1 else 2
+        _ui.update { it.copy(monitorMode = mode) }
+    }
+
+    fun cycleMonitorMode() {
+        val entries = MonitorMode.entries
+        val next = entries[(_ui.value.monitorMode.ordinal + 1) % entries.size]
+        setMonitorMode(next)
+    }
+
+    fun togglePlayerFastPreview() {
+        _ui.update { it.copy(playerFastPreview = !it.playerFastPreview) }
     }
 
     private fun activePixelFormat(): Int =
