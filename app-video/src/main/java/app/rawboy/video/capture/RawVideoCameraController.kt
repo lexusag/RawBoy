@@ -1,6 +1,7 @@
 package app.rawboy.video.capture
 
 import android.annotation.SuppressLint
+import android.app.ActivityManager
 import android.content.Context
 import android.graphics.ImageFormat
 import android.graphics.SurfaceTexture
@@ -127,6 +128,18 @@ class RawVideoCameraController(
     )
 
     private val manager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+    val ringBudgetBytes: Long = runCatching {
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        val mi = ActivityManager.MemoryInfo()
+        if (am != null) {
+            am.getMemoryInfo(mi)
+            RbrawFormat.ringBudgetForTotalRam(mi.totalMem)
+        } else RbrawFormat.MAX_RING_BYTES
+    }.getOrDefault(RbrawFormat.MAX_RING_BYTES)
+
+    fun recommendedRingCapacity(crop: RbrawFormat.CropRect, pixelFormat: Int): Int =
+        RbrawFormat.recommendedRingCapacity(crop, pixelFormat, ringBudgetBytes)
+
     private val thread = HandlerThread("RawBoyVideo-cam").apply { start() }
     private val handler = Handler(thread.looper)
     private val executor = Executor { command -> handler.post(command) }
@@ -153,6 +166,10 @@ class RawVideoCameraController(
 
     @Volatile
     var onError: ((String) -> Unit)? = null
+
+    /** Preview frame stride while actively recording (1 = full 24 fps monitor, 2 = 12 fps low-bandwidth monitor). */
+    @Volatile
+    var previewStrideWhileRecording: Int = 1
 
     private var cameraDevice: CameraDevice? = null
     private var session: CameraCaptureSession? = null
@@ -294,7 +311,7 @@ class RawVideoCameraController(
                 if (writerHandle != 0L) return@post
 
                 val crop = RbrawFormat.computeCrop(lens.rawSize.width, lens.rawSize.height, cropPreset)
-                val ringCap = RbrawFormat.recommendedRingCapacity(crop, pixelFormat)
+                val ringCap = recommendedRingCapacity(crop, pixelFormat)
                 val hdr = buildHeader(lens, crop, audioSampleRate, audioChannels, pixelFormat)
                 val handle = RawVideoNative.writerOpen(
                     path = rbrawFile.absolutePath,
@@ -802,7 +819,11 @@ class RawVideoCameraController(
             }
 
             // 2. Live monitoring: feed RawPreviewFrames (non-blocking 3-slot pool).
-            if (meta != null) {
+            // In low-power Fast monitor modes, throttle preview copies while recording (e.g. 12 fps)
+            // to halve the 25 MB/frame CPU memcpy + GPU texture upload bandwidth.
+            val stride = if (handle != 0L) previewStrideWhileRecording.coerceAtLeast(1) else 1
+            val shouldOfferPreview = stride <= 1 || (recSubmittedCount % stride == 0)
+            if (meta != null && shouldOfferPreview) {
                 rawFrames.offer(
                     plane = plane.buffer,
                     width = img.width,

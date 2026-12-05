@@ -187,6 +187,13 @@ object DngFrameExporter {
 
     /** Writes a time-aligned copy of [srcWav] applying [audioOffsetUs] so frame 0 aligns with sample 0. */
     fun writeSyncedWav(srcWav: File, dstWav: File, audioOffsetUs: Long, sampleRate: Int, channels: Int, bits: Int) {
+        BufferedOutputStream(FileOutputStream(dstWav), 256 * 1024).use { bos ->
+            writeSyncedWav(srcWav, bos, audioOffsetUs, sampleRate, channels, bits)
+        }
+    }
+
+    /** Streams a time-aligned WAV copy of [srcWav] applying [audioOffsetUs] directly into [out]. */
+    fun writeSyncedWav(srcWav: File, out: OutputStream, audioOffsetUs: Long, sampleRate: Int, channels: Int, bits: Int) {
         val frameBytes = channels * (bits / 8)
         val shiftFrames = RbrawFormat.audioOffsetSamples(audioOffsetUs, sampleRate)
         val srcDataLen = (srcWav.length() - 44L).coerceAtLeast(0L)
@@ -195,30 +202,30 @@ object DngFrameExporter {
         val outDataLen = (srcDataLen - trimBytes) + padBytes
 
         FileInputStream(srcWav).use { fis ->
-            BufferedOutputStream(FileOutputStream(dstWav), 256 * 1024).use { bos ->
-                bos.write(RbrawFormat.buildWavHeader(outDataLen, sampleRate, channels, bits))
-                if (padBytes > 0L) {
-                    val zeros = ByteArray(64 * 1024)
-                    var rem = padBytes
-                    while (rem > 0L) {
-                        val n = minOf(zeros.size.toLong(), rem).toInt()
-                        bos.write(zeros, 0, n)
-                        rem -= n
-                    }
-                }
-                var toSkip = 44L + trimBytes
-                while (toSkip > 0L) {
-                    val skipped = fis.skip(toSkip)
-                    if (skipped <= 0L) break
-                    toSkip -= skipped
-                }
-                val buf = ByteArray(256 * 1024)
-                while (true) {
-                    val n = fis.read(buf)
-                    if (n <= 0) break
-                    bos.write(buf, 0, n)
+            val bos = BufferedOutputStream(out, 256 * 1024)
+            bos.write(RbrawFormat.buildWavHeader(outDataLen, sampleRate, channels, bits))
+            if (padBytes > 0L) {
+                val zeros = ByteArray(64 * 1024)
+                var rem = padBytes
+                while (rem > 0L) {
+                    val n = minOf(zeros.size.toLong(), rem).toInt()
+                    bos.write(zeros, 0, n)
+                    rem -= n
                 }
             }
+            var toSkip = 44L + trimBytes
+            while (toSkip > 0L) {
+                val skipped = fis.skip(toSkip)
+                if (skipped <= 0L) break
+                toSkip -= skipped
+            }
+            val buf = ByteArray(256 * 1024)
+            while (true) {
+                val n = fis.read(buf)
+                if (n <= 0) break
+                bos.write(buf, 0, n)
+            }
+            bos.flush()
         }
     }
 

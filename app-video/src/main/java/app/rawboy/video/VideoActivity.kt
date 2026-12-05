@@ -105,6 +105,8 @@ class VideoActivity : ComponentActivity() {
                             onSelectLens = vm::selectLens,
                             onSelectCrop = vm::selectCrop,
                             onToggleLossless = vm::toggleLossless,
+                            onSelectMonitorMode = vm::setMonitorMode,
+                            onCycleMonitorMode = vm::cycleMonitorMode,
                             onSelectShutter = vm::selectShutter,
                             onSelectIso = vm::setManualIso,
                             onToggleAeLock = vm::toggleAeLock,
@@ -120,8 +122,16 @@ class VideoActivity : ComponentActivity() {
                         AppScreen.CLIPS -> ClipsScreen(
                             takes = state.takes,
                             availableBytes = state.availableBytes,
+                            exportStatus = state.exportStatus,
                             onBack = vm::backToCapture,
                             onPlay = vm::openPlayer,
+                            onExportMp4 = vm::exportMp4,
+                            onExportRaw = vm::exportRawToDownloads,
+                            onShare = { take ->
+                                vm.shareTakeIntent(take)?.let { intent ->
+                                    startActivity(android.content.Intent.createChooser(intent, "Share ${take.id}"))
+                                }
+                            },
                             onDelete = vm::deleteTake,
                         )
                         AppScreen.PLAYER -> PlayerScreen(
@@ -133,9 +143,12 @@ class VideoActivity : ComponentActivity() {
                             onSeek = vm::seekPlayer,
                             onStep = vm::stepPlayer,
                             onSelectLook = vm::selectLook,
+                            onToggleFastPreview = vm::togglePlayerFastPreview,
                             onExposure = vm::setMonitorExposure,
                             onWarmth = vm::setMonitorWarmth,
                             onSaveDng = vm::savePlayerFrameDng,
+                            onExportMp4 = { state.playerTake?.let(vm::exportMp4) },
+                            onExportRaw = { state.playerTake?.let(vm::exportRawToDownloads) },
                             onExportCinemaDng = vm::exportPlayerCinemaDng,
                         )
                     }

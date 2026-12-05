@@ -3,12 +3,15 @@
 #include <cerrno>
 #include <chrono>
 #include <cstring>
+#include <fcntl.h>
 #include <unistd.h>
 
 namespace rbraw {
 
 namespace {
 constexpr uint32_t SHADING_KEYFRAME_INTERVAL = 24;  // Re-emit shading every 1 s so random seeks stay cheap.
+constexpr uint64_t WRITEBACK_KICK_BYTES = 16ULL * 1024ULL * 1024ULL;
+constexpr uint64_t CACHE_KEEP_BEHIND_BYTES = 32ULL * 1024ULL * 1024ULL;
 }
 
 RawVideoWriter::RawVideoWriter(int fd, const RbrawFileHeader& header, uint32_t ringCapacity, uint32_t packThreads)
@@ -39,11 +42,15 @@ RawVideoWriter::RawVideoWriter(int fd, const RbrawFileHeader& header, uint32_t r
     currentOffset_ = FILE_HEADER_SIZE;
     bytesWritten_.store(FILE_HEADER_SIZE, std::memory_order_relaxed);
 
-    // Preallocate off-heap ring buffer slots.
+    // Preallocate off-heap ring buffer slots. For LOSSLESS10, preallocate ~60% of worst-case so a
+    // 60+ frame (~2.5 s) ring fits comfortably in ~350 MB RAM (grows only if a noisy frame needs more).
+    const size_t initialSlotBytes = (header_.pixelFormat == PIXEL_LOSSLESS10)
+        ? std::min<size_t>(maxPayloadSize_, (static_cast<size_t>(maxPayloadSize_) * 62u) / 100u + 256u * 1024u)
+        : static_cast<size_t>(maxPayloadSize_);
     pool_.reserve(ringCapacity_);
     for (uint32_t i = 0; i < ringCapacity_; ++i) {
         auto slot = std::make_unique<Slot>();
-        slot->payload.resize(maxPayloadSize_);
+        slot->payload.resize(initialSlotBytes);
         freeSlots_.push_back(slot.get());
         pool_.push_back(std::move(slot));
     }
@@ -126,24 +133,27 @@ void RawVideoWriter::packWorkerLoop(uint32_t workerIdx) {
     }
 }
 
-uint32_t RawVideoWriter::packBands(const uint8_t* rawPlane, uint32_t rowStrideBytes, uint8_t* dstPayload) {
+uint32_t RawVideoWriter::packBands(const uint8_t* rawPlane, uint32_t rowStrideBytes, std::vector<uint8_t>& dstVec) {
     const uint32_t h = header_.cropHeight;
+    if (header_.pixelFormat != PIXEL_LOSSLESS10 && dstVec.size() < maxPayloadSize_) {
+        dstVec.resize(maxPayloadSize_);
+    }
 
     if (packThreads_ <= 1 || h < 64) {
-        encodeStripe(rawPlane, rowStrideBytes, dstPayload, 0, h);
+        encodeStripe(rawPlane, rowStrideBytes, dstVec.data(), 0, h);
     } else {
         {
             std::lock_guard<std::mutex> lk(packMu_);
             packJob_.rawPlane = rawPlane;
             packJob_.rowStrideBytes = rowStrideBytes;
-            packJob_.dstPayload = dstPayload;
+            packJob_.dstPayload = dstVec.data();
             packJob_.generation++;
             packRemaining_ = packThreads_ - 1;
         }
         packStartCv_.notify_all();
 
         // Caller runs stripe 0.
-        encodeStripe(rawPlane, rowStrideBytes, dstPayload, 0, h / packThreads_);
+        encodeStripe(rawPlane, rowStrideBytes, dstVec.data(), 0, h / packThreads_);
 
         std::unique_lock<std::mutex> lk(packMu_);
         packDoneCv_.wait(lk, [&] { return packRemaining_ == 0; });
@@ -153,8 +163,18 @@ uint32_t RawVideoWriter::packBands(const uint8_t* rawPlane, uint32_t rowStrideBy
         return maxPayloadSize_;
     }
 
-    // Compact row descriptors + compressed rows into one contiguous buffer for a single write().
+    // Compute exact compressed byte size first and ensure slot buffer can hold it.
     const uint32_t tableBytes = h * static_cast<uint32_t>(sizeof(uint32_t));
+    uint32_t totalBytes = tableBytes;
+    for (uint32_t y = 0; y < h; ++y) {
+        totalBytes += (losslessRowDesc_[y] & 0x7FFFFFFFu);
+    }
+    if (dstVec.size() < totalBytes) {
+        dstVec.resize(totalBytes);
+    }
+
+    // Compact row descriptors + compressed rows into one contiguous buffer for a single write().
+    uint8_t* dstPayload = dstVec.data();
     std::memcpy(dstPayload, losslessRowDesc_.data(), tableBytes);
     uint32_t pos = tableBytes;
     const uint32_t rowCap = packedRowBytes(header_.cropWidth, PIXEL_PACKED10);
@@ -189,7 +209,7 @@ bool RawVideoWriter::submitFrame(const uint8_t* rawPlane, uint32_t rawWidth, uin
     }
 
     const auto t0 = std::chrono::steady_clock::now();
-    const uint32_t encodedBytes = packBands(rawPlane, rowStrideBytes, slot->payload.data());
+    const uint32_t encodedBytes = packBands(rawPlane, rowStrideBytes, slot->payload);
     const auto t1 = std::chrono::steady_clock::now();
     const double packMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
     lastPackMs_.store(packMs, std::memory_order_relaxed);
@@ -243,6 +263,8 @@ void RawVideoWriter::writerLoop() {
 
     auto windowStart = std::chrono::steady_clock::now();
     uint64_t windowBytes = 0;
+    uint64_t lastKickOffset = FILE_HEADER_SIZE;
+    uint64_t lastEvictOffset = FILE_HEADER_SIZE;
 
     while (true) {
         Slot* slot = nullptr;
@@ -310,6 +332,23 @@ void RawVideoWriter::writerLoop() {
                 entry.payloadSize = fh.payloadSize;
                 entry.flags = fh.flags;
                 index_.push_back(entry);
+
+#if defined(__linux__)
+                // Stream dirty pages continuously to UFS and evict older clean pages so Linux's
+                // dirty_ratio never triggers a multi-second writeback cliff around 3-4 GB.
+                if (currentOffset_ - lastKickOffset >= WRITEBACK_KICK_BYTES) {
+                    const uint64_t kickLen = currentOffset_ - lastKickOffset;
+                    ::sync_file_range(fd_, static_cast<off64_t>(lastKickOffset), static_cast<off64_t>(kickLen),
+                                      SYNC_FILE_RANGE_WRITE);
+                    lastKickOffset = currentOffset_;
+                    if (currentOffset_ > lastEvictOffset + CACHE_KEEP_BEHIND_BYTES + WRITEBACK_KICK_BYTES) {
+                        const uint64_t evictEnd = currentOffset_ - CACHE_KEEP_BEHIND_BYTES;
+                        ::posix_fadvise(fd_, static_cast<off_t>(lastEvictOffset),
+                                        static_cast<off_t>(evictEnd - lastEvictOffset), POSIX_FADV_DONTNEED);
+                        lastEvictOffset = evictEnd;
+                    }
+                }
+#endif
 
                 windowBytes += chunkBytes;
                 const auto now = std::chrono::steady_clock::now();

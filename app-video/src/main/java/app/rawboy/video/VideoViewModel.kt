@@ -25,6 +25,8 @@ import app.rawboy.video.capture.RawVideoCameraController
 import app.rawboy.video.capture.TakeStore
 import app.rawboy.video.capture.TakeSummary
 import app.rawboy.video.capture.ThermalMonitor
+import app.rawboy.video.playback.GradedMp4Exporter
+import app.rawboy.video.playback.PublicTakeExporter
 import app.rawboy.video.playback.RawClipPlayer
 import app.rawboy.video.raw.RawVideoNative
 import app.rawboy.video.raw.RbrawFormat
@@ -44,7 +46,20 @@ import java.io.File
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
+import kotlin.math.pow
+
 enum class AppScreen { CAPTURE, CLIPS, PLAYER }
+
+enum class MonitorMode(val label: String, val chipLabel: String) {
+    /** Full Film/AgX shader live in standby and while recording. */
+    GRADED("Film Look", "MON Film"),
+
+    /** Full Film/AgX look while framing; switches to low-power ungraded 12 fps preview while recording. */
+    FAST_ON_REC("Fast on REC", "MON Auto"),
+
+    /** Always use low-power ungraded Rec.709 preview (and 12 fps preview while recording). */
+    FAST_ALWAYS("Fast Raw", "MON Fast"),
+}
 
 data class VideoUiState(
     val screen: AppScreen = AppScreen.CAPTURE,
@@ -52,6 +67,7 @@ data class VideoUiState(
     val activeLens: RawVideoCameraController.RawLens? = null,
     val cropPreset: RbrawFormat.CropPreset = RbrawFormat.CropPreset.UHD_4K_16_9,
     val losslessCompression: Boolean = true,
+    val monitorMode: MonitorMode = MonitorMode.GRADED,
     val exposure: RawVideoCameraController.ExposureControl = RawVideoCameraController.ExposureControl(),
     val telemetry: RawVideoCameraController.LiveTelemetry = RawVideoCameraController.LiveTelemetry(),
     val viewfinderFrame: ViewfinderRenderer.Frame? = null,
@@ -78,6 +94,7 @@ data class VideoUiState(
     val playerFrameIndex: Int = 0,
     val playerFrameMeta: RbrawFrameMeta? = null,
     val playerPlaying: Boolean = false,
+    val playerFastPreview: Boolean = false,
     val playerViewfinderFrame: ViewfinderRenderer.Frame? = null,
     val exportStatus: String? = null,
     // Diagnostics / Phase 0
@@ -87,7 +104,35 @@ data class VideoUiState(
     val benchmarkMBps: Double? = null,
     val fuseBenchmarkMBps: Double? = null,
     val toastMessage: String? = null,
-)
+) {
+    val isCaptureFastActive: Boolean
+        get() = monitorMode == MonitorMode.FAST_ALWAYS || (monitorMode == MonitorMode.FAST_ON_REC && recording)
+
+    val captureDisplayFrame: ViewfinderRenderer.Frame?
+        get() = if (isCaptureFastActive) {
+            viewfinderFrame?.copy(scale = fastPreviewGain(telemetry.postRawBoost, monitorExposureEv))
+        } else {
+            viewfinderFrame
+        }
+
+    val captureDisplayParams: ShaderParams?
+        get() = if (isCaptureFastActive) null else shaderParams
+
+    val playerDisplayFrame: ViewfinderRenderer.Frame?
+        get() = if (playerFastPreview) {
+            playerViewfinderFrame?.copy(scale = fastPreviewGain(playerFrameMeta?.postRawBoost ?: 100, monitorExposureEv))
+        } else {
+            playerViewfinderFrame
+        }
+
+    val playerDisplayParams: ShaderParams?
+        get() = if (playerFastPreview) null else shaderParams
+
+    private fun fastPreviewGain(postRawBoost: Int, exposureEv: Float): Float {
+        val boost = (postRawBoost / 100.0).coerceIn(1.0, 8.0)
+        return (boost * 2.0.pow(exposureEv.toDouble())).toFloat().coerceIn(0.125f, 16f)
+    }
+}
 
 class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
     val captureRawFrames = RawPreviewFrames(poolSize = 3)
@@ -192,6 +237,21 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
         if (_ui.value.recording) return
         _ui.update { it.copy(losslessCompression = !it.losslessCompression) }
         refreshStorageEstimate()
+    }
+
+    fun setMonitorMode(mode: MonitorMode) {
+        camera.previewStrideWhileRecording = if (mode == MonitorMode.GRADED) 1 else 2
+        _ui.update { it.copy(monitorMode = mode) }
+    }
+
+    fun cycleMonitorMode() {
+        val entries = MonitorMode.entries
+        val next = entries[(_ui.value.monitorMode.ordinal + 1) % entries.size]
+        setMonitorMode(next)
+    }
+
+    fun togglePlayerFastPreview() {
+        _ui.update { it.copy(playerFastPreview = !it.playerFastPreview) }
     }
 
     private fun activePixelFormat(): Int =
@@ -321,7 +381,7 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
             it.copy(
                 recording = true,
                 recordingElapsedSec = 0L,
-                writerStats = RbrawWriterStats(ringCapacity = RbrawFormat.recommendedRingCapacity(
+                writerStats = RbrawWriterStats(ringCapacity = camera.recommendedRingCapacity(
                     RbrawFormat.computeCrop(hdr.sensorWidth, hdr.sensorHeight, it.cropPreset),
                     pxFmt,
                 )),
@@ -518,26 +578,117 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun exportPlayerCinemaDng() {
-        val p = clipPlayer ?: return
+    fun exportMp4(take: TakeSummary) {
+        if (_ui.value.exportStatus != null) return
+        clipPlayer?.pause()
+        val state = _ui.value
+        val opts = GradedMp4Exporter.Options(
+            look = state.selectedLook,
+            exposureEv = state.monitorExposureEv,
+            warmth = state.monitorWarmth,
+        )
         viewModelScope.launch(Dispatchers.IO) {
-            val outRoot = File(
-                app.getExternalFilesDir(Environment.DIRECTORY_MOVIES) ?: app.filesDir,
-                "CinemaDNG/${p.take.id}",
-            )
-            _ui.update { it.copy(exportStatus = "Exporting CinemaDNG 0/${p.frameCount}…") }
-            val count = runCatching {
-                p.exportCinemaDng(outRoot) { done, total ->
-                    if (done % 4 == 0 || done == total) {
-                        _ui.update { it.copy(exportStatus = "Exporting CinemaDNG $done/$total…") }
+            _ui.update { it.copy(exportStatus = "Exporting MP4 (${opts.look.name}) 0/${take.frameCount}…") }
+            val result = runCatching {
+                GradedMp4Exporter.exportToMovies(
+                    context = app,
+                    take = take,
+                    options = opts,
+                ) { done, total ->
+                    if (done == 1 || done % 4 == 0 || done == total) {
+                        _ui.update { it.copy(exportStatus = "Exporting MP4 (${opts.look.name}) $done/$total…") }
                     }
                 }
-            }.onFailure { Log.e(TAG, "CinemaDNG export failed", it) }.getOrDefault(0)
+            }
             withContext(Dispatchers.Main) {
                 _ui.update { it.copy(exportStatus = null) }
-                showToast(if (count > 0) "Exported $count DNGs + synced WAV to ${outRoot.name}" else "Export failed")
+                result.onSuccess { res ->
+                    showToast("Saved to Movies/RawBoy Video/${res.displayName}")
+                }.onFailure { err ->
+                    Log.e(TAG, "MP4 export failed", err)
+                    showToast("MP4 export failed: ${err.message ?: "unknown error"}")
+                }
             }
         }
+    }
+
+    fun exportRawToDownloads(take: TakeSummary) {
+        if (_ui.value.exportStatus != null) return
+        clipPlayer?.pause()
+        viewModelScope.launch(Dispatchers.IO) {
+            val totalMb = (take.totalBytes / (1024.0 * 1024.0)).coerceAtLeast(0.1)
+            _ui.update {
+                it.copy(exportStatus = String.format(Locale.US, "Saving RAW 0 / %.0f MB to Downloads…", totalMb))
+            }
+            val result = runCatching {
+                PublicTakeExporter.exportRawTakeToDownloads(app, take) { copied, total ->
+                    val cMb = copied / (1024.0 * 1024.0)
+                    val tMb = (total / (1024.0 * 1024.0)).coerceAtLeast(0.1)
+                    _ui.update {
+                        it.copy(exportStatus = String.format(Locale.US, "Saving RAW %.0f / %.0f MB to Downloads…", cMb, tMb))
+                    }
+                }
+            }
+            withContext(Dispatchers.Main) {
+                _ui.update { it.copy(exportStatus = null) }
+                result.onSuccess { path ->
+                    showToast("Saved RAW + synced WAV to $path")
+                }.onFailure { err ->
+                    Log.e(TAG, "Downloads RAW export failed", err)
+                    showToast("Downloads export failed: ${err.message ?: "unknown error"}")
+                }
+            }
+        }
+    }
+
+    fun exportPlayerCinemaDng() {
+        val p = clipPlayer ?: return
+        if (_ui.value.exportStatus != null) return
+        p.pause()
+        viewModelScope.launch(Dispatchers.IO) {
+            _ui.update { it.copy(exportStatus = "Exporting CinemaDNG 0/${p.frameCount} to Downloads…") }
+            val result = runCatching {
+                PublicTakeExporter.exportCinemaDngToDownloads(app, p.take) { done, total ->
+                    if (done % 4 == 0 || done == total) {
+                        _ui.update { it.copy(exportStatus = "Exporting CinemaDNG $done/$total to Downloads…") }
+                    }
+                }
+            }
+            withContext(Dispatchers.Main) {
+                _ui.update { it.copy(exportStatus = null) }
+                result.onSuccess { (count, path) ->
+                    showToast(if (count > 0) "Exported $count DNGs + synced WAV to $path" else "Export failed")
+                }.onFailure { err ->
+                    Log.e(TAG, "CinemaDNG export failed", err)
+                    showToast("CinemaDNG export failed: ${err.message ?: "unknown error"}")
+                }
+            }
+        }
+    }
+
+    fun shareTakeIntent(take: TakeSummary): Intent? {
+        return runCatching {
+            val uris = ArrayList<Uri>(2)
+            uris.add(FileProvider.getUriForFile(app, "${app.packageName}.files", take.rbrawFile))
+            take.wavFile?.takeIf { it.exists() && it.length() > 44 }?.let { wav ->
+                uris.add(FileProvider.getUriForFile(app, "${app.packageName}.files", wav))
+            }
+            if (uris.size == 1) {
+                Intent(Intent.ACTION_SEND).apply {
+                    type = "application/octet-stream"
+                    putExtra(Intent.EXTRA_STREAM, uris[0])
+                    putExtra(Intent.EXTRA_SUBJECT, take.id)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+            } else {
+                Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                    type = "*/*"
+                    putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+                    putExtra(Intent.EXTRA_SUBJECT, take.id)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+            }
+        }.onFailure { Log.e(TAG, "shareTakeIntent failed for ${take.id}", it) }.getOrNull()
     }
 
     fun deleteTake(take: TakeSummary) {
