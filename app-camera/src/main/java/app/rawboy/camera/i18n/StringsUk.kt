@@ -215,6 +215,10 @@ internal val UKRAINIAN: Map<String, String> = mapOf(
         "DNG зі стисненням JPEG XL",
     "Much smaller, visually lossless; saving takes longer" to
         "Набагато менший, візуально без втрат; зберігання триває довше",
+    "Compress while charging" to
+        "Стискати під час заряджання",
+    "Saves battery: DNGs stay full size until the phone charges" to
+        "Економить заряд: DNG лишаються повного розміру, доки телефон не заряджається",
     "HDR gain map" to
         "Карта підсилення HDR",
     "Ultra HDR JPEGs with extra highlight range" to

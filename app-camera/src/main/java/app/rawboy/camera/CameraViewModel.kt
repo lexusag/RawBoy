@@ -1174,6 +1174,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         DebugProbe.init(app)
         TuningData.init(app)
         ShotSaver.attachView()
+        // DNGs still waiting for the charger (a job lost with an app update or cleared data gets scheduled again).
+        viewModelScope.launch(Dispatchers.IO) { DngCompressQueue.schedule(app) }
         controller.rawFrames = rawFrames
         controller.setRawViewfinder(rawViewfinderOn(_settings.value))
         syncRawRing()
@@ -1387,6 +1389,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     fun onResume() {
         resumed = true
+        ShotSaver.onScreen = true
         updateMotionSensors()
         // Location access taken away in the system settings: geotagging can't work, so it shows as off.
         if (_settings.value.geotag && !location.hasPermission()) {
@@ -1399,6 +1402,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     fun onPause() {
         resumed = false
+        ShotSaver.onScreen = false
         clearQueuedShutter()
         ShotSaver.flushStreetPacing()
         cancelSelfTimer()
@@ -2176,6 +2180,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     fun setRawWithJpeg(on: Boolean) = change { it.copy(rawWithJpeg = on) }
     fun setRawPreview(preview: RawPreview) = change { it.copy(rawPreview = preview) }
     fun setLossyDng(on: Boolean) = change { it.copy(lossyDng = on) }
+    fun setLossyDngWhenCharging(on: Boolean) = change { it.copy(lossyDngWhenCharging = on) }
     fun setSmallExport(on: Boolean) = change { it.copy(smallExport = on) }
 
     /** Switches to the maximum-resolution sensor mode (or back); the lenses are listed again with the new size and the camera restarts. */

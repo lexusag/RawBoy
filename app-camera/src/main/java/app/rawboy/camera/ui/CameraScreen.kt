@@ -2170,6 +2170,15 @@ private fun SettingsContent(settings: CameraSettings, vm: CameraViewModel, recor
                     onChange = vm::setLossyDng,
                     indent = true,
                 )
+                if (settings.lossyDng) {
+                    SettingSwitch(
+                        title = "Compress while charging",
+                        subtitle = "Saves battery: DNGs stay full size until the phone charges",
+                        checked = settings.lossyDngWhenCharging,
+                        onChange = vm::setLossyDngWhenCharging,
+                        indent = true,
+                    )
+                }
             }
             SettingSwitch(
                 title = "HDR gain map",
