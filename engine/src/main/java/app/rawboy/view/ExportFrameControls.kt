@@ -120,13 +120,24 @@ fun ExportFrameControls(
                 Column(Modifier.weight(1f)) {
                     Text("Auto colour", style = MaterialTheme.typography.bodyMedium)
                     Text(
-                        "Complement each photo's main colour; Color above is the fallback",
+                        "Colour each photo's imprint from its main colour; Color above is the fallback",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
                 Spacer(Modifier.width(12.dp))
                 Switch(checked = settings.frameColorAuto, onCheckedChange = null, enabled = enabled)
+            }
+            if (settings.frameColorAuto) {
+                FrameChoiceRow(
+                    title = "Auto colour is",
+                    options = listOf(false, true),
+                    selected = settings.frameColorMatch,
+                    label = { if (it) "Matching" else "Complementary" },
+                    enabled = enabled,
+                    indent = true,
+                    onSelect = { onChange(settings.copy(frameColorMatch = it)) },
+                )
             }
             Row(
                 Modifier

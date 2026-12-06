@@ -61,9 +61,10 @@ export function ledColor(hueDeg: number): Led {
 
 /**
  * [rgb]: interleaved display-encoded sRGB 0..1, [width] x [height] (a small developed copy of the photo).
+ * [match]: the picture's own dominant hue instead of its complement.
  * Returns the LED's linear RGB, or null when the picture has no clear colour (use the chosen one).
  */
-export function pickFrameColor(rgb: ArrayLike<number>, width: number, height: number): Led | null {
+export function pickFrameColor(rgb: ArrayLike<number>, width: number, height: number, match = false): Led | null {
   const total = width * height;
   if (total <= 0 || rgb.length < total * 3) return null;
   const hist = new Float64Array(BINS);
@@ -101,5 +102,5 @@ export function pickFrameColor(rgb: ArrayLike<number>, width: number, height: nu
   const denom = prev + smooth[peak] + next;
   const offset = denom > 0 ? (next - prev) / denom : 0;
   const peakHue = (peak + 0.5 + offset) * (360 / BINS);
-  return ledColor((peakHue + 180) % 360);
+  return ledColor((peakHue + (match ? 0 : 180)) % 360);
 }

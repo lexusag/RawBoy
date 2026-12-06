@@ -1319,8 +1319,15 @@ private struct FramesSettingsView: View {
                     Toggle(isOn: Binding(get: { vm.settings.frameColorAuto }, set: vm.setFrameColorAuto)) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Auto colour")
-                            Text("Complement each photo's main colour; Colour above is the fallback").font(.caption).foregroundStyle(.secondary)
+                            Text("Colour each photo's imprint from its main colour; Colour above is the fallback").font(.caption).foregroundStyle(.secondary)
                         }
+                    }
+                    if vm.settings.frameColorAuto {
+                        Picker("Auto colour is", selection: Binding(get: { vm.settings.frameColorMatch }, set: vm.setFrameColorMatch)) {
+                            Text("Complementary").tag(false)
+                            Text("Matching").tag(true)
+                        }
+                        .pickerStyle(.segmented)
                     }
                     Toggle(isOn: Binding(get: { vm.settings.pentax645Flip }, set: vm.setPentax645Flip)) {
                         VStack(alignment: .leading, spacing: 2) {

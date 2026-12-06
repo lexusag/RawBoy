@@ -11,7 +11,7 @@ import kotlin.math.pow
 import kotlin.math.sin
 
 /**
- * Auto frame colour for the Pentax / Contax 645 imprint: the complement of the picture's dominant hue, on the whole
+ * Auto frame colour for the Pentax / Contax 645 imprint: the complement (or, with `match`, the same) of the picture's dominant hue, on the whole
  * spectrum, as a linear RGB for [Pentax645Frame]'s LED (see docs/camera-auto-frame-colour.md).
  *
  * Keep in step with `ios/Engine/app/rawboy/export/FrameColorPicker.swift`.
@@ -30,9 +30,10 @@ object FrameColorPicker {
 
     /**
      * [rgb] = interleaved display-encoded sRGB, 0..1, [width] × [height] (a small developed copy of the photo).
+     * [match] = the picture's own dominant hue instead of its complement.
      * Returns the LED's linear RGB (largest channel 1), or null when the picture has no clear colour (use the chosen one).
      */
-    fun pick(rgb: FloatArray, width: Int, height: Int): Triple<Float, Float, Float>? {
+    fun pick(rgb: FloatArray, width: Int, height: Int, match: Boolean = false): Triple<Float, Float, Float>? {
         val total = width * height
         if (total <= 0 || rgb.size < total * 3) return null
         val hist = FloatArray(BINS)
@@ -76,7 +77,7 @@ object FrameColorPicker {
         val denom = prev + smooth[peak] + next
         val offset = if (denom > 0f) (next - prev) / denom else 0f
         val peakHue = (peak + 0.5f + offset) * (360f / BINS)
-        return ledColor((peakHue + 180f) % 360f)
+        return ledColor((peakHue + if (match) 0f else 180f) % 360f)
     }
 
     /** The LED colour for [hueDeg] (Oklch hue): fixed lightness and chroma like the stock LEDs, gamut-clipped, max channel 1. */

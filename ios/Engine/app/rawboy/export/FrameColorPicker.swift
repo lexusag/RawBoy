@@ -18,9 +18,10 @@ public enum FrameColorPicker {
 
     /**
      * `rgb`: interleaved display-encoded sRGB, 0...1, `width` x `height` (a small developed copy of the photo).
+     * `match`: the picture's own dominant hue instead of its complement.
      * Returns the LED's linear RGB (largest channel 1), or nil when the picture has no clear colour.
      */
-    public static func pick(rgb: [Float], width: Int, height: Int) -> [Float]? {
+    public static func pick(rgb: [Float], width: Int, height: Int, match: Bool = false) -> [Float]? {
         let total = width * height
         guard total > 0, rgb.count >= total * 3 else { return nil }
         var hist = [Float](repeating: 0, count: bins)
@@ -61,7 +62,7 @@ public enum FrameColorPicker {
         let denom = prev + smooth[peak] + next
         let offset: Float = denom > 0 ? (next - prev) / denom : 0
         let peakHue = (Float(peak) + 0.5 + offset) * (360 / Float(bins))
-        return ledColor(hueDeg: (peakHue + 180).truncatingRemainder(dividingBy: 360))
+        return ledColor(hueDeg: (peakHue + (match ? 0 : 180)).truncatingRemainder(dividingBy: 360))
     }
 
     /// The LED colour for `hueDeg` (Oklch hue): fixed lightness and chroma like the stock LEDs, gamut-clipped, max channel 1.

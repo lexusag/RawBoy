@@ -152,6 +152,8 @@ data class Pentax645Info(
     val ledOverride: Triple<Float, Float, Float>? = null,
     /** Pick [ledOverride] from the developed picture at export time ([FrameColorPicker]); ignored in B&W. */
     val autoColor: Boolean = false,
+    /** With [autoColor]: take the picture's own dominant hue instead of its complement. */
+    val matchColor: Boolean = false,
     val style: FilmFrameStyle = FilmFrameStyle.PENTAX_645,
 )
 

@@ -58,6 +58,8 @@ data class ExportSettings(
     val frameColor: FilmFrameColor = FilmFrameColor.AMBER,
     /** Pentax / Contax 645 imprint in the complement of the picture's dominant hue (off by default); [frameColor] is the fallback. */
     val frameColorAuto: Boolean = false,
+    /** With [frameColorAuto]: the picture's own dominant hue (matching) instead of its complement. */
+    val frameColorMatch: Boolean = false,
     /** 1-based frame counter for Pentax 645 / Contax 645 exports (in Auto: the photo's batch index). */
     val frameNumber: Int = 1,
     /** Optional EXIF capture date (`"YYYY:MM:DD HH:MM:SS"`) for [resolveFrame] when already known by the caller. */
@@ -131,6 +133,7 @@ data class ExportSettings(
                         fieldOrder = pentax645Order.map { it.key },
                         color = frameColor,
                         autoColor = frameColorAuto,
+                        matchColor = frameColorMatch,
                         style = if (photoFrame == PhotoFrame.CONTAX_645) FilmFrameStyle.CONTAX_645 else FilmFrameStyle.PENTAX_645,
                     ),
                     monochromeImprint = mono,
@@ -162,6 +165,7 @@ object ExportSettingsStore {
             pentax645Flip = p.getBoolean("pentax645Flip", defaults.pentax645Flip),
             frameColor = runCatching { FilmFrameColor.valueOf(p.getString("frameColor", null)!!) }.getOrDefault(defaults.frameColor),
             frameColorAuto = p.getBoolean("frameColorAuto", defaults.frameColorAuto),
+            frameColorMatch = p.getBoolean("frameColorMatch", defaults.frameColorMatch),
         )
     }
 
@@ -181,6 +185,7 @@ object ExportSettingsStore {
             .putBoolean("pentax645Flip", settings.pentax645Flip)
             .putString("frameColor", settings.frameColor.name)
             .putBoolean("frameColorAuto", settings.frameColorAuto)
+            .putBoolean("frameColorMatch", settings.frameColorMatch)
             .apply()
     }
 }

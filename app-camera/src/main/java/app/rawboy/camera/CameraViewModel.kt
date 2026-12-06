@@ -2264,6 +2264,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     fun setTimeStampFormat(format: TimeStampFormat) = change { it.copy(timeStampFormat = format) }
     fun setFrameColor(color: FilmFrameColor) = change { it.copy(frameColor = color) }
     fun setFrameColorAuto(on: Boolean) = change { it.copy(frameColorAuto = on) }
+    fun setFrameColorMatch(on: Boolean) = change { it.copy(frameColorMatch = on) }
     fun setPentax645Flip(on: Boolean) = change { it.copy(pentax645Flip = on) }
     fun togglePentax645Field(field: Pentax645Field) = change {
         val next = if (field in it.pentax645Fields) it.pentax645Fields - field else it.pentax645Fields + field

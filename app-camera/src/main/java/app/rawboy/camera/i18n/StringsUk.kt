@@ -452,8 +452,14 @@ internal val UKRAINIAN: Map<String, String> = mapOf(
         "Колір",
     "Auto colour" to
         "Автоколір",
-    "Pick the imprint colour to complement each photo; Color above is used when the picture has no clear colour" to
-        "Колір напису підбирається під кожне фото; якщо в кадрі немає вираженого кольору, береться колір вище",
+    "Pick the imprint colour from each photo's main colour; Color above is used when the picture has no clear colour" to
+        "Колір напису підбирається за основним кольором кожного фото; якщо в кадрі немає вираженого кольору, береться колір вище",
+    "Auto colour is" to
+        "Автоколір",
+    "Complementary" to
+        "Додатковий",
+    "Matching" to
+        "Відповідний",
     "Flip info upside down" to
         "Перевернути дані",
     "Rotate shoot info 180° like on real film" to

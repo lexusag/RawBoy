@@ -51,8 +51,15 @@ public struct ExportFrameSections: View {
                 Toggle(isOn: $settings.frameColorAuto) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Auto colour")
-                        Text("Complement each photo's main colour; Colour above is the fallback").font(.caption).foregroundStyle(.secondary)
+                        Text("Colour each photo's imprint from its main colour; Colour above is the fallback").font(.caption).foregroundStyle(.secondary)
                     }
+                }
+                if settings.frameColorAuto {
+                    Picker("Auto colour is", selection: $settings.frameColorMatch) {
+                        Text("Complementary").tag(false)
+                        Text("Matching").tag(true)
+                    }
+                    .pickerStyle(.segmented)
                 }
                 Toggle(isOn: $settings.pentax645Flip) {
                     VStack(alignment: .leading, spacing: 2) {

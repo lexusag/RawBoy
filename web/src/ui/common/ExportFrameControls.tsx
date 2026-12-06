@@ -135,7 +135,7 @@ export function ExportFrameControls({
             <span>
               Auto colour
               <small className="muted" style={{ display: 'block' }}>
-                Complement each photo's main colour; Color above is the fallback
+                Colour each photo's imprint from its main colour; Color above is the fallback
               </small>
             </span>
             <input
@@ -145,6 +145,29 @@ export function ExportFrameControls({
               onChange={(e) => onChange({ ...settings, frameColorAuto: e.target.checked })}
             />
           </label>
+
+          {settings.frameColorAuto && (
+            <div className="field">
+              <span>Auto colour is</span>
+              <div className="segmented">
+                {[
+                  { match: false, label: 'Complementary' },
+                  { match: true, label: 'Matching' },
+                ].map((o) => (
+                  <button
+                    key={o.label}
+                    type="button"
+                    className={Boolean(settings.frameColorMatch) === o.match ? 'active' : ''}
+                    aria-pressed={Boolean(settings.frameColorMatch) === o.match}
+                    disabled={disabled}
+                    onClick={() => onChange({ ...settings, frameColorMatch: o.match })}
+                  >
+                    {o.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
 
           <label className="switch-row">
             <span>

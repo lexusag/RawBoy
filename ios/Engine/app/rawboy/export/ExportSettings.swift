@@ -85,8 +85,10 @@ public struct ExportSettings: Equatable, Sendable {
     public var pentax645Flip: Bool = false
     /** LED imprint color for [PhotoFrame.pentax645] and [PhotoFrame.contax645]. */
     public var frameColor: FilmFrameColor = .amber
-    /// Imprint in the complement of the picture's dominant hue (`FrameColorPicker`); `frameColor` is the fallback.
+    /// Imprint in the complement (or matching) colour of the picture's dominant hue (`FrameColorPicker`); `frameColor` is the fallback.
     public var frameColorAuto: Bool = false
+    /// With `frameColorAuto`: the picture's own dominant hue (matching) instead of its complement.
+    public var frameColorMatch: Bool = false
     /** Optional 1-based frame counter for [Pentax645Field.frameNumber] (e.g. batch index in Auto, 1 in Pro). */
     public var frameNumber: Int?
     /** Optional EXIF date string (`YYYY:MM:DD HH:MM:SS`) pre-read for the photo. */
@@ -102,6 +104,7 @@ public struct ExportSettings: Equatable, Sendable {
                 pentax645Fields: Set<Pentax645Field> = Pentax645Field.exportDefaultSet,
                 pentax645Order: [Pentax645Field] = Pentax645Field.exportFields,
                 pentax645Flip: Bool = false, frameColor: FilmFrameColor = .amber, frameColorAuto: Bool = false,
+                frameColorMatch: Bool = false,
                 frameNumber: Int? = nil, captureDate: String? = nil) {
         self.format = format
         self.jpegQuality = jpegQuality
@@ -122,6 +125,7 @@ public struct ExportSettings: Equatable, Sendable {
         self.pentax645Flip = pentax645Flip
         self.frameColor = frameColor
         self.frameColorAuto = frameColorAuto
+        self.frameColorMatch = frameColorMatch
         self.frameNumber = frameNumber
         self.captureDate = captureDate
     }
@@ -171,6 +175,7 @@ public struct ExportSettings: Equatable, Sendable {
                 fieldOrder: pentax645Order.map(\.rawValue),
                 color: frameColor,
                 autoColor: frameColorAuto,
+                matchColor: frameColorMatch,
                 style: photoFrame == .contax645 ? .contax645 : .pentax645
             )
             copy.monochromeImprint = mono
@@ -745,13 +750,15 @@ public struct Pentax645Info: Equatable, Sendable {
     public let ledOverride: [Float]?
     /// Pick `ledOverride` from the developed picture at export time; ignored in B&W.
     public let autoColor: Bool
+    /// With `autoColor`: the picture's own dominant hue instead of its complement.
+    public let matchColor: Bool
     public let style: FilmFrameStyle
 
     public init(frameNumber: Int? = nil, mode: String? = nil, exposureTime: Double? = nil, fNumber: Double? = nil,
                 compensationEv: Float? = nil, spotMetered: Bool? = nil, focalLengthMm: Double? = nil,
                 iso: Double? = nil, date: String? = nil, time: String? = nil, dateTime: String? = nil,
                 flipped: Bool = false, fieldOrder: [String]? = nil,
-                color: FilmFrameColor = .amber, ledOverride: [Float]? = nil, autoColor: Bool = false,
+                color: FilmFrameColor = .amber, ledOverride: [Float]? = nil, autoColor: Bool = false, matchColor: Bool = false,
                 style: FilmFrameStyle = .pentax645) {
         self.frameNumber = frameNumber
         self.mode = mode
@@ -769,6 +776,7 @@ public struct Pentax645Info: Equatable, Sendable {
         self.color = color
         self.ledOverride = ledOverride
         self.autoColor = autoColor
+        self.matchColor = matchColor
         self.style = style
     }
 
@@ -777,7 +785,7 @@ public struct Pentax645Info: Equatable, Sendable {
         Pentax645Info(frameNumber: frameNumber, mode: mode, exposureTime: exposureTime, fNumber: fNumber,
                       compensationEv: compensationEv, spotMetered: spotMetered, focalLengthMm: focalLengthMm,
                       iso: iso, date: date, time: time, dateTime: dateTime, flipped: flipped, fieldOrder: fieldOrder,
-                      color: color, ledOverride: led, autoColor: autoColor, style: style)
+                      color: color, ledOverride: led, autoColor: autoColor, matchColor: matchColor, style: style)
     }
 }
 
@@ -1821,7 +1829,8 @@ public enum ExportSettingsStore {
             pentax645Order: Pentax645Field.parseExportOrder(defaults.string(forKey: "export.pentax645Order")),
             pentax645Flip: defaults.object(forKey: "export.pentax645Flip") as? Bool ?? d.pentax645Flip,
             frameColor: defaults.string(forKey: "export.frameColor").flatMap(FilmFrameColor.init(rawValue:)) ?? d.frameColor,
-            frameColorAuto: defaults.object(forKey: "export.frameColorAuto") as? Bool ?? d.frameColorAuto)
+            frameColorAuto: defaults.object(forKey: "export.frameColorAuto") as? Bool ?? d.frameColorAuto,
+            frameColorMatch: defaults.object(forKey: "export.frameColorMatch") as? Bool ?? d.frameColorMatch)
     }
 
     public static func save(_ settings: ExportSettings) {
@@ -1838,5 +1847,6 @@ public enum ExportSettingsStore {
         defaults.set(settings.pentax645Flip, forKey: "export.pentax645Flip")
         defaults.set(settings.frameColor.rawValue, forKey: "export.frameColor")
         defaults.set(settings.frameColorAuto, forKey: "export.frameColorAuto")
+        defaults.set(settings.frameColorMatch, forKey: "export.frameColorMatch")
     }
 }

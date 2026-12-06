@@ -21,6 +21,16 @@ describe('pickFrameColor', () => {
     const led = one([0.95, 0.5, 0.1])!;
     expect(led[2]).toBeGreaterThan(led[0]);
   });
+  it('matching keeps the picture\'s own hue', () => {
+    const m = (c: number[]) => pickFrameColor(field(64, 48, () => c), 64, 48, true)!;
+    const blue = m([0.15, 0.35, 0.9]);
+    expect(blue[2]).toBeGreaterThan(blue[0]);
+    const green = m([0.2, 0.7, 0.2]);
+    expect(green[1]).toBeGreaterThan(green[0]);
+    const orange = m([0.95, 0.5, 0.1]);
+    expect(orange[0]).toBeGreaterThan(orange[2]);
+    expect(pickFrameColor(field(64, 48, () => [0.5, 0.5, 0.5]), 64, 48, true)).toBeNull();
+  });
   it('grey, black, white and faint tints fall back', () => {
     for (const c of [[0.5, 0.5, 0.5], [0.02, 0.02, 0.02], [0.99, 0.99, 0.99], [0.52, 0.5, 0.5]]) expect(one(c)).toBeNull();
   });
