@@ -722,28 +722,29 @@ fun CameraScreen(
                                 .align(Alignment.BottomEnd)
                                 .padding(
                                     end = 8.dp,
-                                    bottom = (if (lockChipShown) lockChipBottom + 44.dp else 16.dp) + vfCoverBottom,
+                                    bottom = (if (lockChipShown) lockChipBottom + 64.dp else 16.dp) + vfCoverBottom,
                                 ),
                         )
                     }
                     if (lockChipShown) {
                         val aeLocked by vm.exposureLocked.collectAsStateWithLifecycle()
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
+                        // 56 dp round, the lens selector's height, on its line.
+                        Box(
+                            contentAlignment = Alignment.Center,
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
                                 .padding(end = 8.dp, bottom = lockChipBottom + vfCoverBottom)
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(if (aeLocked) Color(0xFFFFD54F) else Color(0x66000000))
+                                .size(56.dp)
+                                .clip(CircleShape)
+                                .background(if (aeLocked) Color(0xFFFFD54F) else Color(0x99000000))
                                 .clickable(role = Role.Button, onClickLabel = tr("AE/WB LOCK")) { vm.setExposureLock(!aeLocked) }
-                                .semantics { stateDescription = if (aeLocked) tr("AE/WB LOCK  ✕") else tr("AE/WB LOCK") }
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                                .semantics { stateDescription = if (aeLocked) tr("AE/WB LOCK  ✕") else tr("AE/WB LOCK") },
                         ) {
                             Icon(
                                 Icons.Filled.Lock,
                                 contentDescription = null,
                                 tint = if (aeLocked) Color.Black else Color.White,
-                                modifier = Modifier.size(18.dp),
+                                modifier = Modifier.size(24.dp),
                             )
                         }
                     }
