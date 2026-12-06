@@ -1117,6 +1117,23 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     /** The settings or help sheet is open: the volume keys shouldn't take photos then. */
     @Volatile
     var settingsOpen = false
+
+    /** Settings or the gallery covers the viewfinder ([setCovered]). */
+    private var covered = false
+
+    /**
+     * Settings or the gallery opened or closed over the viewfinder: the camera's repeating preview stops while covered
+     * ([CameraController.holdPreview]), never in the middle of a capture or a recording (both need its frames).
+     */
+    fun setCovered(on: Boolean) {
+        covered = on
+        applyCovered()
+    }
+
+    private fun applyCovered() {
+        controller.holdPreview(covered && activeCaptures == 0 && _recordingMs.value == null)
+    }
+
     private var info: CameraController.Info? = null
     private var surfaceTexture: SurfaceTexture? = null
     private var hasPermission = false
@@ -2693,6 +2710,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 captureEndedAt = SystemClock.uptimeMillis()
                 if (activeCaptures == 0) {
                     if (!resumed) stopCamera() else if (restartAfterCapture) restartCamera()
+                    if (covered) applyCovered()
                 }
                 _capturing.value = activeCaptures
             }

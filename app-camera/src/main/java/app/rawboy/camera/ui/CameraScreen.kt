@@ -308,6 +308,8 @@ fun CameraScreen(
     LaunchedEffect(videoMode) { if (videoMode && !vm.hasAudioPermission()) requestAudio() }
     // The volume keys don't shoot while a sheet or the gallery is open.
     LaunchedEffect(showSettings, showHelp, showGallery) { vm.settingsOpen = showSettings || showHelp || showGallery }
+    // The viewfinder isn't drawn under Settings or the gallery (Viewfinder's `paused`): stop the camera's stream too.
+    LaunchedEffect(showSettings, showGallery) { vm.setCovered(showSettings || showGallery) }
 
     // Shutter feedback: the viewfinder blinks dark, the shutter button dips, and a haptic tick.
     val blink = remember { Animatable(0f) }

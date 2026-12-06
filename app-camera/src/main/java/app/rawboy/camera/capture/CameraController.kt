@@ -1372,9 +1372,35 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
         while (parked.isNotEmpty()) toStill(parked.removeFirst())
     }
 
+    /**
+     * While true the repeating preview stays stopped: Settings or the gallery cover the viewfinder, which isn't drawn
+     * then, but the sensor, the ISP and (raw viewfinder, ZSL ring) a 25 MB RAW copy a frame kept running at 30 fps.
+     * The session stays open, so the preview comes back at once. Camera thread only.
+     */
+    private var previewHeld = false
+
+    /** Stops ([held]) or restarts the repeating preview; see [previewHeld]. The ZSL ring is emptied: its frames would be stale. */
+    fun holdPreview(held: Boolean) {
+        handler.post {
+            if (previewHeld == held) return@post
+            previewHeld = held
+            Log.d(TAG, "preview ${if (held) "held (covered)" else "resumed"}")
+            if (held) {
+                session?.let { s -> runCatching { s.stopRepeating() } }
+                clearRawRingOnHandler()
+            } else {
+                repeatPreview()
+            }
+        }
+    }
+
     /** (Re)starts the repeating preview, with the focus lock if there is one. */
     private fun repeatPreview() {
         val s = session ?: return
+        if (previewHeld) {
+            runCatching { s.stopRepeating() }
+            return
+        }
         val inf = info ?: return
         val viewfinderRaw = rawViewfinderStreams(inf) && rawReader != null
         val ringRaw = rawRingStreams(inf) && rawReader != null
