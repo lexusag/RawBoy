@@ -35,6 +35,8 @@ internal val UKRAINIAN: Map<String, String> = mapOf(
         "СТЕЖЕННЯ  ✕",
     "AF LOCK  ✕" to
         "AF ФІКС.  ✕",
+    "AE/WB" to
+        "AE/WB",
     "AE/WB LOCK  ✕" to
         "AE/WB ФІКС.  ✕",
     "AE/WB LOCK" to

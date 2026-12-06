@@ -110,6 +110,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
@@ -709,10 +710,10 @@ fun CameraScreen(
                         )
                     }
                     // A narrow column in the bottom right corner, beside the lens selector.
-                    // The AE/WB lock chip has the bottom right corner (above the lens selector when there is one);
+                    // The AE/WB lock chip has the bottom right corner (level with the lens selector);
                     // the zoom column sits just above it.
                     val lockChipShown = !easy && !street
-                    val lockChipBottom = if (lenses.size > 1 && !landscape) 84.dp else 16.dp
+                    val lockChipBottom = 16.dp
                     if (shown.showZoomControl && !stockTrayOpen) {
                         ZoomControl(
                             zoom = zoom,
@@ -727,18 +728,30 @@ fun CameraScreen(
                     }
                     if (lockChipShown) {
                         val aeLocked by vm.exposureLocked.collectAsStateWithLifecycle()
-                        Text(
-                            if (aeLocked) tr("AE/WB LOCK  ✕") else tr("AE/WB LOCK"),
-                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                            color = if (aeLocked) Color.Black else Color.White,
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
                                 .padding(end = 8.dp, bottom = lockChipBottom + vfCoverBottom)
                                 .clip(RoundedCornerShape(16.dp))
                                 .background(if (aeLocked) Color(0xFFFFD54F) else Color(0x66000000))
-                                .clickable { vm.setExposureLock(!aeLocked) }
-                                .padding(horizontal = 16.dp, vertical = 8.dp),
-                        )
+                                .clickable(role = Role.Button, onClickLabel = tr("AE/WB LOCK")) { vm.setExposureLock(!aeLocked) }
+                                .semantics { stateDescription = if (aeLocked) tr("AE/WB LOCK  ✕") else tr("AE/WB LOCK") }
+                                .padding(start = 10.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
+                        ) {
+                            Icon(
+                                Icons.Filled.Lock,
+                                contentDescription = null,
+                                tint = if (aeLocked) Color.Black else Color.White,
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Text(
+                                tr("AE/WB"),
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                color = if (aeLocked) Color.Black else Color.White,
+                            )
+                        }
                     }
                     // Above the lens selector, out of the way of the focus ring and the top badges.
                     if (!stockTrayOpen) {
