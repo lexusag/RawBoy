@@ -12,6 +12,9 @@ import kotlin.math.roundToInt
 enum class CameraScene {
     /** Clear sunny daylight with visible blue sky: brightens moderately while protecting highlights. */
     SUNNY_BLUE_SKY,
+
+    /** Grey overcast sky filling the upper frame in daylight: the camera meters it dark, so it is lifted about +1 EV. */
+    GREY_SKY,
 }
 
 /**
@@ -71,11 +74,27 @@ object SceneRecognition {
         CameraScene.SUNNY_BLUE_SKY to SceneAdjustment(
             exposureEv = 0.45f,
         ),
+        CameraScene.GREY_SKY to SceneAdjustment(
+            exposureEv = 1.0f,
+        ),
     )
 
     /** Bright blue-sky share ramps in from [BLUE_SKY_FROM] (8% of frame) to full confidence at [BLUE_SKY_FULL] (22%). */
     internal const val BLUE_SKY_FROM = 0.08f
     internal const val BLUE_SKY_FULL = 0.22f
+
+    /** Grey-sky share of the upper half ramps in from [GREY_SKY_FROM] (45%) to full confidence at [GREY_SKY_FULL] (75%). */
+    internal const val GREY_SKY_FROM = 0.45f
+    internal const val GREY_SKY_FULL = 0.75f
+
+    /**
+     * Overcast daylight is 2-4 stops under sun (product ~0.1-1.5 at ISO 50-100) but well under bright indoors (~3):
+     * full confidence up to [OVERCAST_PRODUCT_FULL], gone by [OVERCAST_PRODUCT_END]. ISO fallback without shutter time.
+     */
+    internal const val OVERCAST_PRODUCT_FULL = 1.2f
+    internal const val OVERCAST_PRODUCT_END = 2.5f
+    internal const val OVERCAST_ISO_FULL = 200f
+    internal const val OVERCAST_ISO_END = 400f
 
     /**
      * Uncompensated exposure product (`ISO * exposureSeconds * postRawBoost * 2^(-captureEv)`):
@@ -100,9 +119,11 @@ object SceneRecognition {
 
     /** Recognises active [CameraScene]s and their 0..1 confidences from [stats] and [light]. */
     fun recognize(stats: SceneStats, light: SceneLight = SceneLight()): List<SceneMatch> {
-        val matches = ArrayList<SceneMatch>(1)
+        val matches = ArrayList<SceneMatch>(2)
         val sunnySky = sunnyBlueSkyConfidence(stats, light)
         if (sunnySky > 0f) matches.add(SceneMatch(CameraScene.SUNNY_BLUE_SKY, sunnySky))
+        val greySky = greySkyConfidence(stats, light)
+        if (greySky > 0f) matches.add(SceneMatch(CameraScene.GREY_SKY, greySky))
         return matches
     }
 
@@ -163,6 +184,19 @@ object SceneRecognition {
         if (sky <= 0f) return 0f
         val sun = sunlightConfidence(stats.iso, light)
         return sky * sun
+    }
+
+    private fun greySkyConfidence(stats: SceneStats, light: SceneLight): Float {
+        val sky = smoothstep(GREY_SKY_FROM, GREY_SKY_FULL, stats.greySky)
+        if (sky <= 0f || stats.iso <= 0f) return 0f
+        val uncompensated = 2.0.pow(-light.captureEv.toDouble()).toFloat()
+        val daylight = if (light.exposureSeconds > 0f) {
+            val product = stats.iso * light.exposureSeconds * light.postRawBoost.coerceAtLeast(1f) * uncompensated
+            1f - smoothstep(OVERCAST_PRODUCT_FULL, OVERCAST_PRODUCT_END, product)
+        } else {
+            1f - smoothstep(OVERCAST_ISO_FULL, OVERCAST_ISO_END, stats.iso * uncompensated)
+        }
+        return sky * daylight
     }
 
     private fun sunlightConfidence(iso: Float, light: SceneLight): Float {

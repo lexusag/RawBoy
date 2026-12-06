@@ -38,6 +38,11 @@ class SceneStats(
     private val histogram: IntArray,
     /** Share of the frame that reads as bright blue sky (hue 185..255 deg, sat > 0.15, display brightness > 0.25). */
     val blueSky: Float = 0f,
+    /**
+     * Share of the upper half of the frame that reads as grey overcast sky: low saturation (<= 0.12) and mid-bright
+     * display value (0.40..0.90), so white walls' highlights, clipped sky and dark scenes do not count.
+     */
+    val greySky: Float = 0f,
 ) {
     /** p99 - p1 in EV. */
     val dynamicRange: Float get() = p99 - p1
@@ -80,6 +85,11 @@ object SceneAnalyzer {
     internal const val BLUE_SKY_MIN_BRIGHTNESS = 0.25f
     internal const val BLUE_SKY_HUE_MIN = 185f
     internal const val BLUE_SKY_HUE_MAX = 255f
+
+    // Grey overcast sky: unsaturated, mid-bright, counted over the upper half of the frame only.
+    internal const val GREY_SKY_MAX_SAT = 0.12f
+    internal const val GREY_SKY_MIN_BRIGHTNESS = 0.40f
+    internal const val GREY_SKY_MAX_BRIGHTNESS = 0.90f
 
     /**
      * IEEE-754 binary16 -> binary32 lookup for non-negative half floats (0x0000..0x7FFF, 128 KB).
@@ -146,6 +156,7 @@ object SceneAnalyzer {
         var chromaSum = 0.0
         var greenBlue = 0
         var blueSky = 0
+        var greySky = 0
         var warm = 0
         var skinSum = 0.0
         var skinCount = 0
@@ -201,6 +212,7 @@ object SceneAnalyzer {
                 val lo = min(er, min(eg, eb))
                 val sat = if (hi > 1e-4f) (hi - lo) / hi else 0f
                 chromaSum += sat
+                if (y < h / 2 && sat <= GREY_SKY_MAX_SAT && hi in GREY_SKY_MIN_BRIGHTNESS..GREY_SKY_MAX_BRIGHTNESS) greySky++
                 if (sat > BLUE_SKY_MIN_SAT && hi > 0.1f) {
                     val hue = hueDegrees(er, eg, eb)
                     when (hue) {
@@ -255,7 +267,19 @@ object SceneAnalyzer {
             iso = iso,
             histogram = histogram,
             blueSky = blueSky.toFloat() / n,
+            greySky = greySky.toFloat() / (w * (h / 2)).coerceAtLeast(1),
         )
+    }
+
+    /** Whether linear Rec.2020 ([r], [g], [b]) reads as grey overcast sky under [analyze]'s pixel rules. */
+    internal fun isGreySky(r: Float, g: Float, b: Float): Boolean {
+        val er = r.coerceAtLeast(0f).pow(1 / 2.2f)
+        val eg = g.coerceAtLeast(0f).pow(1 / 2.2f)
+        val eb = b.coerceAtLeast(0f).pow(1 / 2.2f)
+        val hi = max(er, max(eg, eb))
+        val lo = min(er, min(eg, eb))
+        val sat = if (hi > 1e-4f) (hi - lo) / hi else 0f
+        return sat <= GREY_SKY_MAX_SAT && hi in GREY_SKY_MIN_BRIGHTNESS..GREY_SKY_MAX_BRIGHTNESS
     }
 
     /** Whether linear Rec.2020 ([r], [g], [b]) reads as bright blue sky under [analyze]'s pixel rules. */
