@@ -730,7 +730,6 @@ fun CameraScreen(
                         val aeLocked by vm.exposureLocked.collectAsStateWithLifecycle()
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
                                 .padding(end = 8.dp, bottom = lockChipBottom + vfCoverBottom)
@@ -738,18 +737,13 @@ fun CameraScreen(
                                 .background(if (aeLocked) Color(0xFFFFD54F) else Color(0x66000000))
                                 .clickable(role = Role.Button, onClickLabel = tr("AE/WB LOCK")) { vm.setExposureLock(!aeLocked) }
                                 .semantics { stateDescription = if (aeLocked) tr("AE/WB LOCK  ✕") else tr("AE/WB LOCK") }
-                                .padding(start = 10.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
                         ) {
                             Icon(
                                 Icons.Filled.Lock,
                                 contentDescription = null,
                                 tint = if (aeLocked) Color.Black else Color.White,
-                                modifier = Modifier.size(15.dp),
-                            )
-                            Text(
-                                tr("AE/WB"),
-                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                                color = if (aeLocked) Color.Black else Color.White,
+                                modifier = Modifier.size(18.dp),
                             )
                         }
                     }
