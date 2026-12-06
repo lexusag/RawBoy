@@ -28,6 +28,11 @@ public struct SceneStats: Sendable {
     let histogram: [Int]
     /** Share of the frame that reads as bright blue sky (hue 185..255 deg, sat > 0.15, display brightness > 0.25). */
     public let blueSky: Float
+    /**
+     * Share of the upper half of the frame that reads as grey overcast sky: low saturation (<= 0.12) and mid-bright
+     * display value (0.40..0.90), so white walls' highlights, clipped sky and dark scenes do not count.
+     */
+    public let greySky: Float
 
     init(
         key: Float,
@@ -44,7 +49,8 @@ public struct SceneStats: Sendable {
         skinLuminance: Float,
         iso: Float,
         histogram: [Int],
-        blueSky: Float = 0
+        blueSky: Float = 0,
+        greySky: Float = 0
     ) {
         self.key = key
         self.p1 = p1
@@ -61,6 +67,7 @@ public struct SceneStats: Sendable {
         self.iso = iso
         self.histogram = histogram
         self.blueSky = blueSky
+        self.greySky = greySky
     }
 
     /** p99 - p1 in EV. */
@@ -104,6 +111,11 @@ public enum SceneAnalyzer {
     static let blueSkyHueMin: Float = 185
     static let blueSkyHueMax: Float = 255
 
+    // Grey overcast sky: unsaturated, mid-bright, counted over the upper half of the frame only.
+    static let greySkyMaxSat: Float = 0.12
+    static let greySkyMinBrightness: Float = 0.40
+    static let greySkyMaxBrightness: Float = 0.90
+
     /**
      * [meter]: meter only that box (.centre, a tap's .spot): `key` and `p98` (which set exposure) come from it,
      * uniformly weighted; the other stats stay whole-frame. Nil: the centre-weighted whole frame.
@@ -119,6 +131,7 @@ public enum SceneAnalyzer {
         var chromaSum = 0.0
         var greenBlue = 0
         var blueSky = 0
+        var greySky = 0
         var warm = 0
         var skinSum = 0.0
         var skinCount = 0
@@ -162,6 +175,9 @@ public enum SceneAnalyzer {
                 let lo = min(er, min(eg, eb))
                 let sat = hi > 1e-4 ? (hi - lo) / hi : 0
                 chromaSum += Double(sat)
+                if y < h / 2 && sat <= greySkyMaxSat && hi >= greySkyMinBrightness && hi <= greySkyMaxBrightness {
+                    greySky += 1
+                }
                 if sat > blueSkyMinSat && hi > 0.1 {
                     let hue = hueDegrees(er, eg, eb)
                     if (75...260).contains(hue) {
@@ -216,7 +232,19 @@ public enum SceneAnalyzer {
             skinLuminance: skinCount > 0 ? Float(skinSum / Double(skinCount)) : 0,
             iso: iso,
             histogram: histogram,
-            blueSky: Float(blueSky) / Float(n))
+            blueSky: Float(blueSky) / Float(n),
+            greySky: Float(greySky) / Float(max(w * (h / 2), 1)))
+    }
+
+    /** Whether linear Rec.2020 (r, g, b) reads as grey overcast sky under analyze's pixel rules. */
+    static func isGreySky(_ r: Float, _ g: Float, _ b: Float) -> Bool {
+        let er = powf(max(r, 0), 1 / 2.2)
+        let eg = powf(max(g, 0), 1 / 2.2)
+        let eb = powf(max(b, 0), 1 / 2.2)
+        let hi = max(er, max(eg, eb))
+        let lo = min(er, min(eg, eb))
+        let sat = hi > 1e-4 ? (hi - lo) / hi : 0
+        return sat <= greySkyMaxSat && hi >= greySkyMinBrightness && hi <= greySkyMaxBrightness
     }
 
     /** Whether linear Rec.2020 (r, g, b) reads as bright blue sky under analyze's pixel rules. */

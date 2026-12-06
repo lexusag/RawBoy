@@ -20,6 +20,7 @@ class SceneRecognitionTest {
         p98: Float = -1.2f,
         clipped: Float = 0.002f,
         key: Float = 0.06f,
+        greySky: Float = 0f,
     ) = SceneStats(
         key = key,
         p1 = -8f,
@@ -36,6 +37,7 @@ class SceneRecognitionTest {
         iso = iso,
         histogram = IntArray(1),
         blueSky = blueSky,
+        greySky = greySky,
     )
 
     @Test
@@ -162,5 +164,46 @@ class SceneRecognitionTest {
         assertFalse(SceneAnalyzer.isBlueSky(0.40f, 0.28f, 0.12f))
         // Purple / magenta -> outside sky hue band.
         assertFalse(SceneAnalyzer.isBlueSky(0.25f, 0.10f, 0.35f))
+    }
+
+    @Test
+    fun greySkyLiftsAboutOneEv() {
+        assertEquals(1.0f, SceneRecognition.ADJUSTMENTS[CameraScene.GREY_SKY]!!.exposureEv, 1e-6f)
+        val light = SceneLight(exposureSeconds = 1f / 250f, postRawBoost = 1f)
+        val s = stats(blueSky = 0f, greySky = 0.8f, iso = 100f, p98 = -2f)
+        val matches = SceneRecognition.recognize(s, light)
+        assertEquals(CameraScene.GREY_SKY, matches.single().scene)
+        assertEquals(1f, matches.single().confidence, 1e-6f)
+        assertEquals(1.0f, SceneRecognition.apply(DevelopParams(exposure = 0f), s, light).exposure, 1e-6f)
+    }
+
+    @Test
+    fun greySkyRampsAndIgnoresIndoorsAndSmallAreas() {
+        val light = SceneLight(exposureSeconds = 1f / 250f)
+        assertTrue(SceneRecognition.recognize(stats(blueSky = 0f, greySky = 0.3f, iso = 100f), light).isEmpty())
+        val mid = SceneRecognition.recognize(stats(blueSky = 0f, greySky = 0.6f, iso = 100f), light).single()
+        assertEquals(0.5f, mid.confidence, 1e-4f)
+        // Bright indoors (product ~3.3): a grey ceiling or wall is not sky.
+        assertTrue(
+            SceneRecognition.recognize(
+                stats(blueSky = 0f, greySky = 0.9f, iso = 200f),
+                SceneLight(exposureSeconds = 1f / 60f),
+            ).isEmpty(),
+        )
+    }
+
+    @Test
+    fun greySkyHighlightGuardStillApplies() {
+        val light = SceneLight(exposureSeconds = 1f / 250f)
+        val s = stats(blueSky = 0f, greySky = 0.9f, iso = 100f, p98 = 0.0f)
+        assertEquals(0f, SceneRecognition.adjustment(s, light).exposureEv, 1e-6f)
+    }
+
+    @Test
+    fun greySkyPixelClassification() {
+        assertTrue(SceneAnalyzer.isGreySky(0.25f, 0.26f, 0.27f))
+        assertFalse(SceneAnalyzer.isGreySky(0.90f, 0.92f, 0.93f)) // near white
+        assertFalse(SceneAnalyzer.isGreySky(0.01f, 0.01f, 0.01f)) // dark
+        assertFalse(SceneAnalyzer.isGreySky(0.10f, 0.17f, 0.35f)) // blue sky
     }
 }

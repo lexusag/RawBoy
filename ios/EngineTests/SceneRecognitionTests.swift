@@ -8,7 +8,8 @@ final class SceneRecognitionTests: XCTestCase {
         iso: Float = 50,
         p98: Float = -1.2,
         clipped: Float = 0.002,
-        key: Float = 0.06
+        key: Float = 0.06,
+        greySky: Float = 0
     ) -> SceneStats {
         SceneStats(
             key: key,
@@ -25,7 +26,8 @@ final class SceneRecognitionTests: XCTestCase {
             skinLuminance: 0,
             iso: iso,
             histogram: [0],
-            blueSky: blueSky)
+            blueSky: blueSky,
+            greySky: greySky)
     }
 
     func testSunnyBlueSkyEntryLivesInSceneMapAndBrightens() {
@@ -142,5 +144,37 @@ final class SceneRecognitionTests: XCTestCase {
         let preview = PreviewImage(width: w, height: h, pixels: pixels, fullWidth: w, fullHeight: h)
         let analyzed = SceneAnalyzer.analyze(preview, skin: nil, iso: 50)
         XCTAssertEqual(analyzed.blueSky, 0.5, accuracy: 1e-6)
+    }
+
+    func testGreySkyLiftsAboutOneEv() {
+        XCTAssertEqual(SceneRecognition.adjustments[.greySky]?.exposureEv ?? 0, 1.0, accuracy: 1e-6)
+        let light = SceneLight(exposureSeconds: 1 / 250, postRawBoost: 1)
+        let s = stats(blueSky: 0, iso: 100, p98: -2, greySky: 0.8)
+        let matches = SceneRecognition.recognize(s, light: light)
+        XCTAssertEqual(matches.count, 1)
+        XCTAssertEqual(matches[0].scene, .greySky)
+        XCTAssertEqual(matches[0].confidence, 1, accuracy: 1e-6)
+        let out = SceneRecognition.apply(DevelopParams(), stats: s, light: light)
+        XCTAssertEqual(out.exposure, 1.0, accuracy: 1e-6)
+    }
+
+    func testGreySkyRampsAndIgnoresIndoorsAndSmallAreas() {
+        let light = SceneLight(exposureSeconds: 1 / 250)
+        XCTAssertTrue(SceneRecognition.recognize(stats(blueSky: 0, iso: 100, greySky: 0.3), light: light).isEmpty)
+        let mid = SceneRecognition.recognize(stats(blueSky: 0, iso: 100, greySky: 0.6), light: light)
+        XCTAssertEqual(mid[0].confidence, 0.5, accuracy: 1e-4)
+        XCTAssertTrue(
+            SceneRecognition.recognize(
+                stats(blueSky: 0, iso: 200, greySky: 0.9), light: SceneLight(exposureSeconds: 1 / 60)).isEmpty)
+    }
+
+    func testGreySkyHighlightGuardAndPixelClassification() {
+        let light = SceneLight(exposureSeconds: 1 / 250)
+        let s = stats(blueSky: 0, iso: 100, p98: 0, greySky: 0.9)
+        XCTAssertEqual(SceneRecognition.adjustment(s, light: light).exposureEv, 0, accuracy: 1e-6)
+        XCTAssertTrue(SceneAnalyzer.isGreySky(0.25, 0.26, 0.27))
+        XCTAssertFalse(SceneAnalyzer.isGreySky(0.90, 0.92, 0.93))
+        XCTAssertFalse(SceneAnalyzer.isGreySky(0.01, 0.01, 0.01))
+        XCTAssertFalse(SceneAnalyzer.isGreySky(0.10, 0.17, 0.35))
     }
 }

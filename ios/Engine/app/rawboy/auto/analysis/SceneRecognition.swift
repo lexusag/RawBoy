@@ -7,6 +7,8 @@ import Foundation
 public enum CameraScene: Hashable, Sendable {
     /** Clear sunny daylight with visible blue sky: brightens moderately while protecting highlights. */
     case sunnyBlueSky
+    /** Grey overcast sky filling the upper frame in daylight: the camera meters it dark, so it is lifted about +1 EV. */
+    case greySky
 }
 
 /**
@@ -83,11 +85,25 @@ public enum SceneRecognition {
      */
     public static let adjustments: [CameraScene: SceneAdjustment] = [
         .sunnyBlueSky: SceneAdjustment(exposureEv: 0.45),
+        .greySky: SceneAdjustment(exposureEv: 1.0),
     ]
 
     /** Bright blue-sky share ramps in from blueSkyFrom (8% of frame) to full confidence at blueSkyFull (22%). */
     static let blueSkyFrom: Float = 0.08
     static let blueSkyFull: Float = 0.22
+
+    /** Grey-sky share of the upper half ramps in from greySkyFrom (45%) to full confidence at greySkyFull (75%). */
+    static let greySkyFrom: Float = 0.45
+    static let greySkyFull: Float = 0.75
+
+    /**
+     * Overcast daylight is 2-4 stops under sun (product ~0.1-1.5 at ISO 50-100) but well under bright indoors (~3):
+     * full confidence up to overcastProductFull, gone by overcastProductEnd. ISO fallback without shutter time.
+     */
+    static let overcastProductFull: Float = 1.2
+    static let overcastProductEnd: Float = 2.5
+    static let overcastIsoFull: Float = 200
+    static let overcastIsoEnd: Float = 400
 
     /**
      * Uncompensated exposure product (`ISO * exposureSeconds * postRawBoost * 2^(-captureEv)`):
@@ -115,6 +131,8 @@ public enum SceneRecognition {
         var matches: [SceneMatch] = []
         let sunnySky = sunnyBlueSkyConfidence(stats, light)
         if sunnySky > 0 { matches.append(SceneMatch(scene: .sunnyBlueSky, confidence: sunnySky)) }
+        let greySky = greySkyConfidence(stats, light)
+        if greySky > 0 { matches.append(SceneMatch(scene: .greySky, confidence: greySky)) }
         return matches
     }
 
@@ -174,6 +192,20 @@ public enum SceneRecognition {
         if sky <= 0 { return 0 }
         let sun = sunlightConfidence(stats.iso, light)
         return sky * sun
+    }
+
+    private static func greySkyConfidence(_ stats: SceneStats, _ light: SceneLight) -> Float {
+        let sky = smoothstep(greySkyFrom, greySkyFull, stats.greySky)
+        if sky <= 0 || stats.iso <= 0 { return 0 }
+        let uncompensated = exp2f(-light.captureEv)
+        let daylight: Float
+        if light.exposureSeconds > 0 {
+            let product = stats.iso * light.exposureSeconds * max(light.postRawBoost, 1) * uncompensated
+            daylight = 1 - smoothstep(overcastProductFull, overcastProductEnd, product)
+        } else {
+            daylight = 1 - smoothstep(overcastIsoFull, overcastIsoEnd, stats.iso * uncompensated)
+        }
+        return sky * daylight
     }
 
     private static func sunlightConfidence(_ iso: Float, _ light: SceneLight) -> Float {

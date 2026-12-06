@@ -78,7 +78,9 @@ shows them.
   lifted when it darkened the frame to protect something bright (a white bird, a window), plus Camera's **scene
   recognition map** (`SceneRecognition`, shared by Android and iOS on both the live viewfinder and saved photos): a
   sunny day with blue sky (bright blue-sky pixels at sunny daylight exposure levels) is brightened moderately (up to
-  +0.45 EV), smoothly blended by confidence and eased back when highlights are already near clip; flash shots, exposed
+  +0.45 EV) and a grey overcast sky (low-saturation, mid-bright pixels over most of the upper half of the frame, in
+  overcast-level light, not bright indoors) is lifted about +1 EV, both smoothly blended by confidence and eased back
+  when highlights are already near clip; flash shots, exposed
   manually on the Pixel, are metered by RawBoy (the iPhone's flash is exposed by its own AE, so it is kept too). You can keep shooting meanwhile;
   "Saving N…" shows the queue. Exposure is metered on the middle half of the
   frame (width and height); a focus lock meters at its point instead.
