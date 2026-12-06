@@ -1131,7 +1131,59 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun applyCovered() {
-        controller.holdPreview(covered && activeCaptures == 0 && _recordingMs.value == null)
+        val hold = covered || _idleStage.value == IdlePolicy.Stage.SLEEP
+        controller.holdPreview(hold && activeCaptures == 0 && _recordingMs.value == null)
+    }
+
+    // ---- Idle ([IdlePolicy]) ----
+
+    private val _idleStage = MutableStateFlow(IdlePolicy.Stage.ACTIVE)
+
+    /** How far the camera has let go while nobody uses it: the activity dims and lets the screen sleep from it. */
+    val idleStage = _idleStage.asStateFlow()
+
+    @Volatile
+    private var lastActivityMs = SystemClock.uptimeMillis()
+    private var tiltAnchor: Int? = null
+    private var idleJob: Job? = null
+
+    /** A touch, a key or the phone moving: the camera is in use. Any thread. */
+    fun onUserActivity() {
+        lastActivityMs = SystemClock.uptimeMillis()
+        if (_idleStage.value != IdlePolicy.Stage.ACTIVE) viewModelScope.launch { updateIdle() }
+    }
+
+    private fun startIdleWatch() {
+        lastActivityMs = SystemClock.uptimeMillis()
+        tiltAnchor = null
+        idleJob?.cancel()
+        idleJob = viewModelScope.launch {
+            while (isActive) {
+                updateIdle()
+                delay(IDLE_TICK_MS)
+            }
+        }
+    }
+
+    private fun stopIdleWatch() {
+        idleJob?.cancel()
+        idleJob = null
+        controller.setRawRingIdle(false)
+        if (_idleStage.value != IdlePolicy.Stage.ACTIVE) {
+            _idleStage.value = IdlePolicy.Stage.ACTIVE
+            applyCovered()
+        }
+    }
+
+    private fun updateIdle() {
+        val busy = _recordingMs.value != null || activeCaptures > 0 || _selfTimerLeft.value != null || _longExposing.value
+        val stage = IdlePolicy.stage(SystemClock.uptimeMillis() - lastActivityMs, busy)
+        controller.setRawRingIdle(stage >= IdlePolicy.Stage.RING_IDLE)
+        if (stage != _idleStage.value) {
+            Log.d(TAG, "idle: $stage")
+            _idleStage.value = stage
+            applyCovered()
+        }
     }
 
     private var info: CameraController.Info? = null
@@ -1155,6 +1207,14 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     /** From the activity's orientation sensor: [degrees] is the device's turn clockwise from portrait, 0..359, or null when flat. */
     fun onTilt(degrees: Int?) {
+        // The phone moving counts as use ([IdlePolicy]); flat on a table the angle is unknown, i.e. still.
+        if (degrees != null) {
+            val anchor = tiltAnchor
+            if (anchor == null || IdlePolicy.moved(anchor, degrees)) {
+                tiltAnchor = degrees
+                if (anchor != null) onUserActivity()
+            }
+        }
         if (degrees == null || !current.showLevel) {
             tiltFilter.reset()
             _tilt.value = null
@@ -1407,6 +1467,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     fun onResume() {
         resumed = true
         ShotSaver.onScreen = true
+        startIdleWatch()
         updateMotionSensors()
         // Location access taken away in the system settings: geotagging can't work, so it shows as off.
         if (_settings.value.geotag && !location.hasPermission()) {
@@ -1420,6 +1481,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     fun onPause() {
         resumed = false
         ShotSaver.onScreen = false
+        stopIdleWatch()
         clearQueuedShutter()
         ShotSaver.flushStreetPacing()
         cancelSelfTimer()
@@ -2965,6 +3027,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         /** Shown on switching to a lens without RAW (Settings › Cameras without RAW). */
         private const val NON_RAW_LENS_NOTE = "%s has no RAW: photos are developed from the phone's JPEG, lower quality than RAW"
         private const val SAVE_DELAY_MS = 500L
+        /** How often the idle stage is checked ([IdlePolicy]). */
+        private const val IDLE_TICK_MS = 1_000L
         /** How long a queued early shutter waits for the first AE frame after READY, and max age before expiring. */
         private const val EARLY_SHUTTER_FRAME_WAIT_MS = 350L
         private const val EARLY_SHUTTER_EXPIRY_MS = 1500L
