@@ -686,11 +686,18 @@ class ViewfinderRenderer(
         val source = rawFrames
         source?.take()?.let { next ->
             val started = System.nanoTime()
-            program.upload(next)
-            rawUploadNs += System.nanoTime() - started
-            rawUploads++
-            rawShown?.let(source::recycle)
-            rawShown = next
+            val uploaded = if (next.shared) uploadShared(program, source, next) else {
+                program.upload(next)
+                true
+            }
+            if (uploaded) {
+                rawUploadNs += System.nanoTime() - started
+                rawUploads++
+                rawShown?.let(source::recycle)
+                rawShown = next
+            } else {
+                source.recycle(next)
+            }
         }
         val shown = rawShown ?: return null
         if (!program.ready) return null
@@ -701,7 +708,7 @@ class ViewfinderRenderer(
                 Log.d(
                     "RawBoyViewfinder",
                     "raw viewfinder: ${shown.width}x${shown.height}, upload ${rawUploadNs / rawUploads / 1000} µs avg over " +
-                        "$rawUploads frames, copied ${source.copied}, dropped ${source.dropped}",
+                        "$rawUploads frames, copied ${source.copied}, shared ${source.shared}, dropped ${source.dropped}",
                 )
             }
             rawStatsAt = now
@@ -709,6 +716,23 @@ class ViewfinderRenderer(
             rawUploads = 0
         }
         return shown.timestampNs
+    }
+
+    /**
+     * Uploads a frame that stayed in the ZSL ring ([RawPreviewFrame.shared]): pinned for the upload only, so the
+     * ring's own copy is the viewfinder's too. False when the ring has let it go (drained by a shot, cleared, a new
+     * lens): the last frame stays on screen.
+     */
+    private fun uploadShared(program: RawLinearizeProgram, source: RawPreviewFrames, frame: RawPreviewFrame): Boolean {
+        val pinnedTs = LongArray(1)
+        val (ring, data) = source.ring.pin(frame.timestampNs, pinnedTs) ?: return false
+        try {
+            program.upload(frame, data, frame.width * 2)
+        } finally {
+            source.ring.unpin(ring)
+        }
+        frame.timestampNs = pinnedTs[0]
+        return true
     }
 
     private fun bindDevelopTextures(p: ShaderParams) {

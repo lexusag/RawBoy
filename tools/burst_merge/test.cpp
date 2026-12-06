@@ -1,5 +1,8 @@
 // Host test of engine/src/main/cpp/burst_merge.cpp on synthetic bursts: a continuous scene sampled with sub-pixel
 // hand shake, Poisson-Gaussian noise, a moving square and clipped highlights. Run: tools/burst_merge/run.sh
+#include <atomic>
+#include <chrono>
+#include <thread>
 #include "burst_merge.h"
 
 #include <algorithm>
@@ -285,6 +288,51 @@ int main() {
         check(ring.timestamps().size() == 1, "ring: copyFrame leaves ring intact");
         ring.clear();
         check(ring.timestamps().empty(), "ring: empty after clear");
+    }
+
+    // 8. Pinning (the raw viewfinder uploads a ring frame in place): pushes skip the pinned slot, drainTo / clear /
+    //    the destructor wait for unpin, and the pinned samples stay the frame's own meanwhile.
+    {
+        const int cap = 3;
+        std::vector<uint16_t> a(W * H, 100), b(W * H, 200);
+        auto ring = std::make_unique<rawboy::RawRingBuffer>(cap, W, H);
+        int64_t ts = 0;
+        check(ring->pin(0, &ts) == nullptr, "pin: nothing to pin in an empty ring");
+        ring->push(reinterpret_cast<const uint8_t*>(a.data()), W * 2, 1);
+        const uint16_t* p = ring->pin(0, &ts);
+        check(p != nullptr && ts == 1 && p[0] == 100, "pin: newest frame");
+        check(ring->pin(0, &ts) == nullptr, "pin: one pin at a time");
+        // Wrap the ring several times: slot 0 (pinned) must keep frame 1.
+        for (int i = 0; i < 3 * cap; ++i) ring->push(reinterpret_cast<const uint8_t*>(b.data()), W * 2, 10 + i);
+        check(p[0] == 100 && p[W * H - 1] == 100, "pin: pushes leave the pinned frame alone");
+        const auto held = ring->timestamps();
+        check(static_cast<int>(held.size()) == cap && held.front() == 1, "pin: the pinned frame stays in the ring");
+        std::atomic<bool> cleared{false};
+        std::thread clearer([&] {
+            ring->clear();
+            cleared = true;
+        });
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        check(!cleared.load() && p[0] == 100, "pin: clear waits for unpin");
+        ring->unpin();
+        clearer.join();
+        check(cleared.load() && ring->timestamps().empty(), "pin: clear runs after unpin");
+        ring->push(reinterpret_cast<const uint8_t*>(a.data()), W * 2, 50);
+        ring->push(reinterpret_cast<const uint8_t*>(b.data()), W * 2, 51);
+        p = ring->pin(50, &ts);
+        check(p != nullptr && ts == 50 && p[0] == 100, "pin: by timestamp");
+        // The viewfinder unpins through the handle it pinned with, while the camera thread destroys the ring.
+        rawboy::RawRingBuffer* held2 = ring.get();
+        std::atomic<bool> destroyed{false};
+        std::thread destroyer([&] {
+            ring.reset();
+            destroyed = true;
+        });
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        check(!destroyed.load() && p[0] == 100, "pin: destruction waits for unpin");
+        held2->unpin();
+        destroyer.join();
+        check(destroyed.load(), "pin: destroyed after unpin");
     }
 
     std::printf(failures ? "%d FAILED\n" : "all passed\n", failures);

@@ -588,9 +588,19 @@ void BurstMerger::denoiseUnderMerged(std::vector<uint16_t>& raw) {
 RawRingBuffer::RawRingBuffer(int capacity, int width, int height)
     : capacity_(std::max(1, capacity)), width_(width), height_(height), slots_(static_cast<size_t>(capacity_)) {}
 
+RawRingBuffer::~RawRingBuffer() {
+    std::unique_lock<std::mutex> lock(mutex_);
+    unpinned_.wait(lock, [this] { return pinned_ < 0; });
+}
+
 bool RawRingBuffer::push(const uint8_t* data, int rowStride, int64_t timestampNs) {
     if (!data || width_ < 2 || height_ < 2 || rowStride < width_ * 2) return false;
     std::lock_guard<std::mutex> lock(mutex_);
+    // The viewfinder is uploading the oldest frame: it stays, the next oldest is replaced.
+    if (writePos_ == pinned_) {
+        if (capacity_ < 2) return false;
+        writePos_ = (writePos_ + 1) % capacity_;
+    }
     Slot& slot = slots_[static_cast<size_t>(writePos_)];
     const size_t pixels = static_cast<size_t>(width_) * height_;
     if (slot.raw.size() != pixels) slot.raw.resize(pixels);
@@ -622,7 +632,8 @@ std::vector<int64_t> RawRingBuffer::timestamps() const {
 std::vector<int64_t> RawRingBuffer::drainTo(BurstMerger& merger, const std::vector<int64_t>& orderedTimestamps) {
     std::vector<std::pair<int64_t, std::vector<uint16_t>>> picked;
     {
-        std::lock_guard<std::mutex> lock(mutex_);
+        std::unique_lock<std::mutex> lock(mutex_);
+        unpinned_.wait(lock, [this] { return pinned_ < 0; });
         picked.reserve(orderedTimestamps.size());
         for (int64_t ts : orderedTimestamps) {
             for (auto& s : slots_) {
@@ -672,12 +683,40 @@ int64_t RawRingBuffer::copyFrame(int64_t timestampNs, uint8_t* dst, size_t dstBy
 }
 
 void RawRingBuffer::clear() {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::unique_lock<std::mutex> lock(mutex_);
+    unpinned_.wait(lock, [this] { return pinned_ < 0; });
     for (auto& s : slots_) {
         s.valid = false;
         std::vector<uint16_t>().swap(s.raw);
     }
     writePos_ = 0;
+}
+
+const uint16_t* RawRingBuffer::pin(int64_t timestampNs, int64_t* pinnedTs) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (pinned_ >= 0) return nullptr;
+    const size_t pixels = static_cast<size_t>(width_) * height_;
+    int chosen = -1;
+    for (int i = 0; i < capacity_; ++i) {
+        const Slot& s = slots_[static_cast<size_t>(i)];
+        if (!s.valid || s.raw.size() != pixels) continue;
+        if (timestampNs != 0 && s.timestampNs == timestampNs) {
+            chosen = i;
+            break;
+        }
+        if (chosen < 0 || s.seq > slots_[static_cast<size_t>(chosen)].seq) chosen = i;
+    }
+    if (chosen < 0) return nullptr;
+    pinned_ = chosen;
+    if (pinnedTs) *pinnedTs = slots_[static_cast<size_t>(chosen)].timestampNs;
+    return slots_[static_cast<size_t>(chosen)].raw.data();
+}
+
+void RawRingBuffer::unpin() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    pinned_ = -1;
+    // Notified under the lock: the destructor may be waiting, and must not free the variable before this returns.
+    unpinned_.notify_all();
 }
 
 }  // namespace rawboy

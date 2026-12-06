@@ -489,6 +489,13 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
     /** Uptime (ms) until which ring refilling is paused after Android memory pressure. Camera thread. */
     private var rawRingCooldownUntilMs = 0L
 
+    /** The phone has lain still with nobody touching it ([setRawRingIdle]): the ring is emptied and takes no frames. */
+    @Volatile
+    private var rawRingIdle = false
+
+    /** Streamed raw frames seen while the ring streams, for its cadence ([RING_STRIDE]). Camera thread. */
+    private var rawRingFrame = 0L
+
     /** Recent repeating-request results keyed by SENSOR_TIMESTAMP, paired with [rawRingHandle] on shutter press. Camera thread. */
     private val rawRingResults = LinkedHashMap<Long, CaptureResult>()
 
@@ -1225,10 +1232,31 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
         rawRingResults.clear()
     }
 
+    /**
+     * The phone lies still and nobody has touched it for a while ([idle]): the ZSL ring stops copying 25 MB frames and
+     * lets its frames go (they'd be stale for the next shot); it fills again on the next movement or touch. A shot
+     * taken before it has refilled falls back to a normal burst, as an empty ring always did.
+     */
+    fun setRawRingIdle(idle: Boolean) {
+        if (rawRingIdle == idle) return
+        rawRingIdle = idle
+        handler.post {
+            Log.d(TAG, "ZSL ring ${if (idle) "idle" else "filling"}")
+            if (idle) clearRawRingOnHandler()
+        }
+    }
+
+    /** Replaces the ring (another size or capacity, or none: [handle] 0), telling the raw viewfinder first. */
+    private fun replaceRawRing(handle: Long) {
+        rawFrames?.ring?.set(0L)
+        if (rawRingHandle != 0L) BurstNative.ringDestroy(rawRingHandle) // waits for a viewfinder upload in progress
+        rawRingHandle = handle
+        rawFrames?.ring?.set(handle)
+    }
+
     private fun destroyRawRingOnHandler() {
         if (rawRingHandle != 0L) {
-            BurstNative.ringDestroy(rawRingHandle)
-            rawRingHandle = 0L
+            replaceRawRing(0L)
             rawRingWidth = 0
             rawRingHeight = 0
             rawRingAllocatedCapacity = 0
@@ -1240,7 +1268,7 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
 
     /** Whether the ring buffer is currently allowed to accept new frames (not merging and not in a low-memory cooldown). Camera thread. */
     private fun rawRingAccepting(): Boolean =
-        !rawRingPaused && SystemClock.uptimeMillis() >= rawRingCooldownUntilMs
+        !rawRingPaused && !rawRingIdle && SystemClock.uptimeMillis() >= rawRingCooldownUntilMs
 
     /**
      * Wants a depth stream with each still: the camera's hardware depth ([DepthSource.SENSOR]) or the sensor's
@@ -1262,33 +1290,49 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
      */
     fun rawStreams(inf: Info): Boolean = rawViewfinderStreams(inf) || rawRingStreams(inf)
 
-    /** Copies one streamed raw frame to [rawFrames] and/or [rawRingHandle]; camera thread. */
+    /**
+     * Copies one streamed raw frame to [rawRingHandle] and/or [rawFrames]; camera thread. A frame the ring took isn't
+     * copied again for the raw viewfinder: it uploads the ring's copy ([RawPreviewFrames.offerShared]). The burst ring
+     * takes every [RING_STRIDE]th frame (15 fps); the viewfinder copies the ones in between, so with both on a frame
+     * is copied once instead of twice, and every other frame not at all into the ring.
+     */
     private fun offerRawFrame(inf: Info, img: Image) {
         if (img.format != ImageFormat.RAW_SENSOR) return
         val plane = img.planes[0]
+        var pushed = false
+        if (rawRingStreams(inf) && rawRingAccepting()) {
+            val cap = rawRingCapacity
+            // Street's single-frame ring keeps every frame: it picks the one nearest the shutter.
+            val stride = if (cap > STREET_RING_CAPACITY) RING_STRIDE else 1
+            if (rawRingFrame++ % stride == 0L) {
+                if (rawRingHandle == 0L || rawRingWidth != img.width || rawRingHeight != img.height || rawRingAllocatedCapacity != cap) {
+                    replaceRawRing(BurstNative.ringCreate(cap, img.width, img.height))
+                    rawRingWidth = img.width
+                    rawRingHeight = img.height
+                    rawRingAllocatedCapacity = cap
+                    rawRingResults.clear()
+                }
+                pushed = BurstNative.ringPush(rawRingHandle, plane.buffer, img.width, img.height, plane.rowStride, img.timestamp)
+            }
+        }
         if (rawViewfinderStreams(inf)) {
             val sink = rawFrames
             val levels = streamLevels
             val cfa = inf.characteristics.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT)
             val color = inf.cameraToSrgb
             if (sink != null && levels != null && cfa != null && color != null) {
-                sink.offer(
-                    plane.buffer, img.width, img.height, plane.rowStride, cfa, levels.black, levels.white, levels.neutral, color,
-                    platform.still.extraBlack, levels.shading, levels.shadingCols, levels.shadingRows, img.timestamp,
-                )
+                if (pushed) {
+                    sink.offerShared(
+                        img.width, img.height, cfa, levels.black, levels.white, levels.neutral, color,
+                        platform.still.extraBlack, levels.shading, levels.shadingCols, levels.shadingRows, img.timestamp,
+                    )
+                } else {
+                    sink.offer(
+                        plane.buffer, img.width, img.height, plane.rowStride, cfa, levels.black, levels.white, levels.neutral, color,
+                        platform.still.extraBlack, levels.shading, levels.shadingCols, levels.shadingRows, img.timestamp,
+                    )
+                }
             }
-        }
-        if (rawRingStreams(inf) && rawRingAccepting()) {
-            val cap = rawRingCapacity
-            if (rawRingHandle == 0L || rawRingWidth != img.width || rawRingHeight != img.height || rawRingAllocatedCapacity != cap) {
-                if (rawRingHandle != 0L) BurstNative.ringDestroy(rawRingHandle)
-                rawRingHandle = BurstNative.ringCreate(cap, img.width, img.height)
-                rawRingWidth = img.width
-                rawRingHeight = img.height
-                rawRingAllocatedCapacity = cap
-                rawRingResults.clear()
-            }
-            BurstNative.ringPush(rawRingHandle, plane.buffer, img.width, img.height, plane.rowStride, img.timestamp)
         }
     }
 
@@ -3361,6 +3405,11 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
         /** Continuous RAW ring buffer: capacity (8 for burst merge, 3 for lightweight Street single-frame ZSL). */
         const val RAW_RING_CAPACITY = 8
         const val STREET_RING_CAPACITY = 3
+        /**
+         * The ZSL burst ring takes every 2nd streamed frame (15 fps at the viewfinder's 30): half the 25 MB copies,
+         * and its 8 frames span ~0.5 s instead of ~0.25 s (more hand shake between frames, which the merge aligns).
+         */
+        const val RING_STRIDE = 2L
         private const val RAW_RING_RESULT_LIMIT = 16
         private const val RAW_RING_MIN_FRAMES = 2
         private const val RAW_RING_MAX_AGE_NS = 1_500_000_000L

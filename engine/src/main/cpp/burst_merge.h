@@ -170,6 +170,20 @@ public:
     /** Releases all held frame buffers immediately (e.g. on pause, lens switch, or memory pressure). */
     void clear();
 
+    /**
+     * Pins the frame tagged [timestampNs] (the newest when 0 or not held) so the raw viewfinder can upload it in place
+     * instead of keeping its own copy of every frame: until [unpin], [push] skips its slot and [drainTo], [clear] and
+     * the destructor wait. Returns its samples (width × height, packed rows) and its timestamp in [pinnedTs], or
+     * nullptr when nothing is held or a frame is already pinned. One pin at a time; keep it for one upload only.
+     */
+    const uint16_t* pin(int64_t timestampNs, int64_t* pinnedTs);
+
+    /** Ends [pin]. */
+    void unpin();
+
+    /** Waits for a pinned frame to be let go. */
+    ~RawRingBuffer();
+
     int width() const { return width_; }
     int height() const { return height_; }
     int capacity() const { return capacity_; }
@@ -184,8 +198,11 @@ private:
 
     const int capacity_, width_, height_;
     mutable std::mutex mutex_;
+    std::condition_variable unpinned_;
     std::vector<Slot> slots_;
     int writePos_ = 0;
+    /** The slot [pin] handed out, or -1. */
+    int pinned_ = -1;
     uint64_t nextSeq_ = 1;
 };
 
