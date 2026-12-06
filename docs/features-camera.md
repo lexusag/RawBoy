@@ -90,7 +90,8 @@ lenses, burst merge), iOS drives AVFoundation (**ProRAW at 12 MP by default**, o
 | Smaller photos (3000 px, light sharpening) | 1.3.0 | ✓ | ✓ | |
 | EXIF kept (shutter, aperture, ISO, focal length) | 1.2.0 | ✓ | ✓ | |
 | **HDR gain map** (Ultra HDR JPEG) | 1.10.1 | ✓ | — | Visible lift 1.15.11; scaled to the look's white 1.16.11; smoothed 1.5 EV curve + blur 2026-12-01 |
-| **Lossy JPEG XL DNG** re-save | 1.5.10 | ✓ | n/a | iOS keeps ProRAW |
+| **Lossy JPEG XL DNG** re-save | 1.5.10 | ✓ | n/a | iOS keeps ProRAW. **Compress while charging** (on by default, unreleased): the re-save waits for the charger |
+| **Battery savings**: stream stopped under Settings and the gallery, raw viewfinder sharing the ZSL ring's frame, ZSL burst ring at 15 fps, idle stages (ring off at 10 s, dim at 60 s, stream off and screen allowed to sleep at 90 s) | unreleased | ✓ | — | `docs/camera.md` › Battery |
 | Frames: Date stamp (Classic, Red LED, 3 orders) | 1.15.13; refined 1.15.14–1.15.15 | ✓ | ✓ | Pro and Auto got them in 1.16.12 |
 | **Random light leak** (one random procedural film leak on saved JPEGs; Frequency 1/5–5/5 in shuffled 5-photo sequences; Short-side sprockets) | unreleased (branch `claude/project-thread-lw6gpc`; Android before that) | ✓ | ✓ | Same generator (`FilmLeaks.randomForCamera`, types edge, blob, sprocket, rebate, flare, start). The DNG and the viewfinder don't get it. iOS ported 2026-11-22, not yet tried on a phone |
 | **B&W greys the random light leak** (`monoFx`) | unreleased | ✓ | ✓ | In B&W mode (also with Film on) the random light leak goes grey with the picture |
@@ -112,7 +113,8 @@ In order of how much it changes the photo: **burst merge** (iOS is single-frame 
 **HDR gain map** (Ultra HDR JPEG), **lock-screen and power-button launch**, **digital zoom up to 10×**, **selfie
 screen flash**, **self-timer and long exposure**, **lossy JXL DNG**, **full-resolution (remosaic) raw** (iOS follows the
 system 48 MP option, unchecked), **phone profiles and a separate Share device report** (iOS self-tunes instead, and its tuning zip holds the device report),
-**Pixel workarounds** (YUV matrix, tone curve, extra black, manual flash exposure: iOS uses the camera's own flash AE).
+**Pixel workarounds** (YUV matrix, tone curve, extra black, manual flash exposure: iOS uses the camera's own flash AE),
+**battery savings** (idle stages, stream stopped under Settings and the gallery).
 **Ukrainian translation and the language setting** (Android only: iOS needs its own String Catalog).
 **Easy mode** (Android prototype, 2026-11-22).
 **Street mode & fast start** (Android, 2026-11-26: power-button double-press launch, cached camera open, GL shader binary cache, frame-0 preview, Snap Focus, min shutter floor, 3-frame single-shot ZSL ring; iOS parity planned next).
