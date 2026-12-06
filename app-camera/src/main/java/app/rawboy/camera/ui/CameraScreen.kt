@@ -709,13 +709,35 @@ fun CameraScreen(
                         )
                     }
                     // A narrow column in the bottom right corner, beside the lens selector.
+                    // The AE/WB lock chip has the bottom right corner (above the lens selector when there is one);
+                    // the zoom column sits just above it.
+                    val lockChipShown = !easy && !street
+                    val lockChipBottom = if (lenses.size > 1 && !landscape) 84.dp else 16.dp
                     if (shown.showZoomControl && !stockTrayOpen) {
                         ZoomControl(
                             zoom = zoom,
                             onZoom = vm::setZoom,
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
-                                .padding(end = 8.dp, bottom = 16.dp + vfCoverBottom),
+                                .padding(
+                                    end = 8.dp,
+                                    bottom = (if (lockChipShown) lockChipBottom + 44.dp else 16.dp) + vfCoverBottom,
+                                ),
+                        )
+                    }
+                    if (lockChipShown) {
+                        val aeLocked by vm.exposureLocked.collectAsStateWithLifecycle()
+                        Text(
+                            if (aeLocked) tr("AE/WB LOCK  ✕") else tr("AE/WB LOCK"),
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                            color = if (aeLocked) Color.Black else Color.White,
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(end = 8.dp, bottom = lockChipBottom + vfCoverBottom)
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(if (aeLocked) Color(0xFFFFD54F) else Color(0x66000000))
+                                .clickable { vm.setExposureLock(!aeLocked) }
+                                .padding(horizontal = 16.dp, vertical = 8.dp),
                         )
                     }
                     // Above the lens selector, out of the way of the focus ring and the top badges.
@@ -752,20 +774,6 @@ fun CameraScreen(
                                     .padding(horizontal = 16.dp, vertical = 8.dp),
                             )
                         }
-                        if (!easy && !street) {
-                            val aeLocked by vm.exposureLocked.collectAsStateWithLifecycle()
-                            Text(
-                                if (aeLocked) tr("AE/WB LOCK  ✕") else tr("AE/WB LOCK"),
-                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                                color = if (aeLocked) Color.Black else Color.White,
-                                modifier = Modifier
-                                    .padding(top = if (focusPoint != null) 6.dp else 0.dp)
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .background(if (aeLocked) Color(0xFFFFD54F) else Color(0x66000000))
-                                    .clickable { vm.setExposureLock(!aeLocked) }
-                                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                            )
-                        }
                     }
                     if (shown.showGrid) GridOverlay(Modifier.matchParentSize())
                     if (shown.showLevel) LiveLevelOverlay(vm, Modifier.matchParentSize().turned(turns))
@@ -777,7 +785,7 @@ fun CameraScreen(
                                 .background(Color.Black.copy(alpha = blink.value)),
                         )
                     }
-                    // Top right; the lock chips stack at the top left.
+                    // Top right; the AF lock chip is at the top left.
                     if (shown.showHistogram) {
                         LiveHistogramOverlay(
                             vm,
