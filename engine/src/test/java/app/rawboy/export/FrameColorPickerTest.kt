@@ -34,6 +34,28 @@ class FrameColorPickerTest {
         assertTrue("complement of orange should lean blue/cyan: $led", led.third > led.first)
     }
 
+    private fun match(c: Triple<Float, Float, Float>) =
+        FrameColorPicker.pick(field(64, 48) { _, _ -> c }, 64, 48, match = true)
+
+    @Test fun matchingBlueStaysBlue() {
+        val led = match(Triple(0.15f, 0.35f, 0.9f)).also { assertNotNull(it) }!!
+        assertTrue("matching blue should lean blue: $led", led.third > led.first)
+    }
+
+    @Test fun matchingGreenStaysGreen() {
+        val led = match(Triple(0.2f, 0.7f, 0.2f)).also { assertNotNull(it) }!!
+        assertTrue("matching green should lean green: $led", led.second > led.first)
+    }
+
+    @Test fun matchingOrangeStaysWarm() {
+        val led = match(Triple(0.95f, 0.5f, 0.1f)).also { assertNotNull(it) }!!
+        assertTrue("matching orange should lean red/orange: $led", led.first > led.third)
+    }
+
+    @Test fun matchingGreyFallsBack() {
+        assertNull(match(Triple(0.5f, 0.5f, 0.5f)))
+    }
+
     @Test fun greyBlackWhiteFallBack() {
         assertNull(pick(Triple(0.5f, 0.5f, 0.5f)))
         assertNull(pick(Triple(0.02f, 0.02f, 0.02f)))

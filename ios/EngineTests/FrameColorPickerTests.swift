@@ -13,6 +13,19 @@ final class FrameColorPickerTests: XCTestCase {
         FrameColorPicker.pick(rgb: field(64, 48) { _, _ in c }, width: 64, height: 48)
     }
 
+    func testMatchingKeepsHue() {
+        func match(_ c: [Float]) -> [Float]? {
+            FrameColorPicker.pick(rgb: field(64, 48) { _, _ in c }, width: 64, height: 48, match: true)
+        }
+        let blue = match([0.15, 0.35, 0.9])!
+        XCTAssertGreaterThan(blue[2], blue[0])
+        let green = match([0.2, 0.7, 0.2])!
+        XCTAssertGreaterThan(green[1], green[0])
+        let orange = match([0.95, 0.5, 0.1])!
+        XCTAssertGreaterThan(orange[0], orange[2])
+        XCTAssertNil(match([0.5, 0.5, 0.5]))
+    }
+
     func testBlueGivesWarm() {
         let led = pick([0.15, 0.35, 0.9])
         XCTAssertNotNil(led)

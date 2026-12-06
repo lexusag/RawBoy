@@ -94,6 +94,7 @@ change to the viewfinder or to shutter-to-DNG time. Zero cost when the switch is
 2. Whole spectrum, not only the four LED colours.
 3. Colours may change from shot to shot (no roll lock).
 4. Date stamp stays as it is.
+5. (2026-12-06) Added a **Matching** option beside Complementary: the same pipeline with target hue = peak instead of peak + 180°. Setting `frameColorMatch` (iOS `camera.frameColorMatch`, export `frameColorMatch`), shown under Auto colour once it is on; `FrameColorPicker.pick(..., match)`, `Pentax645Info.matchColor`.
 
 ## Open questions
 

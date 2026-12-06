@@ -100,7 +100,7 @@ async function renderOutput(
   consume: Consume,
 ) {
   const pentax645 = pentax645Requested && pentax645Requested.autoColor && !pentax645Requested.ledOverride && !monochrome
-    ? { ...pentax645Requested, ledOverride: await autoLed(image, params) }
+    ? { ...pentax645Requested, ledOverride: await autoLed(image, params, pentax645Requested.matchColor === true) }
     : pentax645Requested;
   const w = params.lens.outputWidth;
   const h = params.lens.outputHeight;
@@ -148,7 +148,7 @@ async function renderOutput(
 const FRAME_COLOR_DIMENSION = 128;
 
 /** Auto frame colour: develops a 128 px copy with [params] and lets the picker choose (null: no clear colour). */
-async function autoLed(image: RawImage, params: ShaderParams): Promise<[number, number, number] | null> {
+async function autoLed(image: RawImage, params: ShaderParams, match: boolean): Promise<[number, number, number] | null> {
   try {
     const outW = params.lens.outputWidth;
     const outH = params.lens.outputHeight;
@@ -161,7 +161,7 @@ async function autoLed(image: RawImage, params: ShaderParams): Promise<[number, 
     const samples = developer.renderPreview(params, preview, w, h);
     const rgb = new Float32Array(w * h * 3);
     for (let i = 0; i < w * h; i++) for (let c = 0; c < 3; c++) rgb[i * 3 + c] = Math.min(65535, samples[i * 4 + c]) / 65535;
-    return pickFrameColor(rgb, w, h);
+    return pickFrameColor(rgb, w, h, match);
   } catch (e) {
     console.warn('auto frame colour failed', e);
     return null;

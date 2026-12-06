@@ -292,7 +292,7 @@ public final class Exporter {
                               _ consume: @escaping (Int, Int, UnsafeMutablePointer<UInt16>) throws -> Void) throws {
         var pentax645 = pentax645Requested
         if let info = pentax645Requested, info.autoColor, info.ledOverride == nil, !monochrome {
-            pentax645 = info.with(led: autoLed(image, params))
+            pentax645 = info.with(led: autoLed(image, params, match: info.matchColor))
         }
         let w = params.lens.outputWidth
         let h = params.lens.outputHeight
@@ -336,7 +336,7 @@ public final class Exporter {
     static let frameColorDimension = 128
 
     /// Auto frame colour: develops a 128 px copy with `params` and lets `FrameColorPicker` choose (nil: no clear colour).
-    private func autoLed(_ image: RawImage, _ params: ShaderParams) -> [Float]? {
+    private func autoLed(_ image: RawImage, _ params: ShaderParams, match: Bool) -> [Float]? {
         let outW = params.lens.outputWidth
         let outH = params.lens.outputHeight
         let scale = Double(Self.frameColorDimension) / Double(max(outW, outH))
@@ -358,7 +358,7 @@ public final class Exporter {
         for i in 0..<(w * h) {
             for c in 0..<3 { rgb[i * 3 + c] = Float(samples[i * 4 + c]) / 65535 }
         }
-        return FrameColorPicker.pick(rgb: rgb, width: w, height: h)
+        return FrameColorPicker.pick(rgb: rgb, width: w, height: h, match: match)
     }
 
     /**

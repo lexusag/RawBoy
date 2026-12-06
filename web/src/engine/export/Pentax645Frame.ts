@@ -83,6 +83,8 @@ export interface Pentax645Info {
   ledOverride?: [number, number, number] | null;
   /** Pick [ledOverride] from the developed picture at export time; ignored in B&W. */
   autoColor?: boolean;
+  /** With [autoColor]: the picture's own dominant hue instead of its complement. */
+  matchColor?: boolean;
   style?: FilmFrameStyle;
 }
 

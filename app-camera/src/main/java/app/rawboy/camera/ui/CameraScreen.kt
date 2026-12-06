@@ -2697,10 +2697,21 @@ private fun FramesSettingsContent(settings: CameraSettings, vm: CameraViewModel,
             )
             SettingSwitch(
                 title = "Auto colour",
-                subtitle = "Pick the imprint colour to complement each photo; Color above is used when the picture has no clear colour",
+                subtitle = "Pick the imprint colour from each photo's main colour; Color above is used when the picture has no clear colour",
                 checked = settings.frameColorAuto,
                 onChange = vm::setFrameColorAuto,
             )
+            if (settings.frameColorAuto) {
+                SettingChoice(
+                    title = "Auto colour is",
+                    subtitle = null,
+                    options = listOf(false, true),
+                    selected = settings.frameColorMatch,
+                    label = { if (it) "Matching" else "Complementary" },
+                    onSelect = vm::setFrameColorMatch,
+                    indent = true,
+                )
+            }
             SettingSwitch(
                 title = "Flip info upside down",
                 subtitle = "Rotate shoot info 180° like on real film",

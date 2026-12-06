@@ -416,7 +416,7 @@ class Exporter(private val context: Context) {
         consume: (y: Int, rows: Int, band: ShortArray) -> Unit,
     ) {
         val pentax645 = pentax645Requested?.let {
-            if (it.autoColor && it.ledOverride == null && !monochrome) it.copy(ledOverride = autoLed(image, params)) else it
+            if (it.autoColor && it.ledOverride == null && !monochrome) it.copy(ledOverride = autoLed(image, params, it.matchColor)) else it
         }
         val w = params.lens.outputWidth
         val h = params.lens.outputHeight
@@ -466,7 +466,7 @@ class Exporter(private val context: Context) {
     }
 
     /** Auto frame colour: develops a 128 px copy with [params] and lets [FrameColorPicker] choose (null: no clear colour). */
-    private fun autoLed(image: RawImage, params: ShaderParams): Triple<Float, Float, Float>? = try {
+    private fun autoLed(image: RawImage, params: ShaderParams, match: Boolean): Triple<Float, Float, Float>? = try {
         val outW = params.lens.outputWidth
         val outH = params.lens.outputHeight
         val scale = FRAME_COLOR_DIMENSION.toDouble() / maxOf(outW, outH)
@@ -487,7 +487,7 @@ class Exporter(private val context: Context) {
                 val s = out.asIntBuffer()
                 for (i in 0 until w * h) for (c in 0 until 3) rgb[i * 3 + c] = (s.get(i * 4 + c).coerceIn(0, 65535)) / 65535f
             }
-            FrameColorPicker.pick(rgb, w, h)
+            FrameColorPicker.pick(rgb, w, h, match)
         } finally {
             if (shared == null) developer.close()
         }

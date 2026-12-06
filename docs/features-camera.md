@@ -96,7 +96,7 @@ lenses, burst merge), iOS drives AVFoundation (**ProRAW at 12 MP by default**, o
 | **B&W greys the random light leak** (`monoFx`) | unreleased | ✓ | ✓ | In B&W mode (also with Film on) the random light leak goes grey with the picture |
 | Frames: Pentax 645 / Contax 645 rebate with shoot info | 1.15.16 | ✓ | ✓ | |
 | **Frames keep the photo's size** (Pentax / Contax 645 rebates cover its edges instead of extending it) | unreleased | ✓ | ✓ | 4:3 stays 4:3, 3:2 stays 3:2; the strips are as wide as before, drawn over the photo, which is not scaled |
-| **Auto frame colour** (Pentax / Contax 645 imprint in the complement of the photo's main colour; Settings › Frames › Auto colour, off by default) | unreleased | ✓ | ✓ | `FrameColorPicker` (Oklab hue histogram, any hue, Amber-family fallback for low colour), picked in the export from a 128 px develop with the shot's own look; Date stamp unchanged. Not tried on a phone yet |
+| **Auto frame colour** (Pentax / Contax 645 imprint in the complement of, or matching, the photo's main colour; Settings › Frames › Auto colour, off by default, then Complementary / Matching) | unreleased | ✓ | ✓ | `FrameColorPicker` (Oklab hue histogram, any hue, Amber-family fallback for low colour), picked in the export from a 128 px develop with the shot's own look; Date stamp unchanged. Not tried on a phone yet |
 | Remember camera & settings (off by default) | ≤1.1.1 | ✓ | ✓ | |
 | Reset settings to defaults | 1.16.11 | ✓ | ✓ | |
 | Settings regrouped, one line per setting | 1.15.0 | ✓ | ? | |
