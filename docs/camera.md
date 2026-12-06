@@ -124,7 +124,12 @@ shows them.
   preview** / **Pure RAW** live).
 - **Language** (Android, **Settings → Language → Interface language**): *Phone* (default) follows the phone's language, *English* and *Українська* (Ukrainian) override it, and the screen changes at once. The viewfinder, Settings, the help sheet, accessibility labels and messages are translated; look and film stock names, QR code contents and the device report stay as they are. Code: the text in the source stays English and goes through `tr("…")` (`i18n/Strings.kt`); `i18n/StringsUk.kt` maps each English string to Ukrainian, `%s` marking values; a string with no entry shows in English, so a new feature needs its Ukrainian line added there. Not on iOS yet.
 - **Settings:** JPEG quality; **Look strength** (0-100, how much of the look the photo gets; it used to be a slider under the look menu); **Keep raw (DNG)** (off by default: only the JPEG is saved; when on, saves **RAW only** into `Pictures/<Folder>/RAW` on Android / `Photos › RawBoy Camera RAW` on iOS, with **Also save JPEG** off by default to save a standalone JPEG alongside each DNG, and **Embedded preview** writing a developed JPEG preview into the DNG via the Adobe DNG SDK — **3000 px** at quality 85 by default, optional **12 MP** (4000 px cap) at quality 85, or **Pure RAW** with no embedded preview, bypassing decode and GPU develop when JPEG is off); **Lossy JPEG XL DNG** (Android, shown while the DNG
-  is kept; off by default: re-saves the DNG as a DNG 1.7.1 with lossy JPEG XL in the same pass as the embedded preview, preserving any `RBDP` depth trailer);
+  is kept; off by default: re-saves the DNG as a DNG 1.7.1 with lossy JPEG XL in the same pass as the embedded preview, preserving any `RBDP` depth trailer;
+  with **Compress while charging** (under it, on by default) the re-save waits until the phone is on a charger
+  (`DngCompressQueue` + `DngCompressJob`, a JobScheduler job needing charging and battery not low, kept over a restart):
+  the DNG is saved uncompressed with its preview at once and compressed later. The re-save, a second full demosaic plus
+  a JPEG XL encode, used to keep the phone awake in the pocket after every stop. When it runs at once it uses the little
+  cores only while the camera is on screen, the big ones otherwise, so it finishes sooner);
   lossy JPEG XL compression, visually lossless and about a quarter of the size; it stays uncompressed if that fails); **Smaller photos**
   (on by default: 3000 px on the long side, area-downscaled from the full-resolution develop, with the grain sized to
   the smaller photo and a light sharpening after the downscale; off saves full resolution, unsharpened); **50 MP / 48 MP**
@@ -422,3 +427,28 @@ Both are behind **Settings › Experimental features** (off by default); with it
 
 - **Timer** cycles Off, 2, 5 and 10 s. The shutter (or a volume key) then counts down over the viewfinder before taking the shot, so the phone can settle; pressing the shutter again cancels. It also applies to burst-merged and long-exposure shots, and is off in video mode.
 - **Long exposure** cycles Off, 5, 10, 30 and 60 s. The camera keeps the preview's exposure and white balance locked and shoots frames back to back for that long, folding each into one raw as it arrives (`long_exposure.h`; memory stays at one accumulator, about 48 MB at 12 MP, however long it runs). **Settings › Average** gives the mean of the frames (smooth water and clouds, less noise, like an ND filter); **Lighten** keeps the brightest value of every frame (light and star trails; the button shows an "L"). The shutter stops it early and keeps the frames taken so far. Each frame is exposed by hand, not by AE (which stops at 1/30 s): up to 0.5 s a frame, with the ISO lowered to match, and a dark scene lifted by up to 4 EV towards a normal brightness; Exposure raises or lowers the picture in the develop. The result is an ordinary raw, so it is developed with the chosen look and saved as DNG and JPEG like any shot. Frames are not aligned, so use a tripod. Not used with flash or at full sensor resolution (those shoot a single frame).
+
+## Battery (Android, 2026-12-06)
+
+What the camera stops doing when it isn't needed. Started by a sightseeing day on the Pixel 9 Pro (RawBoy Camera 25% of
+the battery: 25 min on screen, 43 min in the background, with raw viewfinder, ZSL burst and lossy DNG on).
+
+- **Lossy DNG while charging:** see Settings › Lossy JPEG XL DNG › Compress while charging above.
+- **Settings and the gallery stop the camera's stream** (`CameraController.holdPreview`): the viewfinder isn't drawn
+  under them, and now the sensor, the ISP and the raw copies stop too. The session stays open, so the viewfinder comes
+  back at once; the ZSL ring is emptied (its frames would be stale). Never in the middle of a capture or a recording.
+- **One RAW copy for the raw viewfinder and the ZSL ring:** a frame pushed into the ring is uploaded by the raw
+  viewfinder from the ring's own memory (`RawRingBuffer::pin`, `RawPreviewFrames.offerShared`, `RawRingShare`), not
+  copied a second time (25 MB a frame).
+- **ZSL burst ring at 15 fps** (`CameraController.RING_STRIDE`, every 2nd streamed frame; Street's 3-frame ring keeps
+  every frame): half its copies, and its 8 frames span ~0.5 s. The frames in between go to the raw viewfinder.
+- **Idle** (`IdlePolicy`): no touch, key or movement (the tilt changing by 3°) for 10 s empties the ZSL ring and stops
+  filling it; 60 s dims the screen to a quarter; 90 s stops the camera's stream (the viewfinder keeps its last frame)
+  and lets the screen turn off at the system's timeout. A touch, a key or picking the phone up brings it all back. Never
+  while recording, capturing, counting down the self-timer or in a long exposure. A shot right after the ring was
+  idle falls back to a normal burst, as an empty ring always did.
+- How to measure: `adb shell dumpsys batterystats --reset`, a session, then `adb shell dumpsys batterystats --charged
+  app.rawboy.camera` (wake lock `RawBoyCamera:save`, foreground service and camera time). Logcat `RawBoyCamera`:
+  `DNG rewrite ... onScreen=... in N ms`, `lossy DNG waits for the charger`, `DNG compress job: N compressed`, `preview
+  held (covered)`, `idle: ...`; `RawBoyViewfinder`: `raw viewfinder: ... copied N, shared N, dropped N`.
+

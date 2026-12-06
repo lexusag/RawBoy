@@ -435,6 +435,10 @@ internal object ShotSaver {
         activeViews.incrementAndGet()
     }
 
+    /** The camera is on screen (resumed): background work such as the DNG re-save keeps to the little cores. */
+    @Volatile
+    var onScreen = false
+
     fun detachView() {
         if (activeViews.decrementAndGet() <= 0 && _pending.value == 0) releaseGpuIfIdle()
     }
@@ -466,7 +470,7 @@ internal object ShotSaver {
                         try {
                             writeDepthToDng(app, shot.dng, focused)
                             if (shot.settings.lossyDng && shot.temporary == null) {
-                                rewriteDng(app, shot, lossyJxl = true, previewJpeg = null)
+                                finishDng(app, shot, lossyJxl = true, previewJpeg = null)
                             }
                         } finally {
                             shotDone(shot)
@@ -489,7 +493,7 @@ internal object ShotSaver {
                             if (shot.settings.lossyDng && shot.temporary == null) {
                                 compressExecutor.execute {
                                     try {
-                                        rewriteDng(app, shot, lossyJxl = true, previewJpeg = null)
+                                        finishDng(app, shot, lossyJxl = true, previewJpeg = null)
                                     } finally {
                                         shotDone(shot)
                                     }
@@ -503,7 +507,7 @@ internal object ShotSaver {
             } else if (shot.settings.lossyDng && shot.temporary == null) {
                 compressExecutor.execute {
                     try {
-                        rewriteDng(app, shot, lossyJxl = true, previewJpeg = null)
+                        finishDng(app, shot, lossyJxl = true, previewJpeg = null)
                     } finally {
                         shotDone(shot)
                     }
@@ -789,7 +793,7 @@ internal object ShotSaver {
                 _pending.update { it + 1 }
                 compressExecutor.execute {
                     try {
-                        rewriteDng(app, shot, lossyJxl = s.lossyDng, previewJpeg = previewBytes)
+                        finishDng(app, shot, lossyJxl = s.lossyDng, previewJpeg = previewBytes)
                     } finally {
                         if (shot.dngPending) publishDng(app, shot.dng)
                         val left = _pending.updateAndGet { (it - 1).coerceAtLeast(0) }
@@ -805,21 +809,72 @@ internal object ShotSaver {
     private fun ms(from: Long) = (System.nanoTime() - from) / 1_000_000
 
     /**
+     * The kept DNG's last step, on [compressExecutor]: embeds [previewJpeg] and, with [lossyJxl], re-saves it as lossy
+     * JPEG XL, unless *Compress while charging* is on and the phone isn't charging: then only the preview goes in now
+     * and the DNG waits in [DngCompressQueue] (with the preview, which the later re-save must write again).
+     */
+    private fun finishDng(app: Context, shot: Shot, lossyJxl: Boolean, previewJpeg: ByteArray?) {
+        if (lossyJxl && shot.settings.lossyDngWhenCharging && !DngCompressQueue.isCharging(app)) {
+            if (previewJpeg != null) rewriteDng(app, shot, lossyJxl = false, previewJpeg = previewJpeg)
+            DngCompressQueue.add(app, shot.dng, previewJpeg)
+            Log.d(TAG, "${shot.name}: lossy DNG waits for the charger")
+        } else {
+            rewriteDng(app, shot, lossyJxl, previewJpeg)
+        }
+    }
+
+    /**
      * Re-saves the kept DNG in place through the Adobe DNG SDK, optionally compressing to lossy JPEG XL and/or
      * embedding [previewJpeg]. Best effort: the original DNG stays if it fails. [compressExecutor].
      */
     private fun rewriteDng(app: Context, shot: Shot, lossyJxl: Boolean, previewJpeg: ByteArray?) {
-        val start = System.nanoTime()
         try {
-            val result = app.contentResolver.openFileDescriptor(shot.dng, "rw")?.use {
-                DngJxlNative.rewrite(it.fd, lossyJxl = lossyJxl, previewJpeg = previewJpeg)
-            }
-            Log.d(TAG, "${shot.name}: DNG rewrite (lossy=$lossyJxl, preview=${previewJpeg?.size ?: 0} B) $result in ${(System.nanoTime() - start) / 1_000_000} ms")
+            rewriteDngAt(app, shot.dng, shot.name, lossyJxl, previewJpeg)
         } catch (e: Throwable) {
             Log.w(TAG, "DNG rewrite ${shot.name}", e)
             if (lossyJxl) {
                 _errors.tryEmit("${shot.name}.dng stays uncompressed: ${e.message ?: e.javaClass.simpleName}")
             }
+        }
+    }
+
+    /**
+     * [DngJxlNative.rewrite] of [dng], on [compressExecutor]. Little cores only while the camera is on screen (the
+     * viewfinder and the next shots come first); otherwise normal priority, so the work finishes on the big cores and
+     * the phone can sleep sooner instead of holding [SaveService]'s wake lock for a slow little-core encode.
+     */
+    private fun rewriteDngAt(app: Context, dng: Uri, name: String, lossyJxl: Boolean, previewJpeg: ByteArray?) {
+        Process.setThreadPriority(if (onScreen) COMPRESS_THREAD_PRIORITY else DEVELOP_THREAD_PRIORITY)
+        val start = System.nanoTime()
+        val result = app.contentResolver.openFileDescriptor(dng, "rw")?.use {
+            DngJxlNative.rewrite(it.fd, lossyJxl = lossyJxl, previewJpeg = previewJpeg)
+        }
+        Log.d(TAG, "$name: DNG rewrite (lossy=$lossyJxl, preview=${previewJpeg?.size ?: 0} B, onScreen=$onScreen) $result in ${(System.nanoTime() - start) / 1_000_000} ms")
+    }
+
+    /**
+     * Works through [DngCompressQueue] on [compressExecutor] ([DngCompressJob], phone charging) until it is empty or
+     * [stop] is set; then [done] on the main thread with whether DNGs are still waiting. A DNG that can't be opened
+     * (deleted since) is dropped; one that fails is dropped too, staying uncompressed, so it can't block the queue.
+     */
+    fun compressQueued(app: Context, stop: java.util.concurrent.atomic.AtomicBoolean, done: (more: Boolean) -> Unit) {
+        compressExecutor.execute {
+            var compressed = 0
+            while (!stop.get()) {
+                val entry = DngCompressQueue.next(app) ?: break
+                try {
+                    rewriteDngAt(app, entry.uri, entry.uri.lastPathSegment ?: "DNG", lossyJxl = true, previewJpeg = entry.preview)
+                    compressed++
+                } catch (e: java.io.FileNotFoundException) {
+                    Log.d(TAG, "queued DNG ${entry.uri} is gone")
+                } catch (e: Throwable) {
+                    Log.w(TAG, "queued DNG ${entry.uri} stays uncompressed", e)
+                }
+                DngCompressQueue.remove(app, entry)
+            }
+            val more = DngCompressQueue.size(app) > 0
+            Log.d(TAG, "DNG compress job: $compressed compressed, more waiting: $more")
+            scope.launch { done(more) }
         }
     }
 

@@ -1,6 +1,7 @@
 package app.rawboy.gl
 
 import android.opengl.GLES30
+import app.rawboy.raw.BurstNative
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
@@ -52,6 +53,35 @@ class RawPreviewFrame internal constructor(
         internal set
     var timestampNs = 0L
         internal set
+    /** The samples stay in the ZSL ring ([RawRingShare]); [data] is empty and the upload pins the ring's frame. */
+    var shared = false
+        internal set
+}
+
+/**
+ * The ZSL ring's native handle as the raw viewfinder sees it ([RawPreviewFrames.offerShared]): a frame pushed into
+ * the ring is uploaded from there, so it isn't copied a second time for the viewfinder (25 MB a frame at 30 fps on
+ * the Pixel 9 Pro). The camera thread [set]s the handle (0 before it destroys the ring); [pin] runs under the same
+ * lock, so it never reaches a destroyed ring, and a pinned ring's destruction waits for [unpin].
+ */
+class RawRingShare {
+    private var handle = 0L
+
+    @Synchronized
+    fun set(ring: Long) {
+        handle = ring
+    }
+
+    /** Pins the frame tagged [timestampNs] (else the newest): the ring handle to [unpin] and the samples, or null. */
+    @Synchronized
+    internal fun pin(timestampNs: Long, pinnedTs: LongArray): Pair<Long, ByteBuffer>? {
+        val h = handle
+        if (h == 0L) return null
+        val data = BurstNative.ringPin(h, timestampNs, pinnedTs) ?: return null
+        return h to data.order(ByteOrder.nativeOrder())
+    }
+
+    internal fun unpin(ring: Long) = BurstNative.ringUnpin(ring)
 }
 
 /**
@@ -62,6 +92,13 @@ class RawPreviewFrame internal constructor(
  */
 class RawPreviewFrames(private val poolSize: Int = 3) {
     private val free = ArrayBlockingQueue<RawPreviewFrame>(poolSize)
+    /** Frames whose samples stay in the ZSL ring ([offerShared]): levels only, no buffer. */
+    private val sharedFree = ArrayBlockingQueue<RawPreviewFrame>(poolSize).apply {
+        repeat(poolSize) { offer(RawPreviewFrame(EMPTY).apply { shared = true }) }
+    }
+
+    /** The ZSL ring, when it streams too: frames pushed there are uploaded from it ([offerShared]). */
+    val ring = RawRingShare()
     private val latest = AtomicReference<RawPreviewFrame?>(null)
     private var capacity = 0
 
@@ -122,9 +159,62 @@ class RawPreviewFrames(private val poolSize: Int = 3) {
         if (src.remaining() > dst.remaining()) src.limit(src.position() + dst.remaining())
         dst.put(src)
         dst.rewind()
+        frame.rowStride = rowStride
+        describe(frame, width, height, cfa, black, white, neutral, colorRowMajor, extraBlack, shading, shadingCols, shadingRows, timestampNs)
+        copied++
+        latest.getAndSet(frame)?.let(::recycle)
+        onFrame?.invoke()
+    }
+
+    /**
+     * As [offer] for a frame the camera thread has just pushed into the ZSL ring ([ring]): no copy, the renderer pins
+     * and uploads the ring's frame tagged [timestampNs]. Camera thread.
+     */
+    @Synchronized
+    fun offerShared(
+        width: Int,
+        height: Int,
+        cfa: Int,
+        black: FloatArray,
+        white: Float,
+        neutral: FloatArray,
+        colorRowMajor: DoubleArray,
+        extraBlack: Float,
+        shading: FloatArray?,
+        shadingCols: Int,
+        shadingRows: Int,
+        timestampNs: Long,
+    ) {
+        if (paused) return
+        val frame = sharedFree.poll() ?: run { dropped++; return }
+        frame.rowStride = width * 2
+        describe(frame, width, height, cfa, black, white, neutral, colorRowMajor, extraBlack, shading, shadingCols, shadingRows, timestampNs)
+        shared++
+        latest.getAndSet(frame)?.let(::recycle)
+        onFrame?.invoke()
+    }
+
+    @Volatile
+    var shared = 0L
+        private set
+
+    private fun describe(
+        frame: RawPreviewFrame,
+        width: Int,
+        height: Int,
+        cfa: Int,
+        black: FloatArray,
+        white: Float,
+        neutral: FloatArray,
+        colorRowMajor: DoubleArray,
+        extraBlack: Float,
+        shading: FloatArray?,
+        shadingCols: Int,
+        shadingRows: Int,
+        timestampNs: Long,
+    ) {
         frame.width = width
         frame.height = height
-        frame.rowStride = rowStride
         frame.cfa = cfa
         black.copyInto(frame.black, endIndex = 4)
         frame.white = white
@@ -143,9 +233,6 @@ class RawPreviewFrames(private val poolSize: Int = 3) {
         frame.shadingCols = if (shading != null) shadingCols else 0
         frame.shadingRows = if (shading != null) shadingRows else 0
         frame.timestampNs = timestampNs
-        copied++
-        latest.getAndSet(frame)?.let(::recycle)
-        onFrame?.invoke()
     }
 
     /** The newest frame not yet taken, or null. GL thread; give it back with [recycle]. */
@@ -154,7 +241,7 @@ class RawPreviewFrames(private val poolSize: Int = 3) {
     /** Returns a frame to the pool (dropped if the pool has moved on to another size). */
     @Synchronized
     fun recycle(frame: RawPreviewFrame) {
-        if (frame.data.capacity() == capacity) free.offer(frame)
+        if (frame.shared) sharedFree.offer(frame) else if (frame.data.capacity() == capacity) free.offer(frame)
     }
 
     /** Forgets the frame waiting, e.g. when the lens changes. */
@@ -163,6 +250,8 @@ class RawPreviewFrames(private val poolSize: Int = 3) {
     }
 
     private companion object {
+        val EMPTY: ByteBuffer = ByteBuffer.allocateDirect(0)
+
         /** Linear sRGB → Rec.2020 primaries, row-major (the viewfinder's SRGB_TO_REC2020, transposed). */
         val SRGB_TO_REC2020_ROW_MAJOR = doubleArrayOf(
             0.6274040, 0.3292820, 0.0433136,
@@ -203,8 +292,11 @@ internal class RawLinearizeProgram {
     private var shadingUploaded: FloatArray? = null
     private val levels = FloatArray(4)
 
-    /** Uploads [frame]'s sensor data and shading map. GL thread. */
-    fun upload(frame: RawPreviewFrame) {
+    /**
+     * Uploads [frame]'s sensor data ([data], [rowStride] bytes a row: the frame's own, or the ZSL ring's pinned frame)
+     * and shading map. GL thread.
+     */
+    fun upload(frame: RawPreviewFrame, data: ByteBuffer = frame.data, rowStride: Int = frame.rowStride) {
         if (rawTexture == 0 || rawWidth != frame.width || rawHeight != frame.height) {
             if (rawTexture != 0) GLES30.glDeleteTextures(1, intArrayOf(rawTexture), 0)
             val ids = IntArray(1)
@@ -220,10 +312,10 @@ internal class RawLinearizeProgram {
         }
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, rawTexture)
         GLES30.glPixelStorei(GLES30.GL_UNPACK_ALIGNMENT, 2)
-        GLES30.glPixelStorei(GLES30.GL_UNPACK_ROW_LENGTH, frame.rowStride / 2)
-        frame.data.rewind()
+        GLES30.glPixelStorei(GLES30.GL_UNPACK_ROW_LENGTH, rowStride / 2)
+        data.rewind()
         GLES30.glTexSubImage2D(
-            GLES30.GL_TEXTURE_2D, 0, 0, 0, frame.width, frame.height, GLES30.GL_RED_INTEGER, GLES30.GL_UNSIGNED_SHORT, frame.data,
+            GLES30.GL_TEXTURE_2D, 0, 0, 0, frame.width, frame.height, GLES30.GL_RED_INTEGER, GLES30.GL_UNSIGNED_SHORT, data,
         )
         GLES30.glPixelStorei(GLES30.GL_UNPACK_ROW_LENGTH, 0)
         GLES30.glPixelStorei(GLES30.GL_UNPACK_ALIGNMENT, 4)

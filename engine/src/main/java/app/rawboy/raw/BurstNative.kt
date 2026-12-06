@@ -67,4 +67,13 @@ object BurstNative {
     @JvmStatic external fun ringClear(handle: Long)
 
     @JvmStatic external fun ringDestroy(handle: Long)
+
+    /**
+     * Pins the frame tagged [timestampNs] (the newest when 0 or gone) and returns its samples (packed rows, width × 2
+     * bytes each) as a direct buffer over the ring's own memory, its timestamp in [pinnedTs][0]; null when nothing is
+     * held. Until [ringUnpin], pushes skip it and drain, clear and destroy wait. For one GL upload at a time.
+     */
+    @JvmStatic external fun ringPin(handle: Long, timestampNs: Long, pinnedTs: LongArray): ByteBuffer?
+
+    @JvmStatic external fun ringUnpin(handle: Long)
 }

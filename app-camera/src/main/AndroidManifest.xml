@@ -15,6 +15,8 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Lossy DNGs waiting for the charger: their job (DngCompressJob) is kept over a restart. -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <uses-feature android:name="android.hardware.camera" android:required="true" />
     <!-- The location permissions would otherwise make GPS a required feature. -->
@@ -104,6 +106,12 @@
             android:name=".SaveService"
             android:exported="false"
             android:foregroundServiceType="shortService" />
+
+        <!-- Lossy JPEG XL re-saves of kept DNGs, run while the phone charges (DngCompressQueue). -->
+        <service
+            android:name=".DngCompressJob"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
 
         <!-- Keeps a stabilized copy rendering after the camera screen closes. -->
         <service

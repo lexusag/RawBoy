@@ -154,6 +154,7 @@ import androidx.compose.runtime.State
 import kotlinx.coroutines.coroutineScope
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.layout.onSizeChanged
@@ -308,6 +309,8 @@ fun CameraScreen(
     LaunchedEffect(videoMode) { if (videoMode && !vm.hasAudioPermission()) requestAudio() }
     // The volume keys don't shoot while a sheet or the gallery is open.
     LaunchedEffect(showSettings, showHelp, showGallery) { vm.settingsOpen = showSettings || showHelp || showGallery }
+    // The viewfinder isn't drawn under Settings or the gallery (Viewfinder's `paused`): stop the camera's stream too.
+    LaunchedEffect(showSettings, showGallery) { vm.setCovered(showSettings || showGallery) }
 
     // Shutter feedback: the viewfinder blinks dark, the shutter button dips, and a haptic tick.
     val blink = remember { Animatable(0f) }
@@ -1089,7 +1092,19 @@ fun CameraScreen(
         // Fully open at once (as Help's sheet): a half-open sheet on a tall or folded screen left the last settings
         // under the screen's edge, and the navigation bar is padded below, inside the scroll.
         ModalBottomSheet(onDismissRequest = { showSettings = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-            SettingsContent(settings, vm, recordingMs != null, requestLocation, shareDeviceReport, shareTuningData)
+            // The sheet is a window of its own: its touches don't pass the activity, so they report use here.
+            Box(
+                Modifier.pointerInput(Unit) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            awaitPointerEvent(PointerEventPass.Initial)
+                            vm.onUserActivity()
+                        }
+                    }
+                },
+            ) {
+                SettingsContent(settings, vm, recordingMs != null, requestLocation, shareDeviceReport, shareTuningData)
+            }
         }
     }
 
@@ -2170,6 +2185,15 @@ private fun SettingsContent(settings: CameraSettings, vm: CameraViewModel, recor
                     onChange = vm::setLossyDng,
                     indent = true,
                 )
+                if (settings.lossyDng) {
+                    SettingSwitch(
+                        title = "Compress while charging",
+                        subtitle = "Saves battery: DNGs stay full size until the phone charges",
+                        checked = settings.lossyDngWhenCharging,
+                        onChange = vm::setLossyDngWhenCharging,
+                        indent = true,
+                    )
+                }
             }
             SettingSwitch(
                 title = "HDR gain map",

@@ -548,6 +548,27 @@ JNIEXPORT void JNICALL Java_app_rawboy_raw_BurstNative_ringDestroy(JNIEnv*, jcla
     delete ringOf(handle);
 }
 
+JNIEXPORT jobject JNICALL Java_app_rawboy_raw_BurstNative_ringPin(JNIEnv* env, jclass, jlong handle, jlong timestampNs,
+                                                                  jlongArray pinnedTs) {
+    auto* ring = ringOf(handle);
+    if (!ring) return nullptr;
+    int64_t ts = 0;
+    const uint16_t* data = ring->pin(static_cast<int64_t>(timestampNs), &ts);
+    if (!data) return nullptr;
+    if (pinnedTs && env->GetArrayLength(pinnedTs) > 0) {
+        const jlong value = static_cast<jlong>(ts);
+        env->SetLongArrayRegion(pinnedTs, 0, 1, &value);
+    }
+    const jlong bytes = static_cast<jlong>(ring->width()) * ring->height() * static_cast<jlong>(sizeof(uint16_t));
+    jobject buffer = env->NewDirectByteBuffer(const_cast<uint16_t*>(data), bytes);
+    if (!buffer) ring->unpin();
+    return buffer;
+}
+
+JNIEXPORT void JNICALL Java_app_rawboy_raw_BurstNative_ringUnpin(JNIEnv*, jclass, jlong handle) {
+    if (auto* ring = ringOf(handle)) ring->unpin();
+}
+
 }  // extern "C"
 
 // ---- Long exposure stack (RawBoy Camera; LongExposureNative.kt) ----

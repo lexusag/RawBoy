@@ -66,6 +66,11 @@ data class CameraSettings(
     val rawPreview: RawPreview = RawPreview.P3000,
     /** Save the kept raw as a lossy JPEG XL DNG (a fraction of the size) instead of an uncompressed one. */
     val lossyDng: Boolean = false,
+    /**
+     * With [lossyDng]: the lossy re-save waits until the phone charges ([DngCompressQueue]); the DNG stays uncompressed
+     * until then. On by default: the re-save kept the phone busy in the pocket after every shot.
+     */
+    val lossyDngWhenCharging: Boolean = true,
     /** Save photos at [SMALL_LONG_SIDE] px on the long side instead of full size. */
     val smallExport: Boolean = true,
     /**
@@ -563,6 +568,7 @@ object CameraSettingsStore {
             rawWithJpeg = p.getBoolean("rawWithJpeg", d.rawWithJpeg),
             rawPreview = runCatching { RawPreview.valueOf(p.getString("rawPreview", null)!!) }.getOrDefault(d.rawPreview),
             lossyDng = p.getBoolean("lossyDng", d.lossyDng),
+            lossyDngWhenCharging = p.getBoolean("lossyDngWhenCharging", d.lossyDngWhenCharging),
             smallExport = p.getBoolean("smallExport", d.smallExport),
             maxRes = p.getBoolean("maxRes", d.maxRes),
             nonRawLenses = p.getBoolean("nonRawLenses", d.nonRawLenses),
@@ -711,6 +717,7 @@ object CameraSettingsStore {
             .putBoolean("rawWithJpeg", s.rawWithJpeg)
             .putString("rawPreview", s.rawPreview.name)
             .putBoolean("lossyDng", s.lossyDng)
+            .putBoolean("lossyDngWhenCharging", s.lossyDngWhenCharging)
             .putBoolean("smallExport", s.smallExport)
             .putBoolean("maxRes", s.maxRes)
             .putBoolean("nonRawLenses", s.nonRawLenses)

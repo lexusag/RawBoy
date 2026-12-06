@@ -22,6 +22,7 @@ import android.provider.MediaStore
 import android.provider.Settings
 import android.util.Log
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.OrientationEventListener
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -37,6 +38,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import app.rawboy.camera.qr.QrPayload
 import app.rawboy.camera.ui.CameraScreen
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
 class CameraActivity : ComponentActivity() {
@@ -114,14 +116,25 @@ class CameraActivity : ComponentActivity() {
             }
         }
         lifecycleScope.launch {
-            viewModel.dimScreen.collect { dim ->
-                val attrs = window.attributes
-                attrs.screenBrightness = if (dim) 0.25f else WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
-                window.attributes = attrs
+            // Dimmed for a long recording (ThermalLadder) or after a minute unused (IdlePolicy).
+            combine(viewModel.dimScreen, viewModel.idleStage) { dim, idle -> dim || idle >= IdlePolicy.Stage.DIM }
+                .collect { dim ->
+                    val attrs = window.attributes
+                    attrs.screenBrightness = if (dim) 0.25f else WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                    window.attributes = attrs
+                }
+        }
+        lifecycleScope.launch {
+            // The screen stays on while the camera is used; unused (IdlePolicy.SLEEP) the system's timeout applies.
+            viewModel.idleStage.collect { idle ->
+                if (idle == IdlePolicy.Stage.SLEEP) {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                } else {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                }
             }
         }
         enableEdgeToEdge()
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         setContent {
             MaterialTheme(colorScheme = CameraColors) {
                 CameraScreen(
@@ -376,6 +389,17 @@ class CameraActivity : ComponentActivity() {
             return true // consumed: no volume panel
         }
         return super.onKeyDown(keyCode, event)
+    }
+
+    /** Any touch or key is use of the camera ([IdlePolicy]). */
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        viewModel.onUserActivity()
+        return super.dispatchTouchEvent(ev)
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        viewModel.onUserActivity()
+        return super.dispatchKeyEvent(event)
     }
 
     override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean =
