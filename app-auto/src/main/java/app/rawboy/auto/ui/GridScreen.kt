@@ -51,6 +51,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
@@ -108,6 +109,23 @@ fun GridScreen(vm: AutoViewModel, snackbar: SnackbarHostState, pickPhotos: () ->
     var exportSheet by remember { mutableStateOf<Set<String>?>(null) }
     val exportableSelected = photos.count { it.analysis != null && it.id in selection }
 
+    var confirmingClear by remember { mutableStateOf(false) }
+    if (confirmingClear && photos.isNotEmpty()) {
+        AlertDialog(
+            onDismissRequest = { confirmingClear = false },
+            title = { Text(if (photos.size == 1) "Remove the photo from the batch?" else "Remove all ${photos.size} photos from the batch?") },
+            text = { Text("They only leave the batch: the files and any exported photos stay where they are.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmingClear = false
+                    selection = emptySet()
+                    vm.clearBatch()
+                }) { Text(if (photos.size == 1) "Remove 1 photo" else "Remove ${photos.size} photos") }
+            },
+            dismissButton = { TextButton(onClick = { confirmingClear = false }) { Text("Cancel") } },
+        )
+    }
+
     Scaffold(
         topBar = {
             if (selecting) {
@@ -159,6 +177,9 @@ fun GridScreen(vm: AutoViewModel, snackbar: SnackbarHostState, pickPhotos: () ->
                     title = { Text("RawBoy Auto") },
                     actions = {
                         TextButton(onClick = pickPhotos, enabled = !exporting) { Text("Add") }
+                        if (photos.isNotEmpty()) {
+                            TextButton(onClick = { confirmingClear = true }, enabled = !exporting) { Text("Clear batch") }
+                        }
                         Button(onClick = { exportSheet = emptySet() }, enabled = !exporting && exportable > 0) {
                             Text(if (exportable > 1) "Export all ($exportable)" else "Export")
                         }
