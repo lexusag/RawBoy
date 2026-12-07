@@ -27,3 +27,4 @@ button:disabled { opacity:.45; }
 .viewerBody canvas { margin:auto; max-width:none; max-height:none; flex:none; }
 .viewer.fit .viewerBody { overflow:hidden; }
 .viewer.fit .viewerBody canvas { max-width:100%; max-height:100%; flex:0 1 auto; object-fit:contain; }
+[hidden] { display:none !important; }

@@ -28,7 +28,16 @@ data class TakeSummary(
     val hasAudio: Boolean,
     val avgWriteMBps: Double,
     val audioSource: String,
-)
+    /** Set for a take on the external drive: [dir], [rbrawFile] and [wavFile] are then placeholders, never opened. */
+    val ssd: SsdTake? = null,
+    /** Highest phone (battery) temperature during the take, °C; NaN when not measured. */
+    val maxTemperatureC: Float = Float.NaN,
+) {
+    val onSsd: Boolean get() = ssd != null
+
+    /** Unique among phone and drive takes (a take copied to the phone keeps its id). */
+    val key: String get() = if (ssd != null) "ssd:$id" else id
+}
 
 /**
  * Manages take folders, `take.json` metadata manifests, and free-space queries.
@@ -47,21 +56,40 @@ class TakeStore(private val context: Context) {
     val externalTakesRoot: File?
         get() = context.getExternalFilesDir("takes")?.apply { mkdirs() }
 
-    fun createTakeDir(): File {
+    /**
+     * Side files (WAV, manifest, motion data) of a take being recorded to the external drive. Written here at
+     * full speed, then copied next to the `.rbraw` on the drive when the take stops; never listed as takes.
+     */
+    val ssdStagingRoot: File
+        get() = File(context.filesDir, "ssd-staging").apply { mkdirs() }
+
+    fun createTakeDir(root: File = takesRoot, name: String? = null): File {
+        if (name != null) return File(root, name).apply { deleteRecursively(); mkdirs() }
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-        var dir = File(takesRoot, "VID_$stamp")
+        var dir = File(root, "VID_$stamp")
         var suffix = 1
         while (dir.exists()) {
-            dir = File(takesRoot, "VID_${stamp}_$suffix")
+            dir = File(root, "VID_${stamp}_$suffix")
             suffix++
         }
         dir.mkdirs()
         return dir
     }
 
+    /** Folder for a take copied from the drive (its own name, or a suffix if the phone has one). */
+    fun copyTargetDir(name: String): File {
+        var dir = File(takesRoot, name)
+        var suffix = 1
+        while (dir.exists()) {
+            dir = File(takesRoot, "${name}_$suffix")
+            suffix++
+        }
+        return dir
+    }
+
     fun availableBytes(): Long = runCatching { StatFs(takesRoot.absolutePath).availableBytes }.getOrDefault(0L)
 
-    fun writeManifest(summary: TakeSummary) {
+    fun writeManifest(summary: TakeSummary, into: File = summary.dir) {
         val json = JSONObject().apply {
             put("id", summary.id)
             put("createdMs", summary.createdMs)
@@ -78,8 +106,9 @@ class TakeStore(private val context: Context) {
             put("hasAudio", summary.hasAudio)
             put("avgWriteMBps", summary.avgWriteMBps)
             put("audioSource", summary.audioSource)
+            if (!summary.maxTemperatureC.isNaN()) put("maxTemperatureC", summary.maxTemperatureC.toDouble())
         }
-        File(summary.dir, "take.json").writeText(json.toString(2))
+        File(into, "take.json").writeText(json.toString(2))
     }
 
     fun listTakes(): List<TakeSummary> {
@@ -112,6 +141,7 @@ class TakeStore(private val context: Context) {
                         hasAudio = wav != null && j.optBoolean("hasAudio", true),
                         avgWriteMBps = j.optDouble("avgWriteMBps", 0.0),
                         audioSource = j.optString("audioSource", ""),
+                        maxTemperatureC = j.optDouble("maxTemperatureC", Double.NaN).toFloat(),
                     )
                 }.getOrNull()
             } else {
@@ -139,5 +169,5 @@ class TakeStore(private val context: Context) {
         }.sortedByDescending { it.createdMs }
     }
 
-    fun deleteTake(summary: TakeSummary): Boolean = summary.dir.deleteRecursively()
+    fun deleteTake(summary: TakeSummary): Boolean = summary.ssd == null && summary.dir.deleteRecursively()
 }

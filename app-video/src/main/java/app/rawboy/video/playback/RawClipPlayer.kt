@@ -19,6 +19,7 @@ import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.InputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Locale
@@ -35,6 +36,10 @@ class RawClipPlayer(
     val rawFrames: RawPreviewFrames,
     private val onProgress: (frameIndex: Int, meta: RbrawFrameMeta?) -> Unit,
     private val onPlayingChanged: (Boolean) -> Unit,
+    /** For a take on the external drive: opens a detached read-only descriptor on its `.rbraw` (else the file). */
+    private val openReaderFd: (() -> Int)? = null,
+    /** For a take on the external drive: opens its WAV (else [TakeSummary.wavFile]). */
+    private val openWav: (() -> InputStream?)? = null,
 ) {
     val header: RbrawHeader
     val frameCount: Int
@@ -63,7 +68,12 @@ class RawClipPlayer(
         val floats = FloatArray(66)
         val longs = LongArray(2)
         val strings = Array(2) { "" }
-        readerHandle = RawVideoNative.readerOpen(take.rbrawFile.absolutePath, ints, floats, longs, strings)
+        readerHandle = if (openReaderFd != null) {
+            val fd = openReaderFd.invoke()
+            if (fd >= 0) RawVideoNative.readerOpenFd(fd, ints, floats, longs, strings) else 0L
+        } else {
+            RawVideoNative.readerOpen(take.rbrawFile.absolutePath, ints, floats, longs, strings)
+        }
         require(readerHandle != 0L) { "Cannot open ${take.rbrawFile.name}" }
         header = RbrawHeader.fromNative(ints, floats, longs, strings)
         frameCount = header.frameCount
@@ -115,10 +125,11 @@ class RawClipPlayer(
             (startFrame * 1_000_000L) / header.targetFpsNum.coerceAtLeast(1)
         }
 
-        val wav = take.wavFile?.takeIf { it.exists() && it.length() > 44 }
+        val wav: (() -> InputStream?)? = openWav
+            ?: take.wavFile?.takeIf { it.exists() && it.length() > 44 }?.let { f -> { FileInputStream(f) } }
         val wallStartNs = SystemClock.elapsedRealtimeNanos()
 
-        if (wav != null) {
+        if (wav != null && take.hasAudio) {
             audioThread = Thread({
                 playSyncedAudio(wav, startVideoOffsetUs)
             }, "RawBoyVideo-playAudio").also { it.start() }
@@ -275,7 +286,7 @@ class RawClipPlayer(
         )
     }
 
-    private fun playSyncedAudio(wavFile: File, startVideoOffsetUs: Long) {
+    private fun playSyncedAudio(openStream: () -> InputStream?, startVideoOffsetUs: Long) {
         val sr = header.audioSampleRate.coerceAtLeast(8000)
         val ch = header.audioChannels.coerceIn(1, 2)
         val chMask = if (ch == 2) AudioFormat.CHANNEL_OUT_STEREO else AudioFormat.CHANNEL_OUT_MONO
@@ -322,7 +333,7 @@ class RawClipPlayer(
                 }
             }
 
-            FileInputStream(wavFile).use { fis ->
+            (openStream() ?: return).use { fis ->
                 var skipBytes = 44L + if (audioStartSamples > 0L) audioStartSamples * frameBytes else 0L
                 while (skipBytes > 0L) {
                     val s = fis.skip(skipBytes)

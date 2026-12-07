@@ -65,6 +65,16 @@ class VideoActivity : ComponentActivity() {
         }
     }
 
+    /** System folder picker for the external drive (SSD): the only way Android lets an app write to a USB drive. */
+    private val ssdFolderLauncher = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        vm.onSsdFolderChosen(uri)
+    }
+
+    private fun chooseSsdFolder() {
+        runCatching { ssdFolderLauncher.launch(null) }
+            .onFailure { Toast.makeText(this, "No folder picker on this phone", Toast.LENGTH_LONG).show() }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -117,15 +127,28 @@ class VideoActivity : ComponentActivity() {
                             onEvCompensation = vm::setEvCompensation,
                             onToggleOis = vm::toggleOis,
                             onFocusAt = vm::focusAt,
+                            onLockAt = vm::lockAt,
+                            onToggleLockOnRecord = vm::toggleLockOnRecord,
                             onSelectLook = vm::selectLook,
                             onMonitorExposure = vm::setMonitorExposure,
                             onRecordClick = { vm.toggleRecording(hasAudio) },
                             onOpenClips = vm::openClips,
                             onOpenDiagnostics = vm::openDiagnostics,
+                            onToggleFrameRate = vm::toggleFrameRate,
+                            onToggleRecordTarget = {
+                                if (vm.needsSsdFolder()) chooseSsdFolder() else vm.toggleRecordTarget()
+                            },
                         )
                         AppScreen.CLIPS -> ClipsScreen(
                             takes = state.takes,
-                            availableBytes = state.availableBytes,
+                            ssdTakes = state.ssdTakes,
+                            ssdLabel = state.ssdLabel,
+                            ssdConnected = state.ssdConnected,
+                            ssdFreeBytes = state.ssdFreeBytes,
+                            availableBytes = if (state.recordToSsd) {
+                                // Phone space, not the drive's: the header shows both.
+                                state.phoneFreeBytes
+                            } else state.availableBytes,
                             exportStatus = state.exportStatus,
                             onBack = vm::backToCapture,
                             onPlay = vm::openPlayer,
@@ -137,6 +160,8 @@ class VideoActivity : ComponentActivity() {
                                 }
                             },
                             onDelete = vm::deleteTake,
+                            onCopyToPhone = vm::copySsdTakeToPhone,
+                            onChooseSsd = ::chooseSsdFolder,
                         )
                         AppScreen.PLAYER -> PlayerScreen(
                             state = state,
@@ -180,6 +205,12 @@ class VideoActivity : ComponentActivity() {
                             benchmarkMBps = state.benchmarkMBps,
                             fuseBenchmarkMBps = state.fuseBenchmarkMBps,
                             onRunBenchmark = vm::runStorageBenchmark,
+                            ssdLabel = state.ssdLabel,
+                            ssdConnected = state.ssdConnected,
+                            ssdBenchmarkRunning = state.ssdBenchmarkRunning,
+                            ssdBenchmarkText = state.ssdBenchmarkText,
+                            onRunSsdBenchmark = vm::runSsdBenchmark,
+                            onChooseSsd = ::chooseSsdFolder,
                             onShare = {
                                 vm.shareDiagnosticsIntent()?.let { intent ->
                                     startActivity(android.content.Intent.createChooser(intent, "Share Diagnostics"))

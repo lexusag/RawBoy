@@ -473,7 +473,7 @@ Gradle modules: `:engine` (Android library, namespace `app.rawboy.engine`; Kotli
   MediaPipe, protobuf and Flogger are required (`engine/consumer-rules.pro`, applied to both apps). **Test release builds on the
   emulator** (sign a copy with the debug key) — R8 has broken things that debug builds didn't show.
 - CI (`.github/workflows/ci.yml`, one required check `pr-check`): jobs run by path (`changes`); C++ changes also get an
-  NDK build of `:engine` with the 16 KB alignment check (`android-native`) and the WASM lite build (`wasm`), workflow
+  NDK build of `:engine` and of RawBoy Video's `librawboyvideo.so` (+ `tools/rbraw/run_tests.sh`) with the 16 KB alignment check (`android-native`) and the WASM lite build (`wasm`), workflow
   changes get actionlint. Actions are pinned to commit SHAs (Dependabot updates them): pin new ones the same way. CI
   gets the DNG SDK only through `tools/ci/fetch-dng-sdk.sh` (SHA-256 checked; the `DNG_SDK_URL` repo variable names
   a mirror tried before Adobe).

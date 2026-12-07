@@ -36,6 +36,11 @@ import java.util.Locale
 @Composable
 fun ClipsScreen(
     takes: List<TakeSummary>,
+    ssdTakes: List<TakeSummary>,
+    /** The drive folder ("T7/RawBoy"), or null before one is chosen. */
+    ssdLabel: String?,
+    ssdConnected: Boolean,
+    ssdFreeBytes: Long,
     availableBytes: Long,
     exportStatus: String?,
     onBack: () -> Unit,
@@ -44,6 +49,8 @@ fun ClipsScreen(
     onExportRaw: (TakeSummary) -> Unit,
     onShare: (TakeSummary) -> Unit,
     onDelete: (TakeSummary) -> Unit,
+    onCopyToPhone: (TakeSummary) -> Unit,
+    onChooseSsd: () -> Unit,
 ) {
     val busy = exportStatus != null
 
@@ -67,7 +74,7 @@ fun ClipsScreen(
                 ) {
                     CompactChip(label = "← Camera", selected = false, enabled = !busy, onClick = onBack)
                     Text(
-                        text = "RAW Takes (${takes.size})",
+                        text = "RAW Takes (${takes.size + ssdTakes.size})",
                         color = VideoColors.PaperWhite,
                         fontSize = 17.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -80,6 +87,15 @@ fun ClipsScreen(
                     fontSize = 12.sp,
                 )
             }
+            HorizontalDivider(color = VideoColors.Hairline, thickness = 1.dp)
+
+            SsdBar(
+                label = ssdLabel,
+                connected = ssdConnected,
+                freeBytes = ssdFreeBytes,
+                enabled = !busy,
+                onChoose = onChooseSsd,
+            )
             HorizontalDivider(color = VideoColors.Hairline, thickness = 1.dp)
 
             if (exportStatus != null) {
@@ -100,13 +116,14 @@ fun ClipsScreen(
                 HorizontalDivider(color = VideoColors.Hairline, thickness = 1.dp)
             }
 
-            if (takes.isEmpty()) {
+            val all = ssdTakes + takes
+            if (all.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text("No RAW takes yet", color = VideoColors.PaperWhite, fontSize = 16.sp, fontWeight = FontWeight.Medium)
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            "Shoot a 24 fps RAW clip to inspect and export it here.",
+                            "Shoot a RAW clip to inspect and export it here.",
                             color = VideoColors.AshMuted,
                             fontSize = 13.sp,
                         )
@@ -119,7 +136,7 @@ fun ClipsScreen(
                         .padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    items(takes, key = { it.id }) { take ->
+                    items(all, key = { it.key }) { take ->
                         TakeCard(
                             take = take,
                             enabled = !busy,
@@ -128,6 +145,7 @@ fun ClipsScreen(
                             onExportRaw = { onExportRaw(take) },
                             onShare = { onShare(take) },
                             onDelete = { onDelete(take) },
+                            onCopyToPhone = { onCopyToPhone(take) },
                         )
                     }
                 }
@@ -145,6 +163,7 @@ private fun TakeCard(
     onExportRaw: () -> Unit,
     onShare: () -> Unit,
     onDelete: () -> Unit,
+    onCopyToPhone: () -> Unit,
 ) {
     val sizeMb = take.totalBytes / (1024.0 * 1024.0)
     val dropColor = if (take.droppedFrames > 0) VideoColors.WarningRed else VideoColors.HealthyGreen
@@ -165,7 +184,7 @@ private fun TakeCard(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = take.id,
+                text = if (take.onSsd) "SSD · ${take.id}" else take.id,
                 color = VideoColors.PaperWhite,
                 fontFamily = FontFamily.Monospace,
                 fontSize = 14.sp,
@@ -203,6 +222,14 @@ private fun TakeCard(
                 fontFamily = FontFamily.Monospace,
                 fontSize = 12.sp,
             )
+            if (!take.maxTemperatureC.isNaN()) {
+                Text(
+                    text = String.format(Locale.US, "max %.0f°C", take.maxTemperatureC),
+                    color = VideoColors.AshMuted,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 12.sp,
+                )
+            }
             if (take.avgWriteMBps > 1.0) {
                 Text(
                     text = String.format(Locale.US, "%.0f MB/s", take.avgWriteMBps),
@@ -220,10 +247,48 @@ private fun TakeCard(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             CompactChip(label = "Play", selected = true, enabled = enabled, onClick = onPlay)
-            CompactChip(label = "MP4", selected = false, enabled = enabled, onClick = onExportMp4)
-            CompactChip(label = "Downloads", selected = false, enabled = enabled, onClick = onExportRaw)
-            CompactChip(label = "Share", selected = false, enabled = enabled, onClick = onShare)
+            if (take.onSsd) {
+                // Exports run on phone takes; on a computer the web page exports straight from the drive.
+                CompactChip(label = "Copy to phone", selected = false, enabled = enabled, onClick = onCopyToPhone)
+            } else {
+                CompactChip(label = "MP4", selected = false, enabled = enabled, onClick = onExportMp4)
+                CompactChip(label = "Downloads", selected = false, enabled = enabled, onClick = onExportRaw)
+                CompactChip(label = "Share", selected = false, enabled = enabled, onClick = onShare)
+            }
             CompactChip(label = "Delete", selected = false, enabled = enabled, onClick = onDelete)
         }
+    }
+}
+
+/** Which drive folder takes go to, its free space, and the button to pick another. */
+@Composable
+private fun SsdBar(
+    label: String?,
+    connected: Boolean,
+    freeBytes: Long,
+    enabled: Boolean,
+    onChoose: () -> Unit,
+) {
+    val text = when {
+        label == null -> "External SSD: none chosen. Plug in an exFAT drive and choose a folder on it."
+        !connected -> "SSD $label: not plugged in"
+        freeBytes >= 0 -> String.format(Locale.US, "SSD %s · %.1f GB free", label, freeBytes / (1024.0 * 1024.0 * 1024.0))
+        else -> "SSD $label"
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(VideoColors.GraphiteSurface)
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = text,
+            color = if (label != null && !connected) VideoColors.SafelightAmber else VideoColors.AshMuted,
+            fontSize = 12.sp,
+            modifier = Modifier.weight(1f),
+        )
+        CompactChip(label = if (label == null) "Choose SSD…" else "Change", selected = false, enabled = enabled, onClick = onChoose)
     }
 }

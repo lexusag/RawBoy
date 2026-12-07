@@ -3,6 +3,8 @@
 
 #include <cstring>
 #include <fcntl.h>
+#include <sys/vfs.h>
+#include <unistd.h>
 #include <jni.h>
 #include <string>
 
@@ -40,17 +42,14 @@ void writeStatsArrays(JNIEnv* env, const rbraw::WriterStats& s, jlongArray outLo
 
 extern "C" {
 
-JNIEXPORT jlong JNICALL Java_app_rawboy_video_raw_RawVideoNative_writerOpen(
-    JNIEnv* env, jclass, jstring jPath, jintArray jInts, jfloatArray jFloats, jstring jModel, jstring jLens,
-    jint ringCapacity, jint packThreads) {
-    if (!jPath || !jInts || !jFloats) return 0;
-    if (env->GetArrayLength(jInts) < 18 || env->GetArrayLength(jFloats) < 66) return 0;
-
-    const char* pathUtf = env->GetStringUTFChars(jPath, nullptr);
-    if (!pathUtf) return 0;
-    const int fd = ::open(pathUtf, O_CREAT | O_TRUNC | O_RDWR, 0644);
-    env->ReleaseStringUTFChars(jPath, pathUtf);
+// Builds the header from the Java arrays and starts a writer on `fd` (owned from here on, closed on failure).
+static jlong openWriterOnFd(JNIEnv* env, int fd, jintArray jInts, jfloatArray jFloats, jstring jModel, jstring jLens,
+                            jint ringCapacity, jint packThreads) {
     if (fd < 0) return 0;
+    if (!jInts || !jFloats || env->GetArrayLength(jInts) < 18 || env->GetArrayLength(jFloats) < 66) {
+        ::close(fd);
+        return 0;
+    }
 
     jint ints[18];
     env->GetIntArrayRegion(jInts, 0, 18, ints);
@@ -101,6 +100,25 @@ JNIEXPORT jlong JNICALL Java_app_rawboy_video_raw_RawVideoNative_writerOpen(
         return 0;
     }
     return reinterpret_cast<jlong>(writer);
+}
+
+JNIEXPORT jlong JNICALL Java_app_rawboy_video_raw_RawVideoNative_writerOpen(
+    JNIEnv* env, jclass, jstring jPath, jintArray jInts, jfloatArray jFloats, jstring jModel, jstring jLens,
+    jint ringCapacity, jint packThreads) {
+    if (!jPath) return 0;
+    const char* pathUtf = env->GetStringUTFChars(jPath, nullptr);
+    if (!pathUtf) return 0;
+    const int fd = ::open(pathUtf, O_CREAT | O_TRUNC | O_RDWR, 0644);
+    env->ReleaseStringUTFChars(jPath, pathUtf);
+    return openWriterOnFd(env, fd, jInts, jFloats, jModel, jLens, ringCapacity, packThreads);
+}
+
+// `fd`: a detached, seekable read-write descriptor (an external drive's file opened through the Storage Access
+// Framework). The writer owns it from here on.
+JNIEXPORT jlong JNICALL Java_app_rawboy_video_raw_RawVideoNative_writerOpenFd(
+    JNIEnv* env, jclass, jint fd, jintArray jInts, jfloatArray jFloats, jstring jModel, jstring jLens,
+    jint ringCapacity, jint packThreads) {
+    return openWriterOnFd(env, fd, jInts, jFloats, jModel, jLens, ringCapacity, packThreads);
 }
 
 JNIEXPORT jboolean JNICALL Java_app_rawboy_video_raw_RawVideoNative_writerSubmit(
@@ -181,25 +199,15 @@ JNIEXPORT void JNICALL Java_app_rawboy_video_raw_RawVideoNative_writerDestroy(JN
     }
 }
 
-JNIEXPORT jlong JNICALL Java_app_rawboy_video_raw_RawVideoNative_readerOpen(
-    JNIEnv* env, jclass, jstring jPath, jintArray outInts, jfloatArray outFloats, jlongArray outLongs,
-    jobjectArray outStrings) {
-    if (!jPath || !outInts || !outFloats || !outLongs || !outStrings) return 0;
-    if (env->GetArrayLength(outInts) < 20 || env->GetArrayLength(outFloats) < 66 || env->GetArrayLength(outLongs) < 2 ||
+// Fills the Java arrays from an open reader and returns it as a handle (deletes it and returns 0 on bad arrays).
+static jlong publishReader(JNIEnv* env, rbraw::RawVideoReader* reader, jintArray outInts, jfloatArray outFloats,
+                           jlongArray outLongs, jobjectArray outStrings) {
+    if (!outInts || !outFloats || !outLongs || !outStrings || env->GetArrayLength(outInts) < 20 ||
+        env->GetArrayLength(outFloats) < 66 || env->GetArrayLength(outLongs) < 2 ||
         env->GetArrayLength(outStrings) < 2) {
-        return 0;
-    }
-
-    const char* pathUtf = env->GetStringUTFChars(jPath, nullptr);
-    if (!pathUtf) return 0;
-    auto* reader = new rbraw::RawVideoReader();
-    const bool ok = reader->openPath(pathUtf);
-    env->ReleaseStringUTFChars(jPath, pathUtf);
-    if (!ok) {
         delete reader;
         return 0;
     }
-
     const rbraw::RbrawFileHeader& h = reader->header();
     jint ints[20] = {
         static_cast<jint>(h.sensorWidth),
@@ -249,6 +257,36 @@ JNIEXPORT jlong JNICALL Java_app_rawboy_video_raw_RawVideoNative_readerOpen(
     env->SetObjectArrayElement(outStrings, 1, env->NewStringUTF(lensBuf));
 
     return reinterpret_cast<jlong>(reader);
+}
+
+JNIEXPORT jlong JNICALL Java_app_rawboy_video_raw_RawVideoNative_readerOpen(
+    JNIEnv* env, jclass, jstring jPath, jintArray outInts, jfloatArray outFloats, jlongArray outLongs,
+    jobjectArray outStrings) {
+    if (!jPath) return 0;
+    const char* pathUtf = env->GetStringUTFChars(jPath, nullptr);
+    if (!pathUtf) return 0;
+    auto* reader = new rbraw::RawVideoReader();
+    const bool ok = reader->openPath(pathUtf);
+    env->ReleaseStringUTFChars(jPath, pathUtf);
+    if (!ok) {
+        delete reader;
+        return 0;
+    }
+    return publishReader(env, reader, outInts, outFloats, outLongs, outStrings);
+}
+
+// `fd`: a detached read-only descriptor (an external drive's take through the Storage Access Framework), owned by
+// the reader from here on.
+JNIEXPORT jlong JNICALL Java_app_rawboy_video_raw_RawVideoNative_readerOpenFd(
+    JNIEnv* env, jclass, jint fd, jintArray outInts, jfloatArray outFloats, jlongArray outLongs,
+    jobjectArray outStrings) {
+    if (fd < 0) return 0;
+    auto* reader = new rbraw::RawVideoReader();
+    if (!reader->openFd(fd)) {
+        delete reader;
+        return 0;
+    }
+    return publishReader(env, reader, outInts, outFloats, outLongs, outStrings);
 }
 
 JNIEXPORT jlong JNICALL Java_app_rawboy_video_raw_RawVideoNative_readerFrameTimestamp(JNIEnv*, jclass, jlong handle,
@@ -330,6 +368,24 @@ JNIEXPORT jdouble JNICALL Java_app_rawboy_video_raw_RawVideoNative_benchmarkWrit
     const double mbps = rbraw::RawVideoReader::benchmarkSequentialWrite(pathUtf, static_cast<uint32_t>(sizeMb), err);
     env->ReleaseStringUTFChars(jPath, pathUtf);
     return mbps;
+}
+
+// Sequential write benchmark on an open, writable `fd` (closed here); the caller deletes the file.
+JNIEXPORT jdouble JNICALL Java_app_rawboy_video_raw_RawVideoNative_benchmarkWriteFd(JNIEnv*, jclass, jint fd,
+                                                                                    jint sizeMb) {
+    if (fd < 0 || sizeMb <= 0) {
+        if (fd >= 0) ::close(fd);
+        return -1.0;
+    }
+    std::string err;
+    return rbraw::RawVideoReader::benchmarkSequentialWriteFd(fd, static_cast<uint32_t>(sizeMb), err);
+}
+
+// The file system's magic number (statfs f_type) of the file behind `fd`, or 0 if unknown. Not owned.
+JNIEXPORT jlong JNICALL Java_app_rawboy_video_raw_RawVideoNative_fileSystemType(JNIEnv*, jclass, jint fd) {
+    struct statfs st {};
+    if (fd < 0 || ::fstatfs(fd, &st) != 0) return 0;
+    return static_cast<jlong>(static_cast<uint64_t>(st.f_type) & 0xffffffffULL);
 }
 
 }  // extern "C"

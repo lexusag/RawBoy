@@ -104,4 +104,35 @@ class RbrawMathTest {
         assertEquals(0, wScope % 8)
         assertEquals(1920, hScope)
     }
+
+    @Test
+    fun shutterAnglesFollowTheFrameRate() {
+        val p = RbrawFormat.ShutterPreset.ANGLE_180
+        assertEquals(20_833_333L, p.exposureNs(24))
+        assertEquals(16_666_667L, p.exposureNs(30))
+        assertEquals("180° · 1/48", p.label(24))
+        assertEquals("180° · 1/60", p.label(30))
+        assertEquals("1/250", RbrawFormat.ShutterPreset.S_1_250.label(30))
+        assertEquals(4_000_000L, RbrawFormat.ShutterPreset.S_1_250.exposureNs(30))
+        assertEquals(null, RbrawFormat.ShutterPreset.AUTO.exposureNs(24))
+        assertEquals(33_333_333L, RbrawFormat.FrameRate.FPS_30.frameDurationNs)
+        assertEquals(41_666_667L, RbrawFormat.FrameRate.FPS_24.frameDurationNs)
+    }
+
+    @Test
+    fun fpsRangesAndSupport() {
+        val pixel = listOf(15 to 30, 24 to 24, 30 to 30, 7 to 30)
+        assertEquals(24 to 24, RbrawFormat.pickFpsRange(pixel, 24))
+        assertEquals(30 to 30, RbrawFormat.pickFpsRange(pixel, 30))
+        assertEquals(15 to 30, RbrawFormat.pickFpsRange(listOf(15 to 30), 24))
+        assertEquals(null, RbrawFormat.pickFpsRange(listOf(15 to 24), 30))
+        // A raw mode whose minimum frame duration is 1/24 s can't do 30.
+        assertTrue(RbrawFormat.supportsFps(pixel, 33_333_333L, 30))
+        assertTrue(!RbrawFormat.supportsFps(pixel, 41_666_667L, 30))
+        // 30 fps writes 25% more than 24.
+        val crop = RbrawFormat.computeCrop(4080, 3072, RbrawFormat.CropPreset.UHD_4K_16_9)
+        val r = RbrawFormat.estimatedMBps(crop, 30, RawVideoNative.PIXEL_LOSSLESS10) /
+            RbrawFormat.estimatedMBps(crop, 24, RawVideoNative.PIXEL_LOSSLESS10)
+        assertTrue("30/24 rate ratio $r", r in 1.24..1.26)
+    }
 }

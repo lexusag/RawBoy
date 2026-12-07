@@ -47,7 +47,7 @@ import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 /**
- * Pixel 9 Pro–focused Camera2 controller for 24 fps RAW_SENSOR streaming & recording.
+ * Pixel 9 Pro–focused Camera2 controller for 24 / 30 fps RAW_SENSOR streaming & recording.
  *
  * Opens a RAW-only repeating session (`maxImages = 10`, automatic fallback to adding a SurfaceTexture
  * preview target if a device rejects RAW-only), locks 24 fps via `[24, 24]` AE range and/or explicit
@@ -100,6 +100,7 @@ class RawVideoCameraController(
     data class ExposureControl(
         val shutterPreset: RbrawFormat.ShutterPreset = RbrawFormat.ShutterPreset.AUTO,
         val manualIso: Int? = null,
+        /** Auto exposure (CONTROL_AE_LOCK) and white balance (CONTROL_AWB_LOCK) held; in manual exposure only the white balance. */
         val aeLocked: Boolean = false,
         val evCompensation: Float = 0f,
         val oisEnabled: Boolean = true,
@@ -224,6 +225,9 @@ class RawVideoCameraController(
     // Focus point (normalised sensor coords, null = continuous centre)
     private var focusRegion: MeteringRectangle? = null
 
+    // Exposure point: auto exposure meters this region (the tapped spot) instead of the whole frame. Null = whole frame.
+    private var meteringRegion: MeteringRectangle? = null
+
     fun setSurfaceTexture(st: SurfaceTexture) {
         handler.post {
             fallbackSurfaceTexture = st
@@ -270,12 +274,31 @@ class RawVideoCameraController(
             activeLens = lens
             fallbackTried = false
             focusRegion = null
+            meteringRegion = null
             if (started) {
                 closeSessionAndDevice()
                 openCamera(lens)
             }
         }
     }
+
+    /** Recording rate (24 or 30 fps); used for the next take and the live stream. */
+    @Volatile
+    var frameRate: RbrawFormat.FrameRate = RbrawFormat.FrameRate.FPS_24
+        private set
+
+    /** Switches the stream and the next take to [rate] (ignored while a take records). */
+    fun setFrameRate(rate: RbrawFormat.FrameRate) {
+        handler.post {
+            if (writerHandle != 0L || frameRate == rate) return@post
+            frameRate = rate
+            if (started) applyRepeatingRequest()
+        }
+    }
+
+    /** Whether [lens] streams raw at [rate]. */
+    fun supports(lens: RawLens, rate: RbrawFormat.FrameRate): Boolean =
+        RbrawFormat.supportsFps(lens.aeFpsRanges.map { it.lower to it.upper }, lens.minFrameDurationNs, rate.fps)
 
     fun setCropPreset(preset: RbrawFormat.CropPreset) {
         cropPreset = preset
@@ -327,6 +350,18 @@ class RawVideoCameraController(
             val right = (cx + halfW).coerceIn(left + 2, activeArray.right)
             val bottom = (cy + halfH).coerceIn(top + 2, activeArray.bottom)
             focusRegion = MeteringRectangle(left, top, right - left, bottom - top, MeteringRectangle.METERING_WEIGHT_MAX)
+            // Expose for the same spot, over a wider box (16% of the frame, as RawBoy Camera's spot metering) so a
+            // small highlight or shadow in it doesn't swing the exposure.
+            val mHalfW = (activeArray.width() * 0.08f).roundToInt()
+            val mHalfH = (activeArray.height() * 0.08f).roundToInt()
+            val mLeft = (cx - mHalfW).coerceIn(activeArray.left, activeArray.right - 2)
+            val mTop = (cy - mHalfH).coerceIn(activeArray.top, activeArray.bottom - 2)
+            meteringRegion = MeteringRectangle(
+                mLeft, mTop,
+                (cx + mHalfW).coerceIn(mLeft + 2, activeArray.right) - mLeft,
+                (cy + mHalfH).coerceIn(mTop + 2, activeArray.bottom) - mTop,
+                MeteringRectangle.METERING_WEIGHT_MAX,
+            )
             triggerSingleFocus()
         }
     }
@@ -334,37 +369,59 @@ class RawVideoCameraController(
     fun clearFocusLock() {
         handler.post {
             focusRegion = null
+            meteringRegion = null
             applyRepeatingRequest()
         }
     }
 
-    /** Starts native `.rbraw` recording into [rbrawFile]. Returns header if armed, or null on failure. */
+    /**
+     * Starts native `.rbraw` recording into [rbrawFile], or into [rbrawFd] when given (a detached descriptor on the
+     * external drive, owned by the writer from here on; [rbrawFile] then only names the folder for `take.motion`).
+     * Returns header if armed, or null on failure.
+     */
     fun startRecording(
         rbrawFile: File,
         audioSampleRate: Int,
         audioChannels: Int,
         pixelFormat: Int = RawVideoNative.PIXEL_LOSSLESS10,
         deviceDegrees: Int = 0,
+        rbrawFd: Int = -1,
     ): RbrawHeader? {
         val resultRef = AtomicReference<RbrawHeader?>(null)
         val latch = CountDownLatch(1)
         handler.post {
             try {
-                val lens = activeLens ?: return@post
-                if (writerHandle != 0L) return@post
+                val lens = activeLens
+                if (lens == null || writerHandle != 0L) {
+                    // The writer never took the drive's descriptor: close it here.
+                    if (rbrawFd >= 0) runCatching { android.os.ParcelFileDescriptor.adoptFd(rbrawFd).close() }
+                    return@post
+                }
 
                 val crop = RbrawFormat.computeCrop(lens.rawSize.width, lens.rawSize.height, cropPreset)
                 val ringCap = recommendedRingCapacity(crop, pixelFormat)
                 val hdr = buildHeader(lens, crop, audioSampleRate, audioChannels, pixelFormat, deviceDegrees)
-                val handle = RawVideoNative.writerOpen(
-                    path = rbrawFile.absolutePath,
-                    headerInts = hdr.toIntArray(),
-                    headerFloats = hdr.toFloatArray(),
-                    cameraModel = hdr.cameraModel,
-                    lensLabel = hdr.lensLabel,
-                    ringCapacity = ringCap,
-                    packThreads = 4,
-                )
+                val handle = if (rbrawFd >= 0) {
+                    RawVideoNative.writerOpenFd(
+                        fd = rbrawFd,
+                        headerInts = hdr.toIntArray(),
+                        headerFloats = hdr.toFloatArray(),
+                        cameraModel = hdr.cameraModel,
+                        lensLabel = hdr.lensLabel,
+                        ringCapacity = ringCap,
+                        packThreads = 4,
+                    )
+                } else {
+                    RawVideoNative.writerOpen(
+                        path = rbrawFile.absolutePath,
+                        headerInts = hdr.toIntArray(),
+                        headerFloats = hdr.toFloatArray(),
+                        cameraModel = hdr.cameraModel,
+                        lensLabel = hdr.lensLabel,
+                        ringCapacity = ringCap,
+                        packThreads = 4,
+                    )
+                }
                 if (handle == 0L) {
                     onError?.invoke("Failed to open .rbraw writer at ${rbrawFile.name}")
                     return@post
@@ -444,11 +501,11 @@ class RawVideoCameraController(
         val durationSec = if (f0Ts > 0L && fLastTs > f0Ts) {
             (fLastTs - f0Ts) / 1_000_000_000.0
         } else {
-            stats.framesWritten / RbrawFormat.TARGET_FPS.toDouble()
+            stats.framesWritten / hdr.targetFpsNum.coerceAtLeast(1).toDouble()
         }
         val actualFps = if (durationSec > 0.05 && stats.framesWritten > 1) {
             (stats.framesWritten - 1) / durationSec
-        } else RbrawFormat.TARGET_FPS.toDouble()
+        } else hdr.targetFpsNum.toDouble()
 
         return RecordingOutcome(
             stats = stats,
@@ -623,9 +680,10 @@ class RawVideoCameraController(
         }
 
         val ctrl = exposureControl
-        val best24 = pick24FpsRange(lens.aeFpsRanges)
+        val rate = frameRate
+        val fpsRange = pickFpsRange(lens.aeFpsRanges, rate.fps)
         builder.set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO)
-        builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, best24)
+        builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, fpsRange)
         builder.set(CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE, CameraMetadata.STATISTICS_LENS_SHADING_MAP_MODE_ON)
         builder.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF)
         if (lens.hasOis) {
@@ -650,20 +708,25 @@ class RawVideoCameraController(
             builder.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
         }
 
-        val isManual = ctrl.shutterPreset.exposureNs != null || ctrl.manualIso != null
+        val isManual = ctrl.shutterPreset.isManual || ctrl.manualIso != null
         if (isManual) {
             builder.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF)
-            val expNs = (ctrl.shutterPreset.exposureNs ?: latestMeta?.exposureTimeNs ?: 20_833_333L)
-                .coerceIn(lens.exposureRangeNs.lower, minOf(lens.exposureRangeNs.upper, 41_000_000L))
+            val defaultNs = RbrawFormat.ShutterPreset.ANGLE_180.exposureNs(rate.fps)!!
+            val expNs = (ctrl.shutterPreset.exposureNs(rate.fps) ?: latestMeta?.exposureTimeNs ?: defaultNs)
+                .coerceIn(lens.exposureRangeNs.lower, minOf(lens.exposureRangeNs.upper, rate.maxExposureNs))
             val iso = (ctrl.manualIso ?: latestMeta?.iso ?: 100)
                 .coerceIn(lens.isoRange.lower, lens.isoRange.upper)
-            builder.set(CaptureRequest.SENSOR_FRAME_DURATION, RbrawFormat.FRAME_DURATION_24_NS)
+            builder.set(CaptureRequest.SENSOR_FRAME_DURATION, rate.frameDurationNs)
             builder.set(CaptureRequest.SENSOR_EXPOSURE_TIME, expNs)
             builder.set(CaptureRequest.SENSOR_SENSITIVITY, iso)
             builder.set(CaptureRequest.CONTROL_POST_RAW_SENSITIVITY_BOOST, 100)
         } else {
             builder.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_ON)
             builder.set(CaptureRequest.CONTROL_AE_LOCK, ctrl.aeLocked)
+            val mr = meteringRegion
+            if (mr != null && (lens.characteristics.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AE) ?: 0) > 0) {
+                builder.set(CaptureRequest.CONTROL_AE_REGIONS, arrayOf(mr))
+            }
             val step = lens.characteristics.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP)?.toFloat() ?: (1f / 6f)
             val range = lens.characteristics.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE)
             if (range != null && step > 0f) {
@@ -671,6 +734,9 @@ class RawVideoCameraController(
                 builder.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, steps)
             }
         }
+        // The lock holds white balance too, in manual exposure as well: every frame's as-shot neutral is what the
+        // develop balances with, so a drifting AWB would shift the colour mid-take.
+        builder.set(CaptureRequest.CONTROL_AWB_LOCK, ctrl.aeLocked)
         return builder
     }
 
@@ -813,7 +879,7 @@ class RawVideoCameraController(
                         postRawBoost = boost,
                         focusDistance = focus,
                         aeLocked = ctrl.aeLocked,
-                        manualExposure = ctrl.shutterPreset.exposureNs != null || ctrl.manualIso != null,
+                        manualExposure = ctrl.shutterPreset.isManual || ctrl.manualIso != null,
                         timestampSource = lens.timestampSource,
                         usingRawOnlySession = usingRawOnly,
                     ),
@@ -839,7 +905,7 @@ class RawVideoCameraController(
             if (handle != 0L && meta != null) {
                 val ctrl = exposureControl
                 val flags = (if (ctrl.aeLocked) RawVideoNative.FLAG_AE_LOCKED else 0) or
-                    (if (ctrl.shutterPreset.exposureNs != null || ctrl.manualIso != null) RawVideoNative.FLAG_MANUAL_EXPOSURE else 0)
+                    (if (ctrl.shutterPreset.isManual || ctrl.manualIso != null) RawVideoNative.FLAG_MANUAL_EXPOSURE else 0)
                 jniMetaLongs[0] = ts
                 jniMetaLongs[1] = meta.exposureTimeNs
                 jniMetaLongs[2] = meta.frameDurationNs
@@ -954,7 +1020,7 @@ class RawVideoCameraController(
             width = if (swap) crop.height else crop.width,
             height = if (swap) crop.width else crop.height,
             flat = false,
-            fps = RbrawFormat.TARGET_FPS,
+            fps = frameRate.fps,
             activeArray = intArrayOf(0, 0, crop.width, crop.height),
             pixelScale = scale,
             originX = crop.x.toFloat(),
@@ -991,7 +1057,7 @@ class RawVideoCameraController(
             pixelFormat = pixelFormat,
             whiteLevel = lens.whiteLevel,
             sensorOrientation = uprightRotation,
-            targetFpsNum = RbrawFormat.TARGET_FPS,
+            targetFpsNum = frameRate.fps,
             targetFpsDen = 1,
             illuminant1 = ill1,
             illuminant2 = ill2,
@@ -1125,11 +1191,11 @@ class RawVideoCameraController(
             0.019334, 0.119193, 0.950227,
         )
 
-        private fun pick24FpsRange(ranges: List<Range<Int>>): Range<Int> {
-            ranges.firstOrNull { it.lower == 24 && it.upper == 24 }?.let { return it }
-            ranges.firstOrNull { it.upper == 24 }?.let { return it }
-            ranges.firstOrNull { it.lower <= 24 && it.upper >= 24 }?.let { return it }
-            return ranges.firstOrNull { it.lower == 30 && it.upper == 30 } ?: Range(24, 24)
+        private fun pickFpsRange(ranges: List<Range<Int>>, fps: Int): Range<Int> {
+            val pick = RbrawFormat.pickFpsRange(ranges.map { it.lower to it.upper }, fps)
+            return ranges.firstOrNull { pick != null && it.lower == pick.first && it.upper == pick.second }
+                ?: ranges.firstOrNull { it.lower == 30 && it.upper == 30 }
+                ?: Range(fps, fps)
         }
 
         private fun toDoubles(t: ColorSpaceTransform) = DoubleArray(9) { i -> t.getElement(i % 3, i / 3).toDouble() }

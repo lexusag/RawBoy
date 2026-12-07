@@ -113,9 +113,13 @@ jobs:
               - 'engine/src/main/cpp/**'
               - '.github/workflows/ci.yml'
             # The C++ engine as Android builds it (NDK, CMake, the DNG SDK fetch). Only release.yml/play.yml built it before.
+            # Also RawBoy Video's own recorder library (librawboyvideo.so) and its host tests.
             native:
               - 'engine/src/main/cpp/**'
               - 'engine/build.gradle.kts'
+              - 'app-video/src/main/cpp/**'
+              - 'app-video/build.gradle.kts'
+              - 'tools/rbraw/**'
               - 'gradle/**'
               - 'build.gradle.kts'
               - 'settings.gradle.kts'
@@ -401,6 +405,10 @@ jobs:
       - name: Healing unit tests (host)
         run: sh tools/heal_test/run.sh
 
+      # RawBoy Video's .rbraw writer/reader: round trips, crash recovery, lossless codec, writing through an fd.
+      - name: RawBoy Video .rbraw tests (host)
+        run: sh tools/rbraw/run_tests.sh
+
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           distribution: temurin
@@ -431,14 +439,14 @@ jobs:
           DNG_SDK_URL: ${{ vars.DNG_SDK_URL }}
         run: tools/ci/fetch-dng-sdk.sh
 
-      - name: Build the engine's native libraries (arm64-v8a)
+      - name: Build the engine's and RawBoy Video's native libraries (arm64-v8a)
         env:
           CMAKE_C_COMPILER_LAUNCHER: ccache
           CMAKE_CXX_COMPILER_LAUNCHER: ccache
           CCACHE_BASEDIR: ${{ github.workspace }}
           CCACHE_NOHASHDIR: "true"
           CCACHE_COMPILERCHECK: content
-        run: ./gradlew --console=plain -Prawboy.abis=arm64-v8a :engine:assembleDebug
+        run: ./gradlew --console=plain -Prawboy.abis=arm64-v8a :engine:assembleDebug :app-video:externalNativeBuildDebug
 
       - name: Check 16 KB page alignment
         run: |
@@ -446,6 +454,9 @@ jobs:
           libs=$(find engine/build -name '*.so' -path '*arm64-v8a*' -path '*stripped_native_libs*')
           [ -n "$libs" ] || libs=$(find engine/build -name '*.so' -path '*arm64-v8a*')
           [ -n "$libs" ] || { echo "::error::No arm64-v8a .so found under engine/build"; exit 1; }
+          video=$(find app-video/build -name 'librawboyvideo.so' -path '*arm64-v8a*' | head -1)
+          [ -n "$video" ] || { echo "::error::librawboyvideo.so (arm64-v8a) not found under app-video/build"; exit 1; }
+          libs="$libs $video"
           bad=0
           for so in $(echo "$libs" | sort -u); do
             aligns=$("$readelf" -lW "$so" | awk '$1 == "LOAD" { print $NF }' | sort -u | tr '\n' ' ')

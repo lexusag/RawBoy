@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstring>
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <iostream>
 #include <unistd.h>
 #include <vector>
@@ -300,11 +301,31 @@ static void testLossless10RoundtripAndBench() {
     std::cout << "[PASS] testLossless10RoundtripAndBench\n";
 }
 
+static void testBenchmarkOnFd() {
+    // The external-drive path: an already open descriptor (as the Storage Access Framework hands out).
+    const std::string path = "/tmp/test_rbraw_bench_fd.tmp";
+    const int fd = ::open(path.c_str(), O_CREAT | O_TRUNC | O_RDWR, 0644);
+    assert(fd >= 0);
+    std::string err;
+    const double mbps = RawVideoReader::benchmarkSequentialWriteFd(fd, 8, err);
+    assert(mbps > 0.0);
+    assert(err.empty());
+    struct stat st {};
+    assert(::stat(path.c_str(), &st) == 0 && st.st_size == 8 * 1024 * 1024);
+    ::unlink(path.c_str());
+    // The descriptor was taken over and closed.
+    assert(::fcntl(fd, F_GETFD) == -1);
+    std::string err2;
+    assert(RawVideoReader::benchmarkSequentialWriteFd(-1, 8, err2) < 0.0 && !err2.empty());
+    std::cout << "[PASS] testBenchmarkOnFd (" << mbps << " MB/s)\n";
+}
+
 int main() {
     testPackUnpackRoundtrip();
     testWriteReadAndCrashRecovery();
     testPack4kSpeed();
     testLossless10RoundtripAndBench();
+    testBenchmarkOnFd();
     std::cout << "All rbraw native tests passed.\n";
     return 0;
 }

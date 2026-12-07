@@ -4,6 +4,9 @@ import { VideoRenderer, type VideoGrade } from './render';
 import { CODECS, QUALITY_PRESETS, codecLabel, encodableCodecs, recorderBitrate, type ExportCodec, type QualityPreset } from './exportOptions';
 import { createLeaveGuard } from '../ui/common/leaveGuard';
 import type { ExportMessage, ExportRequest } from './exportWorker';
+import { RbrawFile } from './rbraw';
+import { rawOutputSize } from './render';
+import type { RawExportMessage, RawExportRequest } from './rawExportWorker';
 
 const app = document.getElementById('app')!;
 app.innerHTML = `
@@ -16,7 +19,11 @@ app.innerHTML = `
     <div class="panel">
       <button id="open">Open clip…</button>
       <input id="file" type="file" accept="video/*" hidden />
-      <label>Clip is recorded as
+      <button id="openRaw" title="A take recorded by the RawBoy Video app: its VID_… folder, or the folder (on the SSD) that holds them">Open RAW take…</button>
+      <input id="rawFiles" type="file" accept=".rbraw,.wav" multiple hidden />
+      <label id="takeRow" hidden>Take <select id="takes"></select></label>
+      <label id="rawSizeRow" hidden>Size <select id="rawSize"></select></label>
+      <label id="inputRow">Clip is recorded as
         <select id="input">
           <option value="1" selected>Flat clip from RawBoy Camera (Apple Log)</option>
           <option value="0">Normal video (Rec.709)</option>
@@ -77,7 +84,7 @@ export function offsetFromName(name: string): number {
 }
 /** The graded file keeps the clip's own name plus a suffix: VID_x-flat+1.0ev.mp4 -> VID_x-flat+1.0ev-rawboyvideo.mp4. */
 function outputName(ext: string): string {
-  const base = (source?.name ?? 'video').replace(/\.[^./\\]+$/, '');
+  const base = raw ? raw.name : (source?.name ?? 'video').replace(/\.[^./\\]+$/, '');
   return `${base}-rawboyvideo.${ext}`;
 }
 let offsetEv = 0;
@@ -94,6 +101,7 @@ function setOffset(ev: number) {
 }
 
 const status = (s: string) => ($('status').textContent = s);
+const IDLE_NOTE = 'Runs in your browser; the clip is not uploaded. Fast export runs in the background; the real-time one records the preview, with sound.';
 const fmt = (t: number) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
 
 function fillChoices() {
@@ -123,7 +131,7 @@ async function applyChoice() {
       grade.look = l;
     }
     grade.mode = kind;
-    status('Runs in your browser; the clip is not uploaded. Fast export runs in the background; the real-time one records the preview, with sound.');
+    status(raw ? rawNote() : IDLE_NOTE);
     redraw();
   } catch (e) {
     status(`Could not load: ${(e as Error).message}`);
@@ -131,7 +139,8 @@ async function applyChoice() {
 }
 
 function redraw() {
-  if (video.readyState >= 2) renderer.draw(video, video.videoWidth, video.videoHeight, grade, frame);
+  if (raw) void drawRawFrame();
+  else if (video.readyState >= 2) renderer.draw(video, video.videoWidth, video.videoHeight, grade, frame);
 }
 
 function loop() {
@@ -149,6 +158,7 @@ function schedule() {
 
 let seeking = false;
 async function openFile(file: File) {
+  leaveRaw();
   source = file;
   setOffset(offsetFromName(file.name));
   video.pause();
@@ -166,8 +176,7 @@ async function openFile(file: File) {
 }
 
 // Export format: only what this browser can encode at the clip's size is enabled; the other is the fallback.
-async function refreshCodecs() {
-  const w = video.videoWidth || 1920, h = video.videoHeight || 1080;
+async function refreshCodecs(w = video.videoWidth || 1920, h = video.videoHeight || 1080) {
   const ok = await encodableCodecs(w, h);
   const sel = $<HTMLSelectElement>('codec');
   for (const o of Array.from(sel.options)) {
@@ -191,20 +200,25 @@ function setViewerFit(fit: boolean) {
   $('vfit').classList.toggle('on', fit);
   $('v1').classList.toggle('on', !fit);
 }
-function openViewer() {
-  if (video.readyState < 2) return;
-  video.pause();
-  renderer.draw(video, video.videoWidth, video.videoHeight, grade, frame);
+async function openViewer() {
+  if (raw) {
+    stopRaw();
+    await drawRawFrame(false);
+  } else {
+    if (video.readyState < 2) return;
+    video.pause();
+    renderer.draw(video, video.videoWidth, video.videoHeight, grade, frame);
+  }
   vcv.width = canvas.width;
   vcv.height = canvas.height;
   vcv.getContext('2d')!.drawImage(canvas, 0, 0);
-  $('vsize').textContent = `${vcv.width} × ${vcv.height} px · ${fmt(video.currentTime)}`;
+  $('vsize').textContent = `${vcv.width} × ${vcv.height} px · ${fmt(raw ? raw.take.timeOf(raw.index) : video.currentTime)}`;
   viewer.hidden = false;
   setViewerFit(true);
   $<HTMLButtonElement>('vclose').focus();
 }
 const closeViewer = () => { viewer.hidden = true; };
-$('full').onclick = openViewer;
+$('full').onclick = () => void openViewer();
 $('vclose').onclick = closeViewer;
 $('vfit').onclick = () => setViewerFit(true);
 $('v1').onclick = () => setViewerFit(false);
@@ -225,23 +239,33 @@ $<HTMLInputElement>('file').onchange = (e) => {
 document.addEventListener('dragover', (e) => e.preventDefault());
 document.addEventListener('drop', (e) => {
   e.preventDefault();
-  const f = e.dataTransfer?.files?.[0];
-  if (f) void openFile(f);
+  const files = Array.from(e.dataTransfer?.files ?? []);
+  if (files.some((f) => /\.rbraw$/i.test(f.name))) void openRawFiles(files);
+  else if (files[0]) void openFile(files[0]);
 });
 
 $('play').onclick = () => {
-  if (video.paused) void video.play();
+  if (raw) toggleRawPlay();
+  else if (video.paused) void video.play();
   else video.pause();
 };
 video.onplay = () => { $('play').textContent = 'Pause'; schedule(); };
 video.onpause = () => { $('play').textContent = 'Play'; redraw(); };
 video.onseeked = redraw;
-$('seek').oninput = () => { seeking = true; video.currentTime = (Number($<HTMLInputElement>('seek').value) / 1000) * video.duration; };
+$('seek').oninput = () => {
+  if (raw) {
+    stopRaw();
+    raw.index = Math.round((Number($<HTMLInputElement>('seek').value) / 1000) * (raw.take.frameCount - 1));
+    redraw();
+    return;
+  }
+  seeking = true; video.currentTime = (Number($<HTMLInputElement>('seek').value) / 1000) * video.duration; };
 $('seek').onchange = () => (seeking = false);
 
 $('kind').onchange = fillChoices;
 $('choice').onchange = () => void applyChoice();
-$('input').onchange = () => { grade.input = Number($<HTMLSelectElement>('input').value) as 0 | 1 | 2; applyExposure(); redraw(); };
+$('input').onchange = () => {
+  if (raw) return; grade.input = Number($<HTMLSelectElement>('input').value) as 0 | 1 | 2; applyExposure(); redraw(); };
 $('offset').oninput = () => { offsetEv = Number($<HTMLInputElement>('offset').value) / 10; applyExposure(); redraw(); };
 $('strength').oninput = () => { grade.strength = Number($<HTMLInputElement>('strength').value) / 100; redraw(); };
 $('ev').oninput = () => { applyExposure(); redraw(); };
@@ -261,6 +285,7 @@ let source: File | null = null;
 const fastOk = typeof Worker !== 'undefined' && 'VideoDecoder' in window && 'VideoEncoder' in window && typeof OffscreenCanvas !== 'undefined';
 if (!fastOk) $('fast').style.display = 'none';
 $('fast').onclick = () => {
+  if (raw) return void exportRaw();
   if (!source) return;
   const wanted = wantedCodec();
   const worker = new Worker(new URL('./exportWorker.ts', import.meta.url), { type: 'module' });
@@ -335,6 +360,258 @@ $('export').onclick = async () => {
   status(`Saved ${a.download}${pick && pick.id !== wanted ? ` (${codecLabel(wanted)} is not available for recording here, used ${codecLabel(pick.id)})` : ''}.`);
   btn.disabled = false;
 };
+
+// RAW takes from the RawBoy Video app (take.rbraw + take.wav in a VID_… folder, on the phone or on the SSD they were
+// recorded to): read a frame at a time straight from the drive, developed as on the phone, then graded as clips are.
+interface RawTake { take: RbrawFile; rbraw: File; wav: File | null; name: string; dir: FileSystemDirectoryHandle | null; index: number }
+let raw: RawTake | null = null;
+let rawBusy: Promise<void> | null = null;
+let rawPending: boolean | null = null; // half size of a draw asked for while one runs
+let rawPlaying = false;
+const rawHalf = () => $<HTMLSelectElement>('rawSize').value !== 'full';
+type DirPicker = (o?: { id?: string; mode?: 'read' | 'readwrite' }) => Promise<FileSystemDirectoryHandle>;
+type SavePicker = (o?: object) => Promise<FileSystemFileHandle>;
+const dirPicker = () => (window as unknown as { showDirectoryPicker?: DirPicker }).showDirectoryPicker;
+const savePicker = () => (window as unknown as { showSaveFilePicker?: SavePicker }).showSaveFilePicker;
+
+function rawNote() {
+  if (!raw) return IDLE_NOTE;
+  const h = raw.take.header;
+  const mb = raw.rbraw.size / 1e6;
+  return `${raw.name}: ${h.cameraModel || 'phone'} ${h.lensLabel}, ${raw.take.frameCount} frames at ${raw.take.fps.toFixed(0)} fps (${fmt(raw.take.durationSec)}), ${mb >= 1000 ? `${(mb / 1000).toFixed(1)} GB` : `${mb.toFixed(0)} MB`}${raw.wav ? ', with sound' : ', no sound'}${h.droppedFrames ? `, ${h.droppedFrames} frames dropped while recording` : ''}. Read from the drive as it plays and exports; nothing is uploaded.`;
+}
+
+/** Draws the take's current frame (half size while browsing; [half] false = full size, for the full-size view). */
+function drawRawFrame(half = rawHalf()): Promise<void> {
+  if (!raw) return Promise.resolve();
+  if (rawBusy) {
+    rawPending = half;
+    return rawBusy.then(() => (rawBusy ? rawBusy : undefined));
+  }
+  const r = raw;
+  rawBusy = (async () => {
+    try {
+      const f = await r.take.readFrame(r.index);
+      if (raw !== r) return;
+      renderer.drawRaw(f, r.take.header, half, grade, frame);
+      $('time').textContent = `${fmt(r.take.timeOf(r.index))} / ${fmt(r.take.durationSec)} · frame ${r.index + 1}`;
+      $<HTMLInputElement>('seek').value = String(r.take.frameCount > 1 ? (r.index / (r.take.frameCount - 1)) * 1000 : 0);
+    } catch (e) {
+      stopRaw();
+      status(`Could not read frame ${r.index + 1}: ${(e as Error).message}`);
+    } finally {
+      rawBusy = null;
+    }
+    if (rawPending !== null) {
+      const next = rawPending;
+      rawPending = null;
+      await drawRawFrame(next);
+    }
+  })();
+  return rawBusy;
+}
+
+function stopRaw() {
+  rawPlaying = false;
+  $('play').textContent = 'Play';
+}
+/** Plays as fast as the drive and the decoder allow, never ahead of the take's own clock: frames are skipped when slow. */
+function toggleRawPlay() {
+  if (!raw) return;
+  if (rawPlaying) return stopRaw();
+  rawPlaying = true;
+  $('play').textContent = 'Pause';
+  const r = raw;
+  if (r.index >= r.take.frameCount - 1) r.index = 0;
+  const t0 = performance.now() / 1000 - r.take.timeOf(r.index);
+  const step = async () => {
+    if (!rawPlaying || raw !== r) return;
+    frame++;
+    await drawRawFrame();
+    if (!rawPlaying || raw !== r) return;
+    const now = performance.now() / 1000 - t0;
+    let i = r.index;
+    while (i + 1 < r.take.frameCount && r.take.timeOf(i + 1) <= now) i++;
+    if (i === r.index && i + 1 < r.take.frameCount) {
+      await new Promise((res) => setTimeout(res, Math.max(0, (r.take.timeOf(i + 1) - now) * 1000)));
+      i++;
+    }
+    if (i === r.index) return stopRaw();
+    r.index = i;
+    requestAnimationFrame(() => void step());
+  };
+  void step();
+}
+
+function leaveRaw() {
+  if (!raw) return;
+  stopRaw();
+  raw = null;
+  grade.input = Number($<HTMLSelectElement>('input').value) as 0 | 1 | 2;
+  for (const id of ['inputRow']) $(id).hidden = false;
+  for (const id of ['takeRow', 'rawSizeRow']) $(id).hidden = true;
+  $('export').hidden = false;
+  applyExposure();
+  status(IDLE_NOTE);
+}
+
+async function useTake(rbraw: File, wav: File | null, name: string, dir: FileSystemDirectoryHandle | null) {
+  status(`Opening ${name}…`);
+  const take = await RbrawFile.open(rbraw);
+  if (take.frameCount === 0) throw new Error('This take has no frames.');
+  video.pause();
+  video.removeAttribute('src');
+  source = null;
+  stopRaw();
+  raw = { take, rbraw, wav, name, dir, index: 0 };
+  grade.input = 3;
+  $('inputRow').hidden = true;
+  $('rawSizeRow').hidden = false;
+  $('export').hidden = true; // the real-time export records a playing <video>
+  const sizes = $<HTMLSelectElement>('rawSize');
+  const keep = sizes.value || 'half';
+  const [fw, fh] = rawOutputSize(take.header, false), [hw, hh] = rawOutputSize(take.header, true);
+  sizes.innerHTML = '';
+  sizes.add(new Option(`Half, 2×2 binned (${hw} × ${hh}): fast, clean`, 'half'));
+  sizes.add(new Option(`Full (${fw} × ${fh}): demosaiced, sharpest`, 'full'));
+  sizes.value = keep;
+  applyExposure();
+  $('empty').style.display = 'none';
+  for (const id of ['play', 'seek', 'fast', 'full']) $<HTMLButtonElement>(id).disabled = false;
+  status(rawNote());
+  await drawRawFrame();
+  const [w, h] = rawOutputSize(take.header, rawHalf());
+  await refreshCodecs(w, h);
+}
+
+/** A take folder (take.rbraw inside), or a folder of take folders (the SSD's folder): its takes, newest first. */
+async function takesIn(dir: FileSystemDirectoryHandle): Promise<{ name: string; dir: FileSystemDirectoryHandle }[]> {
+  const has = async (d: FileSystemDirectoryHandle) => d.getFileHandle('take.rbraw').then(() => true, () => false);
+  if (await has(dir)) return [{ name: dir.name, dir }];
+  const out: { name: string; dir: FileSystemDirectoryHandle }[] = [];
+  for await (const entry of (dir as unknown as { values(): AsyncIterable<FileSystemHandle> }).values()) {
+    if (entry.kind === 'directory' && (await has(entry as FileSystemDirectoryHandle))) out.push({ name: entry.name, dir: entry as FileSystemDirectoryHandle });
+  }
+  return out.sort((a, b) => b.name.localeCompare(a.name));
+}
+
+async function openTakeDir(dir: FileSystemDirectoryHandle, name: string) {
+  const rbraw = await (await dir.getFileHandle('take.rbraw')).getFile();
+  const wav = await dir.getFileHandle('take.wav').then((h) => h.getFile(), () => null);
+  await useTake(rbraw, wav, name, dir);
+}
+
+async function chooseRawFolder() {
+  const pick = dirPicker();
+  if (!pick) return $<HTMLInputElement>('rawFiles').click();
+  let dir: FileSystemDirectoryHandle;
+  try {
+    dir = await pick({ id: 'rawboy-video-takes', mode: 'read' });
+  } catch {
+    return; // closed the picker
+  }
+  try {
+    status('Looking for takes…');
+    const takes = await takesIn(dir);
+    if (takes.length === 0) return status(`No RAW takes in ${dir.name}: choose a VID_… folder, or the folder that holds them.`);
+    const sel = $<HTMLSelectElement>('takes');
+    sel.innerHTML = '';
+    for (const t of takes) sel.add(new Option(t.name, t.name));
+    $('takeRow').hidden = takes.length < 2;
+    sel.onchange = () => {
+      const t = takes.find((x) => x.name === sel.value);
+      if (t) openTakeDir(t.dir, t.name).catch((e: Error) => status(`Could not open ${t.name}: ${e.message}`));
+    };
+    await openTakeDir(takes[0].dir, takes[0].name);
+  } catch (e) {
+    status(`Could not open the take: ${(e as Error).message}`);
+  }
+}
+
+/** Without folder access (Firefox, Safari): take.rbraw and take.wav chosen or dropped together. */
+async function openRawFiles(files: File[]) {
+  const rbraw = files.find((f) => /\.rbraw$/i.test(f.name));
+  if (!rbraw) return status('Choose the take.rbraw file (and its take.wav for sound).');
+  const wav = files.find((f) => /\.wav$/i.test(f.name)) ?? null;
+  const rel = (rbraw as File & { webkitRelativePath?: string }).webkitRelativePath;
+  const name = rel?.split('/').slice(-2, -1)[0] || rbraw.name.replace(/\.rbraw$/i, '');
+  $('takeRow').hidden = true;
+  try {
+    await useTake(rbraw, wav, name === 'take' ? 'take' : name, null);
+    if (!wav) status(`${rawNote()} Add take.wav to the selection for sound.`);
+  } catch (e) {
+    status(`Could not open the take: ${(e as Error).message}`);
+  }
+}
+
+$('openRaw').onclick = () => void chooseRawFolder();
+$<HTMLInputElement>('rawFiles').onchange = (e) => {
+  const files = Array.from((e.target as HTMLInputElement).files ?? []);
+  if (files.length) void openRawFiles(files);
+};
+$('rawSize').onchange = () => {
+  if (!raw) return;
+  const [w, h] = rawOutputSize(raw.take.header, rawHalf());
+  void refreshCodecs(w, h);
+  redraw();
+};
+
+/** Background export of the take; written straight into a file chosen up front where the browser allows it. */
+async function exportRaw() {
+  if (!raw) return;
+  const r = raw;
+  stopRaw();
+  const wanted = wantedCodec();
+  const suggestedName = outputName('mp4');
+  let out: FileSystemFileHandle | null = null;
+  const save = savePicker();
+  if (save) {
+    try {
+      out = await save({ suggestedName, id: 'rawboy-video-export', types: [{ description: 'MP4 video', accept: { 'video/mp4': ['.mp4'] } }] });
+    } catch {
+      return; // closed the picker
+    }
+  }
+  const worker = new Worker(new URL('./rawExportWorker.ts', import.meta.url), { type: 'module' });
+  const t0 = performance.now();
+  const prog = $<HTMLProgressElement>('prog');
+  const cancel = $<HTMLButtonElement>('cancel');
+  const busy = (on: boolean) => {
+    for (const id of ['fast', 'open', 'openRaw', 'rawSize', 'takes']) $<HTMLButtonElement>(id).disabled = on;
+    prog.hidden = cancel.hidden = !on;
+    prog.value = 0;
+  };
+  busy(true);
+  exportRunning(true);
+  status('Exporting the RAW take in the background…');
+  const finish = (msg: string) => { exportRunning(false); busy(false); worker.terminate(); status(msg); };
+  worker.onmessage = (e: MessageEvent<RawExportMessage>) => {
+    const m = e.data;
+    if (m.type === 'progress') {
+      prog.value = Math.round(m.progress * 100);
+      const s = (performance.now() - t0) / 1000;
+      const left = m.progress > 0.02 ? ` · about ${fmt(s / m.progress - s)} left` : '';
+      status(`Exporting the RAW take in the background… ${prog.value} %${left}`);
+    } else if (m.type === 'done') {
+      let saved = out?.name ?? suggestedName;
+      if (m.buffer) {
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(new Blob([m.buffer], { type: 'video/mp4' }));
+        a.download = suggestedName;
+        a.click();
+        saved = a.download;
+      }
+      const fell = m.fellBack ? ` ${codecLabel(wanted)} is not available here, so it used ${codecLabel(m.codec)}.` : '';
+      const sound = r.wav && !m.audio ? ' This browser could not encode the sound, so the file is silent.' : '';
+      finish(`Saved ${saved} (${m.frames} frames, ${codecLabel(m.codec)}, ${((performance.now() - t0) / 1000).toFixed(1)} s).${fell}${sound}`);
+    } else if (m.type === 'canceled') finish('Export canceled.');
+    else finish(`Export failed: ${m.message}`);
+  };
+  worker.onerror = (e) => finish(`Export failed: ${e.message}`);
+  cancel.onclick = () => worker.postMessage({ cancel: true });
+  const request: RawExportRequest = { rbraw: r.rbraw, wav: r.wav, grade: { ...grade, input: 3 }, codec: wanted, quality: wantedQuality(), half: rawHalf(), out };
+  worker.postMessage(request);
+}
 
 applyExposure();
 fillChoices();

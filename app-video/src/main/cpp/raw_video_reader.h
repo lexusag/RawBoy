@@ -45,6 +45,9 @@ public:
     // Sequential storage write benchmark (writes `sizeMb` MB in 4 MB chunks + fsync, then unlinks).
     // Returns sustained throughput in MB/s, or <= 0 on error.
     static double benchmarkSequentialWrite(const std::string& tempFilePath, uint32_t sizeMb, std::string& error);
+    // The same on an already open, writable `fd` (an external drive's file through the Storage Access
+    // Framework). Takes ownership of `fd` and closes it; the caller deletes the file.
+    static double benchmarkSequentialWriteFd(int fd, uint32_t sizeMb, std::string& error);
 
 private:
     bool readExactAt(uint64_t offset, void* dst, size_t len);
