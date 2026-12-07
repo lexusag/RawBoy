@@ -624,6 +624,15 @@ class AutoViewModel(application: Application) : AndroidViewModel(application) {
         _undo.update { it - ids }
     }
 
+    /** Takes every photo out of the batch (nothing is deleted from storage); not while exporting. */
+    fun clearBatch() {
+        if (_export.value != null) return
+        val n = _photos.value.size
+        if (n == 0) return
+        remove(_photos.value.map { it.id }.toSet())
+        _message.value = if (n == 1) "1 photo removed from the batch" else "$n photos removed from the batch"
+    }
+
     /**
      * Takes the detail view's photo [id] out of the batch (nothing is deleted from storage) and opens the next analysed
      * photo, or the one before it at the batch's end; back to the grid when it was the last one.
@@ -1029,7 +1038,14 @@ class AutoViewModel(application: Application) : AndroidViewModel(application) {
         val a = photo(id)?.analysis ?: return null
         val lut = params.lut?.let { runCatching { loadLut(it) }.getOrNull() }
         val film = params.film?.let { runCatching { loadFilm(it) }.getOrNull() }
-        return smallShader(id, a, params, lut, film)
+        // The photo can leave the batch (its copies are deleted) while this runs: that is "no preview", not a crash.
+        return try {
+            smallShader(id, a, params, lut, film)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        }
     }
 
     fun consumeMessage() {

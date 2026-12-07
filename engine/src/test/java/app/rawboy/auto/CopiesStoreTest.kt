@@ -68,4 +68,16 @@ class CopiesStoreTest {
         store.remove("a")
         assertEquals(0, dir.listFiles()!!.size)
     }
+
+    @Test
+    fun readingRemovedCopiesFailsWithIllegalState() {
+        // Clearing the batch removes every photo's copies while a thumbnail or the detail preview may still hold them:
+        // the failure must be this one, which AutoViewModel catches, and never a crash.
+        val store = CopiesStore(File(folder.root, "c"), maxBytes = 1)
+        val spilled = store.spill("a", copies(1, withSkin = true))
+        store.spill("b", copies(2, withSkin = false)) // "a" is no longer in memory
+        store.remove("a")
+        store.clear()
+        assertTrue(runCatching { spilled.base }.exceptionOrNull() is IllegalStateException)
+    }
 }
