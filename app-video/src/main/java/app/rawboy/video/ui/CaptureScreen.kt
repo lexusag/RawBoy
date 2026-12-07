@@ -1,5 +1,8 @@
 package app.rawboy.video.ui
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -7,13 +10,16 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
@@ -21,23 +27,39 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.rawboy.gl.RawPreviewFrames
@@ -46,13 +68,21 @@ import app.rawboy.video.VideoUiState
 import app.rawboy.video.capture.RawVideoCameraController
 import app.rawboy.video.capture.SsdRules
 import app.rawboy.video.raw.RbrawFormat
+import app.rawboy.view.CompactSlider
+import app.rawboy.view.HelpButton
+import kotlinx.coroutines.delay
 import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.min
 import kotlin.math.roundToInt
 
-private enum class ControlTray { NONE, EXPOSURE, LOOK }
+private enum class ControlTray { NONE, FORMAT, EXPOSURE, LOOK }
 
 /** Battery temperature from which the readout turns amber. */
 private const val WARM_C = 40f
+
+/** How long a non-locked tap-to-focus reticle stays visible on the viewfinder. */
+private const val FOCUS_RETICLE_MS = 2200L
 
 @Composable
 fun CaptureScreen(
@@ -83,284 +113,757 @@ fun CaptureScreen(
     onToggleFrameRate: () -> Unit = {},
 ) {
     var tray by remember { mutableStateOf(ControlTray.NONE) }
+    var guide by remember { mutableStateOf(FrameGuide.OFF) }
     var tapSpot by remember { mutableStateOf<Pair<Float, Float>?>(null) }
+    var tapSeq by remember { mutableIntStateOf(0) }
+
+    // Dismiss any open control tray before letting system back leave the app.
+    BackHandler(enabled = tray != ControlTray.NONE) {
+        tray = ControlTray.NONE
+    }
+
+    // Auto-hide transient tap focus reticle after a moment unless AE/AF lock is holding that spot.
+    LaunchedEffect(tapSeq, state.lockedAtSpot, state.exposure.aeLocked) {
+        if (tapSpot != null && !(state.lockedAtSpot && state.exposure.aeLocked)) {
+            delay(FOCUS_RETICLE_MS)
+            tapSpot = null
+        }
+    }
+    LaunchedEffect(state.lockedAtSpot) {
+        if (!state.lockedAtSpot && !state.exposure.aeLocked) {
+            tapSpot = null
+        }
+    }
+
+    val totalTakes = state.takes.size + state.ssdTakes.size
+    val ssdWarning = state.recordToSsd &&
+        (!state.ssdConnected || !SsdRules.keepsUp(state.estimatedMBps, state.ssdMeasuredMBps))
 
     Surface(color = VideoColors.InkBlack, modifier = Modifier.fillMaxSize()) {
-        Column(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
                 .safeDrawingPadding(),
         ) {
-            // Top Cinema Telemetry Bar
-            TopTelemetryBar(
-                state = state,
-                onOpenDiagnostics = onOpenDiagnostics,
-            )
+            val landscape = maxWidth > maxHeight
 
-            // Viewfinder area
+            VideoCaptureLayout(
+                landscape = landscape,
+                modifier = Modifier.fillMaxSize(),
+                topBar = {
+                    TopTelemetryBar(
+                        state = state,
+                        guide = guide,
+                        onCycleGuide = { guide = guide.next() },
+                        onOpenDiagnostics = onOpenDiagnostics,
+                    )
+                },
+                viewfinder = {
+                    CaptureViewfinderPane(
+                        state = state,
+                        rawFrames = rawFrames,
+                        displayTurns = displayTurns,
+                        guide = guide,
+                        tapSpot = tapSpot,
+                        onSurfaceTexture = onSurfaceTexture,
+                        onTapFocus = { vx, vy ->
+                            tapSpot = vx to vy
+                            tapSeq++
+                            val (nx, ny) = VideoUiHelpers.unrotateTapPoint(vx, vy, displayTurns)
+                            onFocusAt(nx, ny)
+                        },
+                        onLongPressLock = { vx, vy ->
+                            tapSpot = vx to vy
+                            tapSeq++
+                            val (nx, ny) = VideoUiHelpers.unrotateTapPoint(vx, vy, displayTurns)
+                            onLockAt(nx, ny)
+                        },
+                        onTapFormatPill = {
+                            if (!state.recording) {
+                                tray = if (tray == ControlTray.FORMAT) ControlTray.NONE else ControlTray.FORMAT
+                            }
+                        },
+                        onTapMonitorPill = {
+                            tray = if (tray == ControlTray.LOOK) ControlTray.NONE else ControlTray.LOOK
+                        },
+                    )
+                },
+                tray = {
+                    if (tray != ControlTray.NONE) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(
+                                    if (landscape) VideoColors.GraphiteSurface.copy(alpha = 0.96f)
+                                    else VideoColors.InkBlack,
+                                ),
+                        ) {
+                            HorizontalDivider(color = VideoColors.Hairline, thickness = 1.dp)
+                            if (landscape) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = when (tray) {
+                                            ControlTray.FORMAT -> "FORMAT & STORAGE"
+                                            ControlTray.EXPOSURE -> "EXPOSURE"
+                                            ControlTray.LOOK -> "MONITOR & LOOK"
+                                            ControlTray.NONE -> ""
+                                        },
+                                        color = VideoColors.SafelightAmber,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                    SmallIconButton(
+                                        icon = Icons.Filled.Close,
+                                        contentDescription = "Close panel",
+                                        onClick = { tray = ControlTray.NONE },
+                                    )
+                                }
+                            }
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .then(if (landscape) Modifier.heightIn(max = 210.dp).verticalScroll(rememberScrollState()) else Modifier),
+                            ) {
+                                when (tray) {
+                                    ControlTray.FORMAT -> FormatControlTray(
+                                        state = state,
+                                        onSelectCrop = onSelectCrop,
+                                        onToggleFrameRate = onToggleFrameRate,
+                                        onToggleLossless = onToggleLossless,
+                                        onToggleRecordTarget = onToggleRecordTarget,
+                                        onToggleMotionData = onToggleMotionData,
+                                        onToggleOis = onToggleOis,
+                                    )
+                                    ControlTray.EXPOSURE -> ExposureControlTray(
+                                        state = state,
+                                        onSelectShutter = onSelectShutter,
+                                        onSelectIso = onSelectIso,
+                                        onEvCompensation = onEvCompensation,
+                                        onToggleLockOnRecord = onToggleLockOnRecord,
+                                    )
+                                    ControlTray.LOOK -> LookControlTray(
+                                        state = state,
+                                        onSelectMonitorMode = onSelectMonitorMode,
+                                        onSelectLook = onSelectLook,
+                                        onMonitorExposure = onMonitorExposure,
+                                    )
+                                    ControlTray.NONE -> Unit
+                                }
+                            }
+                        }
+                    }
+                },
+                deck = {
+                    if (landscape) {
+                        LandscapeControlRail(
+                            state = state,
+                            totalTakes = totalTakes,
+                            tray = tray,
+                            ssdWarning = ssdWarning,
+                            onSelectLens = onSelectLens,
+                            onToggleAeLock = onToggleAeLock,
+                            onToggleTray = { t -> tray = if (tray == t) ControlTray.NONE else t },
+                            onRecordClick = onRecordClick,
+                            onOpenClips = onOpenClips,
+                        )
+                    } else {
+                        PortraitControlDeck(
+                            state = state,
+                            totalTakes = totalTakes,
+                            tray = tray,
+                            ssdWarning = ssdWarning,
+                            onSelectLens = onSelectLens,
+                            onToggleAeLock = onToggleAeLock,
+                            onToggleTray = { t -> tray = if (tray == t) ControlTray.NONE else t },
+                            onRecordClick = onRecordClick,
+                            onOpenClips = onOpenClips,
+                        )
+                    }
+                },
+            )
+        }
+    }
+}
+
+/**
+ * Keeps [viewfinder] in one stable slot across portrait <-> landscape so rotating the phone never
+ * recreates the `GLSurfaceView` or interrupts Camera2 streaming.
+ */
+@Composable
+private fun VideoCaptureLayout(
+    landscape: Boolean,
+    modifier: Modifier = Modifier,
+    topBar: @Composable () -> Unit,
+    viewfinder: @Composable () -> Unit,
+    tray: @Composable () -> Unit,
+    deck: @Composable () -> Unit,
+) {
+    Layout(
+        contents = listOf(topBar, viewfinder, tray, deck),
+        modifier = modifier,
+    ) { (topList, vfList, trayList, deckList), constraints ->
+        val w = constraints.maxWidth
+        val h = constraints.maxHeight
+        val topM = topList.firstOrNull()
+        val vfM = vfList.firstOrNull()
+        val trayM = trayList.firstOrNull()
+        val deckM = deckList.firstOrNull()
+
+        if (landscape) {
+            val railW = min(144.dp.roundToPx(), (w * 0.25f).roundToInt()).coerceAtLeast(124.dp.roundToPx())
+            val mainW = (w - railW).coerceAtLeast(0)
+            val deckP = deckM?.measure(Constraints.fixed(railW, h))
+            val topP = topM?.measure(Constraints(minWidth = mainW, maxWidth = mainW, maxHeight = h))
+            val topH = topP?.height ?: 0
+            val vfH = (h - topH).coerceAtLeast(0)
+            val vfP = vfM?.measure(Constraints.fixed(mainW, vfH))
+            val trayP = trayM?.measure(Constraints(minWidth = mainW, maxWidth = mainW, maxHeight = vfH))
+            val trayH = trayP?.height ?: 0
+            layout(w, h) {
+                // Place viewfinder first so its GL surface never paints over Compose overlays.
+                vfP?.place(0, topH)
+                topP?.place(0, 0)
+                trayP?.place(0, h - trayH)
+                deckP?.place(mainW, 0)
+            }
+        } else {
+            val rowC = Constraints(minWidth = w, maxWidth = w, maxHeight = h)
+            val topP = topM?.measure(rowC)
+            val topH = topP?.height ?: 0
+            val deckP = deckM?.measure(rowC.copy(maxHeight = (h - topH).coerceAtLeast(0)))
+            val deckH = deckP?.height ?: 0
+            val trayP = trayM?.measure(rowC.copy(maxHeight = (h - topH - deckH).coerceAtLeast(0)))
+            val trayH = trayP?.height ?: 0
+            val vfH = (h - topH - deckH - trayH).coerceAtLeast(0)
+            val vfP = vfM?.measure(Constraints.fixed(w, vfH))
+            layout(w, h) {
+                vfP?.place(0, topH)
+                topP?.place(0, 0)
+                trayP?.place(0, h - deckH - trayH)
+                deckP?.place(0, h - deckH)
+            }
+        }
+    }
+}
+
+@Composable
+private fun CaptureViewfinderPane(
+    state: VideoUiState,
+    rawFrames: RawPreviewFrames,
+    displayTurns: Int,
+    guide: FrameGuide,
+    tapSpot: Pair<Float, Float>?,
+    onSurfaceTexture: (android.graphics.SurfaceTexture) -> Unit,
+    onTapFocus: (Float, Float) -> Unit,
+    onLongPressLock: (Float, Float) -> Unit,
+    onTapFormatPill: () -> Unit,
+    onTapMonitorPill: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            .pointerInput(displayTurns) {
+                // Tap: focus & expose. Long press: focus, expose, then lock AE/AF/AWB on that spot.
+                detectTapGestures(
+                    onTap = { offset ->
+                        val vx = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                        val vy = (offset.y / size.height.coerceAtLeast(1)).coerceIn(0f, 1f)
+                        onTapFocus(vx, vy)
+                    },
+                    onLongPress = { offset ->
+                        val vx = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                        val vy = (offset.y / size.height.coerceAtLeast(1)).coerceIn(0f, 1f)
+                        onLongPressLock(vx, vy)
+                    },
+                )
+            },
+    ) {
+        VideoViewfinder(
+            frame = state.captureDisplayFrame,
+            params = state.captureDisplayParams,
+            rawFrames = rawFrames,
+            onSurfaceTexture = onSurfaceTexture,
+            turns = displayTurns,
+            animateGrain = !state.isCaptureFastActive,
+            modifier = Modifier.fillMaxSize(),
+        )
+
+        // Optional framing guides (Thirds or 2.39:1 cinema scope)
+        if (guide != FrameGuide.OFF) {
+            FrameGuideOverlay(guide = guide, modifier = Modifier.fillMaxSize())
+        }
+
+        // Focus / AE-AF Lock reticle right where the user tapped
+        if (tapSpot != null) {
+            FocusReticleOverlay(
+                spot = tapSpot,
+                locked = state.lockedAtSpot && state.exposure.aeLocked,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+
+        // Subtle red tally border while recording
+        if (state.recording) {
             Box(
                 modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .background(Color.Black)
-                    .pointerInput(Unit) {
-                        // Tap: focus and expose there. Long press: the same, then lock exposure, focus and white balance.
-                        detectTapGestures(
-                            onTap = { offset ->
-                                val nx = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                                val ny = (offset.y / size.height.coerceAtLeast(1)).coerceIn(0f, 1f)
-                                tapSpot = nx to ny
-                                onFocusAt(nx, ny)
-                            },
-                            onLongPress = { offset ->
-                                val nx = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                                val ny = (offset.y / size.height.coerceAtLeast(1)).coerceIn(0f, 1f)
-                                tapSpot = nx to ny
-                                onLockAt(nx, ny)
-                            },
-                        )
-                    },
-            ) {
-                VideoViewfinder(
-                    frame = state.captureDisplayFrame,
-                    params = state.captureDisplayParams,
-                    rawFrames = rawFrames,
-                    onSurfaceTexture = onSurfaceTexture,
-                    turns = displayTurns,
-                    animateGrain = !state.isCaptureFastActive,
-                    modifier = Modifier.fillMaxSize(),
-                )
+                    .fillMaxSize()
+                    .border(2.dp, VideoColors.RecordRed),
+            )
+        }
 
-                // Top-left live recording HUD or standby bitrate pill
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(10.dp),
-                ) {
-                    if (state.recording) {
-                        RecordingHudCard(state)
-                    } else {
-                        val lens = state.activeLens
-                        val crop = lens?.let {
-                            RbrawFormat.computeCrop(it.rawSize.width, it.rawSize.height, state.cropPreset)
-                        }
-                        val dimLabel = if (crop != null) "${crop.width}×${crop.height}" else "—"
-                        val codecTag = if (state.losslessCompression) "RAW10-L" else "RAW10"
-                        val target = when {
-                            !state.recordToSsd -> ""
-                            state.ssdConnected -> " · SSD"
-                            else -> " · SSD not found"
-                        }
-                        val tooFast = state.recordToSsd &&
-                            !SsdRules.keepsUp(state.estimatedMBps, state.ssdMeasuredMBps)
-                        HudPill(
-                            text = "$codecTag · $dimLabel · ~${String.format(Locale.US, "%.0f", state.estimatedMBps)} MB/s · ${
-                                RbrawFormat.formatDuration(state.remainingSec)
-                            } free$target${if (tooFast) " · too fast for the SSD" else ""}",
-                            accent = tooFast || (state.recordToSsd && !state.ssdConnected),
-                        )
-                    }
+        // Top-left live recording HUD or interactive 2-line standby pill
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(10.dp),
+        ) {
+            if (state.recording) {
+                RecordingHudCard(state)
+            } else {
+                val lens = state.activeLens
+                val crop = lens?.let {
+                    RbrawFormat.computeCrop(it.rawSize.width, it.rawSize.height, state.cropPreset)
                 }
-
-                // Top-right stereo audio VU meter while recording (or mic status badge)
-                if (state.recording) {
-                    AudioVuMeter(
-                        leftDb = state.audioLeftDb,
-                        rightDb = state.audioRightDb,
-                        source = state.audioActiveSource,
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(10.dp),
-                    )
+                val dimLabel = if (crop != null) "${crop.width}×${crop.height}" else "—"
+                val codecTag = if (state.losslessCompression) "RAW10-L" else "RAW10"
+                val tooFast = state.recordToSsd &&
+                    !SsdRules.keepsUp(state.estimatedMBps, state.ssdMeasuredMBps)
+                val target = when {
+                    !state.recordToSsd -> ""
+                    !state.ssdConnected -> " · SSD missing"
+                    tooFast -> " · SSD too slow"
+                    else -> " · SSD"
                 }
-
-                // Bottom-left active monitoring look / fast-preview badge
-                val monBadge = when {
-                    state.isCaptureFastActive && state.recording -> "MON: Fast Raw (12 fps)"
-                    state.isCaptureFastActive -> "MON: Fast Raw (ungraded)"
-                    state.monitorMode == MonitorMode.FAST_ON_REC -> "MON: ${state.selectedLook.name} · Fast REC"
-                    else -> "MON: ${state.selectedLook.name}"
-                }
+                val warn = tooFast || (state.recordToSsd && !state.ssdConnected)
                 HudPill(
-                    text = monBadge,
-                    accent = state.isCaptureFastActive,
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .padding(10.dp),
+                    text = "$codecTag · $dimLabel · ${state.frameRate.label}",
+                    subtext = "~${String.format(Locale.US, "%.0f", state.estimatedMBps)} MB/s · ${
+                        RbrawFormat.formatDuration(state.remainingSec)
+                    } free$target",
+                    accent = warn,
+                    subtextAccent = warn,
+                    onClick = onTapFormatPill,
                 )
-
-                // Subtle focus tap confirmation dot
-                if ((tapSpot != null && !state.recording) || state.lockedAtSpot) {
-                    val af = if (state.telemetry.focusDistance > 0.01f) {
-                        String.format(Locale.US, "AF %.2fm", 1f / state.telemetry.focusDistance)
-                    } else "AF"
-                    HudPill(
-                        text = if (state.lockedAtSpot && state.exposure.aeLocked) "AE/AF LOCK · $af" else af,
-                        accent = true,
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .padding(10.dp),
-                    )
-                }
             }
+        }
 
-            HorizontalDivider(color = VideoColors.Hairline, thickness = 1.dp)
-
-            // Expandable control tray (Exposure or Look)
-            when (tray) {
-                ControlTray.EXPOSURE -> ExposureControlTray(
-                    state = state,
-                    onSelectShutter = onSelectShutter,
-                    onSelectIso = onSelectIso,
-                    onEvCompensation = onEvCompensation,
-                    onToggleLockOnRecord = onToggleLockOnRecord,
-                )
-                ControlTray.LOOK -> LookControlTray(
-                    state = state,
-                    onSelectMonitorMode = onSelectMonitorMode,
-                    onSelectLook = onSelectLook,
-                    onMonitorExposure = onMonitorExposure,
-                )
-                ControlTray.NONE -> Unit
-            }
-
-            // Bottom Control Deck
-            Column(
+        // Top-right stereo audio VU meter while recording
+        if (state.recording) {
+            AudioVuMeter(
+                leftDb = state.audioLeftDb,
+                rightDb = state.audioRightDb,
+                source = state.audioActiveSource,
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .background(VideoColors.GraphiteSurface)
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                // Row 1: Lenses + Crop presets + Lossless + Monitor mode + AE Lock / OIS
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    for (lens in state.lenses) {
-                        val selected = state.activeLens?.label == lens.label
-                        CompactChip(
-                            label = lens.label,
-                            selected = selected,
-                            enabled = !state.recording,
-                            onClick = { onSelectLens(lens) },
-                        )
-                    }
-                    Spacer(Modifier.width(4.dp))
-                    for (preset in RbrawFormat.CropPreset.entries) {
-                        CompactChip(
-                            label = preset.shortLabel,
-                            selected = state.cropPreset == preset,
-                            enabled = !state.recording,
-                            onClick = { onSelectCrop(preset) },
-                        )
-                    }
-                    Spacer(Modifier.width(4.dp))
-                    CompactChip(
-                        label = if (state.losslessCompression) "L10" else "P10",
-                        selected = state.losslessCompression,
-                        enabled = !state.recording,
-                        onClick = onToggleLossless,
-                    )
-                    CompactChip(
-                        label = state.frameRate.label,
-                        selected = state.frameRate != RbrawFormat.FrameRate.FPS_24,
-                        enabled = !state.recording,
-                        onClick = onToggleFrameRate,
-                    )
-                    CompactChip(
-                        label = if (state.recordToSsd) "SSD" else "PHONE",
-                        selected = state.recordToSsd,
-                        enabled = !state.recording,
-                        onClick = onToggleRecordTarget,
-                    )
-                    CompactChip(
-                        label = "GYRO",
-                        selected = state.motionData,
-                        enabled = !state.recording,
-                        onClick = onToggleMotionData,
-                    )
-                    CompactChip(
-                        label = state.monitorMode.chipLabel,
-                        selected = state.monitorMode != MonitorMode.GRADED,
-                        enabled = true,
-                        onClick = onCycleMonitorMode,
-                    )
-                    Spacer(Modifier.width(4.dp))
-                    val manualExposure = state.exposure.shutterPreset.isManual || state.exposure.manualIso != null
-                    CompactChip(
-                        // The lock holds white balance too; in manual exposure that is all it holds.
-                        label = when {
-                            manualExposure -> if (state.exposure.aeLocked) "WB LOCK" else "WB"
-                            else -> if (state.exposure.aeLocked) "AE LOCK" else "AE"
-                        },
-                        selected = state.exposure.aeLocked,
-                        enabled = true,
-                        onClick = onToggleAeLock,
-                    )
-                    if (state.activeLens?.hasOis == true) {
-                        CompactChip(
-                            label = if (state.exposure.oisEnabled) "OIS ON" else "OIS OFF",
-                            selected = state.exposure.oisEnabled,
-                            enabled = true,
-                            onClick = onToggleOis,
-                        )
-                    }
-                }
+                    .align(Alignment.TopEnd)
+                    .padding(10.dp),
+            )
+        }
 
-                // Row 2: Clips | Shutter/ISO toggle | RECORD | Look toggle
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    // Clips button
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(VideoColors.GraphiteRaised)
-                            .border(1.dp, VideoColors.Hairline, RoundedCornerShape(8.dp))
-                            .clickable(enabled = !state.recording, onClick = onOpenClips)
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                    ) {
-                        Text(
-                            text = "Clips (${state.takes.size})",
-                            color = if (state.recording) VideoColors.AshMuted else VideoColors.PaperWhite,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium,
-                        )
-                    }
+        // Bottom-left interactive monitoring look / fast-preview badge
+        val monBadge = when {
+            state.isCaptureFastActive && state.recording -> "MON · Fast Raw (12 fps)"
+            state.isCaptureFastActive -> "MON · Fast Raw"
+            state.monitorMode == MonitorMode.FAST_ON_REC -> "MON · ${state.selectedLook.name} · Fast REC"
+            else -> "MON · ${state.selectedLook.name}"
+        }
+        HudPill(
+            text = monBadge,
+            accent = state.isCaptureFastActive,
+            onClick = onTapMonitorPill,
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .padding(10.dp),
+        )
 
-                    // Exposure tray toggle
-                    CompactChip(
-                        label = if (state.exposure.shutterPreset == RbrawFormat.ShutterPreset.AUTO) {
-                            "EXP Auto"
-                        } else {
-                            state.exposure.shutterPreset.label(state.frameRate.fps)
-                        },
-                        selected = tray == ControlTray.EXPOSURE,
-                        enabled = true,
-                        onClick = { tray = if (tray == ControlTray.EXPOSURE) ControlTray.NONE else ControlTray.EXPOSURE },
-                    )
+        // Bottom-right AF distance / lock readout
+        if ((tapSpot != null && !state.recording) || (state.lockedAtSpot && state.exposure.aeLocked)) {
+            val af = if (state.telemetry.focusDistance > 0.01f) {
+                String.format(Locale.US, "AF %.2fm", 1f / state.telemetry.focusDistance)
+            } else "AF"
+            HudPill(
+                text = if (state.lockedAtSpot && state.exposure.aeLocked) "AE/AF LOCK · $af" else af,
+                accent = state.lockedAtSpot && state.exposure.aeLocked,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(10.dp),
+            )
+        }
+    }
+}
 
-                    // Big Record Button
-                    RecordButton(
-                        recording = state.recording,
-                        onClick = onRecordClick,
-                    )
-
-                    // Look tray toggle
-                    CompactChip(
-                        label = "Look",
-                        selected = tray == ControlTray.LOOK,
-                        enabled = true,
-                        onClick = { tray = if (tray == ControlTray.LOOK) ControlTray.NONE else ControlTray.LOOK },
-                    )
+@Composable
+private fun FrameGuideOverlay(guide: FrameGuide, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        if (w <= 0f || h <= 0f) return@Canvas
+        when (guide) {
+            FrameGuide.THIRDS -> {
+                val stroke = 1.dp.toPx()
+                val color = Color.White.copy(alpha = 0.28f)
+                drawLine(color, Offset(w / 3f, 0f), Offset(w / 3f, h), stroke)
+                drawLine(color, Offset(w * 2f / 3f, 0f), Offset(w * 2f / 3f, h), stroke)
+                drawLine(color, Offset(0f, h / 3f), Offset(w, h / 3f), stroke)
+                drawLine(color, Offset(0f, h * 2f / 3f), Offset(w, h * 2f / 3f), stroke)
+            }
+            FrameGuide.SCOPE_239 -> {
+                val targetAspect = 2.39f
+                val currentAspect = w / h
+                val stroke = 1.dp.toPx()
+                val lineColor = Color.White.copy(alpha = 0.45f)
+                val maskColor = Color.Black.copy(alpha = 0.28f)
+                if (currentAspect < targetAspect) {
+                    val boxH = w / targetAspect
+                    val barH = ((h - boxH) / 2f).coerceAtLeast(0f)
+                    drawRect(maskColor, Offset.Zero, androidx.compose.ui.geometry.Size(w, barH))
+                    drawRect(maskColor, Offset(0f, h - barH), androidx.compose.ui.geometry.Size(w, barH))
+                    drawLine(lineColor, Offset(0f, barH), Offset(w, barH), stroke)
+                    drawLine(lineColor, Offset(0f, h - barH), Offset(w, h - barH), stroke)
+                } else {
+                    val boxW = h * targetAspect
+                    val barW = ((w - boxW) / 2f).coerceAtLeast(0f)
+                    drawRect(maskColor, Offset.Zero, androidx.compose.ui.geometry.Size(barW, h))
+                    drawRect(maskColor, Offset(w - barW, 0f), androidx.compose.ui.geometry.Size(barW, h))
+                    drawLine(lineColor, Offset(barW, 0f), Offset(barW, h), stroke)
+                    drawLine(lineColor, Offset(w - barW, 0f), Offset(w - barW, h), stroke)
                 }
             }
+            FrameGuide.OFF -> Unit
+        }
+    }
+}
+
+@Composable
+private fun FocusReticleOverlay(
+    spot: Pair<Float, Float>,
+    locked: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val color = if (locked) VideoColors.SafelightAmber else VideoColors.PaperWhite
+    Canvas(modifier = modifier) {
+        val cx = (spot.first * size.width).coerceIn(32.dp.toPx(), (size.width - 32.dp.toPx()).coerceAtLeast(32.dp.toPx()))
+        val cy = (spot.second * size.height).coerceIn(32.dp.toPx(), (size.height - 32.dp.toPx()).coerceAtLeast(32.dp.toPx()))
+        val half = 26.dp.toPx()
+        val arm = 10.dp.toPx()
+        val stroke = if (locked) 2.2.dp.toPx() else 1.7.dp.toPx()
+
+        // Four corner brackets
+        val corners = listOf(
+            Offset(cx - half, cy - half) to Pair(Offset(cx - half + arm, cy - half), Offset(cx - half, cy - half + arm)),
+            Offset(cx + half, cy - half) to Pair(Offset(cx + half - arm, cy - half), Offset(cx + half, cy - half + arm)),
+            Offset(cx - half, cy + half) to Pair(Offset(cx - half + arm, cy + half), Offset(cx - half, cy + half - arm)),
+            Offset(cx + half, cy + half) to Pair(Offset(cx + half - arm, cy + half), Offset(cx + half, cy + half - arm)),
+        )
+        for ((corner, arms) in corners) {
+            drawLine(color, corner, arms.first, stroke, cap = StrokeCap.Round)
+            drawLine(color, corner, arms.second, stroke, cap = StrokeCap.Round)
+        }
+        // Subtle center dot
+        drawCircle(color, radius = if (locked) 3.dp.toPx() else 2.dp.toPx(), center = Offset(cx, cy))
+    }
+}
+
+@Composable
+private fun PortraitControlDeck(
+    state: VideoUiState,
+    totalTakes: Int,
+    tray: ControlTray,
+    ssdWarning: Boolean,
+    onSelectLens: (RawVideoCameraController.RawLens) -> Unit,
+    onToggleAeLock: () -> Unit,
+    onToggleTray: (ControlTray) -> Unit,
+    onRecordClick: () -> Unit,
+    onOpenClips: () -> Unit,
+) {
+    val manualExposure = state.exposure.shutterPreset.isManual || state.exposure.manualIso != null
+    val expModified = manualExposure || abs(state.exposure.evCompensation) > 0.05f || state.lockOnRecord
+    val lookModified = state.monitorMode != MonitorMode.GRADED || abs(state.monitorExposureEv) > 0.05f
+    val fmtSummary = VideoUiHelpers.formatSummary(
+        crop = state.cropPreset,
+        frameRate = state.frameRate,
+        lossless = state.losslessCompression,
+        recordToSsd = state.recordToSsd,
+        motionData = state.motionData,
+    )
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(VideoColors.GraphiteSurface),
+    ) {
+        HorizontalDivider(color = VideoColors.Hairline, thickness = 1.dp)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            // Row 1: Lens segmented control | Format summary pill | AE/WB Lock button
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (state.lenses.isNotEmpty()) {
+                    LensSegmentedGroup(
+                        lenses = state.lenses,
+                        activeLens = state.activeLens,
+                        enabled = !state.recording,
+                        onSelectLens = onSelectLens,
+                    )
+                }
+
+                CompactChip(
+                    label = fmtSummary,
+                    selected = tray == ControlTray.FORMAT,
+                    enabled = !state.recording,
+                    warning = ssdWarning,
+                    onClick = { onToggleTray(ControlTray.FORMAT) },
+                    modifier = Modifier.weight(1f),
+                )
+
+                AeLockButton(
+                    locked = state.exposure.aeLocked,
+                    manualExposure = manualExposure,
+                    compact = false,
+                    onClick = onToggleAeLock,
+                )
+            }
+
+            // Row 2: Clips | EXP | RECORD | Look
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                ActionButton(
+                    label = "Clips ($totalTakes)",
+                    tone = ActionTone.SECONDARY,
+                    enabled = !state.recording,
+                    onClick = onOpenClips,
+                )
+
+                CompactChip(
+                    label = if (state.exposure.shutterPreset == RbrawFormat.ShutterPreset.AUTO) {
+                        "EXP"
+                    } else {
+                        state.exposure.shutterPreset.label(state.frameRate.fps)
+                    },
+                    selected = tray == ControlTray.EXPOSURE,
+                    enabled = true,
+                    showDot = expModified,
+                    onClick = { onToggleTray(ControlTray.EXPOSURE) },
+                )
+
+                RecordButton(
+                    recording = state.recording,
+                    onClick = onRecordClick,
+                )
+
+                CompactChip(
+                    label = "Look",
+                    selected = tray == ControlTray.LOOK,
+                    enabled = true,
+                    showDot = lookModified,
+                    onClick = { onToggleTray(ControlTray.LOOK) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun LandscapeControlRail(
+    state: VideoUiState,
+    totalTakes: Int,
+    tray: ControlTray,
+    ssdWarning: Boolean,
+    onSelectLens: (RawVideoCameraController.RawLens) -> Unit,
+    onToggleAeLock: () -> Unit,
+    onToggleTray: (ControlTray) -> Unit,
+    onRecordClick: () -> Unit,
+    onOpenClips: () -> Unit,
+) {
+    val manualExposure = state.exposure.shutterPreset.isManual || state.exposure.manualIso != null
+    val expModified = manualExposure || abs(state.exposure.evCompensation) > 0.05f || state.lockOnRecord
+    val lookModified = state.monitorMode != MonitorMode.GRADED || abs(state.monitorExposureEv) > 0.05f
+
+    Row(modifier = Modifier.fillMaxSize().background(VideoColors.GraphiteSurface)) {
+        VerticalDivider(color = VideoColors.Hairline, thickness = 1.dp)
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 8.dp, vertical = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.SpaceBetween,
+        ) {
+            // Top: Lenses
+            if (state.lenses.isNotEmpty()) {
+                LensSegmentedGroup(
+                    lenses = state.lenses,
+                    activeLens = state.activeLens,
+                    enabled = !state.recording,
+                    onSelectLens = onSelectLens,
+                )
+            }
+
+            // Upper-mid: Format + Lock
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                CompactChip(
+                    label = state.cropPreset.shortLabel,
+                    selected = tray == ControlTray.FORMAT,
+                    enabled = !state.recording,
+                    warning = ssdWarning,
+                    showDot = state.recordToSsd || state.motionData,
+                    onClick = { onToggleTray(ControlTray.FORMAT) },
+                    modifier = Modifier.weight(1f),
+                )
+                AeLockButton(
+                    locked = state.exposure.aeLocked,
+                    manualExposure = manualExposure,
+                    compact = true,
+                    onClick = onToggleAeLock,
+                )
+            }
+
+            // Center: Record button (under the right thumb)
+            RecordButton(
+                recording = state.recording,
+                onClick = onRecordClick,
+            )
+
+            // Lower-mid: EXP + Look
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                CompactChip(
+                    label = "EXP",
+                    selected = tray == ControlTray.EXPOSURE,
+                    enabled = true,
+                    showDot = expModified,
+                    onClick = { onToggleTray(ControlTray.EXPOSURE) },
+                    modifier = Modifier.weight(1f),
+                )
+                CompactChip(
+                    label = "Look",
+                    selected = tray == ControlTray.LOOK,
+                    enabled = true,
+                    showDot = lookModified,
+                    onClick = { onToggleTray(ControlTray.LOOK) },
+                    modifier = Modifier.weight(1f),
+                )
+            }
+
+            // Bottom: Clips
+            ActionButton(
+                label = "Clips ($totalTakes)",
+                tone = ActionTone.SECONDARY,
+                enabled = !state.recording,
+                onClick = onOpenClips,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
+}
+
+@Composable
+private fun LensSegmentedGroup(
+    lenses: List<RawVideoCameraController.RawLens>,
+    activeLens: RawVideoCameraController.RawLens?,
+    enabled: Boolean,
+    onSelectLens: (RawVideoCameraController.RawLens) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(VideoColors.GraphiteRaised)
+            .border(1.dp, VideoColors.Hairline, RoundedCornerShape(8.dp))
+            .padding(2.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        for (lens in lenses) {
+            val selected = activeLens?.label == lens.label
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .defaultMinSize(minWidth = 34.dp, minHeight = 32.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(if (selected) VideoColors.SafelightAmber else Color.Transparent)
+                    .clickable(enabled = enabled, role = Role.Button, onClick = { onSelectLens(lens) })
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+            ) {
+                Text(
+                    text = lens.label,
+                    color = when {
+                        selected -> VideoColors.AmberInk
+                        !enabled -> VideoColors.AshMuted
+                        else -> VideoColors.PaperWhite
+                    },
+                    fontSize = 12.sp,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AeLockButton(
+    locked: Boolean,
+    manualExposure: Boolean,
+    compact: Boolean,
+    onClick: () -> Unit,
+) {
+    val label = if (manualExposure) "WB" else "AE"
+    val desc = if (manualExposure) {
+        if (locked) "Unlock white balance" else "Lock white balance"
+    } else {
+        if (locked) "Unlock exposure and white balance" else "Lock exposure and white balance"
+    }
+    val bg = if (locked) VideoColors.SafelightAmber else VideoColors.GraphiteRaised
+    val fg = if (locked) VideoColors.AmberInk else VideoColors.PaperWhite
+    val border = if (locked) VideoColors.SafelightAmber else VideoColors.Hairline
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
+        modifier = Modifier
+            .defaultMinSize(minWidth = 40.dp, minHeight = 36.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(bg)
+            .border(1.dp, border, RoundedCornerShape(8.dp))
+            .semantics { contentDescription = desc }
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = if (compact) 8.dp else 10.dp, vertical = 6.dp),
+    ) {
+        Icon(
+            imageVector = Icons.Filled.Lock,
+            contentDescription = null,
+            tint = fg,
+            modifier = Modifier.size(15.dp),
+        )
+        if (!compact) {
+            Spacer(Modifier.width(4.dp))
+            Text(
+                text = label,
+                color = fg,
+                fontSize = 12.sp,
+                fontWeight = if (locked) FontWeight.Bold else FontWeight.Medium,
+            )
         }
     }
 }
@@ -368,85 +871,100 @@ fun CaptureScreen(
 @Composable
 private fun TopTelemetryBar(
     state: VideoUiState,
+    guide: FrameGuide,
+    onCycleGuide: () -> Unit,
     onOpenDiagnostics: () -> Unit,
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(VideoColors.GraphiteSurface)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-            val fpsText = if (state.telemetry.fps > 0.5) {
-                String.format(Locale.US, "%.1f fps", state.telemetry.fps)
-            } else "${state.frameRate.fps} fps"
-            val fpsGood = kotlin.math.abs(state.telemetry.fps - state.frameRate.fps) <= 1.5
-            Text(
-                text = fpsText,
-                color = if (fpsGood) VideoColors.SafelightAmber else VideoColors.PaperWhite,
-                fontFamily = FontFamily.Monospace,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Bold,
-            )
-            Text(
-                text = "${RbrawFormat.formatShutter(state.telemetry.exposureTimeNs)} (${
-                    RbrawFormat.formatShutterAngle(state.telemetry.exposureTimeNs, state.frameRate.fps)
-                })",
-                color = VideoColors.PaperWhite,
-                fontFamily = FontFamily.Monospace,
-                fontSize = 12.sp,
-            )
-            Text(
-                text = "ISO ${state.telemetry.iso}",
-                color = VideoColors.AshMuted,
-                fontFamily = FontFamily.Monospace,
-                fontSize = 12.sp,
-            )
-        }
-
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (!state.temperatureC.isNaN()) {
-                // Battery sensor: the phone's own temperature; amber from 40 °C (long takes throttle), red at Hot.
-                val hot = state.thermalLevel.isWarning
-                val warm = state.temperatureC >= WARM_C || (!state.thermalHeadroom.isNaN() && state.thermalHeadroom >= 0.85f)
+    Column(modifier = Modifier.fillMaxWidth().background(VideoColors.GraphiteSurface)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+            ) {
+                val fpsText = if (state.telemetry.fps > 0.5) {
+                    String.format(Locale.US, "%.1f fps", state.telemetry.fps)
+                } else "${state.frameRate.fps} fps"
+                val fpsGood = abs(state.telemetry.fps - state.frameRate.fps) <= 1.5
                 Text(
-                    text = String.format(Locale.US, "%.1f°C", state.temperatureC),
-                    color = when {
-                        hot -> VideoColors.WarningRed
-                        warm -> VideoColors.SafelightAmber
-                        else -> VideoColors.AshMuted
-                    },
+                    text = fpsText,
+                    color = if (fpsGood) VideoColors.SafelightAmber else VideoColors.PaperWhite,
                     fontFamily = FontFamily.Monospace,
-                    fontSize = 12.sp,
-                    fontWeight = if (hot || warm) FontWeight.Bold else FontWeight.Normal,
-                )
-            }
-            if (state.thermalLevel.isWarning) {
-                Text(
-                    text = state.thermalLevel.label,
-                    color = VideoColors.WarningRed,
-                    fontSize = 11.sp,
+                    fontSize = 13.sp,
                     fontWeight = FontWeight.Bold,
                 )
-            }
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(VideoColors.GraphiteRaised)
-                    .border(1.dp, VideoColors.Hairline, RoundedCornerShape(6.dp))
-                    .clickable(enabled = !state.recording, onClick = onOpenDiagnostics)
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
-            ) {
                 Text(
-                    text = "Probe",
+                    text = "${RbrawFormat.formatShutter(state.telemetry.exposureTimeNs)} (${
+                        RbrawFormat.formatShutterAngle(state.telemetry.exposureTimeNs, state.frameRate.fps)
+                    })",
                     color = VideoColors.PaperWhite,
+                    fontFamily = FontFamily.Monospace,
                     fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
+                )
+                Text(
+                    text = "ISO ${state.telemetry.iso}",
+                    color = VideoColors.AshMuted,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 12.sp,
                 )
             }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (!state.temperatureC.isNaN()) {
+                    // Battery sensor: phone's own temperature; amber from 40 °C (long takes throttle), red at Hot.
+                    val hot = state.thermalLevel.isWarning
+                    val warm = state.temperatureC >= WARM_C ||
+                        (!state.thermalHeadroom.isNaN() && state.thermalHeadroom >= 0.85f)
+                    Text(
+                        text = String.format(Locale.US, "%.0f°C", state.temperatureC),
+                        color = when {
+                            hot -> VideoColors.WarningRed
+                            warm -> VideoColors.SafelightAmber
+                            else -> VideoColors.AshMuted
+                        },
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 12.sp,
+                        fontWeight = if (hot || warm) FontWeight.Bold else FontWeight.Normal,
+                    )
+                }
+                if (state.thermalLevel.isWarning) {
+                    Text(
+                        text = state.thermalLevel.label,
+                        color = VideoColors.WarningRed,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+                SmallIconButton(
+                    icon = VideoIcons.GridOn,
+                    contentDescription = "Frame guide: ${guide.label}",
+                    active = guide != FrameGuide.OFF,
+                    onClick = onCycleGuide,
+                )
+                SmallIconButton(
+                    icon = VideoIcons.Speed,
+                    contentDescription = "Hardware probe and storage benchmark",
+                    enabled = !state.recording,
+                    onClick = onOpenDiagnostics,
+                )
+                CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 0.dp) {
+                    Box(modifier = Modifier.size(36.dp), contentAlignment = Alignment.Center) {
+                        HelpButton(
+                            title = "RawBoy Video",
+                            sections = VIDEO_HELP_SECTIONS,
+                            licences = true,
+                        )
+                    }
+                }
+            }
         }
+        HorizontalDivider(color = VideoColors.Hairline, thickness = 1.dp)
     }
 }
 
@@ -464,7 +982,7 @@ private fun RecordingHudCard(state: VideoUiState) {
     Column(
         modifier = Modifier
             .clip(RoundedCornerShape(8.dp))
-            .background(Color(0xCC121212))
+            .background(VideoColors.Scrim)
             .border(1.dp, VideoColors.Hairline, RoundedCornerShape(8.dp))
             .padding(horizontal = 10.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -498,7 +1016,6 @@ private fun RecordingHudCard(state: VideoUiState) {
             )
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            // Ring buffer bar
             Box(
                 modifier = Modifier
                     .width(72.dp)
@@ -533,16 +1050,16 @@ private fun AudioVuMeter(
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(8.dp))
-            .background(Color(0xCC121212))
+            .background(VideoColors.Scrim)
             .border(1.dp, VideoColors.Hairline, RoundedCornerShape(8.dp))
             .padding(horizontal = 8.dp, vertical = 5.dp),
         verticalArrangement = Arrangement.spacedBy(3.dp),
     ) {
         Text(
-            text = "WAV $source",
+            text = if (source.isBlank()) "WAV" else "WAV $source",
             color = VideoColors.AshMuted,
             fontFamily = FontFamily.Monospace,
-            fontSize = 10.sp,
+            fontSize = 11.sp,
         )
         VuBar("L", leftDb)
         VuBar("R", rightDb)
@@ -558,7 +1075,7 @@ private fun VuBar(label: String, db: Float) {
         else -> VideoColors.HealthyGreen
     }
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(label, color = VideoColors.AshMuted, fontFamily = FontFamily.Monospace, fontSize = 10.sp)
+        Text(label, color = VideoColors.AshMuted, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
         Box(
             modifier = Modifier
                 .width(56.dp)
@@ -577,6 +1094,96 @@ private fun VuBar(label: String, db: Float) {
 }
 
 @Composable
+private fun FormatControlTray(
+    state: VideoUiState,
+    onSelectCrop: (RbrawFormat.CropPreset) -> Unit,
+    onToggleFrameRate: () -> Unit,
+    onToggleLossless: () -> Unit,
+    onToggleRecordTarget: () -> Unit,
+    onToggleMotionData: () -> Unit,
+    onToggleOis: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        // Crop / Resolution
+        TrayRow(label = "Frame") {
+            for (preset in RbrawFormat.CropPreset.entries) {
+                CompactChip(
+                    label = preset.label,
+                    selected = state.cropPreset == preset,
+                    enabled = !state.recording,
+                    onClick = { onSelectCrop(preset) },
+                )
+            }
+        }
+
+        // Frame rate & RAW packing
+        TrayRow(label = "Rate") {
+            for (rate in RbrawFormat.FrameRate.entries) {
+                val active = state.frameRate == rate
+                CompactChip(
+                    label = rate.label,
+                    selected = active,
+                    enabled = !state.recording,
+                    onClick = { if (!active) onToggleFrameRate() },
+                )
+            }
+            Spacer(Modifier.width(6.dp))
+            CompactChip(
+                label = "L10 Lossless",
+                selected = state.losslessCompression,
+                enabled = !state.recording,
+                onClick = { if (!state.losslessCompression) onToggleLossless() },
+            )
+            CompactChip(
+                label = "P10 Packed",
+                selected = !state.losslessCompression,
+                enabled = !state.recording,
+                onClick = { if (state.losslessCompression) onToggleLossless() },
+            )
+        }
+
+        // Storage target & stabilization / gyro
+        TrayRow(label = "Target") {
+            CompactChip(
+                label = "Phone",
+                selected = !state.recordToSsd,
+                enabled = !state.recording,
+                onClick = { if (state.recordToSsd) onToggleRecordTarget() },
+            )
+            val ssdWarn = state.recordToSsd &&
+                (!state.ssdConnected || !SsdRules.keepsUp(state.estimatedMBps, state.ssdMeasuredMBps))
+            CompactChip(
+                label = state.ssdLabel?.let { "SSD · $it" } ?: "SSD…",
+                selected = state.recordToSsd,
+                enabled = !state.recording,
+                warning = ssdWarn,
+                onClick = { if (!state.recordToSsd) onToggleRecordTarget() },
+            )
+            Spacer(Modifier.width(6.dp))
+            CompactChip(
+                label = "Gyro data",
+                selected = state.motionData,
+                enabled = !state.recording,
+                onClick = onToggleMotionData,
+            )
+            if (state.activeLens?.hasOis == true) {
+                CompactChip(
+                    label = if (state.exposure.oisEnabled) "OIS On" else "OIS Off",
+                    selected = state.exposure.oisEnabled,
+                    enabled = true,
+                    onClick = onToggleOis,
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun ExposureControlTray(
     state: VideoUiState,
     onSelectShutter: (RbrawFormat.ShutterPreset) -> Unit,
@@ -589,18 +1196,10 @@ private fun ExposureControlTray(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(VideoColors.InkBlack)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text("Shutter", color = VideoColors.AshMuted, fontSize = 12.sp)
+        TrayRow(label = "Shutter") {
             for (p in RbrawFormat.ShutterPreset.entries) {
                 CompactChip(
                     label = p.label(state.frameRate.fps),
@@ -612,14 +1211,7 @@ private fun ExposureControlTray(
         }
 
         if (state.exposure.shutterPreset != RbrawFormat.ShutterPreset.AUTO || state.exposure.manualIso != null) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("ISO", color = VideoColors.AshMuted, fontSize = 12.sp)
+            TrayRow(label = "ISO") {
                 CompactChip(
                     label = "Auto",
                     selected = state.exposure.manualIso == null,
@@ -636,47 +1228,36 @@ private fun ExposureControlTray(
                 }
             }
         } else {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    text = String.format(Locale.US, "EV %+.1f", state.exposure.evCompensation),
-                    color = VideoColors.AshMuted,
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 12.sp,
-                )
-                Slider(
-                    value = state.exposure.evCompensation.coerceIn(evRange),
-                    onValueChange = onEvCompensation,
-                    valueRange = evRange,
-                    steps = ((evRange.endInclusive - evRange.start) * 3f).roundToInt() - 1,
-                    colors = SliderDefaults.colors(
-                        thumbColor = VideoColors.SafelightAmber,
-                        activeTrackColor = VideoColors.SafelightAmber,
-                        inactiveTrackColor = VideoColors.GraphiteRaised,
-                    ),
-                    modifier = Modifier.weight(1f),
-                )
-            }
+            CompactSlider(
+                label = "Exposure",
+                value = state.exposure.evCompensation.coerceIn(evRange),
+                range = evRange,
+                default = 0f,
+                labelWidth = 72.dp,
+                valueWidth = 64.dp,
+                format = { String.format(Locale.US, "%+.1f EV", it) },
+                onChange = onEvCompensation,
+            )
         }
+
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("Lock", color = VideoColors.AshMuted, fontSize = 12.sp)
+            Text("Lock", color = VideoColors.AshMuted, fontSize = 12.sp, modifier = Modifier.width(52.dp))
             CompactChip(
-                label = "On record",
+                label = "Lock on record",
                 selected = state.lockOnRecord,
                 enabled = !state.recording,
                 onClick = onToggleLockOnRecord,
             )
             Text(
-                "Long-press the picture to lock on a spot",
+                text = "Long-press picture to lock spot",
                 color = VideoColors.AshMuted,
-                fontSize = 11.sp,
+                fontSize = 12.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }
@@ -692,23 +1273,10 @@ private fun LookControlTray(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(VideoColors.InkBlack)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = "Monitor:",
-                color = VideoColors.AshMuted,
-                fontFamily = FontFamily.Monospace,
-                fontSize = 11.sp,
-            )
+        TrayRow(label = "Monitor") {
             for (mode in MonitorMode.entries) {
                 CompactChip(
                     label = mode.label,
@@ -718,12 +1286,7 @@ private fun LookControlTray(
                 )
             }
         }
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
+        TrayRow(label = "Stock") {
             for (look in state.looks) {
                 CompactChip(
                     label = look.name,
@@ -733,85 +1296,44 @@ private fun LookControlTray(
                 )
             }
         }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Text(
-                text = String.format(Locale.US, "Mon %+.1f EV", state.monitorExposureEv),
-                color = VideoColors.AshMuted,
-                fontFamily = FontFamily.Monospace,
-                fontSize = 12.sp,
-            )
-            Slider(
-                value = state.monitorExposureEv,
-                onValueChange = onMonitorExposure,
-                valueRange = -2f..2f,
-                colors = SliderDefaults.colors(
-                    thumbColor = VideoColors.SafelightAmber,
-                    activeTrackColor = VideoColors.SafelightAmber,
-                    inactiveTrackColor = VideoColors.GraphiteRaised,
-                ),
-                modifier = Modifier.weight(1f),
-            )
-        }
+        CompactSlider(
+            label = "Mon EV",
+            value = state.monitorExposureEv,
+            range = -2f..2f,
+            default = 0f,
+            labelWidth = 72.dp,
+            valueWidth = 64.dp,
+            format = { String.format(Locale.US, "%+.1f EV", it) },
+            onChange = onMonitorExposure,
+        )
     }
 }
 
 @Composable
-fun CompactChip(
+private fun TrayRow(
     label: String,
-    selected: Boolean,
-    enabled: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
 ) {
-    val bg = when {
-        selected -> VideoColors.SafelightAmber
-        else -> VideoColors.GraphiteRaised
-    }
-    val fg = when {
-        selected -> VideoColors.AmberInk
-        !enabled -> VideoColors.AshMuted
-        else -> VideoColors.PaperWhite
-    }
-    Box(
-        modifier = modifier
-            .clip(RoundedCornerShape(6.dp))
-            .background(bg)
-            .border(1.dp, if (selected) VideoColors.SafelightAmber else VideoColors.Hairline, RoundedCornerShape(6.dp))
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 6.dp),
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Text(
             text = label,
-            color = fg,
+            color = VideoColors.AshMuted,
             fontSize = 12.sp,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            modifier = Modifier.width(52.dp),
         )
-    }
-}
-
-@Composable
-private fun HudPill(
-    text: String,
-    accent: Boolean,
-    modifier: Modifier = Modifier,
-) {
-    Box(
-        modifier = modifier
-            .clip(RoundedCornerShape(6.dp))
-            .background(Color(0xB8121212))
-            .border(1.dp, if (accent) VideoColors.SafelightAmber else VideoColors.Hairline, RoundedCornerShape(6.dp))
-            .padding(horizontal = 8.dp, vertical = 4.dp),
-    ) {
-        Text(
-            text = text,
-            color = if (accent) VideoColors.SafelightAmber else VideoColors.PaperWhite,
-            fontFamily = FontFamily.Monospace,
-            fontSize = 11.sp,
-        )
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            content()
+        }
     }
 }
 
@@ -820,18 +1342,21 @@ private fun RecordButton(
     recording: Boolean,
     onClick: () -> Unit,
 ) {
+    val innerSize by animateDpAsState(targetValue = if (recording) 24.dp else 46.dp, label = "recordInnerSize")
+    val innerRadius by animateDpAsState(targetValue = if (recording) 6.dp else 23.dp, label = "recordInnerRadius")
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
             .size(64.dp)
             .clip(CircleShape)
             .border(3.dp, VideoColors.PaperWhite, CircleShape)
-            .clickable(onClick = onClick),
+            .semantics { contentDescription = if (recording) "Stop recording" else "Start recording" }
+            .clickable(role = Role.Button, onClick = onClick),
     ) {
         Box(
             modifier = Modifier
-                .size(if (recording) 24.dp else 46.dp)
-                .clip(if (recording) RoundedCornerShape(5.dp) else CircleShape)
+                .size(innerSize)
+                .clip(RoundedCornerShape(innerRadius))
                 .background(VideoColors.RecordRed),
         )
     }

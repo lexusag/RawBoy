@@ -1,5 +1,6 @@
 package app.rawboy.video.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -18,20 +19,33 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.rawboy.video.capture.TakeSummary
 import app.rawboy.video.raw.RbrawFormat
 import java.util.Locale
+
+private const val CARD_WARM_C = 40f
 
 @Composable
 fun ClipsScreen(
@@ -53,6 +67,9 @@ fun ClipsScreen(
     onChooseSsd: () -> Unit,
 ) {
     val busy = exportStatus != null
+    var pendingDelete by remember { mutableStateOf<TakeSummary?>(null) }
+
+    BackHandler(enabled = !busy) { onBack() }
 
     Surface(color = VideoColors.InkBlack, modifier = Modifier.fillMaxSize()) {
         Column(
@@ -64,15 +81,21 @@ fun ClipsScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(VideoColors.GraphiteSurface)
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    CompactChip(label = "← Camera", selected = false, enabled = !busy, onClick = onBack)
+                    ActionButton(
+                        label = "Camera",
+                        icon = Icons.AutoMirrored.Filled.ArrowBack,
+                        tone = ActionTone.SECONDARY,
+                        enabled = !busy,
+                        onClick = onBack,
+                    )
                     Text(
                         text = "RAW Takes (${takes.size + ssdTakes.size})",
                         color = VideoColors.PaperWhite,
@@ -116,42 +139,109 @@ fun ClipsScreen(
                 HorizontalDivider(color = VideoColors.Hairline, thickness = 1.dp)
             }
 
-            val all = ssdTakes + takes
-            if (all.isEmpty()) {
+            if (ssdTakes.isEmpty() && takes.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("No RAW takes yet", color = VideoColors.PaperWhite, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.padding(horizontal = 24.dp),
+                    ) {
+                        Text(
+                            "No RAW takes yet",
+                            color = VideoColors.PaperWhite,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            "Shoot a RAW clip to inspect and export it here.",
+                            "Shoot a RAW clip to inspect, re-grade, and export it here.",
                             color = VideoColors.AshMuted,
                             fontSize = 13.sp,
                         )
                     }
                 }
             } else {
+                val showSections = ssdTakes.isNotEmpty() && takes.isNotEmpty()
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(12.dp),
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    items(all, key = { it.key }) { take ->
-                        TakeCard(
-                            take = take,
-                            enabled = !busy,
-                            onPlay = { onPlay(take) },
-                            onExportMp4 = { onExportMp4(take) },
-                            onExportRaw = { onExportRaw(take) },
-                            onShare = { onShare(take) },
-                            onDelete = { onDelete(take) },
-                            onCopyToPhone = { onCopyToPhone(take) },
-                        )
+                    if (ssdTakes.isNotEmpty()) {
+                        item(key = "header-ssd") {
+                            SectionHeader(
+                                title = ssdLabel?.let { "EXTERNAL SSD · $it (${ssdTakes.size})" }
+                                    ?: "EXTERNAL SSD (${ssdTakes.size})",
+                            )
+                        }
+                        items(ssdTakes, key = { it.key }) { take ->
+                            TakeCard(
+                                take = take,
+                                enabled = !busy,
+                                onPlay = { onPlay(take) },
+                                onExportMp4 = { onExportMp4(take) },
+                                onExportRaw = { onExportRaw(take) },
+                                onShare = { onShare(take) },
+                                onDelete = { pendingDelete = take },
+                                onCopyToPhone = { onCopyToPhone(take) },
+                            )
+                        }
+                    }
+                    if (takes.isNotEmpty()) {
+                        if (showSections) {
+                            item(key = "header-phone") {
+                                SectionHeader(title = "ON PHONE (${takes.size})")
+                            }
+                        }
+                        items(takes, key = { it.key }) { take ->
+                            TakeCard(
+                                take = take,
+                                enabled = !busy,
+                                onPlay = { onPlay(take) },
+                                onExportMp4 = { onExportMp4(take) },
+                                onExportRaw = { onExportRaw(take) },
+                                onShare = { onShare(take) },
+                                onDelete = { pendingDelete = take },
+                                onCopyToPhone = { onCopyToPhone(take) },
+                            )
+                        }
                     }
                 }
             }
         }
     }
+
+    pendingDelete?.let { take ->
+        val sizeMb = take.totalBytes / (1024.0 * 1024.0)
+        val where = if (take.onSsd) "the external SSD" else "this phone"
+        ConfirmDeleteDialog(
+            title = "Delete ${take.id}?",
+            message = String.format(
+                Locale.US,
+                "This permanently removes %.1f MB (%d frames) from %s and cannot be undone.",
+                sizeMb,
+                take.frameCount,
+                where,
+            ),
+            onConfirm = {
+                pendingDelete = null
+                onDelete(take)
+            },
+            onDismiss = { pendingDelete = null },
+        )
+    }
+}
+
+@Composable
+private fun SectionHeader(title: String) {
+    Text(
+        text = title,
+        color = VideoColors.SafelightAmber,
+        fontSize = 11.sp,
+        fontWeight = FontWeight.Bold,
+        letterSpacing = 0.6.sp,
+        modifier = Modifier.padding(top = 4.dp, bottom = 2.dp, start = 2.dp),
+    )
 }
 
 @Composable
@@ -171,10 +261,10 @@ private fun TakeCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(12.dp))
             .background(VideoColors.GraphiteSurface)
-            .border(1.dp, VideoColors.Hairline, RoundedCornerShape(10.dp))
-            .clickable(enabled = enabled, onClick = onPlay)
+            .border(1.dp, VideoColors.Hairline, RoundedCornerShape(12.dp))
+            .clickable(enabled = enabled, role = Role.Button, onClick = onPlay)
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -183,13 +273,38 @@ private fun TakeCard(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                text = if (take.onSsd) "SSD · ${take.id}" else take.id,
-                color = VideoColors.PaperWhite,
-                fontFamily = FontFamily.Monospace,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Bold,
-            )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f),
+            ) {
+                if (take.onSsd) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(VideoColors.SubtleAmber)
+                            .border(1.dp, VideoColors.SafelightAmber.copy(alpha = 0.6f), RoundedCornerShape(4.dp))
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    ) {
+                        Text(
+                            text = "SSD",
+                            color = VideoColors.SafelightAmber,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
+                Text(
+                    text = take.id,
+                    color = VideoColors.PaperWhite,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
             Text(
                 text = String.format(Locale.US, "%.1f MB", sizeMb),
                 color = VideoColors.SafelightAmber,
@@ -207,7 +322,12 @@ private fun TakeCard(
             fontSize = 13.sp,
         )
 
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
             Text(
                 text = "${take.droppedFrames} drops",
                 color = dropColor,
@@ -225,7 +345,7 @@ private fun TakeCard(
             if (!take.maxTemperatureC.isNaN()) {
                 Text(
                     text = String.format(Locale.US, "max %.0f°C", take.maxTemperatureC),
-                    color = VideoColors.AshMuted,
+                    color = if (take.maxTemperatureC >= CARD_WARM_C) VideoColors.SafelightAmber else VideoColors.AshMuted,
                     fontFamily = FontFamily.Monospace,
                     fontSize = 12.sp,
                 )
@@ -240,22 +360,58 @@ private fun TakeCard(
             }
         }
 
+        HorizontalDivider(color = VideoColors.Hairline, thickness = 1.dp)
+
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            CompactChip(label = "Play", selected = true, enabled = enabled, onClick = onPlay)
+            ActionButton(
+                label = "Play",
+                icon = Icons.Filled.PlayArrow,
+                tone = ActionTone.PRIMARY,
+                enabled = enabled,
+                onClick = onPlay,
+            )
             if (take.onSsd) {
                 // Exports run on phone takes; on a computer the web page exports straight from the drive.
-                CompactChip(label = "Copy to phone", selected = false, enabled = enabled, onClick = onCopyToPhone)
+                ActionButton(
+                    label = "Copy to phone",
+                    tone = ActionTone.SECONDARY,
+                    enabled = enabled,
+                    onClick = onCopyToPhone,
+                )
             } else {
-                CompactChip(label = "MP4", selected = false, enabled = enabled, onClick = onExportMp4)
-                CompactChip(label = "Downloads", selected = false, enabled = enabled, onClick = onExportRaw)
-                CompactChip(label = "Share", selected = false, enabled = enabled, onClick = onShare)
+                ActionButton(
+                    label = "MP4",
+                    tone = ActionTone.SECONDARY,
+                    enabled = enabled,
+                    onClick = onExportMp4,
+                )
+                ActionButton(
+                    label = "Downloads",
+                    tone = ActionTone.SECONDARY,
+                    enabled = enabled,
+                    onClick = onExportRaw,
+                )
+                ActionButton(
+                    label = "Share",
+                    icon = Icons.Filled.Share,
+                    tone = ActionTone.SECONDARY,
+                    enabled = enabled,
+                    onClick = onShare,
+                )
             }
-            CompactChip(label = "Delete", selected = false, enabled = enabled, onClick = onDelete)
+            ActionButton(
+                label = "Delete",
+                icon = Icons.Filled.Delete,
+                tone = ActionTone.DESTRUCTIVE,
+                enabled = enabled,
+                onClick = onDelete,
+            )
         }
     }
 }
@@ -289,6 +445,11 @@ private fun SsdBar(
             fontSize = 12.sp,
             modifier = Modifier.weight(1f),
         )
-        CompactChip(label = if (label == null) "Choose SSD…" else "Change", selected = false, enabled = enabled, onClick = onChoose)
+        ActionButton(
+            label = if (label == null) "Choose SSD…" else "Change",
+            tone = ActionTone.SECONDARY,
+            enabled = enabled,
+            onClick = onChoose,
+        )
     }
 }

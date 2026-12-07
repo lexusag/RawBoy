@@ -18,6 +18,8 @@ object VideoColors {
     val RecordRed = Color(0xFFFF5252)
     val WarningRed = Color(0xFFFF6B6B)
     val HealthyGreen = Color(0xFF6FCF73)
+    val Scrim = Color(0xCC121212)
+    val SubtleAmber = Color(0x29E8A33D)
 }
 
 private val RawBoyVideoColorScheme = darkColorScheme(

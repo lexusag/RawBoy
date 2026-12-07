@@ -13,6 +13,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -21,6 +24,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -58,12 +62,16 @@ fun DiagnosticsDialog(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "Hardware Probe & UFS Bench",
+                    text = "Hardware Probe & Bench",
                     color = VideoColors.PaperWhite,
-                    fontSize = 16.sp,
+                    fontSize = 17.sp,
                     fontWeight = FontWeight.SemiBold,
                 )
-                CompactChip(label = "Close", selected = false, enabled = true, onClick = onDismiss)
+                SmallIconButton(
+                    icon = Icons.Filled.Close,
+                    contentDescription = "Close",
+                    onClick = onDismiss,
+                )
             }
 
             HorizontalDivider(color = VideoColors.Hairline)
@@ -73,13 +81,20 @@ fun DiagnosticsDialog(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                CompactChip(
-                    label = if (benchmarkRunning) "Benchmarking…" else "Run UFS Bench (/data vs FUSE)",
-                    selected = true,
+                ActionButton(
+                    label = if (benchmarkRunning) "Benchmarking…" else "UFS Bench",
+                    tone = ActionTone.PRIMARY,
                     enabled = !benchmarkRunning,
                     onClick = onRunBenchmark,
+                    modifier = Modifier.weight(1f),
                 )
-                CompactChip(label = "Share", selected = false, enabled = true, onClick = onShare)
+                ActionButton(
+                    label = "Share",
+                    icon = Icons.Filled.Share,
+                    tone = ActionTone.SECONDARY,
+                    enabled = true,
+                    onClick = onShare,
+                )
             }
 
             if (benchmarkMBps != null) {
@@ -94,8 +109,11 @@ fun DiagnosticsDialog(
                     color = if (benchmarkMBps >= 145.0) VideoColors.HealthyGreen else VideoColors.SafelightAmber,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
+                    lineHeight = 17.sp,
                 )
             }
+
+            HorizontalDivider(color = VideoColors.Hairline)
 
             // External drive: the same sustained write as recording does, through the system's file access.
             Row(
@@ -104,18 +122,26 @@ fun DiagnosticsDialog(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (ssdLabel == null) {
-                    CompactChip(label = "Choose SSD folder…", selected = false, enabled = true, onClick = onChooseSsd)
+                    ActionButton(
+                        label = "Choose SSD folder…",
+                        tone = ActionTone.SECONDARY,
+                        enabled = true,
+                        onClick = onChooseSsd,
+                    )
                 } else {
-                    CompactChip(
-                        label = if (ssdBenchmarkRunning) "Testing SSD…" else "Test SSD speed (1 GB)",
-                        selected = true,
+                    ActionButton(
+                        label = if (ssdBenchmarkRunning) "Testing SSD…" else "Test SSD (1 GB)",
+                        tone = ActionTone.SECONDARY,
                         enabled = !ssdBenchmarkRunning && ssdConnected,
                         onClick = onRunSsdBenchmark,
                     )
                     Text(
                         text = if (ssdConnected) ssdLabel else "$ssdLabel (not plugged in)",
-                        color = VideoColors.AshMuted,
+                        color = if (ssdConnected) VideoColors.AshMuted else VideoColors.SafelightAmber,
                         fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
                     )
                 }
             }
@@ -131,9 +157,10 @@ fun DiagnosticsDialog(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 360.dp)
+                    .heightIn(max = 320.dp)
                     .clip(RoundedCornerShape(8.dp))
                     .background(VideoColors.InkBlack)
+                    .border(1.dp, VideoColors.Hairline, RoundedCornerShape(8.dp))
                     .verticalScroll(rememberScrollState())
                     .padding(10.dp),
             ) {
