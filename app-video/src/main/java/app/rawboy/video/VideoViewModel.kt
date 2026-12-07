@@ -22,6 +22,8 @@ import app.rawboy.lens.LensInfo
 import app.rawboy.lens.LensTransform
 import app.rawboy.video.capture.AudioWavRecorder
 import app.rawboy.video.capture.RawVideoCameraController
+import app.rawboy.video.capture.SsdRules
+import app.rawboy.video.capture.SsdStore
 import app.rawboy.video.capture.TakeStore
 import app.rawboy.video.capture.TakeSummary
 import app.rawboy.video.capture.ThermalMonitor
@@ -71,6 +73,8 @@ data class VideoUiState(
     val activeLens: RawVideoCameraController.RawLens? = null,
     val cropPreset: RbrawFormat.CropPreset = RbrawFormat.CropPreset.UHD_4K_16_9,
     val losslessCompression: Boolean = true,
+    /** Recording rate: 24 (cinema) or 30 fps. */
+    val frameRate: RbrawFormat.FrameRate = RbrawFormat.FrameRate.FPS_24,
     /** Record gyro/OIS motion data beside each take (needed for stabilized export). Off: it slowed capture down. */
     val motionData: Boolean = false,
     val monitorMode: MonitorMode = MonitorMode.GRADED,
@@ -90,10 +94,32 @@ data class VideoUiState(
     val audioEnabled: Boolean = true,
     val audioActiveSource: String = "",
     val thermalLevel: ThermalMonitor.Level = ThermalMonitor.Level.COOL,
+    /** Phone (battery) temperature in °C, NaN until read. */
+    val temperatureC: Float = Float.NaN,
+    /** Android's thermal headroom (1.0 = heavy throttling ahead), NaN when the phone doesn't report it. */
+    val thermalHeadroom: Float = Float.NaN,
+    /** Highest temperature during the take being recorded. */
+    val takeMaxTemperatureC: Float = Float.NaN,
+    /** Free space where the next take goes (the drive when [recordToSsd]). */
     val availableBytes: Long = 0L,
+    /** Free space on the phone itself. */
+    val phoneFreeBytes: Long = 0L,
     val remainingSec: Long = 0L,
     val estimatedMBps: Double = 132.0,
     val takes: List<TakeSummary> = emptyList(),
+    /** Record new takes to the external drive (SSD) instead of the phone. */
+    val recordToSsd: Boolean = false,
+    /** The drive folder takes go to ("T7/RawBoy"), or null before one is chosen. */
+    val ssdLabel: String? = null,
+    val ssdConnected: Boolean = false,
+    /** Free space on the drive, or -1 when unknown. */
+    val ssdFreeBytes: Long = -1L,
+    /** Last drive speed test (MiB/s), or null. */
+    val ssdMeasuredMBps: Double? = null,
+    /** Takes in the drive folder (shown in Clips while it is plugged in). */
+    val ssdTakes: List<TakeSummary> = emptyList(),
+    val ssdBenchmarkRunning: Boolean = false,
+    val ssdBenchmarkText: String? = null,
     // Playback state
     val playerTake: TakeSummary? = null,
     val playerFrameCount: Int = 0,
@@ -149,13 +175,26 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
     val playerRawFrames = RawPreviewFrames(poolSize = 2)
 
     private val takeStore = TakeStore(app)
+    private val ssdStore = SsdStore(app)
+    /** The drive take being recorded, or null when recording to the phone. */
+    private var activeSsd: SsdStore.Recording? = null
     private val camera = RawVideoCameraController(app, captureRawFrames)
-    private val thermal = ThermalMonitor(app) { level ->
+    private val thermal = ThermalMonitor(app, onStatus = { level ->
         _ui.update { it.copy(thermalLevel = level) }
         if (level.shouldStop && _ui.value.recording) {
             stopRecording(reason = "Stopped: device reached thermal limit")
         }
-    }
+    }, onTemperature = { r ->
+        _ui.update {
+            it.copy(
+                temperatureC = r.batteryC,
+                thermalHeadroom = r.headroom,
+                takeMaxTemperatureC = if (it.recording && !r.batteryC.isNaN()) {
+                    if (it.takeMaxTemperatureC.isNaN()) r.batteryC else maxOf(it.takeMaxTemperatureC, r.batteryC)
+                } else it.takeMaxTemperatureC,
+            )
+        }
+    })
 
     private val filmCache = ConcurrentHashMap<String, FilmData>()
     private val _ui = MutableStateFlow(VideoUiState())
@@ -202,7 +241,9 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
                 takes = takeStore.listTakes(),
             )
         }
+        _ui.update { it.copy(recordToSsd = ssdStore.recordToSsd, ssdMeasuredMBps = ssdStore.measuredMBps) }
         refreshStorageEstimate()
+        refreshSsd()
         rebuildShaderParams()
         thermal.start()
     }
@@ -228,6 +269,7 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
 
     fun onActivityResume(hasCamera: Boolean) {
         refreshStorageEstimate()
+        if (!_ui.value.recording) refreshSsd()
         if (hasCamera && _ui.value.screen == AppScreen.CAPTURE) {
             camera.start()
         }
@@ -236,7 +278,24 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
     fun selectLens(lens: RawVideoCameraController.RawLens) {
         if (_ui.value.recording) return
         camera.selectLens(lens)
-        _ui.update { it.copy(activeLens = lens) }
+        // A lens that can't stream raw at 30 fps goes back to 24.
+        val rate = _ui.value.frameRate.takeIf { camera.supports(lens, it) } ?: RbrawFormat.FrameRate.FPS_24
+        camera.setFrameRate(rate)
+        _ui.update { it.copy(activeLens = lens, frameRate = rate) }
+        refreshStorageEstimate()
+    }
+
+    /** Switches between 24 and 30 fps (only to a rate the lens streams raw at). */
+    fun toggleFrameRate() {
+        if (_ui.value.recording) return
+        val next = if (_ui.value.frameRate == RbrawFormat.FrameRate.FPS_24) RbrawFormat.FrameRate.FPS_30 else RbrawFormat.FrameRate.FPS_24
+        val lens = _ui.value.activeLens
+        if (lens != null && !camera.supports(lens, next)) {
+            showToast("${lens.label} can't record raw at ${next.fps} fps")
+            return
+        }
+        camera.setFrameRate(next)
+        _ui.update { it.copy(frameRate = next) }
         refreshStorageEstimate()
     }
 
@@ -354,13 +413,36 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
 
     private fun startRecording(hasAudioPermission: Boolean) {
         if (_ui.value.recording) return
-        val avail = takeStore.availableBytes()
-        if (avail < MIN_FREE_BYTES) {
-            showToast("Low storage (< 1 GB free)")
-            return
+        val ssd: SsdStore.Recording?
+        val dir: File
+        if (_ui.value.recordToSsd) {
+            // The .rbraw goes straight to the drive; WAV, manifest and motion data are written on the phone and
+            // copied next to it when the take stops (they are small, and the WAV header is patched at the end).
+            ssd = ssdStore.startTake(::showToast) ?: run { refreshSsd(); return }
+            val fsType = ssd.fileSystemType
+            if (SsdRules.isFat32(fsType)) {
+                abandonSsdTake(ssd)
+                showToast("The SSD is FAT32, which stops every file at 4 GB (~30 s of 4K). Format it as exFAT.")
+                return
+            }
+            val free = ssd.freeBytes()
+            if (free in 0 until MIN_FREE_BYTES) {
+                abandonSsdTake(ssd)
+                showToast("SSD is almost full (< 1 GB free)")
+                return
+            }
+            SsdRules.tooFastWarning(_ui.value.estimatedMBps, ssdStore.measuredMBps)?.let(::showToast)
+            Log.i(TAG, "Recording to SSD ${ssd.name}, ${SsdRules.fileSystemName(fsType)}, free $free")
+            dir = takeStore.createTakeDir(takeStore.ssdStagingRoot, ssd.name)
+        } else {
+            ssd = null
+            val avail = takeStore.availableBytes()
+            if (avail < MIN_FREE_BYTES) {
+                showToast("Low storage (< 1 GB free)")
+                return
+            }
+            dir = takeStore.createTakeDir()
         }
-
-        val dir = takeStore.createTakeDir()
         val rbraw = File(dir, "take.rbraw")
         val wav = File(dir, "take.wav")
 
@@ -384,14 +466,16 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
         }
 
         val pxFmt = activePixelFormat()
-        val hdr = camera.startRecording(rbraw, audioSr, audioCh, pxFmt, deviceDegrees)
+        val hdr = camera.startRecording(rbraw, audioSr, audioCh, pxFmt, deviceDegrees, rbrawFd = ssd?.rbrawFd ?: -1)
         if (hdr == null) {
             audioRec?.stop()
             dir.deleteRecursively()
-            showToast("Failed to start RAW writer")
+            ssd?.let(::abandonSsdTake)
+            showToast(if (ssd != null) "Failed to start RAW writer on the SSD" else "Failed to start RAW writer")
             return
         }
 
+        activeSsd = ssd
         audioRecorder = audioRec
         activeTakeDir = dir
         activeRbrawFile = rbraw
@@ -402,6 +486,7 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
             it.copy(
                 recording = true,
                 recordingElapsedSec = 0L,
+                takeMaxTemperatureC = it.temperatureC,
                 writerStats = RbrawWriterStats(ringCapacity = camera.recommendedRingCapacity(
                     RbrawFormat.computeCrop(hdr.sensorWidth, hdr.sensorHeight, it.cropPreset),
                     pxFmt,
@@ -416,12 +501,13 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
                 delay(200)
                 val st = camera.currentWriterStats()
                 val elapsed = (SystemClock.elapsedRealtime() - recordingStartMs) / 1000L
-                val free = takeStore.availableBytes()
+                val free = ssd?.freeBytes() ?: takeStore.availableBytes()
                 val lens = _ui.value.activeLens
                 val remSec = if (lens != null) {
                     RbrawFormat.estimatedRemainingSeconds(
                         free,
                         RbrawFormat.computeCrop(lens.rawSize.width, lens.rawSize.height, _ui.value.cropPreset),
+                        fps = _ui.value.frameRate.fps,
                         pixelFormat = pxFmt,
                     )
                 } else 0L
@@ -435,10 +521,14 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
                     )
                 }
                 if (st?.ioError == true) {
-                    stopRecording(reason = "Stopped: storage write error")
+                    stopRecording(
+                        reason = if (ssd != null) {
+                            "Stopped: SSD write failed (unplugged, full, or a loose cable?). Frames so far are kept."
+                        } else "Stopped: storage write error",
+                    )
                     break
                 }
-                if (free < MIN_FREE_BYTES / 2) {
+                if (free in 0 until MIN_FREE_BYTES / 2) {
                     stopRecording(reason = "Stopped: storage full")
                     break
                 }
@@ -456,6 +546,9 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
         val rbraw = activeRbrawFile
         val wav = activeWavFile
         val aRec = audioRecorder
+        val maxTempC = _ui.value.takeMaxTemperatureC
+        val ssd = activeSsd
+        activeSsd = null
         audioRecorder = null
         activeTakeDir = null
         activeRbrawFile = null
@@ -479,14 +572,17 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
                     targetFps = outcome.header.targetFpsNum,
                     actualFps = outcome.actualFps,
                     durationSec = outcome.durationSec,
-                    totalBytes = rbraw.length() + (wav?.takeIf { it.exists() }?.length() ?: 0L),
+                    totalBytes = (if (ssd != null) outcome.stats.bytesWritten else rbraw.length()) +
+                        (wav?.takeIf { it.exists() }?.length() ?: 0L),
                     audioOffsetUs = outcome.audioOffsetUs,
                     hasAudio = audioRes != null && wav != null && wav.exists(),
                     avgWriteMBps = outcome.stats.throughputMBps,
                     audioSource = audioRes?.sourceName ?: "NONE",
+                    maxTemperatureC = maxTempC,
                 )
                 takeStore.writeManifest(summary)
-                val msg = reason ?: outcome.error ?: String.format(
+                val copyNote = if (ssd != null) finishSsdTake(ssd, dir) else null
+                val msg = reason ?: outcome.error ?: copyNote ?: String.format(
                     Locale.US,
                     "Saved %d frames (%.2f fps, %d drops, sync %+.1f ms)",
                     summary.frameCount,
@@ -497,10 +593,167 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
                 withContext(Dispatchers.Main) {
                     _ui.update { it.copy(takes = takeStore.listTakes()) }
                     refreshStorageEstimate()
-                    showToast(msg)
+                    if (ssd != null) refreshSsd()
+                    showToast(if (ssd != null && copyNote == null) "$msg · on the SSD" else msg)
                 }
+            } else {
+                ssd?.close()
             }
         }
+    }
+
+    /** Copies a stopped drive take's side files next to its `.rbraw`. Null when done, else what went wrong. */
+    private fun finishSsdTake(ssd: SsdStore.Recording, stagingDir: File): String? {
+        ssd.close()
+        val parts = listOf(
+            SsdStore.WAV_NAME to "audio/x-wav",
+            SsdStore.JSON_NAME to "application/json",
+            SsdStore.MOTION_NAME to SsdStore.MIME_BINARY,
+        )
+        var failed = false
+        for ((name, mime) in parts) {
+            val f = File(stagingDir, name)
+            if (f.exists() && !ssdStore.copyInto(ssd.dirUri, f, name, mime)) failed = true
+        }
+        if (failed) {
+            Log.w(TAG, "Kept the side files of ${ssd.name} in ${stagingDir.absolutePath}")
+            return "Saved the RAW to the SSD, but couldn't copy its sound and info there (unplugged?)"
+        }
+        stagingDir.deleteRecursively()
+        return null
+    }
+
+    /** Removes a drive take that never started (its descriptor and folder). */
+    private fun abandonSsdTake(ssd: SsdStore.Recording) {
+        runCatching { android.os.ParcelFileDescriptor.adoptFd(ssd.rbrawFd).close() }
+        ssd.close()
+        ssdStore.deleteQuietly(ssd.dirUri)
+    }
+
+    // --- External drive (SSD) ---
+
+    /** True when no drive folder is chosen yet: the screen then opens the system folder picker. */
+    fun needsSsdFolder(): Boolean = ssdStore.treeUri == null
+
+    /** Switches where new takes are recorded (phone / SSD). */
+    fun toggleRecordTarget() {
+        if (_ui.value.recording) return
+        val on = !_ui.value.recordToSsd && ssdStore.treeUri != null
+        ssdStore.recordToSsd = on
+        _ui.update { it.copy(recordToSsd = on) }
+        refreshStorageEstimate()
+        if (on) refreshSsd()
+    }
+
+    /** The user picked a folder on the drive in the system picker. */
+    fun onSsdFolderChosen(tree: Uri?) {
+        if (tree == null) return
+        runCatching { ssdStore.choose(tree) }.onFailure {
+            Log.w(TAG, "SSD folder not kept", it)
+            showToast("Couldn't keep access to that folder")
+            return
+        }
+        _ui.update { it.copy(recordToSsd = true, ssdMeasuredMBps = null, ssdBenchmarkText = null) }
+        refreshStorageEstimate()
+        refreshSsd()
+    }
+
+    /** Reads the drive's state and takes off the main thread. */
+    fun refreshSsd() {
+        if (ssdStore.treeUri == null) {
+            _ui.update { it.copy(ssdLabel = null, ssdConnected = false, ssdFreeBytes = -1L, ssdTakes = emptyList()) }
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val status = runCatching { ssdStore.status() }.getOrNull()
+            val takes = if (status?.connected == true) runCatching { ssdStore.listTakes() }.getOrDefault(emptyList()) else emptyList()
+            withContext(Dispatchers.Main) {
+                _ui.update {
+                    it.copy(
+                        ssdLabel = status?.label,
+                        ssdConnected = status?.connected == true,
+                        ssdFreeBytes = if (status?.connected == true) status.freeBytes else -1L,
+                        ssdTakes = takes,
+                    )
+                }
+                refreshStorageEstimate()
+            }
+        }
+    }
+
+    /** Writes a 1 GB test file to the drive folder and keeps the speed (Diagnostics). */
+    fun runSsdBenchmark() {
+        if (_ui.value.ssdBenchmarkRunning || _ui.value.recording) return
+        _ui.update { it.copy(ssdBenchmarkRunning = true, ssdBenchmarkText = "Writing ${SsdRules.BENCHMARK_MB} MB to the SSD…") }
+        viewModelScope.launch(Dispatchers.IO) {
+            val r = ssdStore.benchmark()
+            val text = if (r.mbps > 0) {
+                String.format(
+                    Locale.US,
+                    "SSD: %.0f MB/s sustained (%s) — %s",
+                    r.mbps,
+                    SsdRules.fileSystemName(r.fileSystemType),
+                    SsdRules.verdict(r.mbps),
+                ) + if (SsdRules.isFat32(r.fileSystemType)) ". FAT32: format it as exFAT before recording." else ""
+            } else {
+                "SSD test failed: ${r.error ?: "unknown error"}"
+            }
+            withContext(Dispatchers.Main) {
+                _ui.update {
+                    it.copy(
+                        ssdBenchmarkRunning = false,
+                        ssdBenchmarkText = text,
+                        ssdMeasuredMBps = ssdStore.measuredMBps,
+                    )
+                }
+                refreshSsd()
+            }
+        }
+    }
+
+    /** Copies a drive take to the phone, where MP4 / DNG export, sharing and stabilization work on it. */
+    fun copySsdTakeToPhone(take: TakeSummary) {
+        val ssd = take.ssd ?: return
+        if (_ui.value.exportStatus != null || _ui.value.recording) return
+        val free = takeStore.availableBytes()
+        if (free - take.totalBytes < MIN_FREE_BYTES) {
+            showToast(String.format(Locale.US, "Not enough room on the phone (%.1f GB needed)", take.totalBytes / 1e9))
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val totalMb = (take.totalBytes / (1024.0 * 1024.0)).coerceAtLeast(0.1)
+            val dest = takeStore.copyTargetDir(take.id)
+            var lastMb = -1L
+            val ok = ssdStore.copyToPhone(ssd, dest) { copied ->
+                val mb = copied / (1024L * 1024L)
+                if (mb / 64 != lastMb / 64) {
+                    lastMb = mb
+                    _ui.update { it.copy(exportStatus = String.format(Locale.US, "Copying to the phone %d / %.0f MB…", mb, totalMb)) }
+                }
+            }
+            if (ok) {
+                // The manifest keeps the take's id: make it the folder's, so a second copy is a separate take.
+                runCatching {
+                    val json = File(dest, SsdStore.JSON_NAME)
+                    if (json.exists()) {
+                        val j = org.json.JSONObject(json.readText()).put("id", dest.name)
+                        json.writeText(j.toString(2))
+                    }
+                }
+            }
+            withContext(Dispatchers.Main) {
+                _ui.update { it.copy(exportStatus = null, takes = takeStore.listTakes()) }
+                refreshStorageEstimate()
+                showToast(if (ok) "Copied ${take.id} to the phone" else "Copy failed (SSD unplugged or phone full?)")
+            }
+        }
+    }
+
+    /** Phone-only actions on a drive take: says how to get there instead. True when [take] is on the drive. */
+    private fun refuseOnSsd(take: TakeSummary): Boolean {
+        if (!take.onSsd) return false
+        showToast("This take is on the SSD: tap Copy to phone first, or export it on a computer with RawBoy Video (web)")
+        return true
     }
 
     // --- Navigation & Clips / Playback ---
@@ -511,6 +764,7 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
         camera.stop()
         _ui.update { it.copy(screen = AppScreen.CLIPS, takes = takeStore.listTakes()) }
         refreshStorageEstimate()
+        refreshSsd()
     }
 
     fun backToCapture() {
@@ -528,6 +782,8 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
                 RawClipPlayer(
                     take = take,
                     rawFrames = playerRawFrames,
+                    openReaderFd = take.ssd?.let { ssd -> { ssdStore.openReaderFd(ssd) } },
+                    openWav = take.ssd?.let { ssd -> { ssdStore.openWav(ssd) } },
                     onProgress = { idx, meta ->
                         _ui.update { it.copy(playerFrameIndex = idx, playerFrameMeta = meta) }
                         if (meta != null) {
@@ -601,7 +857,7 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
 
     /** Opens the size / bitrate / stabilization choice for [take]'s MP4 export. */
     fun openExportDialog(take: TakeSummary) {
-        if (_ui.value.exportStatus != null) return
+        if (_ui.value.exportStatus != null || refuseOnSsd(take)) return
         val cur = _ui.value.exportSettings
         val longEdge = maxOf(take.width, take.height)
         val hasMotionFile = StabilizedMp4Exporter.hasMotion(take)
@@ -645,7 +901,7 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     fun exportMp4(take: TakeSummary, settings: ExportSettings = _ui.value.exportSettings) {
-        if (_ui.value.exportStatus != null) return
+        if (_ui.value.exportStatus != null || refuseOnSsd(take)) return
         clipPlayer?.pause()
         val state = _ui.value
         val stabilize = settings.stabilize && StabilizedMp4Exporter.hasMotion(take)
@@ -693,7 +949,7 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     fun exportRawToDownloads(take: TakeSummary) {
-        if (_ui.value.exportStatus != null) return
+        if (_ui.value.exportStatus != null || refuseOnSsd(take)) return
         clipPlayer?.pause()
         viewModelScope.launch(Dispatchers.IO) {
             val totalMb = (take.totalBytes / (1024.0 * 1024.0)).coerceAtLeast(0.1)
@@ -723,7 +979,7 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
 
     fun exportPlayerCinemaDng() {
         val p = clipPlayer ?: return
-        if (_ui.value.exportStatus != null) return
+        if (_ui.value.exportStatus != null || refuseOnSsd(p.take)) return
         p.pause()
         viewModelScope.launch(Dispatchers.IO) {
             _ui.update { it.copy(exportStatus = "Exporting CinemaDNG 0/${p.frameCount} to Downloads…") }
@@ -747,6 +1003,7 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     fun shareTakeIntent(take: TakeSummary): Intent? {
+        if (refuseOnSsd(take)) return null
         return runCatching {
             val uris = ArrayList<Uri>(2)
             uris.add(FileProvider.getUriForFile(app, "${app.packageName}.files", take.rbrawFile))
@@ -772,12 +1029,14 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     fun deleteTake(take: TakeSummary) {
-        if (_ui.value.playerTake?.id == take.id) closePlayer()
+        if (_ui.value.playerTake?.key == take.key) closePlayer()
         viewModelScope.launch(Dispatchers.IO) {
-            takeStore.deleteTake(take)
+            val ssd = take.ssd
+            if (ssd != null) ssdStore.delete(ssd) else takeStore.deleteTake(take)
             withContext(Dispatchers.Main) {
                 _ui.update { it.copy(takes = takeStore.listTakes()) }
                 refreshStorageEstimate()
+                if (ssd != null) refreshSsd()
                 showToast("Deleted ${take.id}")
             }
         }
@@ -853,7 +1112,10 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     private fun refreshStorageEstimate() {
-        val free = takeStore.availableBytes()
+        val state = _ui.value
+        // On the drive: its free space once read (unknown counts as none, so the HUD doesn't promise hours).
+        val phoneFree = takeStore.availableBytes()
+        val free = if (state.recordToSsd) state.ssdFreeBytes.coerceAtLeast(0L) else phoneFree
         val lens = _ui.value.activeLens
         val pxFmt = activePixelFormat()
         val crop = if (lens != null) {
@@ -864,8 +1126,9 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
         _ui.update {
             it.copy(
                 availableBytes = free,
-                estimatedMBps = RbrawFormat.estimatedMBps(crop, pixelFormat = pxFmt),
-                remainingSec = RbrawFormat.estimatedRemainingSeconds(free, crop, pixelFormat = pxFmt),
+                phoneFreeBytes = phoneFree,
+                estimatedMBps = RbrawFormat.estimatedMBps(crop, fps = state.frameRate.fps, pixelFormat = pxFmt),
+                remainingSec = RbrawFormat.estimatedRemainingSeconds(free, crop, fps = state.frameRate.fps, pixelFormat = pxFmt),
             )
         }
     }
@@ -929,6 +1192,7 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
         if (_ui.value.recording) {
             audioRecorder?.stop()
             camera.stopRecording(null)
+            activeSsd?.close()
         }
         closePlayer()
         thermal.stop()

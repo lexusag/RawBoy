@@ -187,7 +187,7 @@ fun PlayerScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         CompactChip(label = "-1f", selected = false, enabled = !state.playerPlaying, onClick = { onStep(-1) })
                         CompactChip(
-                            label = if (state.playerPlaying) "Pause" else "Play 24fps",
+                            label = if (state.playerPlaying) "Pause" else "Play ${state.playerTake?.targetFps ?: 24}fps",
                             selected = true,
                             enabled = state.exportStatus == null && state.playerFrameCount > 0,
                             onClick = onTogglePlay,

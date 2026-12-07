@@ -26,6 +26,14 @@ batches), on the same engine as the Android apps.
   so the bitrate follows the picture size and codec; the real-time export uses 0.06 / 0.12 / 0.22 bits per pixel at 30 fps, ×0.6 for HEVC) and **Format** H.264 / HEVC.
   Only codecs `canEncodeVideo` accepts at the clip's size are enabled; if the chosen one fails at export time the worker falls back to the other and says so. **Full size** (button under the preview) shows the
   current graded frame at the clip's own resolution, Fit to screen or 1:1 (scroll to pan; keys F, 1, Esc).
+  **Open RAW take…** opens takes of the RawBoy Video Android app (`../docs/raw-video.md` §6c): a `VID_…` folder or the
+  folder holding them (the SSD's), via `showDirectoryPicker`; without it `take.rbraw` + `take.wav` picked or dropped together.
+  `rbraw.ts` reads the `.rbraw` with `Blob.slice` (header, footer index or a frame scan, PACKED10 / LOSSLESS10 / RAW16;
+  keep in step with `app-video/src/main/cpp/rbraw_format.h`), `VideoRenderer.drawRaw` develops a frame into an RGBA16F
+  target as the phone's player does (engine `RawViewfinder.kt`'s shaders; needs `EXT_color_buffer_float`) and grades it
+  as input 3 (linear Rec.2020). Size: half (2×2 bin) or full (MHC demosaic). `rawExportWorker.ts` exports frame by frame
+  (CanvasSource + the WAV, offset by `audioOffsetUs`, as AAC or Opus) into a `showSaveFilePicker` file through
+  `StreamTarget`, else a download. Tests: `src/video/__tests__/rbraw.test.ts` (fixtures written by the app's C++ writer).
 
 ## Run locally
 

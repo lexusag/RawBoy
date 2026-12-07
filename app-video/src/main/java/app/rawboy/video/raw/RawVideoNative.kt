@@ -30,6 +30,21 @@ object RawVideoNative {
         packThreads: Int,
     ): Long
 
+    /**
+     * As [writerOpen], on a detached read-write descriptor (`ParcelFileDescriptor.detachFd()` of an external drive's
+     * file opened through the Storage Access Framework). The writer owns [fd] from here on, also on failure.
+     */
+    @JvmStatic
+    external fun writerOpenFd(
+        fd: Int,
+        headerInts: IntArray,
+        headerFloats: FloatArray,
+        cameraModel: String,
+        lensLabel: String,
+        ringCapacity: Int,
+        packThreads: Int,
+    ): Long
+
     @JvmStatic
     external fun writerSubmit(
         handle: Long,
@@ -66,6 +81,16 @@ object RawVideoNative {
         outStrings: Array<String>,
     ): Long
 
+    /** As [readerOpen], on a detached read-only descriptor (owned by the reader from here on). */
+    @JvmStatic
+    external fun readerOpenFd(
+        fd: Int,
+        outInts: IntArray,
+        outFloats: FloatArray,
+        outLongs: LongArray,
+        outStrings: Array<String>,
+    ): Long
+
     @JvmStatic
     external fun readerFrameTimestamp(handle: Long, index: Int): Long
 
@@ -84,6 +109,14 @@ object RawVideoNative {
 
     @JvmStatic
     external fun benchmarkWrite(tempFilePath: String, sizeMb: Int): Double
+
+    /** Sequential write benchmark on a detached writable descriptor (closed by it); the caller deletes the file. */
+    @JvmStatic
+    external fun benchmarkWriteFd(fd: Int, sizeMb: Int): Double
+
+    /** The file system's `statfs` magic number behind [fd] (not taken over), or 0 if unknown. */
+    @JvmStatic
+    external fun fileSystemType(fd: Int): Long
 }
 
 /** Static header metadata stored once at offset 0 of a `.rbraw` v1 file. */

@@ -227,6 +227,10 @@ Web "Browser" tab = culling; Desktop's counterpart is Browse mode, which hosts R
 Grade clips with RawBoy's looks (`web/src/video/`; 1.13.0 added export quality and format). Not planned for Desktop,
 iOS or Android (Camera records video on Android: see [features-camera.md](features-camera.md)).
 
+RAW takes from the RawBoy Video Android app (`take.rbraw` + `take.wav`, e.g. on the SSD they were recorded to) open,
+play and export here too (unreleased, [raw-video.md](raw-video.md) §6c): the app's phone develop, then the same looks and
+film stocks, MP4 with the take's sound. Folder access in Chrome/Edge; elsewhere pick the two files.
+
 ## Desktop-only (no web equivalent)
 
 One-row bar and sectioned inspector (1.17.7); Photo-only mode (Tab / F); Before/After slider (Y, 1.18.3); filmstrip

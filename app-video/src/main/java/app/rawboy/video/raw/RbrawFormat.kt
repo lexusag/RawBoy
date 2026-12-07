@@ -31,16 +31,63 @@ object RbrawFormat {
         CROP_2K_2X("2K 2× Crop", "2K", 16f / 9f),
     }
 
-    /** Shutter presets for 24 fps cinema capture. */
-    enum class ShutterPreset(val label: String, val exposureNs: Long?) {
-        AUTO("Auto", null),
-        ANGLE_180("180° · 1/48", 20_833_333L),
-        ANGLE_90("90° · 1/96", 10_416_667L),
-        ANGLE_45("45° · 1/192", 5_208_333L),
-        S_1_250("1/250", 4_000_000L),
-        S_1_500("1/500", 2_000_000L),
-        S_1_1000("1/1000", 1_000_000L),
+    /** Recording frame rates. 30 fps writes 25% more data per second than 24. */
+    enum class FrameRate(val fps: Int) {
+        FPS_24(24),
+        FPS_30(30);
+
+        val label: String get() = "${fps}p"
+
+        /** Sensor frame duration that locks the rate (manual exposure, `SENSOR_FRAME_DURATION`). */
+        val frameDurationNs: Long get() = (1_000_000_000.0 / fps).roundToLong()
+
+        /** Longest exposure that still fits in a frame (with readout margin). */
+        val maxExposureNs: Long get() = frameDurationNs - 600_000L
     }
+
+    /**
+     * Shutter presets. The angle presets follow the frame rate (180° = 1/48 s at 24 fps, 1/60 s at 30); the others
+     * are fixed times.
+     */
+    enum class ShutterPreset(private val angle: Int?, private val fixedNs: Long?) {
+        AUTO(null, null),
+        ANGLE_180(180, null),
+        ANGLE_90(90, null),
+        ANGLE_45(45, null),
+        S_1_250(null, 4_000_000L),
+        S_1_500(null, 2_000_000L),
+        S_1_1000(null, 1_000_000L);
+
+        /** True for every preset but [AUTO]: exposure is set by hand. */
+        val isManual: Boolean get() = this != AUTO
+
+        /** Exposure time at [fps], or null for [AUTO]. */
+        fun exposureNs(fps: Int): Long? = when {
+            angle != null -> (angle / 360.0 * 1_000_000_000.0 / fps).roundToLong()
+            else -> fixedNs
+        }
+
+        /** "180° · 1/48" at 24 fps, "180° · 1/60" at 30, "1/250", "Auto". */
+        fun label(fps: Int): String {
+            val ns = exposureNs(fps) ?: return "Auto"
+            val time = "1/${(1_000_000_000.0 / ns).roundToInt()}"
+            return if (angle != null) "$angle° · $time" else time
+        }
+    }
+
+    /**
+     * The camera's AE frame-rate range for [fps], from the lens's ranges as (lower, upper) pairs: exactly [fps],
+     * else one topping out at it, else one containing it. Null when the lens can't run at [fps].
+     */
+    fun pickFpsRange(ranges: List<Pair<Int, Int>>, fps: Int): Pair<Int, Int>? =
+        ranges.firstOrNull { it.first == fps && it.second == fps }
+            ?: ranges.firstOrNull { it.second == fps }
+            ?: ranges.firstOrNull { it.first <= fps && it.second >= fps }
+
+    /** Whether a lens streams raw at [fps]: its minimum raw frame duration fits and AE offers the rate. */
+    fun supportsFps(ranges: List<Pair<Int, Int>>, minFrameDurationNs: Long, fps: Int): Boolean =
+        pickFpsRange(ranges, fps) != null &&
+            (minFrameDurationNs <= 0L || minFrameDurationNs <= (1_000_000_000.0 / fps).roundToLong() + 1_000L)
 
     /**
      * Sensor crop rectangle in sensor pixels. Always guarantees:

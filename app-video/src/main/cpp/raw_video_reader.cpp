@@ -267,6 +267,16 @@ double RawVideoReader::benchmarkSequentialWrite(const std::string& tempFilePath,
         error = std::string("open failed: ") + std::strerror(errno);
         return -1.0;
     }
+    const double mbps = benchmarkSequentialWriteFd(fd, sizeMb, error);
+    ::unlink(tempFilePath.c_str());
+    return mbps;
+}
+
+double RawVideoReader::benchmarkSequentialWriteFd(int fd, uint32_t sizeMb, std::string& error) {
+    if (fd < 0) {
+        error = "invalid fd";
+        return -1.0;
+    }
 
     constexpr size_t CHUNK = 4u * 1024u * 1024u;  // 4 MB sequential chunks
     std::vector<uint8_t> buf(CHUNK);
@@ -293,7 +303,11 @@ double RawVideoReader::benchmarkSequentialWrite(const std::string& tempFilePath,
                 if (errno == EINTR) continue;
                 error = std::string("write failed: ") + std::strerror(errno);
                 ::close(fd);
-                ::unlink(tempFilePath.c_str());
+                return -1.0;
+            }
+            if (n == 0) {
+                error = "write returned 0 (disk full?)";
+                ::close(fd);
                 return -1.0;
             }
             p += n;
@@ -304,7 +318,6 @@ double RawVideoReader::benchmarkSequentialWrite(const std::string& tempFilePath,
     ::fsync(fd);
     const auto t1 = std::chrono::steady_clock::now();
     ::close(fd);
-    ::unlink(tempFilePath.c_str());
 
     const double secs = std::chrono::duration<double>(t1 - t0).count();
     if (secs <= 0.0) return 0.0;

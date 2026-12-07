@@ -33,6 +33,12 @@ fun DiagnosticsDialog(
     benchmarkMBps: Double?,
     fuseBenchmarkMBps: Double?,
     onRunBenchmark: () -> Unit,
+    ssdLabel: String?,
+    ssdConnected: Boolean,
+    ssdBenchmarkRunning: Boolean,
+    ssdBenchmarkText: String?,
+    onRunSsdBenchmark: () -> Unit,
+    onChooseSsd: () -> Unit,
     onShare: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -86,6 +92,37 @@ fun DiagnosticsDialog(
                 Text(
                     text = String.format(Locale.US, "Direct /data: %.0f MB/s%s — %s", benchmarkMBps, fuseNote, verdict),
                     color = if (benchmarkMBps >= 145.0) VideoColors.HealthyGreen else VideoColors.SafelightAmber,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+
+            // External drive: the same sustained write as recording does, through the system's file access.
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (ssdLabel == null) {
+                    CompactChip(label = "Choose SSD folder…", selected = false, enabled = true, onClick = onChooseSsd)
+                } else {
+                    CompactChip(
+                        label = if (ssdBenchmarkRunning) "Testing SSD…" else "Test SSD speed (1 GB)",
+                        selected = true,
+                        enabled = !ssdBenchmarkRunning && ssdConnected,
+                        onClick = onRunSsdBenchmark,
+                    )
+                    Text(
+                        text = if (ssdConnected) ssdLabel else "$ssdLabel (not plugged in)",
+                        color = VideoColors.AshMuted,
+                        fontSize = 12.sp,
+                    )
+                }
+            }
+            if (ssdBenchmarkText != null) {
+                Text(
+                    text = ssdBenchmarkText,
+                    color = VideoColors.PaperWhite,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
                 )

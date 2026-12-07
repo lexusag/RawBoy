@@ -145,6 +145,59 @@ How it works: with **GYRO** on (capture screen chip, off by default since 2026-1
 
 Notes: the motion header is rewritten at export with the video's size, rate and bitrate; the lens's picture-per-gyro gain is RawBoy Camera's Pixel 9 Pro (Tensor) fit and 1.0 elsewhere (`MotionGains`), not yet fitted to this app. Not yet checked on a phone.
 
+## 6c. External SSD, 30 fps and temperature (2026-12-07)
+
+**Recording to a USB-C SSD.** Capture's **PHONE / SSD** chip picks where takes go. The first tap on SSD opens the system
+folder picker (Storage Access Framework: Android gives apps no file path on USB drives); the folder is kept
+(`SsdStore`, persistable read/write permission). A take on the drive is `<folder>/VID_<date>_<time>/take.rbraw` +
+`take.wav` + `take.json` (+ `take.motion` with GYRO), the same layout as on the phone. The `.rbraw` is written straight
+to the drive through a file descriptor (`openFileDescriptor("rw")` → `writerOpenFd`); the WAV, motion and JSON are
+written to `files/ssd-staging/` while recording and copied next to it on stop. Unplugging mid-take stops it and keeps
+what was written (the web page and the phone's reader recover a take without its footer by scanning frames).
+Refused: FAT32 drives (4 GB per file, ~30 s of 4K) and under 1 GB free. Format the SSD **exFAT**: Windows and macOS
+read it, Android writes it.
+
+Speed: the Pixel 9 Pro's USB-C port is USB 3.2 Gen 1 (5 Gbit/s), ~180 MB/s to a portable SSD in practice, so the port
+is the limit, not the SSD. Rates a mode needs (24 fps; 30 fps is 1.25×):
+
+| Mode | Needs | On a USB-C SSD |
+|---|---|---|
+| 4K L10 (lossless) | ~120-135 MB/s | yes |
+| Scope L10 | under 135 MB/s | yes |
+| 2K L10 | ~35-40 MB/s | yes, even on slow drives |
+| 4K P10 (packed) | ~249 MB/s | no (above the port) |
+| Open Gate | over 250 MB/s | no |
+
+Any USB 3.2 Gen 2 NVMe portable SSD (Samsung T7, SanDisk Extreme, Crucial X9/X10 class) is more than the phone can
+use; what matters is a **USB 3 cable** (USB 2 cables give ~35 MB/s) and sustained writes past the drive's cache.
+Diagnostics › **Test SSD speed (1 GB)** writes 1 GB to the chosen folder (`benchmarkWriteFd`), shows the rate, the file
+system (`fstatfs`; "FUSE" means Android routes the drive through its slower FUSE layer) and a verdict
+(`SsdRules.verdict`), and remembers the rate; until then 170 MB/s is assumed. The HUD warns before a take whose mode
+outruns the drive (`SsdRules.tooFastWarning`, 20% headroom: lossless frame sizes vary with the scene) and shows free
+space on the drive (`fstatvfs` while recording).
+
+On the phone, Clips lists takes on the SSD as "SSD · VID_…" with **Play**, **Copy to phone** and **Delete**. Export,
+MP4, DNG and share need a copy on the phone first (or the web page below). Not checked on a phone yet: SAF
+throughput on the Pixel (FUSE or passthrough), and which drives the Pixel powers without a hub.
+
+**Exporting SSD takes on a computer:** RawBoy Video's web page (`web/video.html`, **Open RAW take…**) opens a
+`VID_…` folder or the SSD's folder of them (File System Access API in Chrome/Edge; elsewhere pick `take.rbraw` +
+`take.wav`), plays the take straight from the drive, develops each frame as the phone's player does (black, shading
+map, white balance, MHC demosaic or 2×2 bin, camera → Rec.2020, the ISP's post-raw boost) and grades it with the same
+looks and film stocks as clips. **Export** writes an MP4 (H.264/HEVC, the take's own rate, the WAV lined up with
+`audioOffsetUs`) straight into a file chosen up front, so a long take never sits in memory. Code:
+`web/src/video/rbraw.ts` (reader, tested against the C++ writer's output in `__tests__/fixtures`), `wav.ts`,
+`render.ts` (`drawRaw`), `rawExportWorker.ts`.
+
+**30 fps.** Capture's **24p / 30p** chip (`FrameRate`): AE target range [30, 30] (or the closest range containing 30),
+`SENSOR_FRAME_DURATION` 33.3 ms, the take header's rate set to 30. Shutter angles follow the rate (180° = 1/60 s at
+30p); manual exposure is capped at the frame time minus 0.6 ms. Lenses without a 30 fps range fall back to 24p.
+
+**Temperature.** The HUD shows the battery temperature (`ACTION_BATTERY_CHANGED`, the phone's only temperature an
+app can read; the SSD's own temperature isn't readable through Android) and, on Android 11+, the thermal headroom
+(`getThermalHeadroom`, 1.0 = throttling starts), amber from 40 °C or 85% headroom, red at the system's warning
+level. Each take stores its hottest reading (`maxTemperatureC` in `take.json`), shown in Clips.
+
 ---
 
 ## 7. Phased Roadmap
@@ -154,7 +207,7 @@ Notes: the motion header is rewritten at export with the video's size, rate and 
 | **Phase 0 — Pixel 9 Pro Probe** | Camera2 RAW capability dump (`[24, 24]` FPS check, `RAW10` check, timestamp source) + 256 MB sequential UFS 3.1 benchmark inside the app. | **Included in Prototype** |
 | **Phase 1 — Prototype Recorder & On-Phone Player** | `:app-video` module, native C++ `librawboyvideo.so` (ring buffer + NEON/64-bit `PACKED10` + sequential writer + O(1) reader), 48 kHz synced `.wav`, live RawBoy Film viewfinder, cinema HUD, manual/auto exposure & shutter angle, Clips list, synced on-phone RAW+Audio player, single-frame DNG export, CinemaDNG+WAV export, `tools/rbraw/unpack_cdng.py`, CI signed release APK. | **Implemented** |
 | **Phase 2 — Lossless Compression & Graded MP4 Export** | Fast ARM64 NEON lossless Bayer compressor (per-channel DPCM + Golomb-Rice → ~1.9× smaller, ~125 MB/s at 4K 16:9), on-phone GPU export from `.rbraw` + `.wav` → 10-bit HEVC MP4 with Film stock baked in, optional `.motion` gyro recording + post stabilization (`StabPlan`). | Planned |
-| **Phase 3 — Pro Monitoring & External SSD** | Live RAW clip zebras / RGB waveform / focus peaking, manual focus pull slider, SAF / USB-C external NVMe SSD recording target, SMPTE timecode & BWF WAV metadata, multi-frame `BurstMerger` still extraction from takes. | Planned |
+| **Phase 3 — Pro Monitoring & External SSD** | Live RAW clip zebras / RGB waveform / focus peaking, manual focus pull slider, SAF / USB-C external NVMe SSD recording target (**done 2026-12-07**, §6c), SMPTE timecode & BWF WAV metadata, multi-frame `BurstMerger` still extraction from takes. | Partly implemented |
 
 ---
 
