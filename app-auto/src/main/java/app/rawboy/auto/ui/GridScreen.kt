@@ -321,7 +321,10 @@ fun GridScreen(vm: AutoViewModel, snackbar: SnackbarHostState, pickPhotos: () ->
                 BoxWithConstraints(Modifier.fillMaxSize()) {
                     val gap = 8.dp
                     val target = if (maxWidth < 600.dp) 120.dp else 180.dp
-                    val aspects = photos.map { it.thumbnail?.let { t -> t.width.toFloat() / t.height } ?: 1.5f }
+                    // One snapshot for the rows and what indexes them: the lazy list can be measured again with these
+                    // rows after photos left the batch (Clear batch, Remove), and [photos] would already be shorter.
+                    val shown = photos
+                    val aspects = shown.map { it.thumbnail?.let { t -> t.width.toFloat() / t.height } ?: 1.5f }
                     val rows = remember(aspects, maxWidth) {
                         justifiedRows(aspects, (maxWidth - gap * 2).value, target.value, gap.value)
                     }
@@ -330,10 +333,10 @@ fun GridScreen(vm: AutoViewModel, snackbar: SnackbarHostState, pickPhotos: () ->
                         verticalArrangement = Arrangement.spacedBy(gap),
                         modifier = Modifier.fillMaxSize(),
                     ) {
-                        items(rows, key = { photos[it.start].id }) { row ->
+                        items(rows, key = { shown[it.start].id }) { row ->
                             Row(Modifier.fillMaxWidth().height(row.height.dp), horizontalArrangement = Arrangement.spacedBy(gap)) {
                                 for (i in row.start until row.end) {
-                                    val photo = photos[i]
+                                    val photo = shown[i]
                                     val selected = photo.id in selection
                                     PhotoCell(
                                         photo,
