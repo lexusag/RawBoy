@@ -198,6 +198,21 @@ app can read; the SSD's own temperature isn't readable through Android) and, on 
 (`getThermalHeadroom`, 1.0 = throttling starts), amber from 40 °C or 85% headroom, red at the system's warning
 level. Each take stores its hottest reading (`maxTemperatureC` in `take.json`), shown in Clips.
 
+## 6d. Capture and Clips UI (2026-12-07)
+
+- **Capture** has a landscape layout as well as portrait (the GL viewfinder keeps its surface across a turn; tap-to-focus
+  coordinates are turned back), an on-frame focus / AE-AF lock reticle, a red tally border while recording and optional
+  framing guides (Guides button: Off, 3×3 thirds, 2.39:1 scope).
+- The old strip of ten chips is now a grouped **lens selector**, a **Format pill** that opens the **Format tray**
+  (resolution / crop, 24p / 30p, L10 vs P10, PHONE / SSD target, OIS, GYRO), a dedicated **AE/WB Lock** button, a **MON** pill
+  (Film Look, Fast on REC, Fast Raw) and a clip counter (SSD + phone). A `?` button opens an in-app help sheet
+  (`VideoHelp.kt`); the system Back button closes trays and screens first.
+- Sliders (EV, monitor EV, WB, grade) are the engine's `CompactSlider` (centre-filled amber track, double-tap or value tap resets).
+- **Clips** separates SSD and phone takes into sections and asks before deleting. The **Player** has icon transport
+  controls, `MM:SS:FF` timecode and a menu for the secondary exports (Save Frame as DNG, Export CinemaDNG Sequence, Save RAW Take to Downloads); MP4 stays one tap.
+  Dialogs follow `DESIGN.md`. Code: `app-video/.../ui/` (`CaptureScreen`, `ClipsScreen`, `PlayerScreen`, `ExportDialog`,
+  `VideoComponents`, `VideoUiHelpers`). Not checked on a phone yet.
+
 ---
 
 ## 7. Phased Roadmap
@@ -214,10 +229,10 @@ level. Each take stores its hottest reading (`maxTemperatureC` in `take.json`), 
 ## 8. Pixel 9 Pro Verification Checklist
 
 Once the CI signed release APK is installed on the Pixel 9 Pro:
-1. Open **Diagnostics** (gear/info icon) → inspect `[24, 24]` FPS support on `W`, `UW`, `T`, check `TIMESTAMP_SOURCE = REALTIME`, and run the **256 MB Storage Benchmark** (verify sustained write ≥ 250 MB/s).
+1. Open **Diagnostics / Probe** (the speedometer button in Capture's top row, beside the guides button and `?`) → inspect `[24, 24]` FPS support on `W`, `UW`, `T`, check `TIMESTAMP_SOURCE = REALTIME`, and run the **256 MB Storage Benchmark** (verify sustained write ≥ 250 MB/s).
 2. Shoot a 15-second **4K 16:9** clip at 24 fps with a hand clap in frame (both Auto and Manual 180° shutter). Confirm:
    - HUD holds `~24.0 fps`, `0 drops`, ring buffer stays low (`< 4/24`), write speed `~249 MB/s`.
    - Open **Clips** → play the take on-phone → confirm smooth 24 fps motion, Film look switching works live, and the hand clap aligns visually with the audio click.
-3. Tap **Save DNG** on a paused frame → open in RawBoy Pro / Gallery to verify colour matrix, white balance, black level, and Bayer demosaicing.
+3. Pause a frame and choose **Save Frame as DNG** (Player menu) → open in RawBoy Pro / Gallery to verify colour matrix, white balance, black level, and Bayer demosaicing.
 4. Shoot a 60-second take to test UFS 3.1 SLC-cache rollover and Tensor G4 thermals (`ThermalMonitor` ladder).
 5. Try **2.39:1 Scope** and **2K 2× Crop** modes to verify even Bayer alignment and lower write rates.

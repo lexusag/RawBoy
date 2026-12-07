@@ -24,6 +24,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import app.rawboy.auto.AutoAnalysis
 import app.rawboy.camera.capture.DualPixelFrame
+import app.rawboy.camera.i18n.tr
 import app.rawboy.camera.depth.AiDepth
 import app.rawboy.camera.depth.DualPixelCalibrations
 import app.rawboy.camera.debug.DebugProbe
@@ -1056,7 +1057,7 @@ class SaveService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        val channel = NotificationChannel(CHANNEL_ID, "Saving photos", NotificationManager.IMPORTANCE_LOW).apply {
+        val channel = NotificationChannel(CHANNEL_ID, tr("Saving photos"), NotificationManager.IMPORTANCE_LOW).apply {
             setShowBadge(false)
         }
         getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
@@ -1069,7 +1070,7 @@ class SaveService : Service() {
         lastStartId = startId
         val notification = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_launcher_monochrome)
-            .setContentTitle("Saving photo…")
+            .setContentTitle(tr("Saving photo…"))
             .setOngoing(true)
             .setSilent(true)
             .build()

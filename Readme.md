@@ -2,7 +2,7 @@
 
 # RawBoy
 
-Android raw developer with an **AgX** tone mapper (RawBoy also offers Filmic and Sigmoid). Three apps share one engine:
+Android raw developer with an **AgX** tone mapper (RawBoy also offers Filmic and Sigmoid). Four Android apps share one engine:
 
 - **RawBoy** (`app-pro`): every control (see [RawBoy controls](docs/rawboy.md)).
 - **RawBoy Auto** (`app-auto`): develops raws automatically into a film look, one photo or a whole batch
@@ -10,6 +10,9 @@ Android raw developer with an **AgX** tone mapper (RawBoy also offers Filmic and
 - **RawBoy Camera** (`app-camera`): a camera that previews the film look live and saves each raw shot as a
   JPEG developed by the same engine, with a Film mode (the film stocks of Auto's Film mode, the default) and a black
   and white mode (see [RawBoy Camera](docs/camera.md)).
+- **RawBoy Video** (`app-video`, prototype): records 24 or 30 fps RAW video with synced audio to the phone or a USB-C
+  SSD, monitored live through the film looks, with an on-phone player and graded MP4 / CinemaDNG export
+  (see [RawBoy Video](docs/raw-video.md)).
 - **RawBoy Web** (`web/`): RawBoy and RawBoy Auto in the browser, plus **RawBoy Browser** for culling a folder of
   raws, as three tabs (see [RawBoy Web](docs/web.md)). Try it at **[app.rawboy.link](https://app.rawboy.link)**.
 - **RawBoy Packer** (`web/packer.html`): a web page that repackages raws and DNGs as smaller DNGs (JPEG XL or
@@ -27,6 +30,7 @@ Android raw developer with an **AgX** tone mapper (RawBoy also offers Filmic and
 - [Feature matrix](docs/features.md): every feature by platform and release, with the web features Desktop still lacks; [Camera's](docs/features-camera.md)
 - [RawBoy Auto](docs/auto.md)
 - [RawBoy Camera](docs/camera.md), including its Film mode; [phone profiles](docs/camera-platforms.md): how the camera adapts to a phone and how to add one
+- [RawBoy Video](docs/raw-video.md): RAW video on Android (prototype); [its first exploration](docs/video.md)
 - [RawBoy Web](docs/web.md)
 - [RawBoy Packer](docs/packer.md): raws and DNGs to smaller DNGs
 - [Google Drive in RawBoy Web](docs/google-drive.md): setting up opening from and saving to Drive
@@ -46,6 +50,7 @@ Android raw developer with an **AgX** tone mapper (RawBoy also offers Filmic and
 | `app-pro/` | **RawBoy** for Android (`:app-pro`): the full editor UI. |
 | `app-auto/` | **RawBoy Auto** for Android (`:app-auto`): batch queue, grid and detail screens. |
 | `app-camera/` | **RawBoy Camera** for Android (`:app-camera`). |
+| `app-video/` | **RawBoy Video** for Android (`:app-video`, prototype): RAW video recorder and player, with its own native `.rbraw` library (`librawboyvideo.so`). |
 | `shaders/` | The develop GLSL (develop, denoise, bokeh, light leaks, light effects, film formation): the single source of truth for Android, iOS and the web (see [shaders/README.md](shaders/README.md)). |
 | `ios/` | The iOS apps, generated with XcodeGen from `project.yml`: `Pro/`, `Auto/` and `Camera/` app targets, `Engine/` (the Swift/Metal port of the engine), `EngineTests/`, `native/` (the C++ engine built as frameworks), `shaders/` (generates the Metal shaders from the root `shaders/`) and `mediapipe/` (model fetch). |
 | `web/` | **RawBoy Web** (Vite + React + TypeScript): `src/engine/` is the TypeScript port of the Kotlin engine, `src/ui/` the RawBoy, Auto and Browser tabs, `src/worker/` the Web Workers, `src/drive/` Google Drive, and `native/` the C++ engine compiled to WebAssembly. Also its Dockerfile and nginx config (see [web/README.md](web/README.md)). |
@@ -57,7 +62,7 @@ Android raw developer with an **AgX** tone mapper (RawBoy also offers Filmic and
 | `third_party/` | Where the Adobe DNG SDK goes for builds (see [third_party/README.md](third_party/README.md)). |
 | `licenses/` | Third-party notices shipped with the apps. |
 | `gradle/`, `*.gradle.kts`, `gradlew` | The Gradle build for the Android modules. |
-| `.github/workflows/` | CI: `ci.yml` (pull request checks: web build and tests, Android compile; the single required job is `pr-check`), `release.yml` (release APKs of all three apps, and the web deploy) and `play.yml` (run by hand: signed bundles uploaded to Google Play). |
+| `.github/workflows/` | CI: `ci.yml` (pull request checks: web build and tests, Android compile; the single required job is `pr-check`), `release.yml` (release APKs of the four apps (an app with no changes since the last release reuses its APK), and the web deploy) and `play.yml` (run by hand: signed bundles uploaded to Google Play). |
 
 Root files: [CHANGELOG.md](CHANGELOG.md) (archived entries; new entries live in [changelog/](changelog/)), [CONTRIBUTING.md](CONTRIBUTING.md), [LICENSE.md](LICENSE.md),
 [UI.md](UI.md) (UI backlog) and [CLAUDE.md](CLAUDE.md) (notes on how the code fits together).
@@ -75,7 +80,7 @@ build, change and use it, but not to make a product that competes with RawBoy. T
 licences (see [Third-party components](docs/third-party.md)). Contributions come with the terms in
 [CONTRIBUTING.md](CONTRIBUTING.md).
 
-None of the apps (RawBoy, RawBoy Auto, RawBoy Camera, RawBoy Web, iOS)
+None of the apps (RawBoy, RawBoy Auto, RawBoy Camera, RawBoy Video, RawBoy Web, iOS)
 contain spektrafilm code: they bundle spektrafilm's film and print LUTs (CC BY-SA 4.0, see
 [Third-party components](docs/third-party.md)), which Camera's and Auto's Film modes render with RawBoy's
 own `shaders/film_form.glsl`.

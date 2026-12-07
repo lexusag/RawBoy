@@ -163,7 +163,7 @@ Kotlin lack only `filmLeaks` web-only prototype fields). So most gaps here are *
 | Copy / paste edits (Ctrl/⌘ C, Ctrl/⌘ V; C twice picks groups) | unreleased | ✓ | ✓ | — | — | Keyboard only, so not on iOS or Android. Copies the preset-default groups (not Lens, Masks, Denoise, Detail, generated leaks; never geometry); pastes onto the open photo or Auto's selection; shared between Pro and Auto |
 | Apply to all, Copy previous (⇧C) | ≤1.1.1 | ✓ | ✓ 1.17.2; ⇧C 1.17.8 | ✓ | ✓ | |
 | Auto denoise all / selection | 1.4.0 | ✓ | ✓ 1.17.2 | ✓ 1.4.7 | ✓ | |
-| Remove from batch, Clear batch | 1.2.1 | ✓ | ✓ 1.17.2 | ✓ 1.4.7 | ✓ | |
+| Remove from batch, Clear batch | 1.2.1 | Remove only | ✓ 1.17.2 | ✓ 1.4.7 | ✓ | Android: Clear batch is a top-bar button that asks first (unreleased); Remove from batch since 1.2.1 |
 | Batch rotate ↺ ↻ | ≤1.1.1 | ✓ | ✓ 1.17.2 | ✓ | ✓ | |
 | Reset all photos | 1.17.5 | ? | ✓ | — | — | |
 | Sort by shoot date / file name | 1.2.0 | ✓ | ✓ 1.17.2 | ✓ | ✓ | |
@@ -225,7 +225,8 @@ Web "Browser" tab = culling; Desktop's counterpart is Browse mode, which hosts R
 ## RawBoy Video (web only)
 
 Grade clips with RawBoy's looks (`web/src/video/`; 1.13.0 added export quality and format). Not planned for Desktop,
-iOS or Android (Camera records video on Android: see [features-camera.md](features-camera.md)).
+iOS. On Android the **RawBoy Video** app (`app-video`, prototype) records and plays RAW video
+([raw-video.md](raw-video.md)), and RawBoy Camera records graded video ([features-camera.md](features-camera.md)).
 
 RAW takes from the RawBoy Video Android app (`take.rbraw` + `take.wav`, e.g. on the SSD they were recorded to) open,
 play and export here too (unreleased, [raw-video.md](raw-video.md) §6c): the app's phone develop, then the same looks and

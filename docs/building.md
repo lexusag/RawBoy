@@ -4,7 +4,7 @@
 
 Needs Android Studio (Ladybug or newer) with **NDK 27.2** and **CMake 3.22.1** from the SDK Manager.
 Open the folder and let Gradle sync. The first native build downloads LibRaw and needs network access.
-Command line: `./gradlew :app-pro:assembleDebug` (RawBoy), `./gradlew :app-auto:assembleDebug` (RawBoy Auto), or `./gradlew :app-camera:assembleDebug` (RawBoy Camera). The Gradle daemon is pinned to JDK 21 (`gradle/gradle-daemon-jvm.properties`), because Gradle 8.11 can't run on the Java 25 that Android Studio bundles.
+Command line: `./gradlew :app-pro:assembleDebug` (RawBoy), `./gradlew :app-auto:assembleDebug` (RawBoy Auto), `./gradlew :app-camera:assembleDebug` (RawBoy Camera) or `./gradlew :app-video:assembleDebug` (RawBoy Video). The Gradle daemon is pinned to JDK 21 (`gradle/gradle-daemon-jvm.properties`), because Gradle 8.11 can't run on the Java 25 that Android Studio bundles.
 
 RawBoy Camera's debug build can install next to the Play version: `-Prawboy.debugIdSuffix=.dev` (or the same line in
 `~/.gradle/gradle.properties`) appends that suffix to the package name (`app.rawboy.camera.dev`, its own data and
@@ -36,14 +36,14 @@ The iOS apps are built with Xcode on a Mac: see [Installing on your iPhone](ios-
      (RawBoy Auto: `:app-auto:assembleRelease` → `app-auto/build/outputs/apk/release/app-auto-release.apk`)
    - Bundle for Google Play: `./gradlew :app-pro:bundleRelease` → `app-pro/build/outputs/bundle/release/app-pro-release.aab`
      (likewise `:app-auto:bundleRelease`)
-   - Build all: `./gradlew :app-pro:assembleRelease :app-auto:assembleRelease :app-camera:assembleRelease`
+   - Build all: `./gradlew :app-pro:assembleRelease :app-auto:assembleRelease :app-camera:assembleRelease :app-video:assembleRelease`
      (camera APK: `app-camera/build/outputs/apk/release/app-camera-release.apk`)
 
    Both apps are signed with the same `keystore.properties`.
 
    Release builds are minified with R8 and resource-shrunk. Without `keystore.properties`, you get `app-release-unsigned.apk`, which Android won't install.
 
-   On GitHub, publishing a release runs `.github/workflows/release.yml`, which builds the three apps signed with the
+   On GitHub, publishing a release runs `.github/workflows/release.yml`, which builds the four apps (Pro, Auto, Camera, Video; an app untouched since the last release reuses that release's APK) signed with the
    `KEYSTORE_FILE` (base64 .jks) and `KEYSTORE_PASS` secrets and attaches the APKs to the release. The version
    comes from the tag: `vX.Y.Z` → versionName `X.Y.Z`, versionCode `X*10000 + Y*100 + Z` (Y and Z below 100; each
    release's tag must be higher than the last). Local builds use `rawboy.versionName`/`rawboy.versionCode` from
