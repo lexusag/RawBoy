@@ -49,9 +49,9 @@ import kotlin.math.roundToInt
 /**
  * Pixel 9 Pro–focused Camera2 controller for 24 / 30 fps RAW_SENSOR streaming & recording.
  *
- * Opens a RAW-only repeating session (`maxImages = 10`, automatic fallback to adding a SurfaceTexture
- * preview target if a device rejects RAW-only), locks 24 fps via `[24, 24]` AE range and/or explicit
- * `SENSOR_FRAME_DURATION = 41_666_667 ns`, feeds [RawVideoNative] on the zero-allocation hot path,
+ * Opens a RAW-only repeating session (`maxImages = 10`; a SurfaceTexture preview target is added if a device rejects
+ * RAW-only, or where the ISP runs no 3A without a processed stream: see [needsPreviewStream]), locks 24 fps via
+ * `[24, 24]` AE range and/or explicit `SENSOR_FRAME_DURATION = 41_666_667 ns`, feeds [RawVideoNative] on the zero-allocation hot path,
  * and feeds [RawPreviewFrames] for live RawBoy Film/AgX viewfinder monitoring.
  */
 class RawVideoCameraController(
@@ -186,6 +186,35 @@ class RawVideoCameraController(
     private var started = false
     private var fallbackTried = false
 
+    /**
+     * The session needs the ISP preview stream beside the raw one. OnePlus 11 (Snapdragon 8 Gen 2, stand-alone camera
+     * 2): in a RAW-only session its HAL runs no 3A: AE stays at its first values (1/33 s, ISO 1521, state SEARCHING),
+     * SENSOR_NEUTRAL_COLOR_POINT is 0/0 and no lens shading map comes, and the raw frames themselves sit at the black
+     * level (mean 64-67 of 1023 facing a lit monitor), so viewfinder and takes were black. With a 1280x960 preview
+     * target, AE converged in a second and the raw had the picture. Other phones that show the same (no usable
+     * neutral for [NO_NEUTRAL_FRAMES] frames) switch over by themselves; kept for the process, so lens switches don't
+     * find it out again. Google Tensor phones (the Pixel the app was tuned on) never switch: they stay RAW-only.
+     */
+    private var needsPreviewStream = Build.MANUFACTURER.equals("oneplus", ignoreCase = true)
+
+    /**
+     * Whether a RAW-only session may switch to [needsPreviewStream] by itself; never on Tensor, and no more once a
+     * phone refused the session the switch asked for ([autoSwitched]).
+     */
+    private var detectsMissing3a = !(Build.VERSION.SDK_INT >= 31 && Build.SOC_MANUFACTURER.equals("Google", ignoreCase = true))
+
+    /** [needsPreviewStream] was set by the missing-neutral check, not by the maker: a refused session undoes it. */
+    private var autoSwitched = false
+
+    /** Bumped by every [createSession]: callbacks of a session built over are ignored. Camera thread. */
+    private var sessionGeneration = 0
+
+    /** Frames in a row without a usable as-shot neutral, in a RAW-only session. Camera thread. */
+    private var framesWithoutNeutral = 0
+
+    /** The last usable as-shot neutral of this camera: frames that report none (or 0/0) keep it. Camera thread. */
+    private var lastNeutral: FloatArray? = null
+
     // Recording state (camera thread only except handle read for stats)
     @Volatile
     private var writerHandle: Long = 0L
@@ -230,9 +259,23 @@ class RawVideoCameraController(
 
     fun setSurfaceTexture(st: SurfaceTexture) {
         handler.post {
+            val changed = fallbackSurfaceTexture !== st
             fallbackSurfaceTexture = st
+            // The camera may open before the viewfinder hands its texture over (then a session that needs the preview
+            // stream waits for it, see openCamera), or the texture may be made again: such a session is built again
+            // around the new one.
+            val cam = cameraDevice
+            val lens = activeLens
+            if (changed && started && cam != null && lens != null && writerHandle == 0L &&
+                (needsPreviewStream || fallbackTried || !usingRawOnly)
+            ) {
+                createSession(cam, lens, rawOnly = false)
+            }
         }
     }
+
+    /** The viewfinder's texture, unless it was released with its view (the next one is on its way). */
+    private fun liveTexture(): SurfaceTexture? = fallbackSurfaceTexture?.takeUnless { it.isReleased }
 
     fun start() {
         handler.post {
@@ -571,7 +614,12 @@ class RawVideoCameraController(
                         return
                     }
                     cameraDevice = camera
-                    createSession(camera, lens, rawOnly = !fallbackTried)
+                    if (needsPreviewStream && liveTexture() == null) {
+                        // No RAW-only session in between: setSurfaceTexture builds it when the texture comes.
+                        Log.i(TAG, "camera ${lens.cameraId} open, waiting for the viewfinder's texture")
+                        return
+                    }
+                    createSession(camera, lens, rawOnly = !fallbackTried && !needsPreviewStream)
                 }
 
                 override fun onDisconnected(camera: CameraDevice) {
@@ -596,7 +644,11 @@ class RawVideoCameraController(
         val reader = ImageReader.newInstance(lens.rawSize.width, lens.rawSize.height, ImageFormat.RAW_SENSOR, MAX_IMAGES)
         reader.setOnImageAvailableListener({ r -> onRawImage(lens, r) }, handler)
         rawReader = reader
-        usingRawOnly = rawOnly
+        // Without the viewfinder's texture yet, the session is RAW-only until setSurfaceTexture builds it again.
+        usingRawOnly = rawOnly || liveTexture() == null
+        framesWithoutNeutral = 0
+        val generation = ++sessionGeneration
+        Log.i(TAG, "session on camera ${lens.cameraId}: ${if (usingRawOnly) "RAW-only" else "RAW + preview"}")
 
         val outputs = ArrayList<OutputConfiguration>(2)
         val rawOut = OutputConfiguration(reader.surface)
@@ -606,7 +658,7 @@ class RawVideoCameraController(
         outputs.add(rawOut)
 
         if (!rawOnly) {
-            val st = fallbackSurfaceTexture
+            val st = liveTexture()
             if (st != null) {
                 st.setDefaultBufferSize(1280, 960)
                 fallbackSurface?.release()
@@ -624,7 +676,7 @@ class RawVideoCameraController(
             executor,
             object : CameraCaptureSession.StateCallback() {
                 override fun onConfigured(s: CameraCaptureSession) {
-                    if (!started || cameraDevice != camera) {
+                    if (!started || cameraDevice != camera || generation != sessionGeneration) {
                         s.close()
                         return
                     }
@@ -635,10 +687,19 @@ class RawVideoCameraController(
 
                 override fun onConfigureFailed(s: CameraCaptureSession) {
                     s.close()
-                    if (rawOnly && !fallbackTried && fallbackSurfaceTexture != null) {
+                    if (generation != sessionGeneration) return
+                    if (rawOnly && !fallbackTried && liveTexture() != null) {
                         Log.w(TAG, "RAW-only session rejected; retrying with preview surface fallback")
                         fallbackTried = true
                         createSession(camera, lens, rawOnly = false)
+                    } else if (!rawOnly && autoSwitched) {
+                        // The missing-neutral check asked for this session and the phone refused it: back to RAW-only
+                        // (default neutral, as before the check), and no more switching in this process.
+                        Log.w(TAG, "RAW + preview session rejected after the missing-neutral switch; back to RAW-only")
+                        autoSwitched = false
+                        needsPreviewStream = false
+                        detectsMissing3a = false
+                        createSession(camera, lens, rawOnly = true)
                     } else {
                         onError?.invoke("Camera session configuration failed for ${lens.label}")
                     }
@@ -786,9 +847,24 @@ class RawVideoCameraController(
             val white = (srcResult.get(CaptureResult.SENSOR_DYNAMIC_WHITE_LEVEL)
                 ?: c.get(CameraCharacteristics.SENSOR_INFO_WHITE_LEVEL)
                 ?: 1023).toFloat()
-            val neutral = srcResult.get(CaptureResult.SENSOR_NEUTRAL_COLOR_POINT)?.takeIf { it.size >= 3 }
-                ?.let { n -> FloatArray(3) { i -> n[i].toFloat().coerceAtLeast(1e-4f) } }
-                ?: floatArrayOf(0.5f, 1f, 0.6f)
+            // 0/0 (OnePlus, RAW-only) is NaN as a float, which coerceAtLeast lets through and which blacked out the
+            // whole develop: only finite, positive neutrals count.
+            val reported = srcResult.get(CaptureResult.SENSOR_NEUTRAL_COLOR_POINT)?.takeIf { it.size >= 3 }
+                ?.let { n -> FloatArray(3) { i -> n[i].toFloat() } }
+                ?.takeIf { n -> n.all { it.isFinite() && it > 0f } }
+            if (reported != null) {
+                lastNeutral = reported
+                framesWithoutNeutral = 0
+            } else if (detectsMissing3a && usingRawOnly && !needsPreviewStream && writerHandle == 0L &&
+                ++framesWithoutNeutral >= NO_NEUTRAL_FRAMES && liveTexture() != null
+            ) {
+                Log.w(TAG, "no as-shot neutral in $framesWithoutNeutral RAW-only frames: adding the preview stream")
+                needsPreviewStream = true
+                autoSwitched = true
+                cameraDevice?.let { createSession(it, lens, rawOnly = false) }
+                return
+            }
+            val neutral = reported ?: lastNeutral ?: floatArrayOf(0.5f, 1f, 0.6f)
 
             val map = srcResult.get(CaptureResult.STATISTICS_LENS_SHADING_CORRECTION_MAP)
             var shading: FloatArray? = lastShadingRef
@@ -987,6 +1063,8 @@ class RawVideoCameraController(
         fallbackSurface = null
         metaByTimestamp.clear()
         latestMeta = null
+        lastNeutral = null
+        framesWithoutNeutral = 0
         fpsWindowStartNs = 0L
         fpsWindowFrames = 0
     }
@@ -1180,6 +1258,9 @@ class RawVideoCameraController(
 
         private const val TAG = "RawBoyVideoCam"
         private const val MAX_IMAGES = 10
+
+        /** RAW-only frames in a row without an as-shot neutral before the preview stream is added (about 1 s). */
+        private const val NO_NEUTRAL_FRAMES = 24
         private const val ILLUMINANT_D65 = CameraMetadata.SENSOR_REFERENCE_ILLUMINANT1_D65
 
         private val XYZ_FROM_SRGB = doubleArrayOf(
