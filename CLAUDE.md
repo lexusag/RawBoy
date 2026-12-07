@@ -180,7 +180,7 @@ Gradle modules: `:engine` (Android library, namespace `app.rawboy.engine`; Kotli
   Owner on the Pixel 9 Pro: "pretty great"; moved out of Experimental the same day.
 - `app-camera/src/main/java/app/rawboy/camera/` — `capture/CameraController.kt` (Camera2: back camera with RAW,
   preview with `TONEMAP_PRESET_CURVE_SRGB`, `DngCreator` with lens shading map on, tap-to-focus, as-shot white from
-  `SENSOR_NEUTRAL_COLOR_POINT` + D65 ColorMatrix; `lenses()` (`capture/LensChoice.kt`): W = the logical camera if a side has exactly one, else the only camera
+  `SENSOR_NEUTRAL_COLOR_POINT` + D65 ColorMatrix; `lenses()` (`lens/LensChoice.kt`): W = the logical camera if a side has exactly one, else the only camera
   that opens on its own, else the lens nearest 26 mm; the others with RAW = UW/T by 35 mm-equivalent focal (a
   stand-alone camera wins over a logical camera's lens of the same focal only under the profile's
   `standaloneOverLogical`: OnePlus); a physical lens is streamed via `OutputConfiguration.setPhysicalCameraId`,

@@ -46,7 +46,7 @@ data class CameraPlatform(
     }
 }
 
-/** Which cameras the lens list is built from ([app.rawboy.camera.capture.LensChoice]). */
+/** Which cameras the lens list is built from ([app.rawboy.lens.LensChoice]). */
 data class LensProfile(
     /**
      * When a stand-alone camera has the focal length of a logical multi-camera's lens, list the stand-alone one. Some

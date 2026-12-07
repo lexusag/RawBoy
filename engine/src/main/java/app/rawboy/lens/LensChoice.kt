@@ -1,13 +1,13 @@
-package app.rawboy.camera.capture
+package app.rawboy.lens
 
 import kotlin.math.abs
 
 /**
- * Which of the cameras a phone offers become the lens list, and how they are labelled: the rules of
- * [CameraController.lenses] on plain numbers, so they can be checked on the JVM against known phones.
+ * Which of the cameras a phone offers become the lens list, and how they are labelled: the shared lens-selection
+ * rules for Camera and Video on plain numbers, so they can be checked on the JVM against known phones.
  */
 object LensChoice {
-    /** A camera as [CameraController.lenses] found it: with RAW, or without where Settings lists those too. */
+    /** A camera as Camera2 reported it: with RAW, or without where Settings lists those too. */
     data class Candidate(
         /** "2", or "0/3" for physical lens 3 of logical camera 0. */
         val name: String,
@@ -17,7 +17,7 @@ object LensChoice {
         val logical: Boolean,
         /** 35 mm-equivalent focal length. */
         val focal: Float,
-        /** Delivers RAW; false = only the phone's JPEG ([app.rawboy.camera.CameraSettings.nonRawLenses]). */
+        /** Delivers RAW; false = only the phone's JPEG. */
         val raw: Boolean = true,
     )
 

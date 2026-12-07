@@ -75,7 +75,7 @@ measurements behind its numbers.
 
 | Field | What it changes | Neutral | Tensor | Samsung | Qualcomm | OnePlus | OnePlus 11 (CPH2447) |
 |---|---|---|---|---|---|---|---|
-| `lenses.standaloneOverLogical` | A stand-alone camera wins over a logical camera's lens of the same focal length (`capture/LensChoice.kt`) | false | false | | | **true** | |
+| `lenses.standaloneOverLogical` | A stand-alone camera wins over a logical camera's lens of the same focal length (`lens/LensChoice.kt`) | false | false | | | **true** | |
 | `preview.color` | Linear preview RGB → Rec.2020 (`ViewfinderRenderer.Frame.color`) | `SrgbPreviewColor` (preview taken as sRGB) | `UndoIspPreviewColor` (undoes the result's gains and CCM, applies the raw decoder's matrix) | `UndoIspPreviewColor` | | | `CameraSaturation`: ultrawide (camera 3) chroma ×1.25 |
 | `preview.curveAtEvenPoints` | The preview's sRGB `TONEMAP_CURVE` sent at 64 even input steps (`capture/PreviewCurve.kt`), and the viewfinder decodes the first step as a straight line (`Frame.linearToe`) | false (points packed near black) | false | | | **true** | |
 | `preview.level` | What the viewfinder's gain is made of besides calibration (`capture/ViewfinderGain.kt`) | `BOOSTED` (calibration / boost × still gain) | `BOOSTED` | | | **`STILL_WHITE_BALANCED`** (calibration × the frame's smallest neutral) | |
