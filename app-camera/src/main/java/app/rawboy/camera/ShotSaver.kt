@@ -117,6 +117,8 @@ internal data class Shot(
     val meter: MeterArea = CameraViewModel.METER_CENTRE,
     /** A merged burst: frames the raw is worth ([app.rawboy.camera.capture.Still.effectiveFrames]); 1 = one frame. */
     val effectiveFrames: Float = 1f,
+    /** Extra linear highlight headroom (EV) written into DNG BaselineExposure by a highlight-bracketed burst; 0 = native. */
+    val highlightHeadroomEv: Float = 0f,
     /** Whether the lens captured this raw in its maximum-resolution sensor mode, for per-mode calibration. */
     val hiRes: Boolean = false,
     /** AE compensation (EV) the raw was shot with, from Brightness (CameraController.setExposureBias). */
@@ -481,8 +483,7 @@ internal object ShotSaver {
                     scope.launch(decodeDispatcher) {
                         try {
                             val depth = RawImage.open(
-                                app, shot.dng, shot.platform.still.extraBlack,
-                                ShotDevelop.blackFix(shot.platform.still, shot.cameraId, shot.iso),
+                                app, shot.dng, decodeExtraBlack(shot), decodeBlackFix(shot),
                             ).use { img ->
                                 val base = img.createPreview(512)
                                 depthOf(app, shot, base, img.width, img.height)
@@ -584,6 +585,21 @@ internal object ShotSaver {
         return if (tap == null) map else map.withFocus(tap)
     }
 
+    private fun decodeExtraBlack(shot: Shot): Float =
+        if (shot.highlightHeadroomEv > 0f) {
+            shot.platform.still.extraBlack / Math.pow(2.0, shot.highlightHeadroomEv.toDouble()).toFloat()
+        } else {
+            shot.platform.still.extraBlack
+        }
+
+    /**
+     * Highlight-extended 16-bit DNGs already carry an exact integer 256-DN black pedestal, so native-range
+     * [BlackFix] offsets/pedestals do not apply.
+     */
+    private fun decodeBlackFix(shot: Shot): app.rawboy.raw.BlackFix =
+        if (shot.highlightHeadroomEv > 0f) app.rawboy.raw.BlackFix.LIBRAW
+        else ShotDevelop.blackFix(shot.platform.still, shot.cameraId, shot.iso)
+
     private suspend fun prepare(app: Application, shot: Shot): Prepared {
         val s = shot.settings
         val started = System.nanoTime()
@@ -591,7 +607,7 @@ internal object ShotSaver {
         Log.d(TAG, "${shot.name}: decode starts, ${memoryNote(app)}")
         // The ISP's black beyond the DNG's, so the photo's shadows match the viewfinder (StillProfile.extraBlack), and how
         // the DNG's own black is taken off (StillProfile.exactBlack, blackPedestal, blackOffsets).
-        val img = RawImage.open(app, shot.dng, shot.platform.still.extraBlack, ShotDevelop.blackFix(shot.platform.still, shot.cameraId, shot.iso))
+        val img = RawImage.open(app, shot.dng, decodeExtraBlack(shot), decodeBlackFix(shot))
         try {
             val decodeMs = ms(decodeStart)
             val analysisStart = System.nanoTime()

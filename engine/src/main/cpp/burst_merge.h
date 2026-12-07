@@ -34,12 +34,23 @@ public:
      * [noiseScale]/[noiseOffset]: the sensor's noise model in units of the white-black range, variance =
      * scale * signal + offset (SENSOR_NOISE_PROFILE, averaged over the channels); <= 0 if unknown (then estimated).
      * [levelsKnown] false: frames wait for [setLevels] (the reference's own levels) before they are merged.
+     * [extendHighlights] true: underexposed frames recover clipped reference highlights into a 16-bit linear range
+     * with per-pixel clip handling and inverse-variance weighting ([outputLevels] reports the new Black/White and
+     * extra BaselineExposure EV).
      */
     BurstMerger(int width, int height, const float black[4], float white, float noiseScale, float noiseOffset,
-                bool levelsKnown = true);
+                bool levelsKnown = true, bool extendHighlights = false);
     ~BurstMerger();
     BurstMerger(const BurstMerger&) = delete;
     BurstMerger& operator=(const BurstMerger&) = delete;
+
+    /** Levels of the finished 16-bit output buffer (native sensor levels unless highlights were extended). */
+    struct OutputLevels {
+        float black[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+        float white = 0.0f;
+        /** Extra EV to add to DNG BaselineExposure (0 when output kept native sensor levels). */
+        float extraBaselineEv = 0.0f;
+    };
 
     /**
      * Copies one frame (16-bit samples, [rowStride] bytes per row) and returns its index; the first is the reference.
@@ -65,6 +76,9 @@ public:
      */
     const uint16_t* finish();
 
+    /** Output black/white levels and extra BaselineExposure EV, valid after [finish]. */
+    OutputLevels outputLevels() const;
+
     int frames() const;
 
     /** Per merged frame after the reference (in order): mean tile weight 0..1, for the log. */
@@ -80,6 +94,8 @@ public:
     float pixelSigmas = 3.0f;
     /** Denoise the parts that got fewer frames than the rest (edges, moving things) in finish(): see denoiseUnderMerged. */
     bool underMergedDenoise = true;
+    /** Maximum linear highlight headroom ratio when [extendHighlights] is on (4.5 ≈ +2.17 EV). */
+    float maxHighlightHeadroom = 4.5f;
 
     static constexpr int MERGE_TILE = 32;              // raw px
     static constexpr int MERGE_STRIDE = MERGE_TILE / 2;
@@ -89,10 +105,17 @@ public:
     struct Plane {
         int w = 0, h = 0;
         std::vector<float> px;
+        std::vector<uint8_t> clipped;  // non-empty in extendHighlights mode: 1 if any pixel in this block neared clip
         float at(int x, int y) const {
             x = x < 0 ? 0 : (x >= w ? w - 1 : x);
             y = y < 0 ? 0 : (y >= h ? h - 1 : y);
             return px[static_cast<size_t>(y) * w + x];
+        }
+        uint8_t isClipped(int x, int y) const {
+            if (clipped.empty()) return 0;
+            x = x < 0 ? 0 : (x >= w ? w - 1 : x);
+            y = y < 0 ? 0 : (y >= h ? h - 1 : y);
+            return clipped[static_cast<size_t>(y) * w + x];
         }
     };
     struct Shift { int dx = 0, dy = 0; };
@@ -110,13 +133,15 @@ private:
     Plane grey(const std::vector<uint16_t>& raw, double gain) const;
     std::vector<Shift> align(const std::vector<Plane>& alt) const;
     float greyVar(float level) const;
-    void denoiseUnderMerged(std::vector<uint16_t>& raw);
+    float altGreyVar(float refLevel, float relGain) const;
+    void denoiseUnderMerged(std::vector<uint16_t>& raw, float outScale, float outPedestal);
 
     const int width_, height_;
     float black_[4];
     const float white_;
     float noiseScale_, noiseOffset_;
     int tilesX_, tilesY_;
+    const bool extendHighlights_;
 
     // Guarded by mutex_: the queue state the camera thread and the worker share.
     mutable std::mutex mutex_;
@@ -132,9 +157,12 @@ private:
     Frame* ref_ = nullptr;  // frames_[0], taken when the worker starts on it
     std::vector<Plane> refPyramid_;
     float flatVar_ = 0.0f;  // estimated grey noise variance when the model is unknown
-    std::vector<float> num_;    // per raw pixel: sum of window x weight x (sample - black)
-    std::vector<float> denom_;  // per grey pixel (2x2 block): sum of window x weight
+    std::vector<float> num_;       // per raw pixel: sum of window x weight x (sample - black)
+    std::vector<float> denom_;     // per grey pixel (2x2 block): sum of window x weight (native mode)
+    std::vector<float> denomPix_;  // per raw pixel: sum of window x weight (extendHighlights mode)
     double refGain_ = 1.0;
+    float maxHeadroomSeen_ = 1.0f;
+    OutputLevels outputLevels_{};
     bool finished_ = false;  // finish() ran; the reference's raw now holds the result
     std::thread worker_;
 };

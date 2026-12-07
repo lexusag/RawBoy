@@ -110,9 +110,20 @@ internal object MaxResDngWriter {
     }
 
     /**
+     * Explicit black/white levels and extra BaselineExposure EV for a merged buffer whose linear range was scaled
+     * beyond the sensor's native white level (highlight-extended burst merge).
+     */
+    class LevelsOverride(
+        val black: FloatArray,
+        val white: Int,
+        val extraBaselineEv: Float,
+    )
+
+    /**
      * Writes an uncompressed 16-bit Bayer DNG 1.4 file from a tightly-packed little-endian 16-bit [buffer]
-     * (`width * height * 2` bytes). Used as a fallback when Android's [android.hardware.camera2.DngCreator] rejects a
-     * camera's metadata (e.g. missing `SENSOR_REFERENCE_ILLUMINANT1` on OnePlus 11 front camera).
+     * (`width * height * 2` bytes). Used for highlight-extended 16-bit bursts ([levels] override) and as a fallback
+     * when Android's [android.hardware.camera2.DngCreator] rejects a camera's metadata (e.g. missing
+     * `SENSOR_REFERENCE_ILLUMINANT1` on OnePlus 11 front camera).
      */
     fun writeBuffer(
         characteristics: CameraCharacteristics,
@@ -124,6 +135,7 @@ internal object MaxResDngWriter {
         location: Location?,
         description: String,
         out: OutputStream,
+        levels: LevelsOverride? = null,
     ) {
         val plan = buildHeaderPlan(
             characteristics = characteristics,
@@ -134,6 +146,7 @@ internal object MaxResDngWriter {
             exifOrientation = exifOrientation,
             location = location,
             description = description,
+            levels = levels,
         )
         out.write(plan.header)
         writeBufferPixels(buffer, width, height, plan.rowsPerStrip, out)
@@ -148,6 +161,7 @@ internal object MaxResDngWriter {
         exifOrientation: Int,
         location: Location?,
         description: String,
+        levels: LevelsOverride? = null,
     ): HeaderPlan {
         val pre = (if (maxResolution && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             characteristics.get(CameraCharacteristics.SENSOR_INFO_PRE_CORRECTION_ACTIVE_ARRAY_SIZE_MAXIMUM_RESOLUTION)
@@ -174,17 +188,25 @@ internal object MaxResDngWriter {
         val dynamicBlack = result.get(CaptureResult.SENSOR_DYNAMIC_BLACK_LEVEL)?.takeIf { it.size == 4 }
         val staticBlack = characteristics.get(CameraCharacteristics.SENSOR_BLACK_LEVEL_PATTERN)
             ?.let { IntArray(4).also { dst -> it.copyTo(dst, 0) } }
+        val overrideBlack = levels?.black?.takeIf { it.size == 4 }
         val blackRationals: Array<Pair<Long, Long>> = when {
+            overrideBlack != null -> Array(4) { i ->
+                val v = overrideBlack[i].coerceAtLeast(0f)
+                val rounded = v.roundToLong()
+                if (kotlin.math.abs(v - rounded) < 1e-4f) rounded to 1L else (v * 100f).roundToLong() to 100L
+            }
             dynamicBlack != null -> Array(4) { i -> (dynamicBlack[i] * 100f).roundToLong().coerceAtLeast(0L) to 100L }
             staticBlack != null -> Array(4) { i -> staticBlack[i].toLong().coerceAtLeast(0L) to 1L }
             else -> Array(4) { 64L to 1L }
         }
         val blackFloat: FloatArray = when {
+            overrideBlack != null -> FloatArray(4) { overrideBlack[it].coerceAtLeast(0f) }
             dynamicBlack != null -> FloatArray(4) { dynamicBlack[it].coerceAtLeast(0f) }
             staticBlack != null -> FloatArray(4) { staticBlack[it].toFloat().coerceAtLeast(0f) }
             else -> FloatArray(4) { 64f }
         }
-        val whiteLevel = result.get(CaptureResult.SENSOR_DYNAMIC_WHITE_LEVEL)
+        val whiteLevel = levels?.white?.coerceIn(1, 65535)
+            ?: result.get(CaptureResult.SENSOR_DYNAMIC_WHITE_LEVEL)
             ?: characteristics.get(CameraCharacteristics.SENSOR_INFO_WHITE_LEVEL)
             ?: 1023
 
@@ -192,7 +214,8 @@ internal object MaxResDngWriter {
         val exposureNs = (result.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 10_000_000L).coerceAtLeast(1L)
         val iso = (result.get(CaptureResult.SENSOR_SENSITIVITY) ?: 100).coerceIn(0, 65535)
         val boost = (result.get(CaptureResult.CONTROL_POST_RAW_SENSITIVITY_BOOST) ?: 100).coerceAtLeast(1)
-        val baselineEv = ln(boost / 100.0) / ln(2.0)
+        val extraEv = levels?.extraBaselineEv?.toDouble() ?: 0.0
+        val baselineEv = ln(boost / 100.0) / ln(2.0) + extraEv
         val focal = result.get(CaptureResult.LENS_FOCAL_LENGTH)
             ?: characteristics.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull()
             ?: 0f
@@ -280,7 +303,8 @@ internal object MaxResDngWriter {
 
         buildOpcodeList2(result, cfaEnum, preW, preH)?.let { entries += undefined(51009, it) }
         buildOpcodeList3(characteristics, result, preW, preH, xMin, yMin, maxResolution)?.let { entries += undefined(51022, it) }
-        buildNoiseProfile(result, cfa)?.let { entries += doubles(51041, it) }
+        val noiseHeadroom = if (extraEv > 0.0) Math.pow(2.0, extraEv) else 1.0
+        buildNoiseProfile(result, cfa, noiseHeadroom)?.let { entries += doubles(51041, it) }
 
         val gpsEntries = location?.let(::gpsIfdEntries)
         val gpsPointer = if (gpsEntries != null) long(34853, 0).also { entries += it } else null
@@ -916,9 +940,10 @@ internal object MaxResDngWriter {
         }.format(Date(captureMs))
     }
 
-    private fun buildNoiseProfile(r: CaptureResult, cfa: ByteArray): DoubleArray? {
+    private fun buildNoiseProfile(r: CaptureResult, cfa: ByteArray, headroom: Double = 1.0): DoubleArray? {
         val profile = r.get(CaptureResult.SENSOR_NOISE_PROFILE) ?: return null
         if (profile.size != 4) return null
+        val h = headroom.coerceAtLeast(1.0)
         val out = DoubleArray(6)
         for (plane in 0 until 3) {
             var found = false
@@ -934,8 +959,8 @@ internal object MaxResDngWriter {
                 }
             }
             if (!found) return null
-            out[plane * 2] = bestS
-            out[plane * 2 + 1] = bestO
+            out[plane * 2] = bestS / h
+            out[plane * 2 + 1] = bestO / (h * h)
         }
         return out
     }

@@ -20,7 +20,7 @@ class CameraSettingsTest {
         val pro = CameraSettings(
             exposureEv = 1f, warmth = -20f, keepDng = true, burstMode = BurstMode.ON, selfTimer = 5, longExposure = 10,
             experimental = true, randomLightLeak = true, photoFrame = PhotoFrame.DATE_STAMP, trackFocus = true,
-            flatVideo = true, videoMotionData = true, zslBurst = true, saveDepth = true, depthPortrait = true,
+            flatVideo = true, videoMotionData = true, zslBurst = true, burstHighlightBracket = true, saveDepth = true, depthPortrait = true,
             showHistogram = true, showGrid = true, showLevel = true,
             showZoomControl = true, smallExport = false, jpegQuality = 90, lens = "T", film = false,
         )
@@ -34,7 +34,7 @@ class CameraSettingsTest {
         assertEquals(0, e.activeSelfTimer)
         assertEquals(null, e.longExposureSpec(null, PreviewLevel.BOOSTED, 1f))
         assertFalse(e.randomLightLeak)
-        assertFalse(e.trackFocus || e.flatVideo || e.videoMotionData || e.zslBurst || e.saveDepth || e.depthPortrait)
+        assertFalse(e.trackFocus || e.flatVideo || e.videoMotionData || e.zslBurst || e.burstHighlightBracket || e.saveDepth || e.depthPortrait)
         assertFalse(e.showHistogram || e.showGrid || e.showLevel || e.showZoomControl)
         // Colour: Film mode on the default film stock; B&W: Film + B&W on the default mono stock.
         assertEquals(Edition.filmLook(Edition.defaultFilmLookId), e.look)
@@ -62,7 +62,7 @@ class CameraSettingsTest {
             flash = app.rawboy.camera.capture.FlashMode.FOCUS_FLASH, maxRes = true,
             selfTimer = 5, longExposure = 10, experimental = true, randomLightLeak = true,
             hdrGainMap = true, scanQr = true, trackFocus = true, flatVideo = true,
-            videoMotionData = true, rawViewfinder = true, zslBurst = true, saveDepth = true,
+            videoMotionData = true, rawViewfinder = true, zslBurst = true, burstHighlightBracket = true, saveDepth = true,
             depthPortrait = true, showHistogram = true, showGrid = true, showLevel = true,
             showZoomControl = true, lens = "UW", film = false,
         )
@@ -74,7 +74,7 @@ class CameraSettingsTest {
         assertEquals(0f, s.warmth)
         assertEquals(BurstMode.OFF, s.burstMode)
         assertEquals(app.rawboy.camera.capture.FlashMode.OFF, s.flash)
-        assertFalse(s.maxRes || s.hdrGainMap || s.scanQr || s.randomLightLeak || s.rawViewfinder || s.zslBurst)
+        assertFalse(s.maxRes || s.hdrGainMap || s.scanQr || s.randomLightLeak || s.rawViewfinder || s.zslBurst || s.burstHighlightBracket)
         assertFalse(s.trackFocus || s.flatVideo || s.videoMotionData || s.saveDepth || s.depthPortrait)
         assertFalse(s.showHistogram || s.showZoomControl)
         assertEquals(0, s.activeSelfTimer)
