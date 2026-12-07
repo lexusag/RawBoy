@@ -2316,6 +2316,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     fun setLongExposureLighten(on: Boolean) = change { it.copy(longExposureLighten = on) }
     fun setShutterSound(on: Boolean) = change { it.copy(shutterSound = on) }
     fun setHdrGainMap(on: Boolean) = change { it.copy(hdrGainMap = on) }
+    fun setMirrorSelfie(on: Boolean) = change { it.copy(mirrorSelfie = on) }
     fun setRandomLightLeak(on: Boolean) = change { it.copy(randomLightLeak = on) }
 
     fun setRandomLightLeakRate(rate: Int) = change {
@@ -2816,7 +2817,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val resolver = app.contentResolver
         val baseName = "IMG_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.ROOT).format(Date())
         val degrees = deviceDegrees
-        val orientation = controller.exifOrientation(degrees)
+        val orientation = controller.exifOrientation(degrees, settings.mirrorSelfie)
         // The photo is level with the horizon; the tap was on the (portrait) viewfinder.
         val meter = meterArea().let { if (it is MeterArea.Spot) it.turned(degrees) else it }
         val fix = if (settings.geotag) location.current() else null

@@ -89,6 +89,7 @@ lenses, burst merge), iOS drives AVFoundation (**ProRAW at 12 MP by default**, o
 | JPEG with jpegli (4:4:4, quality 70–100) | ≤1.1.1 | ✓ | ✓ | |
 | Smaller photos (3000 px, light sharpening) | 1.3.0 | ✓ | ✓ | |
 | EXIF kept (shutter, aperture, ISO, focal length) | 1.2.0 | ✓ | ✓ | |
+| **Mirror selfies** (Settings; off = true image) | 2026-12-07 | ✓ | — | iOS still saves selfies mirrored |
 | **HDR gain map** (Ultra HDR JPEG) | 1.10.1 | ✓ | — | Visible lift 1.15.11; scaled to the look's white 1.16.11; smoothed 1.5 EV curve + blur 2026-12-01 |
 | **Lossy JPEG XL DNG** re-save | 1.5.10 | ✓ | n/a | iOS keeps ProRAW. **Compress while charging** (on by default, unreleased): the re-save waits for the charger |
 | **Battery savings**: stream stopped under Settings and the gallery, raw viewfinder sharing the ZSL ring's frame, ZSL burst ring at 15 fps, idle stages (ring off at 10 s, dim at 60 s, stream off and screen allowed to sleep at 90 s) | unreleased | ✓ | — | `docs/camera.md` › Battery |
@@ -110,7 +111,7 @@ lenses, burst merge), iOS drives AVFoundation (**ProRAW at 12 MP by default**, o
 
 In order of how much it changes the photo: **burst merge** (iOS is single-frame ProRAW, which the changelog says gives
 "far less grain than a single Bayer frame in low light"), **4K video**, **video motion data and stabilized copies** (iOS records video, with the camera's own stabilization only, no flat video), the **viewfinder from RAW** prototype (AVFoundation offers no raw video stream),
-**HDR gain map** (Ultra HDR JPEG), **lock-screen and power-button launch**, **digital zoom up to 10×**, **selfie
+**Mirror selfies** setting, **HDR gain map** (Ultra HDR JPEG), **lock-screen and power-button launch**, **digital zoom up to 10×**, **selfie
 screen flash**, **self-timer and long exposure**, **lossy JXL DNG**, **full-resolution (remosaic) raw** (iOS follows the
 system 48 MP option, unchecked), **phone profiles and a separate Share device report** (iOS self-tunes instead, and its tuning zip holds the device report),
 **Pixel workarounds** (YUV matrix, tone curve, extra black, manual flash exposure: iOS uses the camera's own flash AE),
