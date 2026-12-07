@@ -77,6 +77,10 @@ data class VideoUiState(
     val frameRate: RbrawFormat.FrameRate = RbrawFormat.FrameRate.FPS_24,
     /** Record gyro/OIS motion data beside each take (needed for stabilized export). Off: it slowed capture down. */
     val motionData: Boolean = false,
+    /** Lock exposure and white balance when a take starts (unlocked again when it stops, if it was unlocked before). */
+    val lockOnRecord: Boolean = false,
+    /** The lock came from a long press on the viewfinder (the HUD shows it on the spot). */
+    val lockedAtSpot: Boolean = false,
     val monitorMode: MonitorMode = MonitorMode.GRADED,
     val exposure: RawVideoCameraController.ExposureControl = RawVideoCameraController.ExposureControl(),
     val telemetry: RawVideoCameraController.LiveTelemetry = RawVideoCameraController.LiveTelemetry(),
@@ -209,6 +213,11 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
 
     private var clipPlayer: RawClipPlayer? = null
 
+    private val settings = app.getSharedPreferences("video_settings", android.content.Context.MODE_PRIVATE)
+    /** The lock was switched on by [lockOnRecord] for this take, so stopping it unlocks. */
+    private var lockedForTake = false
+    private var lockJob: Job? = null
+
     /** Physical clockwise device rotation (0, 90, 180, 270), updated by OrientationEventListener even when auto-rotate is off. */
     @Volatile
     var deviceDegrees: Int = 0
@@ -217,6 +226,7 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
     private var lastAppliedBoostEv: Float = 0f
 
     init {
+        _ui.update { it.copy(lockOnRecord = settings.getBoolean(KEY_LOCK_ON_RECORD, false)) }
         camera.onTelemetry = { tel ->
             _ui.update { it.copy(telemetry = tel) }
             val boostEv = boostToEv(tel.postRawBoost)
@@ -363,14 +373,40 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     fun toggleAeLock() {
+        lockJob?.cancel()
+        setLock(!_ui.value.exposure.aeLocked)
+    }
+
+    private fun setLock(on: Boolean, atSpot: Boolean = false) {
         val cur = _ui.value.exposure
-        val updated = cur.copy(aeLocked = !cur.aeLocked)
+        if (!on) lockedForTake = false
+        val updated = cur.copy(aeLocked = on)
         camera.updateExposure(updated)
-        _ui.update { it.copy(exposure = updated) }
+        _ui.update { it.copy(exposure = updated, lockedAtSpot = on && atSpot) }
+    }
+
+    /**
+     * Long press on the viewfinder: focus and expose for that spot, then lock exposure, focus and white balance there
+     * once auto exposure has settled on it (~0.7 s, about 17 frames).
+     */
+    fun lockAt(nx: Float, ny: Float) {
+        lockJob?.cancel()
+        if (_ui.value.exposure.aeLocked) setLock(false)
+        camera.focusAt(nx, ny)
+        lockJob = viewModelScope.launch {
+            delay(LOCK_SETTLE_MS)
+            setLock(true, atSpot = true)
+        }
+    }
+
+    fun toggleLockOnRecord() {
+        val on = !_ui.value.lockOnRecord
+        settings.edit().putBoolean(KEY_LOCK_ON_RECORD, on).apply()
+        _ui.update { it.copy(lockOnRecord = on) }
     }
 
     fun setEvCompensation(ev: Float) {
-        val clamped = (ev.coerceIn(-3f, 3f) * 3f).toInt() / 3f
+        val clamped = kotlin.math.round(ev.coerceIn(-3f, 3f) * 3f) / 3f
         val cur = _ui.value.exposure
         val updated = cur.copy(evCompensation = clamped)
         camera.updateExposure(updated)
@@ -385,6 +421,7 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     fun focusAt(nx: Float, ny: Float) {
+        // A tap moves focus and the exposure point; a lock set by a long press stays (toggle AE LOCK to release it).
         camera.focusAt(nx, ny)
     }
 
@@ -465,9 +502,15 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
             }
         }
 
+        if (_ui.value.lockOnRecord && !_ui.value.exposure.aeLocked) {
+            lockJob?.cancel()
+            setLock(true)
+            lockedForTake = true
+        }
         val pxFmt = activePixelFormat()
         val hdr = camera.startRecording(rbraw, audioSr, audioCh, pxFmt, deviceDegrees, rbrawFd = ssd?.rbrawFd ?: -1)
         if (hdr == null) {
+            if (lockedForTake) setLock(false)
             audioRec?.stop()
             dir.deleteRecursively()
             ssd?.let(::abandonSsdTake)
@@ -541,6 +584,7 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
         statsJob?.cancel()
         statsJob = null
         _ui.update { it.copy(recording = false, audioLeftDb = -60f, audioRightDb = -60f) }
+        if (lockedForTake) setLock(false)
 
         val dir = activeTakeDir
         val rbraw = activeRbrawFile
@@ -1203,5 +1247,8 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
     companion object {
         private const val TAG = "RawBoyVideoVM"
         private const val MIN_FREE_BYTES = 1024L * 1024L * 1024L // 1 GB safety floor
+        private const val KEY_LOCK_ON_RECORD = "lockOnRecord"
+        /** Time auto exposure gets to settle on a long-pressed spot before it is locked. */
+        private const val LOCK_SETTLE_MS = 700L
     }
 }

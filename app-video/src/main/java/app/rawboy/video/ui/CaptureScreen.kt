@@ -47,6 +47,7 @@ import app.rawboy.video.capture.RawVideoCameraController
 import app.rawboy.video.capture.SsdRules
 import app.rawboy.video.raw.RbrawFormat
 import java.util.Locale
+import kotlin.math.roundToInt
 
 private enum class ControlTray { NONE, EXPOSURE, LOOK }
 
@@ -71,6 +72,8 @@ fun CaptureScreen(
     onEvCompensation: (Float) -> Unit,
     onToggleOis: () -> Unit,
     onFocusAt: (Float, Float) -> Unit,
+    onLockAt: (Float, Float) -> Unit,
+    onToggleLockOnRecord: () -> Unit,
     onSelectLook: (app.rawboy.auto.looks.Look) -> Unit,
     onMonitorExposure: (Float) -> Unit,
     onRecordClick: () -> Unit,
@@ -101,12 +104,21 @@ fun CaptureScreen(
                     .fillMaxWidth()
                     .background(Color.Black)
                     .pointerInput(Unit) {
-                        detectTapGestures { offset ->
-                            val nx = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                            val ny = (offset.y / size.height.coerceAtLeast(1)).coerceIn(0f, 1f)
-                            tapSpot = nx to ny
-                            onFocusAt(nx, ny)
-                        }
+                        // Tap: focus and expose there. Long press: the same, then lock exposure, focus and white balance.
+                        detectTapGestures(
+                            onTap = { offset ->
+                                val nx = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                val ny = (offset.y / size.height.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                tapSpot = nx to ny
+                                onFocusAt(nx, ny)
+                            },
+                            onLongPress = { offset ->
+                                val nx = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                val ny = (offset.y / size.height.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                tapSpot = nx to ny
+                                onLockAt(nx, ny)
+                            },
+                        )
                     },
             ) {
                 VideoViewfinder(
@@ -178,11 +190,12 @@ fun CaptureScreen(
                 )
 
                 // Subtle focus tap confirmation dot
-                if (tapSpot != null && !state.recording) {
+                if ((tapSpot != null && !state.recording) || state.lockedAtSpot) {
+                    val af = if (state.telemetry.focusDistance > 0.01f) {
+                        String.format(Locale.US, "AF %.2fm", 1f / state.telemetry.focusDistance)
+                    } else "AF"
                     HudPill(
-                        text = if (state.telemetry.focusDistance > 0.01f) {
-                            String.format(Locale.US, "AF %.2fm", 1f / state.telemetry.focusDistance)
-                        } else "AF",
+                        text = if (state.lockedAtSpot && state.exposure.aeLocked) "AE/AF LOCK · $af" else af,
                         accent = true,
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
@@ -200,6 +213,7 @@ fun CaptureScreen(
                     onSelectShutter = onSelectShutter,
                     onSelectIso = onSelectIso,
                     onEvCompensation = onEvCompensation,
+                    onToggleLockOnRecord = onToggleLockOnRecord,
                 )
                 ControlTray.LOOK -> LookControlTray(
                     state = state,
@@ -276,8 +290,13 @@ fun CaptureScreen(
                         onClick = onCycleMonitorMode,
                     )
                     Spacer(Modifier.width(4.dp))
+                    val manualExposure = state.exposure.shutterPreset.isManual || state.exposure.manualIso != null
                     CompactChip(
-                        label = if (state.exposure.aeLocked) "AE LOCK" else "AE",
+                        // The lock holds white balance too; in manual exposure that is all it holds.
+                        label = when {
+                            manualExposure -> if (state.exposure.aeLocked) "WB LOCK" else "WB"
+                            else -> if (state.exposure.aeLocked) "AE LOCK" else "AE"
+                        },
                         selected = state.exposure.aeLocked,
                         enabled = true,
                         onClick = onToggleAeLock,
@@ -563,8 +582,10 @@ private fun ExposureControlTray(
     onSelectShutter: (RbrawFormat.ShutterPreset) -> Unit,
     onSelectIso: (Int?) -> Unit,
     onEvCompensation: (Float) -> Unit,
+    onToggleLockOnRecord: () -> Unit,
 ) {
     val isoSteps = listOf(50, 100, 200, 400, 800, 1600, 3200)
+    val evRange = compensationRange(state.activeLens)
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -627,9 +648,10 @@ private fun ExposureControlTray(
                     fontSize = 12.sp,
                 )
                 Slider(
-                    value = state.exposure.evCompensation,
+                    value = state.exposure.evCompensation.coerceIn(evRange),
                     onValueChange = onEvCompensation,
-                    valueRange = -3f..3f,
+                    valueRange = evRange,
+                    steps = ((evRange.endInclusive - evRange.start) * 3f).roundToInt() - 1,
                     colors = SliderDefaults.colors(
                         thumbColor = VideoColors.SafelightAmber,
                         activeTrackColor = VideoColors.SafelightAmber,
@@ -638,6 +660,24 @@ private fun ExposureControlTray(
                     modifier = Modifier.weight(1f),
                 )
             }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("Lock", color = VideoColors.AshMuted, fontSize = 12.sp)
+            CompactChip(
+                label = "On record",
+                selected = state.lockOnRecord,
+                enabled = !state.recording,
+                onClick = onToggleLockOnRecord,
+            )
+            Text(
+                "Long-press the picture to lock on a spot",
+                color = VideoColors.AshMuted,
+                fontSize = 11.sp,
+            )
         }
     }
 }
@@ -795,4 +835,17 @@ private fun RecordButton(
                 .background(VideoColors.RecordRed),
         )
     }
+}
+
+/**
+ * Exposure compensation the lens accepts (Camera2's range × step), in thirds of a stop, within ±3 EV. ±2 EV when the lens
+ * doesn't say.
+ */
+private fun compensationRange(lens: RawVideoCameraController.RawLens?): ClosedFloatingPointRange<Float> {
+    val c = lens?.characteristics ?: return -2f..2f
+    val range = c.get(android.hardware.camera2.CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE) ?: return -2f..2f
+    val step = c.get(android.hardware.camera2.CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP)?.toFloat() ?: return -2f..2f
+    val lo = (kotlin.math.ceil(range.lower * step * 3f) / 3f).coerceAtLeast(-3f)
+    val hi = (kotlin.math.floor(range.upper * step * 3f) / 3f).coerceAtMost(3f)
+    return if (hi > lo) lo..hi else -2f..2f
 }

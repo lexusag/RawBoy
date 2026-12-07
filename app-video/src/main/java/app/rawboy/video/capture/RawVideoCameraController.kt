@@ -100,6 +100,7 @@ class RawVideoCameraController(
     data class ExposureControl(
         val shutterPreset: RbrawFormat.ShutterPreset = RbrawFormat.ShutterPreset.AUTO,
         val manualIso: Int? = null,
+        /** Auto exposure (CONTROL_AE_LOCK) and white balance (CONTROL_AWB_LOCK) held; in manual exposure only the white balance. */
         val aeLocked: Boolean = false,
         val evCompensation: Float = 0f,
         val oisEnabled: Boolean = true,
@@ -224,6 +225,9 @@ class RawVideoCameraController(
     // Focus point (normalised sensor coords, null = continuous centre)
     private var focusRegion: MeteringRectangle? = null
 
+    // Exposure point: auto exposure meters this region (the tapped spot) instead of the whole frame. Null = whole frame.
+    private var meteringRegion: MeteringRectangle? = null
+
     fun setSurfaceTexture(st: SurfaceTexture) {
         handler.post {
             fallbackSurfaceTexture = st
@@ -270,6 +274,7 @@ class RawVideoCameraController(
             activeLens = lens
             fallbackTried = false
             focusRegion = null
+            meteringRegion = null
             if (started) {
                 closeSessionAndDevice()
                 openCamera(lens)
@@ -345,6 +350,18 @@ class RawVideoCameraController(
             val right = (cx + halfW).coerceIn(left + 2, activeArray.right)
             val bottom = (cy + halfH).coerceIn(top + 2, activeArray.bottom)
             focusRegion = MeteringRectangle(left, top, right - left, bottom - top, MeteringRectangle.METERING_WEIGHT_MAX)
+            // Expose for the same spot, over a wider box (16% of the frame, as RawBoy Camera's spot metering) so a
+            // small highlight or shadow in it doesn't swing the exposure.
+            val mHalfW = (activeArray.width() * 0.08f).roundToInt()
+            val mHalfH = (activeArray.height() * 0.08f).roundToInt()
+            val mLeft = (cx - mHalfW).coerceIn(activeArray.left, activeArray.right - 2)
+            val mTop = (cy - mHalfH).coerceIn(activeArray.top, activeArray.bottom - 2)
+            meteringRegion = MeteringRectangle(
+                mLeft, mTop,
+                (cx + mHalfW).coerceIn(mLeft + 2, activeArray.right) - mLeft,
+                (cy + mHalfH).coerceIn(mTop + 2, activeArray.bottom) - mTop,
+                MeteringRectangle.METERING_WEIGHT_MAX,
+            )
             triggerSingleFocus()
         }
     }
@@ -352,6 +369,7 @@ class RawVideoCameraController(
     fun clearFocusLock() {
         handler.post {
             focusRegion = null
+            meteringRegion = null
             applyRepeatingRequest()
         }
     }
@@ -705,6 +723,10 @@ class RawVideoCameraController(
         } else {
             builder.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_ON)
             builder.set(CaptureRequest.CONTROL_AE_LOCK, ctrl.aeLocked)
+            val mr = meteringRegion
+            if (mr != null && (lens.characteristics.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AE) ?: 0) > 0) {
+                builder.set(CaptureRequest.CONTROL_AE_REGIONS, arrayOf(mr))
+            }
             val step = lens.characteristics.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP)?.toFloat() ?: (1f / 6f)
             val range = lens.characteristics.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE)
             if (range != null && step > 0f) {
@@ -712,6 +734,9 @@ class RawVideoCameraController(
                 builder.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, steps)
             }
         }
+        // The lock holds white balance too, in manual exposure as well: every frame's as-shot neutral is what the
+        // develop balances with, so a drifting AWB would shift the colour mid-take.
+        builder.set(CaptureRequest.CONTROL_AWB_LOCK, ctrl.aeLocked)
         return builder
     }
 

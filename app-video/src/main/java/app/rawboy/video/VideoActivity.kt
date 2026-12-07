@@ -127,6 +127,8 @@ class VideoActivity : ComponentActivity() {
                             onEvCompensation = vm::setEvCompensation,
                             onToggleOis = vm::toggleOis,
                             onFocusAt = vm::focusAt,
+                            onLockAt = vm::lockAt,
+                            onToggleLockOnRecord = vm::toggleLockOnRecord,
                             onSelectLook = vm::selectLook,
                             onMonitorExposure = vm::setMonitorExposure,
                             onRecordClick = { vm.toggleRecording(hasAudio) },
