@@ -49,6 +49,7 @@ import app.rawboy.camera.platform.PreviewColorInput
 import app.rawboy.color.Mat3
 import app.rawboy.color.WhiteBalance
 import app.rawboy.gl.RawPreviewFrames
+import app.rawboy.lens.LensChoice
 import app.rawboy.raw.BurstNative
 import app.rawboy.raw.LongExposureNative
 import kotlinx.coroutines.CancellationException

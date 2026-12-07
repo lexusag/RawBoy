@@ -32,6 +32,7 @@ import android.view.Surface
 import app.rawboy.color.Mat3
 import app.rawboy.gl.RawPreviewFrames
 import app.rawboy.gl.ViewfinderRenderer
+import app.rawboy.lens.LensChoice
 import app.rawboy.video.raw.RawVideoNative
 import app.rawboy.video.raw.RbrawFormat
 import app.rawboy.video.raw.RbrawHeader
@@ -42,7 +43,6 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
-import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 
@@ -1090,7 +1090,9 @@ class RawVideoCameraController(
             val raw10Sizes: List<Size>,
             val focalMm: Float,
             val eqFocalMm: Float,
-        )
+        ) {
+            val name: String = if (physicalId != null) "$cameraId/$physicalId" else cameraId
+        }
 
         val candidates = ArrayList<Cand>()
         val isTensor = Build.VERSION.SDK_INT >= 31 &&
@@ -1124,35 +1126,21 @@ class RawVideoCameraController(
             }
         }
 
-        // Deduplicate by 35mm focal length within 12%, preferring non-physical (logical) first. OnePlus (11 measured
-        // in RawBoy Camera): raw through logical camera 0 froze the stream and its colour matrix is the selfie
-        // camera's, so the stand-alone cameras (2 main, 3 ultrawide) go first there.
-        val standaloneFirst = Build.MANUFACTURER.equals("oneplus", ignoreCase = true)
-        val ordered = candidates.sortedBy {
-            when {
-                standaloneFirst && it.logical -> 2
-                it.physicalId != null -> 1
-                else -> 0
-            }
-        }
-        val kept = ArrayList<Cand>()
-        for (cand in ordered) {
-            if (kept.none { abs(it.eqFocalMm - cand.eqFocalMm) < 0.12f * cand.eqFocalMm }) {
-                kept.add(cand)
-            }
-        }
-        kept.sortBy { it.eqFocalMm }
-        if (kept.isEmpty()) return emptyList()
+        // OnePlus (11 measured in RawBoy Camera): raw through logical camera 0 froze the stream and its colour matrix
+        // is the selfie camera's, so stand-alone cameras (2 main, 3 ultrawide) win over logical ones.
+        val standaloneOverLogical = Build.MANUFACTURER.equals("oneplus", ignoreCase = true)
+        val choice = LensChoice.choose(
+            found = candidates.map {
+                LensChoice.Candidate(it.name, physical = it.physicalId != null, logical = it.logical, focal = it.eqFocalMm)
+            },
+            standaloneOverLogical = standaloneOverLogical,
+        )
+        if (choice.lenses.isEmpty()) return emptyList()
 
-        val main = kept.singleOrNull { it.logical && !standaloneFirst } ?: kept.minBy { abs(it.eqFocalMm - 26f) }
-        val mainIdx = kept.indexOf(main)
-
-        return kept.mapIndexed { idx, cand ->
-            val label = when {
-                idx == mainIdx -> "W"
-                idx < mainIdx -> if (mainIdx - idx == 1) "UW" else "UW${mainIdx - idx}"
-                else -> if (idx - mainIdx == 1) "T" else "T${idx - mainIdx}"
-            }
+        val byName = candidates.associateBy { it.name }
+        return choice.lenses.map { chosen ->
+            val cand = byName.getValue(chosen.candidate.name)
+            val label = chosen.label
             val c = cand.c
             val map = c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
             val fpsRanges = c.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)?.toList().orEmpty()

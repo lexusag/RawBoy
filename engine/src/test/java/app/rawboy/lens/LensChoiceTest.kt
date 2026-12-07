@@ -1,6 +1,6 @@
-package app.rawboy.camera.capture
+package app.rawboy.lens
 
-import app.rawboy.camera.capture.LensChoice.Candidate
+import app.rawboy.lens.LensChoice.Candidate
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import kotlin.math.abs
@@ -50,6 +50,18 @@ class LensChoiceTest {
     @Test
     fun onePlusListsItsStandaloneCameras() {
         assertEquals(listOf("UW=3", "W=2"), labels(onePlusBack, standalone = true))
+    }
+
+    @Test
+    fun standaloneFlagStillPrefersLogicalOverPhysicalWithoutStandalone() {
+        // Without a stand-alone camera for the wide lens, logical 0 still beats physical 0/2.
+        val noStandaloneMain = listOf(
+            Candidate("0", physical = false, logical = true, focal = 23.4f),
+            Candidate("0/2", physical = true, logical = false, focal = 23.4f),
+            Candidate("3", physical = false, logical = false, focal = 14.2f),
+            Candidate("0/3", physical = true, logical = false, focal = 14.2f),
+        )
+        assertEquals(listOf("UW=3", "W=0"), labels(noStandaloneMain, standalone = true))
     }
 
     @Test
