@@ -89,4 +89,62 @@ object SsdRules {
         while ("${base}_$n" in taken) n++
         return "${base}_$n"
     }
+
+    /**
+     * A drive folder's name from its Storage Access Framework document id ("6B17-2046:" = the drive's root,
+     * "6B17-2046:RawBoy" = a folder on it). The id is all there is while the drive is unplugged, so show it without
+     * the separator colon.
+     */
+    fun labelFromDocId(docId: String): String {
+        val volume = docId.substringBefore(':')
+        val folder = docId.substringAfter(':', "")
+        return if (folder.isEmpty()) volume else "$volume/$folder"
+    }
+
+    /** Where the next take goes. */
+    enum class Target { PHONE, SSD, PHONE_INSTEAD_OF_SSD, NOT_RECORDING }
+
+    /**
+     * [recordToSsd] is the user's choice; [ssdUsable] says whether the drive could take a take right now; with
+     * [fallbackToPhone] a missing drive sends the take to the phone, otherwise recording waits for the drive.
+     */
+    fun target(recordToSsd: Boolean, ssdUsable: Boolean, fallbackToPhone: Boolean): Target = when {
+        !recordToSsd -> Target.PHONE
+        ssdUsable -> Target.SSD
+        fallbackToPhone -> Target.PHONE_INSTEAD_OF_SSD
+        else -> Target.NOT_RECORDING
+    }
+}
+
+/**
+ * Live write speed for the drive test: bytes written against time, MiB/s over the last [windowNs] (so a slow patch
+ * shows at once instead of being averaged away) and over the whole run.
+ */
+class SpeedMeter(private val windowNs: Long = 1_000_000_000L) {
+    private val times = ArrayList<Long>()
+    private val bytes = ArrayList<Long>()
+
+    /** Notes that [totalBytes] have been written by [nowNs]. */
+    fun add(nowNs: Long, totalBytes: Long) {
+        times += nowNs
+        bytes += totalBytes
+    }
+
+    /** MiB/s over the recent window, or null before two samples. */
+    fun recentMBps(): Double? {
+        if (times.size < 2) return null
+        val last = times.size - 1
+        var first = last - 1
+        while (first > 0 && times[last] - times[first - 1] <= windowNs) first--
+        return rate(first, last)
+    }
+
+    /** MiB/s since the first sample, or null before two samples. */
+    fun averageMBps(): Double? = if (times.size < 2) null else rate(0, times.size - 1)
+
+    private fun rate(from: Int, to: Int): Double? {
+        val dt = (times[to] - times[from]) / 1e9
+        if (dt <= 0.0) return null
+        return (bytes[to] - bytes[from]) / (1024.0 * 1024.0) / dt
+    }
 }

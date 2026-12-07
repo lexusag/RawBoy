@@ -41,6 +41,9 @@ fun DiagnosticsDialog(
     ssdConnected: Boolean,
     ssdBenchmarkRunning: Boolean,
     ssdBenchmarkText: String?,
+    ssdLiveMBps: Double?,
+    ssdFallbackToPhone: Boolean,
+    onSetSsdFallback: (Boolean) -> Unit,
     onRunSsdBenchmark: () -> Unit,
     onChooseSsd: () -> Unit,
     onShare: () -> Unit,
@@ -148,10 +151,37 @@ fun DiagnosticsDialog(
             if (ssdBenchmarkText != null) {
                 Text(
                     text = ssdBenchmarkText,
-                    color = VideoColors.PaperWhite,
-                    fontSize = 12.sp,
+                    color = if (ssdBenchmarkRunning && ssdLiveMBps != null) VideoColors.SafelightAmber else VideoColors.PaperWhite,
+                    fontSize = if (ssdBenchmarkRunning) 14.sp else 12.sp,
                     fontWeight = FontWeight.Medium,
+                    fontFamily = if (ssdBenchmarkRunning) FontFamily.Monospace else FontFamily.Default,
                 )
+            }
+            if (ssdLabel != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "If the SSD isn't plugged in",
+                        color = VideoColors.AshMuted,
+                        fontSize = 12.sp,
+                        modifier = Modifier.weight(1f),
+                    )
+                    CompactChip(
+                        label = "Record to phone",
+                        selected = ssdFallbackToPhone,
+                        enabled = true,
+                        onClick = { onSetSsdFallback(true) },
+                    )
+                    CompactChip(
+                        label = "Wait for it",
+                        selected = !ssdFallbackToPhone,
+                        enabled = true,
+                        onClick = { onSetSsdFallback(false) },
+                    )
+                }
             }
 
             Column(

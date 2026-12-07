@@ -146,6 +146,7 @@ class VideoActivity : ComponentActivity() {
                             ssdLabel = state.ssdLabel,
                             ssdConnected = state.ssdConnected,
                             ssdFreeBytes = state.ssdFreeBytes,
+                            ssdFallbackToPhone = state.ssdFallbackToPhone,
                             availableBytes = if (state.recordToSsd) {
                                 // Phone space, not the drive's: the header shows both.
                                 state.phoneFreeBytes
@@ -210,6 +211,9 @@ class VideoActivity : ComponentActivity() {
                             ssdConnected = state.ssdConnected,
                             ssdBenchmarkRunning = state.ssdBenchmarkRunning,
                             ssdBenchmarkText = state.ssdBenchmarkText,
+                            ssdLiveMBps = state.ssdLiveMBps,
+                            ssdFallbackToPhone = state.ssdFallbackToPhone,
+                            onSetSsdFallback = vm::setSsdFallbackToPhone,
                             onRunSsdBenchmark = vm::runSsdBenchmark,
                             onChooseSsd = ::chooseSsdFolder,
                             onShare = {
