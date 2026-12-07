@@ -122,8 +122,12 @@ data class VideoUiState(
     val ssdMeasuredMBps: Double? = null,
     /** Takes in the drive folder (shown in Clips while it is plugged in). */
     val ssdTakes: List<TakeSummary> = emptyList(),
+    /** With the drive missing, record to the phone (true) or don't record. */
+    val ssdFallbackToPhone: Boolean = true,
     val ssdBenchmarkRunning: Boolean = false,
     val ssdBenchmarkText: String? = null,
+    /** Speed over the last second of the drive test, shown while it runs. */
+    val ssdLiveMBps: Double? = null,
     // Playback state
     val playerTake: TakeSummary? = null,
     val playerFrameCount: Int = 0,
@@ -251,7 +255,11 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
                 takes = takeStore.listTakes(),
             )
         }
-        _ui.update { it.copy(recordToSsd = ssdStore.recordToSsd, ssdMeasuredMBps = ssdStore.measuredMBps) }
+        _ui.update { it.copy(
+                recordToSsd = ssdStore.recordToSsd,
+                ssdMeasuredMBps = ssdStore.measuredMBps,
+                ssdFallbackToPhone = ssdStore.fallbackToPhone,
+            ) }
         refreshStorageEstimate()
         refreshSsd()
         rebuildShaderParams()
@@ -450,29 +458,43 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
 
     private fun startRecording(hasAudioPermission: Boolean) {
         if (_ui.value.recording) return
-        val ssd: SsdStore.Recording?
+        var chosen: SsdStore.Recording? = null
         val dir: File
         if (_ui.value.recordToSsd) {
             // The .rbraw goes straight to the drive; WAV, manifest and motion data are written on the phone and
             // copied next to it when the take stops (they are small, and the WAV header is patched at the end).
-            ssd = ssdStore.startTake(::showToast) ?: run { refreshSsd(); return }
-            val fsType = ssd.fileSystemType
-            if (SsdRules.isFat32(fsType)) {
-                abandonSsdTake(ssd)
-                showToast("The SSD is FAT32, which stops every file at 4 GB (~30 s of 4K). Format it as exFAT.")
+            var problem: String? = null
+            chosen = ssdStore.startTake { problem = it }
+            if (chosen != null && SsdRules.isFat32(chosen.fileSystemType)) {
+                abandonSsdTake(chosen)
+                chosen = null
+                problem = "The SSD is FAT32, which stops every file at 4 GB (~30 s of 4K). Format it as exFAT."
+            }
+            val free = chosen?.freeBytes() ?: -1L
+            if (chosen != null && free in 0 until MIN_FREE_BYTES) {
+                abandonSsdTake(chosen)
+                chosen = null
+                problem = "SSD is almost full (< 1 GB free)"
+            }
+            val target = SsdRules.target(true, chosen != null, ssdStore.fallbackToPhone)
+            if (target == SsdRules.Target.NOT_RECORDING) {
+                showToast(problem ?: "SSD not available")
+                refreshSsd()
                 return
             }
-            val free = ssd.freeBytes()
-            if (free in 0 until MIN_FREE_BYTES) {
-                abandonSsdTake(ssd)
-                showToast("SSD is almost full (< 1 GB free)")
-                return
+            if (target == SsdRules.Target.PHONE_INSTEAD_OF_SSD) {
+                showToast("${problem ?: "SSD not available"} Recording to the phone instead.")
+                refreshSsd()
             }
-            SsdRules.tooFastWarning(_ui.value.estimatedMBps, ssdStore.measuredMBps)?.let(::showToast)
-            Log.i(TAG, "Recording to SSD ${ssd.name}, ${SsdRules.fileSystemName(fsType)}, free $free")
+            chosen?.let { ssd ->
+                SsdRules.tooFastWarning(_ui.value.estimatedMBps, ssdStore.measuredMBps)?.let(::showToast)
+                Log.i(TAG, "Recording to SSD ${ssd.name}, ${SsdRules.fileSystemName(ssd.fileSystemType)}, free $free")
+            }
+        }
+        val ssd: SsdStore.Recording? = chosen
+        if (ssd != null) {
             dir = takeStore.createTakeDir(takeStore.ssdStagingRoot, ssd.name)
         } else {
-            ssd = null
             val avail = takeStore.availableBytes()
             if (avail < MIN_FREE_BYTES) {
                 showToast("Low storage (< 1 GB free)")
@@ -689,6 +711,13 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
         if (on) refreshSsd()
     }
 
+    /** Chooses what happens when the drive is missing at the start of a take: record to the phone, or not at all. */
+    fun setSsdFallbackToPhone(on: Boolean) {
+        ssdStore.fallbackToPhone = on
+        _ui.update { it.copy(ssdFallbackToPhone = on) }
+        refreshStorageEstimate()
+    }
+
     /** The user picked a folder on the drive in the system picker. */
     fun onSsdFolderChosen(tree: Uri?) {
         if (tree == null) return
@@ -728,9 +757,14 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
     /** Writes a 1 GB test file to the drive folder and keeps the speed (Diagnostics). */
     fun runSsdBenchmark() {
         if (_ui.value.ssdBenchmarkRunning || _ui.value.recording) return
-        _ui.update { it.copy(ssdBenchmarkRunning = true, ssdBenchmarkText = "Writing ${SsdRules.BENCHMARK_MB} MB to the SSD…") }
+        _ui.update { it.copy(ssdBenchmarkRunning = true, ssdLiveMBps = null, ssdBenchmarkText = "Testing SSD: measuring…") }
         viewModelScope.launch(Dispatchers.IO) {
-            val r = ssdStore.benchmark()
+            val r = ssdStore.benchmark { mb, live ->
+                val speed = live?.let { String.format(Locale.US, "%.0f MB/s", it) } ?: "measuring…"
+                _ui.update {
+                    it.copy(ssdBenchmarkText = "Testing SSD: $speed ($mb of ${SsdRules.BENCHMARK_MB} MB)", ssdLiveMBps = live)
+                }
+            }
             val text = if (r.mbps > 0) {
                 String.format(
                     Locale.US,
@@ -747,6 +781,7 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
                     it.copy(
                         ssdBenchmarkRunning = false,
                         ssdBenchmarkText = text,
+                        ssdLiveMBps = null,
                         ssdMeasuredMBps = ssdStore.measuredMBps,
                     )
                 }
@@ -1159,7 +1194,8 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
         val state = _ui.value
         // On the drive: its free space once read (unknown counts as none, so the HUD doesn't promise hours).
         val phoneFree = takeStore.availableBytes()
-        val free = if (state.recordToSsd) state.ssdFreeBytes.coerceAtLeast(0L) else phoneFree
+        val onDrive = state.recordToSsd && (state.ssdConnected || !state.ssdFallbackToPhone)
+        val free = if (onDrive) state.ssdFreeBytes.coerceAtLeast(0L) else phoneFree
         val lens = _ui.value.activeLens
         val pxFmt = activePixelFormat()
         val crop = if (lens != null) {

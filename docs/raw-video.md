@@ -170,7 +170,13 @@ is the limit, not the SSD. Rates a mode needs (24 fps; 30 fps is 1.25×):
 
 Any USB 3.2 Gen 2 NVMe portable SSD (Samsung T7, SanDisk Extreme, Crucial X9/X10 class) is more than the phone can
 use; what matters is a **USB 3 cable** (USB 2 cables give ~35 MB/s) and sustained writes past the drive's cache.
-Diagnostics › **Test SSD speed (1 GB)** writes 1 GB to the chosen folder (`benchmarkWriteFd`), shows the rate, the file
+If the SSD isn't plugged in when a take starts, the take goes to the phone (Diagnostics › **If the SSD isn't plugged
+in**: **Record to phone**, the default, or **Wait for it**, which refuses to record until the drive is back); the HUD
+says "SSD missing: phone" and Clips lists those takes under the phone's. The drive's name is remembered while it's
+unplugged (`SsdRules.labelFromDocId`, `SsdRules.target`).
+
+Diagnostics › **Test SSD speed (1 GB)** writes 1 GB to the chosen folder in 4 MB chunks (`SsdStore.benchmark`, flushed
+every 32 MB), shows the speed over the last second live as it runs (`SpeedMeter`), then the average, the file
 system (`fstatfs`; "FUSE" means Android routes the drive through its slower FUSE layer) and a verdict
 (`SsdRules.verdict`), and remembers the rate; until then 170 MB/s is assumed. The HUD warns before a take whose mode
 outruns the drive (`SsdRules.tooFastWarning`, 20% headroom: lossless frame sizes vary with the scene) and shows free

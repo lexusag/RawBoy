@@ -137,7 +137,7 @@ fun CaptureScreen(
 
     val totalTakes = state.takes.size + state.ssdTakes.size
     val ssdWarning = state.recordToSsd &&
-        (!state.ssdConnected || !SsdRules.keepsUp(state.estimatedMBps, state.ssdMeasuredMBps))
+        ((!state.ssdConnected && !state.ssdFallbackToPhone) || !SsdRules.keepsUp(state.estimatedMBps, state.ssdMeasuredMBps))
 
     Surface(color = VideoColors.InkBlack, modifier = Modifier.fillMaxSize()) {
         BoxWithConstraints(
@@ -437,11 +437,12 @@ private fun CaptureViewfinderPane(
                     !SsdRules.keepsUp(state.estimatedMBps, state.ssdMeasuredMBps)
                 val target = when {
                     !state.recordToSsd -> ""
+                    !state.ssdConnected && state.ssdFallbackToPhone -> " · SSD missing: phone"
                     !state.ssdConnected -> " · SSD missing"
                     tooFast -> " · SSD too slow"
                     else -> " · SSD"
                 }
-                val warn = tooFast || (state.recordToSsd && !state.ssdConnected)
+                val warn = tooFast || (state.recordToSsd && !state.ssdConnected && !state.ssdFallbackToPhone)
                 HudPill(
                     text = "$codecTag · $dimLabel · ${state.frameRate.label}",
                     subtext = "~${String.format(Locale.US, "%.0f", state.estimatedMBps)} MB/s · ${

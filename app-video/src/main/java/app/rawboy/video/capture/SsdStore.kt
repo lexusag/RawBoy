@@ -74,6 +74,11 @@ class SsdStore(private val context: Context) {
         get() = prefs.getBoolean(KEY_RECORD_TO_SSD, false) && treeUri != null
         set(value) = prefs.edit().putBoolean(KEY_RECORD_TO_SSD, value).apply()
 
+    /** If the drive isn't there when a take starts: record to the phone (true) or don't record (false). */
+    var fallbackToPhone: Boolean
+        get() = prefs.getBoolean(KEY_FALLBACK, true)
+        set(value) = prefs.edit().putBoolean(KEY_FALLBACK, value).apply()
+
     /** Last drive speed test of the chosen folder's drive (MiB/s), or null. */
     var measuredMBps: Double?
         get() = prefs.getFloat(KEY_MBPS, -1f).takeIf { it > 0f }?.toDouble()
@@ -103,7 +108,9 @@ class SsdStore(private val context: Context) {
                 null, null, null,
             )?.use { it.moveToFirst() } ?: false
         }.getOrDefault(false)
-        var label = docId.substringAfter(':', "").ifEmpty { docId }
+        // Unplugged, only the id is left, so remember the drive's own name from the last time it was seen.
+        var label = prefs.getString(KEY_LABEL, null)?.takeIf { prefs.getString(KEY_LABEL_TREE, null) == tree.toString() }
+            ?: SsdRules.labelFromDocId(docId)
         var free = -1L
         // The external storage provider names its roots after the volume ("1234-ABCD:folder" lives on root "1234-ABCD").
         runCatching {
@@ -123,6 +130,7 @@ class SsdStore(private val context: Context) {
                         val folder = docId.substringAfter(':', "")
                         label = if (folder.isEmpty()) title else "$title/$folder"
                         if (!c.isNull(2)) free = c.getLong(2)
+                        if (connected) prefs.edit().putString(KEY_LABEL, label).putString(KEY_LABEL_TREE, tree.toString()).apply()
                     }
                 }
             }
@@ -309,19 +317,52 @@ class SsdStore(private val context: Context) {
     /** Drive speed test result: MiB/s (≤ 0 on failure) and the file system it wrote to. */
     data class Benchmark(val mbps: Double, val fileSystemType: Long, val error: String?)
 
-    /** Writes [SsdRules.BENCHMARK_MB] MiB to a temporary file on the drive, then deletes it (blocking). */
-    fun benchmark(): Benchmark {
+    /**
+     * Writes [SsdRules.BENCHMARK_MB] MiB to a temporary file on the drive, then deletes it (blocking). [onProgress]
+     * gets the MiB written so far and the live rate (MiB/s over the last second) after every 32 MiB, flushed to the
+     * drive each time so the rate is the drive's, not the phone's write cache.
+     */
+    fun benchmark(onProgress: (writtenMb: Int, liveMBps: Double?) -> Unit = { _, _ -> }): Benchmark {
         val tree = treeUri ?: return Benchmark(-1.0, 0L, "No SSD folder chosen")
         val root = DocumentsContract.buildDocumentUriUsingTree(tree, rootDocId(tree))
         val doc = createDocument(root, MIME_BINARY, BENCH_NAME) ?: return Benchmark(-1.0, 0L, "SSD not found")
         return try {
             val pfd = resolver.openFileDescriptor(doc, "rw") ?: return Benchmark(-1.0, 0L, "Can't open a file on the SSD")
-            val type = runCatching { RawVideoNative.fileSystemType(pfd.fd) }.getOrDefault(0L)
-            val mbps = RawVideoNative.benchmarkWriteFd(pfd.detachFd(), SsdRules.BENCHMARK_MB)
-            if (mbps > 0) measuredMBps = mbps
-            Benchmark(mbps, type, if (mbps > 0) null else "Write failed (drive full or unplugged?)")
+            run {
+                val type = runCatching { RawVideoNative.fileSystemType(pfd.fd) }.getOrDefault(0L)
+                val chunk = ByteArray(BENCH_CHUNK).also { buf ->
+                    // Pseudo-random, so a controller can't compress it away.
+                    var x = 0x12345678
+                    for (i in buf.indices step 4) {
+                        x = x xor (x shl 13); x = x xor (x ushr 17); x = x xor (x shl 5)
+                        for (k in 0 until 4) buf[i + k] = (x ushr (8 * k)).toByte()
+                    }
+                }
+                val meter = SpeedMeter()
+                val totalBytes = SsdRules.BENCHMARK_MB.toLong() * 1024L * 1024L
+                var written = 0L
+                val t0 = System.nanoTime()
+                meter.add(t0, 0L)
+                ParcelFileDescriptor.AutoCloseOutputStream(pfd).use { out ->
+                    while (written < totalBytes) {
+                        val n = minOf(chunk.size.toLong(), totalBytes - written).toInt()
+                        out.write(chunk, 0, n)
+                        written += n
+                        if (written % BENCH_REPORT_BYTES == 0L || written >= totalBytes) {
+                            pfd.fileDescriptor.sync()
+                            meter.add(System.nanoTime(), written)
+                            onProgress((written / (1024L * 1024L)).toInt(), meter.recentMBps())
+                        }
+                    }
+                    pfd.fileDescriptor.sync()
+                }
+                val secs = (System.nanoTime() - t0) / 1e9
+                val mbps = if (secs > 0) SsdRules.BENCHMARK_MB / secs else 0.0
+                if (mbps > 0) measuredMBps = mbps
+                Benchmark(mbps, type, if (mbps > 0) null else "Write failed (drive full or unplugged?)")
+            }
         } catch (t: Throwable) {
-            Benchmark(-1.0, 0L, t.message)
+            Benchmark(-1.0, 0L, t.message ?: "Write failed (drive full or unplugged?)")
         } finally {
             deleteQuietly(doc)
         }
@@ -331,7 +372,12 @@ class SsdStore(private val context: Context) {
         private const val TAG = "RawBoyVideoSsd"
         private const val KEY_TREE = "tree"
         private const val KEY_RECORD_TO_SSD = "recordToSsd"
+        private const val KEY_FALLBACK = "fallbackToPhone"
+        private const val KEY_LABEL = "label"
+        private const val KEY_LABEL_TREE = "labelTree"
         private const val KEY_MBPS = "measuredMBps"
+        private const val BENCH_CHUNK = 4 shl 20
+        private const val BENCH_REPORT_BYTES = 32L shl 20
         private const val COPY_BUFFER = 1 shl 20
         const val MIME_BINARY = "application/octet-stream"
         const val RBRAW_NAME = "take.rbraw"

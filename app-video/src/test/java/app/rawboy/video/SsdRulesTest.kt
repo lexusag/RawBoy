@@ -1,5 +1,6 @@
 package app.rawboy.video
 
+import app.rawboy.video.capture.SpeedMeter
 import app.rawboy.video.capture.SsdRules
 import app.rawboy.video.raw.RawVideoNative
 import app.rawboy.video.raw.RbrawFormat
@@ -52,5 +53,31 @@ class SsdRulesTest {
     fun takeNamesAreUnique() {
         assertEquals("VID_1", SsdRules.uniqueName("VID_1", setOf("VID_2")))
         assertEquals("VID_1_2", SsdRules.uniqueName("VID_1", setOf("VID_1", "VID_1_1")))
+    }
+
+    @Test
+    fun driveLabelHasNoStrayColon() {
+        assertEquals("6B17-2046", SsdRules.labelFromDocId("6B17-2046:"))
+        assertEquals("6B17-2046/RawBoy", SsdRules.labelFromDocId("6B17-2046:RawBoy"))
+    }
+
+    @Test
+    fun missingDriveFallsBackToThePhoneOnlyWhenAllowed() {
+        assertEquals(SsdRules.Target.PHONE, SsdRules.target(false, false, true))
+        assertEquals(SsdRules.Target.SSD, SsdRules.target(true, true, true))
+        assertEquals(SsdRules.Target.PHONE_INSTEAD_OF_SSD, SsdRules.target(true, false, true))
+        assertEquals(SsdRules.Target.NOT_RECORDING, SsdRules.target(true, false, false))
+    }
+
+    @Test
+    fun liveSpeedFollowsTheLastSecond() {
+        val meter = SpeedMeter(windowNs = 1_000_000_000L)
+        val mb = 1024L * 1024L
+        assertNull(meter.recentMBps())
+        meter.add(0L, 0L)
+        meter.add(1_000_000_000L, 200 * mb)
+        meter.add(2_000_000_000L, 300 * mb)
+        assertEquals(100.0, meter.recentMBps()!!, 0.01)
+        assertEquals(150.0, meter.averageMBps()!!, 0.01)
     }
 }

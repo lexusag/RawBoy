@@ -55,6 +55,7 @@ fun ClipsScreen(
     ssdLabel: String?,
     ssdConnected: Boolean,
     ssdFreeBytes: Long,
+    ssdFallbackToPhone: Boolean,
     availableBytes: Long,
     exportStatus: String?,
     onBack: () -> Unit,
@@ -116,6 +117,7 @@ fun ClipsScreen(
                 label = ssdLabel,
                 connected = ssdConnected,
                 freeBytes = ssdFreeBytes,
+                fallbackToPhone = ssdFallbackToPhone,
                 enabled = !busy,
                 onChoose = onChooseSsd,
             )
@@ -422,12 +424,14 @@ private fun SsdBar(
     label: String?,
     connected: Boolean,
     freeBytes: Long,
+    fallbackToPhone: Boolean,
     enabled: Boolean,
     onChoose: () -> Unit,
 ) {
     val text = when {
         label == null -> "External SSD: none chosen. Plug in an exFAT drive and choose a folder on it."
-        !connected -> "SSD $label: not plugged in"
+        !connected && fallbackToPhone -> "SSD $label: not plugged in. New takes go to the phone (change in Diagnostics)."
+        !connected -> "SSD $label: not plugged in. Recording waits for it."
         freeBytes >= 0 -> String.format(Locale.US, "SSD %s · %.1f GB free", label, freeBytes / (1024.0 * 1024.0 * 1024.0))
         else -> "SSD $label"
     }
