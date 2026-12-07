@@ -41,9 +41,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import app.rawboy.video.ui.ActionButton
+import app.rawboy.video.ui.ActionTone
 import app.rawboy.video.ui.CaptureScreen
 import app.rawboy.video.ui.ClipsScreen
-import app.rawboy.video.ui.CompactChip
 import app.rawboy.video.ui.DiagnosticsDialog
 import app.rawboy.video.ui.ExportDialog
 import app.rawboy.video.ui.PlayerScreen
@@ -309,12 +310,12 @@ private fun PermissionPrompt(onGrant: () -> Unit) {
             ) {
                 Text("RawBoy Video", color = VideoColors.PaperWhite, fontSize = 22.sp, fontWeight = FontWeight.Bold)
                 Text(
-                    "Camera and microphone access are required to shoot 24 fps RAW video with synced audio.",
+                    "Camera and microphone access are required to shoot RAW video with synced audio.",
                     color = VideoColors.AshMuted,
                     fontSize = 14.sp,
                 )
                 Spacer(Modifier.height(8.dp))
-                CompactChip(label = "Grant Permissions", selected = true, enabled = true, onClick = onGrant)
+                ActionButton(label = "Grant Permissions", tone = ActionTone.PRIMARY, onClick = onGrant)
             }
         }
     }
