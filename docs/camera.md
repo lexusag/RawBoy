@@ -344,6 +344,14 @@ In both photo and video modes (outside Easy and Street modes on Android), **AE/W
 
 If the chosen stream brings no frame (the phone refused it, a long exposure), the AI estimate stands in. A tap to focus sets the focus depth; otherwise it is the middle (sensor), the focus plane (dual pixel) or the person (AI). **Generate portrait in camera** (under it; also the **Portrait** button in the top bar, which toggles both switches on and off together) blurs the saved JPEG's background from the map with the same lens blur as Pro's masks. RawBoy Pro on the web shows the map under **Detail › Portrait blur**. iOS not ported.
 
+## Highlight bracket in burst merge (Android, experimental)
+
+**Settings › Experimental › Highlight bracket in burst merge** (off by default; hidden on phones with under 6 GB RAM) adds two underexposed (`−2 EV`) frames to burst merges — the last two frames of a normal burst, or two fast post-shutter frames right after draining the continuous RAW ring buffer (reserving two slots from the ring) — to recover clipped highlights into linear 16-bit DNG space for postprocessing rather than applying an HDR look.
+
+- Alignment uses a one-sided saturation residual so clipped highlights in the reference never fight recovered cloud texture in the `−2 EV` frames, and 100%-clipped coarse tiles inherit the frame's median camera-shake shift.
+- Inverse-variance weighting keeps the `−2 EV` frames from adding amplified noise to shadows or midtones, while per-pixel saturation ramps smoothly hand clipped channels over to the unclipped `−2 EV` samples (and keep double-clipped cores such as the sun at extended white).
+- When at least one darker frame contributes, the merged raw is packed into a 16-bit linear Bayer DNG (`MaxResDngWriter`, `BlackLevel = 256`, `WhiteLevel = 65535`) with the headroom added to `BaselineExposure` (up to ~`+2 EV`) and scaled `NoiseProfile`. Default renders look identical to a normal exposure (no local tone mapping); pulling Exposure or Highlights down in RawBoy Pro, Lightroom or Darktable recovers the linear highlight detail. If no darker frame lands (e.g. sensor already at minimum ISO and shutter, or HAL ignored the bracket), the merge falls back to native levels. iOS not ported.
+
 ## 4K video (Android, experimental)
 
 **Settings › Experimental › 4K video** (off by default) records 3840 × 2160 at 24 or 30 fps instead of 1080p. It is offered only

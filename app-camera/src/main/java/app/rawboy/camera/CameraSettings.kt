@@ -214,6 +214,11 @@ data class CameraSettings(
      */
     val zslBurst: Boolean = false,
     /**
+     * Experimental (Android): include 2 underexposed (-2 EV) frames in burst merges (and right after a ZSL ring drain)
+     * to recover clipped highlights into a 16-bit linear DNG with extended BaselineExposure for postprocessing.
+     */
+    val burstHighlightBracket: Boolean = false,
+    /**
      * Experimental, with [videoMotionData]: after each recording a stabilized copy is rendered from the motion data and
      * saved beside the video (`stab/`).
      */
@@ -386,6 +391,7 @@ data class CameraSettings(
         if (DeviceMemory.heavyFeatures) s else s.copy(
             burstMode = BurstMode.OFF,
             zslBurst = false,
+            burstHighlightBracket = false,
             video4k = false,
             videoMotionData = false,
             videoStabilizeAfter = false,
@@ -419,6 +425,7 @@ data class CameraSettings(
             video4k = false,
             rawViewfinder = false,
             zslBurst = false,
+            burstHighlightBracket = false,
             saveDepth = false,
             depthPortrait = false,
             showHistogram = false,
@@ -443,6 +450,7 @@ data class CameraSettings(
             videoMotionData = false,
             video4k = false,
             zslBurst = false,
+            burstHighlightBracket = false,
             saveDepth = false,
             depthPortrait = false,
             showHistogram = false,
@@ -627,6 +635,7 @@ object CameraSettingsStore {
             video4k = p.getBoolean("video4k", d.video4k),
             rawViewfinder = p.getBoolean("rawViewfinder", d.rawViewfinder),
             zslBurst = p.getBoolean("zslBurst", d.zslBurst),
+            burstHighlightBracket = p.getBoolean("burstHighlightBracket", d.burstHighlightBracket),
             videoStabilizeAfter = p.getBoolean("videoStabilizeAfter", d.videoStabilizeAfter),
             videoHorizonLock = p.getBoolean("videoHorizonLock", d.videoHorizonLock),
             saveDepth = p.getBoolean("saveDepth", d.saveDepth),
@@ -768,6 +777,7 @@ object CameraSettingsStore {
             .putBoolean("video4k", s.video4k)
             .putBoolean("rawViewfinder", s.rawViewfinder)
             .putBoolean("zslBurst", s.zslBurst)
+            .putBoolean("burstHighlightBracket", s.burstHighlightBracket)
             .putBoolean("videoStabilizeAfter", s.videoStabilizeAfter)
             .putBoolean("videoHorizonLock", s.videoHorizonLock)
             .putBoolean("saveDepth", s.saveDepth)

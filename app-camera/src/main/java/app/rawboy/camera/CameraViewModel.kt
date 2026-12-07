@@ -2468,6 +2468,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         if (activeCaptures == 0) restartCamera() else restartAfterCapture = true
     }
 
+    /** Experimental: include 2 underexposed (-2 EV) frames in burst merges for linear highlight headroom. */
+    fun setBurstHighlightBracket(on: Boolean) = change { it.copy(burstHighlightBracket = on) }
+
     fun setGrain(on: Boolean) {
         change { it.copy(grain = on) }
     }
@@ -2862,7 +2865,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                             controller.captureDng(
                                 orientation, it, flash, settings.flashGuide(hiRes), burstFrames, preferRing, fix,
                                 longExposure, mergeNote, streetMode = streetMode, streetShutter = streetShutter,
-                                exposureEv = settings.exposureEv,
+                                exposureEv = settings.exposureEv, highlightBracket = settings.burstHighlightBracket,
                                 onExposed = { exposed.complete(Unit); _longExposing.value = false },
                             ) { onShutter(screenFlash, exposed, shutterStartMs) }
                         }
@@ -2878,7 +2881,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 if (shutterStartMs > 0L) StartupTrace.markShutter("dngReady", SystemClock.elapsedRealtime() - shutterStartMs, name)
                 val exposureNs = result.result.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 0L
                 val postRawBoost = (result.result.get(CaptureResult.CONTROL_POST_RAW_SENSITIVITY_BOOST) ?: 100) / 100f
-                Shot(shotId, uri, name, null, settings, platform = platform, viewfinderKey = viewfinderKey, iso = isoOf(result.result), exposureNs = exposureNs, postRawBoost = postRawBoost, flashGuide = result.flashGuide, flashDistanceKnown = result.distanceKnown, meter = meter, effectiveFrames = result.effectiveFrames, hiRes = hiRes, compensationEv = result.compensationEv, description = result.description, frameNumber = frameNumber, cameraId = cameraId, hardwareDepth = result.depth, dualPixel = result.dualPixel, focusDiopters = result.result.get(CaptureResult.LENS_FOCUS_DISTANCE), dngPending = dngPending)
+                Shot(shotId, uri, name, null, settings, platform = platform, viewfinderKey = viewfinderKey, iso = isoOf(result.result), exposureNs = exposureNs, postRawBoost = postRawBoost, flashGuide = result.flashGuide, flashDistanceKnown = result.distanceKnown, meter = meter, effectiveFrames = result.effectiveFrames, highlightHeadroomEv = result.highlightHeadroomEv, hiRes = hiRes, compensationEv = result.compensationEv, description = result.description, frameNumber = frameNumber, cameraId = cameraId, hardwareDepth = result.depth, dualPixel = result.dualPixel, focusDiopters = result.result.get(CaptureResult.LENS_FOCUS_DISTANCE), dngPending = dngPending)
             } else {
                 val file = File(app.cacheDir, "$baseName-$shotId.dng")
                 val result = try {
@@ -2887,7 +2890,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                             controller.captureDng(
                                 orientation, it, flash, settings.flashGuide(hiRes), burstFrames, preferRing, fix,
                                 longExposure, mergeNote, streetMode = streetMode, streetShutter = streetShutter,
-                                exposureEv = settings.exposureEv,
+                                exposureEv = settings.exposureEv, highlightBracket = settings.burstHighlightBracket,
                                 onExposed = { exposed.complete(Unit); _longExposing.value = false },
                             ) { onShutter(screenFlash, exposed, shutterStartMs) }
                         }
@@ -2901,7 +2904,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 if (shutterStartMs > 0L) StartupTrace.markShutter("dngReady", SystemClock.elapsedRealtime() - shutterStartMs, "$baseName.dng")
                 val exposureNs = result.result.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 0L
                 val postRawBoost = (result.result.get(CaptureResult.CONTROL_POST_RAW_SENSITIVITY_BOOST) ?: 100) / 100f
-                Shot(shotId, Uri.fromFile(file), "$baseName.dng", file, settings, platform = platform, viewfinderKey = viewfinderKey, iso = isoOf(result.result), exposureNs = exposureNs, postRawBoost = postRawBoost, flashGuide = result.flashGuide, flashDistanceKnown = result.distanceKnown, meter = meter, effectiveFrames = result.effectiveFrames, hiRes = hiRes, compensationEv = result.compensationEv, description = result.description, frameNumber = frameNumber, cameraId = cameraId, hardwareDepth = result.depth, dualPixel = result.dualPixel, focusDiopters = result.result.get(CaptureResult.LENS_FOCUS_DISTANCE))
+                Shot(shotId, Uri.fromFile(file), "$baseName.dng", file, settings, platform = platform, viewfinderKey = viewfinderKey, iso = isoOf(result.result), exposureNs = exposureNs, postRawBoost = postRawBoost, flashGuide = result.flashGuide, flashDistanceKnown = result.distanceKnown, meter = meter, effectiveFrames = result.effectiveFrames, highlightHeadroomEv = result.highlightHeadroomEv, hiRes = hiRes, compensationEv = result.compensationEv, description = result.description, frameNumber = frameNumber, cameraId = cameraId, hardwareDepth = result.depth, dualPixel = result.dualPixel, focusDiopters = result.result.get(CaptureResult.LENS_FOCUS_DISTANCE))
             }
         } finally {
             exposed.complete(Unit)

@@ -335,6 +335,188 @@ int main() {
         check(destroyed.load(), "pin: destroyed after unpin");
     }
 
+    // 9. Highlight-extending bracket (6 x 0 EV + 2 x -2 EV) with hand shake: recovers linear detail above reference
+    //    clip into 16-bit DNG space, keeps midtone exposure identical (no HDR look), keeps shadow noise down, and
+    //    leaves a super-bright core clipped in both brackets at full extended white (no dark hole).
+    {
+        auto hdrScene = [](double x, double y) -> float {
+            // Bright cloud band above 0 EV clip (1.5..2.8), sun core clipped even at -2 EV (6.0), dark bar and midtones.
+            if ((x - 820) * (x - 820) + (y - 560) * (y - 560) < 40 * 40) return 6.0f;
+            if (x > 580 && x < 940 && y > 440 && y < 680) return static_cast<float>(2.1 + 0.6 * std::sin(x * 0.11));
+            return scene(x, y);
+        };
+        auto hdrFrame = [&](double sx, double sy, double gain, std::mt19937& gen) {
+            std::vector<uint16_t> f(W * H);
+            std::normal_distribution<float> g(0.0f, 1.0f);
+            for (int y = 0; y < H; ++y) {
+                for (int x = 0; x < W; ++x) {
+                    const float c = hdrScene(x + sx, y + sy) * CHANNEL[(y & 1) * 2 + (x & 1)];
+                    const float s = std::min(1.0f, static_cast<float>(c * gain));
+                    const float v = s + g(gen) * std::sqrt(NOISE_S * s + NOISE_O);
+                    f[y * W + x] = static_cast<uint16_t>(std::clamp(std::lround(BLACK + v * (WHITE - BLACK)), 0L, 1023L));
+                }
+            }
+            return f;
+        };
+        BurstMerger m(W, H, black, WHITE, NOISE_S, NOISE_O, /*levelsKnown=*/true, /*extendHighlights=*/true);
+        std::vector<uint16_t> refFrame;
+        const double gains[N] = {1.0, 0.25, 0.25, 1.0, 1.0, 1.0, 1.0, 1.0};
+        for (int i = 0; i < N; ++i) {
+            const double sx = i == 0 ? 0 : shake(rng), sy = i == 0 ? 0 : shake(rng);
+            auto f = hdrFrame(sx, sy, gains[i], rng);
+            if (i == 0) refFrame = f;
+            m.addFrame(reinterpret_cast<const uint8_t*>(f.data()), W * 2, gains[i]);
+        }
+        const uint16_t* merged = m.finish();
+        const auto levels = m.outputLevels();
+        const double headroom = std::exp2(levels.extraBaselineEv);
+        auto toLinear = [&](uint16_t dn, int x, int y) {
+            const float b = levels.black[(y & 1) * 2 + (x & 1)];
+            return (static_cast<double>(dn) - b) / (levels.white - b) * headroom;
+        };
+        auto refToLinear = [&](uint16_t dn) { return (static_cast<double>(dn) - BLACK) / (WHITE - BLACK); };
+
+        // Midtones (40..560, 40..380): same mean exposure, strong noise reduction.
+        double refMidMean = 0, outMidMean = 0, refMidErr2 = 0, outMidErr2 = 0;
+        long midN = 0;
+        for (int y = 40; y < 380; y += 2) {
+            for (int x = 40; x < 560; x += 2) {
+                const int gx = x + 1;
+                const double truth = hdrScene(gx, y) * CHANNEL[1];
+                const double r = refToLinear(refFrame[y * W + gx]);
+                const double o = toLinear(merged[y * W + gx], gx, y);
+                refMidMean += r;
+                outMidMean += o;
+                refMidErr2 += (r - truth) * (r - truth);
+                outMidErr2 += (o - truth) * (o - truth);
+                ++midN;
+            }
+        }
+        refMidMean /= midN;
+        outMidMean /= midN;
+        const double midRatio = std::sqrt(refMidErr2 / midN) / std::sqrt(outMidErr2 / midN);
+
+        // Dark bar (shadows): -2 EV frames must not pollute shadows.
+        double refDarkErr2 = 0, outDarkErr2 = 0;
+        long darkN = 0;
+        for (int y = 402; y < 418; ++y) {
+            for (int x = 40; x < 560; ++x) {
+                const double truth = hdrScene(x, y) * CHANNEL[(y & 1) * 2 + (x & 1)];
+                const double r = refToLinear(refFrame[y * W + x]);
+                const double o = toLinear(merged[y * W + x], x, y);
+                refDarkErr2 += (r - truth) * (r - truth);
+                outDarkErr2 += (o - truth) * (o - truth);
+                ++darkN;
+            }
+        }
+        const double darkRatio = std::sqrt(refDarkErr2 / darkN) / std::sqrt(outDarkErr2 / darkN);
+
+        // Clipped cloud band (x 600..750, y 460..660): G channel truth is 1.5..2.7 (completely clipped at 1.0 in ref).
+        double refCloudErr2 = 0, outCloudErr2 = 0;
+        long cloudN = 0;
+        for (int y = 460; y < 660; y += 2) {
+            for (int x = 600; x < 750; x += 2) {
+                const int gx = x + 1;
+                const double truth = hdrScene(gx, y) * CHANNEL[1];
+                const double r = refToLinear(refFrame[y * W + gx]);
+                const double o = toLinear(merged[y * W + gx], gx, y);
+                refCloudErr2 += (r - truth) * (r - truth);
+                outCloudErr2 += (o - truth) * (o - truth);
+                ++cloudN;
+            }
+        }
+        const double refCloudRmse = std::sqrt(refCloudErr2 / cloudN);
+        const double outCloudRmse = std::sqrt(outCloudErr2 / cloudN);
+
+        // Super-bright sun core (clipped in both 0 EV and -2 EV): must stay near headroom (4.0), never drop to 1.0.
+        double sunMean = 0;
+        long sunN = 0;
+        for (int y = 540; y < 580; y += 2) {
+            for (int x = 800; x < 840; x += 2) {
+                sunMean += toLinear(merged[y * W + x + 1], x + 1, y);
+                ++sunN;
+            }
+        }
+        sunMean /= sunN;
+
+        std::printf("highlights: +%.2f EV (white %.0f black %.0f), mid mean %.4f -> %.4f (noise x%.2f), dark x%.2f, "
+                    "clouds rmse %.3f -> %.3f, sun %.2f\n",
+                    levels.extraBaselineEv, levels.white, levels.black[0], refMidMean, outMidMean, midRatio, darkRatio,
+                    refCloudRmse, outCloudRmse, sunMean);
+        check(std::abs(levels.extraBaselineEv - 2.0f) < 0.05f && levels.white == 65535.0f,
+              "highlights: +2 EV headroom in 16-bit output");
+        check(std::abs(outMidMean - refMidMean) < 0.003, "highlights: midtone exposure unchanged (no HDR look)");
+        check(midRatio > 1.8, "highlights: midtone noise at least 1.8x lower");
+        check(darkRatio > 1.5, "highlights: shadows clean (-2 EV didn't add noise)");
+        check(outCloudRmse < 0.12 && refCloudRmse > 1.0, "highlights: cloud detail above 0 EV clip recovered linearly");
+        check(sunMean > 3.7, "highlights: double-clipped sun stays at extended white (no dark hole)");
+    }
+
+    // 10. Moving clipped highlight in bracketed merge: must not be erased to dark background or ghosted elsewhere.
+    {
+        auto movingHdrFrame = [&](double sqX, double sqY, double gain, std::mt19937& gen) {
+            std::vector<uint16_t> f(W * H);
+            std::normal_distribution<float> g(0.0f, 1.0f);
+            for (int y = 0; y < H; ++y) {
+                for (int x = 0; x < W; ++x) {
+                    float v = scene(x, y);
+                    if (x >= sqX && x < sqX + SQ && y >= sqY && y < sqY + SQ) v = 2.5f;  // clipped in 0 EV, unclipped in -2 EV
+                    const float s = std::min(1.0f, static_cast<float>(v * CHANNEL[(y & 1) * 2 + (x & 1)] * gain));
+                    const float noisy = s + g(gen) * std::sqrt(NOISE_S * s + NOISE_O);
+                    f[y * W + x] = static_cast<uint16_t>(std::clamp(std::lround(BLACK + noisy * (WHITE - BLACK)), 0L, 1023L));
+                }
+            }
+            return f;
+        };
+        BurstMerger m(W, H, black, WHITE, NOISE_S, NOISE_O, /*levelsKnown=*/true, /*extendHighlights=*/true);
+        const double gains[6] = {1.0, 0.25, 0.25, 1.0, 1.0, 1.0};
+        for (int i = 0; i < 6; ++i) {
+            // Moves well clear of the reference position on the -2 EV frames.
+            const double sqX = i == 0 ? 120.0 : (i <= 2 ? 320.0 : 120.0 + i * 60.0);
+            auto f = movingHdrFrame(sqX, 140.0, gains[i], rng);
+            m.addFrame(reinterpret_cast<const uint8_t*>(f.data()), W * 2, gains[i]);
+        }
+        const uint16_t* merged = m.finish();
+        const auto levels = m.outputLevels();
+        const double headroom = std::exp2(levels.extraBaselineEv);
+        auto linMean = [&](int x0, int y0, int x1, int y1) {
+            double s = 0;
+            long n = 0;
+            for (int y = y0; y < y1; y += 2) {
+                for (int x = x0; x < x1; x += 2) {
+                    const float b = levels.black[1];
+                    s += (static_cast<double>(merged[y * W + x + 1]) - b) / (levels.white - b) * headroom;
+                    ++n;
+                }
+            }
+            return s / n;
+        };
+        const double atRef = linMean(130, 150, 170, 190);    // bright square in ref: must stay bright (>= 0.9)
+        const double atMoved = linMean(330, 150, 370, 190);  // where -2 EV had the bright square: must stay background (~0.18)
+        std::printf("moving highlights: ref square %.2f, moved-in-bracket area %.2f\n", atRef, atMoved);
+        check(atRef > 0.9, "moving highlights: clipped reference object not erased to background");
+        check(atMoved < 0.35, "moving highlights: no bright ghost where -2 EV square moved");
+    }
+
+    // 11. Highlight mode fallback: if all frames arrived at 0 EV, keep native levels (extraBaselineEv == 0).
+    {
+        BurstMerger m(W, H, black, WHITE, NOISE_S, NOISE_O, /*levelsKnown=*/true, /*extendHighlights=*/true);
+        std::vector<uint16_t> refFrame;
+        for (int i = 0; i < N; ++i) {
+            auto f = frame(i == 0 ? 0 : shake(rng), i == 0 ? 0 : shake(rng), nullptr, rng);
+            if (i == 0) refFrame = f;
+            m.addFrame(reinterpret_cast<const uint8_t*>(f.data()), W * 2, 1.0);
+        }
+        const uint16_t* merged = m.finish();
+        const auto levels = m.outputLevels();
+        std::vector<uint16_t> out(merged, merged + W * H);
+        const double r = rmse(refFrame, nullptr, 40, 40, 560, 380) / rmse(out, nullptr, 40, 40, 560, 380);
+        std::printf("highlights fallback: extraEv %.2f, white %.0f, flat noise x%.2f\n",
+                    levels.extraBaselineEv, levels.white, r);
+        check(levels.extraBaselineEv == 0.0f && levels.white == WHITE && r > 1.8,
+              "highlights fallback: native levels kept when no darker frame arrived");
+    }
+
     std::printf(failures ? "%d FAILED\n" : "all passed\n", failures);
     return failures ? 1 : 0;
 }

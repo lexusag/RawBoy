@@ -402,14 +402,16 @@ rawboy::BurstMerger* burstOf(jlong handle) { return reinterpret_cast<rawboy::Bur
 
 // A merger whose frames wait for setLevels (the reference's own levels) before they merge.
 JNIEXPORT jlong JNICALL Java_app_rawboy_raw_BurstNative_create(JNIEnv* env, jclass, jint width, jint height,
-                                                              jfloatArray black, jfloat white) {
+                                                              jfloatArray black, jfloat white,
+                                                              jboolean extendHighlights) {
     if (width < 2 || height < 2 || env->GetArrayLength(black) != 4) {
         throwJava(env, "java/lang/IllegalArgumentException", "invalid burst geometry");
         return 0;
     }
     float b[4];
     env->GetFloatArrayRegion(black, 0, 4, b);
-    return reinterpret_cast<jlong>(new rawboy::BurstMerger(width, height, b, white, 0.0f, 0.0f, false));
+    return reinterpret_cast<jlong>(
+        new rawboy::BurstMerger(width, height, b, white, 0.0f, 0.0f, false, extendHighlights == JNI_TRUE));
 }
 
 // Copies one RAW_SENSOR plane (direct buffer, rowStride bytes per row); returns its index (0 = the reference).
@@ -448,6 +450,16 @@ JNIEXPORT jobject JNICALL Java_app_rawboy_raw_BurstNative_finish(JNIEnv* env, jc
         return nullptr;
     }
     return env->NewDirectByteBuffer(const_cast<uint16_t*>(merged), static_cast<jlong>(width) * height * 2);
+}
+
+// Output levels of the finished buffer: [black0, black1, black2, black3, white, extraBaselineEv].
+JNIEXPORT jfloatArray JNICALL Java_app_rawboy_raw_BurstNative_outputLevels(JNIEnv* env, jclass, jlong handle) {
+    const auto levels = burstOf(handle)->outputLevels();
+    const float out[6] = {levels.black[0], levels.black[1], levels.black[2],
+                          levels.black[3], levels.white,    levels.extraBaselineEv};
+    jfloatArray result = env->NewFloatArray(6);
+    env->SetFloatArrayRegion(result, 0, 6, out);
+    return result;
 }
 
 // Mean tile weight of each merged frame after the reference (0 = rejected everywhere, 1 = fully used).

@@ -975,6 +975,15 @@ Gradle modules: `:engine` (Android library, namespace `app.rawboy.engine`; Kotli
   a burst's DNG is written (not the develop after it; merge off isn't blocked). With it: merged shots back to back
   peak at 511 MB native (a burst merging while the previous JPEG develops), single shots 455 MB, a merged shot alone
   ~320 MB; no apps killed, 2.1–3.1 s to DNG. Next if needed: request the burst in groups of 2–3 frames to cap the queue.
+  **Highlight bracket** (experimental, `CameraSettings.burstHighlightBracket`, off by default, gated under `DeviceMemory.heavyFeatures`):
+  adds 2 manual `−2 EV` frames (`ExposureProgram.compute`) at the tail of `burstDng` or right after draining the ZSL ring in
+  `zslBurstDng` (`captureHighlightBracketFrames`). `BurstMerger(..., extendHighlights = true)` uses a one-sided saturation
+  residual in `align`/`mergeFrame` (with fine-level median shift propagation for 100%-clipped tiles), inverse-variance SNR
+  weighting so `−2 EV` never pollutes shadows, per-pixel `denomPix_` + noise-aware saturation ramp (`saturationMargin`) so
+  clipped channels hand off cleanly per Bayer pixel (double-clipped cores keep a `1e-4` extended-white floor), and packs
+  extended linear highlights into 16-bit `[256..65535]` written via `MaxResDngWriter.LevelsOverride` (`WhiteLevel = 65535`,
+  `BaselineExposure += log2(headroom)`, scaled `NoiseProfile`). `ShotSaver` scales `extraBlack` by `1/headroom` and uses
+  `BlackFix.LIBRAW` when `Shot.highlightHeadroomEv > 0`. Host tests 9–11 in `tools/burst_merge/test.cpp` (ASan/UBSan clean).
 - Camera focus lock: `CameraController.focusPoint`; `setCommon` puts AF_MODE_AUTO + regions on **every** request
   while locked, including the still capture (with CONTINUOUS_PICTURE there, the camera refocused at the shutter).
   AF and AE regions differ: AF a `FOCUS_SIZE` (5% of the short side) square, AE the 16% `MeterArea.Spot`; on

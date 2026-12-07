@@ -1,0 +1,4 @@
+**Highlight bracket in burst merge (Android Camera, 2026-12-07)**
+
+- Experimental **Settings › Experimental › Highlight bracket in burst merge** (off by default, hidden under 6 GB RAM): includes two underexposed (`−2 EV`) frames in burst merges — at the end of a normal burst, or right after draining the continuous RAW ring buffer in hybrid ZSL bursts — to recover up to +2 EV of linear highlight detail into a 16-bit DNG with extended `BaselineExposure` for postprocessing while keeping a normal, non-HDR default render.
+- Code: `engine/src/main/cpp/burst_merge.{h,cpp}`, `engine/src/main/cpp/jni_bridge.cpp`, `engine/src/main/java/app/rawboy/raw/BurstNative.kt`, `app-camera/.../capture/{CameraController,MaxResDngWriter}.kt`, `app-camera/.../{CameraSettings,CameraViewModel,ShotSaver,ui/CameraScreen,i18n/StringsUk}.kt`; Tests: `tools/burst_merge/test.cpp` (tests 9–11, ASan/UBSan), `CameraSettingsTest`, `MaxResDngWriterTest`.

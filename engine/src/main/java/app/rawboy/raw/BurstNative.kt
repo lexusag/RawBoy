@@ -13,9 +13,16 @@ object BurstNative {
 
     /**
      * A merger for [width] x [height] Bayer frames. [black]: per 2x2 CFA position, row-major, until [setLevels];
-     * frames wait for [setLevels] before they merge.
+     * frames wait for [setLevels] before they merge. [extendHighlights]: underexposed frames recover clipped reference
+     * highlights into a 16-bit linear range ([outputLevels] reports the resulting levels and extra BaselineExposure EV).
      */
-    @JvmStatic external fun create(width: Int, height: Int, black: FloatArray, white: Float): Long
+    @JvmStatic external fun create(
+        width: Int,
+        height: Int,
+        black: FloatArray,
+        white: Float,
+        extendHighlights: Boolean = false,
+    ): Long
 
     /** Copies one RAW_SENSOR plane; returns its index (0 = the reference). */
     @JvmStatic external fun addFrame(handle: Long, plane: ByteBuffer, width: Int, height: Int, rowStride: Int): Int
@@ -31,6 +38,12 @@ object BurstNative {
 
     /** Merges the frames still waiting; the returned direct buffer holds the 16-bit samples until [destroy]. */
     @JvmStatic external fun finish(handle: Long, width: Int, height: Int): ByteBuffer
+
+    /**
+     * Output levels of the finished buffer: `[black0, black1, black2, black3, white, extraBaselineEv]`.
+     * `extraBaselineEv > 0` when highlight headroom was extended into 16-bit integer DNG space.
+     */
+    @JvmStatic external fun outputLevels(handle: Long): FloatArray
 
     /** Mean tile weight of each frame after the reference, 0..1 (how much of it was used). */
     @JvmStatic external fun frameWeights(handle: Long): FloatArray

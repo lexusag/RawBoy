@@ -2446,6 +2446,13 @@ private fun SettingsContent(settings: CameraSettings, vm: CameraViewModel, recor
             }
             if (DeviceMemory.heavyFeatures) {
             SettingSwitch(
+                title = "Highlight bracket in burst merge",
+                subtitle = "2 frames at −2 EV for +2 EV linear highlight headroom in 16-bit DNG; keeps normal look",
+                checked = settings.burstHighlightBracket,
+                accent = EXPERIMENTAL_ORANGE,
+                onChange = vm::setBurstHighlightBracket,
+            )
+            SettingSwitch(
                 title = "Save motion data with videos",
                 subtitle = "Whole 4:3 frame + a gyro file, to stabilize later",
                 checked = settings.videoMotionData,

@@ -356,6 +356,10 @@ internal val UKRAINIAN: Map<String, String> = mapOf(
     "4K video" to "Відео 4K",
     "3840 × 2160; no RAW meanwhile; with motion data videos stay 1080p" to
         "3840 × 2160; RAW тим часом недоступний; з даними руху відео лишається 1080p",
+    "Highlight bracket in burst merge" to
+        "Брекетинг світлих ділянок у серії",
+    "2 frames at −2 EV for +2 EV linear highlight headroom in 16-bit DNG; keeps normal look" to
+        "2 кадри на −2 EV для +2 EV лінійного запасу у світлих ділянках 16-бітного DNG; природний вигляд",
     "Save motion data with videos" to
         "Зберігати дані руху з відео",
     "Whole 4:3 frame + a gyro file, to stabilize later" to

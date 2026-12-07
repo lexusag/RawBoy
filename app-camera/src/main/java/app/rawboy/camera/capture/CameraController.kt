@@ -104,6 +104,8 @@ class Still(
      * misaligned parts fall back to the reference). 1 for a single frame. Noise is about 1/sqrt of it.
      */
     val effectiveFrames: Float = 1f,
+    /** Extra linear highlight headroom (EV) written into DNG BaselineExposure by a highlight-bracketed burst; 0 = native. */
+    val highlightHeadroomEv: Float = 0f,
     /** AE compensation (EV) the raw was shot with ([CameraController.setExposureBias]); 0 for flash stills (AE off). */
     val compensationEv: Float = 0f,
     /** Debug note saved in the DNG's and JPEG's ImageDescription: whether frames were merged, and how many. */
@@ -1674,6 +1676,11 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
          * the ring buffer, flash stills and long exposures stay metered at 0 (the develop adds the EV).
          */
         exposureEv: Float = 0f,
+        /**
+         * Experimental: include 2 underexposed (-2 EV) frames in burst merges (and right after a ZSL ring drain)
+         * to recover clipped highlights into a 16-bit linear DNG with extended BaselineExposure.
+         */
+        highlightBracket: Boolean = false,
         /** A single still's exposure is over (its capture result has arrived): screen flash may go dark. */
         onExposed: () -> Unit = {},
         onSubmitted: () -> Unit = {},
@@ -1708,10 +1715,10 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
                 }
                 if (mode == FlashMode.OFF && burstFrames > 1 && !inf.hiRes) {
                     if (preferRing && rawRingWanted) {
-                        zslBurstDng(inf, burstFrames, exifOrientation, location, note, out, shutterEv, onSubmitted)?.let { return@withLock it }
+                        zslBurstDng(s, inf, burstFrames, exifOrientation, location, note, out, shutterEv, highlightBracket, onSubmitted)?.let { return@withLock it }
                     }
                     val program = programFor(inf, _frames.value, exposureEv)
-                    return@withLock burstDng(s, inf, burstFrames, exifOrientation, location, note, out, shutterEv, program, onSubmitted)
+                    return@withLock burstDng(s, inf, burstFrames, exifOrientation, location, note, out, shutterEv, program, highlightBracket, onSubmitted)
                 }
                 // Ambient exposure before any light comes on: the flash still never needs more.
                 val ambient = _frames.value
@@ -1797,10 +1804,11 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
     }
 
     /**
-     * Writes a tightly-packed 16-bit Bayer [buffer] to [out] as a DNG. Uses Android's [DngCreator] when the camera's
-     * metadata satisfies it, and falls back to [MaxResDngWriter.writeBuffer] when `DngCreator` rejects missing or
-     * incomplete HAL metadata (e.g. OnePlus 11 front camera omitting `SENSOR_REFERENCE_ILLUMINANT1`, which causes
-     * `IllegalArgumentException: Missing metadata fields for tag CalibrationIlluminant1 (c65a)`).
+     * Writes a tightly-packed 16-bit Bayer [buffer] to [out] as a DNG. When [levels] is given (highlight-extended
+     * 16-bit burst), writes directly via [MaxResDngWriter.writeBuffer] so the extended Black/White levels and
+     * BaselineExposure are preserved. Otherwise uses Android's [DngCreator] when the camera's metadata satisfies it,
+     * falling back to [MaxResDngWriter.writeBuffer] when `DngCreator` rejects missing or incomplete HAL metadata
+     * (e.g. OnePlus 11 front camera omitting `SENSOR_REFERENCE_ILLUMINANT1`).
      */
     private fun writeDngBuffer(
         characteristics: CameraCharacteristics,
@@ -1812,8 +1820,24 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
         location: Location?,
         description: String,
         out: OutputStream,
+        levels: MaxResDngWriter.LevelsOverride? = null,
     ) {
         val startPos = buffer.position()
+        if (levels != null) {
+            MaxResDngWriter.writeBuffer(
+                characteristics = characteristics,
+                result = result,
+                width = width,
+                height = height,
+                buffer = buffer,
+                exifOrientation = exifOrientation,
+                location = location,
+                description = description,
+                out = out,
+                levels = levels,
+            )
+            return
+        }
         val counting = CountingOutputStream(out)
         val fallbackReason: String? = if (characteristics.get(CameraCharacteristics.SENSOR_REFERENCE_ILLUMINANT1) == null) {
             "missing SENSOR_REFERENCE_ILLUMINANT1"
@@ -2181,12 +2205,136 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
     }
 
     /**
+     * Manual -2 EV exposure for highlight-recovery bracket frames over [baseNs] x [baseIso], or null if the sensor
+     * cannot expose meaningfully darker than the reference (already at minimum ISO and exposure time).
+     */
+    private fun highlightBracketExposure(inf: Info, baseNs: Long, baseIso: Int): ExposureProgram.Exposure? {
+        if (baseNs <= 0L || baseIso <= 0) return null
+        val isoR = inf.isoRange ?: return null
+        val expR = inf.exposureRangeNs ?: return null
+        val e = ExposureProgram.compute(
+            HIGHLIGHT_BRACKET_EV, baseNs, baseIso.toFloat(),
+            isoR.lower, isoR.upper, expR.lower, expR.upper, platform.still.maxStillExposureNs,
+        )
+        val baseGain = baseNs / 1e9 * baseIso
+        return if (e.gain < baseGain * 0.85) e else null
+    }
+
+    /** Builds a [MaxResDngWriter.LevelsOverride] from [BurstNative.outputLevels] when highlights were extended. */
+    private fun outputLevelsOverride(handle: Long): MaxResDngWriter.LevelsOverride? {
+        val levels = BurstNative.outputLevels(handle)
+        if (levels.size < 6 || !(levels[5] > 0f)) return null
+        return MaxResDngWriter.LevelsOverride(
+            black = floatArrayOf(levels[0], levels[1], levels[2], levels[3]),
+            white = kotlin.math.round(levels[4]).toInt(),
+            extraBaselineEv = levels[5],
+        )
+    }
+
+    /**
+     * Captures [count] fast manual underexposed frames at [exposure] and feeds them directly into an open
+     * [BurstNative] merger [handle] (used right after draining a ZSL ring buffer). Fails soft: any timeout or
+     * camera error leaves the already-drained base frames intact for [BurstNative.finish].
+     */
+    private suspend fun captureHighlightBracketFrames(
+        s: CameraCaptureSession,
+        inf: Info,
+        handle: Long,
+        width: Int,
+        height: Int,
+        exposure: ExposureProgram.Exposure,
+        count: Int,
+    ): Int {
+        val reader = rawReader ?: return 0
+        val preview = previewSurface ?: return 0
+        val req = request(s, CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
+            addTarget(reader.surface)
+            addTarget(preview)
+            setCommon(inf)
+            inf.stillFpsRange?.let { set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it) }
+            set(CaptureRequest.CONTROL_ENABLE_ZSL, false)
+            setManual(exposure.exposureNs, exposure.iso)
+            if (inf.hasLensShadingMap) {
+                setForLens(CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE, CameraMetadata.STATISTICS_LENS_SHADING_MAP_MODE_ON)
+            }
+        }.build()
+
+        val indexOf = HashMap<Long, Int>(count)
+        val results = HashMap<Long, CaptureResult>(count)
+        var added = 0
+        var failed = 0
+        var closed = false
+        val done = CompletableDeferred<Unit>()
+        fun checkDone() {
+            if (added + failed >= count && results.size + failed >= count) done.complete(Unit)
+        }
+        fun pair(stamp: Long) {
+            if (closed) return
+            val index = indexOf[stamp] ?: return
+            val r = results[stamp] ?: return
+            gainOf(r)?.let { BurstNative.setGain(handle, index, it) }
+        }
+        handler.post {
+            pendingBurst = done
+            burstSink = sink@{ img ->
+                if (closed || done.isCompleted) return@sink
+                if (img.width != width || img.height != height) return@sink
+                val plane = img.planes[0]
+                val index = BurstNative.addFrame(handle, plane.buffer, width, height, plane.rowStride)
+                if (index >= 0) {
+                    added++
+                    indexOf[img.timestamp] = index
+                    pair(img.timestamp)
+                }
+                checkDone()
+            }
+        }
+        try {
+            s.captureBurst(List(count) { req }, object : CameraCaptureSession.CaptureCallback() {
+                override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, r: TotalCaptureResult) {
+                    val lr = lensResult(r)
+                    lr.get(CaptureResult.SENSOR_TIMESTAMP)?.let { stamp ->
+                        results[stamp] = lr
+                        pair(stamp)
+                    }
+                    checkDone()
+                }
+
+                override fun onCaptureFailed(session: CameraCaptureSession, request: CaptureRequest, failure: CaptureFailure) {
+                    failed++
+                    checkDone()
+                }
+            }, handler)
+            withTimeoutOrNull(BURST_TIMEOUT_MS + count * BURST_FRAME_TIMEOUT_MS) { done.await() }
+        } catch (e: CancellationException) {
+            handler.post {
+                burstSink = null
+                if (pendingBurst === done) pendingBurst = null
+                closed = true
+            }
+            throw e
+        } catch (t: Throwable) {
+            Log.w(TAG, "zsl highlight bracket capture failed", t)
+        }
+        val finished = CompletableDeferred<Int>()
+        if (!handler.post {
+            burstSink = null
+            if (pendingBurst === done) pendingBurst = null
+            closed = true
+            finished.complete(added)
+        }) finished.complete(0)
+        return finished.await()
+    }
+
+    /**
      * Zero-shutter-lag burst merge from the continuous RAW ring buffer ([rawRingHandle]): drains up to [frames]
      * buffered frames (newest paired frame = reference) into [BurstNative] with zero copy, pauses ring refilling
-     * while the merge runs so peak native RAM stays flat, and writes the merged DNG. Returns null if fewer than
-     * [RAW_RING_MIN_FRAMES] recent paired frames are ready so [captureDng] can fall back to [burstDng].
+     * while the merge runs so peak native RAM stays flat, and writes the merged DNG. When [highlightBracket] is on,
+     * reserves 2 slots for fast post-shutter -2 EV frames fed into the same merger before finishing. Returns null if
+     * fewer than [RAW_RING_MIN_FRAMES] recent paired frames are ready so [captureDng] can fall back to [burstDng].
      */
     private suspend fun zslBurstDng(
+        s: CameraCaptureSession,
         inf: Info,
         frames: Int,
         exifOrientation: Int,
@@ -2194,6 +2342,7 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
         note: String,
         out: OutputStream,
         shutterEv: Float?,
+        highlightBracket: Boolean,
         onSubmitted: () -> Unit,
     ): Still? {
         val c = inf.characteristics
@@ -2201,6 +2350,7 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
         val staticBlack = c.get(CameraCharacteristics.SENSOR_BLACK_LEVEL_PATTERN)
         val started = System.nanoTime()
         _burstProgress.value = 0f
+        val ringLimit = if (highlightBracket) (frames - HIGHLIGHT_BRACKET_FRAMES).coerceAtLeast(RAW_RING_MIN_FRAMES) else frames
 
         data class Drained(val handle: Long, val width: Int, val height: Int, val reference: CaptureResult, val count: Int)
         val d: Drained? = try {
@@ -2234,9 +2384,9 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
                         return@post
                     }
                     // Newest frame first (index 0 = reference at shutter press), then preceding frames newest-to-oldest.
-                    val ordered = paired.takeLast(frames).reversed().toLongArray()
+                    val ordered = paired.takeLast(ringLimit).reversed().toLongArray()
                     val black = FloatArray(4) { i -> staticBlack?.getOffsetForIndex(i % 2, i / 2)?.toFloat() ?: 64f }
-                    val h = BurstNative.create(rawRingWidth, rawRingHeight, black, white)
+                    val h = BurstNative.create(rawRingWidth, rawRingHeight, black, white, extendHighlights = highlightBracket)
                     rawRingPaused = true
                     val moved = BurstNative.ringDrainTo(ring, h, ordered)
                     val reference = moved.firstOrNull()?.let { rawRingResults[it] }
@@ -2274,6 +2424,17 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
         }
         try {
             onSubmitted()
+            var bracketAdded = 0
+            if (highlightBracket) {
+                val refNs = d.reference.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 0L
+                val refIso = d.reference.get(CaptureResult.SENSOR_SENSITIVITY) ?: 0
+                val bracketExp = highlightBracketExposure(inf, refNs, refIso)
+                if (bracketExp != null) {
+                    bracketAdded = captureHighlightBracketFrames(
+                        s, inf, d.handle, d.width, d.height, bracketExp, HIGHLIGHT_BRACKET_FRAMES,
+                    )
+                }
+            }
             // The native merge reports nothing while it runs: ease towards the end over the time it usually takes.
             val merged = coroutineScope {
                 val easing = launch(Dispatchers.Default) {
@@ -2291,19 +2452,22 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
                 }
             }
             _burstProgress.value = 0.97f
+            val levels = outputLevelsOverride(d.handle)
             val weights = BurstNative.frameWeights(d.handle)
+            val hlTag = levels?.let { " hl=+${"%.2f".format(java.util.Locale.ROOT, it.extraBaselineEv)}EV" } ?: ""
             Log.d(
                 TAG,
-                "zsl burst: ${weights.size + 1} of $frames frames (ring had ${d.count}), " +
+                "zsl burst: ${weights.size + 1} of $frames frames (ring had ${d.count}, bracket $bracketAdded)$hlTag, " +
                     "${(System.nanoTime() - started) / 1_000_000} ms from shutter to merged, " +
                     "frame weights ${weights.joinToString(" ") { "%.2f".format(it) }}, " +
                     "noise ${noiseModel(d.reference).let { "${it.first} ${it.second}" }}",
             )
             val effective = 1f + weights.sum()
-            val description = "RawBoy merge=zsl frames=${weights.size + 1}/$frames effective=${"%.2f".format(java.util.Locale.ROOT, effective)} $note".trim()
-            writeDngBuffer(inf.characteristics, d.reference, d.width, d.height, merged, exifOrientation, location, description, out)
+            val description = "RawBoy merge=zsl frames=${weights.size + 1}/$frames effective=${"%.2f".format(java.util.Locale.ROOT, effective)}$hlTag $note".trim()
+            writeDngBuffer(inf.characteristics, d.reference, d.width, d.height, merged, exifOrientation, location, description, out, levels)
             return Still(
                 d.reference, null, effectiveFrames = effective,
+                highlightHeadroomEv = levels?.extraBaselineEv ?: 0f,
                 compensationEv = shutterEv ?: appliedCompensationEv(_frames.value),
                 description = description, depth = null, dualPixel = null,
             )
@@ -2317,8 +2481,9 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
     /**
      * A burst of [frames] raws of the still request, aligned and merged into one (BurstNative: HDR+-style, the first
      * frame is the reference) and written as DNG with the reference's metadata. Each frame is copied into native
-     * memory as it arrives and merged there while the burst goes on, then freed. Frames that fail or don't arrive in
-     * time are left out.
+     * memory as it arrives and merged there while the burst goes on, then freed. When [highlightBracket] is on, the
+     * last 2 frames are exposed at -2 EV to recover clipped highlights into a 16-bit linear DNG. Frames that fail or
+     * don't arrive in time are left out.
      */
     private suspend fun burstDng(
         s: CameraCaptureSession,
@@ -2332,6 +2497,7 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
         shutterEv: Float?,
         /** Exposure's manual exposure for every frame, or null for AE. */
         program: Program?,
+        highlightBracket: Boolean,
         onSubmitted: () -> Unit,
     ): Still {
         val reader = rawReader ?: throw IOException("Camera not ready")
@@ -2340,6 +2506,12 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
         val c = inf.characteristics
         val white = (c.get(CameraCharacteristics.SENSOR_INFO_WHITE_LEVEL) ?: 1023).toFloat()
         val staticBlack = c.get(CameraCharacteristics.SENSOR_BLACK_LEVEL_PATTERN)
+        val bracketExp = if (highlightBracket && frames > 1) {
+            val base = program?.exposure ?: stillExposure(0f, _frames.value)
+            if (base != null) highlightBracketExposure(inf, base.exposureNs, base.iso) else null
+        } else null
+        val bracketCount = if (bracketExp != null) minOf(HIGHLIGHT_BRACKET_FRAMES, frames - 1) else 0
+        val baseCount = frames - bracketCount
         val builder = request(s, CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
             addTarget(reader.surface)
             addTarget(previewSurface ?: throw IOException("Camera not ready"))
@@ -2353,6 +2525,19 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
             }
         }
         val request = builder.build()
+        val bracketRequest = bracketExp?.let { exp ->
+            request(s, CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
+                addTarget(reader.surface)
+                addTarget(previewSurface ?: throw IOException("Camera not ready"))
+                setCommon(inf)
+                inf.stillFpsRange?.let { set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it) }
+                set(CaptureRequest.CONTROL_ENABLE_ZSL, false)
+                setManual(exp.exposureNs, exp.iso)
+                if (inf.hasLensShadingMap) {
+                    setForLens(CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE, CameraMetadata.STATISTICS_LENS_SHADING_MAP_MODE_ON)
+                }
+            }.build()
+        }
         // Only the first frame, the merge's reference, also feeds the depth stream: the depth is that frame's.
         val first = depthReader?.let { d -> builder.addTarget(d.surface); builder.build() } ?: request
         synchronized(depthLock) { latestDepth = null }
@@ -2388,7 +2573,7 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
                 if (handle == 0L) {
                     // The static black level stands in until the reference's result brings its own (setLevels).
                     val black = FloatArray(4) { i -> staticBlack?.getOffsetForIndex(i % 2, i / 2)?.toFloat() ?: 64f }
-                    handle = BurstNative.create(width, height, black, white)
+                    handle = BurstNative.create(width, height, black, white, extendHighlights = bracketCount > 0)
                 }
                 val plane = img.planes[0]
                 val index = BurstNative.addFrame(handle, plane.buffer, width, height, plane.rowStride)
@@ -2402,7 +2587,14 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
                 checkDone()
             }
         }
-        s.captureBurst(List(frames) { if (it == 0) first else request }, object : CameraCaptureSession.CaptureCallback() {
+        val burstRequests = List(frames) { idx ->
+            when {
+                idx == 0 -> first
+                idx < baseCount -> request
+                else -> bracketRequest ?: request
+            }
+        }
+        s.captureBurst(burstRequests, object : CameraCaptureSession.CaptureCallback() {
             override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, r: TotalCaptureResult) {
                 val lr = lensResult(r)
                 lr.get(CaptureResult.SENSOR_TIMESTAMP)?.let { stamp ->
@@ -2449,16 +2641,19 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
             _burstProgress.value = BURST_PROGRESS_FRAMES
             val merged = withContext(Dispatchers.Default) { BurstNative.finish(h, width, height) }
             _burstProgress.value = 0.97f
+            val levels = outputLevelsOverride(h)
             val weights = BurstNative.frameWeights(h)
-            Log.d(TAG, "burst: ${weights.size + 1} of $frames frames, ${(System.nanoTime() - started) / 1_000_000} ms from submit to merged, " +
+            val hlTag = levels?.let { " hl=+${"%.2f".format(java.util.Locale.ROOT, it.extraBaselineEv)}EV" } ?: ""
+            Log.d(TAG, "burst: ${weights.size + 1} of $frames frames$hlTag, ${(System.nanoTime() - started) / 1_000_000} ms from submit to merged, " +
                 "at most ${BurstNative.maxQueued(h)} waiting, frame weights ${weights.joinToString(" ") { "%.2f".format(it) }}, " +
                 "noise ${noiseModel(reference).let { "${it.first} ${it.second}" }}")
             val effective = 1f + weights.sum()
-            val description = "RawBoy merge=on frames=${weights.size + 1}/$frames effective=${"%.2f".format(java.util.Locale.ROOT, effective)} $note".trim()
-            writeDngBuffer(inf.characteristics, reference, width, height, merged, exifOrientation, location, description, out)
+            val description = "RawBoy merge=on frames=${weights.size + 1}/$frames effective=${"%.2f".format(java.util.Locale.ROOT, effective)}$hlTag $note".trim()
+            writeDngBuffer(inf.characteristics, reference, width, height, merged, exifOrientation, location, description, out, levels)
             val (depth, dualPixel) = depthFor(reference, exifOrientation)
             return Still(
                 reference, null, effectiveFrames = effective,
+                highlightHeadroomEv = levels?.extraBaselineEv ?: 0f,
                 compensationEv = program?.capturedEv(reference) ?: shutterEv ?: appliedCompensationEv(_frames.value),
                 description = description, depth = depth, dualPixel = dualPixel,
             )
@@ -3396,6 +3591,9 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
         /** A burst waits this long plus [BURST_FRAME_TIMEOUT_MS] per frame for its frames, then merges what came. */
         private const val BURST_TIMEOUT_MS = 2000L
         private const val BURST_FRAME_TIMEOUT_MS = 250L
+        /** Underexposed frames in a highlight-bracketed burst (and after a ZSL ring drain), at [HIGHLIGHT_BRACKET_EV]. */
+        private const val HIGHLIGHT_BRACKET_FRAMES = 2
+        private const val HIGHLIGHT_BRACKET_EV = -2.0f
 
         /** Share of the merge progress line the arriving frames fill; the final pass and the DNG write take the rest. */
         private const val BURST_PROGRESS_FRAMES = 0.9f
