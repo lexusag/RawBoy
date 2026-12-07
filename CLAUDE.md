@@ -1014,8 +1014,8 @@ Gradle modules: `:engine` (Android library, namespace `app.rawboy.engine`; Kotli
   are dropped. Untested on the phones when added.
 - Selfie camera: front lenses with RAW only. Viewfinder mirrored (`Frame.mirror`; the shader mirrors only when the
   SurfaceTexture matrix doesn't already: its 2×2 determinant is < 0 without a mirror). Tap regions and face rects map
-  through `uprightToBuffer`/`bufferToUpright(mirrored = true)`. Saved mirrored through the DNG's EXIF orientation:
-  rotation r = (sensor − device + 360) % 360, then flip → 0:2, 90:5 (transpose), 180:4, 270:7 (transverse); checked
+  through `uprightToBuffer`/`bufferToUpright(mirrored = true)`. Saved as the true image by default (2026-12-07: mirrored selfies showed signs and text flipped; `CameraSettings.mirrorSelfie` restores the old look): the DNG's EXIF orientation
+  is rotation r = (sensor − device + 360) % 360 → 0:1, 90:6, 180:3, 270:8 (`exifOrientationOf`, tested); mirrored adds the flip → 0:2, 90:5 (transpose), 180:4, 270:7 (transverse); the old mirrored look was checked
   on the emulator's front camera (JPEG matches the viewfinder) and on the Pixel 9 Pro, upright and landscape. Calibration keys are per side (`F` + label).
 - Pixel 9 Pro selfie camera: RAW 3440×2448 / 3840×2736 (1.40:1), but no preview size with that aspect (all 4:3,
   16:9, 1:1). Lens discovery once required an exact-aspect preview and silently dropped the front camera. Now the

@@ -40,8 +40,8 @@ portrait. With auto-rotate off the screen stays portrait.
 **UW · W · T** at the bottom of the viewfinder switches between the ultrawide, wide and telephoto lenses, as in
 Google Camera (each lens that can deliver RAW is offered; W is the lens a logical back camera starts on, else the only
 camera, else the one nearest 26 mm). The button right of the shutter switches to the
-**selfie camera**, shown only when the front camera delivers RAW; selfies are saved mirrored, as the viewfinder
-shows them.
+**selfie camera**, shown only when the front camera delivers RAW; selfies are saved as the true image (text and signs read
+correctly); **Settings › Mirror selfies** (Android, off by default) saves them mirrored, as the viewfinder shows them.
 
 - **QR codes:** point the camera at a QR code and a bar above the lens buttons shows what it holds and what a tap
   does, as the phone's own camera does: **Open** a link (the site's name is shown, so you see where it goes before

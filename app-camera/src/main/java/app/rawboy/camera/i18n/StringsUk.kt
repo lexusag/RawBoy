@@ -239,6 +239,10 @@ internal val UKRAINIAN: Map<String, String> = mapOf(
         "Карта підсилення HDR",
     "Ultra HDR JPEGs with extra highlight range" to
         "JPEG Ultra HDR із ширшим діапазоном світлих тонів",
+    "Mirror selfies" to
+        "Дзеркальні селфі",
+    "Save selfies mirrored, as the viewfinder shows them. Off: the true image" to
+        "Зберігати селфі дзеркально, як у видошукачі. Вимкнено: справжнє зображення",
     "Random light leak" to
         "Випадкове засвічення плівки",
     "Adds a random film light leak (edge burn, blob, sprocket holes, rebate glow, flare or start of roll) to saved shots" to

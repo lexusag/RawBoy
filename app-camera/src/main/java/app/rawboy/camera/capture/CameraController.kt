@@ -3202,28 +3202,11 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
 
     /**
      * EXIF orientation of a capture taken with the device turned [deviceDegrees] clockwise from portrait.
-     * Front camera: Camera2's front rotation, mirrored, so the photo looks as the (mirror-like) viewfinder did.
+     * Front camera: Camera2's front rotation, and mirrored only when [mirrorSelfie] (as the viewfinder shows it);
+     * otherwise the true image.
      */
-    fun exifOrientation(deviceDegrees: Int): Int {
-        val inf = info
-        val sensor = inf?.sensorOrientation ?: 90
-        return if (inf?.isFront == true) {
-            when ((sensor - deviceDegrees + 360) % 360) {
-                // flip-horizontal after rotating clockwise by 0 / 90 / 180 / 270 degrees
-                90 -> ExifInterface.ORIENTATION_TRANSPOSE
-                180 -> ExifInterface.ORIENTATION_FLIP_VERTICAL
-                270 -> ExifInterface.ORIENTATION_TRANSVERSE
-                else -> ExifInterface.ORIENTATION_FLIP_HORIZONTAL
-            }
-        } else {
-            when ((sensor + deviceDegrees + 360) % 360) {
-                90 -> ExifInterface.ORIENTATION_ROTATE_90
-                180 -> ExifInterface.ORIENTATION_ROTATE_180
-                270 -> ExifInterface.ORIENTATION_ROTATE_270
-                else -> ExifInterface.ORIENTATION_NORMAL
-            }
-        }
-    }
+    fun exifOrientation(deviceDegrees: Int, mirrorSelfie: Boolean = false): Int =
+        exifOrientationOf(info?.sensorOrientation ?: 90, info?.isFront == true, deviceDegrees, mirrorSelfie)
 
     /** Completes any capture waiting on [camera] when the system disconnects or errors it. Camera thread. */
     private fun failInFlight(camera: CameraDevice, err: IOException) {
@@ -3794,3 +3777,32 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
             WhiteBalance.tempTintFromXY(whiteXY[0], whiteXY[1]).let { it[0].toFloat() to it[1].toFloat() }
     }
 }
+
+/** Pure form of [CameraController.exifOrientation]. */
+internal fun exifOrientationOf(sensor: Int, isFront: Boolean, deviceDegrees: Int, mirrorSelfie: Boolean): Int =
+    if (isFront) {
+        val r = (sensor - deviceDegrees + 360) % 360
+        if (mirrorSelfie) {
+            when (r) {
+                // flip-horizontal after rotating clockwise by 0 / 90 / 180 / 270 degrees
+                90 -> ExifInterface.ORIENTATION_TRANSPOSE
+                180 -> ExifInterface.ORIENTATION_FLIP_VERTICAL
+                270 -> ExifInterface.ORIENTATION_TRANSVERSE
+                else -> ExifInterface.ORIENTATION_FLIP_HORIZONTAL
+            }
+        } else {
+            when (r) {
+                90 -> ExifInterface.ORIENTATION_ROTATE_90
+                180 -> ExifInterface.ORIENTATION_ROTATE_180
+                270 -> ExifInterface.ORIENTATION_ROTATE_270
+                else -> ExifInterface.ORIENTATION_NORMAL
+            }
+        }
+    } else {
+        when ((sensor + deviceDegrees + 360) % 360) {
+            90 -> ExifInterface.ORIENTATION_ROTATE_90
+            180 -> ExifInterface.ORIENTATION_ROTATE_180
+            270 -> ExifInterface.ORIENTATION_ROTATE_270
+            else -> ExifInterface.ORIENTATION_NORMAL
+        }
+    }

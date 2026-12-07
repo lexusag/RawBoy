@@ -2202,6 +2202,12 @@ private fun SettingsContent(settings: CameraSettings, vm: CameraViewModel, recor
                 onChange = vm::setHdrGainMap,
             )
             SettingSwitch(
+                title = "Mirror selfies",
+                subtitle = "Save selfies mirrored, as the viewfinder shows them. Off: the true image",
+                checked = settings.mirrorSelfie,
+                onChange = vm::setMirrorSelfie,
+            )
+            SettingSwitch(
                 title = "Random light leak",
                 subtitle = "Adds a random film light leak (edge burn, blob, sprocket holes, rebate glow, flare or start of roll) to saved shots",
                 checked = settings.randomLightLeak,

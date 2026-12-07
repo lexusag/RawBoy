@@ -115,6 +115,8 @@ data class CameraSettings(
     val geotag: Boolean = false,
     /** Save the JPEG as an Ultra HDR JPEG: the same picture plus a gain map that lets HDR screens show brighter highlights (`ultrahdr.h`). */
     val hdrGainMap: Boolean = false,
+    /** Save selfies mirrored, as the viewfinder shows them. Off: the true image (text and signs read correctly). */
+    val mirrorSelfie: Boolean = false,
     /** Add a completely random procedural film light leak (edge burn, blob, sprocket holes, rebate glow, flare, start of roll) to saved shots. */
     val randomLightLeak: Boolean = false,
     /**
@@ -594,6 +596,7 @@ object CameraSettingsStore {
             shutterSound = p.getBoolean("shutterSound", d.shutterSound),
             geotag = p.getBoolean("geotag", d.geotag),
             hdrGainMap = p.getBoolean("hdrGainMap", d.hdrGainMap),
+            mirrorSelfie = p.getBoolean("mirrorSelfie", d.mirrorSelfie),
             randomLightLeak = p.getBoolean("randomLightLeak", d.randomLightLeak),
             randomLightLeakRate = p.getInt("randomLightLeakRate", d.randomLightLeakRate)
                 .takeIf { it in CameraSettings.LIGHT_LEAK_RATES } ?: d.randomLightLeakRate,
@@ -744,6 +747,7 @@ object CameraSettingsStore {
             .putBoolean("shutterSound", s.shutterSound)
             .putBoolean("geotag", s.geotag)
             .putBoolean("hdrGainMap", s.hdrGainMap)
+            .putBoolean("mirrorSelfie", s.mirrorSelfie)
             .putBoolean("randomLightLeak", s.randomLightLeak)
             .putInt("randomLightLeakRate", s.randomLightLeakRate)
             .putBoolean("shortSideSprockets", s.shortSideSprockets)
