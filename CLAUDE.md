@@ -9,17 +9,18 @@ to test, and the traps already found.
 Android raw developer (Kotlin + Jetpack Compose, minSdk 29) with an AgX tone mapper (Pro also has filmic and sigmoid).
 Native C++ decodes the raw into linear Rec.2020 half floats; a single GLES 3.0 fragment
 shader does all development, both for the live preview and for tiled full-resolution export.
-Three apps share one engine: **RawBoy** (`app-pro`, package `app.rawboy`, full controls),
+Four apps share one engine: **RawBoy** (`app-pro`, package `app.rawboy`, full controls),
 **RawBoy Auto** (`app-auto`, `app.rawboy.auto`: automatic develop + film looks, batch export) and
 **RawBoy Camera** (`app-camera`, `app.rawboy.camera`: live film-look viewfinder with Film and B&W modes, raw capture,
-jpegli JPEG). RawBoy Film (`app.rawboy.camera.film`) was merged into RawBoy Camera's Film mode on 2026-10-31; its
+jpegli JPEG) and **RawBoy Video** (`app-video`, `app.rawboy.video`, prototype: 24/30 fps RAW video + synced audio into `.rbraw`
+takes on the phone or a USB-C SSD, on-phone player, graded MP4 / CinemaDNG export; `docs/raw-video.md`). RawBoy Film (`app.rawboy.camera.film`) was merged into RawBoy Camera's Film mode on 2026-10-31; its
 Play listing is no longer updated.
 The owner tests on a Pixel 9 Pro.
 
 ## Layout
 
 Gradle modules: `:engine` (Android library, namespace `app.rawboy.engine`; Kotlin packages stay
-`app.rawboy.*`), `:app-pro`, `:app-auto`, `:app-camera`. Anything two apps need goes in the engine.
+`app.rawboy.*`), `:app-pro`, `:app-auto`, `:app-camera`, `:app-video`. Anything two apps need goes in the engine.
 
 - `shaders/` — the develop GLSL (`develop.vert`, `develop.glsl`, `main_body.glsl`): **source of truth**,
   also meant for the future web build. `engine`'s `generateShaderSources` task turns them into

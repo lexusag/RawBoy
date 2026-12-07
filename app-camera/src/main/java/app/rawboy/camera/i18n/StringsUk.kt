@@ -17,6 +17,10 @@ internal val UKRAINIAN: Map<String, String> = mapOf(
         "Налаштування",
     "Last photo" to
         "Останнє фото",
+    "Saving photos" to
+        "Збереження фото",
+    "Saving photo…" to
+        "Збереження фото…",
     "Stop recording" to
         "Зупинити запис",
     "Stop long exposure" to
@@ -107,6 +111,8 @@ internal val UKRAINIAN: Map<String, String> = mapOf(
         "%s випадкових з кожних %s знімків",
     "Frames" to
         "Рамки",
+    "Film border, shoot info or date stamp" to
+        "Плівкова рамка, дані зйомки або штамп дати",
     "Merge %s frames" to
         "Об’єднувати %s кадрів",
     "Reset settings to defaults" to
@@ -123,6 +129,16 @@ internal val UKRAINIAN: Map<String, String> = mapOf(
         "Ліцензії відкритого коду",
     "Share device report" to
         "Надіслати звіт про пристрій",
+    "Detected: %s chip, %s %s" to
+        "Виявлено: чип %s, %s %s",
+    "neutral (this phone hasn't been tested)" to
+        "нейтральний (цей телефон не перевірено)",
+    " (chosen by hand)" to
+        " (вибрано вручну)",
+    "Phone profile: %s" to
+        "Профіль телефона: %s",
+    "A text file about this phone's cameras, GPU and video encoders, for tuning the camera to it. It goes only where you send it" to
+        "Текстовий файл про камери, GPU та відеокодери цього телефона, щоб налаштувати камеру під нього. Він іде лише туди, куди ви його надішлете",
     "Back" to
         "Назад",
     "On" to
@@ -339,8 +355,6 @@ internal val UKRAINIAN: Map<String, String> = mapOf(
         "Велика кнопка й лише основне; інші налаштування чекають",
     "Settings › Easy mode: a simple camera for someone who just wants photos. Only the picture, the lenses, RAW, Frames, the flash, Photo / Video, Colour or B&W (the default colour film, or the default black and white film) and a big shutter; no borders, light leaks, timer or Brightness and Warmth. Settings shows only a few choices then; switch Easy mode off there to get everything back as it was." to
         "Налаштування › Простий режим: проста камера для того, хто просто хоче фото. Лише зображення, об’єктиви, RAW, Рамки, спалах, Фото / Відео, Колір або Ч/Б (типова кольорова плівка або типова чорно-біла) й велика кнопка затвора; без облямівок, засвічень, таймера, Яскравості й Теплоти. Налаштування тоді показують лише кілька пунктів; вимкніть там Простий режим, щоб усе повернулося як було.",
-    "Experimental" to
-        "Експериментальне",
     "Self-timer and long exposure" to
         "Автоспуск і довга витримка",
     "Two buttons beside the Photo / Video switch" to
@@ -372,8 +386,8 @@ internal val UKRAINIAN: Map<String, String> = mapOf(
         "Увімкніть злиття кадрів вище, щоб використовувати стекінг без затримки затвора",
     "Viewfinder from RAW" to
         "Видошукач із RAW",
-    "Builds the viewfinder from the sensor's raw data, like the photo (prototype)" to
-        "Будує видошукач із сирих даних сенсора, як і фото (прототип)",
+    "Shows the sensor's raw data developed like the photo" to
+        "Показує сирі дані сенсора, оброблені так само, як фото",
     "Stabilize after recording" to
         "Стабілізувати після запису",
     "Saves a steadied 16:9 copy (uses the 4:3 vertical margin) beside each video" to
@@ -434,8 +448,6 @@ internal val UKRAINIAN: Map<String, String> = mapOf(
         "Портрет",
     "Blurs the background of saved photos from a depth map (toggles Settings › Experimental › Save depth map in DNG and Generate portrait in camera together; Depth from picks how the depth is found). Lit when on; the focused subject stays sharp. Saving takes a few seconds longer." to
         "Розмиває фон збережених фото за картою глибини (перемикає разом Налаштування › Експериментальне › Зберігати карту глибини в DNG та «Генерувати портрет у камері»; «Глибина з» обирає, як знайти глибину). Світиться, коли ввімкнено; предмет у фокусі лишається різким. Збереження триває на кілька секунд довше.",
-    "Done" to
-        "Готово",
     "Generate portrait in camera" to
         "Генерувати портрет у камері",
     "Blur the background of saved JPEGs with the depth map" to
@@ -450,10 +462,12 @@ internal val UKRAINIAN: Map<String, String> = mapOf(
         "Плівкова рамка або штамп дати",
     "Style" to
         "Стиль",
+    "Classic" to
+        "Класичний",
+    "Red LED" to
+        "Червоний LED",
     "Date format" to
         "Формат дати",
-    "Color" to
-        "Колір",
     "Auto colour" to
         "Автоколір",
     "Pick the imprint colour from each photo's main colour; Color above is used when the picture has no clear colour" to
@@ -476,8 +490,6 @@ internal val UKRAINIAN: Map<String, String> = mapOf(
         "Штамп дати",
     "Amber" to
         "Бурштин",
-    "Slide" to
-        "Слайд",
     "Red" to
         "Червоний",
     "Green" to
@@ -544,12 +556,8 @@ internal val UKRAINIAN: Map<String, String> = mapOf(
         "Стиль",
     "Film button" to
         "Кнопка «Плівка»",
-    "The film strip left of the Look menu. On (the default), the menu lists film stocks, developed as the negative, its print and scan, with film grain and the red halation around bright lights; off, the looks on RawBoy's film LUTs. Each keeps its own pick. B&W uses only the black and white looks (with more contrast and grain while Film is on), and switching it off comes back to Film." to
-        "Плівка зліва від меню стилів. Увімкнено (типово): у меню плівки, проявлені як негатив, її відбиток і скан, із плівковим зерном і червоним ореолом навколо яскравих джерел світла; вимкнено: стилі на плівкових LUT RawBoy. Кожен режим пам’ятає свій вибір. Ч/Б показує лише чорно-білі стилі (з більшим контрастом і зерном, коли ввімкнено «Плівку»), а вимкнення Ч/Б повертає до «Плівки».",
     "Look menu" to
         "Меню стилів",
-    "The film look the viewfinder shows and the photo gets." to
-        "Плівковий стиль, який показує видошукач і який отримає фото.",
     "Exposure, Warmth" to
         "Експозиція, теплота",
     "Exposure compensation, as on a camera in P mode: −3 to +3 EV in thirds of a stop. The camera still meters the scene, and the viewfinder shows the change at once; the photo is then shot brighter or darker (a longer exposure or a higher ISO for +, a lower ISO or a faster shutter for −), so a brighter photo has cleaner shadows and a darker one keeps more of the highlights. Warmth: warmer or cooler. Double-tap a slider to reset it. How much of the look the photo gets (Strength) is in Settings." to
@@ -558,8 +566,6 @@ internal val UKRAINIAN: Map<String, String> = mapOf(
         "Телефон горизонтально",
     "The controls move to the right, under your thumb: the shutter in the middle of the edge, a tall slider beside it, and E and W (F, the filter, in B&W) to pick what the slider changes, with the lenses in a column beside them. Double-tap a letter or the slider to reset it. RAW, Frames, Portrait, Burst, Flash, ? and Settings are at the left." to
         "Елементи керування переходять праворуч, під великий палець: затвор посередині краю, поруч високий повзунок, а E і W (F, фільтр, у Ч/Б) обирають, що він змінює; кнопки об’єктивів стоять колонкою поряд. Двічі торкніться літери або повзунка, щоб скинути. RAW, Рамки, Портрет, Серія, Спалах, ? і Налаштування зліва.",
-    "The B&W button left of the Look menu switches to black and white: the menu lists the black and white films, and Filter (Yellow, Orange, Red, Green) takes Warmth's place. Like a coloured filter on the lens, it lightens its own colour and darkens the others: Red gives dark skies and smooth skin, Green darker skin and lighter leaves. The DNG stays in colour." to
-        "Кнопка Ч/Б зліва від меню стилів вмикає чорно-біле: у меню чорно-білі плівки, а Фільтр (жовтий, помаранчевий, червоний, зелений) заступає Теплоту. Як кольоровий фільтр на об’єктиві, він освітлює свій колір і затемнює інші: червоний дає темне небо й гладку шкіру, зелений — темнішу шкіру й світліше листя. DNG залишається кольоровим.",
     "Top bar" to
         "Верхня панель",
     "Photo / Video (under the picture)" to

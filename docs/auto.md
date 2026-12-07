@@ -83,6 +83,8 @@ settings; swiping is off while zoomed or exporting). On the web, the ‹ › but
 **Remove from batch** (the bin in the web's top bar, its ⋯ menu on phones, the ⋮ menu on Android, the … menu on iOS; **Delete** on the web, ⌦ (fn-Delete) on RawBoy Desktop) takes the open photo
 out of the batch, the file stays, and goes on to the next photo (the one before it at the batch's end; back to the
 grid when it was the last).
+**Clear batch** (Android: the button in the grid's top bar; iOS and RawBoy Desktop: the grid's Clear batch button and menu item; not on the web, which removes photos one at a time) takes every photo out of
+the batch after asking; the files and exported photos stay.
 **Undo** and **Redo** (arrows in the photo view's top bar; Ctrl/⌘ Z and Shift Ctrl/⌘ Z on the web) take back the
 photo's edits one step at a time: a look, a slider drag, a preset, a turn, Apply to all.
 **Apply to all** copies the look (and the Looks/Film mode), strength, warmth, tint, contrast, saturation, grain and retouch to

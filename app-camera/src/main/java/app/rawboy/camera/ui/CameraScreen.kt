@@ -2239,7 +2239,7 @@ private fun SettingsContent(settings: CameraSettings, vm: CameraViewModel, recor
                 Column(Modifier.weight(1f).padding(end = 12.dp)) {
                     Text(tr("Frames"), style = MaterialTheme.typography.bodyLarge)
                     Text(
-                        "Film border, shoot info or date stamp",
+                        tr("Film border, shoot info or date stamp"),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -2639,23 +2639,23 @@ private fun TuningDataControls(vm: CameraViewModel, shareTuningData: () -> Unit)
 private fun PlatformInfo(vm: CameraViewModel, shareDeviceReport: () -> Unit, shareTuningData: () -> Unit) {
     val resolved = vm.resolvedPlatform
     val layers = resolved.profile.layers.drop(1)
-    val profile = if (layers.isEmpty()) "neutral (this phone hasn't been tested)" else layers.joinToString(" + ") { PlatformRegistry.title(it) }
+    val profile = if (layers.isEmpty()) tr("neutral (this phone hasn't been tested)") else layers.joinToString(" + ") { PlatformRegistry.title(it) }
     val phone = resolved.phone
     val chip = phone.chip.title + phone.socModel.takeIf { it.isNotEmpty() }?.let { " ($it)" }.orEmpty()
     Spacer(Modifier.height(16.dp))
     Text(
-        "Phone profile: $profile" + if (resolved.chosenChip != null) " (chosen by hand)" else "",
+        tr("Phone profile: %s", profile) + if (resolved.chosenChip != null) tr(" (chosen by hand)") else "",
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
     Text(
-        "Detected: $chip chip, ${phone.manufacturer} ${phone.model}",
+        tr("Detected: %s chip, %s %s", chip, phone.manufacturer, phone.model),
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
     TextButton(onClick = shareDeviceReport, contentPadding = PaddingValues(0.dp)) { Text(tr("Share device report")) }
     Text(
-        "A text file about this phone's cameras, GPU and video encoders, for tuning the camera to it. It goes only where you send it",
+        tr("A text file about this phone's cameras, GPU and video encoders, for tuning the camera to it. It goes only where you send it"),
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
