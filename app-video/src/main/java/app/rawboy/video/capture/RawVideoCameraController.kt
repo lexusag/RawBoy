@@ -1124,8 +1124,17 @@ class RawVideoCameraController(
             }
         }
 
-        // Deduplicate by 35mm focal length within 12%, preferring non-physical (logical) first.
-        val ordered = candidates.sortedBy { if (it.physicalId != null) 1 else 0 }
+        // Deduplicate by 35mm focal length within 12%, preferring non-physical (logical) first. OnePlus (11 measured
+        // in RawBoy Camera): raw through logical camera 0 froze the stream and its colour matrix is the selfie
+        // camera's, so the stand-alone cameras (2 main, 3 ultrawide) go first there.
+        val standaloneFirst = Build.MANUFACTURER.equals("oneplus", ignoreCase = true)
+        val ordered = candidates.sortedBy {
+            when {
+                standaloneFirst && it.logical -> 2
+                it.physicalId != null -> 1
+                else -> 0
+            }
+        }
         val kept = ArrayList<Cand>()
         for (cand in ordered) {
             if (kept.none { abs(it.eqFocalMm - cand.eqFocalMm) < 0.12f * cand.eqFocalMm }) {
@@ -1135,7 +1144,7 @@ class RawVideoCameraController(
         kept.sortBy { it.eqFocalMm }
         if (kept.isEmpty()) return emptyList()
 
-        val main = kept.singleOrNull { it.logical } ?: kept.minBy { abs(it.eqFocalMm - 26f) }
+        val main = kept.singleOrNull { it.logical && !standaloneFirst } ?: kept.minBy { abs(it.eqFocalMm - 26f) }
         val mainIdx = kept.indexOf(main)
 
         return kept.mapIndexed { idx, cand ->
