@@ -279,19 +279,22 @@ fun ControlsPanel(
                         Text(baseSkinNote, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
-                if (legacyNow.blemishRemoval) {
-                    ParamSlider("Blemish removal (legacy)", params.blemishRemoval, 0f..100f, defaults.blemishRemoval, ::formatPlain) {
+                if (app.rawboy.device.DeviceMemory.heavyFeatures) {
+                    SectionLabel("Auto healing")
+                    ParamSlider("Auto spots", params.blemishRemoval, 0f..100f, defaults.blemishRemoval, ::formatPlain) {
                         onChange(params.copy(blemishRemoval = it))
                     }
-                    val blemishNote = baseSkinNote ?: when {
-                        blemish.working -> "Removing blemishes…"
-                        blemish.healed == 1 -> "1 spot removed"
-                        else -> "${blemish.healed} spots removed"
+                    ParamSlider("Auto bumps", params.bumpRemoval, 0f..100f, defaults.bumpRemoval, ::formatPlain) {
+                        onChange(params.copy(bumpRemoval = it))
                     }
-                    Text(blemishNote, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                // Portrait blur and retouch (depth map, MediaPipe models, the analysis) are hidden under 6 GB of RAM.
-                if (app.rawboy.device.DeviceMemory.heavyFeatures) {
+                    if (params.blemishRemoval > 0f || params.bumpRemoval > 0f) {
+                        val blemishNote = baseSkinNote ?: when {
+                            blemish.working -> "Healing…"
+                            blemish.healed == 1 -> "1 spot healed"
+                            else -> "${blemish.healed} spots healed"
+                        }
+                        Text(blemishNote, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                     DepthBlurSliders(params, defaults, hasDepthMap, onChange)
                     SectionLabel("Portrait retouch")
                     Row(

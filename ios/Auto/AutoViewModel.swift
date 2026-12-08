@@ -1840,8 +1840,8 @@ final class AutoViewModel: ObservableObject {
             let img = try RawImage.open(url: p.url)
             defer { img.close() }
             // A preset's Blemish removal heals the full-resolution image, as the detail view does.
-            if params.blemishRemoval > 0, let skin = a.skin, skin.hasSkin {
-                _ = img.syncHeal(blemishesToHeal(img.detectBlemishes(skin), level: params.blemishRemoval),
+            if (params.blemishRemoval > 0 || params.bumpRemoval > 0), let skin = a.skin, skin.hasSkin {
+                _ = img.syncHeal(blemishesToHeal(img.detectBlemishes(skin), level: params.blemishRemoval, bumpLevel: params.bumpRemoval),
                                  packedStrokes: [], strokeCount: 0, skin: skin)
             }
             // The stored 512/128 px copies were made from this same file, so they match.

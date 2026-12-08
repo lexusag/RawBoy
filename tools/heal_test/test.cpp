@@ -268,6 +268,65 @@ static void benchmarkLargePatch() {
     std::cout << "BENCH large R=100px patch: " << ms << " ms (center err=" << std::fabs(r - 0.35f) << ")\n";
 }
 
+static void testHealRejectsDonorShadingBleed() {
+    // Target is flat clean skin (0.30) with a dark spot at (140, 140).
+    // Donor at (260, 140) sits inside a broad dark shadow (r=70, down to 0.14):
+    // full-gradient Poisson copies the dip; high-pass Heal rejects the broad shading and stays near 0.30.
+    DecodedImage img = makeImage(400, 280);
+    for (int y = 0; y < 280; ++y) {
+        for (int x = 0; x < 400; ++x) {
+            float v = 0.30f;
+            const float dDonor = std::hypot(float(x - 260), float(y - 140));
+            v *= 1.0f - 0.55f * std::exp(-(dDonor * dDonor) / (2.0f * 45.0f * 45.0f));
+            const float dSpot = std::hypot(float(x - 140), float(y - 140));
+            if (dSpot < 10.0f) v *= 0.4f;
+            setPx(img, x, y, v, v, v);
+        }
+    }
+
+    HealPolyStroke st;
+    st.points = {140.0f, 140.0f};
+    st.radius = 22.0f;
+    st.hasSource = true;
+    st.srcX = 260.0f;
+    st.srcY = 140.0f;
+    st.feather = 0.7f;
+    st.opacity = 1.0f;
+    st.mode = HealMode::Heal;
+
+    syncHealing(img, {}, {st});
+    float r, g, b;
+    getPx(img, 140, 140, r, g, b);
+    CHECK(std::fabs(g - 0.30f) < 0.03f);
+    std::cout << "PASS testHealRejectsDonorShadingBleed (center=" << g << ")\n";
+}
+
+static void testAutoSourcePrefersCloseCleanOnCurvedSkin() {
+    // Smooth shading gradient across the image (curved cheek), with a small blemish at (200, 200).
+    // Auto-source should pick nearby clean skin (<= 4.2 R away), not jump across the photo.
+    DecodedImage img = makeImage(480, 480);
+    for (int y = 0; y < 480; ++y) {
+        for (int x = 0; x < 480; ++x) {
+            const float grad = 0.18f + 0.38f * (x / 480.0f);
+            setPx(img, x, y, grad * 1.1f, grad * 0.9f, grad * 0.75f);
+        }
+    }
+    for (int y = 192; y <= 208; ++y)
+        for (int x = 192; x <= 208; ++x)
+            if (std::hypot(float(x - 200), float(y - 200)) < 7.0f) setPx(img, x, y, 0.08f, 0.05f, 0.04f);
+
+    HealPolyStroke st;
+    st.points = {200.0f, 200.0f};
+    st.radius = 16.0f;
+    st.hasSource = false;
+    st.mode = HealMode::Heal;
+
+    const auto res = syncHealing(img, {}, {st});
+    const float dist = std::hypot(res.resolvedSources[0] - 200.0f, res.resolvedSources[1] - 200.0f);
+    CHECK(dist >= 16.0f && dist <= 70.0f);
+    std::cout << "PASS testAutoSourcePrefersCloseCleanOnCurvedSkin (dist=" << dist << " px)\n";
+}
+
 int main() {
     testHealExposureMatchingAndTexture();
     testCloneEdgeSafetyAndOpacity();
@@ -275,6 +334,8 @@ int main() {
     testIncrementalSyncDirtyRectAndRestore();
     testBorderTouchingAndUnpack();
     testDownsampleRegionExactMatch();
+    testHealRejectsDonorShadingBleed();
+    testAutoSourcePrefersCloseCleanOnCurvedSkin();
     benchmarkLargePatch();
     std::cout << "ALL HEAL TESTS PASSED\n";
     return 0;

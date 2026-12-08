@@ -21,11 +21,11 @@ struct Blemish {
 
 /** How a healing/retouch stroke repairs pixels inside its mask. */
 enum class HealMode : int {
-    /** Seamless Poisson cloning in log-RGB (preserves donor texture + shading, matches boundary tone). */
+    /** High-pass donor texture + harmonic smooth tone fill in log-RGB (preserves micro-texture, never bleeds donor shading). */
     Heal = 0,
     /** Direct feathered linear-RGB copy from source (edge-safe near eyelids, jawlines, collars). */
     Clone = 1,
-    /** High-pass donor texture + harmonic smooth tone fill (best for isolated blemishes on uniform skin). */
+    /** Backward-compatible alias of Heal (used by auto-spots and older sidecars). */
     Spot = 2,
     /**
      * Shadowed bumps (Blemish removal's bumps, the brush's Bump mode): takes out most of the bump-sized luminance band (about R/6..R) inside the

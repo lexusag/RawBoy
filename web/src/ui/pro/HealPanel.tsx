@@ -1,4 +1,3 @@
-import { useState } from 'react';
 import {
   DEFAULT_HEAL_FEATHER,
   DEFAULT_HEAL_MODE,
@@ -61,28 +60,25 @@ interface Props {
   onRemove: (id: string) => void;
   onClear: () => void;
   onDone: () => void;
-  /** Adds a Bump spot on each shadowed bump found on skin; resolves to how many, or null when there's no skin. */
-  onFindBumps: () => Promise<number | null>;
 }
 
 const MODE_LABELS: Record<HealMode, string> = {
   heal: 'Heal',
   clone: 'Clone',
-  spot: 'Spot',
+  spot: 'Heal',
   relief: 'Bump',
 };
 
 const MODE_HINTS: Record<HealMode, string> = {
-  heal: 'Seamless Poisson clone: preserves donor texture & shading while matching surrounding tone.',
+  heal: 'Fills tone from the surroundings and borrows fine texture from a nearby clean area.',
   clone: 'Direct feathered copy: exact pixels, zero edge bleed near eyelids, jawlines, or collars.',
-  spot: 'Smooth tone fill + donor micro-texture: ideal for isolated blemishes on even skin.',
-  relief: 'Flattens a raised bump\'s highlight and shadow under side light, keeping colour and fine texture: ideal for patches of bumpy skin.',
+  spot: 'Fills tone from the surroundings and borrows fine texture from a nearby clean area.',
+  relief: 'Flattens a raised bump\'s highlight and shadow under side light, keeping colour and fine texture.',
 };
 
 /**
- * Professional Healing & Clone panel: supports Heal (seamless Poisson), Clone Stamp (edge-safe feathered copy),
- * and Spot modes, opacity, on-canvas selection & Alt+click source sampling, pin visibility (H), and visual
- * retouch check overlays (Visualize Spots, Tone Check, Colour Check; V).
+ * Healing brush: click or drag over a dust spot, blemish, hair or small object. Heal uses high-pass donor texture
+ * over a smooth harmonic tone fill (no donor shading bleed); Clone copies pixels directly for hard edges.
  */
 export function HealPanel({
   spots,
@@ -102,35 +98,13 @@ export function HealPanel({
   onRemove,
   onClear,
   onDone,
-  onFindBumps,
 }: Props) {
-  const [bumpNote, setBumpNote] = useState<string | null>(null);
-  const [finding, setFinding] = useState(false);
-  const findBumps = () => {
-    setFinding(true);
-    setBumpNote(null);
-    onFindBumps().then(
-      (n) => {
-        setFinding(false);
-        setBumpNote(
-          n == null
-            ? 'No skin found on this photo.'
-            : n === 0
-              ? 'No new bumps found (they need light from one side to cast a shadow).'
-              : `${n} ${n === 1 ? 'bump' : 'bumps'} added.`,
-        );
-      },
-      () => {
-        setFinding(false);
-        setBumpNote('Finding bumps failed.');
-      },
-    );
-  };
   const spotIndex = spots.findIndex((s) => s.id === selectedId);
   const spot = spotIndex >= 0 ? spots[spotIndex] : null;
 
   // When a spot is selected, controls edit that spot live; otherwise they configure new strokes' brush defaults.
-  const mode = spot ? spot.mode : brush.mode;
+  const rawMode = spot ? spot.mode : brush.mode;
+  const uiMode: 'heal' | 'clone' = rawMode === 'clone' ? 'clone' : 'heal';
   const radius = spot ? spot.radius : brush.radius;
   const feather = spot ? spot.feather : brush.feather;
   const opacity = spot ? spot.opacity : brush.opacity;
@@ -138,7 +112,7 @@ export function HealPanel({
   const resolved = spot ? resolvedSources.get(spot.id) ?? null : null;
   const full = spots.length >= MAX_HEAL_SPOTS;
 
-  const setMode = (m: HealMode) => {
+  const setMode = (m: 'heal' | 'clone') => {
     // Switching to Clone naturally turns on manual source unless the user turns it back to Auto.
     const nextChoose = m === 'clone' ? true : brush.chooseSource;
     onBrush({ ...brush, mode: m, chooseSource: nextChoose });
@@ -166,21 +140,25 @@ export function HealPanel({
     onUpdate(spot.id, (s) => ({ ...s, source: choose ? [fallback[0], fallback[1]] : null }), true);
   };
 
+  const nextPins = (): HealPinVisibility =>
+    pinVisibility === 'auto' ? 'always' : pinVisibility === 'always' ? 'hidden' : 'auto';
+  const pinsLabel = pinVisibility === 'hidden' ? 'Pins: Off' : pinVisibility === 'always' ? 'Pins: All' : 'Pins: Auto';
+
   return (
     <div className="controls geometry">
       <div className="geometry-head">
-        <strong className="heal-title">Heal &amp; Clone</strong>
+        <strong className="heal-title">Healing brush</strong>
         <button type="button" className="text" onClick={onDone}>
           Done
         </button>
       </div>
 
       <div className="segmented" role="group" aria-label="Retouch mode">
-        {(['heal', 'clone', 'spot', 'relief'] as const).map((m) => (
+        {(['heal', 'clone'] as const).map((m) => (
           <button
             key={m}
             type="button"
-            className={mode === m ? 'active' : ''}
+            className={uiMode === m ? 'active' : ''}
             onClick={() => setMode(m)}
             title={MODE_HINTS[m]}
           >
@@ -188,18 +166,6 @@ export function HealPanel({
           </button>
         ))}
       </div>
-
-      <div className="button-row">
-        <button
-          type="button"
-          disabled={finding || full}
-          onClick={findBumps}
-          title="Finds small raised bumps that cast a shadow under side light and adds a Bump spot on each"
-        >
-          {finding ? 'Finding bumps…' : 'Find bumps'}
-        </button>
-      </div>
-      {bumpNote && <Note>{bumpNote}</Note>}
 
       {spot && (
         <div className="button-row" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
@@ -245,7 +211,7 @@ export function HealPanel({
           type="button"
           className={!chooseSource ? 'active' : ''}
           onClick={() => setChoose(false)}
-          title="Smart search finds the cleanest matching area nearby"
+          title="Picks the cleanest nearby area automatically"
         >
           Auto source
         </button>
@@ -274,20 +240,23 @@ export function HealPanel({
         </div>
       )}
 
-      <div className="section-label">Check view (V)</div>
-      <div className="segmented" role="group" aria-label="Visual check aid">
-        {(
-          [
-            ['off', 'Off', 'Normal photo view'],
-            ['spots', 'Spots', 'Visualize Spots: high-pass contrast relief to find dust & blemishes (V)'],
-            ['tone', 'Tone', 'High-contrast B&W check to spot uneven skin shading'],
-            ['chroma', 'Colour', 'Amplified colour check to spot redness & blotches'],
-          ] as const
-        ).map(([id, label, tip]) => (
-          <button key={id} type="button" className={checkMode === id ? 'active' : ''} onClick={() => onCheckMode(id)} title={tip}>
-            {label}
-          </button>
-        ))}
+      <div className="chips">
+        <button
+          type="button"
+          className={checkMode === 'spots' ? 'active' : ''}
+          onClick={() => onCheckMode(checkMode === 'spots' ? 'off' : 'spots')}
+          title="Visualize Spots: high-pass relief view to find dust & blemishes (V)"
+        >
+          Visualize spots (V)
+        </button>
+        <button
+          type="button"
+          className={pinVisibility !== 'auto' ? 'active' : ''}
+          onClick={() => onPinVisibility(nextPins())}
+          title="Cycle stroke pin visibility: Auto / All / Off (H)"
+        >
+          {pinsLabel}
+        </button>
       </div>
       {checkMode === 'spots' && (
         <ParamSlider
@@ -301,28 +270,13 @@ export function HealPanel({
         />
       )}
 
-      <div className="section-label">Pins (H)</div>
-      <div className="segmented" role="group" aria-label="Pin visibility">
-        {(
-          [
-            ['auto', 'Auto'],
-            ['always', 'Always'],
-            ['hidden', 'Hidden'],
-          ] as const
-        ).map(([id, label]) => (
-          <button key={id} type="button" className={pinVisibility === id ? 'active' : ''} onClick={() => onPinVisibility(id)}>
-            {label}
-          </button>
-        ))}
-      </div>
-
-      {working && <Note>Updating…</Note>}
+      {working && <Note>Healing…</Note>}
       {full && <Note>Limit of {MAX_HEAL_SPOTS} strokes reached; delete one to add another.</Note>}
 
       {spots.length === 0 ? (
         <Note>
-          {MODE_HINTS[mode]} Click for a spot or drag to paint a continuous stroke. Hold Alt/Option and click to pick a source point. Press
-          \ to compare Before/After, H to hide pins, V to visualize spots, [ ] for size, Shift+[ ] for feather, 1/2/3/4 for mode. Find bumps adds a Bump spot on every shadowed bump on the skin.
+          {MODE_HINTS[uiMode]} Click for a spot or drag to paint a stroke. Hold Alt/Option and click to pick a source. Keys: 1 Heal, 2 Clone,
+          [ ] size, Shift+[ ] feather, \ compare, V visualize spots, H pins. For automatic spots and bumps, use Auto healing in the Detail tab.
         </Note>
       ) : (
         <>
@@ -351,7 +305,7 @@ export function HealPanel({
           ))}
           <Note>
             Click any pin on the photo to select or drag it; Alt/Option+click samples a source; Delete removes the selected stroke; \ compares
-            unhealed original; H hides pins; V visualizes spots.
+            unhealed original.
           </Note>
         </>
       )}

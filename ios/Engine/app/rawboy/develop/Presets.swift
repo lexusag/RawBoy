@@ -5,7 +5,7 @@ import Foundation
  * never part of a preset. [key] is the name in preset files (shared with Android's Presets.kt and web's Presets.ts).
  */
 public enum PresetGroup: String, CaseIterable, Sendable {
-    case light, whiteBalance, curves, color, detail, denoise, retouch, lut, lens, masks, leaks
+    case light, whiteBalance, curves, color, detail, denoise, retouch, healing, lut, lens, masks, leaks
 
     public var key: String { rawValue }
 
@@ -18,6 +18,7 @@ public enum PresetGroup: String, CaseIterable, Sendable {
         case .detail: "Detail"
         case .denoise: "Denoise & sharpening"
         case .retouch: "Retouch"
+        case .healing: "Healing (found on each photo)"
         case .lut: "LUT"
         case .lens: "Lens"
         case .masks: "Masks (gradients only)"
@@ -39,7 +40,8 @@ public enum PresetGroup: String, CaseIterable, Sendable {
         // Its own group, off by default: RawBoy Auto measures denoise and sharpening on each photo (its ISO and noise),
         // and a preset overrides that only when it holds this group.
         case .denoise: ["denoise", "colorDenoise", "sharpening"]
-        case .retouch: ["skinRetouch", "blemishRemoval", "portraitRetouch", "retouchBlemishes", "retouchSkinEven", "retouchRedness", "retouchUnderEye", "retouchLines", "retouchShine"]
+        case .retouch: ["skinRetouch", "portraitRetouch", "retouchBlemishes", "retouchSkinEven", "retouchRedness", "retouchUnderEye", "retouchLines", "retouchShine"]
+        case .healing: ["blemishRemoval", "bumpRemoval"]
         case .lut: ["lut", "lutAmount"]
         case .lens: ["lensProfile", "lensDistortion", "lensAnamorphic", "lensFisheye", "lensFisheyeFov", "lensFisheyeAuto", "lensFisheyeCircle", "lensFisheyeX", "lensFisheyeY", "lensCrop", "caRed", "caBlue", "vignetteAmount", "vignetteMidpoint"]
         case .masks: ["masks"]
@@ -273,6 +275,7 @@ public enum Presets {
         guard o["format"] as? String == format else { throw DecodeError(message: "Not a RawBoy preset") }
         var groups = Set(((o["groups"] as? [Any]) ?? []).compactMap { ($0 as? String).flatMap(PresetGroup.ofKey) })
         let v = o["values"] as? [String: Any] ?? [:]
+        if groups.contains(.retouch) && v["blemishRemoval"] != nil { groups.insert(.healing) }
         // Before denoise had its own group it was part of Detail. A preset with Detail but no Light (a denoise or grain
         // preset) keeps its denoise; one with Light leaves denoise to Auto, as it did (web's Presets.ts does the same).
         let oldDetail = groups.contains(.detail) && !groups.contains(.denoise)
@@ -313,7 +316,7 @@ public enum Presets {
         "grainRoughness": \.grainRoughness, "grainColor": \.grainColor, "bloom": \.bloom,
         "anamorphic": \.anamorphic, "depthBlur": \.depthBlur, "depthFocus": \.depthFocus, "depthFalloff": \.depthFalloff,
         "depthEdge": \.depthEdge, "skinRetouch": \.skinRetouch,
-        "blemishRemoval": \.blemishRemoval, "portraitRetouch": \.portraitRetouch,
+        "blemishRemoval": \.blemishRemoval, "bumpRemoval": \.bumpRemoval, "portraitRetouch": \.portraitRetouch,
         "retouchBlemishes": \.retouchBlemishes, "retouchSkinEven": \.retouchSkinEven,
         "retouchRedness": \.retouchRedness, "retouchUnderEye": \.retouchUnderEye,
         "retouchLines": \.retouchLines, "retouchShine": \.retouchShine, "lutAmount": \.lutAmount, "lensDistortion": \.lensDistortion,
