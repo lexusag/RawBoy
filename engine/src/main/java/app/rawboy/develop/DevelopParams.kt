@@ -91,6 +91,8 @@ data class DevelopParams(
     val anamorphicGhosts: Boolean = false,
     val skinRetouch: Float = 0f,
     val blemishRemoval: Float = 0f,
+    /** 0..100 automatic flattening of shadowed skin bumps (side light; Relief mode); higher heals fainter bumps, 0 = off. */
+    val bumpRemoval: Float = 0f,
     /** Portrait blur 0..100 from the depth map in a RawBoy Camera DNG (no map: no effect), 0 = off. */
     val depthBlur: Float = 0f,
     /** Depth kept sharp, 0..100 (0 = near, 100 = far); the as-shot default is the camera's own focus (not in presets/edits). */

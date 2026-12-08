@@ -258,7 +258,7 @@ class PhotoSession(
         guideSource = null
         params = initialParams(defaults)
         ensureSkinMask()
-        if (params.blemishRemoval > 0f || params.healSpots.isNotEmpty()) scheduleBlemishes()
+        if (params.blemishRemoval > 0f || params.bumpRemoval > 0f || params.healSpots.isNotEmpty()) scheduleBlemishes()
         ensureBokehSource()
         ensureFlareSource()
         // Camera and exposure (ISO, shutter, aperture, focal length); the decoder's summary if none of it is known.
@@ -269,9 +269,9 @@ class PhotoSession(
     fun setParams(newParams: DevelopParams) {
         val before = params
         params = newParams
-        val needSkin = newParams.skinRetouch > 0f || newParams.blemishRemoval > 0f || effectiveRetouchWeights(newParams) != null
+        val needSkin = newParams.skinRetouch > 0f || newParams.blemishRemoval > 0f || newParams.bumpRemoval > 0f || effectiveRetouchWeights(newParams) != null
         if (needSkin) ensureSkinMask()
-        if (newParams.blemishRemoval != before.blemishRemoval || newParams.healSpots != before.healSpots) {
+        if (newParams.blemishRemoval != before.blemishRemoval || newParams.bumpRemoval != before.bumpRemoval || newParams.healSpots != before.healSpots) {
             scheduleBlemishes()
         }
         if (bloomStale && (newParams.bloom > 0f || newParams.film != null)) refreshBloom()
@@ -592,7 +592,7 @@ class PhotoSession(
     /** Runs skin segmentation once per photo, when Skin/Portrait retouch or Skin mask check is first used (or [force]d). */
     private fun ensureSkinMask(force: Boolean = false) {
         val p = params
-        val need = p.skinRetouch > 0f || p.blemishRemoval > 0f || effectiveRetouchWeights(p) != null
+        val need = p.skinRetouch > 0f || p.blemishRemoval > 0f || p.bumpRemoval > 0f || effectiveRetouchWeights(p) != null
         if ((!force && !need) || _skin.value != SkinState.NotComputed) return
         val img = image ?: return
         val base = _base.value ?: return
@@ -616,17 +616,17 @@ class PhotoSession(
     }
 
     /**
-     * Heals what the open params ask for (healing brush strokes, Blemish removal) and waits for it. Also runs when the
-     * image is still healed but the params no longer ask for it (Clear all, Blemish removal back to 0), so an export
+     * Heals what the open params ask for (healing brush strokes, Auto spots, Auto bumps) and waits for it. Also runs when the
+     * image is still healed but the params no longer ask for it (Clear all, Auto healing back to 0), so an export
      * started right after never sees the old healing.
      */
     suspend fun healNow() {
-        val wanted = params.blemishRemoval > 0f || params.healSpots.isNotEmpty() || healedKey != NOTHING_HEALED
+        val wanted = params.blemishRemoval > 0f || params.bumpRemoval > 0f || params.healSpots.isNotEmpty() || healedKey != NOTHING_HEALED
         if (!wanted) {
             blemishJob?.join()
             return
         }
-        if (params.blemishRemoval > 0f) {
+        if (params.blemishRemoval > 0f || params.bumpRemoval > 0f) {
             ensureSkinMask(force = true)
             skinJob?.join()
         }
@@ -635,7 +635,7 @@ class PhotoSession(
     }
 
     /**
-     * Heals the user's retouch strokes (and any legacy automatic blemishes) incrementally ~100 ms after edits settle,
+     * Heals the user's retouch strokes (and any automatic spots/bumps) incrementally ~100 ms after edits settle,
      * patching only the dirty rectangle of the previews and 100% zoom tile instead of rebuilding the whole image.
      */
     private fun scheduleBlemishes(waitMs: Long = 100L) {
@@ -666,16 +666,17 @@ class PhotoSession(
     /** One heal run of [scheduleBlemishes]: heals the full-resolution image and stores the patched previews. */
     private suspend fun healPending() {
         val img = image ?: return
-        val level = params.blemishRemoval
+        val spotLevel = params.blemishRemoval
+        val bumpLevel = params.bumpRemoval
         val brush = params.healSpots
         val skinMask = (_skin.value as? SkinState.Ready)?.mask
-        val wanted: FloatArray = if (level > 0f) {
+        val wanted: FloatArray = if (spotLevel > 0f || bumpLevel > 0f) {
             if (skinMask != null && skinMask.hasSkin) {
                 val spots = blemishSpots ?: run {
                     _blemish.update { it.copy(working = true) }
                     withContext(Dispatchers.Default) { img.detectBlemishes(skinMask) }.also { blemishSpots = it }
                 }
-                blemishesToHeal(spots, level)
+                blemishesToHeal(spots, spotLevel, bumpLevel)
             } else if (brush.isEmpty()) {
                 return // runs again when the mask is ready
             } else {
@@ -685,7 +686,9 @@ class PhotoSession(
             FloatArray(0)
         }
         val count = wanted.size / 4
-        val key = "$count|${HealSpots.key(brush)}"
+        var bumps = 0
+        for (i in 0 until count) if (wanted[i * 4 + 2] < 0f) bumps++
+        val key = "${count - bumps}|$bumps|${HealSpots.key(brush)}"
         if (key == healedKey) {
             _blemish.update { it.copy(working = false) }
             return
@@ -1151,13 +1154,17 @@ sealed interface SkinState {
 }
 
 /**
- * The detected [spots] (x, y, radius, score; strongest first) that Blemish removal [level] 1..100 heals: those that
- * stand out at least 5 .. 3 standard deviations from the surrounding skin texture (low values: only the most obvious ones).
+ * The detected [spots] (x, y, radius, score; strongest first) that Auto spots [spotLevel] and Auto bumps [bumpLevel]
+ * (each 0..100) heal: dark/red spots (radius >= 0) follow [spotLevel], shadowed bumps (radius < 0) follow [bumpLevel],
+ * each with threshold 5..3 standard deviations from surrounding skin texture.
  */
-fun blemishesToHeal(spots: FloatArray, level: Float): FloatArray {
-    val minScore = 5f - 2f * level / 100f
-    // Shadowed bumps (negative radius) are the web's Auto bumps (bumpRemoval), not ported here: leave them out.
-    val keep = (0 until spots.size / 4).filter { spots[it * 4 + 2] >= 0f && spots[it * 4 + 3] >= minScore }
+fun blemishesToHeal(spots: FloatArray, spotLevel: Float, bumpLevel: Float = 0f): FloatArray {
+    val spotMin = if (spotLevel > 0f) 5f - 2f * spotLevel / 100f else Float.POSITIVE_INFINITY
+    val bumpMin = if (bumpLevel > 0f) 5f - 2f * bumpLevel / 100f else Float.POSITIVE_INFINITY
+    val keep = (0 until spots.size / 4).filter {
+        val isBump = spots[it * 4 + 2] < 0f
+        spots[it * 4 + 3] >= if (isBump) bumpMin else spotMin
+    }
     return FloatArray(keep.size * 4) { spots[keep[it / 4] * 4 + it % 4] }
 }
 

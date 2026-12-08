@@ -68,7 +68,8 @@ struct HealPanel: View {
 
     private var spotIndex: Int? { spots.firstIndex { $0.id == selectedId } }
     private var spot: HealSpot? { spotIndex.map { spots[$0] } }
-    private var mode: HealMode { spot?.mode ?? brush.mode }
+    private var rawMode: HealMode { spot?.mode ?? brush.mode }
+    private var uiMode: HealMode { rawMode == .clone ? .clone : .heal }
     private var radius: Float { spot?.radius ?? brush.radius }
     private var feather: Float { spot?.feather ?? brush.feather }
     private var opacity: Float { spot?.opacity ?? brush.opacity }
@@ -78,7 +79,7 @@ struct HealPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
-                Text("Heal & Clone").font(.headline)
+                Text("Healing brush").font(.headline)
                 Spacer()
                 Button(zoomed ? "Fit" : "100%", action: actions.onToggleZoom)
                 Button("Done", action: actions.onDone).fontWeight(.semibold)
@@ -86,11 +87,9 @@ struct HealPanel: View {
             .padding(.horizontal, 16)
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    Picker("Mode", selection: Binding(get: { mode }, set: setMode)) {
+                    Picker("Mode", selection: Binding(get: { uiMode }, set: setMode)) {
                         Text("Heal").tag(HealMode.heal)
                         Text("Clone").tag(HealMode.clone)
-                        Text("Spot").tag(HealMode.spot)
-                        Text("Bump").tag(HealMode.relief)
                     }
                     .pickerStyle(.segmented)
                     .neutralSegments()
@@ -175,49 +174,48 @@ struct HealPanel: View {
                     }
                     #endif
 
-                    #if os(macOS)
-                    Text("Check view (V)").font(.caption).foregroundStyle(.secondary).padding(.top, 6)
-                    #else
-                    Text("Check view").font(.caption).foregroundStyle(.secondary).padding(.top, 6)
-                    #endif
-                    Picker("Check view", selection: Binding(get: { checkMode }, set: actions.onCheckMode)) {
-                        Text("Off").tag(RetouchCheckMode.off)
-                        Text("Spots").tag(RetouchCheckMode.spots)
-                        Text("Tone").tag(RetouchCheckMode.tone)
-                        Text("Colour").tag(RetouchCheckMode.chroma)
+                    HStack(spacing: 8) {
+                        #if os(macOS)
+                        Button("Visualize spots (V)") {
+                            actions.onCheckMode(checkMode == .spots ? .off : .spots)
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(checkMode == .spots ? .accentColor : .secondary)
+                        #else
+                        Button("Visualize spots") {
+                            actions.onCheckMode(checkMode == .spots ? .off : .spots)
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(checkMode == .spots ? .accentColor : .secondary)
+                        .font(.subheadline)
+                        #endif
+
+                        let nextPins: HealPinVisibility = pinVisibility == .auto ? .always : pinVisibility == .always ? .hidden : .auto
+                        let pinsLabel = pinVisibility == .hidden ? "Pins: Off" : pinVisibility == .always ? "Pins: All" : "Pins: Auto"
+                        Button(pinsLabel) { actions.onPinVisibility(nextPins) }
+                            .buttonStyle(.bordered)
+                            .tint(pinVisibility != .auto ? .accentColor : .secondary)
+                            #if !os(macOS)
+                            .font(.subheadline)
+                            #endif
                     }
-                    .pickerStyle(.segmented)
-                    .neutralSegments()
                     .padding(.vertical, 4)
+
                     if checkMode == .spots {
                         ParamSlider(label: "Spot sensitivity", value: spotSensitivity, range: 0...100, defaultValue: 55,
                                     format: formatPlain, onChange: actions.onSpotSensitivity)
                     }
 
-                    #if os(macOS)
-                    Text("Pins (H)").font(.caption).foregroundStyle(.secondary).padding(.top, 4)
-                    #else
-                    Text("Pins").font(.caption).foregroundStyle(.secondary).padding(.top, 4)
-                    #endif
-                    Picker("Pins", selection: Binding(get: { pinVisibility }, set: actions.onPinVisibility)) {
-                        Text("Auto").tag(HealPinVisibility.auto)
-                        Text("Always").tag(HealPinVisibility.always)
-                        Text("Hidden").tag(HealPinVisibility.hidden)
-                    }
-                    .pickerStyle(.segmented)
-                    .neutralSegments()
-                    .padding(.vertical, 4)
-
-                    if working { Note("Updating…") }
+                    if working { Note("Healing…") }
                     if spots.count >= HealSpots.maxSpots {
                         Note("Limit of \(HealSpots.maxSpots) strokes reached; delete one to add another.")
                     }
 
                     if spots.isEmpty {
                         #if os(macOS)
-                        Note(modeHint(mode) + " Option-click on the photo to sample a source. Press \\ to compare Before/After, H to cycle pins, V to visualize spots, [ ] for size, Shift-[ ] for feather, 1/2/3 for mode.")
+                        Note(modeHint(uiMode) + " Option-click on the photo to sample a source. Keys: 1 Heal, 2 Clone, [ ] size, Shift-[ ] feather, \\ compare, V visualize spots, H pins. For automatic spots and bumps, use Auto healing in Portrait.")
                         #else
-                        Note(modeHint(mode) + " Tap or drag on the photo to heal. Use Pick source to sample a donor point, and pinch to zoom in.")
+                        Note(modeHint(uiMode) + " Tap or drag on the photo to heal. Use Pick source to sample a donor point, and pinch to zoom in.")
                         #endif
                     } else {
                         HStack {
@@ -229,7 +227,7 @@ struct HealPanel: View {
                         .padding(.vertical, 4)
                         ForEach(Array(spots.enumerated()), id: \.element.id) { i, s in row(s, i) }
                         #if os(macOS)
-                        Note("Click any pin on the photo to select or drag it; Option-click samples a source; Delete removes the selected stroke; \\ compares unhealed original; H cycles pins; V visualizes spots.")
+                        Note("Click any pin on the photo to select or drag it; Option-click samples a source; Delete removes the selected stroke; \\ compares unhealed original.")
                         #else
                         Note("Tap any pin to select or drag it, drag its dashed source circle to adjust the donor, or use Pick source to sample a new donor point.")
                         #endif
@@ -243,18 +241,16 @@ struct HealPanel: View {
 
     private func modeLabel(_ m: HealMode) -> String {
         switch m {
-        case .heal: return "Heal"
+        case .heal, .spot: return "Heal"
         case .clone: return "Clone"
-        case .spot: return "Spot"
         case .relief: return "Bump"
         }
     }
 
     private func modeHint(_ m: HealMode) -> String {
         switch m {
-        case .heal: return "Seamless Poisson clone: preserves donor texture and shading while matching surrounding tone."
+        case .heal, .spot: return "Fills tone from the surroundings and borrows fine texture from a nearby clean area."
         case .clone: return "Direct feathered copy: exact pixels, zero edge bleed near eyelids, jawlines, or collars."
-        case .spot: return "Smooth tone fill + donor micro-texture: ideal for isolated blemishes on even skin."
         case .relief: return "Flattens a raised bump's highlight and shadow under side light, keeping colour and fine texture."
         }
     }

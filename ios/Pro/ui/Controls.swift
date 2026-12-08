@@ -270,28 +270,30 @@ struct ControlsPanel: View {
         return s
     }
 
-    /** Skin retouch and Blemish removal: shown once a photo's edits set them (legacy / Auto looks). */
+    /** Skin retouch: shown once a photo's edits set it (legacy / Auto looks). */
     @ViewBuilder private var legacySkinSliders: some View {
         let shown = legacyShown
         if shown.skinRetouch {
             slider("Skin retouch (legacy)", \.skinRetouch, 0...100, format: formatPlain)
             if let note = skinNote { Note(note) }
         }
-        if shown.blemishRemoval {
-            slider("Blemish removal (legacy)", \.blemishRemoval, 0...100, format: formatPlain)
-            if let note = skinNote {
-                Note(note)
-            } else {
-                Note(blemish.working ? "Removing blemishes…" : blemish.healed == 1 ? "1 spot removed" : "\(blemish.healed) spots removed")
-            }
-        }
     }
 
     /** What works on skin (the Mac's Portrait section; also inside iOS's Detail tab). */
     @ViewBuilder private var portrait: some View {
         portraitBlur
-        // Older edits and Auto's looks still set these: shown while set, so they can be seen and taken back.
+        // Older edits and Auto's looks still set this: shown while set, so it can be seen and taken back.
         legacySkinSliders
+        SectionLabel("Auto healing")
+        slider("Auto spots", \.blemishRemoval, 0...100, format: formatPlain)
+        slider("Auto bumps", \.bumpRemoval, 0...100, format: formatPlain)
+        if params.blemishRemoval > 0 || params.bumpRemoval > 0 {
+            if let note = skinNote {
+                Note(note)
+            } else {
+                Note(blemish.working ? "Healing…" : blemish.healed == 1 ? "1 spot healed" : "\(blemish.healed) spots healed")
+            }
+        }
         SectionLabel("Portrait retouch")
             .onAppear { legacySeen = legacyShown }
             .onChange(of: legacyShown) { _, s in legacySeen = s }

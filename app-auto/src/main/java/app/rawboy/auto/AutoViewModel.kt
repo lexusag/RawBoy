@@ -1173,8 +1173,8 @@ class AutoViewModel(application: Application) : AndroidViewModel(application) {
                 // A preset's Blemish removal or Pro edits' healing brush heals the full-resolution image, as Pro does.
                 val copies = a.copies
                 val skin = copies.skin
-                val autoBlemishes = if (params.blemishRemoval > 0f && skin != null && skin.hasSkin) {
-                    blemishesToHeal(img.detectBlemishes(skin), params.blemishRemoval)
+                val autoBlemishes = if ((params.blemishRemoval > 0f || params.bumpRemoval > 0f) && skin != null && skin.hasSkin) {
+                    blemishesToHeal(img.detectBlemishes(skin), params.blemishRemoval, params.bumpRemoval)
                 } else {
                     FloatArray(0)
                 }

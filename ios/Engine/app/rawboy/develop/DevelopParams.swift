@@ -92,6 +92,8 @@ public struct DevelopParams: Equatable, Sendable {
     public var anamorphicGhosts = false
     public var skinRetouch: Float = 0
     public var blemishRemoval: Float = 0
+    /** 0..100 automatic flattening of shadowed skin bumps (side light; Relief mode); higher heals fainter bumps, 0 = off. */
+    public var bumpRemoval: Float = 0
     public var portraitRetouch: Float = 0
     public var retouchBlemishes: Float = 0
     public var retouchSkinEven: Float = 0

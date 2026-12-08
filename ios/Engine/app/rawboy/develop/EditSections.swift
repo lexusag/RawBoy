@@ -41,7 +41,7 @@ public enum EditSection: String, CaseIterable, Sendable {
             p.localContrast = d.localContrast; p.highpassContrast = d.highpassContrast
         case .portrait:
             p.depthBlur = d.depthBlur; p.depthFocus = d.depthFocus; p.depthFalloff = d.depthFalloff; p.depthEdge = d.depthEdge
-            p.skinRetouch = d.skinRetouch; p.blemishRemoval = d.blemishRemoval; p.portraitRetouch = d.portraitRetouch
+            p.skinRetouch = d.skinRetouch; p.blemishRemoval = d.blemishRemoval; p.bumpRemoval = d.bumpRemoval; p.portraitRetouch = d.portraitRetouch
             p.retouchBlemishes = d.retouchBlemishes; p.retouchSkinEven = d.retouchSkinEven; p.retouchRedness = d.retouchRedness
             p.retouchUnderEye = d.retouchUnderEye; p.retouchLines = d.retouchLines; p.retouchShine = d.retouchShine
         case .effects:

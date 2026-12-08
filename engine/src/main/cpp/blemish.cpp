@@ -389,6 +389,34 @@ void solveLaplaceMultigrid(Plane& u, const std::vector<uint8_t>& mask, int w, in
     }
 
     for (int cyc = 0; cyc < 6; ++cyc) vcycle(levels, 0, u, emptyB);
+
+    // Small spots and thin polylines collapse the coarse pyramid early (levels.size() <= 2): finish with
+    // over-relaxed SOR sweeps until tight convergence; deeper pyramids get a short polish near curved edges.
+    if (levels.size() <= 2) {
+        const GridLevel& g0 = levels[0];
+        const int w0 = g0.w, h0 = g0.h;
+        const uint8_t* m0 = g0.mask.data();
+        const float omega = 1.65f;
+        for (int it = 0; it < 60; ++it) {
+            float maxDelta = 0.0f;
+            for (int parity = 0; parity < 2; ++parity) {
+                for (int y = 1; y < h0 - 1; ++y) {
+                    const size_t row = static_cast<size_t>(y) * w0;
+                    for (int x = 1 + ((y + parity) & 1); x < w0 - 1; x += 2) {
+                        const size_t i = row + x;
+                        if (!m0[i]) continue;
+                        const float target = 0.25f * (u[i - 1] + u[i + 1] + u[i - w0] + u[i + w0]);
+                        const float delta = omega * (target - u[i]);
+                        u[i] += delta;
+                        maxDelta = std::max(maxDelta, std::fabs(delta));
+                    }
+                }
+            }
+            if (maxDelta < 2e-4f) break;
+        }
+    } else {
+        for (int it = 0; it < 4; ++it) smoothRedBlack(u, emptyB, levels[0], 1.4f);
+    }
 }
 
 // ---- Smart Auto-Source Finder (unified across the entire stroke) ----
@@ -481,6 +509,7 @@ DonorOffset findSmartDonor(const DecodedImage& img, const HealPolyStroke& stroke
                 float lum, red;
                 readFeatures(px, py, lum, red);
                 ringPts.push_back({px, py, lum, red});
+                coreGrid[static_cast<size_t>(gy) * cw + gx] = 2;  // high-pass guard band around the stroke
             }
         }
     }
@@ -510,23 +539,31 @@ DonorOffset findSmartDonor(const DecodedImage& img, const HealPolyStroke& stroke
     }
 
     const bool isClone = stroke.mode == HealMode::Clone;
-    // Candidate ring distances: close perpendicular offsets work great for thin hairs/lines; wider ones cover blobs.
-    const float baseReach = std::max(R * 2.1f, shortSpan * 0.6f + R * 1.6f);
-    const std::array<float, 5> rings = {
-        std::max(R * 2.0f + 2.0f, 4.0f),
-        R * 2.8f + 3.0f,
-        std::max(R * 4.0f + 4.0f, baseReach),
-        std::max(R * 5.8f + 6.0f, baseReach * 1.45f),
-        std::max(R * 8.0f + 8.0f, baseReach * 2.0f),
-    };
+    // Candidate ring distances: Heal/Spot prefers close clean skin (outside the high-pass guard band) so pore scale & focus match.
+    const float baseReach = std::max(R * 2.5f, shortSpan * 0.6f + R * 1.9f);
+    const std::array<float, 5> rings =
+        isClone ? std::array<float, 5>{std::max(R * 2.0f + 2.0f, 4.0f),
+                                       R * 2.8f + 3.0f,
+                                       std::max(R * 4.0f + 4.0f, baseReach),
+                                       std::max(R * 5.8f + 6.0f, baseReach * 1.45f),
+                                       std::max(R * 8.0f + 8.0f, baseReach * 2.0f)}
+                : std::array<float, 5>{std::max(R * 2.5f + 2.0f, 5.0f),
+                                       std::max(R * 3.3f + 2.0f, baseReach * 0.95f),
+                                       std::max(R * 4.2f + 3.0f, baseReach * 1.2f),
+                                       std::max(R * 5.4f + 4.0f, baseReach * 1.55f),
+                                       std::max(R * 7.0f + 6.0f, baseReach * 2.0f)};
     const float maxSearch = rings.back();
+    // High-pass surround offset for local texture cleanliness: linear shading ramps cancel to 0 while blemishes/edges stand out.
+    const int hpOff = std::clamp(static_cast<int>(std::lround(R * 0.3f)), 2, 16);
 
     auto evaluate = [&](int dx, int dy) -> float {
         int oob = 0;
         int overlap = 0;
+        int guardHit = 0;
         double skinSum = 0.0;
-        double sumL = 0.0, sumL2 = 0.0;
-        double sumR = 0.0, sumR2 = 0.0;
+        double sumL = 0.0, sumR = 0.0;
+        double hpSumL = 0.0, hpSumL2 = 0.0;
+        double hpSumR = 0.0, hpSumR2 = 0.0;
         for (const auto& p : corePts) {
             const int sx = p.x + dx, sy = p.y + dy;
             if (sx < 0 || sy < 0 || sx >= W || sy >= H) {
@@ -535,27 +572,51 @@ DonorOffset findSmartDonor(const DecodedImage& img, const HealPolyStroke& stroke
             }
             const int gx = (sx - bx0) / step;
             const int gy = (sy - by0) / step;
-            if (gx >= 0 && gx < cw && gy >= 0 && gy < ch && coreGrid[static_cast<size_t>(gy) * cw + gx]) ++overlap;
+            if (gx >= 0 && gx < cw && gy >= 0 && gy < ch) {
+                const uint8_t cell = coreGrid[static_cast<size_t>(gy) * cw + gx];
+                if (cell == 1) ++overlap;
+                else if (cell == 2) ++guardHit;
+            }
             if (onSkin) skinSum += maskAt(skin, static_cast<float>(sx), static_cast<float>(sy), W, H);
             float lum, red;
             readFeatures(sx, sy, lum, red);
             sumL += lum;
-            sumL2 += lum * lum;
             sumR += red;
-            sumR2 += red * red;
+            float lL, rL, lR, rR, lU, rU, lD, rD;
+            readFeatures(sx - hpOff, sy, lL, rL);
+            readFeatures(sx + hpOff, sy, lR, rR);
+            readFeatures(sx, sy - hpOff, lU, rU);
+            readFeatures(sx, sy + hpOff, lD, rD);
+            const double hfL = lum - 0.25 * (lL + lR + lU + lD);
+            const double hfR = red - 0.25 * (rL + rR + rU + rD);
+            hpSumL += hfL;
+            hpSumL2 += hfL * hfL;
+            hpSumR += hfR;
+            hpSumR2 += hfR * hfR;
         }
         const int validCore = static_cast<int>(corePts.size()) - oob;
         if (validCore <= 0 || oob * 8 > static_cast<int>(corePts.size())) return 1e30f;
-        if (overlap * 7 > static_cast<int>(corePts.size())) return 1e30f;  // reject >14% self-overlap
+        if ((!isClone && (overlap > 0 || guardHit > 0)) || overlap * 7 > static_cast<int>(corePts.size())) return 1e30f;
         if (onSkin && (skinSum / validCore) < 0.45) return 1e30f;         // stay on skin when healing skin
 
         const double meanCoreL = sumL / validCore;
         const double meanCoreR = sumR / validCore;
-        const double varL = std::max(0.0, sumL2 / validCore - meanCoreL * meanCoreL);
-        const double varR = std::max(0.0, sumR2 / validCore - meanCoreR * meanCoreR);
-        const double interiorRoughness = std::sqrt(varL) + 0.5 * std::sqrt(varR);
+        const double meanHpL = hpSumL / validCore;
+        const double meanHpR = hpSumR / validCore;
+        const double varHpL = std::max(0.0, hpSumL2 / validCore - meanHpL * meanHpL);
+        const double varHpR = std::max(0.0, hpSumR2 / validCore - meanHpR * meanHpR);
+        const double interiorRoughness = std::sqrt(varHpL) + 0.5 * std::sqrt(varHpR);
 
-        // Boundary ring continuity: aligns crossing edges/contours and matches surrounding tone.
+        const double dist = std::hypot(static_cast<double>(dx), static_cast<double>(dy));
+        if (!isClone) {
+            // High-pass Heal solves tone harmonically from the target boundary, so pick the cleanest nearby texture
+            // with similar brightness/colour (so grain & pore scale match) without penalizing smooth curved shading.
+            const double toneDiff = std::fabs(meanCoreL - targetRingL) + 0.5 * std::fabs(meanCoreR - targetRingR);
+            const double distPen = 0.08 * (dist / std::max(1.0f, maxSearch));
+            return static_cast<float>(interiorRoughness + 0.45 * toneDiff + distPen);
+        }
+
+        // Clone mode: boundary ring continuity aligns crossing edges/contours and matches surrounding tone.
         double ringErr = 0.0;
         double donorRingL = 0.0, donorRingR = 0.0;
         int ringValid = 0;
@@ -579,23 +640,19 @@ DonorOffset findSmartDonor(const DecodedImage& img, const HealPolyStroke& stroke
             donorRingL /= ringValid;
             donorRingR /= ringValid;
             toneDiff = std::fabs(donorRingL - targetRingL) + 0.7 * std::fabs(donorRingR - targetRingR);
-            const double offL = isClone ? 0.0 : (donorRingL - targetRingL);
-            const double offR = isClone ? 0.0 : (donorRingR - targetRingR);
             double sq = 0.0;
             for (size_t i = 0; i < ringPts.size(); ++i) {
                 const int sx = ringPts[i].x + dx, sy = ringPts[i].y + dy;
                 if (sx < 0 || sy < 0 || sx >= W || sy >= H) continue;
-                const double dl = (dRing[i].first - offL) - ringPts[i].lum;
-                const double dr = (dRing[i].second - offR) - ringPts[i].red;
+                const double dl = dRing[i].first - ringPts[i].lum;
+                const double dr = dRing[i].second - ringPts[i].red;
                 sq += dl * dl + 0.5 * dr * dr;
             }
             ringErr = std::sqrt(sq / ringValid);
         }
 
-        const double dist = std::hypot(static_cast<double>(dx), static_cast<double>(dy));
         const double distPen = 0.02 * (dist / std::max(1.0f, maxSearch));
-        const double toneWeight = isClone ? 1.0 : 0.35;
-        return static_cast<float>(ringErr + 0.65 * interiorRoughness + toneWeight * toneDiff + distPen);
+        return static_cast<float>(ringErr + 0.65 * interiorRoughness + 1.0 * toneDiff + distPen);
     };
 
     DonorOffset best;
@@ -640,12 +697,11 @@ DonorOffset findSmartDonor(const DecodedImage& img, const HealPolyStroke& stroke
 // ---- Unified Stroke Execution ----
 
 /**
- * Spot mode's high-pass sigma for a stroke of radius [R]. Capped: the patch is padded by 3 sigma, and at 0.35 R a
- * maximum-size click (5% of the long side, ~600 px on a 100 MP photo) needed a ~6 MP patch, several hundred MB of
- * working planes in the 4 GB WASM heap. Donor detail above ~32 px isn't texture any more but tone, which the harmonic
- * fill replaces anyway.
+ * Heal/Spot mode's high-pass sigma for a stroke of radius [R]. Matches the pre-overhaul 0.3 R high-pass scale while
+ * capping at 32 px so a maximum-size click (5% of the long side) stays bounded in memory; detail above ~32 px is tone,
+ * which the harmonic fill replaces anyway.
  */
-inline float spotSigma(float R) { return std::clamp(R * 0.35f, 2.0f, 32.0f); }
+inline float spotSigma(float R) { return std::clamp(R * 0.3f, 1.5f, 32.0f); }
 
 /** Relief mode's band: luminance detail between these Gaussian sigmas is the bump's light and shade. */
 inline float reliefFine(float R) { return R * 0.12f; }
@@ -700,8 +756,9 @@ HealRect applyUnifiedStroke(DecodedImage& img, const HealPolyStroke& stroke, con
         maxY = std::max(maxY, stroke.points[i * 2 + 1]);
     }
 
-    // Extra padding: 3 pixels for Poisson boundary (and 3*sigma for Spot high-pass blur).
-    const int pad = (stroke.mode == HealMode::Spot)     ? (static_cast<int>(std::ceil(R + 3.0f * sigma)) + 3)
+    // Extra padding: 3 pixels for Poisson boundary (and 3*sigma for Heal/Spot high-pass blur).
+    const bool isHighPassHeal = stroke.mode == HealMode::Heal || stroke.mode == HealMode::Spot;
+    const int pad = isHighPassHeal                      ? (static_cast<int>(std::ceil(R + 3.0f * sigma)) + 3)
                     : (stroke.mode == HealMode::Relief) ? (static_cast<int>(std::ceil(R + 3.0f * reliefWide(R))) + 3)
                                                         : (static_cast<int>(std::ceil(R)) + 4);
     const int bx0 = static_cast<int>(std::floor(minX)) - pad;
@@ -821,12 +878,9 @@ HealRect applyUnifiedStroke(DecodedImage& img, const HealPolyStroke& stroke, con
     std::array<Plane, 3> D;
     if (!hasDonor) {
         for (int c = 0; c < 3; ++c) D[c].assign(cells, 0.0f);
-    } else if (stroke.mode == HealMode::Heal) {
-        // Full-gradient Poisson: f = S + u where Delta(u) = 0, u|_boundary = T - S.
-        // Preserves 100% of donor micro-texture and local structure while seamlessly matching boundary illumination!
-        D = loadLog(bx0 + dx, by0 + dy);
     } else {
-        // Spot mode: high-pass donor detail D = S - gauss(S, sigma), f = D + u, Delta(u) = 0, u|_boundary = T - D.
+        // Heal & Spot: high-pass donor detail D = S - gauss(S, sigma), f = D + u, Delta(u) = 0, u|_boundary = T - D.
+        // Transplants donor micro-texture/grain while harmonically matching surrounding tone so donor shading never bleeds in.
         const std::array<Plane, 3> S = loadLog(bx0 + dx, by0 + dy);
         for (int c = 0; c < 3; ++c) {
             const Plane low = gaussian(S[c], pw, ph, sigma);
@@ -955,7 +1009,8 @@ std::vector<HealPolyStroke> splitIfOversized(const HealPolyStroke& stroke) {
     const size_t nPts = stroke.points.size() / 2;
     if (nPts <= 1) return {stroke};
     const float R = std::max(2.0f, stroke.radius);
-    const float pad = (stroke.mode == HealMode::Spot)     ? (R + 3.0f * spotSigma(R) + 4.0f)
+    const bool isHighPassHeal = stroke.mode == HealMode::Heal || stroke.mode == HealMode::Spot;
+    const float pad = isHighPassHeal                      ? (R + 3.0f * spotSigma(R) + 4.0f)
                       : (stroke.mode == HealMode::Relief) ? (R + 3.0f * reliefWide(R) + 4.0f)
                                                           : (R + 5.0f);
 

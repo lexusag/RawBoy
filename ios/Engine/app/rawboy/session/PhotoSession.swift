@@ -237,10 +237,10 @@ public final class PhotoSession: ObservableObject {
         params = newParams
         let nextW = Self.effectiveRetouchWeights(newParams)
         let prevW = Self.effectiveRetouchWeights(before)
-        if newParams.skinRetouch > 0 || newParams.blemishRemoval > 0 || nextW != nil { ensureSkinMask() }
+        if newParams.skinRetouch > 0 || newParams.blemishRemoval > 0 || newParams.bumpRemoval > 0 || nextW != nil { ensureSkinMask() }
         if nextW != prevW { scheduleRetouch() }
         if bloomStale && (newParams.bloom > 0 || newParams.film != nil) { refreshBloom() }
-        if newParams.blemishRemoval != before.blemishRemoval || newParams.healSpots != before.healSpots { scheduleBlemishes() }
+        if newParams.blemishRemoval != before.blemishRemoval || newParams.bumpRemoval != before.bumpRemoval || newParams.healSpots != before.healSpots { scheduleBlemishes() }
         ensureFlareSource()
         ensureDepthMap()
         ensureBokehSource()
@@ -516,7 +516,7 @@ public final class PhotoSession: ObservableObject {
     /** Runs skin segmentation once per photo, when Skin retouch is first non-zero (or when [force]d). */
     private func ensureSkinMask(force: Bool = false) {
         let p = params
-        if (!force && p.skinRetouch <= 0 && p.blemishRemoval <= 0 && Self.effectiveRetouchWeights(p) == nil) || skin != .notComputed { return }
+        if (!force && p.skinRetouch <= 0 && p.blemishRemoval <= 0 && p.bumpRemoval <= 0 && Self.effectiveRetouchWeights(p) == nil) || skin != .notComputed { return }
         guard let img = image, let base else { return }
         skin = .computing
         skinTask = Task {
@@ -549,8 +549,8 @@ public final class PhotoSession: ObservableObject {
      * export (Auto's batch, with RawBoy edits) never had a slider move to start it.
      */
     public func healNow() async {
-        guard params.blemishRemoval > 0 || !params.healSpots.isEmpty else { return }
-        if params.blemishRemoval > 0 {
+        guard params.blemishRemoval > 0 || params.bumpRemoval > 0 || !params.healSpots.isEmpty else { return }
+        if params.blemishRemoval > 0 || params.bumpRemoval > 0 {
             ensureSkinMask()
             await skinTask?.value
         }
@@ -559,7 +559,7 @@ public final class PhotoSession: ObservableObject {
     }
 
     /**
-     * Heals the user's retouch strokes (and any legacy automatic blemishes) incrementally ~100 ms after edits settle,
+     * Heals the user's retouch strokes (and any automatic spots/bumps) incrementally ~100 ms after edits settle,
      * patching only the dirty rectangle of the previews and 100% zoom tile instead of rebuilding the whole image.
      */
     private func scheduleBlemishes(wait: UInt64 = 100_000_000) {
@@ -571,11 +571,12 @@ public final class PhotoSession: ObservableObject {
             await previous?.value
             if wait > 0 { try? await Task.sleep(nanoseconds: wait) }
             guard !Task.isCancelled, let img = image else { return }
-            let level = params.blemishRemoval
+            let spotLevel = params.blemishRemoval
+            let bumpLevel = params.bumpRemoval
             let brush = params.healSpots
             let skinMask = skin.mask
             var wanted: [Float] = []
-            if level > 0 {
+            if spotLevel > 0 || bumpLevel > 0 {
                 if let mask = skinMask, mask.hasSkin {
                     let spots: [Float]
                     if let known = blemishSpots {
@@ -586,13 +587,15 @@ public final class PhotoSession: ObservableObject {
                         guard !Task.isCancelled else { return }
                         blemishSpots = spots
                     }
-                    wanted = blemishesToHeal(spots, level: level)
+                    wanted = blemishesToHeal(spots, level: spotLevel, bumpLevel: bumpLevel)
                 } else if brush.isEmpty {
                     return  // runs again when the mask is ready
                 }
             }
             let count = wanted.count / 4
-            let key = "\(count)|\(HealSpots.key(brush))"
+            var bumps = 0
+            for i in 0..<count where wanted[i * 4 + 2] < 0 { bumps += 1 }
+            let key = "\(count - bumps)|\(bumps)|\(HealSpots.key(brush))"
             if key == healedKey {
                 blemish.working = false
                 return
@@ -860,7 +863,7 @@ public final class PhotoSession: ObservableObject {
         let p = EditSections.effective(p, defaults: defaults)
         if let task = blemishTask {
             await task.value
-        } else if !p.healSpots.isEmpty || p.blemishRemoval > 0 {
+        } else if !p.healSpots.isEmpty || p.blemishRemoval > 0 || p.bumpRemoval > 0 {
             await healNow()
         }
         ensureFlareSource(p)
@@ -921,14 +924,18 @@ public final class PhotoSession: ObservableObject {
 }
 
 /**
- * The detected [spots] (x, y, radius, score; strongest first) that Blemish removal [level] 1..100 heals: those that
- * stand out at least 5 .. 3 standard deviations from the surrounding skin texture (low values: only the most obvious ones).
+ * The detected [spots] (x, y, radius, score; strongest first) that Auto spots [level] and Auto bumps [bumpLevel]
+ * (each 0..100) heal: dark/red spots (radius >= 0) follow [level], shadowed bumps (radius < 0) follow [bumpLevel],
+ * each with threshold 5..3 standard deviations from surrounding skin texture.
  */
-public func blemishesToHeal(_ spots: [Float], level: Float) -> [Float] {
-    let minScore = 5 - 2 * level / 100
-    // Shadowed bumps (negative radius) are the web's Auto bumps (bumpRemoval), not ported here: leave them out.
+public func blemishesToHeal(_ spots: [Float], level: Float, bumpLevel: Float = 0) -> [Float] {
+    let spotMin: Float = level > 0 ? 5 - 2 * level / 100 : .infinity
+    let bumpMin: Float = bumpLevel > 0 ? 5 - 2 * bumpLevel / 100 : .infinity
     return (0..<(spots.count / 4))
-        .filter { spots[$0 * 4 + 2] >= 0 && spots[$0 * 4 + 3] >= minScore }
+        .filter {
+            let isBump = spots[$0 * 4 + 2] < 0
+            return spots[$0 * 4 + 3] >= (isBump ? bumpMin : spotMin)
+        }
         .flatMap { spots[($0 * 4)..<($0 * 4 + 4)] }
 }
 

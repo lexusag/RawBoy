@@ -42,11 +42,12 @@ enum class PresetGroup(val key: String, val label: String, val fields: List<Stri
     RETOUCH(
         "retouch", "Retouch",
         listOf(
-            "skinRetouch", "blemishRemoval", "portraitRetouch",
+            "skinRetouch", "portraitRetouch",
             "retouchBlemishes", "retouchSkinEven", "retouchRedness",
             "retouchUnderEye", "retouchLines", "retouchShine",
         ),
     ),
+    HEALING("healing", "Healing (found on each photo)", listOf("blemishRemoval", "bumpRemoval")),
     LUT("lut", "LUT", listOf("lut", "lutAmount")),
     LENS("lens", "Lens", listOf("lensProfile", "lensDistortion", "lensAnamorphic", "lensFisheye", "lensFisheyeFov", "lensFisheyeAuto", "lensFisheyeCircle", "lensFisheyeX", "lensFisheyeY", "lensCrop", "caRed", "caBlue", "vignetteAmount", "vignetteMidpoint")),
     MASKS("masks", "Masks (gradients only)", listOf("masks")),
@@ -228,6 +229,7 @@ object Presets {
         val groupKeys = o.optJSONArray("groups") ?: JSONArray()
         val v = o.optJSONObject("values") ?: JSONObject()
         val groups = List(groupKeys.length()) { PresetGroup.ofKey(groupKeys.optString(it)) }.filterNotNull().toMutableSet()
+        if (PresetGroup.RETOUCH in groups && v.has("blemishRemoval")) groups += PresetGroup.HEALING
         // Before denoise had its own group it was part of Detail. A preset with Detail but no Light (a denoise or grain
         // preset) keeps its denoise; one with Light leaves denoise to Auto, as it did (web's Presets.ts does the same).
         val oldDetail = PresetGroup.DETAIL in groups && PresetGroup.DENOISE !in groups &&
@@ -296,6 +298,7 @@ object Presets {
         "depthEdge" -> p.depthEdge
         "skinRetouch" -> p.skinRetouch
         "blemishRemoval" -> p.blemishRemoval
+        "bumpRemoval" -> p.bumpRemoval
         "portraitRetouch" -> p.portraitRetouch
         "retouchBlemishes" -> p.retouchBlemishes
         "retouchSkinEven" -> p.retouchSkinEven
@@ -383,6 +386,7 @@ object Presets {
             "depthEdge" -> p.copy(depthEdge = f)
             "skinRetouch" -> p.copy(skinRetouch = f)
             "blemishRemoval" -> p.copy(blemishRemoval = f)
+            "bumpRemoval" -> p.copy(bumpRemoval = f)
             "portraitRetouch" -> p.copy(portraitRetouch = f)
             "retouchBlemishes" -> p.copy(retouchBlemishes = f)
             "retouchSkinEven" -> p.copy(retouchSkinEven = f)

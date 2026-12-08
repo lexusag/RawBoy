@@ -104,7 +104,8 @@ fun HealPanel(
 ) {
     val spotIndex = spots.indexOfFirst { it.id == selectedId }.takeIf { it >= 0 }
     val spot = spotIndex?.let { spots[it] }
-    val mode = spot?.mode ?: brush.mode
+    val rawMode = spot?.mode ?: brush.mode
+    val uiMode = if (rawMode == HealMode.CLONE) HealMode.CLONE else HealMode.HEAL
     val radius = spot?.radius ?: brush.radius
     val feather = spot?.feather ?: brush.feather
     val opacity = spot?.opacity ?: brush.opacity
@@ -113,7 +114,7 @@ fun HealPanel(
 
     Column(modifier) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 16.dp, end = 4.dp)) {
-            Text("Heal & Clone", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+            Text("Healing brush", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
             TextButton(onClick = actions.onToggleZoom) { Text(if (zoomed) "Fit" else "100%") }
             TextButton(onClick = actions.onDone) { Text("Done") }
         }
@@ -123,10 +124,10 @@ fun HealPanel(
                 .padding(horizontal = 16.dp, vertical = 4.dp),
         ) {
             SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-                val modes = HealMode.entries
+                val modes = listOf(HealMode.HEAL, HealMode.CLONE)
                 modes.forEachIndexed { i, m ->
                     SegmentedButton(
-                        selected = mode == m,
+                        selected = uiMode == m,
                         onClick = {
                             actions.onBrush(brush.copy(mode = m, chooseSource = if (m == HealMode.CLONE) true else brush.chooseSource))
                             if (spot != null) actions.onUpdate(spot.id, true) { it.copy(mode = m) }
@@ -212,6 +213,26 @@ fun HealPanel(
                     onClick = actions.onTogglePickSource,
                     label = { Text(if (pickingSource) "Tap photo to pick source" else "Pick source") },
                 )
+                FilterChip(
+                    selected = checkMode == RetouchCheckMode.SPOTS,
+                    onClick = { actions.onCheckMode(if (checkMode == RetouchCheckMode.SPOTS) RetouchCheckMode.OFF else RetouchCheckMode.SPOTS) },
+                    label = { Text("Visualize spots") },
+                )
+                val nextPins = when (pinVisibility) {
+                    HealPinVisibility.AUTO -> HealPinVisibility.ALWAYS
+                    HealPinVisibility.ALWAYS -> HealPinVisibility.HIDDEN
+                    HealPinVisibility.HIDDEN -> HealPinVisibility.AUTO
+                }
+                val pinsLabel = when (pinVisibility) {
+                    HealPinVisibility.AUTO -> "Pins: Auto"
+                    HealPinVisibility.ALWAYS -> "Pins: All"
+                    HealPinVisibility.HIDDEN -> "Pins: Off"
+                }
+                FilterChip(
+                    selected = pinVisibility != HealPinVisibility.AUTO,
+                    onClick = { actions.onPinVisibility(nextPins) },
+                    label = { Text(pinsLabel) },
+                )
                 if (spot != null && spot.source == null && resolved != null) {
                     OutlinedButton(onClick = {
                         actions.onBrush(
@@ -229,58 +250,12 @@ fun HealPanel(
                 }
             }
 
-            Text(
-                "Check view",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 6.dp),
-            )
-            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-                val checks = listOf(
-                    RetouchCheckMode.OFF to "Off",
-                    RetouchCheckMode.SPOTS to "Spots",
-                    RetouchCheckMode.TONE to "Tone",
-                    RetouchCheckMode.CHROMA to "Colour",
-                )
-                checks.forEachIndexed { i, (c, label) ->
-                    SegmentedButton(
-                        selected = checkMode == c,
-                        onClick = { actions.onCheckMode(c) },
-                        shape = SegmentedButtonDefaults.itemShape(i, checks.size),
-                        modifier = Modifier.height(36.dp),
-                        label = { Text(label, style = MaterialTheme.typography.labelMedium) },
-                    )
-                }
-            }
             if (checkMode == RetouchCheckMode.SPOTS) {
                 ParamSlider("Spot sensitivity", spotSensitivity, 0f..100f, 55f, ::formatPlain, onChange = actions.onSpotSensitivity)
             }
 
-            Text(
-                "Pins",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 4.dp),
-            )
-            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-                val pins = listOf(
-                    HealPinVisibility.AUTO to "Auto",
-                    HealPinVisibility.ALWAYS to "Always",
-                    HealPinVisibility.HIDDEN to "Hidden",
-                )
-                pins.forEachIndexed { i, (p, label) ->
-                    SegmentedButton(
-                        selected = pinVisibility == p,
-                        onClick = { actions.onPinVisibility(p) },
-                        shape = SegmentedButtonDefaults.itemShape(i, pins.size),
-                        modifier = Modifier.height(36.dp),
-                        label = { Text(label, style = MaterialTheme.typography.labelMedium) },
-                    )
-                }
-            }
-
             if (working) {
-                HealNote("Updating…")
+                HealNote("Healing…")
             }
             if (spots.size >= HealSpots.MAX_SPOTS) {
                 HealNote("Limit of ${HealSpots.MAX_SPOTS} strokes reached; delete one to add another.")
@@ -288,7 +263,7 @@ fun HealPanel(
 
             if (spots.isEmpty()) {
                 HealNote(
-                    modeHint(mode) + " Tap or drag on the photo to heal. Use Pick source to sample a donor point, and pinch to zoom in.",
+                    modeHint(uiMode) + " Tap or drag on the photo to heal. Use Pick source to sample a donor point, and pinch to zoom in.",
                 )
             } else {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(top = 4.dp)) {
@@ -319,9 +294,8 @@ fun HealPanel(
 }
 
 private fun modeHint(m: HealMode): String = when (m) {
-    HealMode.HEAL -> "Seamless Poisson clone: preserves donor texture and shading while matching surrounding tone."
+    HealMode.HEAL, HealMode.SPOT -> "Fills tone from the surroundings and borrows fine texture from a nearby clean area."
     HealMode.CLONE -> "Direct feathered copy: exact pixels, zero edge bleed near eyelids, jawlines, or collars."
-    HealMode.SPOT -> "Smooth tone fill + donor micro-texture: ideal for isolated blemishes on even skin."
     HealMode.RELIEF -> "Flattens a raised bump's highlight and shadow under side light, keeping colour and fine texture."
 }
 
