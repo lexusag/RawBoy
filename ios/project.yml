@@ -193,6 +193,8 @@ targets:
       path: build/info/Camera-Info.plist
       properties:
         CFBundleDisplayName: RawBoy Camera
+        CFBundleDevelopmentRegion: en
+        CFBundleLocalizations: [en, uk]
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         ITSAppUsesNonExemptEncryption: false
@@ -233,6 +235,8 @@ targets:
       - path: Camera/capture/VideoFormatSelection.swift
       # Camera's internal gallery RAW+JPEG pairing and formatting (pure Foundation).
       - path: Camera/gallery/GalleryPairing.swift
+      # Camera's language setting and Ukrainian table (pure Foundation).
+      - path: Camera/i18n
     dependencies:
       - package: RawBoyViewerPackages
         product: RawBoyBrowseKit
@@ -420,6 +424,8 @@ targets:
       - path: Camera/capture/VideoFormatSelection.swift
       # Camera's internal gallery RAW+JPEG pairing and formatting (pure Foundation).
       - path: Camera/gallery/GalleryPairing.swift
+      # Camera's language setting and Ukrainian table (pure Foundation).
+      - path: Camera/i18n
     dependencies:
       - package: RawBoyViewerPackages
         product: ViewerImaging

@@ -1,0 +1,6 @@
+/* The system's permission prompts, in Ukrainian on a phone set to it. The English ones are in project.yml. */
+"NSCameraUsageDescription" = "RawBoy Camera знімає RAW-фото та показує їх проявленими наживо.";
+"NSMicrophoneUsageDescription" = "RawBoy Camera записує звук разом із відео.";
+"NSLocationWhenInUseUsageDescription" = "Коли ввімкнено Геотег, RawBoy Camera зберігає у фото місце зйомки.";
+"NSPhotoLibraryUsageDescription" = "RawBoy Camera зберігає фото у власні альбоми вашої бібліотеки.";
+"NSPhotoLibraryAddUsageDescription" = "RawBoy Camera зберігає фото у вашу бібліотеку.";

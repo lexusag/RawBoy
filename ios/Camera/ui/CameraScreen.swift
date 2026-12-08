@@ -78,14 +78,14 @@ struct CameraScreen: View {
                         // A menu instead of a strip of chips, and one row per slider: the viewfinder keeps the screen.
                         VStack(spacing: 0) {
                             lookPicker
-                            ValueSlider("Exposure", value: vm.settings.exposureEv * Self.exposureThirds,
+                            ValueSlider(tr("Exposure"), value: vm.settings.exposureEv * Self.exposureThirds,
                                         range: -Self.exposureRangeThirds...Self.exposureRangeThirds, defaultValue: 0,
                                         format: { Self.formatExposure($0 / Self.exposureThirds) + " EV" },
                                         onChange: { vm.setExposure($0 / Self.exposureThirds) })
                             if vm.settings.monoMode {
                                 FilterRow(selected: vm.settings.filter, onSelect: vm.setFilter)
                             } else {
-                                ValueSlider("Warmth", value: vm.settings.warmth, range: -100...100, defaultValue: 0,
+                                ValueSlider(tr("Warmth"), value: vm.settings.warmth, range: -100...100, defaultValue: 0,
                                             onChange: vm.setWarmth)
                             }
                         }
@@ -145,14 +145,14 @@ struct CameraScreen: View {
         .frame(height: 44)
     }
 
-    private var statusText: String { vm.pending > 0 ? "Saving \(vm.pending)…" : "" }
+    private var statusText: String { vm.pending > 0 ? tr("Saving %s…", vm.pending) : "" }
 
     /** The recording's timer (red dot, m:ss) while recording, else the saving count. */
     @ViewBuilder private var statusLabel: some View {
         if let seconds = vm.recordingSeconds {
             Text("● " + String(format: "%d:%02d", seconds / 60, seconds % 60))
                 .font(.caption.monospacedDigit().weight(.semibold)).foregroundStyle(Self.recordRed)
-                .accessibilityLabel("Recording \(seconds) seconds")
+                .accessibilityLabel(tr("Recording %s seconds", seconds))
         } else {
             Text(statusText).font(.caption).foregroundStyle(Color.cameraAccent)
         }
@@ -168,24 +168,24 @@ struct CameraScreen: View {
                 Text("RAW").font(.caption.bold()).strikethrough(!vm.settings.keepDng)
                     .foregroundStyle(vm.settings.keepDng ? Color.cameraAccent : .white.opacity(0.6))
             }
-            .accessibilityLabel("Keep RAW (DNG)")
+            .accessibilityLabel(tr("Keep RAW (DNG)"))
             Button(action: vm.togglePhotoFrame) {
                 Image(systemName: "rectangle.inset.filled")
                     .foregroundStyle(vm.settings.photoFrame != .none ? Color.cameraAccent : .white.opacity(0.6))
             }
-            .accessibilityLabel("Frames")
-            .accessibilityValue(vm.settings.photoFrame != .none ? vm.settings.photoFrame.label : "Off")
+            .accessibilityLabel(tr("Frames"))
+            .accessibilityValue(vm.settings.photoFrame != .none ? tr(vm.settings.photoFrame.label) : tr("Off"))
             if vm.flashAvailable {
                 Button(action: vm.toggleFlash) {
                     Image(systemName: vm.settings.flash == .on ? "bolt.fill" : "bolt.slash")
                         .foregroundStyle(vm.settings.flash == .on ? Color.cameraAccent : .white)
                 }
-                .accessibilityLabel(vm.settings.flash == .on ? "Flash on" : "Flash off")
+                .accessibilityLabel(vm.settings.flash == .on ? tr("Flash on") : tr("Flash off"))
             }
             }
             HelpButton(Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "RawBoy Camera",
-                       sections: cameraHelp, isPresented: $showHelp)
-            Button { showSettings = true } label: { Image(systemName: "gearshape") }.accessibilityLabel("Settings")
+                       sections: cameraHelp.map { HelpSection(tr($0.title), $0.items.map { HelpItem(tr($0.how), tr($0.text)) }) }, isPresented: $showHelp)
+            Button { showSettings = true } label: { Image(systemName: "gearshape") }.accessibilityLabel(tr("Settings"))
         }
         .font(.title3)
         .frame(minWidth: 32, minHeight: 44)
@@ -313,11 +313,11 @@ struct CameraScreen: View {
                 }
                 switch vm.status {
                 case .needsPermission:
-                    Button("Allow camera") { vm.openSettingsApp() }.buttonStyle(.borderedProminent)
+                    Button(tr("Allow camera")) { vm.openSettingsApp() }.buttonStyle(.borderedProminent)
                 case .opening:
                     ProgressView()
                 case .failed:
-                    Text("Camera unavailable").foregroundStyle(.red)
+                    Text(tr("Camera unavailable")).foregroundStyle(.red)
                 case .ready:
                     EmptyView()
                 }
@@ -336,7 +336,7 @@ struct CameraScreen: View {
                 }
                 if vm.focusPoint != nil {
                     Button { vm.releaseFocus() } label: {
-                        Text(vm.tracking ? "TRACKING  ✕" : "AF LOCK  ✕")
+                        Text(vm.tracking ? tr("TRACKING  ✕") : tr("AF LOCK  ✕"))
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.black)
                             .padding(.horizontal, 16)
@@ -351,7 +351,7 @@ struct CameraScreen: View {
                 }
                 if !stockTrayOpen {
                     Button { vm.setExposureLock(!vm.exposureLocked) } label: {
-                        Text(vm.exposureLocked ? "AE/WB LOCK  ✕" : "AE/WB LOCK")
+                        Text(vm.exposureLocked ? tr("AE/WB LOCK  ✕") : tr("AE/WB LOCK"))
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(vm.exposureLocked ? Color.black : .white)
                             .padding(.horizontal, 12)
@@ -364,10 +364,10 @@ struct CameraScreen: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
                     .padding(.leading, 12)
                     .padding(.bottom, vm.lenses.count > 1 ? 56 : 8)
-                    .accessibilityLabel(vm.exposureLocked ? "Unlock exposure and white balance" : "Lock exposure and white balance")
+                    .accessibilityLabel(vm.exposureLocked ? tr("Unlock exposure and white balance") : tr("Lock exposure and white balance"))
                 }
                 if vm.compare {
-                    OverlayLabel("Without look").frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    OverlayLabel(tr("Without look")).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 }
                 // Top right: the histogram (Settings), the next photo's shutter speed and ISO (Settings), then the raw
                 // format when it isn't the chosen one.
@@ -384,7 +384,7 @@ struct CameraScreen: View {
                             .padding(.vertical, 4)
                             .background(Color.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 6))
                             .allowsHitTesting(false)
-                            .accessibilityLabel("Next photo: \(Self.formatShutter(e.exposureNs)) seconds, ISO \(e.iso)")
+                            .accessibilityLabel(tr("Next photo: %s seconds, ISO %s", Self.formatShutter(e.exposureNs), e.iso))
                     }
                     if vm.recording != vm.settings.rawFormat {
                         Text(vm.recording == .proRaw ? "ProRAW" : "RAW")
@@ -455,7 +455,7 @@ struct CameraScreen: View {
             if let shot = vm.lastShot {
                 Image(uiImage: shot).resizable().scaledToFill()
                     .frame(width: 56, height: 56).clipShape(RoundedRectangle(cornerRadius: 8))
-                    .accessibilityLabel("Gallery")
+                    .accessibilityLabel(tr("Gallery"))
                     .onTapGesture {
                         vm.gallery.refresh()
                         showGallery = true
@@ -490,7 +490,7 @@ struct CameraScreen: View {
         }
         .disabled(!ready)
         .scaleEffect(shutterScale)
-        .accessibilityLabel(vm.videoMode ? (vm.recordingSeconds != nil ? "Stop recording" : "Record") : "Shutter")
+        .accessibilityLabel(vm.videoMode ? (vm.recordingSeconds != nil ? tr("Stop recording") : tr("Record")) : tr("Shutter"))
     }
 
     /** PHOTO / VIDEO pill by the shutter (as Android's): the active side is filled. Not while recording. */
@@ -511,14 +511,14 @@ struct CameraScreen: View {
     private func modeItem(_ title: String, video: Bool) -> some View {
         let active = vm.videoMode == video
         return Button { vm.setVideoMode(video) } label: {
-            Text(title).font(.caption.weight(.semibold))
+            Text(tr(title)).font(.caption.weight(.semibold))
                 .foregroundStyle(active ? Color.black : .white.opacity(0.8))
                 .padding(.horizontal, 12).padding(.vertical, 6)
                 .background(Capsule().fill(active ? Color.cameraAccent : .clear))
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(title.capitalized)
+        .accessibilityLabel(tr(title.capitalized))
         .accessibilityAddTraits(active ? .isSelected : [])
     }
 
@@ -548,7 +548,7 @@ struct CameraScreen: View {
                         .background(RoundedRectangle(cornerRadius: 14).fill(Color(white: 0.16)))
                 }
                 .disabled(vm.status == .opening || vm.recordingSeconds != nil)
-                .accessibilityLabel(vm.settings.front ? "Back camera" : "Selfie camera")
+                .accessibilityLabel(vm.settings.front ? tr("Back camera") : tr("Selfie camera"))
             } else {
                 Color.clear
             }
@@ -591,13 +591,13 @@ struct CameraScreen: View {
             lookPicker
             HStack(spacing: 8) {
                 VStack(spacing: 12) {
-                    AdjustChip(letter: "E", name: "Exposure", value: Self.formatExposure(s.exposureEv), selected: adjust == .exposure,
+                    AdjustChip(letter: "E", name: tr("Exposure"), value: Self.formatExposure(s.exposureEv), selected: adjust == .exposure,
                                onSelect: { adjust = .exposure }, onReset: { vm.setExposure(0) })
                     if s.monoMode {
-                        AdjustChip(letter: "F", name: "Filter", value: s.filter.label, selected: adjust == .warmth,
+                        AdjustChip(letter: "F", name: tr("Filter"), value: tr(s.filter.label), selected: adjust == .warmth,
                                    onSelect: { adjust = .warmth }, onReset: { vm.setFilter(.off) })
                     } else {
-                        AdjustChip(letter: "W", name: "Warmth", value: Self.signed(s.warmth), selected: adjust == .warmth,
+                        AdjustChip(letter: "W", name: tr("Warmth"), value: Self.signed(s.warmth), selected: adjust == .warmth,
                                    onSelect: { adjust = .warmth }, onReset: { vm.setWarmth(0) })
                     }
                 }
@@ -607,11 +607,11 @@ struct CameraScreen: View {
                 } else {
                     switch adjust {
                     case .exposure:
-                        VerticalSlider(label: "Exposure", value: s.exposureEv * Self.exposureThirds,
+                        VerticalSlider(label: tr("Exposure"), value: s.exposureEv * Self.exposureThirds,
                                        range: -Self.exposureRangeThirds...Self.exposureRangeThirds, defaultValue: 0,
                                        onChange: { vm.setExposure($0 / Self.exposureThirds) })
                     case .warmth:
-                        VerticalSlider(label: "Warmth", value: s.warmth, range: -100...100, defaultValue: 0, onChange: vm.setWarmth)
+                        VerticalSlider(label: tr("Warmth"), value: s.warmth, range: -100...100, defaultValue: 0, onChange: vm.setWarmth)
                     }
                 }
             }
@@ -668,19 +668,19 @@ private struct QrBar: View {
                 HStack(spacing: 8) {
                     Image(systemName: "qrcode").font(.subheadline)
                     Text(code.label).font(.subheadline).lineLimit(1).truncationMode(.tail)
-                    Text(code.verb).font(.subheadline.weight(.semibold)).foregroundStyle(Color.accentColor)
+                    Text(tr(code.verb)).font(.subheadline.weight(.semibold)).foregroundStyle(Color.accentColor)
                 }
                 .padding(.leading, 14)
                 .padding(.vertical, 10)
                 .contentShape(Rectangle())
             }
-            .accessibilityLabel("QR code: \(code.label), \(code.verb)")
+            .accessibilityLabel(tr("QR code: %s, %s", code.label, tr(code.verb)))
             Button(action: onDismiss) {
                 Text("✕").font(.subheadline).foregroundStyle(.white.opacity(0.7))
                     .frame(width: 44, height: 40)
                     .contentShape(Rectangle())
             }
-            .accessibilityLabel("Hide QR code")
+            .accessibilityLabel(tr("Hide QR code"))
         }
         // Plain: Button Shapes would draw a capsule behind each half.
         .buttonStyle(.plain)
@@ -759,13 +759,13 @@ private struct MonoToggle: View {
 
     var body: some View {
         Button { onChange(!on) } label: {
-            Text("B&W").font(.caption.weight(.semibold))
+            Text(tr("B&W")).font(.caption.weight(.semibold))
                 .foregroundStyle(on ? Color.black : Color.white)
                 .frame(width: 36, height: 36)
                 .background(RoundedRectangle(cornerRadius: 10).fill(on ? Color.white : Color(white: 0.16)))
         }
-        .accessibilityLabel("Black and white")
-        .accessibilityValue(on ? "On" : "Off")
+        .accessibilityLabel(tr("Black and white"))
+        .accessibilityValue(on ? tr("On") : tr("Off"))
     }
 }
 
@@ -786,8 +786,8 @@ private struct FilmToggle: View {
                 .background(RoundedRectangle(cornerRadius: 10).fill(on ? Color.white : Color(white: 0.16)))
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Film stocks")
-        .accessibilityValue(on ? "On" : "Off")
+        .accessibilityLabel(tr("Film stocks"))
+        .accessibilityValue(on ? tr("On") : tr("Off"))
     }
 }
 
@@ -810,9 +810,9 @@ private struct FilterRow: View {
         // A menu like the Look picker above it: the chips ran off the edge on phones. Turned sideways, FilterColumn
         // shows them all.
         HStack(spacing: 8) {
-            Text("Filter").font(.subheadline).frame(width: 88, alignment: .leading)
-            Picker("Filter", selection: Binding(get: { selected }, set: { onSelect($0) })) {
-                ForEach(BwFilter.allCases, id: \.self) { Text($0.label).tag($0) }
+            Text(tr("Filter")).font(.subheadline).frame(width: 88, alignment: .leading)
+            Picker(tr("Filter"), selection: Binding(get: { selected }, set: { onSelect($0) })) {
+                ForEach(BwFilter.allCases, id: \.self) { Text(tr($0.label)).tag($0) }
             }
             .pickerStyle(.menu)
             .tint(Color.cameraAccent)
@@ -838,7 +838,7 @@ private struct LookPicker: View {
     var body: some View {
         HStack(spacing: 8) {
             if film == nil && mono == nil {
-                Text("Look").font(.subheadline).frame(width: 88, alignment: .leading)
+                Text(tr("Look")).font(.subheadline).frame(width: 88, alignment: .leading)
             } else {
                 HStack(spacing: 8) {
                     if let film { FilmToggle(on: film, onChange: onFilm) }
@@ -872,7 +872,7 @@ private struct LookPicker: View {
             }
             .buttonStyle(.plain)
             .disabled(!enabled)
-            .accessibilityLabel("Film stock")
+            .accessibilityLabel(tr("Film stock"))
             .accessibilityValue(selectedName)
             .accessibilityAdjustableAction { direction in
                 switch direction {
@@ -892,7 +892,7 @@ private struct StockSwitchHud: View {
 
     var body: some View {
         VStack(spacing: 2) {
-            Text(Looks.categoryLabel(look).uppercased())
+            Text(tr(Looks.categoryLabel(look)).uppercased())
                 .font(.caption2.weight(.semibold))
                 .tracking(0.6)
                 .foregroundStyle(Color.cameraAccent)
@@ -902,7 +902,7 @@ private struct StockSwitchHud: View {
                 .foregroundStyle(.white)
                 .lineLimit(1)
             if let note = look.note {
-                Text(note)
+                Text(tr(note))
                     .font(.caption)
                     .foregroundStyle(Color.white.opacity(0.72))
                     .lineLimit(1)
@@ -945,21 +945,21 @@ private struct StockTray: View {
                 if !filterableSections.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 6) {
-                            categoryChip(label: "All", isSelected: activeCategory == nil) { activeCategory = nil }
+                            categoryChip(label: tr("All"), isSelected: activeCategory == nil) { activeCategory = nil }
                             ForEach(filterableSections) { sec in
-                                categoryChip(label: sec.shortLabel, isSelected: activeCategory == sec.id) {
+                                categoryChip(label: tr(sec.shortLabel), isSelected: activeCategory == sec.id) {
                                     activeCategory = sec.id
                                 }
                             }
                         }
                     }
                 } else {
-                    Text(Looks.categoryLabel(selected))
+                    Text(tr(Looks.categoryLabel(selected)))
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(Color.cameraAccent)
                     Spacer()
                 }
-                Button("Done", action: onClose)
+                Button(tr("Done"), action: onClose)
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(Color.white.opacity(0.85))
                     .buttonStyle(.plain)
@@ -1004,12 +1004,12 @@ private struct StockTray: View {
             }
 
             HStack(spacing: 4) {
-                Text(Looks.categoryLabel(selected))
+                Text(tr(Looks.categoryLabel(selected)))
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(Color.cameraAccent)
                     .lineLimit(1)
                 if let note = selected.note {
-                    Text("· \(note)")
+                    Text("· " + tr(note))
                         .font(.caption2)
                         .foregroundStyle(Color(white: 0.62))
                         .lineLimit(1)
@@ -1053,15 +1053,15 @@ private struct SettingsSheet: View {
     private func row(_ title: String, _ hint: String?, _ isOn: Binding<Bool>) -> some View {
         Toggle(isOn: isOn) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                if let hint { Text(hint).font(.caption).foregroundStyle(.secondary) }
+                Text(tr(title))
+                if let hint { Text(tr(hint)).font(.caption).foregroundStyle(.secondary) }
             }
         }
     }
 
     private func slider(_ title: String, value: Double, range: ClosedRange<Double>, set: @escaping (Double) -> Void) -> some View {
         HStack {
-            Text(title)
+            Text(tr(title))
             Slider(value: Binding(get: { value }, set: { set($0.rounded()) }), in: range, step: 1)
             Text("\(Int(value))").foregroundStyle(Color.cameraAccent).monospacedDigit().frame(width: 36, alignment: .trailing)
         }
@@ -1070,7 +1070,12 @@ private struct SettingsSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("Photo") {
+                Section(tr("Language")) {
+                    Picker(tr("Interface language"), selection: Binding(get: { vm.settings.language }, set: vm.setLanguage)) {
+                        ForEach(AppLanguage.allCases, id: \.self) { Text($0.label).tag($0) }
+                    }
+                }
+                Section(tr("Photo")) {
                     row("Save as HEIC", vm.settings.saveHeic ? "About half a JPEG's size, 8-bit" : "JPEG (jpegli, 16-bit, 4:4:4)",
                         Binding(get: { vm.settings.saveHeic }, set: vm.setSaveHeic))
                     slider(vm.settings.saveHeic ? "HEIC quality" : "JPEG quality", value: Double(vm.settings.jpegQuality),
@@ -1078,7 +1083,7 @@ private struct SettingsSheet: View {
                         vm.setJpegQuality(Int($0))
                     }
                     slider("Look strength", value: Double(vm.settings.strength), range: 0...100) { vm.setStrength(Float($0)) }
-                    row("Smaller photos", "\(CameraSettings.smallLongSide) px long side; off saves full size",
+                    row("Smaller photos", tr("%s px long side; off saves full size", CameraSettings.smallLongSide),
                         Binding(get: { vm.settings.smallExport }, set: vm.setSmallExport))
                     row("Cameras without RAW",
                         vm.settings.nonRawLenses ? "Shown; photos from them are lower quality" : "Hidden; only cameras with RAW are listed",
@@ -1093,27 +1098,27 @@ private struct SettingsSheet: View {
                     if vm.settings.keepDng {
                         row("Also save JPEG", "Save a developed JPEG alongside each DNG",
                             Binding(get: { vm.settings.rawWithJpeg }, set: vm.setRawWithJpeg))
-                        Picker("Embedded preview", selection: Binding(get: { vm.settings.rawPreview }, set: vm.setRawPreview)) {
-                            Text("3000 px (Q85)").tag(RawPreview.p3000)
-                            Text("12 MP (Q85)").tag(RawPreview.mp12)
-                            Text("Pure RAW (off)").tag(RawPreview.none)
+                        Picker(tr("Embedded preview"), selection: Binding(get: { vm.settings.rawPreview }, set: vm.setRawPreview)) {
+                            Text(tr("3000 px (Q85)")).tag(RawPreview.p3000)
+                            Text(tr("12 MP (Q85)")).tag(RawPreview.mp12)
+                            Text(tr("Pure RAW (off)")).tag(RawPreview.none)
                         }
                     }
-                    Picker("Raw format", selection: Binding(get: { vm.settings.rawFormat }, set: vm.setRawFormat)) {
-                        Text("ProRAW: cleaner in low light").tag(RawFormat.proRaw)
-                        Text("RAW: single exposure").tag(RawFormat.bayer)
+                    Picker(tr("Raw format"), selection: Binding(get: { vm.settings.rawFormat }, set: vm.setRawFormat)) {
+                        Text(tr("ProRAW: cleaner in low light")).tag(RawFormat.proRaw)
+                        Text(tr("RAW: single exposure")).tag(RawFormat.bayer)
                     }
                     NavigationLink {
                         FramesSettingsView(vm: vm)
                     } label: {
                         HStack {
-                            Text("Frames")
+                            Text(tr("Frames"))
                             Spacer()
-                            Text(vm.settings.photoFrame.label).foregroundStyle(.secondary)
+                            Text(tr(vm.settings.photoFrame.label)).foregroundStyle(.secondary)
                         }
                     }
                 }
-                Section("Capture") {
+                Section(tr("Capture")) {
                     // Where the law requires the click, iOS plays it anyway: shown on and locked.
                     row("Shutter sound", vm.shutterSoundRequired ? "Required on this iPhone" : nil,
                         Binding(get: { vm.settings.shutterSound || vm.shutterSoundRequired }, set: vm.setShutterSound))
@@ -1128,10 +1133,10 @@ private struct SettingsSheet: View {
                     row("Random light leak", "Adds a random film light leak to saved photos",
                         Binding(get: { vm.settings.randomLightLeak }, set: vm.setRandomLightLeak))
                     if vm.settings.randomLightLeak {
-                        Picker("Frequency", selection: Binding(get: { vm.settings.randomLightLeakRate }, set: vm.setRandomLightLeakRate)) {
+                        Picker(tr("Frequency"), selection: Binding(get: { vm.settings.randomLightLeakRate }, set: vm.setRandomLightLeakRate)) {
                             ForEach(CameraSettings.lightLeakRates, id: \.self) { rate in
-                                Text(rate == CameraSettings.lightLeakSequenceSize ? "Every shot"
-                                     : "\(rate) of every \(CameraSettings.lightLeakSequenceSize) shots").tag(rate)
+                                Text(rate == CameraSettings.lightLeakSequenceSize ? tr("Every shot")
+                                     : tr("%s of every %s shots", rate, CameraSettings.lightLeakSequenceSize)).tag(rate)
                             }
                         }
                         row("Short-side sprockets", "Also on the short edges; off keeps them on the long edges",
@@ -1140,70 +1145,70 @@ private struct SettingsSheet: View {
                     row("QR codes", "Tap to open a link or copy the text or Wi-Fi password",
                         Binding(get: { vm.settings.scanQr }, set: vm.setScanQr))
                 }
-                Section("Video") {
-                    Picker("Frame rate", selection: Binding(get: { vm.settings.videoFrameRate }, set: vm.setVideoFrameRate)) {
+                Section(tr("Video")) {
+                    Picker(tr("Frame rate"), selection: Binding(get: { vm.settings.videoFrameRate }, set: vm.setVideoFrameRate)) {
                         ForEach(VideoFrameRate.allCases, id: \.self) { rate in
-                            Text(rate.label).tag(rate)
+                            Text(tr(rate.label)).tag(rate)
                         }
                     }
-                    Picker("Video quality", selection: Binding(get: { vm.settings.videoQuality }, set: vm.setVideoQuality)) {
+                    Picker(tr("Video quality"), selection: Binding(get: { vm.settings.videoQuality }, set: vm.setVideoQuality)) {
                         ForEach(VideoQuality.allCases, id: \.self) { q in
-                            Text("\(q.label) · \(q.bitrate / 1_000_000) Mbit/s").tag(q)
+                            Text("\(tr(q.label)) · \(q.bitrate / 1_000_000) " + tr("Mbit/s")).tag(q)
                         }
                     }
                     row("Video stabilization", "The camera's own: crops the picture a little, only in video mode",
                         Binding(get: { vm.settings.videoStabilization }, set: vm.setVideoStabilization))
                     #if DEBUG
-                    Picker("Capture tier (Debug)", selection: Binding(get: { vm.settings.videoTierPreference }, set: vm.setVideoTierPreference)) {
+                    Picker(tr("Capture tier (Debug)"), selection: Binding(get: { vm.settings.videoTierPreference }, set: vm.setVideoTierPreference)) {
                         ForEach(VideoTierPreference.allCases, id: \.self) { pref in
-                            Text(pref.label).tag(pref)
+                            Text(tr(pref.label)).tag(pref)
                         }
                     }
                     if !vm.activeVideoSummary.isEmpty {
-                        Text("Active: \(vm.activeVideoSummary)")
+                        Text(tr("Active: %s", vm.activeVideoSummary))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
                     #endif
                 }
-                Section("Viewfinder") {
+                Section(tr("Viewfinder")) {
                     row("Grid", nil, Binding(get: { vm.settings.showGrid }, set: vm.setShowGrid))
                     row("Level", nil, Binding(get: { vm.settings.showLevel }, set: vm.setShowLevel))
                     row("Histogram", nil, Binding(get: { vm.settings.showHistogram }, set: vm.setShowHistogram))
                     row("Shutter speed and ISO", "What the next photo will be shot at",
                         Binding(get: { vm.settings.showExposureInfo }, set: vm.setShowExposureInfo))
                 }
-                Section("Opening the camera") {
+                Section(tr("Opening the camera")) {
                     row("Remember camera & settings", "Off: each start uses W, Yellow Portrait 400, default sliders",
                         Binding(get: { vm.settings.rememberLast }, set: vm.setRememberLast))
                 }
                 Section {
-                    Button("Reset settings to defaults", role: .destructive) { confirmReset = true }
+                    Button(tr("Reset settings to defaults"), role: .destructive) { confirmReset = true }
                 }
                 tuningSection
                 Section {
                     ForEach(Edition.credits, id: \.self) { line in
-                        Text(line).font(.caption).foregroundStyle(.secondary)
+                        Text(tr(line)).font(.caption).foregroundStyle(.secondary)
                     }
-                    NavigationLink("Open-source licences") { LicensesView() }
+                    NavigationLink(tr("Open-source licences")) { LicensesView() }
                 }
             }
-            .navigationTitle("Settings")
+            .navigationTitle(tr("Settings"))
             .navigationBarTitleDisplayMode(.inline)
             .sheet(item: $sharedFile) { ActivityView(items: [$0.url]) }
-            .confirmationDialog("Reset settings to defaults?", isPresented: $confirmReset, titleVisibility: .visible) {
-                Button("Reset", role: .destructive) { vm.resetSettings() }
-                Button("Cancel", role: .cancel) {}
+            .confirmationDialog(tr("Reset settings to defaults?"), isPresented: $confirmReset, titleVisibility: .visible) {
+                Button(tr("Reset"), role: .destructive) { vm.resetSettings() }
+                Button(tr("Cancel"), role: .cancel) {}
             } message: {
-                Text("Photo, capture, viewfinder and look settings return to their defaults. Learned camera calibration is kept.")
+                Text(tr("Photo, capture, viewfinder and look settings return to their defaults. Learned camera calibration is kept."))
             }
-            .alert("Show cameras without RAW?", isPresented: $confirmNonRaw) {
-                Button("Show them") { vm.setNonRawLenses(true) }
-                Button("Cancel", role: .cancel) {}
+            .alert(tr("Show cameras without RAW?"), isPresented: $confirmNonRaw) {
+                Button(tr("Show them")) { vm.setNonRawLenses(true) }
+                Button(tr("Cancel"), role: .cancel) {}
             } message: {
-                Text("Some cameras (often the ultra-wide or the selfie camera) give no RAW, only the phone's processed JPEG. "
+                Text(tr("Some cameras (often the ultra-wide or the selfie camera) give no RAW, only the phone's processed JPEG. "
                     + "RawBoy develops that JPEG instead: lower quality than RAW, with less room in highlights and shadows, "
-                    + "and the phone's noise reduction and sharpening already baked in. No DNG is kept for them.")
+                    + "and the phone's noise reduction and sharpening already baked in. No DNG is kept for them."))
             }
         }
         .presentationDetents([.medium, .large])
@@ -1218,10 +1223,10 @@ extension SettingsSheet {
     @ViewBuilder var tuningSection: some View {
         Section {
             if vm.tuning.remaining > 0 {
-                Text("Collecting tuning data: \(vm.tuning.remaining) more shots.")
-                Button("Stop collecting") { vm.stopTuning() }
+                Text(tr("Collecting tuning data: %s more shots.", vm.tuning.remaining))
+                Button(tr("Stop collecting")) { vm.stopTuning() }
             } else {
-                Button("Collect tuning data") { vm.startTuning() }
+                Button(tr("Collect tuning data")) { vm.startTuning() }
             }
             if vm.tuning.shots > 0 {
                 Button {
@@ -1233,20 +1238,21 @@ extension SettingsSheet {
                     }
                 } label: {
                     HStack {
-                        Text("Share tuning data (\(vm.tuning.shots))")
+                        Text(tr("Share tuning data (%s)", vm.tuning.shots))
                         if preparingShare { Spacer(); ProgressView() }
                     }
                 }
                 .disabled(preparingShare)
-                Button("Delete tuning data", role: .destructive) { vm.clearTuning() }
+                Button(tr("Delete tuning data"), role: .destructive) { vm.clearTuning() }
             }
         } header: {
-            Text("Tuning")
+            Text(tr("Tuning"))
         } footer: {
-            Text("This iPhone: \(DeviceReport.modelIdentifier). Collect tuning data keeps a small copy of the viewfinder and of "
-                 + "the photo for the next \(TuningData.shotCount) shots, with the camera's log and timings. Take a few "
-                 + "ordinary scenes on each lens, two with a finger over the lens and two of a plain, evenly lit wall. "
-                 + "Share tuning data sends them with a report on the phone's cameras as one file; it goes only where you send it.")
+            Text(tr("This iPhone: %s. Collect tuning data keeps a small copy of the viewfinder and of "
+                    + "the photo for the next %s shots, with the camera's log and timings. Take a few "
+                    + "ordinary scenes on each lens, two with a finger over the lens and two of a plain, evenly lit wall. "
+                    + "Share tuning data sends them with a report on the phone's cameras as one file; it goes only where you send it.",
+                    DeviceReport.modelIdentifier, TuningData.shotCount))
         }
     }
 }
@@ -1274,86 +1280,86 @@ private struct FramesSettingsView: View {
     var body: some View {
         Form {
             Section {
-                Picker("Frame", selection: Binding(get: { vm.settings.photoFrame }, set: vm.setPhotoFrame)) {
+                Picker(tr("Frame"), selection: Binding(get: { vm.settings.photoFrame }, set: vm.setPhotoFrame)) {
                     ForEach(PhotoFrame.allCases, id: \.self) { frame in
-                        Text(frame.label).tag(frame)
+                        Text(tr(frame.label)).tag(frame)
                     }
                 }
                 .pickerStyle(.inline)
             } footer: {
                 switch vm.settings.photoFrame {
                 case .none:
-                    Text("Choose either a film frame or a date stamp.")
+                    Text(tr("Choose either a film frame or a date stamp."))
                 case .dateStamp:
-                    Text("Imprints today's date in the bottom-right corner.")
+                    Text(tr("Imprints today's date in the bottom-right corner."))
                 case .pentax645:
-                    Text("Adds a black film rebate with today's frame #, mode (FILM / LOOK / BW), shutter speed, aperture, EV, metering, and focal length.")
+                    Text(tr("Adds a black film rebate with today's frame #, mode (FILM / LOOK / BW), shutter speed, aperture, EV, metering, and focal length."))
                 case .contax645:
-                    Text("Adds a black film rebate with shoot info along the top edge and the frame number below.")
+                    Text(tr("Adds a black film rebate with shoot info along the top edge and the frame number below."))
                 }
             }
             if vm.settings.photoFrame == .dateStamp {
                 Section {
-                    Picker("Style", selection: Binding(get: { vm.settings.dateStampStyle }, set: vm.setDateStampStyle)) {
+                    Picker(tr("Style"), selection: Binding(get: { vm.settings.dateStampStyle }, set: vm.setDateStampStyle)) {
                         ForEach(DateStampStyle.allCases, id: \.self) { style in
-                            Text(style.label).tag(style)
+                            Text(tr(style.label)).tag(style)
                         }
                     }
-                    Picker("Date format", selection: Binding(
+                    Picker(tr("Date format"), selection: Binding(
                         get: { vm.settings.dateStampFormat == .mmmYy ? .dmy : vm.settings.dateStampFormat },
                         set: vm.setDateStampFormat
                     )) {
                         ForEach([DateStampFormat.dmy, .ymd, .mdy], id: \.self) { fmt in
-                            Text(fmt.label).tag(fmt)
+                            Text(tr(fmt.label)).tag(fmt)
                         }
                     }
                 }
             }
             if vm.settings.photoFrame == .pentax645 || vm.settings.photoFrame == .contax645 {
                 Section {
-                    Picker("Colour", selection: Binding(get: { vm.settings.frameColor }, set: vm.setFrameColor)) {
+                    Picker(tr("Colour"), selection: Binding(get: { vm.settings.frameColor }, set: vm.setFrameColor)) {
                         ForEach(FilmFrameColor.allCases, id: \.self) { color in
-                            Text(color.label).tag(color)
+                            Text(tr(color.label)).tag(color)
                         }
                     }
                     Toggle(isOn: Binding(get: { vm.settings.frameColorAuto }, set: vm.setFrameColorAuto)) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("Auto colour")
-                            Text("Colour each photo's imprint from its main colour; Colour above is the fallback").font(.caption).foregroundStyle(.secondary)
+                            Text(tr("Auto colour"))
+                            Text(tr("Colour each photo's imprint from its main colour; Colour above is the fallback")).font(.caption).foregroundStyle(.secondary)
                         }
                     }
                     if vm.settings.frameColorAuto {
-                        Picker("Auto colour is", selection: Binding(get: { vm.settings.frameColorMatch }, set: vm.setFrameColorMatch)) {
-                            Text("Complementary").tag(false)
-                            Text("Matching").tag(true)
+                        Picker(tr("Auto colour is"), selection: Binding(get: { vm.settings.frameColorMatch }, set: vm.setFrameColorMatch)) {
+                            Text(tr("Complementary")).tag(false)
+                            Text(tr("Matching")).tag(true)
                         }
                         .pickerStyle(.segmented)
                     }
                     Toggle(isOn: Binding(get: { vm.settings.pentax645Flip }, set: vm.setPentax645Flip)) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("Flip info upside down")
-                            Text("Rotate shoot info 180° like on real film").font(.caption).foregroundStyle(.secondary)
+                            Text(tr("Flip info upside down"))
+                            Text(tr("Rotate shoot info 180° like on real film")).font(.caption).foregroundStyle(.secondary)
                         }
                     }
                     .tint(Color.cameraAccent)
                     if vm.settings.pentax645Fields.contains(.date) {
-                        Picker("Date format", selection: Binding(get: { vm.settings.dateStampFormat }, set: vm.setDateStampFormat)) {
+                        Picker(tr("Date format"), selection: Binding(get: { vm.settings.dateStampFormat }, set: vm.setDateStampFormat)) {
                             ForEach(DateStampFormat.allCases, id: \.self) { fmt in
-                                Text(fmt.label).tag(fmt)
+                                Text(tr(fmt.label)).tag(fmt)
                             }
                         }
                     }
                     if vm.settings.pentax645Fields.contains(.time) {
-                        Picker("Time format", selection: Binding(get: { vm.settings.timeStampFormat }, set: vm.setTimeStampFormat)) {
+                        Picker(tr("Time format"), selection: Binding(get: { vm.settings.timeStampFormat }, set: vm.setTimeStampFormat)) {
                             ForEach(TimeStampFormat.allCases, id: \.self) { fmt in
-                                Text(fmt.label).tag(fmt)
+                                Text(tr(fmt.label)).tag(fmt)
                             }
                         }
                     }
                 }
-                Section("Shoot info (drag to reorder)") {
+                Section(tr("Shoot info (drag to reorder)")) {
                     ForEach(vm.settings.pentax645Order, id: \.self) { field in
-                        Toggle(field.label, isOn: Binding(
+                        Toggle(tr(field.label), isOn: Binding(
                             get: { vm.settings.pentax645Fields.contains(field) },
                             set: { vm.setPentax645Field(field, $0) }
                         ))
@@ -1366,7 +1372,7 @@ private struct FramesSettingsView: View {
                 .environment(\.editMode, .constant(.active))
             }
         }
-        .navigationTitle("Frames")
+        .navigationTitle(tr("Frames"))
         .navigationBarTitleDisplayMode(.inline)
     }
 }
@@ -1422,7 +1428,7 @@ private struct AdjustChip: View {
         .accessibilityValue(value)
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
         .accessibilityAction { onSelect() }
-        .accessibilityAction(named: "Reset") {
+        .accessibilityAction(named: tr("Reset")) {
             onSelect()
             onReset()
         }
@@ -1441,7 +1447,7 @@ private struct FilterColumn: View {
                 Button { onSelect(f) } label: {
                     HStack(spacing: 4) {
                         if let c = FilterRow.dot(f) { Circle().fill(c).frame(width: 8, height: 8) }
-                        Text(f.label).font(.footnote)
+                        Text(tr(f.label)).font(.footnote)
                         Spacer(minLength: 0)
                     }
                     .padding(.horizontal, 10)
@@ -1512,7 +1518,7 @@ private struct VerticalSlider: View {
         .accessibilityElement()
         .accessibilityLabel(label)
         .accessibilityValue("\(Int(value.rounded()))")
-        .accessibilityAction(named: "Reset") { onChange(defaultValue) }
+        .accessibilityAction(named: tr("Reset")) { onChange(defaultValue) }
         .accessibilityAdjustableAction { direction in
             let step: Float = direction == .increment ? 5 : -5
             onChange(min(max(value + step, range.lowerBound), range.upperBound))

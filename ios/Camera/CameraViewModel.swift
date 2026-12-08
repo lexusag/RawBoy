@@ -200,6 +200,7 @@ final class CameraViewModel: ObservableObject {
     private static let grainSizeScale: Float = 0.5
 
     init() {
+        Strings.choose(settings.language)
         UIDevice.current.beginGeneratingDeviceOrientationNotifications()
         seedOrientationFromSystem()
         controller.onFrame = { [renderer, subject] buffer, time in
@@ -252,7 +253,7 @@ final class CameraViewModel: ObservableObject {
         // Location access taken away in the Settings app: geotagging can't work, so it shows as off.
         if settings.geotag && !location.authorized && !location.undetermined {
             change { $0.geotag = false }
-            message = "Geotagging turned off: no location access"
+            message = tr("Geotagging turned off: no location access")
         }
         updateLocation()
         switch AVCaptureDevice.authorizationStatus(for: .video) {
@@ -323,7 +324,7 @@ final class CameraViewModel: ObservableObject {
                     // Once per lens switch, not again on every return to the app.
                     if notedJpegLens != lens.deviceId {
                         notedJpegLens = lens.deviceId
-                        message = "\(lens.label) has no RAW: photos are developed from the phone's JPEG, lower quality than RAW"
+                        message = tr("%s has no RAW: photos are developed from the phone's JPEG, lower quality than RAW", lens.label)
                     }
                 } else {
                     notedJpegLens = nil
@@ -389,7 +390,7 @@ final class CameraViewModel: ObservableObject {
                 startIfReady()
             } catch {
                 Self.log.error("camera start: \(error.localizedDescription, privacy: .public)")
-                message = "Camera: \(error.localizedDescription)"
+                message = tr("Camera: %s", error.localizedDescription)
                 status = .failed
                 startTask = nil
             }
@@ -453,7 +454,7 @@ final class CameraViewModel: ObservableObject {
             }
         case .lost:
             releaseFocus()
-            message = "Subject lost: autofocus"
+            message = tr("Subject lost: autofocus")
         }
     }
 
@@ -920,6 +921,7 @@ final class CameraViewModel: ObservableObject {
     func setRememberLast(_ on: Bool) { change { $0.rememberLast = on } }
     func setShutterSound(_ on: Bool) { change { $0.shutterSound = on } }
     func setShowGrid(_ on: Bool) { change { $0.showGrid = on } }
+    func setLanguage(_ language: AppLanguage) { change { $0.language = language } }
     func setShowLevel(_ on: Bool) {
         change { $0.showLevel = on }
         if !on { clearTilt() }
@@ -1111,7 +1113,7 @@ final class CameraViewModel: ObservableObject {
             if granted {
                 change { $0.geotag = true }
             } else {
-                message = "No location access: allow it for RawBoy Camera in the Settings app"
+                message = tr("No location access: allow it for RawBoy Camera in the Settings app")
             }
             updateLocation()
         }
@@ -1219,24 +1221,24 @@ final class CameraViewModel: ObservableObject {
             open(Self.appURL(uri, body: body), orCopy: text)
         case let .wifi(_, ssid, password, _, _):
             UIPasteboard.general.string = password ?? ssid
-            message = password != nil ? "Password copied: choose \(ssid) in Settings › Wi-Fi" : "Choose \(ssid) in Settings › Wi-Fi"
+            message = password != nil ? tr("Password copied: choose %s in Settings › Wi-Fi", ssid) : tr("Choose %s in Settings › Wi-Fi", ssid)
         case let .text(text):
             UIPasteboard.general.string = text
-            message = "Copied"
+            message = tr("Copied")
         }
     }
 
     private func open(_ url: URL?, orCopy text: String) {
         guard let url else {
             UIPasteboard.general.string = text
-            message = "Copied"
+            message = tr("Copied")
             return
         }
         UIApplication.shared.open(url) { [weak self] opened in
             guard !opened else { return }
             Task { @MainActor in
                 UIPasteboard.general.string = text
-                self?.message = "No app opens it: copied"
+                self?.message = tr("No app opens it: copied")
             }
         }
     }
@@ -1277,6 +1279,7 @@ final class CameraViewModel: ObservableObject {
             controller.setVideoExposure(s.exposureEv)
         }
         settings = s
+        Strings.choose(s.language)
         // A slider drag changes settings every frame: save once it rests.
         saveTask?.cancel()
         saveTask = Task {
@@ -1299,7 +1302,7 @@ final class CameraViewModel: ObservableObject {
             // The microphone is asked for the first time video mode is switched on; refusing gives silent videos.
             if on, !audioGranted { audioGranted = await Self.requestMicrophone() }
             microphoneIn = await controller.setVideoMode(on, audio: audioGranted, stabilization: stabilization)
-            if on && !microphoneIn { message = "No microphone access: videos will have no sound" }
+            if on && !microphoneIn { message = tr("No microphone access: videos will have no sound") }
             // Video mode uses an explicit 10-bit Apple Log / HLG / SDR format, so the camera restarts on mode switch.
             if let info { switchTo(info) }
         }
@@ -1375,18 +1378,18 @@ final class CameraViewModel: ObservableObject {
                     // A writer that failed stops the recording at once and keeps what was written; one that got no
                     // frame at all (no params yet, a stalled camera) says so instead of timing on.
                     if let why = r.failure {
-                        self.stopRecording(failure: "Recording stopped: \(why)")
+                        self.stopRecording(failure: tr("Recording stopped: %s", why))
                         return
                     }
                     if elapsed > 3, r.sink.framesSent == 0 {
-                        self.stopRecording(failure: "Recording stopped: no picture from the camera")
+                        self.stopRecording(failure: tr("Recording stopped: no picture from the camera"))
                         return
                     }
                 }
             }
         } catch {
             Self.log.error("recording did not start: \(error.localizedDescription)")
-            message = "Could not start recording: \(error.localizedDescription)"
+            message = tr("Could not start recording: %s", error.localizedDescription)
         }
     }
 
@@ -1424,15 +1427,15 @@ final class CameraViewModel: ObservableObject {
                     gallery.recordSaved(id: savedId, displayName: videoName, preview: thumb, isRaw: false, isVideo: true, fileExtension: videoExt.isEmpty ? "mov" : videoExt)
                 } catch {
                     Self.log.error("video save: \(error.localizedDescription)")
-                    message = "Could not save the video: \(error.localizedDescription)"
+                    message = tr("Could not save the video: %s", error.localizedDescription)
                 }
             }
             pending -= 1
             if task != .invalid { UIApplication.shared.endBackgroundTask(task) }
             if saved {
-                message = failure.map { "\($0). Video saved to Photos › \(Edition.album)" } ?? "Video saved to Photos › \(Edition.album)"
+                message = failure.map { tr("%s. Video saved to Photos › %s", $0, Edition.album) } ?? tr("Video saved to Photos › %s", Edition.album)
             } else if message == nil {
-                message = failure ?? "Nothing was recorded"
+                message = failure ?? tr("Nothing was recorded")
             }
         }
     }
@@ -1481,7 +1484,7 @@ final class CameraViewModel: ObservableObject {
             }.value
         } catch {
             Self.log.error("tuning data: \(error.localizedDescription, privacy: .public)")
-            message = "Could not make the tuning data file"
+            message = tr("Could not make the tuning data file")
             return nil
         }
     }
@@ -1545,7 +1548,7 @@ final class CameraViewModel: ObservableObject {
                 developNext()
             } catch {
                 Self.log.error("capture: \(error.localizedDescription)")
-                message = "Capture failed: \(error.localizedDescription)"
+                message = tr("Capture failed: %s", error.localizedDescription)
                 pending -= 1
             }
         }
@@ -1568,7 +1571,7 @@ final class CameraViewModel: ObservableObject {
                 try await develop(shot)
             } catch {
                 Self.log.error("develop \(shot.name): \(error.localizedDescription)")
-                message = "Could not save \(shot.name): \(error.localizedDescription)"
+                message = tr("Could not save %s: %s", shot.name, error.localizedDescription)
             }
             pending -= 1
             developing = false
