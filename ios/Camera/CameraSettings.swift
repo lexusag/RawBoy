@@ -21,9 +21,9 @@ enum VideoQuality: String, CaseIterable {
 
     var label: String {
         switch self {
-        case .low: "Low"
-        case .optimal: "Optimal"
-        case .high: "High"
+        case .low: tr("Low")
+        case .optimal: tr("Optimal")
+        case .high: tr("High")
         }
     }
 
@@ -50,7 +50,7 @@ enum RawPreview: String, CaseIterable {
         switch self {
         case .p3000: "3000 px"
         case .mp12: "12 MP"
-        case .none: "Pure RAW"
+        case .none: tr("Pure RAW")
         }
     }
 
@@ -114,6 +114,8 @@ struct CameraSettings: Equatable {
      * W lens with the default look and sliders. Output settings and calibration are always kept.
      */
     var rememberLast = false
+    /** The interface language: the phone's by default, or one picked in Settings. Kept when settings are reset. */
+    var language = AppLanguage.system
     /** A live RGB histogram in a corner of the viewfinder. */
     var showHistogram = false
     /** A 3 x 3 grid over the viewfinder (rule of thirds). Off by default. */
@@ -280,6 +282,7 @@ struct CameraSettings: Equatable {
     func resetToDefaults() -> CameraSettings {
         var s = CameraSettings()
         s.previewScales = previewScales
+        s.language = language
         return s
     }
 
@@ -317,6 +320,7 @@ enum CameraSettingsStore {
         s.rawPreview = d.string(forKey: "camera.rawPreview").flatMap(RawPreview.init(rawValue:)) ?? def.rawPreview
         s.smallExport = d.object(forKey: "camera.smallExport") as? Bool ?? def.smallExport
         s.nonRawLenses = d.object(forKey: "camera.nonRawLenses") as? Bool ?? def.nonRawLenses
+        s.language = AppLanguage.of(d.string(forKey: "camera.language"))
         s.rememberLast = d.bool(forKey: "camera.rememberLast")
         s.showHistogram = d.object(forKey: "camera.showHistogram") as? Bool ?? def.showHistogram
         s.showGrid = d.object(forKey: "camera.showGrid") as? Bool ?? def.showGrid
@@ -397,6 +401,7 @@ enum CameraSettingsStore {
         d.set(s.filter.key, forKey: "camera.filter")
         d.set(s.jpegQuality, forKey: "camera.jpegQuality")
         d.set(s.saveHeic, forKey: "camera.saveHeic")
+        d.set(s.language.rawValue, forKey: "camera.language")
         d.set(s.keepDng, forKey: "camera.keepDng")
         d.set(s.rawWithJpeg, forKey: "camera.rawWithJpeg")
         d.set(s.rawPreview.rawValue, forKey: "camera.rawPreview")

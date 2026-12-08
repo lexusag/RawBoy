@@ -88,8 +88,8 @@ struct GalleryView: View {
             GalleryExifSheet(store: store, item: item)
                 .presentationDetents([.medium, .large])
         }
-        .alert("Gallery", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
-            Button("OK", role: .cancel) {}
+        .alert(tr("Gallery"), isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
+            Button(tr("OK"), role: .cancel) {}
         } message: {
             Text(errorMessage ?? "")
         }
@@ -158,7 +158,7 @@ struct GalleryView: View {
                     .frame(width: 40, height: 40)
                     .background(.black.opacity(0.45), in: Circle())
             }
-            .accessibilityLabel("Close gallery")
+            .accessibilityLabel(tr("Close gallery"))
 
             if let item = currentItem {
                 VStack(alignment: .leading, spacing: 2) {
@@ -193,7 +193,7 @@ struct GalleryView: View {
                     .frame(width: 40, height: 40)
                     .background(.black.opacity(0.45), in: Circle())
             }
-            .accessibilityLabel("Grid view")
+            .accessibilityLabel(tr("Grid view"))
         }
         .padding(.horizontal, 14)
         .padding(.top, 10)
@@ -244,7 +244,7 @@ struct GalleryView: View {
             VStack(spacing: 4) {
                 Image(systemName: icon)
                     .font(.system(size: 20, weight: .regular))
-                Text(label)
+                Text(tr(label))
                     .font(.caption2)
             }
             .foregroundColor(destructive ? Color(red: 1.0, green: 0.42, blue: 0.42) : .white)
@@ -260,11 +260,11 @@ struct GalleryView: View {
 
             if !store.hasLibraryReadAccess {
                 HStack(spacing: 8) {
-                    Text("Showing photos from this session. Allow Photos access in Settings for earlier shots.")
+                    Text(tr("Showing photos from this session. Allow Photos access in Settings for earlier shots."))
                         .font(.caption)
                         .foregroundColor(.white.opacity(0.8))
                     Spacer()
-                    Button("Settings") {
+                    Button(tr("Settings")) {
                         if let url = URL(string: UIApplication.openSettingsURLString) {
                             UIApplication.shared.open(url)
                         }
@@ -285,7 +285,7 @@ struct GalleryView: View {
                             Button {
                                 filter = option
                             } label: {
-                                Text(option.title)
+                                Text(tr(option.title))
                                     .font(.caption.weight(.semibold))
                                     .padding(.horizontal, 12)
                                     .padding(.vertical, 6)
@@ -380,7 +380,7 @@ struct GalleryView: View {
                         let chosen = visibleItems.filter { selectedIds.contains($0.id) }
                         if !chosen.isEmpty { share(chosen, preferRaw: false) }
                     } label: {
-                        Label("Share", systemImage: "square.and.arrow.up")
+                        Label(tr("Share"), systemImage: "square.and.arrow.up")
                             .font(.subheadline.weight(.semibold))
                     }
                     .disabled(selectedIds.isEmpty)
@@ -388,7 +388,7 @@ struct GalleryView: View {
 
                     Spacer()
 
-                    Text("\(selectedIds.count) selected")
+                    Text(tr("%s selected", selectedIds.count))
                         .font(.caption)
                         .foregroundColor(.white.opacity(0.75))
 
@@ -398,7 +398,7 @@ struct GalleryView: View {
                         let chosen = visibleItems.filter { selectedIds.contains($0.id) }
                         if !chosen.isEmpty { deleteItems(chosen) }
                     } label: {
-                        Label("Delete", systemImage: "trash")
+                        Label(tr("Delete"), systemImage: "trash")
                             .font(.subheadline.weight(.semibold))
                     }
                     .disabled(selectedIds.isEmpty)
@@ -425,7 +425,7 @@ struct GalleryView: View {
                         .foregroundColor(.white)
                         .frame(width: 36, height: 36)
                 }
-                .accessibilityLabel("Close gallery")
+                .accessibilityLabel(tr("Close gallery"))
 
                 Text(Edition.album)
                     .font(.headline)
@@ -434,7 +434,7 @@ struct GalleryView: View {
                 Spacer()
 
                 if !visibleItems.isEmpty {
-                    Button(selecting ? "Done" : "Select") {
+                    Button(selecting ? tr("Done") : tr("Select")) {
                         selecting.toggle()
                         if !selecting { selectedIds.removeAll() }
                     }
@@ -476,7 +476,7 @@ struct GalleryView: View {
             Image(systemName: "photo.on.rectangle.angled")
                 .font(.system(size: 36))
                 .foregroundColor(.white.opacity(0.4))
-            Text(store.loading ? "Loading…" : "No photos yet")
+            Text(store.loading ? tr("Loading…") : tr("No photos yet"))
                 .font(.subheadline)
                 .foregroundColor(.white.opacity(0.7))
         }
@@ -492,7 +492,7 @@ struct GalleryView: View {
             let urls = await store.exportShareURLs(for: targets, preferRaw: preferRaw)
             busy = false
             if urls.isEmpty {
-                errorMessage = "Could not prepare the file for sharing."
+                errorMessage = tr("Could not prepare the file for sharing.")
             } else {
                 sharePayload = GallerySharePayload(urls: urls)
             }
@@ -901,7 +901,7 @@ private struct GalleryExifSheet: View {
                     }
                 }
             }
-            .navigationTitle("Info")
+            .navigationTitle(tr("Info"))
             .navigationBarTitleDisplayMode(.inline)
         }
         .preferredColorScheme(.dark)
@@ -910,7 +910,7 @@ private struct GalleryExifSheet: View {
 
     private func row(_ label: String, _ value: String) -> some View {
         HStack {
-            Text(label).foregroundColor(.secondary)
+            Text(tr(label)).foregroundColor(.secondary)
             Spacer(minLength: 12)
             Text(value).multilineTextAlignment(.trailing)
         }

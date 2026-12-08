@@ -1,0 +1,52 @@
+import XCTest
+
+/** Camera's language setting and `tr` (port of Android's `StringsTest`). */
+final class StringsTests: XCTestCase {
+    override func tearDown() {
+        Strings.choose(.system)
+        super.tearDown()
+    }
+
+    func testFollowsThePhoneByDefault() {
+        Strings.choose(.system)
+        XCTAssertEqual(Strings.effective(phone: "uk"), "uk")
+        XCTAssertEqual(Strings.effective(phone: "fr"), "en")
+    }
+
+    func testAPickedLanguageOverridesThePhone() {
+        Strings.choose(.english)
+        XCTAssertEqual(Strings.effective(phone: "uk"), "en")
+        Strings.choose(.ukrainian)
+        XCTAssertEqual(Strings.effective(phone: "en"), "uk")
+    }
+
+    func testEnglishAndUnknownTextComeBackAsWritten() {
+        Strings.choose(.english)
+        XCTAssertEqual(tr("Saving %s…", 3), "Saving 3…")
+        Strings.choose(.ukrainian)
+        XCTAssertEqual(tr("Not in the table %s", 5), "Not in the table 5")
+    }
+
+    func testUkrainianFillsPlaceholdersInOrder() {
+        Strings.choose(.ukrainian)
+        XCTAssertEqual(tr("Saving %s…", 2), "Збереження 2…")
+        XCTAssertEqual(tr("Long exposure %s% · tap to stop", 40), "Довга витримка 40% · торкніться, щоб зупинити")
+        XCTAssertEqual(tr("Settings"), "Налаштування")
+    }
+
+    func testEveryTranslationKeepsItsPlaceholders() {
+        func count(_ s: String) -> Int { s.components(separatedBy: "%s").count - 1 }
+        XCTAssertFalse(ukrainian.isEmpty)
+        for (english, translated) in ukrainian {
+            XCTAssertFalse(translated.isEmpty, english)
+            XCTAssertEqual(count(english), count(translated), english)
+        }
+    }
+
+    func testLanguageNamesAndStoredValues() {
+        XCTAssertEqual(AppLanguage.of(nil), .system)
+        XCTAssertEqual(AppLanguage.of("nonsense"), .system)
+        XCTAssertEqual(AppLanguage.of(AppLanguage.ukrainian.rawValue), .ukrainian)
+        XCTAssertEqual(AppLanguage.ukrainian.label, "Українська")
+    }
+}

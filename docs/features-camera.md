@@ -105,7 +105,7 @@ lenses, burst merge), iOS drives AVFoundation (**ProRAW at 12 MP by default**, o
 | Settings regrouped, one line per setting | 1.15.0 | ✓ | ? | |
 | Burst, Flash, RAW, Frames buttons in the top bar | 1.1.2 | ✓ | ✓ | iOS has no experimental button; its RAW, Frames and Flash hide in video mode |
 | TalkBack / VoiceOver labels | 1.8.5 | ✓ | ✓ | |
-| **Interface language** (Settings › Language: Phone / English / Українська; Ukrainian translation of the whole Android camera UI, the help sheet and messages) | unreleased | ✓ | — | Follows the phone's language by default, a pick overrides it. `i18n/Strings.kt` + `StringsUk.kt`: the code keeps its English text as the key (`tr("…")`), an untranslated string shows in English. iOS is not translated yet |
+| **Interface language** (Settings › Language: Phone / English / Українська; Ukrainian translation of the whole camera UI, the help sheet and messages) | unreleased | ✓ | ✓ | Follows the phone's language by default, a pick overrides it. Android `i18n/Strings.kt` + `StringsUk.kt`, iOS `i18n/Strings.swift` + `StringsUk.swift` (the same table and keys): the code keeps its English text as the key (`tr("…")`), an untranslated string shows in English. iOS also translates the system permission prompts (`uk.lproj/InfoPlist.strings`, by the phone's language) |
 | Open-source licences in Settings | ≤1.1.1 | ✓ | ✓ | |
 
 ## What iOS lacks that Android has
@@ -117,7 +117,6 @@ screen flash**, **self-timer and long exposure**, **lossy JXL DNG**, **full-reso
 system 48 MP option, unchecked), **phone profiles and a separate Share device report** (iOS self-tunes instead, and its tuning zip holds the device report),
 **Pixel workarounds** (YUV matrix, tone curve, extra black, manual flash exposure: iOS uses the camera's own flash AE),
 **battery savings** (idle stages, stream stopped under Settings and the gallery).
-**Ukrainian translation and the language setting** (Android only: iOS needs its own String Catalog).
 **Easy mode** (Android prototype, 2026-11-22).
 **Street mode & fast start** (Android, 2026-11-26: power-button double-press launch, cached camera open, GL shader binary cache, frame-0 preview, Snap Focus, min shutter floor, 3-frame single-shot ZSL ring; iOS parity planned next).
 Random light leak and video recording are no longer on this list (ported 2026-11-22).
