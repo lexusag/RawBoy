@@ -187,6 +187,8 @@ import app.rawboy.auto.looks.LookApplier
 import app.rawboy.auto.looks.Looks
 import app.rawboy.color.BwFilter
 import app.rawboy.camera.BurstMode
+import app.rawboy.camera.ZoomMode
+import app.rawboy.lens.ZoomPolicy
 import app.rawboy.camera.DepthSource
 import app.rawboy.camera.depth.DepthCalibrationActivity
 import app.rawboy.camera.VideoFps
@@ -239,6 +241,8 @@ fun CameraScreen(
     val frontAvailable by vm.frontAvailable.collectAsStateWithLifecycle()
     val focusPoint by vm.focusPoint.collectAsStateWithLifecycle()
     val zoom by vm.zoom.collectAsStateWithLifecycle()
+    val displayZoom by vm.displayZoom.collectAsStateWithLifecycle()
+    val zoomPresets by vm.zoomPresets.collectAsStateWithLifecycle()
     val dragPoint by vm.dragPoint.collectAsStateWithLifecycle()
     val tracking by vm.tracking.collectAsStateWithLifecycle()
     val focusSize by vm.controller.focusSize.collectAsStateWithLifecycle()
@@ -261,6 +265,8 @@ fun CameraScreen(
     // Street mode takes precedence over Easy mode when active (e.g. double-press power launch).
     val easy = !street && settings.easy
     val shown = settings.effectiveFor(street)
+    val showZoomPills = shown.zoomMode == ZoomMode.ZOOM && (zoomPresets.size > 1 || displayZoom > 1.05f)
+    val showLensPills = shown.zoomMode == ZoomMode.LENS_SWITCH && lenses.size > 1
     // Only the AF state of the camera's per-frame metadata, so the screen doesn't recompose 30 times a second.
     val afState by remember(vm) { vm.controller.frames.map { it?.afState }.distinctUntilChanged() }
         .collectAsStateWithLifecycle(null)
@@ -599,18 +605,24 @@ fun CameraScreen(
                                         )
                                     }
                                 }
-                                // Pinch: two fingers zoom (the single-finger gesture below yields as soon as a second finger lands).
-                                .pointerInput(Unit) {
+                                // Pinch: two fingers zoom across lenses in Zoom mode (commits lens switch on finger lift).
+                                .pointerInput(shown.zoomMode) {
+                                    if (shown.zoomMode != ZoomMode.ZOOM) return@pointerInput
                                     awaitEachGesture {
                                         awaitFirstDown(requireUnconsumed = false)
+                                        var pinched = false
                                         do {
                                             val event = awaitPointerEvent()
                                             if (event.changes.count { it.pressed } >= 2) {
                                                 val change = event.calculateZoom()
-                                                if (change != 1f) vm.setZoom(vm.zoom.value * change)
+                                                if (change != 1f) {
+                                                    pinched = true
+                                                    vm.setZoom(vm.displayZoom.value * change, commitLensSwitch = false)
+                                                }
                                                 event.changes.forEach { it.consume() }
                                             }
                                         } while (event.changes.any { it.pressed })
+                                        if (pinched) vm.setZoom(vm.displayZoom.value, commitLensSwitch = true)
                                     }
                                 }
                                 .pointerInput(simpleTouch, tapToShoot, canSwipeStock, turns, stockTrayOpen) {
@@ -688,15 +700,26 @@ fun CameraScreen(
                         CameraStatus.READY -> Unit // live passthrough draws on frame 0 before params arrives
                     }
                     // Landscape has them beside the S/B/W buttons, under the thumb. Hidden while the stock tray is open.
-                    if (lenses.size > 1 && !landscape && !stockTrayOpen) {
-                        LensSelector(
-                            labels = lenses.map { it.label },
-                            selected = settings.lens,
-                            onSelect = vm::selectLens,
-                            modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .padding(bottom = 16.dp + vfCoverBottom),
-                        )
+                    if ((showZoomPills || showLensPills) && !landscape && !stockTrayOpen) {
+                        if (showZoomPills) {
+                            ZoomSelector(
+                                presets = zoomPresets,
+                                displayZoom = displayZoom,
+                                onSelect = vm::selectZoomPreset,
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .padding(bottom = 16.dp + vfCoverBottom),
+                            )
+                        } else {
+                            LensSelector(
+                                labels = lenses.map { it.label },
+                                selected = settings.lens,
+                                onSelect = vm::selectLens,
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .padding(bottom = 16.dp + vfCoverBottom),
+                            )
+                        }
                     }
                     // Subtle live exposure readout so the shooter sees shutter speed at a glance.
                     if (streetExposureText.isNotEmpty()) {
@@ -717,10 +740,10 @@ fun CameraScreen(
                     // the zoom column sits just above it.
                     val lockChipShown = !easy && !street
                     val lockChipBottom = 16.dp
-                    if (shown.showZoomControl && !stockTrayOpen) {
+                    if (shown.zoomMode == ZoomMode.ZOOM && shown.showZoomControl && !stockTrayOpen) {
                         ZoomControl(
-                            zoom = zoom,
-                            onZoom = vm::setZoom,
+                            zoom = displayZoom,
+                            onZoom = { vm.setZoom(it, commitLensSwitch = true) },
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
                                 .padding(
@@ -902,14 +925,24 @@ fun CameraScreen(
                             verticalArrangement = Arrangement.SpaceEvenly,
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
-                            if (lenses.size > 1) {
-                                LensSelector(
-                                    labels = lenses.map { it.label },
-                                    selected = settings.lens,
-                                    onSelect = vm::selectLens,
-                                    modifier = Modifier,
-                                    vertical = true,
-                                )
+                            if (showZoomPills || showLensPills) {
+                                if (showZoomPills) {
+                                    ZoomSelector(
+                                        presets = zoomPresets,
+                                        displayZoom = displayZoom,
+                                        onSelect = vm::selectZoomPreset,
+                                        modifier = Modifier,
+                                        vertical = true,
+                                    )
+                                } else {
+                                    LensSelector(
+                                        labels = lenses.map { it.label },
+                                        selected = settings.lens,
+                                        onSelect = vm::selectLens,
+                                        modifier = Modifier,
+                                        vertical = true,
+                                    )
+                                }
                             }
                             if (canSnapFocus) {
                                 SnapFocusChip(
@@ -949,14 +982,24 @@ fun CameraScreen(
                             verticalArrangement = Arrangement.SpaceEvenly,
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
-                            if (lenses.size > 1) {
-                                LensSelector(
-                                    labels = lenses.map { it.label },
-                                    selected = settings.lens,
-                                    onSelect = vm::selectLens,
-                                    modifier = Modifier,
-                                    vertical = true,
-                                )
+                            if (showZoomPills || showLensPills) {
+                                if (showZoomPills) {
+                                    ZoomSelector(
+                                        presets = zoomPresets,
+                                        displayZoom = displayZoom,
+                                        onSelect = vm::selectZoomPreset,
+                                        modifier = Modifier,
+                                        vertical = true,
+                                    )
+                                } else {
+                                    LensSelector(
+                                        labels = lenses.map { it.label },
+                                        selected = settings.lens,
+                                        onSelect = vm::selectLens,
+                                        modifier = Modifier,
+                                        vertical = true,
+                                    )
+                                }
                             }
                             tone(true)
                         }
@@ -969,15 +1012,25 @@ fun CameraScreen(
                         status = statusText,
                         adjust = adjust,
                         onAdjust = { adjust = it },
-                        lensColumn = if (lenses.size > 1) {
+                        lensColumn = if (showZoomPills || showLensPills) {
                             {
-                                LensSelector(
-                                    labels = lenses.map { it.label },
-                                    selected = settings.lens,
-                                    onSelect = vm::selectLens,
-                                    modifier = Modifier,
-                                    vertical = true,
-                                )
+                                if (showZoomPills) {
+                                    ZoomSelector(
+                                        presets = zoomPresets,
+                                        displayZoom = displayZoom,
+                                        onSelect = vm::selectZoomPreset,
+                                        modifier = Modifier,
+                                        vertical = true,
+                                    )
+                                } else {
+                                    LensSelector(
+                                        labels = lenses.map { it.label },
+                                        selected = settings.lens,
+                                        onSelect = vm::selectLens,
+                                        modifier = Modifier,
+                                        vertical = true,
+                                    )
+                                }
                             }
                         } else {
                             null
@@ -1278,6 +1331,51 @@ private fun LensSelector(
                 Text(
                     label,
                     style = MaterialTheme.typography.titleSmall,
+                    color = if (isSelected) Color.Black else Color.White,
+                )
+            }
+        }
+    }
+    val shape = modifier
+        .clip(RoundedCornerShape(28.dp))
+        .background(if (vertical) Color(0xFF1C1C1C) else Color(0x99000000))
+        .padding(4.dp)
+    if (vertical) {
+        Column(shape, verticalArrangement = Arrangement.spacedBy(4.dp), horizontalAlignment = Alignment.CenterHorizontally) { buttons() }
+    } else {
+        Row(shape, horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) { buttons() }
+    }
+}
+
+/** Zoom mode preset pills (`0.5`, `1`, `2`, `5`…): the active pill shows the live zoom factor (e.g. `1.7×`). */
+@Composable
+private fun ZoomSelector(
+    presets: List<ZoomPolicy.Preset>,
+    displayZoom: Float,
+    onSelect: (ZoomPolicy.Preset) -> Unit,
+    modifier: Modifier,
+    vertical: Boolean = false,
+) {
+    val activeIdx = ZoomPolicy.activePresetIndex(displayZoom, presets)
+    val items = if (vertical) presets.indices.reversed() else presets.indices
+    val buttons = @Composable {
+        for (i in items) {
+            val preset = presets[i]
+            val isSelected = i == activeIdx
+            val text = if (isSelected) "${ZoomPolicy.formatFactor(displayZoom)}×" else preset.label
+            Box(
+                Modifier
+                    .size(if (vertical) 44.dp else 48.dp)
+                    .clip(CircleShape)
+                    .background(if (isSelected) Color(0xFFD0D0D0) else Color.Transparent)
+                    .clickable(role = Role.Button) { onSelect(preset) }
+                    .semantics { this.selected = isSelected },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text,
+                    style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                    maxLines = 1,
                     color = if (isSelected) Color.Black else Color.White,
                 )
             }
@@ -2382,12 +2480,26 @@ private fun SettingsContent(settings: CameraSettings, vm: CameraViewModel, recor
                     onChange = vm::setRawViewfinder,
                 )
             }
-            SettingSwitch(
-                title = "Zoom buttons",
-                subtitle = "Viewfinder helper only; does not affect the picture",
-                checked = settings.showZoomControl,
-                onChange = vm::setShowZoomControl,
+            SettingChoice(
+                title = "Zoom mode",
+                subtitle = if (settings.zoomMode == ZoomMode.ZOOM) {
+                    "Pinch across lenses; uses bigger sensor and 50 MP crop in good light, DNG stays full-sensor"
+                } else {
+                    "Classic discrete lens buttons (UW · W · T), no pinch zoom or crop"
+                },
+                options = listOf(ZoomMode.ZOOM, ZoomMode.LENS_SWITCH),
+                selected = settings.zoomMode,
+                label = { if (it == ZoomMode.ZOOM) tr("Zoom") else tr("Lens switch") },
+                onSelect = vm::setZoomMode,
             )
+            if (settings.zoomMode == ZoomMode.ZOOM) {
+                SettingSwitch(
+                    title = "Zoom buttons",
+                    subtitle = "On-screen + / − zoom column; pinching works either way",
+                    checked = settings.showZoomControl,
+                    onChange = vm::setShowZoomControl,
+                )
+            }
             SettingSwitch("Grid", null, settings.showGrid, onChange = vm::setShowGrid)
             SettingSwitch("Level", null, settings.showLevel, onChange = vm::setShowLevel)
             SettingSwitch("Histogram", null, settings.showHistogram, onChange = vm::setShowHistogram)

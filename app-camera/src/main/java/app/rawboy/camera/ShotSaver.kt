@@ -57,6 +57,7 @@ import app.rawboy.film.FilmData
 import app.rawboy.film.FilmStocks
 import app.rawboy.gl.ShaderParams
 import app.rawboy.lens.LensTransform
+import app.rawboy.lens.ZoomPolicy
 import app.rawboy.lut.LutData
 import app.rawboy.lut.LutLoader
 import app.rawboy.raw.DngJxlNative
@@ -143,6 +144,8 @@ internal data class Shot(
     val pureRawThumbnail: Bitmap? = null,
     /** Auto-develop exposure (EV) held while AE/WB lock is active; null when unlocked (normal auto metering). */
     val lockedExposureEv: Float? = null,
+    /** Per-lens digital zoom factor at the shutter (>= 1): crops the developed JPEG/preview while keeping DNG full-sensor. */
+    val digitalZoom: Float = 1f,
 )
 
 /** A finished shot and the sequence number assigned at its shutter, so lock screen launches hide earlier ones. */
@@ -645,12 +648,18 @@ internal object ShotSaver {
             } else {
                 emptyList()
             }
-            val params = if (displaySource) looked.copy(filmLeaks = filmLeaks) else looked.copy(
+            val baseParams = if (displaySource) looked.copy(filmLeaks = filmLeaks) else looked.copy(
                 denoise = denoise,
                 colorDenoise = maxOf(measuredColorDenoise(noise, looked.exposure, denoise) ?: denoise, looked.colorDenoise ?: 0f),
                 shadows = maxOf(looked.shadows, ShotDevelop.backlightShadows(a.stats)),
                 filmLeaks = filmLeaks,
             )
+            val params = if (shot.digitalZoom > 1.001f) {
+                val crop = ZoomPolicy.cropEdges(shot.digitalZoom)
+                baseParams.copy(cropLeft = crop.left, cropTop = crop.top, cropRight = crop.right, cropBottom = crop.bottom)
+            } else {
+                baseParams
+            }
             Log.d(TAG, "${shot.name}: noise ISO ${a.stats.iso} x $noiseScale (frames ${shot.effectiveFrames}), measured luma " +
                 "${noise.luma} chroma ${noise.chroma}${if (noise.measured) "" else " (unmeasured)"} -> denoise ${params.denoise}, colour " +
                 "${params.colorDenoise}, sharpening ${params.sharpening}; key ${a.stats.key}, exposure ${params.exposure}")

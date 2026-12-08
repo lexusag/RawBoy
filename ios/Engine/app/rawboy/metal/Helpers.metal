@@ -35,6 +35,7 @@ struct Linearize {
     float toneCurve;       // 1: map luminance through kCameraCurve (photo viewfinder), 0: unchanged
     float saturation;      // power of each channel over luminance (1 = unchanged)
     float displayInverse;  // 1: DisplayInverse (Tier 3 SDR video -> scene-linear Rec.2020), 0: off
+    float zoom;            // digital zoom: the centre 1/zoom of the frame (>= 1)
 };
 
 struct LinearizeYuv10 {
@@ -42,6 +43,7 @@ struct LinearizeYuv10 {
     int rotation;   // clockwise quarter turns from buffer to upright
     float mirror;   // 1: show a mirror image (selfie camera)
     int transfer;   // 0: Apple Log (BT.2020), 1: HLG (BT.2020)
+    float zoom;     // digital zoom: the centre 1/zoom of the frame (>= 1)
 };
 
 struct BlitFit {
@@ -124,7 +126,8 @@ static float3 hlgDecode(float3 e) {
  */
 fragment float4 linearizeFragment(PassOut in [[stage_in]], texture2d<float> camera [[texture(0)]],
                                   sampler s [[sampler(0)]], constant Linearize& p [[buffer(0)]]) {
-    float2 uv = float2(mix(in.uv.x, 1.0 - in.uv.x, p.mirror), in.uv.y);
+    float2 zoomed = 0.5 + (in.uv - 0.5) / max(p.zoom, 1.0);
+    float2 uv = float2(mix(zoomed.x, 1.0 - zoomed.x, p.mirror), zoomed.y);
     float2 b = rotateUv(uv, p.rotation);
     float3 c = clamp(camera.sample(s, b).rgb, 0.0, 1.0);
     float3 lin = mix(c / 12.92, pow((c + 0.055) / 1.055, float3(2.4)), step(float3(0.04045), c));
@@ -145,7 +148,8 @@ fragment float4 linearizeFragment(PassOut in [[stage_in]], texture2d<float> came
 fragment float4 linearizeYuv10Fragment(PassOut in [[stage_in]], texture2d<float> luma [[texture(0)]],
                                        texture2d<float> chroma [[texture(1)]], sampler s [[sampler(0)]],
                                        constant LinearizeYuv10& p [[buffer(0)]]) {
-    float2 uv = float2(mix(in.uv.x, 1.0 - in.uv.x, p.mirror), in.uv.y);
+    float2 zoomed = 0.5 + (in.uv - 0.5) / max(p.zoom, 1.0);
+    float2 uv = float2(mix(zoomed.x, 1.0 - zoomed.x, p.mirror), zoomed.y);
     float2 b = rotateUv(uv, p.rotation);
     const float scale10 = 65535.0 / 64.0;
     float y = (luma.sample(s, b).r * scale10 - 64.0) / 876.0;

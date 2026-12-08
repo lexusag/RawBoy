@@ -45,6 +45,12 @@ final class CameraViewModel: ObservableObject {
     @Published private(set) var compare = false
     /** The current side's lenses (UW / W / T). */
     @Published private(set) var lenses: [CameraController.Info] = []
+    /** Unified zoom factor relative to W (`1.0`), active in `ZoomMode.zoom` (reset on facing switch / lensSwitch). */
+    @Published private(set) var displayZoom: Float = 1.0
+    /** Per-lens digital crop factor (`displayZoom / activeLens.zoomFactor >= 1`), applied in ViewfinderRenderer and develop. */
+    @Published private(set) var digitalZoom: Float = 1.0
+    /** Preset pills for `ZoomMode.zoom` (`0.5`, `1`, `2`, `5`...). */
+    @Published private(set) var zoomPresets: [ZoomPolicy.Preset] = []
     @Published private(set) var frontAvailable = false
     @Published private(set) var flashAvailable = false
     /** The shutter sound can't be turned off here (the law, or before iOS 18): it plays whatever the setting says. */
@@ -165,6 +171,8 @@ final class CameraViewModel: ObservableObject {
         /** The shot's number in a tuning data collection (TuningData), with the viewfinder's note; nil when not collecting. */
         let tuning: Int?
         let tuningNote: String
+        /** Per-lens digital zoom factor at the shutter (>= 1): crops the developed JPEG/preview while keeping the DNG full-sensor. */
+        let digitalZoom: Float
     }
     private var shots: [Shot] = []
     private var developing = false
@@ -307,9 +315,18 @@ final class CameraViewModel: ObservableObject {
                 let useFront = settings.front && frontAvailable
                 let all = useFront ? front : back
                 lenses = all
+                zoomPresets = ZoomPolicy.presets(for: Self.zoomLenses(from: all, rawFormat: settings.rawFormat))
                 if useFront != settings.front { change { $0.front = useFront } }
                 let lens = info ?? all.first { $0.label == settings.lens } ?? all.first { $0.label == "W" } ?? all[0]
                 info = lens
+                if settings.zoomMode == .lensSwitch {
+                    displayZoom = lens.zoomFactor
+                    digitalZoom = 1.0
+                } else {
+                    if displayZoom < lens.zoomFactor * 0.99 { displayZoom = lens.zoomFactor }
+                    digitalZoom = max(1.0, displayZoom / max(lens.zoomFactor, 0.01))
+                }
+                renderer.zoom = digitalZoom
                 flashAvailable = lens.hasFlash
                 controller.setJpegExposure(settings.exposureEv)
                 controller.setVideoExposure(settings.exposureEv)
@@ -397,14 +414,25 @@ final class CameraViewModel: ObservableObject {
         }
     }
 
+    /** A point of the zoomed viewfinder, as the unzoomed sensor frame has it. */
+    private func unzoom(_ v: Double) -> Double {
+        Double(ZoomPolicy.unzoom(Float(v), digitalZoom: digitalZoom))
+    }
+
+    /** A point of the unzoomed sensor frame, as the zoomed viewfinder shows it. */
+    private func rezoom(_ v: Double) -> Double {
+        0.5 + (v - 0.5) * Double(max(1.0, digitalZoom))
+    }
+
     /** Focus lock at a point of the viewfinder (upright normalised, as shown). */
     func focusAt(_ x: Double, _ y: Double) {
         guard status == .ready else { return }
         focusPoint = CGPoint(x: x, y: y)
         stopTracking()
+        let ux = unzoom(x), uy = unzoom(y)
         // Focus first scans at the tap as usual; the tracker takes over from the next frame.
-        if settings.trackFocus { subject.begin(x, y) }
-        controller.focusAt(x, y)
+        if settings.trackFocus { subject.begin(ux, uy) }
+        controller.focusAt(ux, uy)
     }
 
     func releaseFocus() {
@@ -434,12 +462,13 @@ final class CameraViewModel: ObservableObject {
             if ok {
                 sentFocus = point
                 lastFocusMove = ProcessInfo.processInfo.systemUptime
-                controller.focusAt(point.x, point.y, follow: true)
+                controller.focusAt(unzoom(point.x), unzoom(point.y), follow: true)
             }
         case .moved(let x, let y, let found):
             guard tracking else { return }
-            if abs(x - point.x) >= Self.minFocusMove || abs(y - point.y) >= Self.minFocusMove {
-                focusPoint = CGPoint(x: x, y: y)
+            let vx = rezoom(x), vy = rezoom(y)
+            if abs(vx - point.x) >= Self.minFocusMove || abs(vy - point.y) >= Self.minFocusMove {
+                focusPoint = CGPoint(x: vx, y: vy)
             }
             subjectHidden = !found
             // Each move reconfigures the device: a few a second keep the AF box on the subject, and the last one
@@ -450,7 +479,7 @@ final class CameraViewModel: ObservableObject {
                 lastFocusMove = now
                 sentFocus = shown
                 sentHidden = subjectHidden
-                controller.focusAt(shown.x, shown.y, follow: true, meter: !subjectHidden)
+                controller.focusAt(unzoom(shown.x), unzoom(shown.y), follow: true, meter: !subjectHidden)
             }
         case .lost:
             releaseFocus()
@@ -563,9 +592,111 @@ final class CameraViewModel: ObservableObject {
         }
     }
 
-    /** Switches to the lens labelled [label] (UW, W, T) on the current side. */
+    /** Builds pure `ZoomPolicy.Lens` entries for the current side's physical lenses. */
+    private static func zoomLenses(from list: [CameraController.Info], rawFormat: RawFormat) -> [ZoomPolicy.Lens] {
+        list.map { l in
+            ZoomPolicy.Lens(
+                id: l.label,
+                factor: l.zoomFactor,
+                fNumber: l.fNumber,
+                maxPixels: l.maxPhotoPixels,
+                supportsHiResCrop: rawFormat == .proRaw && l.maxPhotoPixels >= ZoomPolicy.hiResMinPixels
+            )
+        }
+    }
+
+    /** True in dim light where sticking to the lower-aperture (brighter) wide lens beats switching to a slower tele. */
+    private var isLowLight: Bool {
+        let f = controller.frames
+        return f.iso >= 640 || (f.exposureSeconds >= 1.0 / 35.0 && f.iso >= 320)
+    }
+
+    /** Switches between continuous pinch Zoom mode (default) and classic discrete Lens switch mode. */
+    func setZoomMode(_ mode: ZoomMode) {
+        guard settings.zoomMode != mode else { return }
+        change { $0.zoomMode = mode }
+        if mode == .lensSwitch {
+            let factor = info?.zoomFactor ?? 1.0
+            displayZoom = factor
+            digitalZoom = 1.0
+            renderer.zoom = 1.0
+            if focusPoint != nil { releaseFocus() }
+        }
+    }
+
+    /**
+     * Continuous pinch zoom to [target] (unified factor relative to W = 1.0).
+     * While pinching (`commitLensSwitch = false`), updates the viewfinder shader immediately with zero session restart;
+     * on pinch end (`commitLensSwitch = true`), switches physical lenses if `ZoomPolicy` picks a better one (respecting
+     * bigger-sensor-first and low-light low-aperture rules). While recording video, stays on the active lens.
+     */
+    func setZoom(_ target: Float, commitLensSwitch: Bool) {
+        guard settings.zoomMode == .zoom, status == .ready, let current = info else { return }
+        let policyLenses = Self.zoomLenses(from: lenses, rawFormat: recording)
+        let range = ZoomPolicy.zoomRange(for: policyLenses)
+        let clamped = min(max(target, range.lowerBound), range.upperBound)
+
+        if commitLensSwitch && recorder == nil && lenses.count > 1 {
+            let decision = ZoomPolicy.decide(targetZoom: clamped, lenses: policyLenses,
+                                             currentLensId: current.label, lowLight: isLowLight)
+            displayZoom = decision.displayZoom
+            if decision.lensId != current.label, let next = lenses.first(where: { $0.label == decision.lensId }) {
+                digitalZoom = decision.digitalZoom
+                renderer.zoom = decision.digitalZoom
+                switchTo(next)
+                change { $0.lens = next.label }
+                return
+            }
+            applyDigitalZoom(decision.digitalZoom)
+        } else {
+            // Smooth preview during pinch (or while recording): stay on the current physical lens; clamp >= lens.factor
+            // for display so zooming below the current lens still records displayZoom ready for commit on finger lift.
+            displayZoom = clamped
+            let dz = max(1.0, clamped / max(current.zoomFactor, 0.01))
+            applyDigitalZoom(dz)
+        }
+    }
+
+    /** Taps a zoom preset pill (`0.5`, `1`, `2`, `5`...): always honours that preset's lens even in low light. */
+    func selectZoomPreset(_ preset: ZoomPolicy.Preset) {
+        guard status == .ready else { return }
+        if recorder != nil {
+            // Cannot switch physical lenses while recording; zoom digitally if within the active lens.
+            if let current = info, preset.factor >= current.zoomFactor * 0.99 {
+                displayZoom = preset.factor
+                applyDigitalZoom(max(1.0, preset.factor / max(current.zoomFactor, 0.01)))
+            }
+            return
+        }
+        let policyLenses = Self.zoomLenses(from: lenses, rawFormat: recording)
+        let decision = ZoomPolicy.decide(targetZoom: preset.factor, lenses: policyLenses,
+                                         currentLensId: info?.label, lowLight: isLowLight,
+                                         explicitLensId: preset.lensId)
+        displayZoom = decision.displayZoom
+        if let next = lenses.first(where: { $0.label == decision.lensId }), next != info {
+            digitalZoom = decision.digitalZoom
+            renderer.zoom = decision.digitalZoom
+            switchTo(next)
+            change { $0.lens = next.label }
+        } else {
+            applyDigitalZoom(decision.digitalZoom)
+        }
+    }
+
+    private func applyDigitalZoom(_ z: Float) {
+        let clamped = max(1.0, z)
+        if abs(clamped - digitalZoom) < 0.001 { return }
+        digitalZoom = clamped
+        renderer.zoom = clamped
+        if focusPoint != nil { releaseFocus() }
+    }
+
+    /** Switches to the lens labelled [label] (UW, W, T) on the current side (Lens switch mode). */
     func selectLens(_ label: String) {
         guard recorder == nil, let lens = lenses.first(where: { $0.label == label }), lens != info else { return }
+        displayZoom = lens.zoomFactor
+        digitalZoom = 1.0
+        renderer.zoom = 1.0
         switchTo(lens)
         change { $0.lens = label }
     }
@@ -577,6 +708,9 @@ final class CameraViewModel: ObservableObject {
         let all = CameraController.lenses(front: front, nonRaw: settings.nonRawLenses)
         guard let lens = all.first(where: { $0.label == "W" }) ?? all.first else { return }
         lenses = all
+        displayZoom = lens.zoomFactor
+        digitalZoom = 1.0
+        renderer.zoom = 1.0
         switchTo(lens)
         change {
             $0.front = front
@@ -1517,13 +1651,18 @@ final class CameraViewModel: ObservableObject {
         let mayHaveFace = !controller.frames.faces.isEmpty
         // The photo is level with the horizon; the tap was on the (portrait) viewfinder.
         let degrees = currentDeviceDegrees()
-        let meter = meterArea.turned(degrees)
+        let shotZoom = settings.zoomMode == .zoom ? digitalZoom : 1.0
+        let meter = meterArea.turned(degrees).zoomed(by: shotZoom)
         let spotMetered = focusPoint != nil && !(tracking && subjectHidden)
         let frameNumber = CameraSettingsStore.nextFrameNumber()
         let name = "IMG_" + Self.timestamp()
         let gps = s.geotag ? location.current.map(LocationTracker.gpsMetadata) : nil
         let lockedEv = (exposureLocked && flash == .off) ? lockedExposureEv : nil
         let rawFormat = recording
+        // Automatic 48 MP ProRAW sensor crop when digitally zoomed on a 48 MP sensor (>= 1.4x).
+        let useHiRes = s.zoomMode == .zoom && rawFormat == .proRaw && !jpegLens
+            && (info?.maxPhotoPixels ?? 0) >= ZoomPolicy.hiResMinPixels
+            && shotZoom >= ZoomPolicy.hiResMinDigitalZoom
         // Tuning data: numbered at the shutter (the count is of shutters), with what the viewfinder showed then.
         let tuningNumber = s.pureRaw ? nil : TuningData.claim()
         var tuningNote = ""
@@ -1539,12 +1678,12 @@ final class CameraViewModel: ObservableObject {
             do {
                 let result = try await controller.captureDng(flash: flash, shutterSound: s.shutterSound,
                                                              deviceDegrees: degrees, gps: gps,
-                                                             exposureEv: s.exposureEv) { [weak self] in
+                                                             exposureEv: s.exposureEv, hiRes: useHiRes) { [weak self] in
                     Task { @MainActor in self?.shutterCount += 1 }
                 }
                 shots.append(Shot(dng: result.dng, name: name, settings: s, viewfinderKey: viewfinderKey,
                                   iso: result.iso, exposureSeconds: result.exposureSeconds, compensationEv: result.compensationEv, mayHaveFace: mayHaveFace, viewfinder: live?.base, viewfinderExposure: live?.auto.exposure ?? 0, meter: meter, date: Date(), frameNumber: frameNumber, spotMetered: spotMetered, lockedExposureEv: lockedEv,
-                                  rawFormat: rawFormat, tuning: tuningNumber, tuningNote: tuningNote))
+                                  rawFormat: rawFormat, tuning: tuningNumber, tuningNote: tuningNote, digitalZoom: shotZoom))
                 developNext()
             } catch {
                 Self.log.error("capture: \(error.localizedDescription)")
@@ -1675,6 +1814,14 @@ final class CameraViewModel: ObservableObject {
                         + "\(learned.map { "\($0.scale) (\($0.shots) shots)" } ?? "unchanged"), denoise \(params.denoise) colour \(params.colorDenoise ?? -1)"
                     Self.log.notice("\(shot.name, privacy: .public) \(noiseKey, privacy: .public): \(noiseLine, privacy: .public)")
                     if !displaySource { params.shadows = max(params.shadows, Self.backlightShadows(a.stats)) }
+                    // Apply digital zoom crop to the developed JPEG/preview while keeping the saved DNG full-sensor.
+                    if shot.digitalZoom > 1.001 {
+                        let crop = ZoomPolicy.cropRect(digitalZoom: shot.digitalZoom)
+                        params.cropLeft = crop.left
+                        params.cropTop = crop.top
+                        params.cropRight = crop.right
+                        params.cropBottom = crop.bottom
+                    }
                     // Random light leak: one generated leak on saved JPEGs/previews, as on Android (the DNG raw stays clean).
                     if s.randomLightLeak, CameraSettingsStore.nextLightLeak(rate: s.randomLightLeakRate) {
                         let aspect = Float(a.base.width) / Float(max(a.base.height, 1))

@@ -16,6 +16,8 @@ struct CameraScreen: View {
     @State private var holding = false
     /** The focus point when the ring's drag began. */
     @State private var dragStart: CGPoint?
+    /** Unified zoom factor at the start of a two-finger pinch gesture, nil when not pinching. */
+    @State private var pinchBaseZoom: Float?
     /** Landscape: what the tall slider changes; Exposure first. */
     @State private var adjust: Adjust = .exposure
     @StateObject private var orientation = InterfaceOrientation()
@@ -281,7 +283,7 @@ struct CameraScreen: View {
                                             }
                                         }
                                         .onEnded { drag in
-                                            guard vm.recordingSeconds == nil, vm.dragPoint == nil, !vm.compare else { return }
+                                            guard pinchBaseZoom == nil, vm.recordingSeconds == nil, vm.dragPoint == nil, !vm.compare else { return }
                                             let delta = CameraOrientation.swipeStockDelta(
                                                 dx: drag.translation.width,
                                                 dy: drag.translation.height,
@@ -289,6 +291,26 @@ struct CameraScreen: View {
                                                 threshold: Self.stockSwipeThreshold
                                             )
                                             if delta != 0 { stepStock(delta) }
+                                        }
+                                )
+                                // Two-finger pinch: continuous multi-lens zoom when Zoom mode is active.
+                                .simultaneousGesture(
+                                    MagnifyGesture()
+                                        .onChanged { value in
+                                            guard vm.settings.zoomMode == .zoom, !stockTrayOpen else { return }
+                                            holding = false
+                                            if vm.compare { vm.setCompare(false) }
+                                            let base = pinchBaseZoom ?? vm.displayZoom
+                                            if pinchBaseZoom == nil { pinchBaseZoom = base }
+                                            vm.setZoom(base * Float(value.magnification), commitLensSwitch: false)
+                                        }
+                                        .onEnded { value in
+                                            guard vm.settings.zoomMode == .zoom, let base = pinchBaseZoom else {
+                                                pinchBaseZoom = nil
+                                                return
+                                            }
+                                            pinchBaseZoom = nil
+                                            vm.setZoom(base * Float(value.magnification), commitLensSwitch: true)
                                         }
                                 )
                             // While the ring is dragged it shows there, with a loupe; it focuses on release.
@@ -321,11 +343,20 @@ struct CameraScreen: View {
                 case .ready:
                     EmptyView()
                 }
-                if vm.lenses.count > 1 && !stockTrayOpen {
-                    LensSelector(labels: vm.lenses.map(\.label), selected: vm.settings.lens, onSelect: vm.selectLens)
-                        .disabled(vm.recordingSeconds != nil)
+                if !stockTrayOpen {
+                    if vm.settings.zoomMode == .zoom && (vm.zoomPresets.count > 1 || vm.displayZoom > 1.05) {
+                        ZoomSelector(presets: vm.zoomPresets, displayZoom: vm.displayZoom, onSelect: { preset in
+                            UISelectionFeedbackGenerator().selectionChanged()
+                            vm.selectZoomPreset(preset)
+                        })
                         .frame(maxHeight: .infinity, alignment: .bottom)
                         .padding(.bottom, 16)
+                    } else if vm.settings.zoomMode == .lensSwitch && vm.lenses.count > 1 {
+                        LensSelector(labels: vm.lenses.map(\.label), selected: vm.settings.lens, onSelect: vm.selectLens)
+                            .disabled(vm.recordingSeconds != nil)
+                            .frame(maxHeight: .infinity, alignment: .bottom)
+                            .padding(.bottom, 16)
+                    }
                 }
                 // Above the lens selector, out of the way of the focus ring and the top badges.
                 if !stockTrayOpen, let code = vm.qrCode {
@@ -705,6 +736,34 @@ private struct LensSelector: View {
                     .background(Circle().fill(isSelected ? Color(white: 0.82) : .clear))
                     .contentShape(Circle())
                     .onTapGesture { onSelect(label) }
+            }
+        }
+        .padding(4)
+        .background(Capsule().fill(Color.black.opacity(0.6)))
+    }
+}
+
+/** Zoom mode preset pills (`0.5`, `1`, `2`, `5`…): the active pill shows the live zoom factor (e.g. `1.7×`). */
+private struct ZoomSelector: View {
+    let presets: [ZoomPolicy.Preset]
+    let displayZoom: Float
+    let onSelect: (ZoomPolicy.Preset) -> Void
+
+    var body: some View {
+        let activeIdx = ZoomPolicy.activePresetIndex(displayZoom: displayZoom, presets: presets)
+        HStack(spacing: 4) {
+            ForEach(Array(presets.enumerated()), id: \.offset) { idx, preset in
+                let isSelected = idx == activeIdx
+                let text = isSelected ? "\(ZoomPolicy.formatFactor(displayZoom))×" : preset.label
+                Text(text)
+                    .font(.caption.monospacedDigit().weight(.semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                    .foregroundStyle(isSelected ? .black : .white)
+                    .frame(width: 44, height: 44)
+                    .background(Circle().fill(isSelected ? Color(white: 0.82) : .clear))
+                    .contentShape(Circle())
+                    .onTapGesture { onSelect(preset) }
             }
         }
         .padding(4)
@@ -1119,6 +1178,10 @@ private struct SettingsSheet: View {
                     }
                 }
                 Section(tr("Capture")) {
+                    Picker(tr("Zoom mode"), selection: Binding(get: { vm.settings.zoomMode }, set: vm.setZoomMode)) {
+                        Text(tr("Zoom: pinch across lenses")).tag(ZoomMode.zoom)
+                        Text(tr("Lens switch: discrete lenses")).tag(ZoomMode.lensSwitch)
+                    }
                     // Where the law requires the click, iOS plays it anyway: shown on and locked.
                     row("Shutter sound", vm.shutterSoundRequired ? "Required on this iPhone" : nil,
                         Binding(get: { vm.settings.shutterSound || vm.shutterSoundRequired }, set: vm.setShutterSound))

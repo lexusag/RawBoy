@@ -250,6 +250,16 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
     }
 
     /**
+     * Digital zoom on the active lens, 1 = the whole frame: pass 1 samples the centre 1/zoom of the camera frame, so
+     * the viewfinder, 512 px AutoTone base, focus loupe and video recording all see the same framed crop.
+     */
+    public var zoom: Float {
+        get { lock.withLock { zoomValue } }
+        set { lock.withLock { zoomValue = max(1, newValue) } }
+    }
+    private var zoomValue: Float = 1
+
+    /**
      * While set, every new camera frame's develop is written into the sink's buffers (the video file),
      * cropped to the file's aspect, and the grain moves with the frame counter (it is position-only for photos, a
      * frozen pattern in a video).
@@ -857,13 +867,15 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
         let h = max(1, Int((Double(turned ? input.width : input.height) * scale).rounded()))
         let linear = target(&self.linear, w, h, mipmapped: true, shared: false)
 
+        let digitalZoom = lock.withLock { zoomValue }
         switch input {
         case let .yuv10(luma, chroma, _, _):
             var params = LinearizeYuv10Params(
                 scale: f.scale,
                 rotation: Int32(rotation),
                 mirror: f.mirror ? 1 : 0,
-                transfer: f.transfer == .hlg ? 1 : 0)
+                transfer: f.transfer == .hlg ? 1 : 0,
+                zoom: digitalZoom)
             let pass = MTLRenderPassDescriptor()
             pass.colorAttachments[0].texture = linear
             pass.colorAttachments[0].loadAction = .dontCare
@@ -885,7 +897,8 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
                 toneCurve: f.toneCurve ? 1 : 0,
                 saturation: f.saturation,
                 displayP3: f.displayP3,
-                displayInverse: f.transfer == .displayInverse ? 1 : 0)
+                displayInverse: f.transfer == .displayInverse ? 1 : 0,
+                zoom: digitalZoom)
             draw(commands, linearizePipeline, into: linear, from: camera) { e in
                 e.setFragmentBytes(&params, length: MemoryLayout<LinearizeParams>.stride, index: 0)
             }
@@ -961,9 +974,10 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
         var toneCurve: Float
         var saturation: Float
         var displayInverse: Float
+        var zoom: Float
 
         init(scale: Float, rotation: Int32, mirror: Float, toneCurve: Float, saturation: Float,
-             displayP3: Bool = false, displayInverse: Float = 0) {
+             displayP3: Bool = false, displayInverse: Float = 0, zoom: Float = 1) {
             if displayP3 {
                 // Display P3 -> Rec.2020 primaries (both D65).
                 color = (SIMD4<Float>(0.7538330, 0.0457438, -0.0012103, 0),
@@ -976,6 +990,7 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
             self.toneCurve = toneCurve
             self.saturation = saturation
             self.displayInverse = displayInverse
+            self.zoom = zoom
         }
     }
 
@@ -984,6 +999,7 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
         var rotation: Int32
         var mirror: Float
         var transfer: Int32
+        var zoom: Float
     }
 
     private struct BlitFitParams {

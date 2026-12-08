@@ -45,6 +45,22 @@ sealed class MeterArea {
         }
     }
 
+    /**
+     * Maps this metering area from a digitally zoomed frame (`digitalZoom >= 1`) into the full uncropped sensor image,
+     * so AutoTone on the full-sensor RAW meters the framed crop rather than cropped-out edges.
+     */
+    fun zoomed(digitalZoom: Float): MeterArea {
+        if (digitalZoom <= 1.001f) return this
+        return when (this) {
+            is Centre -> Centre(fraction / digitalZoom)
+            is Spot -> Spot(
+                x = 0.5f + (x - 0.5f) / digitalZoom,
+                y = 0.5f + (y - 0.5f) / digitalZoom,
+                size = size / digitalZoom,
+            )
+        }
+    }
+
     companion object {
         /** Tap metering: 16% of the short side (about the size of the focus ring). */
         const val SPOT_SIZE = 0.16f

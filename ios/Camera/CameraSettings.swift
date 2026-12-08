@@ -15,6 +15,22 @@ enum RawFormat: String, CaseIterable {
 
 enum FlashMode: String { case off, on }
 
+/**
+ * How the user changes focal length: continuous pinch zoom across lenses (default, utilising the bigger sensor and
+ * high-res sensor crop where possible), or classic discrete lens switching (UW / W / T) with no digital crop.
+ */
+enum ZoomMode: String, CaseIterable {
+    case zoom
+    case lensSwitch
+
+    var label: String {
+        switch self {
+        case .zoom: tr("Zoom")
+        case .lensSwitch: tr("Lens switch")
+        }
+    }
+}
+
 /** Video recording quality (bitrate), as Android's VideoQuality: Low, Optimal (the default) or High. */
 enum VideoQuality: String, CaseIterable {
     case low, optimal, high
@@ -109,6 +125,8 @@ struct CameraSettings: Equatable {
      * hidden. Port of Android's CameraSettings.nonRawLenses.
      */
     var nonRawLenses = false
+    /** Continuous pinch zoom across lenses (`.zoom`, default) or classic discrete lens buttons (`.lensSwitch`). */
+    var zoomMode = ZoomMode.zoom
     /**
      * Keep the camera (facing, lens), look and sliders between launches. Off: each launch starts on the back
      * W lens with the default look and sliders. Output settings and calibration are always kept.
@@ -320,6 +338,7 @@ enum CameraSettingsStore {
         s.rawPreview = d.string(forKey: "camera.rawPreview").flatMap(RawPreview.init(rawValue:)) ?? def.rawPreview
         s.smallExport = d.object(forKey: "camera.smallExport") as? Bool ?? def.smallExport
         s.nonRawLenses = d.object(forKey: "camera.nonRawLenses") as? Bool ?? def.nonRawLenses
+        s.zoomMode = d.string(forKey: "camera.zoomMode").flatMap(ZoomMode.init(rawValue:)) ?? def.zoomMode
         s.language = AppLanguage.of(d.string(forKey: "camera.language"))
         s.rememberLast = d.bool(forKey: "camera.rememberLast")
         s.showHistogram = d.object(forKey: "camera.showHistogram") as? Bool ?? def.showHistogram
@@ -407,6 +426,7 @@ enum CameraSettingsStore {
         d.set(s.rawPreview.rawValue, forKey: "camera.rawPreview")
         d.set(s.smallExport, forKey: "camera.smallExport")
         d.set(s.nonRawLenses, forKey: "camera.nonRawLenses")
+        d.set(s.zoomMode.rawValue, forKey: "camera.zoomMode")
         d.set(s.rememberLast, forKey: "camera.rememberLast")
         d.set(s.showHistogram, forKey: "camera.showHistogram")
         d.set(s.showGrid, forKey: "camera.showGrid")

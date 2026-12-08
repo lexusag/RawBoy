@@ -46,4 +46,20 @@ public enum MeterArea: Equatable, Sendable {
         default: return self
         }
     }
+
+    /**
+     * Maps this metering area from a digitally zoomed frame (`digitalZoom >= 1`) into the full uncropped sensor image,
+     * so AutoTone on the full-sensor RAW meters the framed crop rather than cropped-out edges.
+     */
+    public func zoomed(by digitalZoom: Float) -> MeterArea {
+        guard digitalZoom > 1.001 else { return self }
+        switch self {
+        case let .centre(fraction):
+            return .centre(fraction / digitalZoom)
+        case let .spot(x, y, size):
+            return .spot(x: ZoomPolicy.unzoom(x, digitalZoom: digitalZoom),
+                         y: ZoomPolicy.unzoom(y, digitalZoom: digitalZoom),
+                         size: size / digitalZoom)
+        }
+    }
 }
