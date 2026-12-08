@@ -35,7 +35,7 @@ public:
      * scale * signal + offset (SENSOR_NOISE_PROFILE, averaged over the channels); <= 0 if unknown (then estimated).
      * [levelsKnown] false: frames wait for [setLevels] (the reference's own levels) before they are merged.
      * [extendHighlights] true: underexposed frames recover clipped reference highlights into a 16-bit linear range
-     * with per-pixel clip handling and inverse-variance weighting ([outputLevels] reports the new Black/White and
+     * with two-bucket, 2x2-block-coupled blending and consistency gating ([outputLevels] reports the new Black/White and
      * extra BaselineExposure EV).
      */
     BurstMerger(int width, int height, const float black[4], float white, float noiseScale, float noiseOffset,
@@ -69,6 +69,9 @@ public:
 
     /** The black levels (null: keep the constructor's) and noise model; frames are merged only after this. */
     void setLevels(const float* black, float noiseScale, float noiseOffset);
+
+    /** 2x2 CFA channel map (0=R, 1=G, 2=B, row-major) and camera neutral [nR, nG, nB], for neutral clip fallback. */
+    void setColor(const int cfa[4], const float neutral[3]);
 
     /**
      * Ends the burst: merges the frames still waiting (unknown exposures taken as the reference's) and returns
@@ -131,9 +134,10 @@ private:
     void startReference(Frame& f);
     void mergeFrame(Frame& f, size_t index);
     Plane grey(const std::vector<uint16_t>& raw, double gain) const;
-    std::vector<Shift> align(const std::vector<Plane>& alt) const;
+    std::vector<Shift> align(const std::vector<Plane>& alt, bool useClipResidual) const;
     float greyVar(float level) const;
     float altGreyVar(float refLevel, float relGain) const;
+    void desaturateClippedBlock(const float base[4], float out[4], float satLoFrac, float satHiFrac, float range) const;
     void denoiseUnderMerged(std::vector<uint16_t>& raw, float outScale, float outPedestal);
 
     const int width_, height_;
@@ -152,15 +156,19 @@ private:
     size_t next_ = 0;  // next frame to merge, in order
     int queued_ = 0, maxQueued_ = 0;
     std::vector<float> frameWeights_;
+    int cfa_[4] = {0, 1, 1, 2};
+    float neutral_[3] = {1.0f, 1.0f, 1.0f};
 
     // Worker only, until finish() joins it.
     Frame* ref_ = nullptr;  // frames_[0], taken when the worker starts on it
     std::vector<Plane> refPyramid_;
     float flatVar_ = 0.0f;  // estimated grey noise variance when the model is unknown
-    std::vector<float> num_;       // per raw pixel: sum of window x weight x (sample - black)
-    std::vector<float> denom_;     // per grey pixel (2x2 block): sum of window x weight (native mode)
-    std::vector<float> denomPix_;  // per raw pixel: sum of window x weight (extendHighlights mode)
+    std::vector<float> num_;      // per raw pixel: base (~0 EV) sum of window x weight x (sample - black)
+    std::vector<float> denom_;    // per grey pixel (2x2 block): base sum of window x weight
+    std::vector<float> hlNum_;    // per raw pixel: highlight-bracket (-2 EV) sum of window x weight x scaled sample
+    std::vector<float> hlDenom_;  // per grey pixel (2x2 block): highlight-bracket sum of window x weight
     double refGain_ = 1.0;
+    float hlRelGain_ = 1.0f;
     float maxHeadroomSeen_ = 1.0f;
     OutputLevels outputLevels_{};
     bool finished_ = false;  // finish() ran; the reference's raw now holds the result

@@ -978,13 +978,17 @@ Gradle modules: `:engine` (Android library, namespace `app.rawboy.engine`; Kotli
   ~320 MB; no apps killed, 2.1–3.1 s to DNG. Next if needed: request the burst in groups of 2–3 frames to cap the queue.
   **Highlight bracket** (experimental, `CameraSettings.burstHighlightBracket`, off by default, gated under `DeviceMemory.heavyFeatures`):
   adds 2 manual `−2 EV` frames (`ExposureProgram.compute`) at the tail of `burstDng` or right after draining the ZSL ring in
-  `zslBurstDng` (`captureHighlightBracketFrames`). `BurstMerger(..., extendHighlights = true)` uses a one-sided saturation
-  residual in `align`/`mergeFrame` (with fine-level median shift propagation for 100%-clipped tiles), inverse-variance SNR
-  weighting so `−2 EV` never pollutes shadows, per-pixel `denomPix_` + noise-aware saturation ramp (`saturationMargin`) so
-  clipped channels hand off cleanly per Bayer pixel (double-clipped cores keep a `1e-4` extended-white floor), and packs
-  extended linear highlights into 16-bit `[256..65535]` written via `MaxResDngWriter.LevelsOverride` (`WhiteLevel = 65535`,
-  `BaselineExposure += log2(headroom)`, scaled `NoiseProfile`). `ShotSaver` scales `extraBlack` by `1/headroom` and uses
-  `BlackFix.LIBRAW` when `Shot.highlightHeadroomEv > 0`. Host tests 9–11 in `tools/burst_merge/test.cpp` (ASan/UBSan clean).
+  `zslBurstDng` (`captureHighlightBracketFrames`). `CameraController` passes the 2×2 CFA pattern and `SENSOR_NEUTRAL_COLOR_POINT`
+  via `BurstNative.setColor` so `BurstMerger(..., extendHighlights = true)` can run a **two-bucket, 2×2-block-coupled merge**:
+  normal `0 EV` frames accumulate per 2×2 block into `num_`/`denom_` using `varRef`, while darker bracket frames (`gain > 1.15`,
+  using one-sided saturation residual in `align`/`mergeFrame` with fine-level median shift propagation for 100%-clipped tiles and
+  `altGreyVar`) accumulate per 2×2 block into `hlNum_`/`hlDenom_`. In `finish()`, each 2×2 block gets a single coupled fade `uBase`
+  below saturation, `motionConf = smoothstep(0.15, 0.55, hd)`, and per-channel physical consistency `consistConf` against
+  `altGreyVar` so Bayer channels never split across `0 EV` and `−2 EV` or drop double-clipped cores to `1.0`, while `0 EV` fallbacks
+  run `desaturateClippedBlock` (soft chroma-preserving neutral blend matching `color_math::blendClipped`) before packing into
+  16-bit `[256..65535]` via `MaxResDngWriter.LevelsOverride` (`WhiteLevel = 65535`, `BaselineExposure += log2(headroom)`, scaled
+  `NoiseProfile`). `ShotSaver` scales `extraBlack` by `1/headroom` and uses `BlackFix.LIBRAW` when `Shot.highlightHeadroomEv > 0`.
+  Host tests 9–12 in `tools/burst_merge/test.cpp` (ASan/UBSan + TSan clean).
 - Camera focus lock: `CameraController.focusPoint`; `setCommon` puts AF_MODE_AUTO + regions on **every** request
   while locked, including the still capture (with CONTINUOUS_PICTURE there, the camera refocused at the shutter).
   AF and AE regions differ: AF a `FOCUS_SIZE` (5% of the short side) square, AE the 16% `MeterArea.Spot`; on
