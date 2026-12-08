@@ -1000,4 +1000,26 @@ let ukrainian: [String: String] = [
         "Розблокувати експозицію та баланс білого",
     "Video saved to Photos › %s":
         "Відео збережено у Фото › %s",
+    "About half a JPEG's size, 8-bit":
+        "Приблизно вдвічі менше за JPEG, 8 біт",
+    "Saved to Photos › RawBoy Camera RAW (with JPEG)":
+        "Зберігається у Фото › RawBoy Camera RAW (з JPEG)",
+    "RAW only, saved to Photos › RawBoy Camera RAW":
+        "Лише RAW, зберігається у Фото › RawBoy Camera RAW",
+    "Required on this iPhone":
+        "Обов’язково на цьому iPhone",
+    "Instant capture":
+        "Миттєва зйомка",
+    "Shoot again without waiting for the last photo":
+        "Знімайте знову, не чекаючи на попереднє фото",
+    "Adds a random film light leak to saved photos":
+        "Додає випадкове засвічення плівки до збережених фото",
+    "Also on the short edges; off keeps them on the long edges":
+        "Також на коротких краях; вимкнено — лише на довгих",
+    "Tap to open a link or copy the text or Wi-Fi password":
+        "Торкніться, щоб відкрити посилання або скопіювати текст чи пароль Wi-Fi",
+    "The camera's own: crops the picture a little, only in video mode":
+        "Стабілізація самої камери: трохи обрізає кадр, лише у відеорежимі",
+    "What the next photo will be shot at":
+        "З якими параметрами буде знято наступне фото",
 ]
