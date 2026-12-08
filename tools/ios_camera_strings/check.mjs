@@ -32,6 +32,10 @@ function keysOfSources() {
       for (const x of m[2].matchAll(new RegExp(`\\+\\s*${lit}`, 'g'))) k += x[1]
       keys.add(unescape(k))
     }
+    // Settings rows: row("Title", "hint", …) and slider("Title", …) translate their text inside the helper.
+    for (const m of src.matchAll(/\b(?:row|slider)\(([^{]*?)(?:Binding\(|value:|\{)/gs)) {
+      for (const x of m[1].matchAll(new RegExp(lit, 'g'))) if (/[A-Za-z]{2}/.test(x[1]) && !x[1].includes('\\(')) keys.add(unescape(x[1]))
+    }
     if (f.endsWith('Help.swift')) {
       for (const m of src.matchAll(helpRe)) for (const g of m.slice(1)) if (g) keys.add(unescape(g))
     }
