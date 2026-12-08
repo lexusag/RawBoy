@@ -2398,6 +2398,7 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
                         return@post
                     }
                     val noise = noiseModel(reference)
+                    setBurstColor(h, c, reference)
                     BurstNative.setLevels(
                         h, reference.get(CaptureResult.SENSOR_DYNAMIC_BLACK_LEVEL)?.takeIf { it.size == 4 },
                         noise.first, noise.second,
@@ -2561,6 +2562,7 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
             val r = results[stamp] ?: return
             if (index == 0) {
                 val noise = noiseModel(r)
+                setBurstColor(handle, c, r)
                 BurstNative.setLevels(handle, r.get(CaptureResult.SENSOR_DYNAMIC_BLACK_LEVEL)?.takeIf { it.size == 4 }, noise.first, noise.second)
             }
             gainOf(r)?.let { BurstNative.setGain(handle, index, it) }
@@ -2662,6 +2664,18 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
             BurstNative.destroy(h)
             _burstProgress.value = null
         }
+    }
+
+    private fun setBurstColor(handle: Long, c: CameraCharacteristics, r: CaptureResult) {
+        val cfaEnum = c.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT)
+            ?: CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT_RGGB
+        val pat = MaxResDngWriter.cfaPattern(cfaEnum)
+        val cfa = IntArray(4) { pat[it].toInt() and 0xff }
+        val neutral = r.get(CaptureResult.SENSOR_NEUTRAL_COLOR_POINT)?.takeIf { it.size >= 3 }
+        val n = neutral?.let { FloatArray(3) { i -> it[i].toFloat() } }
+            ?.takeIf { arr -> arr.all { it.isFinite() && it > 0f } }
+            ?: floatArrayOf(1f, 1f, 1f)
+        BurstNative.setColor(handle, cfa, n)
     }
 
     /** Progress of a running [burstDng] (frames in, then the final merge), 0..1; null when none runs. */

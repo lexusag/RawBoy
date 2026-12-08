@@ -517,6 +517,156 @@ int main() {
               "highlights fallback: native levels kept when no darker frame arrived");
     }
 
+    // 12. Highlight-bracket artifacts (GBRG + unequal white balance {0.5, 1.0, 0.6}):
+    //     (a) moving partially-clipped edge (no neon green/magenta or G1/G2 split),
+    //     (b) double-clipped doorway stripe (no pixels trapped at 1.0),
+    //     (c) moving all-clipped white patch fallback (neutral white, zero magenta),
+    //     (d) static bright cloud edge with sub-pixel shake (recovers cloud without color fringe).
+    {
+        const int gbrgCfa[4] = {1, 2, 0, 1};
+        const float gbrgNeutral[3] = {0.5f, 1.0f, 0.6f};
+        auto smooth = [](double lo, double hi, double x) {
+            if (x <= lo) return 0.0;
+            if (x >= hi) return 1.0;
+            const double t = (x - lo) / (hi - lo);
+            return t * t * (3.0 - 2.0 * t);
+        };
+        auto sceneVal = [&](double px, double py, bool darkFrame) -> float {
+            double yLum = 0.22 + 0.04 * std::sin(px * 0.03) * std::cos(py * 0.025);
+            // Double-clipped static doorway with super-bright central stripe.
+            if (px >= 80 && px < 240 && py >= 80 && py < 240) {
+                yLum = (px >= 130 && px < 140) ? 8.5 : 5.2;
+            }
+            // Moving partially-clipped neutral white patch (large shift + 4 px shift edge).
+            const double dxB = darkFrame ? 32.0 : 0.0;
+            if (px >= 380 + dxB && px < 500 + dxB && py >= 100 && py < 220) yLum = 1.6;
+            const double dxB2 = darkFrame ? 4.0 : 0.0;
+            if (px >= 380 + dxB2 && px < 500 + dxB2 && py >= 260 && py < 380) yLum = 1.6;
+            // Moving all-clipped neutral white patch.
+            const double dxC = darkFrame ? 40.0 : 0.0;
+            if (px >= 600 + dxC && px < 720 + dxC && py >= 100 && py < 220) yLum = 3.0;
+            // Static bright cloud with 10 px optical ramp so Bayer phase stays bandlimited.
+            const double cloudMask = smooth(750.0, 760.0, px) * (1.0 - smooth(890.0, 900.0, px)) *
+                                     smooth(440.0, 450.0, py) * (1.0 - smooth(590.0, 600.0, py));
+            if (cloudMask > 0.0) yLum = yLum + (2.8 - yLum) * cloudMask;
+            return static_cast<float>(yLum);
+        };
+        auto gbrgFrame = [&](double sx, double sy, float exp, bool darkFrame) {
+            std::vector<uint16_t> f(W * H);
+            std::normal_distribution<float> g(0.0f, 1.0f);
+            for (int y = 0; y < H; ++y) {
+                for (int x = 0; x < W; ++x) {
+                    const int ch = gbrgCfa[(y & 1) * 2 + (x & 1)];
+                    const float yLum = sceneVal(x + sx, y + sy, darkFrame);
+                    const float s = std::min(1.0f, yLum * gbrgNeutral[ch] * exp);
+                    const float v = s + g(rng) * std::sqrt(NOISE_S * s + NOISE_O);
+                    f[y * W + x] = static_cast<uint16_t>(std::clamp(std::lround(BLACK + v * (WHITE - BLACK)), 0L, 1023L));
+                }
+            }
+            return f;
+        };
+
+        BurstMerger m(W, H, black, WHITE, NOISE_S, NOISE_O, /*levelsKnown=*/true, /*extendHighlights=*/true);
+        m.setColor(gbrgCfa, gbrgNeutral);
+        for (int i = 0; i < 6; ++i) {
+            const double sx = i == 0 ? 0.0 : shake(rng);
+            const double sy = i == 0 ? 0.0 : shake(rng);
+            auto f = gbrgFrame(sx, sy, 1.0f, /*darkFrame=*/false);
+            m.addFrame(reinterpret_cast<const uint8_t*>(f.data()), W * 2, 1.0);
+        }
+        // Two -2 EV frames with sub-block shake (leaves sub-pixel shift after integer-block align).
+        const double darkSx[2] = {3.75, -2.75};
+        const double darkSy[2] = {-2.25, 1.75};
+        for (int i = 0; i < 2; ++i) {
+            auto f = gbrgFrame(darkSx[i], darkSy[i], 0.25f, /*darkFrame=*/true);
+            m.addFrame(reinterpret_cast<const uint8_t*>(f.data()), W * 2, 0.25);
+        }
+        const uint16_t* merged = m.finish();
+        const auto levels = m.outputLevels();
+        const float headroom = std::exp2(levels.extraBaselineEv);
+        const float outSpan = std::max(1.0f, levels.white - levels.black[0]);
+
+        auto blockWb = [&](int qx, int qy, float wb[4], float rawRel[4]) {
+            for (int k = 0; k < 4; ++k) {
+                const int y = 2 * qy + (k >> 1);
+                const int x = 2 * qx + (k & 1);
+                const size_t pi = static_cast<size_t>(y) * W + x;
+                rawRel[k] = (static_cast<float>(merged[pi]) - levels.black[k]) / outSpan * headroom;
+                wb[k] = rawRel[k] / gbrgNeutral[gbrgCfa[k]];
+            }
+        };
+
+        // (a) Moving partially-clipped edges: no green/magenta tint or G1/G2 split.
+        float worstRatioB = 1.0f, worstSplitB = 0.0f;
+        for (int y = 96; y < 384; y += 2) {
+            for (int x = 368; x < 536; x += 2) {
+                float wb[4], rr[4];
+                blockWb(x / 2, y / 2, wb, rr);
+                const float mx = std::max({wb[0], wb[1], wb[2], wb[3]});
+                const float mn = std::min({wb[0], wb[1], wb[2], wb[3]});
+                worstRatioB = std::max(worstRatioB, mx / std::max(0.05f, mn));
+                const float gMean = 0.5f * (wb[0] + wb[3]);
+                worstSplitB = std::max(worstSplitB, std::abs(wb[0] - wb[3]) / std::max(0.1f, gMean));
+            }
+        }
+        // (b) Double-clipped doorway & stripe: no samples trapped at 1.0.
+        float minDoorRaw = 100.0f, minStripeRaw = 100.0f;
+        for (int y = 96; y < 224; y += 2) {
+            for (int x = 96; x < 224; x += 2) {
+                float wb[4], rr[4];
+                blockWb(x / 2, y / 2, wb, rr);
+                const float blkMin = std::min({rr[0], rr[1], rr[2], rr[3]});
+                minDoorRaw = std::min(minDoorRaw, blkMin);
+                if (x >= 132 && x < 138) minStripeRaw = std::min(minStripeRaw, blkMin);
+            }
+        }
+        // (c) Moving all-clipped white patch fallback: neutralized, zero magenta.
+        float worstRatioC = 1.0f;
+        for (int y = 106; y < 214; y += 2) {
+            for (int x = 606; x < 636; x += 2) {
+                float wb[4], rr[4];
+                blockWb(x / 2, y / 2, wb, rr);
+                const float mx = std::max({wb[0], wb[1], wb[2], wb[3]});
+                const float mn = std::min({wb[0], wb[1], wb[2], wb[3]});
+                worstRatioC = std::max(worstRatioC, mx / std::max(0.05f, mn));
+            }
+        }
+        // (d) Static cloud edge with sub-pixel shake: neutral edge (column-aligned RGB & centered G1/G2) & headroom.
+        float worstRatioD = 1.0f, worstSplitD = 0.0f;
+        double cloudSum = 0.0;
+        long cloudCnt = 0;
+        for (int y = 456; y < 584; y += 2) {
+            float prevG2 = 0.0f;
+            for (int x = 720; x < 888; x += 2) {
+                float wb[4], rr[4];
+                blockWb(x / 2, y / 2, wb, rr);
+                const float gr = std::max(wb[0] / std::max(0.05f, wb[2]), wb[2] / std::max(0.05f, wb[0]));
+                const float gb = std::max(wb[3] / std::max(0.05f, wb[1]), wb[1] / std::max(0.05f, wb[3]));
+                worstRatioD = std::max(worstRatioD, std::max(gr, gb));
+                if (x > 720) {
+                    const float g2Center = 0.5f * (prevG2 + wb[3]);
+                    const float gMeanC = 0.5f * (wb[0] + g2Center);
+                    worstSplitD = std::max(worstSplitD, std::abs(wb[0] - g2Center) / std::max(0.1f, gMeanC));
+                }
+                prevG2 = wb[3];
+                if (x >= 772 && x < 880) {
+                    cloudSum += 0.5f * (wb[0] + wb[3]);
+                    ++cloudCnt;
+                }
+            }
+        }
+        const float cloudMean = static_cast<float>(cloudSum / std::max(1L, cloudCnt));
+        std::printf(
+            "gbrg hl artifacts: moveRatio=%.2f moveGsplit=%.2f, doorMin=%.2f stripeMin=%.2f, "
+            "fallbackRatio=%.2f, cloudRatio=%.2f cloudGsplit=%.2f cloudMean=%.2f\n",
+            worstRatioB, worstSplitB, minDoorRaw, minStripeRaw, worstRatioC, worstRatioD, worstSplitD, cloudMean);
+        check(worstRatioB < 1.35f && worstSplitB < 0.30f, "gbrg hl: moving partial-clip edge keeps neutral color and G1/G2");
+        check(minDoorRaw >= 2.2f && minStripeRaw >= 3.2f, "gbrg hl: double-clipped doorway stays above clip without 1.0 drop");
+        check(worstRatioC < 1.30f, "gbrg hl: moving all-clipped fallback stays neutral (zero magenta)");
+        check(worstRatioD < 1.30f && worstSplitD < 0.28f && cloudMean > 2.3f,
+              "gbrg hl: static cloud edge stays neutral under sub-pixel shake and recovers headroom");
+    }
+
     std::printf(failures ? "%d FAILED\n" : "all passed\n", failures);
     return failures ? 1 : 0;
 }

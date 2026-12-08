@@ -36,6 +36,9 @@ object BurstNative {
      */
     @JvmStatic external fun setLevels(handle: Long, black: FloatArray?, noiseScale: Float, noiseOffset: Float)
 
+    /** Hands over the 2x2 Bayer pattern (0=R, 1=G, 2=B) and camera as-shot neutral point for highlight fallback. */
+    @JvmStatic external fun setColor(handle: Long, cfa: IntArray, neutral: FloatArray)
+
     /** Merges the frames still waiting; the returned direct buffer holds the 16-bit samples until [destroy]. */
     @JvmStatic external fun finish(handle: Long, width: Int, height: Int): ByteBuffer
 

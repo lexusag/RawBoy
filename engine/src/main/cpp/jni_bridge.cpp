@@ -441,6 +441,17 @@ JNIEXPORT void JNICALL Java_app_rawboy_raw_BurstNative_setLevels(JNIEnv* env, jc
     burstOf(handle)->setLevels(hasBlack ? b : nullptr, noiseScale, noiseOffset);
 }
 
+JNIEXPORT void JNICALL Java_app_rawboy_raw_BurstNative_setColor(JNIEnv* env, jclass, jlong handle, jintArray cfa,
+                                                               jfloatArray neutral) {
+    int c[4];
+    float n[3];
+    const bool hasCfa = cfa && env->GetArrayLength(cfa) == 4;
+    const bool hasNeutral = neutral && env->GetArrayLength(neutral) == 3;
+    if (hasCfa) env->GetIntArrayRegion(cfa, 0, 4, c);
+    if (hasNeutral) env->GetFloatArrayRegion(neutral, 0, 3, n);
+    burstOf(handle)->setColor(hasCfa ? c : nullptr, hasNeutral ? n : nullptr);
+}
+
 // Merges what is still waiting; returns a direct buffer over the merged 16-bit samples, valid until destroy.
 JNIEXPORT jobject JNICALL Java_app_rawboy_raw_BurstNative_finish(JNIEnv* env, jclass, jlong handle, jint width,
                                                                 jint height) {

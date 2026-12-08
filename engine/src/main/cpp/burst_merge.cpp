@@ -58,6 +58,14 @@ inline float residual(float rv, uint8_t rClip, float av, uint8_t aClip) {
     return d;
 }
 
+/** Smooth 0 -> 1 Hermite ramp between [lo] and [hi]. */
+inline float smoothstep(float lo, float hi, float x) {
+    if (x <= lo) return 0.0f;
+    if (x >= hi) return 1.0f;
+    const float t = (x - lo) / std::max(1e-6f, hi - lo);
+    return t * t * (3.0f - 2.0f * t);
+}
+
 /** Smooth 1 -> 0 weight between [satLo] and [satHi] so noisy clipped samples fade cleanly to darker frames. */
 inline float unclippedWeight(float rawVal, float satLo, float satHi) {
     if (rawVal <= satLo) return 1.0f;
@@ -188,6 +196,24 @@ void BurstMerger::setLevels(const float* black, float noiseScale, float noiseOff
     changed_.notify_all();
 }
 
+void BurstMerger::setColor(const int cfa[4], const float neutral[3]) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (finishing_) return;
+    if (cfa) {
+        bool valid = true;
+        for (int k = 0; k < 4; ++k) {
+            if (cfa[k] < 0 || cfa[k] > 2) valid = false;
+        }
+        if (valid) {
+            for (int k = 0; k < 4; ++k) cfa_[k] = cfa[k];
+        }
+    }
+    if (neutral && neutral[0] > 1e-4f && neutral[1] > 1e-4f && neutral[2] > 1e-4f) {
+        const float mx = std::max(neutral[0], std::max(neutral[1], neutral[2]));
+        for (int c = 0; c < 3; ++c) neutral_[c] = neutral[c] / mx;
+    }
+}
+
 int BurstMerger::frames() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return static_cast<int>(frames_.size());
@@ -274,41 +300,19 @@ void BurstMerger::startReference(Frame& f) {
     refGain_ = f.gain;
     refPyramid_ = pyramid(grey(f.raw, f.gain));
     num_.resize(f.raw.size());
-    if (extendHighlights_) {
-        // Per-pixel weight fades smoothly to 0 well below sensor clip so noisy saturated pixels never drag down
-        // recovered highlights from underexposed bracket frames.
-        const float meanBlack = (black_[0] + black_[1] + black_[2] + black_[3]) * 0.25f;
-        const float range = std::max(1.0f, white_ - meanBlack);
-        const float satHi = white_ - saturationMargin(range, noiseScale_, noiseOffset_);
-        const float satLo = satHi - 0.08f * range;
-        denomPix_.resize(f.raw.size());
-        parallelRows(height_, [&](int y0, int y1) {
-            for (int y = y0; y < y1; ++y) {
-                for (int x = 0; x < width_; ++x) {
-                    const size_t i = static_cast<size_t>(y) * width_ + x;
-                    const float b = black_[(y & 1) * 2 + (x & 1)];
-                    const float rawVal = static_cast<float>(f.raw[i]);
-                    const float rw = unclippedWeight(rawVal, satLo, satHi);
-                    num_[i] = rw * (rawVal - b);
-                    denomPix_[i] = rw;
-                }
+    // The reference counts with weight 1 everywhere (the windows sum to 1).
+    parallelRows(height_, [&](int y0, int y1) {
+        for (int y = y0; y < y1; ++y) {
+            for (int x = 0; x < width_; ++x) {
+                const size_t i = static_cast<size_t>(y) * width_ + x;
+                num_[i] = static_cast<float>(f.raw[i]) - black_[(y & 1) * 2 + (x & 1)];
             }
-        });
-    } else {
-        // The reference counts with weight 1 everywhere (the windows sum to 1).
-        parallelRows(height_, [&](int y0, int y1) {
-            for (int y = y0; y < y1; ++y) {
-                for (int x = 0; x < width_; ++x) {
-                    const size_t i = static_cast<size_t>(y) * width_ + x;
-                    num_[i] = static_cast<float>(f.raw[i]) - black_[(y & 1) * 2 + (x & 1)];
-                }
-            }
-        });
-        denom_.assign(static_cast<size_t>(width_ / 2) * (height_ / 2), 1.0f);
-    }
+        }
+    });
+    denom_.assign(static_cast<size_t>(width_ / 2) * (height_ / 2), 1.0f);
 }
 
-std::vector<BurstMerger::Shift> BurstMerger::align(const std::vector<Plane>& alt) const {
+std::vector<BurstMerger::Shift> BurstMerger::align(const std::vector<Plane>& alt, bool useClipResidual) const {
     // Coarse to fine: levels 3, 2, 1 use 8 px tiles side by side; level 0 uses the merge tiles (16 grey px, stride 8,
     // starting half a tile before the edge, as the merge does).
     const std::vector<Plane>& ref = refPyramid_;
@@ -324,9 +328,9 @@ std::vector<BurstMerger::Shift> BurstMerger::align(const std::vector<Plane>& alt
     // Sum of squared differences of one tile at a displacement. A tile reaching past either plane's edge counts only the
     // pixels inside both, scaled up to the full tile: edge pixels repeated past the edge made edge tiles prefer shifts
     // that kept them in view rather than the true one.
-    auto error = [](const Plane& r, const Plane& a, int ox, int oy, int size, int dx, int dy, float bound) {
+    auto error = [useClipResidual](const Plane& r, const Plane& a, int ox, int oy, int size, int dx, int dy, float bound) {
         float e = 0.0f;
-        const bool hasClip = !r.clipped.empty() && !a.clipped.empty();
+        const bool hasClip = useClipResidual && !r.clipped.empty() && !a.clipped.empty();
         if (ox >= 0 && oy >= 0 && ox + size <= r.w && oy + size <= r.h && ox + dx >= 0 && oy + dy >= 0 &&
             ox + dx + size <= a.w && oy + dy + size <= a.h) {
             // Inside both planes (most tiles): no clamping.
@@ -429,7 +433,7 @@ std::vector<BurstMerger::Shift> BurstMerger::align(const std::vector<Plane>& alt
         });
         // Tiles that are 100% clipped have no reference texture of their own: inherit the frame's median shift from
         // unclipped tiles at this level so large blown-out skies track fine camera shake accurately.
-        if (!r.clipped.empty()) {
+        if (useClipResidual && !r.clipped.empty()) {
             std::vector<int> dxs, dys;
             std::vector<uint8_t> allClip(shifts.size(), 0);
             for (int j = 0; j < g.ny; ++j) {
@@ -479,12 +483,13 @@ float BurstMerger::altGreyVar(float refLevel, float relGain) const {
 }
 
 void BurstMerger::mergeFrame(Frame& f, size_t index) {
-    const std::vector<Plane> alt = pyramid(grey(f.raw, f.gain));
-    const std::vector<Shift> shifts = align(alt);
-    const Plane& a = alt[0];
-    const Plane& r0 = refPyramid_[0];
     const float gain = static_cast<float>(refGain_ / f.gain);
     const float relGain = static_cast<float>(f.gain / refGain_);
+    const bool darkerFrame = extendHighlights_ && gain > 1.15f;
+    const std::vector<Plane> alt = pyramid(grey(f.raw, f.gain));
+    const std::vector<Shift> shifts = align(alt, darkerFrame);
+    const Plane& a = alt[0];
+    const Plane& r0 = refPyramid_[0];
     if (flatVar_ == 0.0f && !(noiseScale_ > 0.0f || noiseOffset_ > 0.0f)) {
         const float pairRatio = 1.0f + 1.0f / std::max(1e-4f, relGain * relGain);
         flatVar_ = estimateNoise(r0, a) * 2.0f / pairRatio;
@@ -492,11 +497,14 @@ void BurstMerger::mergeFrame(Frame& f, size_t index) {
 
     const std::vector<uint16_t>& refRaw = ref_->raw;  // the reference is never freed before finish()
     const float sat = white_ - 2.0f;  // samples this close to the clip count as clipped
-    const float meanBlack = (black_[0] + black_[1] + black_[2] + black_[3]) * 0.25f;
-    const float range = std::max(1.0f, white_ - meanBlack);
-    const float satHi = white_ - saturationMargin(range, noiseScale_, noiseOffset_);
-    const float satLo = satHi - 0.08f * range;
     const int gw = width_ / 2;
+    if (darkerFrame) {
+        if (hlNum_.empty()) {
+            hlNum_.assign(num_.size(), 0.0f);
+            hlDenom_.assign(denom_.size(), 0.0f);
+        }
+        hlRelGain_ = std::min(hlRelGain_, relGain);
+    }
     float win[GREY_TILE];
     for (int k = 0; k < GREY_TILE; ++k) win[k] = window(k);
     double weightSum = 0.0;
@@ -528,7 +536,7 @@ void BurstMerger::mergeFrame(Frame& f, size_t index) {
                     if (count == 0) continue;
                     const float level = mean / count;
                     const float varRef = greyVar(level);
-                    const float varAlt = extendHighlights_ ? altGreyVar(level, relGain) : varRef;
+                    const float varAlt = darkerFrame ? altGreyVar(level, relGain) : varRef;
                     const float pairVar = varRef + varAlt;
                     const float pixelVar = pixelSigmas * pixelSigmas * pairVar / 9.0f;
 
@@ -542,7 +550,7 @@ void BurstMerger::mergeFrame(Frame& f, size_t index) {
                             const int ax = px + s.dx, ay = py + s.dy;
                             const bool altIn = ax >= 0 && ay >= 0 && ax < a.w && ay < a.h;
                             const float d = altIn
-                                ? (extendHighlights_
+                                ? (darkerFrame
                                        ? residual(r0.at(px, py), r0.isClipped(px, py), a.at(ax, ay), a.isClipped(ax, ay))
                                        : a.at(ax, ay) - r0.at(px, py))
                                 : 0.0f;
@@ -571,20 +579,19 @@ void BurstMerger::mergeFrame(Frame& f, size_t index) {
                         }
                     }
 
-                    if (extendHighlights_) {
-                        // Inverse-variance weight relative to a 0 EV frame: underexposed frames barely touch shadows
-                        // (so they never add amplified noise), while seamlessly taking over where the reference clips.
-                        const float snrW = relGain != 1.0f ? std::min(1.0f, varRef / std::max(1e-12f, varAlt)) : 1.0f;
-                        const float altPixStd = std::sqrt(varAlt * 4.0f) * range;
-                        const bool darkerFrame = gain > 1.05f;
+                    if (darkerFrame) {
+                        // Accumulate underexposed highlight-bracket frames per 2x2 Bayer block into the highlight
+                        // bucket only, preserving base 0 EV midtone/shadow weights cleanly and coupling all 4 Bayer
+                        // channels of every block.
                         for (int qy = std::max(0, gy); qy < std::min(height_ / 2, gy + GREY_TILE); ++qy) {
                             const int ky = qy - gy;
                             if (qy + s.dy < 0 || qy + s.dy >= height_ / 2) continue;
                             for (int qx = std::max(0, gx); qx < std::min(gw, gx + GREY_TILE); ++qx) {
                                 const int kx = qx - gx;
                                 if (qx + s.dx < 0 || qx + s.dx >= gw) continue;
-                                const float wBlock = win[ky] * win[kx] * pixW[ky * GREY_TILE + kx];
-                                if (wBlock <= 0.0f) continue;
+                                const float w = win[ky] * win[kx] * pixW[ky * GREY_TILE + kx];
+                                if (w <= 0.0f) continue;
+                                hlDenom_[static_cast<size_t>(qy) * gw + qx] += w;
                                 for (int j = 0; j < 2; ++j) {
                                     const int y = 2 * qy + j;
                                     const int ay = y + 2 * s.dy;
@@ -592,29 +599,11 @@ void BurstMerger::mergeFrame(Frame& f, size_t index) {
                                         const int x = 2 * qx + i;
                                         const int ax = x + 2 * s.dx;
                                         const size_t pi = static_cast<size_t>(y) * width_ + x;
-                                        const int ch = j * 2 + i;
-                                        const float b = black_[ch];
-                                        const float refSample = static_cast<float>(refRaw[pi]);
-                                        const float altSample = static_cast<float>(f.raw[static_cast<size_t>(ay) * width_ + ax]);
-                                        const float aw = unclippedWeight(altSample, satLo, satHi);
-                                        if (aw > 0.0f) {
-                                            const float v = (altSample - b) * gain;
-                                            // If the reference saturated here, a darker reading from a bracket frame
-                                            // contradicts clipping (e.g. a small bright highlight moved away).
-                                            if (darkerFrame && refSample >= satLo && v < (refSample - b) - 3.5f * altPixStd) {
-                                                continue;
-                                            }
-                                            const float w = wBlock * snrW * aw;
-                                            num_[pi] += w * v;
-                                            denomPix_[pi] += w;
-                                        } else if (darkerFrame && refSample >= satHi) {
-                                            // Both reference and darker frame saturated (e.g. the sun's disc): keep a
-                                            // tiny floor at the darker frame's clip so the core doesn't drop darker
-                                            // than its recovered halo, while any unclipped frame easily overrides it.
-                                            const float wClip = 1e-4f * wBlock;
-                                            num_[pi] += wClip * ((white_ - b) * gain);
-                                            denomPix_[pi] += wClip;
-                                        }
+                                        const float b = black_[j * 2 + i];
+                                        const float v =
+                                            (static_cast<float>(f.raw[static_cast<size_t>(ay) * width_ + ax]) - b) *
+                                            gain;
+                                        hlNum_[pi] += w * v;
                                     }
                                 }
                             }
@@ -668,6 +657,57 @@ void BurstMerger::mergeFrame(Frame& f, size_t index) {
     frameWeights_[index - 1] = reportedWeight;
 }
 
+void BurstMerger::desaturateClippedBlock(const float base[4], float out[4], float satLoFrac, float satHiFrac,
+                                         float range) const {
+    for (int k = 0; k < 4; ++k) out[k] = base[k];
+    float rawSum[3] = {0.0f, 0.0f, 0.0f};
+    int cnt[3] = {0, 0, 0};
+    float rawMax = 0.0f;
+    const float invRange = 1.0f / std::max(1.0f, range);
+    for (int k = 0; k < 4; ++k) {
+        const int ch = cfa_[k];
+        rawSum[ch] += base[k];
+        ++cnt[ch];
+        rawMax = std::max(rawMax, base[k] * invRange);
+    }
+    if (cnt[0] == 0 || cnt[1] == 0 || cnt[2] == 0 || !(rawMax > satLoFrac)) return;
+
+    float rawCh[3];
+    float c[3];
+    for (int ch = 0; ch < 3; ++ch) {
+        rawCh[ch] = rawSum[ch] / static_cast<float>(cnt[ch]);
+        c[ch] = std::max(0.0f, rawCh[ch] * invRange) / std::max(1e-4f, neutral_[ch]);
+    }
+    const float lowest = std::min(satHiFrac / std::max(1e-4f, neutral_[0]),
+                                  std::min(satHiFrac / std::max(1e-4f, neutral_[1]),
+                                           satHiFrac / std::max(1e-4f, neutral_[2])));
+    const float cMin = std::min(c[0], std::min(c[1], c[2]));
+    const float rMin = cMin / std::max(1e-4f, lowest);
+    const float uMax = std::clamp((rawMax - satLoFrac) / std::max(1e-4f, satHiFrac - satLoFrac), 0.0f, 1.0f);
+    const float uMin = std::clamp((rMin - 0.5f) / 0.3f, 0.0f, 1.0f);
+    const float u = uMax * uMin;
+    const float t = u * u * (3.0f - 2.0f * u);
+    if (!(t > 0.0f)) return;
+
+    // Chrominance-preserving soft blend toward neutral luminance above the lowest-headroom clip (matches blendClipped).
+    const float k[3] = {std::min(c[0], lowest), std::min(c[1], lowest), std::min(c[2], lowest)};
+    const float a0 = 1.7320508f * (c[0] - c[1]), b0 = 2.0f * c[2] - c[0] - c[1];
+    const float a1 = 1.7320508f * (k[0] - k[1]), b1 = 2.0f * k[2] - k[0] - k[1];
+    const float s0 = a0 * a0 + b0 * b0;
+    const float ratio = s0 > 0.0f ? std::sqrt((a1 * a1 + b1 * b1) / s0) : 1.0f;
+    const float l = (c[0] + c[1] + c[2]) / 3.0f, a = a0 * ratio / 3.0f, b = b0 * ratio / 3.0f;
+    const float blended[3] = {l + 0.8660254f * a - 0.5f * b, l - 0.8660254f * a - 0.5f * b, l + b};
+
+    float delta[3];
+    for (int ch = 0; ch < 3; ++ch) {
+        const float targetRaw = (c[ch] + (blended[ch] - c[ch]) * t) * neutral_[ch] * range;
+        delta[ch] = targetRaw - rawCh[ch];
+    }
+    for (int p = 0; p < 4; ++p) {
+        out[p] = std::max(0.0f, base[p] + delta[cfa_[p]]);
+    }
+}
+
 const uint16_t* BurstMerger::finish() {
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -688,7 +728,7 @@ const uint16_t* BurstMerger::finish() {
     const float sat = white_ - 2.0f;
     const float top = std::min(white_, 65535.0f);
     const int gw = width_ / 2, gh = height_ / 2;
-    const bool extended = extendHighlights_ && maxHeadroomSeen_ > 1.15f;
+    const bool extended = extendHighlights_ && maxHeadroomSeen_ > 1.15f && !hlDenom_.empty();
     float outScale = 1.0f;
     float outPedestal = 0.0f;
     if (extended) {
@@ -696,42 +736,99 @@ const uint16_t* BurstMerger::finish() {
         // so default renders stay identical while highlights above reference white survive linearly for postprocessing.
         const float meanBlack = (black_[0] + black_[1] + black_[2] + black_[3]) * 0.25f;
         const float range = std::max(1.0f, white_ - meanBlack);
+        const float satHi = white_ - saturationMargin(range, noiseScale_, noiseOffset_);
+        const float satLo = satHi - 0.10f * range;
+        const float satLoFrac = (satLo - meanBlack) / range;
+        const float satHiFrac = (satHi - meanBlack) / range;
         outPedestal = 256.0f;
         constexpr float outWhite = 65535.0f;
         outScale = (outWhite - outPedestal) / (range * maxHeadroomSeen_);
         for (int c = 0; c < 4; ++c) outputLevels_.black[c] = outPedestal;
         outputLevels_.white = outWhite;
         outputLevels_.extraBaselineEv = std::log2(maxHeadroomSeen_);
-        parallelRows(height_, [&](int y0, int y1) {
-            for (int y = y0; y < y1; ++y) {
+        parallelRows(gh, [&](int qy0, int qy1) {
+            for (int qy = qy0; qy < qy1; ++qy) {
+                for (int qx = 0; qx < gw; ++qx) {
+                    const size_t q = static_cast<size_t>(qy) * gw + qx;
+                    const float bd = denom_[q];
+                    float base[4];
+                    float uBase = 1.0f;
+                    for (int k = 0; k < 4; ++k) {
+                        const int y = 2 * qy + (k >> 1);
+                        const int x = 2 * qx + (k & 1);
+                        const size_t pi = static_cast<size_t>(y) * width_ + x;
+                        const float b = black_[k];
+                        const float refLin = static_cast<float>(raw[pi]) - b;
+                        base[k] = (raw[pi] >= sat) ? refLin : (num_[pi] / bd);
+                        uBase = std::min(uBase, unclippedWeight(base[k] + b, satLo, satHi));
+                    }
+                    if (uBase < 1.0f) {
+                        float baseSafe[4];
+                        desaturateClippedBlock(base, baseSafe, satLoFrac, satHiFrac, range);
+                        const float hd = hlDenom_[q];
+                        float wHl = 0.0f;
+                        float hl[4] = {};
+                        if (hd > 0.15f) {
+                            const float motionConf = smoothstep(0.15f, 0.55f, hd);
+                            float consistConf = 1.0f;
+                            for (int k = 0; k < 4; ++k) {
+                                const int y = 2 * qy + (k >> 1);
+                                const int x = 2 * qx + (k & 1);
+                                const size_t pi = static_cast<size_t>(y) * width_ + x;
+                                hl[k] = hlNum_[pi] / hd;
+                                const float refLvl = std::clamp(base[k] / range, 0.0f, 1.0f);
+                                const float altStd = std::sqrt(altGreyVar(refLvl, hlRelGain_) * 4.0f) * range;
+                                const float tolLo = std::max(0.03f * range, 3.5f * altStd);
+                                const float tolHi = std::max(0.18f * range, 4.0f * altStd);
+                                const float uPix = unclippedWeight(base[k] + black_[k], satLo, satHi);
+                                const float cLo =
+                                    1.0f - smoothstep(tolLo, tolLo + 0.15f * range, base[k] - hl[k]);
+                                const float cHi =
+                                    1.0f - uPix * smoothstep(tolHi, tolHi + 0.25f * range, hl[k] - base[k]);
+                                consistConf = std::min(consistConf, std::min(cLo, cHi));
+                            }
+                            wHl = (1.0f - uBase) * motionConf * consistConf;
+                        }
+                        for (int k = 0; k < 4; ++k) {
+                            const float outLin = baseSafe[k] + (hl[k] - baseSafe[k]) * wHl;
+                            const int y = 2 * qy + (k >> 1);
+                            const int x = 2 * qx + (k & 1);
+                            const size_t pi = static_cast<size_t>(y) * width_ + x;
+                            const float v = outPedestal + outLin * outScale;
+                            raw[pi] = static_cast<uint16_t>(std::clamp(std::lround(v), 0L, 65535L));
+                        }
+                    } else {
+                        for (int k = 0; k < 4; ++k) {
+                            const int y = 2 * qy + (k >> 1);
+                            const int x = 2 * qx + (k & 1);
+                            const size_t pi = static_cast<size_t>(y) * width_ + x;
+                            const float v = outPedestal + base[k] * outScale;
+                            raw[pi] = static_cast<uint16_t>(std::clamp(std::lround(v), 0L, 65535L));
+                        }
+                    }
+                }
+            }
+        });
+        if (height_ > 2 * gh) {
+            for (int y = 2 * gh; y < height_; ++y) {
                 for (int x = 0; x < width_; ++x) {
                     const size_t i = static_cast<size_t>(y) * width_ + x;
-                    const float b = black_[(y & 1) * 2 + (x & 1)];
-                    float lin;
-                    if (y < 2 * gh && x < 2 * gw && denomPix_[i] > 1e-5f) {
-                        lin = num_[i] / denomPix_[i];
-                    } else {
-                        lin = static_cast<float>(raw[i]) - b;
-                    }
+                    const float lin = static_cast<float>(raw[i]) - black_[(y & 1) * 2 + (x & 1)];
                     const float v = outPedestal + lin * outScale;
                     raw[i] = static_cast<uint16_t>(std::clamp(std::lround(v), 0L, 65535L));
                 }
             }
-        });
-    } else if (extendHighlights_) {
-        std::memcpy(outputLevels_.black, black_, sizeof black_);
-        outputLevels_.white = white_;
-        outputLevels_.extraBaselineEv = 0.0f;
-        parallelRows(2 * gh, [&](int y0, int y1) {
-            for (int y = y0; y < y1; ++y) {
-                for (int x = 0; x < 2 * gw; ++x) {
+        }
+        if (width_ > 2 * gw) {
+            for (int y = 0; y < 2 * gh; ++y) {
+                for (int x = 2 * gw; x < width_; ++x) {
                     const size_t i = static_cast<size_t>(y) * width_ + x;
-                    if (raw[i] >= sat || denomPix_[i] <= 1e-5f) continue;
-                    const float v = num_[i] / denomPix_[i] + black_[(y & 1) * 2 + (x & 1)];
-                    raw[i] = static_cast<uint16_t>(std::clamp(std::lround(v), 0L, static_cast<long>(top)));
+                    const float lin = static_cast<float>(raw[i]) - black_[(y & 1) * 2 + (x & 1)];
+                    const float v = outPedestal + lin * outScale;
+                    raw[i] = static_cast<uint16_t>(std::clamp(std::lround(v), 0L, 65535L));
                 }
             }
-        });
+        }
     } else {
         std::memcpy(outputLevels_.black, black_, sizeof black_);
         outputLevels_.white = white_;
@@ -749,42 +846,37 @@ const uint16_t* BurstMerger::finish() {
         });
     }
     std::vector<float>().swap(num_);
+    std::vector<float>().swap(hlNum_);
+    std::vector<float>().swap(hlDenom_);
     if (underMergedDenoise) denoiseUnderMerged(raw, outScale, outPedestal);
     std::vector<float>().swap(denom_);
-    std::vector<float>().swap(denomPix_);
     refPyramid_.clear();
     finished_ = true;
     return raw.data();
 }
 
 void BurstMerger::denoiseUnderMerged(std::vector<uint16_t>& raw, float outScale, float outPedestal) {
-    // denom_ (or denomPix_ in extendHighlights mode) is now the frame count map: how many reference-equivalent frames
-    // (by weight) went into each block/pixel. Most of the frame has the full count; the strip along the edges that the
-    // hand shake took out of view in some frames has fewer, as have moving things the merge kept from the reference.
-    // Those parts keep more of a single frame's noise than the rest, which the develop's denoise (set for the whole
-    // frame from the burst's effective frames) left visible as a noisy border. Here they get a raw-domain denoise that
-    // brings their noise down towards the rest: an edge-aware average of the 5x5 nearest samples of the same CFA
-    // colour, blended in by how many frames are missing.
+    // denom_ is now the frame count map: how many reference-equivalent frames (by weight) went into each block. Most of
+    // the frame has the full count; the strip along the edges that the hand shake took out of view in some frames has
+    // fewer, as have moving things the merge kept from the reference. Those parts keep more of a single frame's noise
+    // than the rest, which the develop's denoise (set for the whole frame from the burst's effective frames) left
+    // visible as a noisy border. Here they get a raw-domain denoise that brings their noise down towards the rest: an
+    // edge-aware average of the 5x5 nearest samples of the same CFA colour, blended in by how many frames are missing.
     const int gw = width_ / 2, gh = height_ / 2;
     if (gw < 3 || gh < 3) return;
-    const bool perPixel = extendHighlights_;
     const bool scaled = outScale != 1.0f || outPedestal != 0.0f;
     const float meanBlack = (black_[0] + black_[1] + black_[2] + black_[3]) * 0.25f;
-    const float refRange = std::max(1.0f, white_ - meanBlack) * outScale;
-    const float sat = scaled ? outPedestal + (white_ - 2.0f - meanBlack) * outScale : (white_ - 2.0f);
+    const float range = std::max(1.0f, white_ - meanBlack);
+    const float refRange = range * outScale;
+    const float satLo = white_ - saturationMargin(range, noiseScale_, noiseOffset_) - 0.10f * range;
+    const float sat = scaled ? outPedestal + (satLo - meanBlack) * outScale : (white_ - 2.0f);
 
-    // The full count: a high percentile over unclipped areas, so ordinary per-pixel weights a little under 1 (or large
-    // clipped highlights that used only bracket frames) don't distort the baseline count.
+    // The full count: a high percentile over blocks, so occasional lower weights don't distort the baseline count.
     std::vector<float> sample;
     sample.reserve(static_cast<size_t>(gw / 8 + 1) * (gh / 8 + 1));
     for (int y = 4; y < gh; y += 8) {
         for (int x = 4; x < gw; x += 8) {
-            if (perPixel) {
-                const size_t pi = static_cast<size_t>(2 * y) * width_ + (2 * x);
-                if (raw[pi] < sat && denomPix_[pi] > 0.5f) sample.push_back(denomPix_[pi]);
-            } else {
-                sample.push_back(denom_[static_cast<size_t>(y) * gw + x]);
-            }
+            sample.push_back(denom_[static_cast<size_t>(y) * gw + x]);
         }
     }
     if (sample.empty()) return;
@@ -818,7 +910,7 @@ void BurstMerger::denoiseUnderMerged(std::vector<uint16_t>& raw, float outScale,
             for (int x = 0; x < 2 * gw; ++x) {
                 const size_t i = static_cast<size_t>(y) * width_ + x;
                 if (raw[i] >= sat) continue;  // clipped or extended highlight: keep crisp
-                const float count = perPixel ? denomPix_[i] : denom_[static_cast<size_t>(y >> 1) * gw + (x >> 1)];
+                const float count = denom_[static_cast<size_t>(y >> 1) * gw + (x >> 1)];
                 const float t = blendFor(count);
                 if (t <= 0.0f) continue;
                 const float b = scaled ? outPedestal : black_[(y & 1) * 2 + (x & 1)];
