@@ -231,6 +231,10 @@ RAW takes from the RawBoy Video Android app (`take.rbraw` + `take.wav`, e.g. on 
 play and export here too (unreleased, [raw-video.md](raw-video.md) §6c): the app's phone develop, then the same looks and
 film stocks, MP4 with the take's sound. Folder access in Chrome/Edge; elsewhere pick the two files.
 
+Export range (**From** / **To** sliders, or **Start here** / **End here** at the frame shown; clips and RAW takes, both exports) and
+an optional **Stabilise** switch (off by default; fast export only, for clips and RAW takes): the browser has no gyro data, so it
+measures the picture's own motion in a first pass, smooths it and crops about 9 %. Translation only: no rolling shutter or tilt.
+
 ## Desktop-only (no web equivalent)
 
 One-row bar and sectioned inspector (1.17.7); Photo-only mode (Tab / F); Before/After slider (Y, 1.18.3); filmstrip

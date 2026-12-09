@@ -28,3 +28,8 @@ button:disabled { opacity:.45; }
 .viewer.fit .viewerBody { overflow:hidden; }
 .viewer.fit .viewerBody canvas { max-width:100%; max-height:100%; flex:0 1 auto; object-fit:contain; }
 [hidden] { display:none !important; }
+.range { display:flex; flex-direction:column; gap:8px; border-top:1px solid var(--line); padding-top:10px; }
+.rangeHead { display:flex; justify-content:space-between; gap:8px; font-size:13px; color:var(--dim); }
+.rangeHead #rangeText { color:var(--fg); font-variant-numeric:tabular-nums; text-align:right; }
+label.check { flex-direction:row; align-items:center; gap:8px; color:var(--fg); }
+label.check input { width:auto; }

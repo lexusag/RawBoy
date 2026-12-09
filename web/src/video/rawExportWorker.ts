@@ -3,6 +3,8 @@ import { AudioSample, AudioSampleSource, BufferTarget, CanvasSource, Mp4OutputFo
 import { pickCodec, qualityOf, type ExportCodec, type QualityPreset } from './exportOptions';
 import { RbrawFile } from './rbraw';
 import { VideoRenderer, rawOutputSize, type VideoGrade } from './render';
+import { frameRange } from './range';
+import { STAB_ZOOM, StabAnalyzer, analysisSize, toGrey } from './stab';
 import { readWav } from './wav';
 
 /**
@@ -20,9 +22,14 @@ export interface RawExportRequest {
   /** 2x2 binned, half size (a 4K take → 1080p), else the take's full size. */
   half: boolean;
   out: FileSystemFileHandle | null;
+  /** Seconds of the take to export from and to (whole take when omitted). */
+  start?: number;
+  end?: number | null;
+  /** Measure the picture's motion first, then shift each frame onto the smoothed path. */
+  stabilize?: boolean;
 }
 export type RawExportMessage =
-  | { type: 'progress'; progress: number }
+  | { type: 'progress'; progress: number; phase?: 'analysing' | 'exporting' }
   | { type: 'done'; buffer: ArrayBuffer | null; codec: ExportCodec; fellBack: boolean; audio: boolean; frames: number }
   | { type: 'error'; message: string }
   | { type: 'canceled' };
@@ -35,7 +42,7 @@ self.onmessage = async (e: MessageEvent<RawExportRequest | { cancel: true }>) =>
     canceled = true;
     return;
   }
-  const { rbraw, wav, grade, codec: wanted, quality, half, out } = e.data;
+  const { rbraw, wav, grade, codec: wanted, quality, half, out, start = 0, end = null, stabilize } = e.data;
   let writable: FileSystemWritableFileStream | null = null;
   let output: Output | null = null;
   try {
@@ -52,8 +59,37 @@ self.onmessage = async (e: MessageEvent<RawExportRequest | { cancel: true }>) =>
       if (await canEncodeAudio(c, { numberOfChannels: audio.channels, sampleRate: audio.sampleRate }).catch(() => false)) audioCodec = c;
     }
 
+    const [first, last] = frameRange(take.frameCount, (i) => take.timeOf(i), start, end);
+    const count = last - first;
+    const t0 = take.timeOf(first);
+    // The take's time of the last picture's end, so the sound stops with it.
+    const tEnd = (last < take.frameCount ? take.timeOf(last) : take.durationSec) - t0;
+
     const canvas = new OffscreenCanvas(w, hh);
     const renderer = new VideoRenderer(canvas);
+    const raw = new Uint16Array(h.width * h.height);
+    const frameDur = 1 / take.fps;
+
+    // Stabilisation pass: every frame of the range developed (half size), shrunk to a grey copy, their motion measured.
+    let stab: { x: Float32Array; y: Float32Array } | null = null;
+    if (stabilize && count > 1) {
+      const [aw, ah] = analysisSize(w, hh);
+      const small = new OffscreenCanvas(aw, ah);
+      const ctx = small.getContext('2d', { willReadFrequently: true })!;
+      ctx.imageSmoothingQuality = 'high';
+      const analyzer = new StabAnalyzer(aw, ah);
+      let ahead = take.readFrame(first, raw);
+      for (let i = first; i < last; i++) {
+        if (canceled) throw Object.assign(new Error('canceled'), { name: 'ConversionCanceledError' });
+        const f = await ahead;
+        renderer.drawRaw(f, h, true, { ...grade, mode: 0, input: 3 }, i);
+        if (i + 1 < last) ahead = take.readFrame(i + 1, raw);
+        ctx.drawImage(canvas, 0, 0, aw, ah);
+        analyzer.add(toGrey(ctx.getImageData(0, 0, aw, ah).data, aw, ah));
+        post({ type: 'progress', progress: (i + 1 - first) / count, phase: 'analysing' });
+      }
+      stab = analyzer.finish(take.fps);
+    }
     writable = out ? await out.createWritable() : null;
     const target = writable ? new StreamTarget(writable as unknown as WritableStream, { chunked: true }) : new BufferTarget();
     output = new Output({ format: new Mp4OutputFormat(), target });
@@ -68,10 +104,11 @@ self.onmessage = async (e: MessageEvent<RawExportRequest | { cancel: true }>) =>
 
     // Sound goes in up to half a second ahead of the pictures, so the muxer can interleave without holding much.
     const audioFrames = audio ? audio.samples.length / audio.channels : 0;
-    let audioAt = 0;
+    const audioStart = audio ? Math.min(audioFrames, Math.floor(t0 * audio.sampleRate)) : 0;
+    let audioAt = audioStart;
     const feedAudio = async (untilSec: number) => {
       if (!audio || !sound) return;
-      const until = Math.min(audioFrames, Math.ceil(untilSec * audio.sampleRate));
+      const until = Math.min(audioFrames, audioStart + Math.ceil(untilSec * audio.sampleRate), audioStart + Math.ceil(tEnd * audio.sampleRate));
       while (audioAt < until) {
         const n = Math.min(until - audioAt, audio.sampleRate);
         const sample = new AudioSample({
@@ -79,7 +116,7 @@ self.onmessage = async (e: MessageEvent<RawExportRequest | { cancel: true }>) =>
           format: 's16',
           numberOfChannels: audio.channels,
           sampleRate: audio.sampleRate,
-          timestamp: audioAt / audio.sampleRate,
+          timestamp: (audioAt - audioStart) / audio.sampleRate,
         });
         await sound.add(sample);
         sample.close();
@@ -87,25 +124,24 @@ self.onmessage = async (e: MessageEvent<RawExportRequest | { cancel: true }>) =>
       }
     };
 
-    const raw = new Uint16Array(h.width * h.height);
-    const frameDur = 1 / take.fps;
     // Read ahead one frame while the last one is developed and encoded (the drive is the slow part).
-    let next = take.readFrame(0, raw);
-    for (let i = 0; i < take.frameCount; i++) {
+    let next = take.readFrame(first, raw);
+    for (let i = first; i < last; i++) {
       if (canceled) throw Object.assign(new Error('canceled'), { name: 'ConversionCanceledError' });
       const f = await next;
+      renderer.stab = stab ? { x: stab.x[i - first], y: stab.y[i - first], zoom: STAB_ZOOM } : { x: 0, y: 0, zoom: 1 };
       renderer.drawRaw(f, h, half, grade, i); // uploads [raw], so the next read may reuse it
-      if (i + 1 < take.frameCount) next = take.readFrame(i + 1, raw);
-      const t = take.timeOf(i);
-      const dur = i + 1 < take.frameCount ? Math.max(take.timeOf(i + 1) - t, frameDur / 2) : frameDur;
+      if (i + 1 < last) next = take.readFrame(i + 1, raw);
+      const t = take.timeOf(i) - t0;
+      const dur = i + 1 < take.frameCount ? Math.max(take.timeOf(i + 1) - t0 - t, frameDur / 2) : frameDur;
       await video.add(t, dur);
       await feedAudio(t + 0.5);
-      post({ type: 'progress', progress: (i + 1) / take.frameCount });
+      post({ type: 'progress', progress: (i + 1 - first) / count, phase: 'exporting' });
     }
-    await feedAudio(take.durationSec);
+    await feedAudio(tEnd);
     await output.finalize();
     const buffer = target instanceof BufferTarget ? target.buffer : null;
-    post({ type: 'done', buffer, codec, fellBack: codec !== wanted, audio: !!sound, frames: take.frameCount }, buffer ? [buffer] : []);
+    post({ type: 'done', buffer, codec, fellBack: codec !== wanted, audio: !!sound, frames: count }, buffer ? [buffer] : []);
   } catch (err) {
     await output?.cancel().catch(() => {});
     await writable?.abort().catch(() => {});
