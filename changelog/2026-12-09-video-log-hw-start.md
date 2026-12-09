@@ -1,0 +1,4 @@
+**RawBoy Video: Log HEVC / Log AV1 record from the first second and no longer crash (Android, 2026-12-09)**
+
+- The live hardware Log recorder built the whole graded develop pipeline before its first frame, though Log takes use none of it: compiling that shader held the encoder for ~4.8 s on a Pixel 9 Pro, so every frame in that time was dropped (a 3 s AV1 take saved nothing; an 8 s HEVC take kept ~75 of 240 frames). `RawVideoFrameRenderer` now makes the graded programs and the Apple Log pass on first use; a 4 s take now keeps all but 2-3 frames at 23.5-24 fps.
+- The app could run out of Java heap while recording (the frame queues are ~25 MB direct buffers each), which killed it mid-take and lost the file: RawBoy Video now uses `largeHeap` like Pro and Auto, and an allocation failure ends the take with a message instead of crashing. A take with no encoded frames now says so instead of "Saved".
