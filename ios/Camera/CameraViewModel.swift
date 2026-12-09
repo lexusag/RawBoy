@@ -54,7 +54,8 @@ final class CameraViewModel: ObservableObject {
     private var hasOpenedCamera = false
     private var frameGeneration = 0
     private var pendingSwitchZoom: Float?
-    private var switchingLens = false
+    /** True while a lens switch is reconfiguring the session: the picture stays up but capture and mode changes wait. */
+    @Published private(set) var switchingLens = false
     @Published private(set) var frontAvailable = false
     @Published private(set) var flashAvailable = false
     /** The shutter sound can't be turned off here (the law, or before iOS 18): it plays whatever the setting says. */
@@ -424,6 +425,9 @@ final class CameraViewModel: ObservableObject {
                 info = nil
                 startTask = nil
                 startIfReady()
+            } catch is CancellationError {
+                // A newer switch replaced this start: it owns switchingLens, pendingSwitchZoom and startTask now.
+                return
             } catch {
                 Self.log.error("camera start: \(error.localizedDescription, privacy: .public)")
                 message = tr("Camera: %s", error.localizedDescription)
@@ -447,7 +451,7 @@ final class CameraViewModel: ObservableObject {
 
     /** Focus lock at a point of the viewfinder (upright normalised, as shown). */
     func focusAt(_ x: Double, _ y: Double) {
-        guard status == .ready else { return }
+        guard status == .ready, !switchingLens else { return }
         focusPoint = CGPoint(x: x, y: y)
         stopTracking()
         let ux = unzoom(x), uy = unzoom(y)
@@ -1463,7 +1467,7 @@ final class CameraViewModel: ObservableObject {
     // MARK: - Video
 
     func setVideoMode(_ on: Bool) {
-        guard on != videoMode, recorder == nil, status == .ready else { return }
+        guard on != videoMode, recorder == nil, status == .ready, !switchingLens else { return }
         videoMode = on
         renderer.animateGrain = on
         let stabilization = settings.videoStabilization
@@ -1520,7 +1524,7 @@ final class CameraViewModel: ObservableObject {
     }
 
     private func startRecording() {
-        guard status == .ready, recorder == nil else { return }
+        guard status == .ready, !switchingLens, recorder == nil else { return }
         let s = settings
         // As photos do: how the phone is held, so a phone held sideways records a landscape file.
         let degrees = currentDeviceDegrees()
@@ -1665,6 +1669,7 @@ final class CameraViewModel: ObservableObject {
 
     /** Takes a raw now; it is developed into a JPEG in the background. */
     func shutter() {
+        guard !switchingLens else { return }
         if videoMode {
             // The shutter, the volume buttons and the Camera Control record in video mode.
             if recorder != nil { stopRecording() } else { startRecording() }
