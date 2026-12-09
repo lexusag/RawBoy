@@ -17,6 +17,7 @@ import app.rawboy.film.FilmData
 import app.rawboy.film.FilmStocks
 import app.rawboy.gl.RawPreviewFrames
 import app.rawboy.gl.ShaderParams
+import app.rawboy.gl.VideoTransfer
 import app.rawboy.gl.ViewfinderRenderer
 import app.rawboy.lens.LensInfo
 import app.rawboy.lens.LensTransform
@@ -31,7 +32,12 @@ import app.rawboy.video.capture.ThermalMonitor
 import app.rawboy.video.playback.ExportResolution
 import app.rawboy.video.playback.MotionGains
 import app.rawboy.video.playback.ExportSettings
+import app.rawboy.video.playback.GradedClipExporter
 import app.rawboy.video.playback.GradedMp4Exporter
+import app.rawboy.video.playback.VideoClip
+import app.rawboy.video.playback.VideoClipLibrary
+import app.rawboy.video.playback.VideoClipPlayer
+import app.rawboy.video.playback.VideoClipRules
 import app.rawboy.video.playback.StabilizedMp4Exporter
 import app.rawboy.video.playback.PublicTakeExporter
 import app.rawboy.video.playback.RawClipPlayer
@@ -55,7 +61,8 @@ import java.util.concurrent.ConcurrentHashMap
 
 import kotlin.math.pow
 
-enum class AppScreen { CAPTURE, CLIPS, PLAYER }
+/** [VIDEO]: grading a recorded MP4 (a Log HEVC/AV1 clip or any video picked), see [VideoClipPlayer]. */
+enum class AppScreen { CAPTURE, CLIPS, PLAYER, VIDEO }
 
 enum class MonitorMode(val label: String, val chipLabel: String) {
     /** Full Film/AgX shader live in standby and while recording. */
@@ -155,6 +162,18 @@ data class VideoUiState(
     val exportDialogTake: TakeSummary? = null,
     val exportSettings: ExportSettings = ExportSettings(),
     val exportStabilizeUnavailableReason: String? = null,
+    // Recorded MP4s (AppScreen.VIDEO)
+    /** Videos in Movies/RawBoy Video (Log recordings and graded exports), newest first. */
+    val videoClips: List<VideoClip> = emptyList(),
+    val clip: VideoClip? = null,
+    /** How the open clip is decoded (guessed from its name and tags; the input chips change it). */
+    val clipTransfer: VideoTransfer = VideoTransfer.APPLE_LOG,
+    val clipDurationMs: Long = 0L,
+    val clipPositionMs: Long = 0L,
+    val clipPlaying: Boolean = false,
+    val clipFrame: ViewfinderRenderer.Frame? = null,
+    /** The clip whose MP4 export options are showing. */
+    val exportDialogClip: VideoClip? = null,
     // Diagnostics / Phase 0
     val showDiagnostics: Boolean = false,
     val diagnosticsText: String = "",
@@ -231,6 +250,11 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
 
     private var clipPlayer: RawClipPlayer? = null
 
+    /** The recorded MP4 being graded, its viewfinder texture (kept for a player made after it) and position poll. */
+    private var videoPlayer: VideoClipPlayer? = null
+    private var videoSurface: SurfaceTexture? = null
+    private var videoPollJob: Job? = null
+
     private val settings = app.getSharedPreferences("video_settings", android.content.Context.MODE_PRIVATE)
     /** The lock was switched on by [lockOnRecord] for this take, so stopping it unlocks. */
     private var lockedForTake = false
@@ -299,6 +323,7 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
             stopRecording(reason = "Recording finalized on pause")
         }
         clipPlayer?.pause()
+        videoPlayer?.pause()
         camera.stop()
     }
 
@@ -1027,14 +1052,216 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
     fun openClips() {
         if (_ui.value.recording) return
         closePlayer()
+        closeVideo()
         camera.stop()
         _ui.update { it.copy(screen = AppScreen.CLIPS, takes = takeStore.listTakes()) }
         refreshStorageEstimate()
         refreshSsd()
+        refreshVideoClips()
     }
+
+    /** Re-reads the MP4s in Movies/RawBoy Video for the Clips screen. */
+    fun refreshVideoClips() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val clips = VideoClipLibrary.list(app)
+            _ui.update { it.copy(videoClips = clips) }
+        }
+    }
+
+    // --- Recorded MP4s ---
+
+    fun openVideoClip(clip: VideoClip) = openVideo(Uri.parse(clip.uri), clip.displayName)
+
+    /** A video picked with the system picker. */
+    fun openVideoUri(uri: Uri?) {
+        if (uri == null) return
+        openVideo(uri, null)
+    }
+
+    private fun openVideo(uri: Uri, name: String?) {
+        if (_ui.value.recording || _ui.value.exportStatus != null) return
+        closePlayer()
+        closeVideo()
+        camera.stop()
+        viewModelScope.launch(Dispatchers.IO) {
+            val clip = VideoClipLibrary.probe(app, uri, name)
+            withContext(Dispatchers.Main) {
+                if (clip == null) {
+                    showToast("Can't open this video: no picture track the phone decodes")
+                    return@withContext
+                }
+                val player = runCatching {
+                    VideoClipPlayer(
+                        context = app,
+                        clip = clip,
+                        onPrepared = { ms -> _ui.update { it.copy(clipDurationMs = ms) } },
+                        onPlayingChanged = { playing ->
+                            _ui.update { it.copy(clipPlaying = playing) }
+                            if (playing) startVideoPoll() else pollVideoOnce()
+                        },
+                        onError = ::showToast,
+                    )
+                }.onFailure { Log.e(TAG, "Cannot play ${clip.displayName}", it) }.getOrNull()
+                if (player == null) {
+                    showToast("Can't play ${clip.displayName}")
+                    return@withContext
+                }
+                videoPlayer = player
+                videoSurface?.let(player::setSurfaceTexture)
+                _ui.update {
+                    it.copy(
+                        screen = AppScreen.VIDEO,
+                        clip = clip,
+                        clipTransfer = clip.transfer,
+                        clipDurationMs = clip.durationMs,
+                        clipPositionMs = 0L,
+                        clipPlaying = false,
+                        clipFrame = clipFrameOf(clip, clip.transfer),
+                    )
+                }
+                rebuildShaderParams()
+            }
+        }
+    }
+
+    /** The viewfinder's texture on the VIDEO screen (called on the GL thread). */
+    fun onVideoSurfaceTexture(st: SurfaceTexture) {
+        viewModelScope.launch(Dispatchers.Main) {
+            videoSurface = st
+            videoPlayer?.setSurfaceTexture(st)
+        }
+    }
+
+    fun setClipTransfer(transfer: VideoTransfer) {
+        val clip = _ui.value.clip ?: return
+        _ui.update { it.copy(clipTransfer = transfer, clipFrame = clipFrameOf(clip, transfer)) }
+    }
+
+    fun toggleClipPlay() {
+        val p = videoPlayer ?: return
+        if (p.isPlaying) p.pause() else p.play()
+    }
+
+    fun seekClip(ms: Long) {
+        val p = videoPlayer ?: return
+        p.seekTo(ms)
+        _ui.update { it.copy(clipPositionMs = ms.coerceIn(0L, it.clipDurationMs.coerceAtLeast(0L))) }
+    }
+
+    /** One frame back or forward (pauses first). */
+    fun stepClip(delta: Int) {
+        val p = videoPlayer ?: return
+        val clip = _ui.value.clip ?: return
+        p.pause()
+        val fps = clip.fps.takeIf { it > 0f } ?: 30f
+        val index = (VideoClipRules.frameAt(p.positionMs, fps) + delta).coerceAtLeast(0)
+        // Half a frame in, so rounding never lands on the frame before.
+        seekClip(VideoClipRules.frameTimeMs(index, fps) + (500f / fps).toLong())
+    }
+
+    private fun startVideoPoll() {
+        videoPollJob?.cancel()
+        videoPollJob = viewModelScope.launch(Dispatchers.Main) {
+            while (isActive) {
+                pollVideoOnce()
+                delay(100L)
+            }
+        }
+    }
+
+    private fun pollVideoOnce() {
+        val p = videoPlayer ?: return
+        _ui.update { it.copy(clipPositionMs = p.positionMs) }
+        if (!p.isPlaying) {
+            videoPollJob?.cancel()
+            videoPollJob = null
+        }
+    }
+
+    private fun closeVideo() {
+        videoPollJob?.cancel()
+        videoPollJob = null
+        videoPlayer?.close()
+        videoPlayer = null
+        // The viewfinder that made it goes with the screen; the next one hands over a new texture.
+        videoSurface = null
+        _ui.update { it.copy(clip = null, clipPlaying = false, clipFrame = null, clipPositionMs = 0L) }
+    }
+
+    fun openClipExportDialog() {
+        val clip = _ui.value.clip ?: return
+        if (_ui.value.exportStatus != null) return
+        val cur = _ui.value.exportSettings
+        val longEdge = maxOf(clip.width, clip.height)
+        _ui.update {
+            it.copy(
+                exportDialogClip = clip,
+                exportSettings = cur.copy(
+                    stabilize = false,
+                    resolution = if (ExportSettings.fits(cur.resolution, longEdge)) cur.resolution else ExportResolution.HD,
+                    extraRotationDeg = 0,
+                ),
+                exportStabilizeUnavailableReason = "Stabilizing needs the gyro data of a RAW take; a recorded MP4 has none.",
+            )
+        }
+    }
+
+    fun dismissClipExportDialog() {
+        _ui.update { it.copy(exportDialogClip = null, exportStabilizeUnavailableReason = null) }
+    }
+
+    /** Grades [clip] into a new H.264 MP4 in Movies/RawBoy Video with the player's look, Exposure and Warmth. */
+    fun exportClip(clip: VideoClip, settings: ExportSettings = _ui.value.exportSettings) {
+        if (_ui.value.exportStatus != null) return
+        videoPlayer?.pause()
+        val state = _ui.value
+        val transfer = state.clipTransfer
+        val opts = GradedMp4Exporter.Options(
+            look = state.selectedLook,
+            exposureEv = state.playerExposureEv,
+            warmth = state.monitorWarmth,
+            maxLongEdge = settings.resolution.maxLongEdge,
+            bitrateBps = settings.bitrateBps,
+            nameTag = "_${settings.resolution.tag}",
+        )
+        val rotated = clip.copy(rotation = ((clip.rotation + settings.extraRotationDeg) % 360 + 360) % 360)
+        val what = "MP4 ${settings.resolution.label} (${opts.look.name})"
+        viewModelScope.launch(Dispatchers.IO) {
+            _ui.update { it.copy(exportStatus = "Grading $what…") }
+            val result = runCatching {
+                GradedClipExporter.exportToMovies(app, rotated, transfer, opts) { done, total ->
+                    if (done == 1 || done % 4 == 0 || done == total) {
+                        _ui.update { it.copy(exportStatus = "Grading $what $done/$total…") }
+                    }
+                }
+            }
+            withContext(Dispatchers.Main) {
+                _ui.update { it.copy(exportStatus = null) }
+                result.onSuccess { res ->
+                    showToast("Saved ${res.width}×${res.height} to Movies/RawBoy Video/${res.displayName}")
+                    refreshVideoClips()
+                }.onFailure { err ->
+                    Log.e(TAG, "Clip export failed", err)
+                    showToast("MP4 export failed: ${err.message ?: "unknown error"}")
+                }
+            }
+        }
+    }
+
+    private fun clipFrameOf(clip: VideoClip, transfer: VideoTransfer) = ViewfinderRenderer.Frame(
+        bufferWidth = clip.width.coerceAtLeast(16),
+        bufferHeight = clip.height.coerceAtLeast(16),
+        rotation = clip.rotation,
+        fullWidth = clip.uprightWidth.coerceAtLeast(16),
+        fullHeight = clip.uprightHeight.coerceAtLeast(16),
+        scale = transfer.linearScale,
+        hlg10 = transfer == VideoTransfer.HLG,
+        appleLog = transfer == VideoTransfer.APPLE_LOG,
+    )
 
     fun backToCapture() {
         closePlayer()
+        closeVideo()
         _ui.update { it.copy(screen = AppScreen.CAPTURE) }
         camera.start()
         refreshStorageEstimate()
@@ -1412,7 +1639,13 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
 
     private fun rebuildShaderParams() {
         val state = _ui.value
-        val frame = if (state.screen == AppScreen.PLAYER) state.playerViewfinderFrame else state.viewfinderFrame
+        // The player's grade (Exposure, Warmth) applies to RAW takes and recorded MP4s alike.
+        val grading = state.screen == AppScreen.PLAYER || state.screen == AppScreen.VIDEO
+        val frame = when (state.screen) {
+            AppScreen.PLAYER -> state.playerViewfinderFrame
+            AppScreen.VIDEO -> state.clipFrame
+            else -> state.viewfinderFrame
+        }
         val fullW = frame?.fullWidth ?: 3840
         val fullH = frame?.fullHeight ?: 2160
         val look = state.selectedLook
@@ -1423,19 +1656,20 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
                     runCatching { FilmStocks.load(app, stock) }.getOrNull()?.also { filmCache[id] = it }
                 }
             }
-            val boost = if (state.screen == AppScreen.PLAYER) {
-                state.playerFrameMeta?.postRawBoost ?: 100
-            } else {
-                state.telemetry.postRawBoost
+            val boost = when (state.screen) {
+                AppScreen.PLAYER -> state.playerFrameMeta?.postRawBoost ?: 100
+                // A Log clip already holds the boost (the recorder multiplied it in); other video has none.
+                AppScreen.VIDEO -> 100
+                else -> state.telemetry.postRawBoost
             }
             val boostEv = boostToEv(boost)
             val baseTemp = 5500f
             val asShot = DevelopParams(temperature = baseTemp, tint = 0f)
-            val userEv = if (state.screen == AppScreen.PLAYER) state.playerExposureEv else state.monitorExposureEv
+            val userEv = if (grading) state.playerExposureEv else state.monitorExposureEv
             val p = DevelopParams(
                 exposure = (userEv + boostEv).coerceIn(-5f, 5f),
                 // Warmth is the player's grade; Capture has no warmth control, so its monitor stays neutral.
-                temperature = (baseTemp + (if (state.screen == AppScreen.PLAYER) state.monitorWarmth else 0f) * 45f)
+                temperature = (baseTemp + (if (grading) state.monitorWarmth else 0f) * 45f)
                     .coerceIn(2000f, 12000f),
                 tint = 0f,
                 contrast = if (filmData == null) 12f else 0f,
@@ -1479,6 +1713,7 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
             }
         }
         closePlayer()
+        closeVideo()
         thermal.stop()
         camera.release()
         super.onCleared()

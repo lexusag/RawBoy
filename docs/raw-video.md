@@ -246,6 +246,29 @@ level. Each take stores its hottest reading (`maxTemperatureC` in `take.json`), 
 
 ---
 
+## 6e. Grading recorded MP4s (2026-12-09)
+
+Log HEVC / AV1 recordings (and any video the phone decodes) can be graded in the app like a RAW take.
+
+- **Where:** Clips lists the MP4s in `Movies/RawBoy Video` under *Videos · MP4* (MediaStore, the app's own files, no
+  permission; `playback/VideoClipLibrary.kt`). *Open video…* takes any video through the system picker.
+- **Player** (`ui/ClipPlayerScreen.kt`, `AppScreen.VIDEO`): the platform `MediaPlayer` plays the clip with sound into the
+  viewfinder's `SurfaceTexture` (`playback/VideoClipPlayer.kt`); `ViewfinderRenderer`'s pass 1 decodes it to scene-linear
+  Rec.2020 and the usual develop grades it with the player's look, Exposure and Warmth. Frame steps seek with
+  `SEEK_CLOSEST`.
+- **Input** (`gl/VideoTransfer.kt`, guessed by `VideoClipRules.guessTransfer`): *Apple Log* (Rec.2020; `Frame.appleLog`,
+  BT.2020 Y'CbCr) for names with `_Log_HEVC` / `_Log_AV1` / `-flat`; *HLG* for an HLG or PQ transfer tag (PQ is decoded as
+  HLG for now); *Rec.709* otherwise. RawBoy's Log clips hold the raw's own units × the ISP boost
+  (`LiveHwVideoRecorder`), so they develop at Exposure 0 exactly like the RAW take would; Rec.709 and HLG are scaled so
+  their grey lands on 0.18 after the develop's +0.7 EV lift.
+- **Export** (`playback/GradedClipExporter.kt`): `MediaExtractor` + the hardware decoder into an OES texture in the export
+  renderer's own context → `RawVideoFrameRenderer.renderExternalFrame` (same transfer maths as the viewfinder) → H.264
+  BT.709 (`GradedMp4Exporter.createVideoEncoder`), the sound track copied untouched. Saved as
+  `<source>_<look>_<size>.mp4` next to the source. No stabilization: MP4s carry no gyro data.
+- **Not checked on a phone yet:** the driver's Y'CbCr → RGB for the export's external texture (the viewfinder converts
+  BT.2020 itself, the export trusts the driver), 180° clips in the preview, HDR clips whose decoder output is tone mapped.
+- Tests: `VideoClipRulesTest`.
+
 ## 7. Phased Roadmap
 
 | Phase | Scope | Status |

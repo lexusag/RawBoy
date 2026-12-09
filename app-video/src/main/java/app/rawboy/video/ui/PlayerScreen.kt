@@ -159,7 +159,7 @@ fun PlayerScreen(
  * `GLSurfaceView` never restarts on rotation.
  */
 @Composable
-private fun VideoPlayerLayout(
+internal fun VideoPlayerLayout(
     landscape: Boolean,
     modifier: Modifier = Modifier,
     topBar: @Composable () -> Unit,

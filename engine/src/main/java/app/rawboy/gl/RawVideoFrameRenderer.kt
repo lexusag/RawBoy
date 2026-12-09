@@ -42,6 +42,9 @@ class RawVideoFrameRenderer(
     /** The Log path's one pass ([renderLogFrame]), made on first use. */
     private var appleLog: AppleLogPassProgram? = null
 
+    /** Pass 1 for decoded video frames ([renderExternalFrame]), made on first use. */
+    private var external: ExternalLinearizeProgram? = null
+
     private val linear = RenderTarget()
     private val small = RenderTarget()
     private val halo = RenderTarget()
@@ -70,14 +73,6 @@ class RawVideoFrameRenderer(
         frameIndex: Int,
     ) {
         check(!closed) { "RawVideoFrameRenderer already closed" }
-        val g = graded ?: Graded().also { graded = it }
-        val develop = g.develop
-        val copyProgram = g.copyProgram
-        val boostProgram = g.boostProgram
-        val lutTexture = g.lutTexture
-        val filmTextures = g.filmTextures
-        val shadingTexture = g.shadingTexture
-        val maskTexture = g.maskTexture
 
         val swap = rotation % 180 != 0
         val fullW = if (swap) frame.height else frame.width
@@ -105,6 +100,56 @@ class RawVideoFrameRenderer(
                 scale = 1f,
             )
         }
+        developLinear(linearW, linearH, fullW, fullH, params, presentationTimeNs, frameIndex)
+    }
+
+    /**
+     * Grades one frame of an already encoded video: [textureId] is a `GL_TEXTURE_EXTERNAL_OES` texture in this
+     * renderer's context (a [android.graphics.SurfaceTexture] a video decoder renders into, latched with
+     * `updateTexImage` and sampled through [texMatrix]), [transfer] how its pixels are encoded, [rotation] the clockwise
+     * turn that makes the decoded frame upright. The frame is decoded to scene-linear Rec.2020 (Apple Log 0.18 = grey,
+     * as the Log recorder wrote raw units), then goes through the same copies and develop as [renderFrame].
+     */
+    fun renderExternalFrame(
+        textureId: Int,
+        texMatrix: FloatArray,
+        frameWidth: Int,
+        frameHeight: Int,
+        transfer: VideoTransfer,
+        rotation: Int,
+        params: ShaderParams,
+        presentationTimeNs: Long,
+        frameIndex: Int,
+    ) {
+        check(!closed) { "RawVideoFrameRenderer already closed" }
+        val swap = rotation % 180 != 0
+        val fullW = if (swap) frameHeight else frameWidth
+        val fullH = if (swap) frameWidth else frameHeight
+        linear.ensure(fullW, fullH, mipmapped = true)
+        linear.bindForDrawing()
+        val program = external ?: ExternalLinearizeProgram().also { external = it }
+        program.draw(quad, textureId, texMatrix, transfer, rotation)
+        developLinear(fullW, fullH, fullW, fullH, params, presentationTimeNs, frameIndex)
+    }
+
+    /** Copies from [linear] (upright scene-linear Rec.2020), then develops it into the encoder surface and swaps. */
+    private fun developLinear(
+        linearW: Int,
+        linearH: Int,
+        fullW: Int,
+        fullH: Int,
+        params: ShaderParams,
+        presentationTimeNs: Long,
+        frameIndex: Int,
+    ) {
+        val g = graded ?: Graded().also { graded = it }
+        val develop = g.develop
+        val copyProgram = g.copyProgram
+        val boostProgram = g.boostProgram
+        val lutTexture = g.lutTexture
+        val filmTextures = g.filmTextures
+        val shadingTexture = g.shadingTexture
+        val maskTexture = g.maskTexture
 
         // Whole-image ~512 px base + highlight-boosted halation copy (matches ViewfinderRenderer)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, linear.texture)
@@ -231,6 +276,8 @@ class RawVideoFrameRenderer(
                 graded = null
                 appleLog?.release()
                 appleLog = null
+                external?.release()
+                external = null
                 quad.release()
             }
         }
@@ -399,6 +446,39 @@ class RawVideoFrameRenderer(
         fun release() = GLES30.glDeleteProgram(id)
     }
 
+    /**
+     * A decoded video frame (external OES texture, RGB as the driver converts it) -> upright scene-linear Rec.2020.
+     * Same transfer maths and buffer turn as `ViewfinderRenderer`'s pass 1, so an export matches the player.
+     */
+    private class ExternalLinearizeProgram {
+        private val id = GlUtil.createProgram(VERTEX, EXTERNAL_FRAGMENT)
+        private val uFrame = GLES30.glGetUniformLocation(id, "uFrame")
+        private val uTexMatrix = GLES30.glGetUniformLocation(id, "uTexMatrix")
+        private val uRotation = GLES30.glGetUniformLocation(id, "uRotation")
+        private val uTransfer = GLES30.glGetUniformLocation(id, "uTransfer")
+        private val uScale = GLES30.glGetUniformLocation(id, "uScale")
+        private val uColor = GLES30.glGetUniformLocation(id, "uColor")
+
+        fun draw(quad: FullscreenQuad, texture: Int, texMatrix: FloatArray, transfer: VideoTransfer, rotation: Int) {
+            GLES30.glUseProgram(id)
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+            GLES30.glBindTexture(android.opengl.GLES11Ext.GL_TEXTURE_EXTERNAL_OES, texture)
+            GLES30.glUniform1i(uFrame, 0)
+            GLES30.glUniformMatrix4fv(uTexMatrix, 1, false, texMatrix, 0)
+            // A decoder's SurfaceTexture matrix only flips (and crops): the track's rotation is turned here,
+            // unless the matrix already turns (its scale on the off-diagonal), as the viewfinder decides.
+            val matrixRotates = kotlin.math.abs(texMatrix[1]) > kotlin.math.abs(texMatrix[0])
+            GLES30.glUniform1i(uRotation, if (matrixRotates) 0 else ((rotation / 90) % 4 + 4) % 4)
+            GLES30.glUniform1i(uTransfer, transfer.ordinal)
+            GLES30.glUniform1f(uScale, transfer.linearScale)
+            GLES30.glUniformMatrix3fv(uColor, 1, false, if (transfer.rec2020) IDENTITY3 else SRGB_TO_REC2020, 0)
+            quad.draw()
+            GLES30.glBindTexture(android.opengl.GLES11Ext.GL_TEXTURE_EXTERNAL_OES, 0)
+        }
+
+        fun release() = GLES30.glDeleteProgram(id)
+    }
+
     private class AppleLogPassProgram {
         private val id = GlUtil.createProgram(VERTEX, APPLE_LOG_FRAGMENT)
         private val uSource = GLES30.glGetUniformLocation(id, "uSource")
@@ -456,6 +536,56 @@ void main() {
     fragColor = vec4(c * (1.0 + 6.0 * t * t), 1.0);
 }
 """
+        val IDENTITY3 = floatArrayOf(1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f)
+        val SRGB_TO_REC2020 = floatArrayOf(
+            0.6274040f, 0.0690970f, 0.0163916f,
+            0.3292820f, 0.9195400f, 0.0880132f,
+            0.0433136f, 0.0113612f, 0.8955950f,
+        )
+
+        // uTransfer follows VideoTransfer's order: 0 sRGB / Rec.709, 1 HLG, 2 Apple Log. Row 0 = top of the upright frame.
+        const val EXTERNAL_FRAGMENT = """#version 300 es
+#extension GL_OES_EGL_image_external_essl3 : require
+precision highp float;
+uniform samplerExternalOES uFrame;
+uniform mat4 uTexMatrix;
+uniform int uRotation;
+uniform int uTransfer;
+uniform float uScale;
+uniform mat3 uColor;
+in vec2 vUp;
+out vec4 fragColor;
+vec3 hlgDecode(vec3 x) {
+    const float a = 0.17883277, b = 0.28466892, c = 0.55991073;
+    vec3 lo = (x * x) / 3.0;
+    vec3 hi = (exp((x - c) / a) + b) / 12.0;
+    return mix(lo, hi, step(vec3(0.5), x));
+}
+vec3 appleLogDecode(vec3 p) {
+    const float R0 = -0.05641088, RT = 0.01, C = 47.28711236, B = 0.00964052, G = 0.08550479, BETA = 0.69336945;
+    float pt = C * (RT - R0) * (RT - R0);
+    vec3 lo = sqrt(max(p, 0.0) / C) + R0;
+    vec3 hi = exp2((p - BETA) / G) - B;
+    return mix(lo, hi, step(vec3(pt), p));
+}
+void main() {
+    float u = vUp.x;
+    float v = vUp.y;
+    vec2 b;
+    if (uRotation == 1) b = vec2(v, 1.0 - u);
+    else if (uRotation == 2) b = vec2(1.0 - u, 1.0 - v);
+    else if (uRotation == 3) b = vec2(1.0 - v, u);
+    else b = vec2(u, v);
+    vec2 st = (uTexMatrix * vec4(b.x, 1.0 - b.y, 0.0, 1.0)).xy;
+    vec3 c = clamp(texture(uFrame, st).rgb, 0.0, 1.0);
+    vec3 lin;
+    if (uTransfer == 2) lin = max(appleLogDecode(c), 0.0);
+    else if (uTransfer == 1) lin = hlgDecode(c);
+    else lin = mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c));
+    fragColor = vec4(uColor * lin * uScale, 1.0);
+}
+"""
+
         // Apple Log (Apple Log Profile white paper, 2023) on scene-linear Rec.2020, y-flipped for encoder Surface.
         const val APPLE_LOG_FRAGMENT = """#version 300 es
 precision highp float;

@@ -449,7 +449,7 @@ object GradedMp4Exporter {
         return w to h
     }
 
-    private fun createVideoEncoder(width: Int, height: Int, fps: Int, bitrateBps: Int): MediaCodec {
+    internal fun createVideoEncoder(width: Int, height: Int, fps: Int, bitrateBps: Int): MediaCodec {
         val mime = MediaFormat.MIMETYPE_VIDEO_AVC
         fun configure(withProfile: Boolean): MediaCodec {
             val codec = MediaCodec.createEncoderByType(mime)
@@ -496,7 +496,7 @@ object GradedMp4Exporter {
         }
     }
 
-    private fun buildShaderParams(
+    internal fun buildShaderParams(
         fullW: Int,
         fullH: Int,
         filmData: FilmData?,

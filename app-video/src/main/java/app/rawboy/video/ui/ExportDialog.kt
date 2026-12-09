@@ -37,8 +37,29 @@ fun ExportDialog(
     onChange: (ExportSettings) -> Unit,
     onExport: () -> Unit,
     onDismiss: () -> Unit,
+) = ExportDialog(
+    subtitle = "${take.id} · ${take.width}×${take.height} · ${
+        RbrawFormat.formatDuration(take.durationSec.toLong())
+    } @ ${take.targetFps}p",
+    longEdge = maxOf(take.width, take.height),
+    settings = settings,
+    stabilizeUnavailableReason = stabilizeUnavailableReason,
+    onChange = onChange,
+    onExport = onExport,
+    onDismiss = onDismiss,
+)
+
+/** The same choices for any source: [subtitle] names it, [longEdge] (pixels) limits the sizes offered. */
+@Composable
+fun ExportDialog(
+    subtitle: String,
+    longEdge: Int,
+    settings: ExportSettings,
+    stabilizeUnavailableReason: String?,
+    onChange: (ExportSettings) -> Unit,
+    onExport: () -> Unit,
+    onDismiss: () -> Unit,
 ) {
-    val longEdge = maxOf(take.width, take.height)
     val canStabilize = stabilizeUnavailableReason == null
     Dialog(onDismissRequest = onDismiss) {
         Column(
@@ -53,9 +74,7 @@ fun ExportDialog(
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text("Export MP4", color = VideoColors.PaperWhite, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
                 Text(
-                    text = "${take.id} · ${take.width}×${take.height} · ${
-                        RbrawFormat.formatDuration(take.durationSec.toLong())
-                    } @ ${take.targetFps}p",
+                    text = subtitle,
                     color = VideoColors.AshMuted,
                     fontFamily = FontFamily.Monospace,
                     fontSize = 12.sp,
