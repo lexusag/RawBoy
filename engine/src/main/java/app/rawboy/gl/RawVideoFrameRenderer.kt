@@ -35,14 +35,12 @@ class RawVideoFrameRenderer(
 
     private val quad: FullscreenQuad
     private val rawLinearize: RawLinearizeProgram
-    private val develop: DevelopProgram
-    private val copyProgram: SimplePassProgram
-    private val boostProgram: SimplePassProgram
-    private val appleLogProgram: AppleLogPassProgram
-    private val lutTexture: LutTexture
-    private val filmTextures: FilmTextures
-    private val shadingTexture: ShadingTexture
-    private val maskTexture: MaskTexture
+
+    /** The graded path's programs ([renderFrame]): made on first use, since compiling the develop shader takes ~5 s. */
+    private var graded: Graded? = null
+
+    /** The Log path's one pass ([renderLogFrame]), made on first use. */
+    private var appleLog: AppleLogPassProgram? = null
 
     private val linear = RenderTarget()
     private val small = RenderTarget()
@@ -54,14 +52,6 @@ class RawVideoFrameRenderer(
             GLES30.glDisable(GLES30.GL_BLEND)
             quad = FullscreenQuad()
             rawLinearize = RawLinearizeProgram()
-            develop = DevelopProgram(forExport = false)
-            copyProgram = SimplePassProgram(COPY_FRAGMENT, trilinear = true)
-            boostProgram = SimplePassProgram(BOOST_FRAGMENT, trilinear = false)
-            appleLogProgram = AppleLogPassProgram()
-            lutTexture = LutTexture()
-            filmTextures = FilmTextures()
-            shadingTexture = ShadingTexture()
-            maskTexture = MaskTexture()
         } catch (t: Throwable) {
             releaseEgl()
             throw t
@@ -80,6 +70,14 @@ class RawVideoFrameRenderer(
         frameIndex: Int,
     ) {
         check(!closed) { "RawVideoFrameRenderer already closed" }
+        val g = graded ?: Graded().also { graded = it }
+        val develop = g.develop
+        val copyProgram = g.copyProgram
+        val boostProgram = g.boostProgram
+        val lutTexture = g.lutTexture
+        val filmTextures = g.filmTextures
+        val shadingTexture = g.shadingTexture
+        val maskTexture = g.maskTexture
 
         val swap = rotation % 180 != 0
         val fullW = if (swap) frame.height else frame.width
@@ -211,6 +209,7 @@ class RawVideoFrameRenderer(
 
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
         GLES30.glViewport(0, 0, outputWidth, outputHeight)
+        val appleLogProgram = appleLog ?: AppleLogPassProgram().also { appleLog = it }
         appleLogProgram.draw(quad, linear.texture, cropX = cropX, cropY = cropY)
 
         EGLExt.eglPresentationTimeANDROID(display, eglSurface, presentationTimeNs)
@@ -228,15 +227,11 @@ class RawVideoFrameRenderer(
                 linear.release()
                 small.release()
                 halo.release()
-                develop.release()
-                copyProgram.release()
-                boostProgram.release()
-                appleLogProgram.release()
+                graded?.release()
+                graded = null
+                appleLog?.release()
+                appleLog = null
                 quad.release()
-                lutTexture.release()
-                filmTextures.release()
-                shadingTexture.release()
-                maskTexture.release()
             }
         }
         releaseEgl()
@@ -360,6 +355,26 @@ class RawVideoFrameRenderer(
                 GLES30.glDeleteTextures(1, intArrayOf(texture), 0)
                 texture = 0
             }
+        }
+    }
+
+    private class Graded {
+        val develop = DevelopProgram(forExport = false)
+        val copyProgram = SimplePassProgram(COPY_FRAGMENT, trilinear = true)
+        val boostProgram = SimplePassProgram(BOOST_FRAGMENT, trilinear = false)
+        val lutTexture = LutTexture()
+        val filmTextures = FilmTextures()
+        val shadingTexture = ShadingTexture()
+        val maskTexture = MaskTexture()
+
+        fun release() {
+            develop.release()
+            copyProgram.release()
+            boostProgram.release()
+            lutTexture.release()
+            filmTextures.release()
+            shadingTexture.release()
+            maskTexture.release()
         }
     }
 

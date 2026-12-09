@@ -769,10 +769,11 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
             recordingHwLog = false
             viewModelScope.launch(Dispatchers.IO) {
                 val res = camera.stopHwLogRecording()
+                // The recorder's own error (out of memory, nothing encoded) says more than the poller's generic reason.
                 val msg = when {
+                    res?.error != null -> res.error
                     reason != null -> reason
                     res == null -> "Hardware recording stopped"
-                    res.error != null -> res.error
                     else -> String.format(
                         Locale.US,
                         "Saved %s (%d frames, %.1f fps, %.1f MB/s, %d drops) in Movies/RawBoy Video",

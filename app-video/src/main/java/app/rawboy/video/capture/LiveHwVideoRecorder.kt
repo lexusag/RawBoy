@@ -187,23 +187,32 @@ class LiveHwVideoRecorder(
         postRawBoost: Int,
     ): Boolean {
         if (!running.get() || stopping.get() || ioError.get()) return false
-        val queued = rawQueue.offer(
-            plane = plane,
-            width = width,
-            height = height,
-            rowStride = rowStride,
-            cfa = cfa,
-            black = black,
-            white = white,
-            neutral = neutral,
-            colorRowMajor = colorRowMajor,
-            extraBlack = extraBlack,
-            shading = shading,
-            shadingCols = shadingCols,
-            shadingRows = shadingRows,
-            timestampNs = timestampNs,
-            postRawBoost = postRawBoost,
-        )
+        // The first offer allocates the pool (QUEUE_CAPACITY sensor-size direct buffers, ~25 MB each at 4080x3072),
+        // which counts against the Java heap: end the take cleanly instead of crashing the camera thread.
+        val queued = try {
+            rawQueue.offer(
+                plane = plane,
+                width = width,
+                height = height,
+                rowStride = rowStride,
+                cfa = cfa,
+                black = black,
+                white = white,
+                neutral = neutral,
+                colorRowMajor = colorRowMajor,
+                extraBlack = extraBlack,
+                shading = shading,
+                shadingCols = shadingCols,
+                shadingRows = shadingRows,
+                timestampNs = timestampNs,
+                postRawBoost = postRawBoost,
+            )
+        } catch (oom: OutOfMemoryError) {
+            Log.e(TAG, "Out of memory for the frame queue", oom)
+            errorMsg = errorMsg ?: "Out of memory: recording stopped"
+            ioError.set(true)
+            return false
+        }
         if (!queued) {
             droppedFrames.incrementAndGet()
             return false
@@ -279,7 +288,7 @@ class LiveHwVideoRecorder(
             durationSec = durationSec,
             actualFps = actualFps,
             avgMBps = avgMBps,
-            error = errorMsg,
+            error = errorMsg ?: if (written == 0) "No frames were encoded: nothing saved" else null,
         )
     }
 
