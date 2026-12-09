@@ -56,6 +56,9 @@ class RawPreviewFrame internal constructor(
     /** The samples stay in the ZSL ring ([RawRingShare]); [data] is empty and the upload pins the ring's frame. */
     var shared = false
         internal set
+    /** Session generation stamped when offered, so the renderer never draws an old lens's frame with a new lens's zoom. */
+    var generation = 0
+        internal set
 }
 
 /**
@@ -119,6 +122,11 @@ class RawPreviewFrames(private val poolSize: Int = 3) {
         private set
     @Volatile
     var dropped = 0L
+        private set
+
+    /** Monotonic session generation stamped onto every offered frame; bumped by [clear]. */
+    @Volatile
+    var generation = 0
         private set
 
     /**
@@ -233,6 +241,7 @@ class RawPreviewFrames(private val poolSize: Int = 3) {
         frame.shadingCols = if (shading != null) shadingCols else 0
         frame.shadingRows = if (shading != null) shadingRows else 0
         frame.timestampNs = timestampNs
+        frame.generation = generation
     }
 
     /** The newest frame not yet taken, or null. GL thread; give it back with [recycle]. */
@@ -244,8 +253,10 @@ class RawPreviewFrames(private val poolSize: Int = 3) {
         if (frame.shared) sharedFree.offer(frame) else if (frame.data.capacity() == capacity) free.offer(frame)
     }
 
-    /** Forgets the frame waiting, e.g. when the lens changes. */
-    fun clear() {
+    /** Forgets the frame waiting and bumps [generation], e.g. when the lens changes. */
+    @Synchronized
+    fun clear(newGeneration: Int = generation + 1) {
+        generation = newGeneration
         latest.getAndSet(null)?.let(::recycle)
     }
 
@@ -356,6 +367,12 @@ internal class RawLinearizeProgram {
         quad: FullscreenQuad, frame: RawPreviewFrame, rotation: Int, mirror: Boolean, zoom: Float,
         cropX: Float, cropY: Float, scale: Float,
     ) {
+        // When zoomed past 1.15×, demosaic the full sensor crop with 5×5 Malvar-He-Cutler instead of upscaling 2×2
+        // binned blocks, preserving full sensor sharpness up to 2× (and cleaner interpolation beyond).
+        if (zoom > FULL_RES_ZOOM_THRESHOLD) {
+            drawFullRes(quad, frame, rotation, scale, mirror = mirror, zoom = zoom, cropX = cropX, cropY = cropY)
+            return
+        }
         GLES30.glUseProgram(id)
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, rawTexture)
@@ -388,6 +405,9 @@ internal class RawLinearizeProgram {
     private var frShading = -1
     private var frHasShading = -1
     private var frRotation = -1
+    private var frMirror = -1
+    private var frZoom = -1
+    private var frCrop = -1
     private var frRawSize = -1
     private var frColourAt = -1
     private var frBlack = -1
@@ -399,15 +419,27 @@ internal class RawLinearizeProgram {
 
     /**
      * Draws the last uploaded frame at full sensor resolution using a 5×5 Malvar-He-Cutler gradient-corrected
-     * Bayer demosaic (instead of 2×2 binning) for true 4K export sharpness.
+     * Bayer demosaic (instead of 2×2 binning) for true 4K export sharpness and crisp zoomed viewfinder preview.
      */
-    fun drawFullRes(quad: FullscreenQuad, frame: RawPreviewFrame, rotation: Int, scale: Float = 1f) {
+    fun drawFullRes(
+        quad: FullscreenQuad,
+        frame: RawPreviewFrame,
+        rotation: Int,
+        scale: Float = 1f,
+        mirror: Boolean = false,
+        zoom: Float = 1f,
+        cropX: Float = 1f,
+        cropY: Float = 1f,
+    ) {
         if (fullResProgram == 0) {
             fullResProgram = GlUtil.createProgram(VERTEX, FULL_RES_FRAGMENT)
             frRaw = GLES30.glGetUniformLocation(fullResProgram, "uRaw")
             frShading = GLES30.glGetUniformLocation(fullResProgram, "uShadingMap")
             frHasShading = GLES30.glGetUniformLocation(fullResProgram, "uHasShading")
             frRotation = GLES30.glGetUniformLocation(fullResProgram, "uRotation")
+            frMirror = GLES30.glGetUniformLocation(fullResProgram, "uMirror")
+            frZoom = GLES30.glGetUniformLocation(fullResProgram, "uZoom")
+            frCrop = GLES30.glGetUniformLocation(fullResProgram, "uCrop")
             frRawSize = GLES30.glGetUniformLocation(fullResProgram, "uRawSize")
             frColourAt = GLES30.glGetUniformLocation(fullResProgram, "uColourAt")
             frBlack = GLES30.glGetUniformLocation(fullResProgram, "uBlack")
@@ -428,6 +460,9 @@ internal class RawLinearizeProgram {
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
         GLES30.glUniform1f(frHasShading, if (shaded) 1f else 0f)
         GLES30.glUniform1i(frRotation, ((rotation / 90) % 4 + 4) % 4)
+        GLES30.glUniform1f(frMirror, if (mirror) 1f else 0f)
+        GLES30.glUniform1f(frZoom, zoom)
+        GLES30.glUniform2f(frCrop, cropX, cropY)
         GLES30.glUniform2i(frRawSize, frame.width, frame.height)
         val colours = colourOf(frame.cfa)
         GLES30.glUniform4i(frColourAt, colours[0], colours[1], colours[2], colours[3])
@@ -442,6 +477,9 @@ internal class RawLinearizeProgram {
     }
 
     companion object {
+        /** Digital zoom above which [draw] switches from 2×2 binning to full-sensor 5×5 Malvar-He-Cutler demosaic. */
+        private const val FULL_RES_ZOOM_THRESHOLD = 1.15f
+
         /** Colour (0 R, 1 G, 2 B) at each 2×2 position, row-major, as `RawMeter`. */
         fun colourOf(cfa: Int): IntArray = when (cfa) {
             1 -> intArrayOf(1, 0, 2, 1) // GRBG
@@ -532,6 +570,9 @@ uniform usampler2D uRaw;
 uniform sampler2D uShadingMap;
 uniform float uHasShading;
 uniform int uRotation;
+uniform float uMirror;
+uniform float uZoom;
+uniform vec2 uCrop;
 uniform ivec2 uRawSize;
 uniform ivec4 uColourAt;
 uniform vec4 uBlack;
@@ -550,13 +591,15 @@ float sampleNorm(ivec2 pos) {
 }
 
 void main() {
-    float u = vUp.x;
-    float v = vUp.y;
+    vec2 zoomed = 0.5 + (vUp - 0.5) / uZoom;
+    float u = mix(zoomed.x, 1.0 - zoomed.x, uMirror);
+    float v = zoomed.y;
     vec2 b;
     if (uRotation == 1) b = vec2(v, 1.0 - u);
     else if (uRotation == 2) b = vec2(1.0 - u, 1.0 - v);
     else if (uRotation == 3) b = vec2(1.0 - v, u);
     else b = vec2(u, v);
+    b = 0.5 + (b - 0.5) * uCrop;
 
     ivec2 p = clamp(ivec2(b * vec2(uRawSize)), ivec2(0), uRawSize - 1);
     int q = (p.y & 1) * 2 + (p.x & 1);

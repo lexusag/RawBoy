@@ -86,6 +86,8 @@ class ViewfinderRenderer(
         val rawCropY: Float = 1f,
         /** True when Camera2 streams 10-bit HLG10 BT.2020 video frames (decoded via inverse HLG OETF). */
         val hlg10: Boolean = false,
+        /** Monotonic session generation: a new lens's [zoom] and [Frame] only take effect once its first frame arrives. */
+        val generation: Int = 0,
     ) {
         val uprightWidth get() = if (rotation % 180 == 0) bufferWidth else bufferHeight
         val uprightHeight get() = if (rotation % 180 == 0) bufferHeight else bufferWidth
@@ -244,6 +246,11 @@ class ViewfinderRenderer(
     private var rawLinearize: RawLinearizeProgram? = null
     /** The raw frame on the GPU now, kept (out of the pool) until a newer one replaces it: its levels draw it. */
     private var rawShown: RawPreviewFrame? = null
+    /** Active frame and digital zoom committed for the currently displayed lens generation (GL thread). */
+    private var activeFrame: Frame? = null
+    private var activeZoom: Float = 1f
+    private var pendingGeneration: Int = -1
+    private var pendingStartStTimestamp: Long = Long.MIN_VALUE
     private var rawUploadNs = 0L
     private var rawUploads = 0
     private var rawStatsAt = 0L
@@ -331,6 +338,9 @@ class ViewfinderRenderer(
         boxDown = null
         tailScatter = null
         rawLinearize = null
+        activeFrame = null
+        pendingGeneration = -1
+        pendingStartStTimestamp = Long.MIN_VALUE
         lumaProgram = null
         turn = null
         flatVideo = null
@@ -432,7 +442,59 @@ class ViewfinderRenderer(
         GLES30.glViewport(0, 0, viewWidth, viewHeight)
         GLES30.glClearColor(0f, 0f, 0f, 1f)
         GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
-        val f = frame ?: return
+        val targetF = frame ?: return
+        val targetZoom = zoom.coerceAtLeast(1f)
+        // Atomic lens-switch handoff: when [targetF.generation] advances (new lens or session), keep drawing the
+        // previous lens's frame at its own [activeZoom] until the new lens's first frame actually arrives, so the
+        // old lens is never drawn at the new lens's digital zoom (no FOV snap-back/snap-in).
+        var preUploadedRaw = false
+        val prevActive = activeFrame
+        if (prevActive == null || prevActive.generation == targetF.generation) {
+            activeFrame = targetF
+            activeZoom = targetZoom
+            pendingGeneration = -1
+        } else if (targetF.raw) {
+            val source = rawFrames
+            val next = source?.take()
+            if (next != null) {
+                if (next.generation == targetF.generation) {
+                    val program = ensureRawLinearize()
+                    val started = System.nanoTime()
+                    val uploaded = if (next.shared) uploadShared(program, source, next) else {
+                        program.upload(next)
+                        true
+                    }
+                    if (uploaded) {
+                        rawUploadNs += System.nanoTime() - started
+                        rawUploads++
+                        rawShown?.let(source::recycle)
+                        rawShown = next
+                        activeFrame = targetF
+                        activeZoom = targetZoom
+                        pendingGeneration = -1
+                        lastBase = 0L // analyse the new lens immediately on its first frame
+                        preUploadedRaw = true
+                    } else {
+                        source.recycle(next)
+                    }
+                } else {
+                    // Stale frame from the previous generation still in flight: discard.
+                    source.recycle(next)
+                }
+            }
+        } else {
+            if (pendingGeneration != targetF.generation) {
+                pendingGeneration = targetF.generation
+                pendingStartStTimestamp = st.timestamp
+            } else if (st.timestamp != pendingStartStTimestamp) {
+                activeFrame = targetF
+                activeZoom = targetZoom
+                pendingGeneration = -1
+                lastBase = 0L
+            }
+        }
+        val f = activeFrame ?: return
+        val drawnZoom = activeZoom
         val p = params
         val recording = sink != null && !sink.closing
         val k = ((turns % 4) + 4) % 4
@@ -473,14 +535,14 @@ class ViewfinderRenderer(
         val frameNs = if (f.raw) {
             // The newest raw frame instead of the ISP's preview (nothing drawn until the first arrives).
             // With rawViewfinderAlone the SurfaceTexture receives no frames, so its timestamp never advances.
-            drawRaw(f) ?: run {
+            drawRaw(f, drawnZoom, skipTake = preUploadedRaw) ?: run {
                 timer?.end()
                 return
             }
         } else {
             GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
             GLES30.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, cameraTexture)
-            linearize!!.draw(quad!!, texMatrix, f, dataSpaceOf(st), zoom.coerceAtLeast(1f))
+            linearize!!.draw(quad!!, texMatrix, f, dataSpaceOf(st), drawnZoom)
             st.timestamp
         }
         drops.frame(frameNs, videoSink != null)
@@ -681,27 +743,33 @@ class ViewfinderRenderer(
      * one on the GPU. Returns the drawn frame's sensor timestamp, or null while none has arrived yet. Logs the upload
      * time every 5 s (`RawBoyViewfinder`).
      */
-    private fun drawRaw(f: Frame): Long? {
+    private fun drawRaw(f: Frame, drawnZoom: Float, skipTake: Boolean = false): Long? {
         val program = ensureRawLinearize()
         val source = rawFrames
-        source?.take()?.let { next ->
-            val started = System.nanoTime()
-            val uploaded = if (next.shared) uploadShared(program, source, next) else {
-                program.upload(next)
-                true
-            }
-            if (uploaded) {
-                rawUploadNs += System.nanoTime() - started
-                rawUploads++
-                rawShown?.let(source::recycle)
-                rawShown = next
-            } else {
-                source.recycle(next)
+        if (!skipTake) {
+            source?.take()?.let { next ->
+                if (next.generation < f.generation) {
+                    source.recycle(next)
+                } else {
+                    val started = System.nanoTime()
+                    val uploaded = if (next.shared) uploadShared(program, source, next) else {
+                        program.upload(next)
+                        true
+                    }
+                    if (uploaded) {
+                        rawUploadNs += System.nanoTime() - started
+                        rawUploads++
+                        rawShown?.let(source::recycle)
+                        rawShown = next
+                    } else {
+                        source.recycle(next)
+                    }
+                }
             }
         }
         val shown = rawShown ?: return null
         if (!program.ready) return null
-        program.draw(quad!!, shown, f.rotation, f.mirror, zoom.coerceAtLeast(1f), f.rawCropX, f.rawCropY, f.scale)
+        program.draw(quad!!, shown, f.rotation, f.mirror, drawnZoom, f.rawCropX, f.rawCropY, f.scale)
         val now = SystemClock.uptimeMillis()
         if (now - rawStatsAt >= 5000L) {
             if (rawUploads > 0 && source != null) {

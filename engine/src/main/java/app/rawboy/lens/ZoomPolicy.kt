@@ -155,13 +155,33 @@ object ZoomPolicy {
     fun prefersWiderAperture(wide: Lens, tele: Lens): Boolean =
         wide.fNumber > 0f && tele.fNumber > 0f && tele.fNumber >= wide.fNumber * LOW_LIGHT_APERTURE_RATIO
 
+    /** Standard nominal optical zoom stops shown on preset pills. */
+    private val NOMINAL_PRESET_STOPS = floatArrayOf(2f, 3f, 3.5f, 5f, 10f)
+
     /**
-     * Preset pills for Zoom mode: one per physical lens (formatted as optical factor), plus a virtual 2x sensor-crop
-     * preset on W whenever W has a 48/50 MP sensor and no physical lens already sits near 2x.
+     * Snaps a lens's optical [factor] to a nearby standard preset stop (e.g. `4.52` → `5`, `9.03` → `10`) when it
+     * sits within 11% below (or 3% above) that nominal stop. Continuous pinching still switches at the lens's real
+     * optical [factor] so there is zero FOV jump, while preset pills show the expected nominal stops (`0.5`, `1`, `2`, `5`, `10`).
+     */
+    fun nominalPresetFactor(factor: Float): Float {
+        if (factor <= 0.65f) return if (abs(factor - 0.5f) <= 0.08f) 0.5f else factor
+        if (abs(factor - 1f) <= 0.08f) return 1f
+        for (stop in NOMINAL_PRESET_STOPS) {
+            if (factor in (stop * 0.89f)..(stop * 1.03f)) return stop
+        }
+        return factor
+    }
+
+    /**
+     * Preset pills for Zoom mode: one per physical lens (snapped to nominal optical stops where close), plus a virtual
+     * 2x sensor-crop preset on W whenever W has a 48/50 MP sensor and no physical lens already sits near 2x.
      */
     fun presets(lenses: List<Lens>): List<Preset> {
         val sorted = lenses.sortedBy { it.factor }
-        val out = sorted.map { Preset(it.factor, formatFactor(it.factor), it.id, isSensorCrop = false) }.toMutableList()
+        val out = sorted.map {
+            val pf = nominalPresetFactor(it.factor)
+            Preset(pf, formatFactor(pf), it.id, isSensorCrop = false)
+        }.toMutableList()
         val wide = sorted.firstOrNull { it.id == "W" }
         if (wide != null && wide.maxPixels >= HI_RES_MIN_PIXELS && sorted.none { abs(it.factor - 2f) < 0.35f }) {
             val twoX = Preset(2f, "2", wide.id, isSensorCrop = true)
