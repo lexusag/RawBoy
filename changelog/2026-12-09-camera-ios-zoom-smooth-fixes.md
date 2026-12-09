@@ -1,0 +1,5 @@
+**RawBoy Camera (iOS): smooth zoom lens switches without black flash or pinch-out freeze (2026-12-09)**
+
+- **No black screen or spinner on lens switches:** `CameraViewModel.switchTo` keeps the last graded `ShaderParams` on screen while the new lens configures, and `startIfReady` only enters `.opening` (spinner / disabled shutter) on cold launch (`!hasOpenedCamera`).
+- **Atomic frame + zoom handoff:** `ViewfinderRenderer.setFrame(_:zoom:)` updates `Frame` (with monotonic `generation`), `zoom`, clears any stale queued buffer from the outgoing lens, and resets the base readback timer so the first frame of the new lens is analysed immediately while Pass 2 keeps showing the previous lens's last graded frame until it arrives.
+- **Responsive pinch-out across lenses:** pinching down below the active lens's native factor (past `ZoomPolicy.downHysteresis`, e.g. `W` below `0.94×` or `T` below its down-threshold) now switches immediately to the wider lens instead of freezing the preview at `1.0×` until finger lift, continuing to track the user's fingers while the lens opens.
