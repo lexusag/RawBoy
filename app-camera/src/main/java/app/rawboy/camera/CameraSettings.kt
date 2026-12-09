@@ -25,6 +25,12 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+/**
+ * How the user changes focal length: continuous pinch zoom across lenses ([ZOOM], default — utilising the bigger
+ * sensor and 50 MP crop in good light) or classic discrete lens buttons ([LENS_SWITCH], UW / W / T) with no crop.
+ */
+enum class ZoomMode { ZOOM, LENS_SWITCH }
+
 /** The look controls, camera choice and output settings. */
 data class CameraSettings(
     val lookId: String = Edition.defaultLookId,
@@ -97,8 +103,10 @@ data class CameraSettings(
     val showGrid: Boolean = false,
     /** The interface language: the phone's by default, or one picked here. Kept when settings are reset. */
     val language: AppLanguage = AppLanguage.SYSTEM,
-    /** The zoom buttons (+, zoom, −) over the viewfinder. Pinching zooms either way. Off by default. */
+    /** The zoom buttons (+, zoom, −) over the viewfinder (only in [ZoomMode.ZOOM]). Off by default. */
     val showZoomControl: Boolean = false,
+    /** Continuous pinch zoom across lenses ([ZoomMode.ZOOM], default) or discrete lens buttons ([ZoomMode.LENS_SWITCH]). */
+    val zoomMode: ZoomMode = ZoomMode.ZOOM,
     /** A level line over the viewfinder that turns yellow when the phone is straight. Off by default. */
     val showLevel: Boolean = false,
     /** Whether each shot (without flash) takes [BURST_FRAMES] raws and merges them into one: see [BurstMode]. */
@@ -589,6 +597,9 @@ object CameraSettingsStore {
             language = AppLanguage.of(p.getString("language", null)),
             showLevel = p.getBoolean("showLevel", d.showLevel),
             showZoomControl = p.getBoolean("showZoomControl", d.showZoomControl),
+            zoomMode = p.getString("zoomMode", null)
+                ?.let { runCatching { ZoomMode.valueOf(it) }.getOrNull() }
+                ?: d.zoomMode,
             burstMode = runCatching { BurstMode.valueOf(p.getString("burstMode", null)!!) }.getOrDefault(d.burstMode),
             selfTimer = p.getInt("selfTimer", d.selfTimer).takeIf { it in CameraSettings.SELF_TIMERS } ?: d.selfTimer,
             longExposure = p.getInt("longExposure", d.longExposure).takeIf { it in CameraSettings.LONG_EXPOSURES } ?: d.longExposure,
@@ -740,6 +751,7 @@ object CameraSettingsStore {
             .putString("language", s.language.name)
             .putBoolean("showLevel", s.showLevel)
             .putBoolean("showZoomControl", s.showZoomControl)
+            .putString("zoomMode", s.zoomMode.name)
             .putString("burstMode", s.burstMode.name)
             .putInt("selfTimer", s.selfTimer)
             .putInt("longExposure", s.longExposure)

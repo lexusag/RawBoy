@@ -19,6 +19,12 @@ final class CameraController: NSObject, @unchecked Sendable {
         let hasFlash: Bool
         /** 35 mm equivalent focal length, for ordering UW < W < T. */
         let equivalentFocal: Double
+        /** Optical zoom factor relative to W (1.0), from the virtual multi-camera's switch-over factors or FOV. */
+        let zoomFactor: Float
+        /** Lens aperture (f-number, e.g. 1.78, 2.8); 0 if unknown. */
+        let fNumber: Float
+        /** Largest photo pixel count supported by this sensor (e.g. ~48 MP vs 12 MP). */
+        let maxPhotoPixels: Int
 
         static func == (a: Info, b: Info) -> Bool { a.deviceId == b.deviceId }
     }
@@ -362,6 +368,9 @@ final class CameraController: NSObject, @unchecked Sendable {
 
     /** The raw stills' full upright size for the current lens (sizes grain like the final), set by [start]. */
     private(set) var rawSize = CGSize(width: 3024, height: 4032)
+    /** Default (~12 MP) and optional high-res (~48 MP, ProRAW) photo dimensions for the active lens; guarded by queue. */
+    private var defaultPhotoDimensions = CMVideoDimensions(width: 4032, height: 3024)
+    private var hiResPhotoDimensions: CMVideoDimensions?
 
     /**
      * Lenses with a raw format, per side, in UW, W, T order. [nonRaw] (Settings › Cameras without RAW): those found
@@ -375,6 +384,7 @@ final class CameraController: NSObject, @unchecked Sendable {
         let devices = AVCaptureDevice.DiscoverySession(deviceTypes: types, mediaType: .video,
                                                       position: front ? .front : .back).devices
             .filter { !withoutRaw.contains($0.uniqueID) }
+        let zoomFactors = front ? [:] : calibratedZoomFactors(for: devices)
         let sorted = devices.map { d -> (AVCaptureDevice, Double) in
             // Approximate 35 mm equivalents, only for ordering (iPhone 17 Pro: 13, 24, 100 mm).
             let focal: Double = switch d.deviceType {
@@ -386,8 +396,58 @@ final class CameraController: NSObject, @unchecked Sendable {
         }.sorted { $0.1 < $1.1 }
         return sorted.map { d, focal in
             let label = front ? "W" : d.deviceType == .builtInUltraWideCamera ? "UW" : d.deviceType == .builtInTelephotoCamera ? "T" : "W"
-            return Info(label: label, deviceId: d.uniqueID, isFront: front, hasFlash: d.hasFlash, equivalentFocal: focal)
+            let fallbackFactor: Float = switch d.deviceType {
+            case .builtInUltraWideCamera: 0.5
+            case .builtInTelephotoCamera: 3.0
+            default: 1.0
+            }
+            let factor = zoomFactors[d.uniqueID] ?? fallbackFactor
+            let maxPx = d.formats.flatMap(\.supportedMaxPhotoDimensions)
+                .map { Int($0.width) * Int($0.height) }.max() ?? 12_000_000
+            return Info(label: label, deviceId: d.uniqueID, isFront: front, hasFlash: d.hasFlash,
+                        equivalentFocal: focal, zoomFactor: factor, fNumber: d.lensAperture, maxPhotoPixels: maxPx)
         }
+    }
+
+    /**
+     * Exact optical zoom factor relative to W (`1.0`) for each back physical camera, read from Apple's virtual
+     * multi-camera `virtualDeviceSwitchOverVideoZoomFactors` (e.g. `[2, 10]` -> UW `0.5`, W `1.0`, T `5.0`; `[2, 8]`
+     * -> T `4.0`), falling back to `videoFieldOfView` ratios if no virtual device covers a lens.
+     */
+    private static func calibratedZoomFactors(for devices: [AVCaptureDevice]) -> [String: Float] {
+        var result: [String: Float] = [:]
+        let virtualTypes: [AVCaptureDevice.DeviceType] = [
+            .builtInTripleCamera, .builtInDualWideCamera, .builtInDualCamera,
+        ]
+        for vType in virtualTypes {
+            guard let virtual = AVCaptureDevice.default(vType, for: .video, position: .back) else { continue }
+            let constituents = virtual.constituentDevices
+            let switches = virtual.virtualDeviceSwitchOverVideoZoomFactors.map(\.floatValue)
+            guard constituents.count == switches.count + 1 else { continue }
+            // Raw factors relative to the widest constituent (index 0 = 1.0).
+            var raw: [Float] = [1.0]
+            raw.append(contentsOf: switches)
+            guard let wideIdx = constituents.firstIndex(where: { $0.deviceType == .builtInWideAngleCamera }),
+                  raw[wideIdx] > 0 else { continue }
+            let wideRaw = raw[wideIdx]
+            for (i, dev) in constituents.enumerated() where result[dev.uniqueID] == nil {
+                result[dev.uniqueID] = raw[i] / wideRaw
+            }
+        }
+        // Fallback via FOV tangent ratio for any physical camera not covered by a virtual device.
+        if let wide = devices.first(where: { $0.deviceType == .builtInWideAngleCamera }) {
+            let wideFov = wide.activeFormat.videoFieldOfView
+            if wideFov > 1 {
+                let wideTan = tan(wideFov * .pi / 360)
+                for dev in devices where result[dev.uniqueID] == nil {
+                    let fov = dev.activeFormat.videoFieldOfView
+                    if fov > 1 {
+                        result[dev.uniqueID] = wideTan / tan(fov * .pi / 360)
+                    }
+                }
+            }
+        }
+        return result
     }
 
     /**
@@ -621,12 +681,18 @@ final class CameraController: NSObject, @unchecked Sendable {
         } else {
             throw Failure(message: "this camera has no RAW", noRaw: true)
         }
-        // 12 MP stills in both formats (see RawFormat.proRaw); Bayer raws on the 48 MP sensors come binned anyway.
-        if let largest = device.activeFormat.supportedMaxPhotoDimensions.max(by: { $0.width * $0.height < $1.width * $1.height }) {
-            photoOutput.maxPhotoDimensions = device.activeFormat.supportedMaxPhotoDimensions
-                .filter { $0.width * $0.height <= 13_000_000 }.max(by: { $0.width * $0.height < $1.width * $1.height }) ?? largest
-            let d = photoOutput.maxPhotoDimensions
-            rawSize = CGSize(width: Int(min(d.width, d.height)), height: Int(max(d.width, d.height)))
+        // Default 12 MP stills; on 48 MP sensors in ProRAW mode, also allow 48 MP for zoomed sensor-crop shots without
+        // restarting the session (each shot picks 12 MP vs 48 MP via `settings.maxPhotoDimensions`).
+        let supported = device.activeFormat.supportedMaxPhotoDimensions
+        if let largest = supported.max(by: { Int($0.width) * Int($0.height) < Int($1.width) * Int($1.height) }) {
+            let capped = supported.filter { Int($0.width) * Int($0.height) <= 13_000_000 }
+                .max(by: { Int($0.width) * Int($0.height) < Int($1.width) * Int($1.height) }) ?? largest
+            defaultPhotoDimensions = capped
+            let largestPx = Int(largest.width) * Int(largest.height)
+            let canHiRes = used == .proRaw && rawType != nil && largestPx >= 36_000_000 && largestPx > Int(capped.width) * Int(capped.height)
+            hiResPhotoDimensions = canHiRes ? largest : nil
+            photoOutput.maxPhotoDimensions = hiResPhotoDimensions ?? defaultPhotoDimensions
+            rawSize = CGSize(width: Int(min(capped.width, capped.height)), height: Int(max(capped.width, capped.height)))
         }
         applyInstantCapture()
         if #available(iOS 18.0, *) {
@@ -986,7 +1052,7 @@ final class CameraController: NSObject, @unchecked Sendable {
      * along ExposureProgram (flash shots keep the iPhone's flash AE, and the develop adds the whole EV).
      */
     func captureDng(flash: FlashMode, shutterSound: Bool, deviceDegrees: Int = 0, gps: [String: Any]? = nil,
-                    exposureEv: Float = 0, onShutter: @escaping @Sendable () -> Void) async throws -> CaptureResult {
+                    exposureEv: Float = 0, hiRes: Bool = false, onShutter: @escaping @Sendable () -> Void) async throws -> CaptureResult {
         try await withCheckedThrowingContinuation { (c: CheckedContinuation<CaptureResult, Error>) in
             queue.async {
                 let jpeg = self.shootsJpeg
@@ -999,11 +1065,11 @@ final class CameraController: NSObject, @unchecked Sendable {
                 if (exposureEv != 0 || self.manual != nil) && flash == .off && !jpeg {
                     self.beginManualExposure(ev: exposureEv) { applied in
                         self.shoot(flash: flash, shutterSound: shutterSound, deviceDegrees: deviceDegrees, gps: gps,
-                                   manualEv: applied, onShutter: onShutter, c)
+                                   manualEv: applied, hiRes: hiRes, onShutter: onShutter, c)
                     }
                 } else {
                     self.shoot(flash: flash, shutterSound: shutterSound, deviceDegrees: deviceDegrees, gps: gps,
-                               manualEv: nil, onShutter: onShutter, c)
+                               manualEv: nil, hiRes: hiRes, onShutter: onShutter, c)
                 }
             }
         }
@@ -1014,7 +1080,7 @@ final class CameraController: NSObject, @unchecked Sendable {
      * at AE's own exposure; a manual shot ends it when done.
      */
     private func shoot(flash: FlashMode, shutterSound: Bool, deviceDegrees: Int, gps: [String: Any]?, manualEv: Float?,
-                       onShutter: @escaping @Sendable () -> Void, _ c: CheckedContinuation<CaptureResult, Error>) {
+                       hiRes: Bool, onShutter: @escaping @Sendable () -> Void, _ c: CheckedContinuation<CaptureResult, Error>) {
         let jpeg = self.shootsJpeg
         let settings: AVCapturePhotoSettings
         if let rawType = self.rawType {
@@ -1031,7 +1097,7 @@ final class CameraController: NSObject, @unchecked Sendable {
             c.resume(throwing: Failure(message: "camera not ready"))
             return
         }
-        settings.maxPhotoDimensions = self.photoOutput.maxPhotoDimensions
+        settings.maxPhotoDimensions = (hiRes ? self.hiResPhotoDimensions : nil) ?? self.defaultPhotoDimensions
         if self.current?.hasFlash == true, self.photoOutput.supportedFlashModes.contains(.on) {
             settings.flashMode = flash == .on ? .on : .off
         }

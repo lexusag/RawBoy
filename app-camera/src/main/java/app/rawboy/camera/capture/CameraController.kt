@@ -196,6 +196,13 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
         /** The lens offers its sensor's dual-pixel data as a raw depth stream. */
         val hasDualPixel: Boolean get() = dualPixel != null
 
+        /** Physical sensor area in mm² from `SENSOR_INFO_PHYSICAL_SIZE` (0 if unreported). */
+        val sensorAreaMm2: Float get() =
+            characteristics.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)?.let { it.width * it.height } ?: 0f
+
+        /** Largest photo pixel count this lens offers (maximum-resolution mode if available, else default raw size). */
+        val maxPhotoPixels: Int get() = (maxResSize ?: rawSize).let { it.width * it.height }
+
         /** Minimum focus distance in diopters (0 on fixed-focus lenses). */
         val minFocusDiopters: Float get() = characteristics.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
 

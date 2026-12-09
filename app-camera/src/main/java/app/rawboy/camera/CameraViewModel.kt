@@ -82,6 +82,7 @@ import app.rawboy.gl.RawPreviewFrames
 import app.rawboy.gl.ViewfinderRenderer
 import app.rawboy.lens.LensInfo
 import app.rawboy.lens.LensTransform
+import app.rawboy.lens.ZoomPolicy
 import app.rawboy.retouch.SkinMask
 import app.rawboy.track.PatternTracker
 import app.rawboy.camera.capture.NoEncoderException
@@ -1539,7 +1540,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         startJob = viewModelScope.launch {
             try {
                 val eff = current
-                val maxRes = eff.maxRes
+                val maxRes = effectiveMaxRes(eff)
                 var usedFastCache: FastLensEntry? = null
                 var inf = info
                 if (inf == null && lensesBySide == null) {
@@ -1679,7 +1680,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         _maxResMp.value = sides.values.flatten().mapNotNull { it.maxResSize }
             .maxOfOrNull { Math.round(it.width.toLong() * it.height / 1e6f) } ?: 0
         if (front != _settings.value.front) change { it.copy(front = front) }
-        return (all.firstOrNull { it.label == _settings.value.lens } ?: all.firstOrNull { it.label == "W" } ?: all.first()).also { info = it }
+        val chosen = (all.firstOrNull { it.label == _settings.value.lens } ?: all.firstOrNull { it.label == "W" } ?: all.first()).also { info = it }
+        updateZoomPresets(all)
+        return chosen
     }
 
     private fun publishLensCapabilities(inf: CameraController.Info) {
@@ -1707,12 +1710,15 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             FastLensCache.saveAll(app, sides, maxRes, listedNonRaw)
             StartupTrace.mark("lensDiscoveryDone", "background")
             withContext(Dispatchers.Main) {
-                if (current.maxRes != maxRes || nonRaw != listedNonRaw) return@withContext
+                if (effectiveMaxRes(current) != maxRes || nonRaw != listedNonRaw) return@withContext
                 lensesBySide = sides
                 publishAvailablePowerLenses(sides)
                 _frontAvailable.value = sides[true].orEmpty().isNotEmpty()
                 val all = sides[opened.isFront].orEmpty()
-                if (all.isNotEmpty()) _lenses.value = all
+                if (all.isNotEmpty()) {
+                    _lenses.value = all
+                    updateZoomPresets(all)
+                }
                 _maxResMp.value = sides.values.flatten().mapNotNull { it.maxResSize }
                     .maxOfOrNull { Math.round(it.width.toLong() * it.height / 1e6f) } ?: 0
                 val full = all.firstOrNull { it.name == opened.name }
@@ -1731,22 +1737,149 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _zoom = MutableStateFlow(1f)
 
-    /** Digital zoom of the viewfinder, [MIN_ZOOM]..[MAX_ZOOM] (the centre 1/zoom of the frame; not saved between launches). */
+    /** Per-lens digital zoom of the viewfinder, `>= 1` (the centre 1/zoom of the active lens's frame; not saved between launches). */
     val zoom = _zoom.asStateFlow()
 
+    private val _displayZoom = MutableStateFlow(1f)
+
+    /** Unified zoom factor relative to W (`1.0`), shown in `ZoomMode.ZOOM`. */
+    val displayZoom = _displayZoom.asStateFlow()
+
+    private val _zoomPresets = MutableStateFlow<List<ZoomPolicy.Preset>>(emptyList())
+
+    /** Preset pills for `ZoomMode.ZOOM` (`0.5`, `1`, `2`, `5`...). */
+    val zoomPresets = _zoomPresets.asStateFlow()
+
+    /** True when zoomed in on a 48/50 MP sensor in good light (`digitalZoom >= 1.4x`), auto-engaging max-res RAW. */
+    private var zoomWantsHiRes = false
+
+    private fun effectiveMaxRes(eff: CameraSettings = current): Boolean =
+        eff.maxRes || (zoomWantsHiRes && eff.zoomMode == ZoomMode.ZOOM && !_videoMode.value && !lowLight.value)
+
+    private fun lensFactor(lens: CameraController.Info, all: List<CameraController.Info>): Float {
+        val wideFocal = all.firstOrNull { it.label == "W" }?.equivalentFocal
+            ?: all.minByOrNull { kotlin.math.abs(it.equivalentFocal - 26f) }?.equivalentFocal
+            ?: lens.equivalentFocal
+        return if (wideFocal > 0f) (lens.equivalentFocal / wideFocal).coerceAtLeast(0.4f) else 1f
+    }
+
+    private fun zoomLenses(all: List<CameraController.Info> = _lenses.value): List<ZoomPolicy.Lens> {
+        val canHiResNow = !_videoMode.value && !lowLight.value
+        return all.map { l ->
+            ZoomPolicy.Lens(
+                id = l.label,
+                factor = lensFactor(l, all),
+                fNumber = l.fNumber,
+                sensorAreaMm2 = l.sensorAreaMm2,
+                maxPixels = l.maxPhotoPixels,
+                supportsHiResCrop = canHiResNow && l.raw && l.maxResSize != null,
+            )
+        }
+    }
+
+    private fun updateZoomPresets(all: List<CameraController.Info>) {
+        _zoomPresets.value = ZoomPolicy.presets(zoomLenses(all))
+        val cur = info ?: return
+        val factor = lensFactor(cur, all)
+        if (_settings.value.zoomMode == ZoomMode.LENS_SWITCH) {
+            _displayZoom.value = factor
+            _zoom.value = 1f
+        } else {
+            if (_displayZoom.value < factor * 0.99f) _displayZoom.value = factor
+            _zoom.value = maxOf(1f, _displayZoom.value / maxOf(factor, 0.01f))
+        }
+    }
+
+    /** Switches between continuous pinch Zoom mode (default) and classic discrete Lens switch mode. */
+    fun setZoomMode(mode: ZoomMode) {
+        if (mode == _settings.value.zoomMode) return
+        change { it.copy(zoomMode = mode) }
+        if (mode == ZoomMode.LENS_SWITCH) {
+            val cur = info
+            val factor = cur?.let { lensFactor(it, _lenses.value) } ?: 1f
+            _displayZoom.value = factor
+            _zoom.value = 1f
+            if (_focusPoint.value != null) releaseFocus()
+            if (zoomWantsHiRes) {
+                zoomWantsHiRes = false
+                lensesBySide = null
+                if (!_settings.value.maxRes && activeCaptures == 0) restartCamera()
+            }
+        }
+    }
+
     /**
-     * Zooms to [value] (clamped). Zoom is logarithmic to the eye, so callers step it by factors. A focus lock belongs to
-     * the old picture, so it is released.
+     * Zooms to unified [value] (clamped). While pinching (`commitLensSwitch = false`), updates the viewfinder shader
+     * immediately without restarting the camera session; on finger lift (`commitLensSwitch = true`), switches physical
+     * lenses and/or engages 50 MP sensor crop (in good light) via [ZoomPolicy], preferring the bigger/wider-aperture
+     * lens in low light.
      */
-    fun setZoom(value: Float) {
-        val z = value.coerceIn(MIN_ZOOM, MAX_ZOOM)
+    fun setZoom(value: Float, commitLensSwitch: Boolean = true) {
+        if (_settings.value.zoomMode != ZoomMode.ZOOM) return
+        val cur = info ?: return
+        val all = _lenses.value.ifEmpty { listOf(cur) }
+        val policyLenses = zoomLenses(all)
+        val range = ZoomPolicy.zoomRange(policyLenses)
+        val clamped = value.coerceIn(range.start, range.endInclusive)
+        val curFactor = lensFactor(cur, all)
+
+        if (commitLensSwitch && _recordingMs.value == null && !_longExposing.value) {
+            val decision = ZoomPolicy.decide(clamped, policyLenses, currentLensId = cur.label, lowLight = lowLight.value)
+            applyZoomDecision(decision, cur, all)
+        } else {
+            _displayZoom.value = clamped
+            applyDigitalZoom(maxOf(1f, clamped / maxOf(curFactor, 0.01f)))
+        }
+    }
+
+    /** Taps a zoom preset pill (`0.5`, `1`, `2`, `5`...): always honours that preset's lens even in low light. */
+    fun selectZoomPreset(preset: ZoomPolicy.Preset) {
+        val cur = info ?: return
+        val all = _lenses.value.ifEmpty { listOf(cur) }
+        if (_recordingMs.value != null || _longExposing.value) {
+            val curFactor = lensFactor(cur, all)
+            if (preset.factor >= curFactor * 0.99f) {
+                _displayZoom.value = preset.factor
+                applyDigitalZoom(maxOf(1f, preset.factor / maxOf(curFactor, 0.01f)))
+            }
+            return
+        }
+        val decision = ZoomPolicy.decide(
+            preset.factor, zoomLenses(all), currentLensId = cur.label,
+            lowLight = lowLight.value, explicitLensId = preset.lensId,
+        )
+        applyZoomDecision(decision, cur, all)
+    }
+
+    private fun applyZoomDecision(decision: ZoomPolicy.Decision, cur: CameraController.Info, all: List<CameraController.Info>) {
+        _displayZoom.value = decision.displayZoom
+        val hiResChanged = decision.useHiRes != zoomWantsHiRes && !current.maxRes
+        zoomWantsHiRes = decision.useHiRes
+        if (hiResChanged) lensesBySide = null
+
+        val next = all.firstOrNull { it.label == decision.lensId }
+        if (next != null && next !== cur) {
+            cancelSelfTimer()
+            _zoom.value = decision.digitalZoom
+            switchTo(next)
+            change { it.copy(lens = next.label) }
+            return
+        }
+        applyDigitalZoom(decision.digitalZoom)
+        if (hiResChanged) {
+            if (activeCaptures == 0) restartCamera() else restartAfterCapture = true
+        }
+    }
+
+    private fun applyDigitalZoom(value: Float) {
+        val z = value.coerceAtLeast(1f)
         if (z == _zoom.value) return
         _zoom.value = z
         if (_focusPoint.value != null) releaseFocus()
     }
 
     /** A point of the zoomed viewfinder, as the camera's unzoomed frame has it. */
-    private fun unzoom(v: Float): Float = 0.5f + (v - 0.5f) / _zoom.value
+    private fun unzoom(v: Float): Float = ZoomPolicy.unzoom(v, _zoom.value)
 
     /** Focus lock at a point of the viewfinder (upright normalised, as shown). */
     fun focusAt(x: Float, y: Float) {
@@ -1858,12 +1991,16 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private fun meterArea(): MeterArea =
         _focusPoint.value?.takeUnless { _tracking.value && subjectHidden }?.let { (x, y) -> MeterArea.Spot(x, y) } ?: METER_CENTRE
 
-    /** Switches to the lens labelled [label] (UW, W, T) on the current side. */
+    /** Switches to the lens labelled [label] (UW, W, T) on the current side (Lens switch mode). */
     fun selectLens(label: String) {
         if (_recordingMs.value != null || _longExposing.value) return // the camera session would restart under the recording or exposure
-        val lens = _lenses.value.firstOrNull { it.label == label } ?: return
+        val all = _lenses.value
+        val lens = all.firstOrNull { it.label == label } ?: return
         if (lens === info) return
         cancelSelfTimer()
+        zoomWantsHiRes = false
+        _displayZoom.value = lensFactor(lens, all)
+        _zoom.value = 1f
         switchTo(lens)
         change { it.copy(lens = label) }
     }
@@ -1875,7 +2012,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val all = lensesBySide?.get(front).orEmpty()
         val lens = all.firstOrNull { it.label == "W" } ?: all.firstOrNull() ?: return
         cancelSelfTimer()
+        zoomWantsHiRes = false
         _lenses.value = all
+        _displayZoom.value = lensFactor(lens, all)
+        _zoom.value = 1f
+        updateZoomPresets(all)
         switchTo(lens)
         change { it.copy(front = front, lens = lens.label) }
     }
@@ -2822,7 +2963,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val degrees = deviceDegrees
         val orientation = controller.exifOrientation(degrees, settings.mirrorSelfie)
         // The photo is level with the horizon; the tap was on the (portrait) viewfinder.
-        val meter = meterArea().let { if (it is MeterArea.Spot) it.turned(degrees) else it }
+        val shotZoom = if (settings.zoomMode == ZoomMode.ZOOM) _zoom.value else 1f
+        val meter = meterArea().let { if (it is MeterArea.Spot) it.turned(degrees) else it }.zoomed(shotZoom)
         val fix = if (settings.geotag) location.current() else null
         val frameNumber = CameraSettingsStore.nextFrameNumber(app)
         // The still's exposure is over: screen flash may go dark (FlashProfile.screenFlashUntilExposed).
@@ -2852,7 +2994,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 val exposureNs = result.result.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 0L
                 val postRawBoost = (result.result.get(CaptureResult.CONTROL_POST_RAW_SENSITIVITY_BOOST) ?: 100) / 100f
-                Shot(shotId, Uri.fromFile(file), "$baseName.jpg", file, settings.copy(keepDng = false), platform = platform, viewfinderKey = null, iso = isoOf(result.result), exposureNs = exposureNs, postRawBoost = postRawBoost, meter = meter, compensationEv = result.compensationEv, description = result.description, frameNumber = frameNumber, cameraId = cameraId)
+                Shot(shotId, Uri.fromFile(file), "$baseName.jpg", file, settings.copy(keepDng = false), platform = platform, viewfinderKey = null, iso = isoOf(result.result), exposureNs = exposureNs, postRawBoost = postRawBoost, meter = meter, compensationEv = result.compensationEv, description = result.description, frameNumber = frameNumber, cameraId = cameraId, digitalZoom = shotZoom)
             } else if (settings.keepDng) {
                 val (uri, name) = withContext(Dispatchers.IO) {
                     MediaStoreOutput.create(resolver, baseName, "dng", DNG_MIME, RAW_NAMING)
@@ -2882,7 +3024,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 if (shutterStartMs > 0L) StartupTrace.markShutter("dngReady", SystemClock.elapsedRealtime() - shutterStartMs, name)
                 val exposureNs = result.result.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 0L
                 val postRawBoost = (result.result.get(CaptureResult.CONTROL_POST_RAW_SENSITIVITY_BOOST) ?: 100) / 100f
-                Shot(shotId, uri, name, null, settings, platform = platform, viewfinderKey = viewfinderKey, iso = isoOf(result.result), exposureNs = exposureNs, postRawBoost = postRawBoost, flashGuide = result.flashGuide, flashDistanceKnown = result.distanceKnown, meter = meter, effectiveFrames = result.effectiveFrames, highlightHeadroomEv = result.highlightHeadroomEv, hiRes = hiRes, compensationEv = result.compensationEv, description = result.description, frameNumber = frameNumber, cameraId = cameraId, hardwareDepth = result.depth, dualPixel = result.dualPixel, focusDiopters = result.result.get(CaptureResult.LENS_FOCUS_DISTANCE), dngPending = dngPending)
+                Shot(shotId, uri, name, null, settings, platform = platform, viewfinderKey = viewfinderKey, iso = isoOf(result.result), exposureNs = exposureNs, postRawBoost = postRawBoost, flashGuide = result.flashGuide, flashDistanceKnown = result.distanceKnown, meter = meter, effectiveFrames = result.effectiveFrames, highlightHeadroomEv = result.highlightHeadroomEv, hiRes = hiRes, compensationEv = result.compensationEv, description = result.description, frameNumber = frameNumber, cameraId = cameraId, hardwareDepth = result.depth, dualPixel = result.dualPixel, focusDiopters = result.result.get(CaptureResult.LENS_FOCUS_DISTANCE), dngPending = dngPending, digitalZoom = shotZoom)
             } else {
                 val file = File(app.cacheDir, "$baseName-$shotId.dng")
                 val result = try {
@@ -2905,7 +3047,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 if (shutterStartMs > 0L) StartupTrace.markShutter("dngReady", SystemClock.elapsedRealtime() - shutterStartMs, "$baseName.dng")
                 val exposureNs = result.result.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 0L
                 val postRawBoost = (result.result.get(CaptureResult.CONTROL_POST_RAW_SENSITIVITY_BOOST) ?: 100) / 100f
-                Shot(shotId, Uri.fromFile(file), "$baseName.dng", file, settings, platform = platform, viewfinderKey = viewfinderKey, iso = isoOf(result.result), exposureNs = exposureNs, postRawBoost = postRawBoost, flashGuide = result.flashGuide, flashDistanceKnown = result.distanceKnown, meter = meter, effectiveFrames = result.effectiveFrames, highlightHeadroomEv = result.highlightHeadroomEv, hiRes = hiRes, compensationEv = result.compensationEv, description = result.description, frameNumber = frameNumber, cameraId = cameraId, hardwareDepth = result.depth, dualPixel = result.dualPixel, focusDiopters = result.result.get(CaptureResult.LENS_FOCUS_DISTANCE))
+                Shot(shotId, Uri.fromFile(file), "$baseName.dng", file, settings, platform = platform, viewfinderKey = viewfinderKey, iso = isoOf(result.result), exposureNs = exposureNs, postRawBoost = postRawBoost, flashGuide = result.flashGuide, flashDistanceKnown = result.distanceKnown, meter = meter, effectiveFrames = result.effectiveFrames, highlightHeadroomEv = result.highlightHeadroomEv, hiRes = hiRes, compensationEv = result.compensationEv, description = result.description, frameNumber = frameNumber, cameraId = cameraId, hardwareDepth = result.depth, dualPixel = result.dualPixel, focusDiopters = result.result.get(CaptureResult.LENS_FOCUS_DISTANCE), digitalZoom = shotZoom)
             }
         } finally {
             exposed.complete(Unit)
