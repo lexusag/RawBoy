@@ -59,7 +59,6 @@ import kotlin.math.roundToInt
 fun PlayerScreen(
     state: VideoUiState,
     rawFrames: RawPreviewFrames,
-    displayTurns: Int,
     onBack: () -> Unit,
     onTogglePlay: () -> Unit,
     onSeek: (Int) -> Unit,
@@ -72,6 +71,7 @@ fun PlayerScreen(
     onExportMp4: () -> Unit,
     onExportRaw: () -> Unit,
     onExportCinemaDng: () -> Unit,
+    onCopyToPhone: () -> Unit,
 ) {
     val busy = state.exportStatus != null
     val hasFrames = state.playerFrameCount > 0
@@ -99,6 +99,7 @@ fun PlayerScreen(
                         onSaveDng = onSaveDng,
                         onExportRaw = onExportRaw,
                         onExportCinemaDng = onExportCinemaDng,
+                        onCopyToPhone = onCopyToPhone,
                     )
                 },
                 viewport = {
@@ -213,6 +214,7 @@ private fun PlayerTopBar(
     onSaveDng: () -> Unit,
     onExportRaw: () -> Unit,
     onExportCinemaDng: () -> Unit,
+    onCopyToPhone: () -> Unit,
 ) {
     var moreMenuOpen by remember { mutableStateOf(false) }
     val take = state.playerTake
@@ -254,12 +256,23 @@ private fun PlayerTopBar(
                 }
             }
 
-            ActionButton(
-                label = "Export MP4",
-                tone = ActionTone.PRIMARY,
-                enabled = !busy && hasFrames,
-                onClick = onExportMp4,
-            )
+            // MP4, RAW and CinemaDNG exports read the take from the phone: a take on the SSD is copied over first.
+            val onSsd = take?.onSsd == true
+            if (onSsd) {
+                ActionButton(
+                    label = "Copy to phone",
+                    tone = ActionTone.PRIMARY,
+                    enabled = !busy && hasFrames,
+                    onClick = onCopyToPhone,
+                )
+            } else {
+                ActionButton(
+                    label = "Export MP4",
+                    tone = ActionTone.PRIMARY,
+                    enabled = !busy && hasFrames,
+                    onClick = onExportMp4,
+                )
+            }
 
             Box {
                 SmallIconButton(
@@ -280,20 +293,22 @@ private fun PlayerTopBar(
                             onSaveDng()
                         },
                     )
-                    DropdownMenuItem(
-                        text = { Text("Save RAW Take to Downloads", color = VideoColors.PaperWhite, fontSize = 13.sp) },
-                        onClick = {
-                            moreMenuOpen = false
-                            onExportRaw()
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Export CinemaDNG Sequence", color = VideoColors.PaperWhite, fontSize = 13.sp) },
-                        onClick = {
-                            moreMenuOpen = false
-                            onExportCinemaDng()
-                        },
-                    )
+                    if (!onSsd) {
+                        DropdownMenuItem(
+                            text = { Text("Save RAW Take to Downloads", color = VideoColors.PaperWhite, fontSize = 13.sp) },
+                            onClick = {
+                                moreMenuOpen = false
+                                onExportRaw()
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Export CinemaDNG Sequence", color = VideoColors.PaperWhite, fontSize = 13.sp) },
+                            onClick = {
+                                moreMenuOpen = false
+                                onExportCinemaDng()
+                            },
+                        )
+                    }
                 }
             }
         }
@@ -403,7 +418,8 @@ private fun PlayerControlsPanel(
                 ActionButton(
                     label = if (state.playerPlaying) "Pause" else "Play ${fps}p",
                     icon = if (state.playerPlaying) VideoIcons.Pause else Icons.Filled.PlayArrow,
-                    tone = ActionTone.PRIMARY,
+                    // Export MP4 is the screen's one amber action.
+                    tone = ActionTone.SECONDARY,
                     enabled = state.exportStatus == null && state.playerFrameCount > 0,
                     onClick = onTogglePlay,
                 )
@@ -446,7 +462,7 @@ private fun PlayerControlsPanel(
             // Full-width signed CompactSliders (centre-filled amber, double-tap / value-tap resets)
             CompactSlider(
                 label = "Exposure",
-                value = state.monitorExposureEv,
+                value = state.playerExposureEv,
                 range = -2f..2f,
                 default = 0f,
                 rowHeight = 38.dp,

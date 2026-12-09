@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -25,6 +26,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -46,6 +48,9 @@ import app.rawboy.video.raw.RbrawFormat
 import java.util.Locale
 
 private const val CARD_WARM_C = 40f
+
+/** Hardware Log clips are ordinary MP4s, saved where other video apps look, not RAW takes. */
+private const val LOG_CLIPS_NOTE = "Log HEVC and Log AV1 clips are saved as MP4s in Movies/RawBoy Video, not here."
 
 @Composable
 fun ClipsScreen(
@@ -159,6 +164,12 @@ fun ClipsScreen(
                             color = VideoColors.AshMuted,
                             fontSize = 13.sp,
                         )
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            LOG_CLIPS_NOTE,
+                            color = VideoColors.AshMuted,
+                            fontSize = 12.sp,
+                        )
                     }
                 }
             } else {
@@ -208,6 +219,14 @@ fun ClipsScreen(
                             )
                         }
                     }
+                    item(key = "footer-log") {
+                        Text(
+                            text = LOG_CLIPS_NOTE,
+                            color = VideoColors.AshMuted,
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(horizontal = 2.dp, vertical = 4.dp),
+                        )
+                    }
                 }
             }
         }
@@ -238,7 +257,7 @@ fun ClipsScreen(
 private fun SectionHeader(title: String) {
     Text(
         text = title,
-        color = VideoColors.SafelightAmber,
+        color = VideoColors.AshMuted,
         fontSize = 11.sp,
         fontWeight = FontWeight.Bold,
         letterSpacing = 0.6.sp,
@@ -297,6 +316,13 @@ private fun TakeCard(
                         )
                     }
                 }
+                // The whole card plays the take; the icon says so.
+                Icon(
+                    imageVector = Icons.Filled.PlayArrow,
+                    contentDescription = null,
+                    tint = VideoColors.PaperWhite,
+                    modifier = Modifier.size(18.dp),
+                )
                 Text(
                     text = take.id,
                     color = VideoColors.PaperWhite,
@@ -309,7 +335,7 @@ private fun TakeCard(
             }
             Text(
                 text = String.format(Locale.US, "%.1f MB", sizeMb),
-                color = VideoColors.SafelightAmber,
+                color = VideoColors.PaperWhite,
                 fontFamily = FontFamily.Monospace,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold,
@@ -371,13 +397,7 @@ private fun TakeCard(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            ActionButton(
-                label = "Play",
-                icon = Icons.Filled.PlayArrow,
-                tone = ActionTone.PRIMARY,
-                enabled = enabled,
-                onClick = onPlay,
-            )
+            // Tapping the card plays the take, so the row holds the other actions and fits without scrolling.
             if (take.onSsd) {
                 // Exports run on phone takes; on a computer the web page exports straight from the drive.
                 ActionButton(

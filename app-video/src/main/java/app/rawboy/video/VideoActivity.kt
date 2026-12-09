@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material3.Surface as M3Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -101,6 +102,17 @@ class VideoActivity : ComponentActivity() {
                     }
                 }
 
+                // Camera without the microphone: takes are silent. Say so once, without blocking the camera.
+                LaunchedEffect(hasCamera, hasAudio) {
+                    if (hasCamera && !hasAudio) {
+                        Toast.makeText(
+                            this@VideoActivity,
+                            "Microphone access is off: takes record without sound",
+                            Toast.LENGTH_LONG,
+                        ).show()
+                    }
+                }
+
                 if (!hasCamera) {
                     PermissionPrompt(
                         onGrant = {
@@ -124,7 +136,6 @@ class VideoActivity : ComponentActivity() {
                             onRestoreDefaults = vm::restoreDefaults,
                             onToggleMotionData = vm::toggleMotionData,
                             onSelectMonitorMode = vm::setMonitorMode,
-                            onCycleMonitorMode = vm::cycleMonitorMode,
                             onSelectShutter = vm::selectShutter,
                             onSelectIso = vm::setManualIso,
                             onToggleAeLock = vm::toggleAeLock,
@@ -171,19 +182,19 @@ class VideoActivity : ComponentActivity() {
                         AppScreen.PLAYER -> PlayerScreen(
                             state = state,
                             rawFrames = vm.playerRawFrames,
-                            displayTurns = turns,
                             onBack = vm::openClips,
                             onTogglePlay = vm::togglePlayerPlay,
                             onSeek = vm::seekPlayer,
                             onStep = vm::stepPlayer,
                             onSelectLook = vm::selectLook,
                             onToggleFastPreview = vm::togglePlayerFastPreview,
-                            onExposure = vm::setMonitorExposure,
+                            onExposure = vm::setPlayerExposure,
                             onWarmth = vm::setMonitorWarmth,
                             onSaveDng = vm::savePlayerFrameDng,
                             onExportMp4 = { state.playerTake?.let(vm::openExportDialog) },
                             onExportRaw = { state.playerTake?.let(vm::exportRawToDownloads) },
                             onExportCinemaDng = vm::exportPlayerCinemaDng,
+                            onCopyToPhone = { state.playerTake?.let(vm::copySsdTakeToPhone) },
                         )
                     }
 
@@ -310,7 +321,10 @@ private fun rememberViewfinderTurns(): Int {
 @Composable
 private fun PermissionPrompt(onGrant: () -> Unit) {
     M3Surface(color = VideoColors.InkBlack, modifier = Modifier.fillMaxSize()) {
-        Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+        Box(
+            modifier = Modifier.fillMaxSize().safeDrawingPadding().padding(24.dp),
+            contentAlignment = Alignment.Center,
+        ) {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(10.dp),

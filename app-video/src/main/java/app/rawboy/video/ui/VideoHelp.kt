@@ -28,15 +28,17 @@ val VIDEO_HELP_SECTIONS: List<HelpSection> = listOf(
             HelpItem("HW Bitrate (Std / High / Intra)", "Shown for Log HEVC/AV1: Std (~100 Mbps) for longest recording, High (~180 Mbps) for extra detail, Intra (~200 Mbps, every frame a keyframe) for smooth timeline scrubbing."),
             HelpItem("3K / 2K / Scope crops", "Recording a smaller sensor crop (e.g. 3K 16:9 or 2K 2×) cuts data rate proportionally while keeping crisp native pixels."),
             HelpItem("RAW10 Bus", "Optional sensor bus format (when supported by the lens). Cuts camera-to-CPU memory traffic by 37.5% to reduce heat; default is RAW16."),
-            HelpItem("Restore defaults", "Button in the Format tray that resets crop (4K), rate (24p), codec (L10), RAW16 bus, phone target, monitor, and exposure back to defaults."),
+            HelpItem("Restore defaults…", "At the bottom of the Format tray; asks first, then resets crop (4K), rate (24p), codec (L10), RAW16 bus, phone target, Gyro data, monitor, film stock and exposure."),
         ),
     ),
     HelpSection(
         title = "Monitoring & exposure",
         items = listOf(
-            HelpItem("MON pill / Look", "Switches between Film Look, Fast on REC (12 fps ungraded while rolling to cut heat), and Fast Raw, plus film stock and monitor exposure."),
-            HelpItem("Sliders (EV, Mon EV, WB)", "Double-tap a slider or tap its value readout to reset to 0."),
-            HelpItem("Guides button", "Cycles viewfinder overlays: Off, Rule of Thirds (3×3), and 2.39:1 cinema scope."),
+            HelpItem("MON pill / Look", "Switches between Film Look, Fast on REC (12 fps ungraded while rolling to cut heat), and Fast Raw, plus film stock and monitor exposure. Picking a stock while on Fast Raw switches the monitor back to Film Look."),
+            HelpItem("Tray", "Format, EXP and Look open a tray over the bottom of the picture, so the framing never moves. Close it with ✕ or Back."),
+            HelpItem("Mon EV", "Brightens or darkens the viewfinder only (to judge shadows or highlights): never the recording and never an export."),
+            HelpItem("Sliders", "Exposure (EV) and Mon EV on Capture, Exposure and Warmth in the player. Double-tap a slider or tap its value readout to reset it to 0."),
+            HelpItem("Guides button", "Cycles viewfinder overlays drawn on the recorded frame: Off, Rule of Thirds (3×3), and 2.39:1 cinema scope (not shown when the crop is already Scope)."),
         ),
     ),
     HelpSection(
@@ -50,7 +52,8 @@ val VIDEO_HELP_SECTIONS: List<HelpSection> = listOf(
         title = "Playback & export",
         items = listOf(
             HelpItem("Clips", "Lists RAW takes on the connected SSD and phone. Tap any take to inspect, re-grade live, or export. Live Log HEVC/AV1 clips go straight to Movies/RawBoy Video."),
-            HelpItem("Export MP4 / Raw", "Export graded 1080p/4K MP4 (with optional gyro stabilization), single-frame DNG, raw `.rbraw` + `.wav` to Downloads, or a CinemaDNG sequence."),
+            HelpItem("Export MP4 / Raw", "Export graded 1080p/4K MP4 (with optional gyro stabilization) with the player's look, Exposure and Warmth, single-frame DNG, raw `.rbraw` + `.wav` to Downloads, or a CinemaDNG sequence."),
+            HelpItem("Takes on the SSD", "Play and Save Frame as DNG work straight from the drive; Copy to phone first for MP4, RAW and CinemaDNG exports."),
         ),
     ),
 )

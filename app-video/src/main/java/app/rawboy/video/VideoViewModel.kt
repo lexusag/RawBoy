@@ -98,7 +98,11 @@ data class VideoUiState(
     val shaderParams: ShaderParams? = null,
     val looks: List<Look> = FilmLooks.ALL,
     val selectedLook: Look = FilmLooks.ALL.firstOrNull { it.id == "vision250d" } ?: FilmLooks.PORTRA_400,
+    /** Capture's Mon EV: brightens the viewfinder only, never a recording or an export. */
     val monitorExposureEv: Float = 0.0f,
+    /** The player's Exposure: part of the grade, so it goes into MP4 exports (kept apart from [monitorExposureEv]). */
+    val playerExposureEv: Float = 0.0f,
+    /** The player's Warmth (the grade's white balance shift). */
     val monitorWarmth: Float = 0.0f,
     val recording: Boolean = false,
     val recordingElapsedSec: Long = 0L,
@@ -174,7 +178,7 @@ data class VideoUiState(
 
     val playerDisplayFrame: ViewfinderRenderer.Frame?
         get() = if (playerFastPreview) {
-            playerViewfinderFrame?.copy(scale = fastPreviewGain(playerFrameMeta?.postRawBoost ?: 100, monitorExposureEv))
+            playerViewfinderFrame?.copy(scale = fastPreviewGain(playerFrameMeta?.postRawBoost ?: 100, playerExposureEv))
         } else {
             playerViewfinderFrame
         }
@@ -431,12 +435,6 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
         _ui.update { it.copy(monitorMode = mode) }
     }
 
-    fun cycleMonitorMode() {
-        val entries = MonitorMode.entries
-        val next = entries[(_ui.value.monitorMode.ordinal + 1) % entries.size]
-        setMonitorMode(next)
-    }
-
     fun togglePlayerFastPreview() {
         _ui.update { it.copy(playerFastPreview = !it.playerFastPreview) }
     }
@@ -528,6 +526,11 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
 
     fun setMonitorExposure(ev: Float) {
         _ui.update { it.copy(monitorExposureEv = ev.coerceIn(-2f, 2f)) }
+        rebuildShaderParams()
+    }
+
+    fun setPlayerExposure(ev: Float) {
+        _ui.update { it.copy(playerExposureEv = ev.coerceIn(-2f, 2f)) }
         rebuildShaderParams()
     }
 
@@ -1125,7 +1128,7 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
         val longEdge = maxOf(take.width, take.height)
         val hasMotionFile = StabilizedMp4Exporter.hasMotion(take)
         val initialReason = if (hasMotionFile) null else {
-            "This take has no motion data. Turn on GYRO on the capture screen before recording to stabilize later."
+            "This take has no motion data. Turn on Gyro data in the Format tray before recording to stabilize later."
         }
         val settings = cur.copy(
             stabilize = cur.stabilize && hasMotionFile,
@@ -1170,7 +1173,7 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
         val stabilize = settings.stabilize && StabilizedMp4Exporter.hasMotion(take)
         val opts = GradedMp4Exporter.Options(
             look = state.selectedLook,
-            exposureEv = state.monitorExposureEv,
+            exposureEv = state.playerExposureEv,
             warmth = state.monitorWarmth,
             maxLongEdge = settings.resolution.maxLongEdge,
             bitrateBps = settings.bitrateBps,
@@ -1428,9 +1431,12 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
             val boostEv = boostToEv(boost)
             val baseTemp = 5500f
             val asShot = DevelopParams(temperature = baseTemp, tint = 0f)
+            val userEv = if (state.screen == AppScreen.PLAYER) state.playerExposureEv else state.monitorExposureEv
             val p = DevelopParams(
-                exposure = (state.monitorExposureEv + boostEv).coerceIn(-5f, 5f),
-                temperature = (baseTemp + state.monitorWarmth * 45f).coerceIn(2000f, 12000f),
+                exposure = (userEv + boostEv).coerceIn(-5f, 5f),
+                // Warmth is the player's grade; Capture has no warmth control, so its monitor stays neutral.
+                temperature = (baseTemp + (if (state.screen == AppScreen.PLAYER) state.monitorWarmth else 0f) * 45f)
+                    .coerceIn(2000f, 12000f),
                 tint = 0f,
                 contrast = if (filmData == null) 12f else 0f,
                 saturation = if (filmData == null) 10f else 0f,

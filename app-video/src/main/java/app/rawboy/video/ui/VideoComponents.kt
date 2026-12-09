@@ -31,6 +31,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -56,6 +57,7 @@ fun CompactChip(
     modifier: Modifier = Modifier,
     showDot: Boolean = false,
     warning: Boolean = false,
+    horizontalPadding: Dp = 11.dp,
 ) {
     val bg = when {
         selected -> VideoColors.SafelightAmber
@@ -83,7 +85,7 @@ fun CompactChip(
             .border(1.dp, borderColor, RoundedCornerShape(6.dp))
             .alpha(if (enabled || selected) 1f else 0.55f)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .padding(horizontal = 11.dp, vertical = 7.dp),
+            .padding(horizontal = horizontalPadding, vertical = 7.dp),
     ) {
         Text(
             text = label,
@@ -175,7 +177,7 @@ fun ActionButton(
     }
 }
 
-/** Compact square icon button (36 dp visual / clickable) for top bars and transport controls. */
+/** Compact square icon button (40 dp visual / clickable) for top bars and transport controls. */
 @Composable
 fun SmallIconButton(
     icon: ImageVector,
@@ -195,7 +197,7 @@ fun SmallIconButton(
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
-            .size(36.dp)
+            .size(40.dp)
             .clip(RoundedCornerShape(8.dp))
             .background(bg)
             .border(1.dp, border, RoundedCornerShape(8.dp))

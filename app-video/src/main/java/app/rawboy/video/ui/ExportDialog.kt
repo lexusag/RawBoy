@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
@@ -63,79 +64,87 @@ fun ExportDialog(
 
             HorizontalDivider(color = VideoColors.Hairline)
 
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Label("Size")
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    for (r in ExportResolution.entries) {
-                        CompactChip(
-                            label = r.label,
-                            selected = settings.resolution == r,
-                            enabled = ExportSettings.fits(r, longEdge),
-                            onClick = { onChange(settings.copy(resolution = r)) },
-                        )
+            // The choices scroll; the title and the Cancel / Export row stay put (a landscape phone is ~360 dp tall).
+            Column(
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Label("Size")
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        for (r in ExportResolution.entries) {
+                            CompactChip(
+                                label = r.label,
+                                selected = settings.resolution == r,
+                                enabled = ExportSettings.fits(r, longEdge),
+                                onClick = { onChange(settings.copy(resolution = r)) },
+                            )
+                        }
                     }
                 }
-            }
 
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Label("Bitrate")
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    for (b in ExportBitrate.entries) {
-                        CompactChip(
-                            label = "${b.label} · ${ExportSettings.bitrateMbps(settings.resolution, b)} Mbit/s",
-                            selected = settings.bitrate == b,
-                            enabled = true,
-                            onClick = { onChange(settings.copy(bitrate = b)) },
-                        )
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Label("Bitrate")
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        for (b in ExportBitrate.entries) {
+                            CompactChip(
+                                label = "${b.label} · ${ExportSettings.bitrateMbps(settings.resolution, b)} Mbit/s",
+                                selected = settings.bitrate == b,
+                                enabled = true,
+                                onClick = { onChange(settings.copy(bitrate = b)) },
+                            )
+                        }
                     }
                 }
-            }
 
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Label("Stabilization")
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    CompactChip(
-                        "Off",
-                        selected = !settings.stabilize,
-                        enabled = true,
-                        onClick = { onChange(settings.copy(stabilize = false)) },
-                    )
-                    CompactChip(
-                        "On",
-                        selected = settings.stabilize && canStabilize,
-                        enabled = canStabilize,
-                        onClick = { onChange(settings.copy(stabilize = true)) },
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Label("Stabilization")
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        CompactChip(
+                            "Off",
+                            selected = !settings.stabilize,
+                            enabled = true,
+                            onClick = { onChange(settings.copy(stabilize = false)) },
+                        )
+                        CompactChip(
+                            "On",
+                            selected = settings.stabilize && canStabilize,
+                            enabled = canStabilize,
+                            onClick = { onChange(settings.copy(stabilize = true)) },
+                        )
+                    }
+                    Text(
+                        text = when {
+                            stabilizeUnavailableReason != null -> stabilizeUnavailableReason
+                            settings.stabilize -> "Grades first, then stabilizes from the gyro. Crops the picture to about 70% (88% for 4:3 Open Gate) and takes about twice as long."
+                            else -> "Uses the gyro recorded with the take."
+                        },
+                        color = VideoColors.AshMuted,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
                     )
                 }
-                Text(
-                    text = when {
-                        stabilizeUnavailableReason != null -> stabilizeUnavailableReason
-                        settings.stabilize -> "Grades first, then stabilizes from the gyro. Crops the picture to about 70% (88% for 4:3 Open Gate) and takes about twice as long."
-                        else -> "Uses the gyro recorded with the take."
-                    },
-                    color = VideoColors.AshMuted,
-                    fontSize = 12.sp,
-                    lineHeight = 17.sp,
-                )
-            }
 
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Label("Rotation")
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    val options = listOf(0 to "Auto", 270 to "90° CCW", 90 to "90° CW", 180 to "180°")
-                    for ((deg, label) in options) {
-                        CompactChip(
-                            label = label,
-                            selected = settings.extraRotationDeg == deg,
-                            enabled = true,
-                            onClick = { onChange(settings.copy(extraRotationDeg = deg)) },
-                        )
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Label("Rotation")
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        val options = listOf(0 to "Auto", 270 to "90° CCW", 90 to "90° CW", 180 to "180°")
+                        for ((deg, label) in options) {
+                            CompactChip(
+                                label = label,
+                                selected = settings.extraRotationDeg == deg,
+                                enabled = true,
+                                onClick = { onChange(settings.copy(extraRotationDeg = deg)) },
+                            )
+                        }
                     }
                 }
             }
