@@ -1799,13 +1799,17 @@ final class CameraViewModel: ObservableObject {
                     let proRaw = shot.rawFormat == .proRaw
                     let noiseKey = CameraSettings.lensKey(s.front, s.lens, shot.rawFormat)
                     let noiseScale = Self.noiseIsoScale(lensKey: noiseKey, front: s.front, proRaw: proRaw)
+                    // Luma follows the shot's measured noise on lenses nobody fitted (see followsMeasuredLuma).
+                    let model = DeviceReport.modelIdentifier
+                    let measuredLuma = NoiseSelfTuning.followsMeasuredLuma(lensKey: noiseKey, model: model, proRaw: proRaw)
+                    let lumaScale = measuredLuma ? NoiseSelfTuning.defaultScale(front: s.front) : noiseScale
                     // The phone's auto exposure already metered the raw (ProRAW's or Bayer's BaselineExposure carries
                     // its boost): keep it, but lift it where the AE protected a highlight and took the scene down
                     // (AutoTone.phoneKey). Re-metering it to Auto's camera-raw target put ordinary rooms 1-2 EV under
                     // the phone's camera. Flash shots too: unlike the Pixel's manual flash, the iPhone's flash is
                     // exposed by its own AE.
                     let analysisStart = Date()
-                    let a = AutoAnalysis.analyze(img, label: shot.name, noiseIsoScale: noiseScale, fallbackIso: shot.iso,
+                    let a = AutoAnalysis.analyze(img, label: shot.name, noiseIsoScale: lumaScale, fallbackIso: shot.iso,
                                                  detectSkin: shot.mayHaveFace, meter: shot.meter, phoneAe: true,
                                                  captureEv: shot.compensationEv, splitLuma: false)
                     let analysisMs = Int(Date().timeIntervalSince(analysisStart) * 1000)
@@ -1828,8 +1832,13 @@ final class CameraViewModel: ObservableObject {
                     } else {
                         autoBase = SceneRecognition.apply(a.autoBase, stats: a.stats, light: sceneLight)
                     }
-                    var params = s.develop(autoBase, hasFace: a.stats.hasFace)
                     let noise = img.measureNoise()
+                    var lumaBase = autoBase
+                    if !displaySource && measuredLuma && noise.measured {
+                        // Replaces the ISO table's luma; the look's own floor (LUT looks) still applies in develop.
+                        lumaBase.denoise = NoiseSelfTuning.lumaDenoise(table: 0, noise: noise, exposure: autoBase.exposure, measured: true)
+                    }
+                    var params = s.develop(lumaBase, hasFace: a.stats.hasFace)
                     var learned: NoiseSelfTuning.Entry?
                     if displaySource {
                         // The look alone: no LUT noise floors, no high-ISO or measured denoise on the phone's JPEG.
@@ -1843,14 +1852,16 @@ final class CameraViewModel: ObservableObject {
                         params.filmGrain *= Self.displaySourceGrain
                     } else {
                         // High ISO: more denoise than the auto develop's table, up to the coarse stage (denoise > 65).
-                        params.denoise = max(params.denoise, Self.highIsoDenoise(a.stats.iso * noiseScale))
+                        if !(measuredLuma && noise.measured) {
+                            params.denoise = max(params.denoise, Self.highIsoDenoise(a.stats.iso * lumaScale))
+                        }
                         params.colorDenoise = max(Self.measuredColorDenoise(noise, exposure: params.exposure, denoise: params.denoise) ?? params.denoise,
                                                   params.colorDenoise ?? 0)
                         // This shot's noise teaches the lens's scale for the next ones (untested iPhones' Bayer RAW only).
                         learned = NoiseSelfTuning.learn(lensKey: noiseKey, front: s.front, model: DeviceReport.modelIdentifier,
                                                         proRaw: proRaw, noise: noise, iso: a.stats.iso)
                     }
-                    let noiseLine = "noise luma \(noise.luma) chroma \(noise.chroma) iso \(a.stats.iso) scale \(noiseScale) -> "
+                    let noiseLine = "noise luma \(noise.luma) chroma \(noise.chroma) iso \(a.stats.iso) scale \(noiseScale) luma scale \(lumaScale) -> "
                         + "\(learned.map { "\($0.scale) (\($0.shots) shots)" } ?? "unchanged"), denoise \(params.denoise) colour \(params.colorDenoise ?? -1)"
                     Self.log.notice("\(shot.name, privacy: .public) \(noiseKey, privacy: .public): \(noiseLine, privacy: .public)")
                     if !displaySource { params.shadows = max(params.shadows, Self.backlightShadows(a.stats)) }

@@ -62,4 +62,22 @@ final class NoiseSelfTuningTests: XCTestCase {
         XCTAssertEqual(log2f(e.scale), 4 * 0.8 + 5 * 0.2, accuracy: 0.01)
         XCTAssertEqual(e.shots, 9)
     }
+
+    func testLumaFollowsMeasuredNoiseOnlyWhereNoZipFittedTheLens() {
+        XCTAssertTrue(NoiseSelfTuning.followsMeasuredLuma(lensKey: "W", model: "iPhone18,3", proRaw: false))
+        XCTAssertTrue(NoiseSelfTuning.followsMeasuredLuma(lensKey: "FW", model: "iPhone18,3", proRaw: false))
+        // Fitted iPhone 11 Pro lenses, ProRAW and the owner's phone keep the ISO table.
+        XCTAssertFalse(NoiseSelfTuning.followsMeasuredLuma(lensKey: "W", model: "iPhone12,3", proRaw: false))
+        XCTAssertFalse(NoiseSelfTuning.followsMeasuredLuma(lensKey: "PW", model: "iPhone18,3", proRaw: true))
+        XCTAssertFalse(NoiseSelfTuning.followsMeasuredLuma(lensKey: "W", model: "iPhone18,2", proRaw: false))
+    }
+
+    func testLumaDenoiseIsTheMeasuredOne() {
+        // The iPhone 17 ISO 640 shot from its tuning zip: luma 0.00917 at +2 EV measures 14 (the table gave 40).
+        let noise = NoiseLevel(luma: 0.009170639, chroma: 0.011455315)
+        XCTAssertEqual(NoiseSelfTuning.lumaDenoise(table: 40, noise: noise, exposure: 2, measured: true), 14, accuracy: 1)
+        // Otherwise, or unmeasured, the table.
+        XCTAssertEqual(NoiseSelfTuning.lumaDenoise(table: 40, noise: noise, exposure: 2, measured: false), 40)
+        XCTAssertEqual(NoiseSelfTuning.lumaDenoise(table: 20, noise: .none, exposure: 2, measured: true), 20)
+    }
 }

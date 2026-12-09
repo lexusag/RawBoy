@@ -108,6 +108,21 @@ enum NoiseSelfTuning {
 
     private static let key = "camera.noiseScales"
 
+    /**
+     * Whether a shot's luma denoise follows its own measured noise instead of the ISO table: Bayer RAW on a lens no
+     * tester's zip fitted (everything but `fitted`). The learned scale is only a ratio of the colour noise to the ISO
+     * and drives the report; a 640 shot on an iPhone 17 (learned 7.6) got luma 40 where its measured noise asks for 14.
+     */
+    static func followsMeasuredLuma(lensKey: String, model: String, proRaw: Bool) -> Bool {
+        applies(model: model, proRaw: proRaw) && fitted[model]?[lensKey] == nil
+    }
+
+    /** Luma denoise at the develop's [exposure]: the measured [noise]'s (Auto's calibration) if it is [measured], else the ISO [table] value. */
+    static func lumaDenoise(table: Float, noise: NoiseLevel, exposure: Float, measured: Bool) -> Float {
+        guard measured, noise.measured else { return table }
+        return AutoTone.measuredNoiseSettings(noise, exposure: exposure).0
+    }
+
     /** The scale a shot on [lensKey] develops with. */
     static func scale(lensKey: String, front: Bool, model: String, proRaw: Bool) -> Float {
         guard applies(model: model, proRaw: proRaw) else { return defaultScale(front: front) }
