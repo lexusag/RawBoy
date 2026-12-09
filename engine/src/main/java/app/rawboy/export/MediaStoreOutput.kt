@@ -3,6 +3,8 @@ package app.rawboy.export
 import android.content.ContentResolver
 import android.content.ContentValues
 import android.net.Uri
+import android.os.Build
+import android.os.Bundle
 import android.os.Environment
 import android.provider.MediaStore
 import java.io.IOException
@@ -69,6 +71,62 @@ object MediaStoreOutput {
     fun publish(resolver: ContentResolver, uri: Uri) {
         resolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
     }
+
+    /**
+     * Deletes this app's own entries that were left marked IS_PENDING: a save that was killed with the process, or
+     * whose last step never ran, leaves a ".pending-<time>-<name>" file that no gallery shows but Storage cleanup counts.
+     * MediaStore lists pending rows only to the app that made them, and [olderThanSeconds] keeps anything a save
+     * could still be writing. Call once per process start, before the first capture. Returns how many were removed.
+     */
+    fun deleteStalePending(
+        resolver: ContentResolver,
+        collections: List<Uri> = listOf(
+            MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
+            MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
+        ),
+        olderThanSeconds: Long = STALE_PENDING_SECONDS,
+        nowSeconds: Long = System.currentTimeMillis() / 1000,
+    ): Int {
+        var removed = 0
+        for (collection in collections) {
+            val ids = ArrayList<Long>()
+            try {
+                val args = Bundle().apply {
+                    putString(
+                        android.content.ContentResolver.QUERY_ARG_SQL_SELECTION,
+                        "${MediaStore.MediaColumns.IS_PENDING} = 1 AND ${MediaStore.MediaColumns.DATE_ADDED} < ?",
+                    )
+                    putStringArray(
+                        android.content.ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS,
+                        arrayOf((nowSeconds - olderThanSeconds).toString()),
+                    )
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_INCLUDE)
+                    }
+                }
+                @Suppress("DEPRECATION")
+                val uri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) collection else MediaStore.setIncludePending(collection)
+                resolver.query(uri, arrayOf(MediaStore.MediaColumns._ID), args, null)?.use { c ->
+                    while (c.moveToNext()) ids.add(c.getLong(0))
+                }
+            } catch (e: Exception) {
+                android.util.Log.w("MediaStoreOutput", "stale pending query on $collection", e)
+                continue
+            }
+            for (id in ids) {
+                try {
+                    removed += resolver.delete(android.content.ContentUris.withAppendedId(collection, id), null, null)
+                } catch (e: Exception) {
+                    android.util.Log.w("MediaStoreOutput", "stale pending delete $id", e)
+                }
+            }
+        }
+        if (removed > 0) android.util.Log.i("MediaStoreOutput", "removed $removed stale pending entries")
+        return removed
+    }
+
+    /** A pending entry this much older than the process start can't belong to a save in flight. */
+    const val STALE_PENDING_SECONDS = 3600L
 
     private fun existingNames(resolver: ContentResolver, collection: Uri, relativePath: String): Set<String> {
         val names = HashSet<String>()
