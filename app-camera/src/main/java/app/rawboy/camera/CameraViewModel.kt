@@ -1520,7 +1520,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         restartAfterCapture = false
         startJob?.cancel()
         startJob = null
-        if (hasPermission) _status.value = CameraStatus.OPENING
+        // Keep the live viewfinder visible during lens switches instead of flashing a loading spinner.
+        if (hasPermission && !hasOpenedCamera) _status.value = CameraStatus.OPENING
         startIfReady()
     }
 
@@ -1536,11 +1537,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private fun startIfReady() {
         val st = surfaceTexture ?: return
         if (!hasPermission || !resumed || startJob != null) return
-        _status.value = CameraStatus.OPENING
+        if (!hasOpenedCamera) _status.value = CameraStatus.OPENING
         startJob = viewModelScope.launch {
             try {
                 val eff = current
-                val maxRes = effectiveMaxRes(eff)
+                val maxRes = sessionMaxRes(eff)
                 var usedFastCache: FastLensEntry? = null
                 var inf = info
                 if (inf == null && lensesBySide == null) {
@@ -1597,7 +1598,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 // Refresh AE bias now that controller.hlg10Session reflects whether HLG10 actually took (10-bit Flat = 0 EV).
                 if (controller.videoSession) controller.setExposureBias(exposureBias(eff))
                 scaleFromStart = true
-                rawFrames.clear()
+                val gen = ++frameGeneration
+                rawFrames.clear(gen)
                 // The viewfinder follows the stream actually started (4K 16:9, 1080p 16:9, or 4:3).
                 val streamed = if (controller.videoSession) spec.stream else inf
                 val hlg10 = controller.hlg10Session
@@ -1613,6 +1615,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     raw = true,
                     rawCropX = inf.previewCropX,
                     rawCropY = inf.previewCropY,
+                    generation = gen,
                 ) else ViewfinderRenderer.Frame(
                     bufferWidth = streamed.previewSize.width,
                     bufferHeight = streamed.previewSize.height,
@@ -1627,7 +1630,13 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                         if (platform.preview.level == PreviewLevel.STILL_WHITE_BALANCED) neutralFloor(controller.frames.value) else 1f,
                     mirror = inf.isFront,
                     hlg10 = hlg10,
+                    generation = gen,
                 )
+                pendingSwitchZoom?.let { z ->
+                    pendingSwitchZoom = null
+                    _zoom.value = z
+                }
+                _hiRes.value = inf.hiRes || (shotMaxRes(eff) && controller.supportsPerRequestMaxRes && inf.maxResSize != null)
                 _status.value = CameraStatus.READY
                 hasOpenedCamera = true
                 if (live != null) republish()
@@ -1710,7 +1719,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             FastLensCache.saveAll(app, sides, maxRes, listedNonRaw)
             StartupTrace.mark("lensDiscoveryDone", "background")
             withContext(Dispatchers.Main) {
-                if (effectiveMaxRes(current) != maxRes || nonRaw != listedNonRaw) return@withContext
+                if (sessionMaxRes(current) != maxRes || nonRaw != listedNonRaw) return@withContext
                 lensesBySide = sides
                 publishAvailablePowerLenses(sides)
                 _frontAvailable.value = sides[true].orEmpty().isNotEmpty()
@@ -1753,14 +1762,28 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     /** True when zoomed in on a 48/50 MP sensor in good light (`digitalZoom >= 1.4x`), auto-engaging max-res RAW. */
     private var zoomWantsHiRes = false
 
-    private fun effectiveMaxRes(eff: CameraSettings = current): Boolean =
+    /** Monotonic session generation passed to `ViewfinderRenderer.Frame` and `rawFrames.clear` for atomic lens swaps. */
+    private var frameGeneration = 0
+
+    /** Digital zoom to apply atomically once the next lens's session starts (so the old lens never snaps FOV). */
+    private var pendingSwitchZoom: Float? = null
+
+    /** True when the next still should be captured at maximum resolution (48/50 MP). */
+    private fun shotMaxRes(eff: CameraSettings = current): Boolean =
         eff.maxRes || (zoomWantsHiRes && eff.zoomMode == ZoomMode.ZOOM && !_videoMode.value && !lowLight.value)
 
+    /**
+     * True when the camera session itself must be opened in dedicated maximum-resolution mode: either Settings › 50 MP
+     * is on, or zoom wants 50 MP on a phone whose HAL refused dual default + max-res RAW streams in one session.
+     */
+    private fun sessionMaxRes(eff: CameraSettings = current): Boolean =
+        eff.maxRes || (zoomWantsHiRes && !controller.supportsPerRequestMaxRes && eff.zoomMode == ZoomMode.ZOOM && !_videoMode.value && !lowLight.value)
+
     private fun lensFactor(lens: CameraController.Info, all: List<CameraController.Info>): Float {
-        val wideFocal = all.firstOrNull { it.label == "W" }?.equivalentFocal
-            ?: all.minByOrNull { kotlin.math.abs(it.equivalentFocal - 26f) }?.equivalentFocal
-            ?: lens.equivalentFocal
-        return if (wideFocal > 0f) (lens.equivalentFocal / wideFocal).coerceAtLeast(0.4f) else 1f
+        val wideFocal = all.firstOrNull { it.label == "W" }?.calibratedFocal
+            ?: all.minByOrNull { kotlin.math.abs(it.equivalentFocal - 26f) }?.calibratedFocal
+            ?: lens.calibratedFocal
+        return if (wideFocal > 0f) (lens.calibratedFocal / wideFocal).coerceAtLeast(0.4f) else 1f
     }
 
     private fun zoomLenses(all: List<CameraController.Info> = _lenses.value): List<ZoomPolicy.Lens> {
@@ -1802,8 +1825,13 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             if (_focusPoint.value != null) releaseFocus()
             if (zoomWantsHiRes) {
                 zoomWantsHiRes = false
-                lensesBySide = null
-                if (!_settings.value.maxRes && activeCaptures == 0) restartCamera()
+                if (!controller.supportsPerRequestMaxRes && !_settings.value.maxRes) {
+                    info = null
+                    lensesBySide = null
+                    if (activeCaptures == 0) restartCamera() else restartAfterCapture = true
+                } else {
+                    _hiRes.value = info?.hiRes == true
+                }
             }
         }
     }
@@ -1855,19 +1883,27 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         _displayZoom.value = decision.displayZoom
         val hiResChanged = decision.useHiRes != zoomWantsHiRes && !current.maxRes
         zoomWantsHiRes = decision.useHiRes
-        if (hiResChanged) lensesBySide = null
 
         val next = all.firstOrNull { it.label == decision.lensId }
         if (next != null && next !== cur) {
             cancelSelfTimer()
-            _zoom.value = decision.digitalZoom
+            // Stage the new lens's digital zoom so the old lens keeps its matching FOV until the first new frame arrives.
+            pendingSwitchZoom = decision.digitalZoom
             switchTo(next)
             change { it.copy(lens = next.label) }
             return
         }
         applyDigitalZoom(decision.digitalZoom)
         if (hiResChanged) {
-            if (activeCaptures == 0) restartCamera() else restartAfterCapture = true
+            if (controller.supportsPerRequestMaxRes) {
+                // Dual RAW session: no restart needed; the still request selects the max-res reader directly.
+                _hiRes.value = cur.hiRes || (shotMaxRes() && cur.maxResSize != null)
+            } else {
+                // Fallback for HALs that refused dual RAW streams: clear [info] so [startIfReady] reopens in max-res.
+                info = null
+                lensesBySide = null
+                if (activeCaptures == 0) restartCamera() else restartAfterCapture = true
+            }
         }
     }
 
@@ -2000,7 +2036,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         cancelSelfTimer()
         zoomWantsHiRes = false
         _displayZoom.value = lensFactor(lens, all)
-        _zoom.value = 1f
+        pendingSwitchZoom = 1f
         switchTo(lens)
         change { it.copy(lens = label) }
     }
@@ -2015,7 +2051,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         zoomWantsHiRes = false
         _lenses.value = all
         _displayZoom.value = lensFactor(lens, all)
-        _zoom.value = 1f
+        pendingSwitchZoom = 1f
         updateZoomPresets(all)
         switchTo(lens)
         change { it.copy(front = front, lens = lens.label) }
@@ -2028,10 +2064,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         setExposureLock(false) // a new lens must converge AE/AWB fresh
         stopTracking(clearPoint = true) // the restart ends any focus lock
         _dragPoint.value = null
-        // The live develop belongs to the old lens: start the new one fresh.
+        // The live develop belongs to the old lens: start the new one fresh, but keep the last graded ShaderParams on
+        // screen during the switch so the viewfinder never flashes ungraded raw passthrough.
         live = null
         clearQr()
-        _shaderParams.value = null
         if (activeCaptures == 0) restartCamera() else restartAfterCapture = true
     }
 
@@ -2819,7 +2855,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val shutterStartMs = SystemClock.elapsedRealtime()
         val street = isStreetActive
         val settings = current
-        val hiRes = info?.hiRes == true
+        val perRequestHiRes = shotMaxRes(settings) && info?.hiRes != true && controller.supportsPerRequestMaxRes && info?.maxResSize != null
+        val hiRes = info?.hiRes == true || perRequestHiRes
         // A lens without RAW (Settings › Cameras without RAW): one JPEG frame exposed by AE, nothing raw-only.
         val jpegLens = info?.raw == false
         val flash = settings.flash.takeIf { info?.hasFlash == true } ?: FlashMode.OFF
@@ -3009,6 +3046,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                                 orientation, it, flash, settings.flashGuide(hiRes), burstFrames, preferRing, fix,
                                 longExposure, mergeNote, streetMode = streetMode, streetShutter = streetShutter,
                                 exposureEv = settings.exposureEv, highlightBracket = settings.burstHighlightBracket,
+                                useMaxRes = hiRes && info?.hiRes != true,
                                 onExposed = { exposed.complete(Unit); _longExposing.value = false },
                             ) { onShutter(screenFlash, exposed, shutterStartMs) }
                         }
@@ -3034,6 +3072,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                                 orientation, it, flash, settings.flashGuide(hiRes), burstFrames, preferRing, fix,
                                 longExposure, mergeNote, streetMode = streetMode, streetShutter = streetShutter,
                                 exposureEv = settings.exposureEv, highlightBracket = settings.burstHighlightBracket,
+                                useMaxRes = hiRes && info?.hiRes != true,
                                 onExposed = { exposed.complete(Unit); _longExposing.value = false },
                             ) { onShutter(screenFlash, exposed, shutterStartMs) }
                         }

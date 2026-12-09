@@ -169,13 +169,32 @@ public enum ZoomPolicy {
         return tele.fNumber >= wide.fNumber * lowLightApertureRatio
     }
 
+    /** Standard nominal optical zoom stops shown on preset pills. */
+    private static let nominalPresetStops: [Float] = [2.0, 3.0, 3.5, 5.0, 10.0]
+
     /**
-     * Preset pills for Zoom mode: one per physical lens (formatted as optical factor), plus a virtual 2x sensor-crop
-     * preset on W whenever W has a 48/50 MP sensor and no physical lens already sits near 2x.
+     * Snaps a lens's optical factor to a nearby standard preset stop (e.g. `4.52` → `5`, `9.03` → `10`) when it
+     * sits within 11% below (or 3% above) that nominal stop, keeping continuous pinch boundaries on the real factor.
+     */
+    public static func nominalPresetFactor(_ factor: Float) -> Float {
+        if factor <= 0.65 { return abs(factor - 0.5) <= 0.08 ? 0.5 : factor }
+        if abs(factor - 1.0) <= 0.08 { return 1.0 }
+        for stop in nominalPresetStops {
+            if factor >= stop * 0.89 && factor <= stop * 1.03 { return stop }
+        }
+        return factor
+    }
+
+    /**
+     * Preset pills for Zoom mode: one per physical lens (snapped to nominal optical stops where close), plus a virtual
+     * 2x sensor-crop preset on W whenever W has a 48/50 MP sensor and no physical lens already sits near 2x.
      */
     public static func presets(for lenses: [Lens]) -> [Preset] {
         let sorted = lenses.sorted { $0.factor < $1.factor }
-        var out = sorted.map { Preset(factor: $0.factor, label: formatFactor($0.factor), lensId: $0.id, isSensorCrop: false) }
+        var out = sorted.map {
+            let pf = nominalPresetFactor($0.factor)
+            return Preset(factor: pf, label: formatFactor(pf), lensId: $0.id, isSensorCrop: false)
+        }
         if let wide = sorted.first(where: { $0.id == "W" }),
            wide.maxPixels >= hiResMinPixels,
            !sorted.contains(where: { abs($0.factor - 2.0) < 0.35 }) {

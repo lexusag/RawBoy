@@ -83,4 +83,22 @@ final class ZoomPolicyTests: XCTestCase {
             XCTFail("expected spot")
         }
     }
+
+    func testNominalPresetSnapsNearStopsTo5xAnd10x() {
+        let lenses: [ZoomPolicy.Lens] = [
+            .init(id: "UW", factor: 0.52, fNumber: 1.7, maxPixels: 48_000_000),
+            .init(id: "W", factor: 1.0, fNumber: 1.68, maxPixels: 50_000_000, supportsHiResCrop: true),
+            .init(id: "T", factor: 2.0, fNumber: 1.68, maxPixels: 12_500_000),
+            .init(id: "T2", factor: 4.52, fNumber: 2.8, maxPixels: 48_000_000, supportsHiResCrop: true),
+            .init(id: "T3", factor: 9.04, fNumber: 2.8, maxPixels: 12_000_000),
+        ]
+        let presets = ZoomPolicy.presets(for: lenses)
+        XCTAssertEqual(presets.map(\.label), ["0.5", "1", "2", "5", "10"])
+        XCTAssertEqual(presets.map(\.factor), [0.5, 1.0, 2.0, 5.0, 10.0])
+
+        let tap5 = ZoomPolicy.decide(targetZoom: presets[3].factor, lenses: lenses, currentLensId: "W", lowLight: false, explicitLensId: presets[3].lensId)
+        XCTAssertEqual(tap5.lensId, "T2")
+        XCTAssertEqual(tap5.displayZoom, 5.0, accuracy: 1e-4)
+        XCTAssertEqual(tap5.digitalZoom, 5.0 / 4.52, accuracy: 1e-4)
+    }
 }

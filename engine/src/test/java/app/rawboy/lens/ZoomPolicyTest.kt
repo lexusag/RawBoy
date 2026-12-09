@@ -96,4 +96,29 @@ class ZoomPolicyTest {
         assertEquals(0.75f, spot.y, 1e-5f)
         assertEquals(0.08f, spot.size, 1e-5f)
     }
+
+    @Test
+    fun nominalPresetSnapsPixelTeleAndCropTo5xAnd10x() {
+        val pixelRawFactors = listOf(
+            ZoomPolicy.Lens(id = "UW", factor = 0.52f, fNumber = 1.7f, maxPixels = 48_000_000),
+            ZoomPolicy.Lens(id = "W", factor = 1.0f, fNumber = 1.68f, maxPixels = 50_000_000, supportsHiResCrop = true),
+            ZoomPolicy.Lens(id = "T", factor = 2.0f, fNumber = 1.68f, maxPixels = 12_500_000),
+            ZoomPolicy.Lens(id = "T2", factor = 4.52f, fNumber = 2.8f, maxPixels = 48_000_000, supportsHiResCrop = true),
+            ZoomPolicy.Lens(id = "T3", factor = 9.04f, fNumber = 2.8f, maxPixels = 12_000_000),
+        )
+        val presets = ZoomPolicy.presets(pixelRawFactors)
+        assertEquals(listOf("0.5", "1", "2", "5", "10"), presets.map { it.label })
+        assertEquals(listOf(0.5f, 1f, 2f, 5f, 10f), presets.map { it.factor })
+
+        // Tapping "5" targets T2 at 5.0x (~1.106x digital crop on the 4.52x optical tele).
+        val tap5 = ZoomPolicy.decide(presets[3].factor, pixelRawFactors, currentLensId = "W", lowLight = false, explicitLensId = presets[3].lensId)
+        assertEquals("T2", tap5.lensId)
+        assertEquals(5.0f, tap5.displayZoom, 1e-4f)
+        assertEquals(5.0f / 4.52f, tap5.digitalZoom, 1e-4f)
+
+        // Continuous pinch still switches cleanly at the lens's real optical factor (4.52x), avoiding FOV jumps.
+        val pinch = ZoomPolicy.decide(4.6f, pixelRawFactors, currentLensId = "T", lowLight = false)
+        assertEquals("T2", pinch.lensId)
+        assertEquals(4.6f / 4.52f, pinch.digitalZoom, 1e-4f)
+    }
 }
