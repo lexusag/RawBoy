@@ -163,6 +163,7 @@ const apps = [
   // RawBoy Camera wears RawBoy Film's logo since Film mode came in (owner's choice, 2026-10-31); camera.svg stays the
   // Readme's logo.
   { logo: 'film', res: 'app-camera/src/main/res', ios: 'ios/Camera/Assets.xcassets/AppIcon.appiconset', adaptive: true },
+  { logo: 'video', res: 'app-video/src/main/res', adaptive: true },
 ].filter((a) => existsSync(join(ROOT, a.res, '..')));
 
 const browser = await loadPlaywright()();
@@ -175,7 +176,7 @@ for (const app of apps) {
   write(`${app.res}/drawable/ic_launcher_foreground.xml`, vector(logo, artRadius));
   write(`${app.res}/drawable/ic_launcher_monochrome.xml`, vector(logo, artRadius, { monochrome: true }));
   write(`${app.res}/values/ic_launcher.xml`, colour(logo));
-  if (existsSync(join(ROOT, app.ios.split('/').slice(0, 2).join('/')))) {
+  if (app.ios && existsSync(join(ROOT, app.ios.split('/').slice(0, 2).join('/')))) {
     write(`${app.ios}/icon-1024.png`, png(await render(page, logo, 1024), 1024, false));
     appIconSet(app.ios);
   }

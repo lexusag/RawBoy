@@ -58,7 +58,7 @@ Android raw developer with an **AgX** tone mapper (RawBoy also offers Filmic and
 | `changelog/` | Per-change changelog fragments (`YYYY-MM-DD-<slug>.md`) added by pull requests to avoid merge conflicts; periodically folded into [CHANGELOG.md](CHANGELOG.md) with `node tools/changelog/rollup.mjs`. |
 | `docs/` | User and developer documentation (see [Documentation](#documentation)). |
 | `tools/` | Developer tools: `auto-eval` (measuring Auto's defaults against a tagged dataset), `burst_merge` and `dng_jxl` (host tests for burst merging and lossy JPEG XL DNGs), `changelog` (validates and rolls up `changelog/*.md` into `CHANGELOG.md`), `display_roundtrip` (display-source round-trip checks), `film_luts` (LUT generation), `icons` (app icons from `branding/`) and `web_ui_stub` (runs the web UI without the WASM build). |
-| `branding/` | App logos (SVG) for RawBoy, Auto, Camera and Film. |
+| `branding/` | App logos (SVG) for RawBoy, Auto, Camera, Film and Video. |
 | `third_party/` | Where the Adobe DNG SDK goes for builds (see [third_party/README.md](third_party/README.md)). |
 | `licenses/` | Third-party notices shipped with the apps. |
 | `gradle/`, `*.gradle.kts`, `gradlew` | The Gradle build for the Android modules. |
