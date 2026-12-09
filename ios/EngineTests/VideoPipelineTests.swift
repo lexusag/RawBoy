@@ -184,6 +184,11 @@ final class VideoPipelineTests: XCTestCase {
         }
     }
 
+    private func sdrShadowsHighlights(_ asShot: DevelopParams) -> Float {
+        let p = VideoDevelopPolicy.baseParams(tier: .sdr, asShot: asShot, isFilmLook: false, appliedHardwareBiasEv: 0)
+        return p.shadows + p.highlights
+    }
+
     // MARK: - VideoDevelopPolicy
 
     func testRealCameraVideoDevelopPolicy() {
@@ -195,8 +200,8 @@ final class VideoPipelineTests: XCTestCase {
         let logFilm = VideoDevelopPolicy.baseParams(tier: .appleLog, asShot: asShot, isFilmLook: true, appliedHardwareBiasEv: -1.0)
         XCTAssertFalse(logFilm.displaySource)
         XCTAssertEqual(logFilm.exposure, 1.0 + VideoDevelopPolicy.appleLogExposureOffsetEv, accuracy: 1e-5)
-        XCTAssertEqual(logFilm.highlights, 0)
-        XCTAssertEqual(logFilm.shadows, 0)
+        XCTAssertEqual(logFilm.highlights, VideoDevelopPolicy.toneHighlights)
+        XCTAssertEqual(logFilm.shadows, VideoDevelopPolicy.toneShadows)
         XCTAssertEqual(logFilm.contrast, 0)
         XCTAssertEqual(logFilm.saturation, 0)
         XCTAssertEqual(logFilm.denoise, 0)
@@ -208,8 +213,9 @@ final class VideoPipelineTests: XCTestCase {
         XCTAssertEqual(logLut.contrast, VideoDevelopPolicy.agxBaseContrast)
         XCTAssertEqual(logLut.saturation, VideoDevelopPolicy.agxBaseSaturation)
         XCTAssertEqual(logLut.exposure, VideoDevelopPolicy.appleLogExposureOffsetEv, accuracy: 1e-5)
-        XCTAssertEqual(logLut.highlights, 0)
-        XCTAssertEqual(logLut.shadows, 0)
+        XCTAssertEqual(logLut.highlights, VideoDevelopPolicy.toneHighlights)
+        XCTAssertEqual(logLut.shadows, VideoDevelopPolicy.toneShadows)
+        XCTAssertEqual(sdrShadowsHighlights(asShot), 0)
 
         // SDR tier: DisplayInverse with displaySource = true, no double tone-mapping.
         let sdr = VideoDevelopPolicy.baseParams(tier: .sdr, asShot: asShot, isFilmLook: true, appliedHardwareBiasEv: 0.33)
