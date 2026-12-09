@@ -323,6 +323,14 @@ enum VideoDevelopPolicy {
      * Estimated from those targets, kept at -1.0 after the owner tried -1.5 on an iPhone 17 Pro.
      */
     static let appleLogExposureOffsetEv: Float = -1.0
+    /**
+     * Fixed tone softening for Apple Log / HLG (no pumping). Photo mode's AutoTone lifts shadows (0..40) and pulls highlights
+     * in (0..-60) per shot; video had both at 0, so on an iPhone 17 Pro the same scene came out with crushed blacks and
+     * bright whites (TestFlight, 2026-12-09: lower quartile 21/255 vs the photo's 58, luma std 72 vs 56). A steady, mild
+     * version of that, applied before the film/AgX stage.
+     */
+    static let toneShadows: Float = 30
+    static let toneHighlights: Float = -25
 
     /**
      * Builds the base `DevelopParams` before `CameraSettings.develop(...)` applies the chosen look/stock and controls.
@@ -351,6 +359,8 @@ enum VideoDevelopPolicy {
         switch tier {
         case .appleLog, .hlg:
             p.displaySource = false
+            p.shadows = toneShadows
+            p.highlights = toneHighlights
             p.contrast = isFilmLook ? 0 : agxBaseContrast
             p.saturation = isFilmLook ? 0 : agxBaseSaturation
         case .sdr:
