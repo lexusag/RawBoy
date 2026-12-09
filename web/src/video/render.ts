@@ -40,6 +40,7 @@ uniform float uLookSize, uFilmSize, uPrintSize;
 uniform int uMode, uInput;
 uniform float uContrast, uEv, uStrength, uGrain, uFrame;
 uniform vec3 uDMin, uDMax;
+uniform vec3 uStab; // stabilisation: picture shift (fractions of the frame) and zoom
 
 const float R0 = -0.05641088, RT = 0.01, C = 47.28711236, B = 0.00964052, G = 0.08550479, BETA = 0.69336945;
 vec3 appleLogEncode(vec3 x) {
@@ -69,7 +70,7 @@ float hash(vec2 p, float s) { vec3 q = fract(vec3(p.xyx) * 0.1031 + s * 0.0137);
 vec3 shoulder(vec3 lin) { vec3 l = max(REC2020_TO_709 * lin, 0.0); return srgbEncode(l * 1.1 / (1.0 + 0.1 * l)); }
 
 void main() {
-  vec3 tex = texture(uVideo, vUv).rgb;
+  vec3 tex = texture(uVideo, (vUv - 0.5) / uStab.z + 0.5 + uStab.xy).rgb;
   // A RAW take arrives as scene light: its "original" is that light through the same soft shoulder as log and HLG.
   vec3 src = uInput == 3 ? shoulder(tex * exp2(uEv)) : tex;
   if (uMode == 0) { outColor = vec4(src, 1.0); return; }
@@ -205,6 +206,8 @@ export class VideoRenderer {
   private lutIds: (string | null)[] = [null, null, null];
   private uni = new Map<string, WebGLUniformLocation | null>();
   private raw: { prog: WebGLProgram; rawTex: WebGLTexture; shadingTex: WebGLTexture; target: WebGLTexture; fbo: WebGLFramebuffer; size: string; shading: Float32Array | null; uni: Map<string, WebGLUniformLocation | null> } | null = null;
+  /** Stabilisation for the next draws: the picture is shifted by (x, y) (fractions of the frame) and zoomed in. Off: 0, 0, 1. */
+  stab = { x: 0, y: 0, zoom: 1 };
   private compile: (type: number, src: string) => WebGLShader;
 
   constructor(readonly canvas: HTMLCanvasElement | OffscreenCanvas) {
@@ -377,6 +380,7 @@ export class VideoRenderer {
     gl.uniform1f(this.u('uLookSize'), g.look?.size ?? 2);
     gl.uniform1f(this.u('uFilmSize'), g.film?.size ?? 2);
     gl.uniform1f(this.u('uPrintSize'), g.print?.size ?? 2);
+    gl.uniform3f(this.u('uStab'), this.stab.x, this.stab.y, this.stab.zoom);
     gl.uniform3fv(this.u('uDMin'), g.densityMin);
     gl.uniform3fv(this.u('uDMax'), g.densityMax);
     gl.drawArrays(gl.TRIANGLES, 0, 3);

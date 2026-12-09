@@ -7,6 +7,7 @@ import type { ExportMessage, ExportRequest } from './exportWorker';
 import { RbrawFile } from './rbraw';
 import { rawOutputSize } from './render';
 import type { RawExportMessage, RawExportRequest } from './rawExportWorker';
+import { clampRange, formatTime, frameRange, isWhole } from './range';
 
 const app = document.getElementById('app')!;
 app.innerHTML = `
@@ -39,6 +40,18 @@ app.innerHTML = `
       <label>Exposure <input id="ev" type="range" min="-30" max="30" value="0" /></label>
       <label>Contrast <input id="contrast" type="range" min="60" max="160" value="100" /></label>
       <label>Grain <input id="grain" type="range" min="0" max="100" value="30" /></label>
+      <div class="range" id="rangeBox">
+        <div class="rangeHead"><span>Export range</span><span id="rangeText">whole clip</span></div>
+        <label>From <input id="rangeStart" type="range" min="0" max="0" value="0" disabled /></label>
+        <label>To <input id="rangeEnd" type="range" min="0" max="0" value="0" disabled /></label>
+        <div class="row">
+          <button id="setStart" disabled title="Start the export at the frame shown">Start here</button>
+          <button id="setEnd" disabled title="End the export at the frame shown">End here</button>
+          <button id="resetRange" disabled title="Export the whole clip">Whole</button>
+        </div>
+      </div>
+      <label class="check"><input id="stab" type="checkbox" /> Stabilise (fast export)</label>
+      <div class="note" id="stabNote">Steadies hand shake by following the picture itself (a browser has no gyro data), so it crops about 9 % of the frame, does not fix rolling shutter or tilt, and adds a first pass over the range.</div>
       <label>Quality
         <select id="quality">${QUALITY_PRESETS.map((q) => `<option value="${q.id}"${q.id === 'optimal' ? ' selected' : ''}>${q.label}</option>`).join('')}</select>
       </label>
@@ -99,6 +112,69 @@ function setOffset(ev: number) {
   $<HTMLInputElement>('offset').value = String(Math.round(ev * 10));
   applyExposure();
 }
+
+// Export range: where the export starts and ends, in seconds. Set with the two sliders or from the frame shown.
+let rangeStart = 0;
+let rangeEnd = 0;
+const clipDuration = () => (raw ? raw.take.durationSec : Number.isFinite(video.duration) ? video.duration : 0);
+const playhead = () => (raw ? raw.take.timeOf(raw.index) : video.currentTime);
+const STEP = 100; // slider units per second
+/** The range to export, or undefined start/end for the whole clip. */
+function exportRange(): { start?: number; end?: number } {
+  const d = clipDuration();
+  if (!d || isWhole(rangeStart, rangeEnd, d)) return {};
+  return { start: rangeStart, end: rangeEnd };
+}
+function syncRange() {
+  const d = clipDuration();
+  const on = d > 0;
+  const max = String(Math.round(d * STEP));
+  for (const id of ['rangeStart', 'rangeEnd']) {
+    const el = $<HTMLInputElement>(id);
+    el.max = max;
+    el.disabled = !on;
+  }
+  for (const id of ['setStart', 'setEnd', 'resetRange']) $<HTMLButtonElement>(id).disabled = !on;
+  $<HTMLInputElement>('rangeStart').value = String(Math.round(rangeStart * STEP));
+  $<HTMLInputElement>('rangeEnd').value = String(Math.round(rangeEnd * STEP));
+  const whole = !on || isWhole(rangeStart, rangeEnd, d);
+  $('rangeText').textContent = whole ? 'whole clip' : `${formatTime(rangeStart)} to ${formatTime(rangeEnd)} (${formatTime(rangeEnd - rangeStart)})`;
+}
+function resetRange() {
+  rangeStart = 0;
+  rangeEnd = clipDuration();
+  syncRange();
+}
+function setRange(start: number, end: number) {
+  const r = clampRange(start, end, clipDuration());
+  rangeStart = r.start;
+  rangeEnd = r.end;
+  syncRange();
+}
+/** Shows the frame at [t] seconds. */
+function seekTo(t: number) {
+  if (raw) {
+    stopRaw();
+    raw.index = frameRange(raw.take.frameCount, (i) => raw!.take.timeOf(i), t, null)[0];
+    redraw();
+  } else video.currentTime = Math.min(t, clipDuration());
+}
+$('rangeStart').oninput = () => {
+  setRange(Number($<HTMLInputElement>('rangeStart').value) / STEP, rangeEnd);
+  seekTo(rangeStart);
+};
+$('rangeEnd').oninput = () => {
+  setRange(rangeStart, Number($<HTMLInputElement>('rangeEnd').value) / STEP);
+  seekTo(rangeEnd);
+};
+$('setStart').onclick = () => setRange(playhead(), Math.max(rangeEnd, playhead()));
+$('setEnd').onclick = () => setRange(Math.min(rangeStart, playhead()), playhead());
+$('resetRange').onclick = resetRange;
+/** Phase-aware progress: with stabilisation the motion pass is the first 30 % and the export the rest. */
+const overallProgress = (m: { progress: number; phase?: 'analysing' | 'exporting' }, stabilise: boolean) =>
+  !stabilise ? m.progress : m.phase === 'analysing' ? m.progress * 0.3 : 0.3 + m.progress * 0.7;
+const phaseLabel = (m: { phase?: 'analysing' | 'exporting' }, what: string) => (m.phase === 'analysing' ? 'Measuring camera shake…' : what);
+const wantStab = () => $<HTMLInputElement>('stab').checked;
 
 const status = (s: string) => ($('status').textContent = s);
 const IDLE_NOTE = 'Runs in your browser; the clip is not uploaded. Fast export runs in the background; the real-time one records the preview, with sound.';
@@ -171,6 +247,7 @@ async function openFile(file: File) {
   $('empty').style.display = 'none';
   for (const id of ['play', 'seek', 'export', 'fast', 'full']) $<HTMLButtonElement>(id).disabled = false;
   video.currentTime = 0;
+  resetRange();
   redraw();
   void refreshCodecs();
 }
@@ -290,6 +367,8 @@ $('fast').onclick = () => {
   const wanted = wantedCodec();
   const worker = new Worker(new URL('./exportWorker.ts', import.meta.url), { type: 'module' });
   const t0 = performance.now();
+  const stabilise = wantStab();
+  const range = exportRange();
   const prog = $<HTMLProgressElement>('prog');
   const cancel = $<HTMLButtonElement>('cancel');
   const busy = (on: boolean) => {
@@ -305,8 +384,8 @@ $('fast').onclick = () => {
   worker.onmessage = (e: MessageEvent<ExportMessage>) => {
     const m = e.data;
     if (m.type === 'progress') {
-      prog.value = Math.round(m.progress * 100);
-      status(`Exporting in the background… ${prog.value} %`);
+      prog.value = Math.round(overallProgress(m, stabilise) * 100);
+      status(`${phaseLabel(m, 'Exporting in the background…')} ${prog.value} %`);
     } else if (m.type === 'done') {
       const a = document.createElement('a');
       a.href = URL.createObjectURL(new Blob([m.buffer], { type: 'video/mp4' }));
@@ -319,7 +398,7 @@ $('fast').onclick = () => {
   };
   worker.onerror = (e) => finish(`Export failed: ${e.message}. Try the real-time export.`);
   cancel.onclick = () => worker.postMessage({ cancel: true });
-  const request: ExportRequest = { file: source, grade: { ...grade }, codec: wanted, quality: wantedQuality() };
+  const request: ExportRequest = { file: source, grade: { ...grade }, codec: wanted, quality: wantedQuality(), ...range, stabilize: stabilise };
   worker.postMessage(request);
 };
 
@@ -329,7 +408,9 @@ $('export').onclick = async () => {
   btn.disabled = true;
   exportRunning(true);
   video.pause();
-  video.currentTime = 0;
+  const range = exportRange();
+  const from = range.start ?? 0, to = range.end ?? video.duration;
+  video.currentTime = from;
   await new Promise((r) => (video.onseeked = () => r(null)));
   video.onseeked = redraw;
   const stream = canvas.captureStream(30);
@@ -345,9 +426,14 @@ $('export').onclick = async () => {
   rec.ondataavailable = (e) => e.data.size && chunks.push(e.data);
   const done = new Promise<void>((r) => (rec.onstop = () => r()));
   rec.start(1000);
-  const tick = setInterval(() => status(`Exporting… ${Math.round((video.currentTime / video.duration) * 100)} %`), 300);
+  const tick = setInterval(() => status(`Exporting… ${Math.round(((video.currentTime - from) / Math.max(0.01, to - from)) * 100)} %`), 300);
   await video.play();
-  await new Promise((r) => video.addEventListener('ended', r, { once: true }));
+  // Plays to the end of the range (or the clip), checking often so the cut lands within a frame or two.
+  await new Promise<void>((r) => {
+    const stop = setInterval(() => { if (video.currentTime >= to) { clearInterval(stop); r(); } }, 20);
+    video.addEventListener('ended', () => { clearInterval(stop); r(); }, { once: true });
+  });
+  video.pause();
   clearInterval(tick);
   rec.stop();
   await done;
@@ -453,6 +539,8 @@ function leaveRaw() {
   $('export').hidden = false;
   applyExposure();
   status(IDLE_NOTE);
+  rangeStart = rangeEnd = 0;
+  syncRange();
 }
 
 async function useTake(rbraw: File, wav: File | null, name: string, dir: FileSystemDirectoryHandle | null) {
@@ -479,6 +567,7 @@ async function useTake(rbraw: File, wav: File | null, name: string, dir: FileSys
   $('empty').style.display = 'none';
   for (const id of ['play', 'seek', 'fast', 'full']) $<HTMLButtonElement>(id).disabled = false;
   status(rawNote());
+  resetRange();
   await drawRawFrame();
   const [w, h] = rawOutputSize(take.header, rawHalf());
   await refreshCodecs(w, h);
@@ -574,6 +663,8 @@ async function exportRaw() {
   }
   const worker = new Worker(new URL('./rawExportWorker.ts', import.meta.url), { type: 'module' });
   const t0 = performance.now();
+  const stabilise = wantStab();
+  const range = exportRange();
   const prog = $<HTMLProgressElement>('prog');
   const cancel = $<HTMLButtonElement>('cancel');
   const busy = (on: boolean) => {
@@ -588,10 +679,11 @@ async function exportRaw() {
   worker.onmessage = (e: MessageEvent<RawExportMessage>) => {
     const m = e.data;
     if (m.type === 'progress') {
-      prog.value = Math.round(m.progress * 100);
+      const p = overallProgress(m, stabilise);
+      prog.value = Math.round(p * 100);
       const s = (performance.now() - t0) / 1000;
-      const left = m.progress > 0.02 ? ` · about ${fmt(s / m.progress - s)} left` : '';
-      status(`Exporting the RAW take in the background… ${prog.value} %${left}`);
+      const left = p > 0.02 ? ` · about ${fmt(s / p - s)} left` : '';
+      status(`${phaseLabel(m, 'Exporting the RAW take in the background…')} ${prog.value} %${left}`);
     } else if (m.type === 'done') {
       let saved = out?.name ?? suggestedName;
       if (m.buffer) {
@@ -609,7 +701,7 @@ async function exportRaw() {
   };
   worker.onerror = (e) => finish(`Export failed: ${e.message}`);
   cancel.onclick = () => worker.postMessage({ cancel: true });
-  const request: RawExportRequest = { rbraw: r.rbraw, wav: r.wav, grade: { ...grade, input: 3 }, codec: wanted, quality: wantedQuality(), half: rawHalf(), out };
+  const request: RawExportRequest = { rbraw: r.rbraw, wav: r.wav, grade: { ...grade, input: 3 }, codec: wanted, quality: wantedQuality(), half: rawHalf(), out, ...range, stabilize: stabilise };
   worker.postMessage(request);
 }
 

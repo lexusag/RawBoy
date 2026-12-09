@@ -195,6 +195,15 @@ looks and film stocks as clips. **Export** writes an MP4 (H.264/HEVC, the take's
 `web/src/video/rbraw.ts` (reader, tested against the C++ writer's output in `__tests__/fixtures`), `wav.ts`,
 `render.ts` (`drawRaw`), `rawExportWorker.ts`.
 
+**Export range and stabilisation on the web page.** **From** / **To** (or **Start here** / **End here**) choose the part to
+export: for a clip mediabunny's `trim`, for a take the frames whose own clock falls in the range (`range.ts`), with the WAV cut and
+re-timed to the first one. **Stabilise** (off, fast export only; the real-time export ignores it) cannot use the Android apps' gyro
+`.motion` file (the browser has none for a clip, and `StabPlan` is not ported), so `stab.ts` measures the picture instead: a first
+pass reads every frame of the range into a 192 px grey copy, finds each frame's shift by block matching (±8 px, sub-pixel by a
+parabola), smooths the path (Gaussian, 0.5 s) and the export shifts each frame onto it in the shader (`uStab`) behind a fixed 1.1 zoom,
+the shift held inside the margin that leaves. Translation only; the pass takes ~30 % of the time. Checked on a shaky 640×360 clip:
+frame-to-frame jitter 9.7/6.5 px → 1.2/0.3 px at 320 px wide.
+
 **30 fps.** Capture's **24p / 30p** chip (`FrameRate`): AE target range [30, 30] (or the closest range containing 30),
 `SENSOR_FRAME_DURATION` 33.3 ms, the take header's rate set to 30. Shutter angles follow the rate (180° = 1/60 s at
 30p); manual exposure is capped at the frame time minus 0.6 ms. Lenses without a 30 fps range fall back to 24p.
