@@ -586,6 +586,15 @@ final class CameraController: NSObject, @unchecked Sendable {
         guard let device = AVCaptureDevice(uniqueID: lens.deviceId) else { throw Failure(message: "camera not found") }
         session.beginConfiguration()
         defer { session.commitConfiguration() }
+        // Leaving video: the viewfinder output still asks for 10-bit x420. Back to BGRA while the old input (and the
+        // format that offers it) is still attached, before the `.photo` preset makes the session re-pick a format for
+        // the new input: with the output asking for x420, that re-pick is the one more thing the abort inside
+        // `addInput` (TestFlight 1.26.4 (25) and 1.26.6 (26), iPhone 17 Pro Max) could be choking on.
+        let bgra = kCVPixelFormatType_32BGRA
+        let asked = (videoOutput.videoSettings?[kCVPixelBufferPixelFormatTypeKey as String] as? NSNumber)?.uint32Value
+        if !videoFormat, let asked, asked != bgra, videoOutput.availableVideoPixelFormatTypes.contains(bgra) {
+            videoOutput.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: bgra]
+        }
         // Take the old input out first, handing its device back in a state every preset accepts. Setting the preset
         // makes the session re-pick the device's active format; with a video mode's 10-bit Apple Log / HLG format and
         // colour space still on an attached device, that raised inside `setSessionPreset` and aborted the app
