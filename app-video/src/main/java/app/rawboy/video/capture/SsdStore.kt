@@ -135,7 +135,35 @@ class SsdStore(private val context: Context) {
                 }
             }
         }
+        // USB drives often leave the root's available-bytes column empty (or the root id doesn't match): ask the file
+        // system itself through a descriptor on any file of the drive.
+        if (free < 0 && connected) free = probeFreeBytes(tree)
         return Status(connected = connected, label = label, freeBytes = free)
+    }
+
+    /** Free bytes from `fstatvfs` on a file of the drive: an existing one, else a small temporary one. -1 if unknown. */
+    private fun probeFreeBytes(tree: Uri): Long {
+        fun freeOf(doc: Uri, mode: String): Long = runCatching {
+            resolver.openFileDescriptor(doc, mode)?.use {
+                val st = Os.fstatvfs(it.fileDescriptor)
+                st.f_bavail * st.f_frsize
+            } ?: -1L
+        }.getOrDefault(-1L)
+
+        val rootDoc = rootDocId(tree)
+        val existing = runCatching { children(tree, rootDoc) }.getOrDefault(emptyList())
+            .firstOrNull { it.mime != DocumentsContract.Document.MIME_TYPE_DIR }
+        if (existing != null) {
+            val v = freeOf(DocumentsContract.buildDocumentUriUsingTree(tree, existing.docId), "r")
+            if (v >= 0) return v
+        }
+        val root = DocumentsContract.buildDocumentUriUsingTree(tree, rootDoc)
+        val probe = createDocument(root, MIME_BINARY, PROBE_NAME) ?: return -1L
+        return try {
+            freeOf(probe, "rw")
+        } finally {
+            deleteQuietly(probe)
+        }
     }
 
     private fun createDocument(parent: Uri, mime: String, name: String): Uri? = runCatching {
@@ -385,6 +413,7 @@ class SsdStore(private val context: Context) {
         const val JSON_NAME = "take.json"
         const val MOTION_NAME = "take.motion"
         private const val BENCH_NAME = ".rawboy-speed-test.tmp"
+        private const val PROBE_NAME = ".rawboy-space-probe.tmp"
 
         /** Root of the placeholder files of takes on the drive (never opened: [TakeSummary.ssd] says where they are). */
         const val SSD_PLACEHOLDER_ROOT = "/rawboy-ssd"
