@@ -14,6 +14,9 @@ object RawVideoNative {
     const val PIXEL_PACKED10 = 1
     const val PIXEL_RAW16 = 2
     const val PIXEL_LOSSLESS10 = 3
+    const val PIXEL_LOSSLESS10_2D = 4
+    const val PIXEL_COMPAND8 = 5
+    const val PIXEL_WAVELET10 = 6
 
     const val FLAG_AE_LOCKED = 1 shl 0
     const val FLAG_MANUAL_EXPOSURE = 1 shl 1
@@ -58,6 +61,32 @@ object RawVideoNative {
         shading: FloatArray?,
         shadingCols: Int,
         shadingRows: Int,
+    ): Boolean
+
+    /** Submits a MIPI RAW10 (`ImageFormat.RAW10`) plane to the `.rbraw` writer. */
+    @JvmStatic
+    external fun writerSubmitRaw10(
+        handle: Long,
+        rawBuffer: ByteBuffer,
+        rawWidth: Int,
+        rawHeight: Int,
+        rowStride: Int,
+        metaLongs: LongArray,
+        metaInts: IntArray,
+        metaFloats: FloatArray,
+        shading: FloatArray?,
+        shadingCols: Int,
+        shadingRows: Int,
+    ): Boolean
+
+    /** Unpacks a full MIPI RAW10 plane into a 16-bit `RAW_SENSOR`-layout direct buffer for the GPU viewfinder. */
+    @JvmStatic
+    external fun unpackMipiRaw10(
+        raw10Buffer: ByteBuffer,
+        width: Int,
+        height: Int,
+        rowStride: Int,
+        outRaw16Buffer: ByteBuffer,
     ): Boolean
 
     @JvmStatic

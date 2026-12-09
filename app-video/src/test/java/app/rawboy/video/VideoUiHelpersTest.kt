@@ -72,6 +72,30 @@ class VideoUiHelpersTest {
     }
 
     @Test
+    fun formatSummary_handlesNewCodecsAndHwLog() {
+        assertEquals(
+            "3K · 24p · C8 · SSD",
+            VideoUiHelpers.formatSummary(
+                crop = RbrawFormat.CropPreset.CROP_3K_16_9,
+                frameRate = RbrawFormat.FrameRate.FPS_24,
+                codec = RbrawFormat.RecordingCodec.COMPAND8,
+                recordToSsd = true,
+                motionData = false,
+            ),
+        )
+        assertEquals(
+            "4K · 24p · HEVC",
+            VideoUiHelpers.formatSummary(
+                crop = RbrawFormat.CropPreset.UHD_4K_16_9,
+                frameRate = RbrawFormat.FrameRate.FPS_24,
+                codec = RbrawFormat.RecordingCodec.LOG_HEVC,
+                recordToSsd = true,
+                motionData = true,
+            ),
+        )
+    }
+
+    @Test
     fun frameGuide_cyclesThroughAllModes() {
         assertEquals(FrameGuide.THIRDS, FrameGuide.OFF.next())
         assertEquals(FrameGuide.SCOPE_239, FrameGuide.THIRDS.next())

@@ -135,4 +135,24 @@ class RbrawMathTest {
             RbrawFormat.estimatedMBps(crop, 24, RawVideoNative.PIXEL_LOSSLESS10)
         assertTrue("30/24 rate ratio $r", r in 1.24..1.26)
     }
+
+    @Test
+    fun bandwidthEstimatesOrderAllCodecsCorrectly() {
+        val crop4k = RbrawFormat.computeCrop(4080, 3072, RbrawFormat.CropPreset.UHD_4K_16_9)
+        val crop3k = RbrawFormat.computeCrop(4080, 3072, RbrawFormat.CropPreset.CROP_3K_16_9)
+        assertEquals(3072, crop3k.width)
+        assertEquals(1728, crop3k.height)
+
+        val p10 = RbrawFormat.estimatedMBps(crop4k, 24, RbrawFormat.RecordingCodec.PACKED10)
+        val l10 = RbrawFormat.estimatedMBps(crop4k, 24, RbrawFormat.RecordingCodec.LOSSLESS10)
+        val l102d = RbrawFormat.estimatedMBps(crop4k, 24, RbrawFormat.RecordingCodec.LOSSLESS10_2D)
+        val c8 = RbrawFormat.estimatedMBps(crop4k, 24, RbrawFormat.RecordingCodec.COMPAND8)
+        val w10 = RbrawFormat.estimatedMBps(crop4k, 24, RbrawFormat.RecordingCodec.WAVELET10)
+        val hevc = RbrawFormat.estimatedMBps(crop4k, 24, RbrawFormat.RecordingCodec.LOG_HEVC, RbrawFormat.HwBitratePreset.STANDARD)
+        val hevcIntra = RbrawFormat.estimatedMBps(crop4k, 24, RbrawFormat.RecordingCodec.LOG_HEVC, RbrawFormat.HwBitratePreset.INTRA)
+
+        assertTrue("Expected P10 > L10 > L10+ > C8 > W10 > HEVC", p10 > l10 && l10 > l102d && l102d > c8 && c8 > w10 && w10 > hevc)
+        assertTrue("HEVC Std ~12 MB/s, got $hevc", hevc in 10.0..14.0)
+        assertTrue("HEVC Intra > HEVC Std", hevcIntra > hevc)
+    }
 }

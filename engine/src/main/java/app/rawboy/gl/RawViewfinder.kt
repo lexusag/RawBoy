@@ -53,6 +53,9 @@ class RawPreviewFrame internal constructor(
         internal set
     var timestampNs = 0L
         internal set
+    /** Camera2 CONTROL_POST_RAW_SENSITIVITY_BOOST (100 = 1.0x), carried with the frame for live HW Log encoding. */
+    var postRawBoost = 100
+        internal set
     /** The samples stay in the ZSL ring ([RawRingShare]); [data] is empty and the upload pins the ring's frame. */
     var shared = false
         internal set
@@ -89,12 +92,13 @@ class RawRingShare {
 
 /**
  * Hands raw frames from the camera thread to the GL thread: [offer] copies a frame into a free buffer of a small pool
- * (a frame is dropped when all are in use, rather than blocking the camera thread), the renderer [take]s the newest and
- * gives it back with [recycle] once uploaded. The camera's own Image is closed as soon as it is copied, so the raw
- * reader never runs out of buffers for a still.
+ * (a frame is dropped when all are in use, rather than blocking the camera thread), the renderer [take]s the newest
+ * (or [poll]s in FIFO order when [fifo] is true) and gives it back with [recycle] once uploaded. The camera's own Image
+ * is closed as soon as it is copied, so the raw reader never runs out of buffers for a still.
  */
-class RawPreviewFrames(private val poolSize: Int = 3) {
+class RawPreviewFrames(private val poolSize: Int = 3, private val fifo: Boolean = false) {
     private val free = ArrayBlockingQueue<RawPreviewFrame>(poolSize)
+    private val ready = if (fifo) ArrayBlockingQueue<RawPreviewFrame>(poolSize) else null
     /** Frames whose samples stay in the ZSL ring ([offerShared]): levels only, no buffer. */
     private val sharedFree = ArrayBlockingQueue<RawPreviewFrame>(poolSize).apply {
         repeat(poolSize) { offer(RawPreviewFrame(EMPTY).apply { shared = true }) }
@@ -129,9 +133,14 @@ class RawPreviewFrames(private val poolSize: Int = 3) {
     var generation = 0
         private set
 
+    /** Number of frames currently queued (FIFO mode) or 0/1 (latest-frame mode). */
+    val queuedCount: Int
+        get() = ready?.size ?: if (latest.get() != null) 1 else 0
+
     /**
      * Copies one frame. [plane] is the Image's plane 0 (16-bit samples, pixel stride 2); the rest as [RawPreviewFrame].
      * [colorRowMajor]: white-balanced camera RGB → linear sRGB (LibRaw's rgb_cam), row-major. Camera thread.
+     * Returns true if queued, false if paused or dropped because the pool was full.
      */
     @Synchronized
     fun offer(
@@ -149,16 +158,18 @@ class RawPreviewFrames(private val poolSize: Int = 3) {
         shadingCols: Int,
         shadingRows: Int,
         timestampNs: Long,
-    ) {
-        if (paused) return
+        postRawBoost: Int = 100,
+    ): Boolean {
+        if (paused) return false
         val bytes = rowStride * height
         if (bytes != capacity) {
             // A new size (another lens): a new pool. Frames still out are dropped when they come back.
             free.clear()
+            ready?.clear()
             capacity = bytes
             repeat(poolSize) { free.offer(RawPreviewFrame(ByteBuffer.allocateDirect(bytes).order(ByteOrder.nativeOrder()))) }
         }
-        val frame = free.poll() ?: run { dropped++; return }
+        val frame = free.poll() ?: run { dropped++; return false }
         val src = plane.duplicate()
         src.rewind()
         val dst = frame.data
@@ -169,9 +180,20 @@ class RawPreviewFrames(private val poolSize: Int = 3) {
         dst.rewind()
         frame.rowStride = rowStride
         describe(frame, width, height, cfa, black, white, neutral, colorRowMajor, extraBlack, shading, shadingCols, shadingRows, timestampNs)
+        frame.postRawBoost = postRawBoost
         copied++
-        latest.getAndSet(frame)?.let(::recycle)
+        val q = ready
+        if (q != null) {
+            if (!q.offer(frame)) {
+                recycle(frame)
+                dropped++
+                return false
+            }
+        } else {
+            latest.getAndSet(frame)?.let(::recycle)
+        }
         onFrame?.invoke()
+        return true
     }
 
     /**
@@ -244,8 +266,12 @@ class RawPreviewFrames(private val poolSize: Int = 3) {
         frame.generation = generation
     }
 
-    /** The newest frame not yet taken, or null. GL thread; give it back with [recycle]. */
-    fun take(): RawPreviewFrame? = latest.getAndSet(null)
+    /** The newest frame not yet taken (or oldest in FIFO mode), or null. GL thread; give it back with [recycle]. */
+    fun take(): RawPreviewFrame? = ready?.poll() ?: latest.getAndSet(null)
+
+    /** Blocks up to [timeoutMs] for the next FIFO frame (or returns [take] in latest-frame mode). */
+    fun poll(timeoutMs: Long): RawPreviewFrame? =
+        ready?.poll(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS) ?: latest.getAndSet(null)
 
     /** Returns a frame to the pool (dropped if the pool has moved on to another size). */
     @Synchronized
@@ -253,11 +279,17 @@ class RawPreviewFrames(private val poolSize: Int = 3) {
         if (frame.shared) sharedFree.offer(frame) else if (frame.data.capacity() == capacity) free.offer(frame)
     }
 
-    /** Forgets the frame waiting and bumps [generation], e.g. when the lens changes. */
+    /** Forgets any waiting frames and bumps [generation], e.g. when the lens changes. */
     @Synchronized
     fun clear(newGeneration: Int = generation + 1) {
         generation = newGeneration
         latest.getAndSet(null)?.let(::recycle)
+        ready?.let { q ->
+            while (true) {
+                val f = q.poll() ?: break
+                recycle(f)
+            }
+        }
     }
 
     private companion object {

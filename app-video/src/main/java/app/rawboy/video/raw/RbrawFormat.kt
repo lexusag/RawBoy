@@ -26,9 +26,57 @@ object RbrawFormat {
 
     enum class CropPreset(val label: String, val shortLabel: String, val aspect: Float) {
         UHD_4K_16_9("4K 16:9", "4K", 16f / 9f),
+        CROP_3K_16_9("3K 16:9", "3K", 16f / 9f),
         SCOPE_239("2.39:1 Scope", "2.39", 2.39f),
         OPEN_GATE("Open Gate 4:3", "4:3", 4f / 3f),
         CROP_2K_2X("2K 2× Crop", "2K", 16f / 9f),
+    }
+
+    /**
+     * Recording codec / compression mode. Default is [LOSSLESS10] (current behavior).
+     *
+     * The first five write true Bayer RAW `.rbraw` takes; [LOG_HEVC] and [LOG_AV1] demosaic live on
+     * the GPU into Apple Log (Rec.2020) and encode through the phone's hardware video ASIC into `.mp4`.
+     */
+    enum class RecordingCodec(
+        val chipLabel: String,
+        val shortLabel: String,
+        val hudTag: String,
+        val pixelFormat: Int,
+        val isHardwareLog: Boolean = false,
+    ) {
+        LOSSLESS10("L10 Lossless", "L10", "RAW10-L", RawVideoNative.PIXEL_LOSSLESS10),
+        LOSSLESS10_2D("L10+ 2D", "L10+", "RAW10-2D", RawVideoNative.PIXEL_LOSSLESS10_2D),
+        COMPAND8("C8 Compand", "C8", "RAW-C8", RawVideoNative.PIXEL_COMPAND8),
+        WAVELET10("W10 Wavelet", "W10", "RAW-W10", RawVideoNative.PIXEL_WAVELET10),
+        PACKED10("P10 Packed", "P10", "RAW10", RawVideoNative.PIXEL_PACKED10),
+        LOG_HEVC("Log HEVC", "HEVC", "LOG-HEVC", 0, isHardwareLog = true),
+        LOG_AV1("Log AV1", "AV1", "LOG-AV1", 0, isHardwareLog = true),
+    }
+
+    /** Bitrate / GOP presets for live hardware Apple Log encoding ([RecordingCodec.LOG_HEVC] / [RecordingCodec.LOG_AV1]). */
+    enum class HwBitratePreset(
+        val label: String,
+        val shortLabel: String,
+        val bitrate4kBps: Int,
+        val bitrate2kBps: Int,
+        /** Keyframe interval in seconds (0 = all-intra / every frame an I-frame). */
+        val iFrameIntervalSec: Int,
+    ) {
+        STANDARD("Std 100M", "100M", 100_000_000, 40_000_000, 1),
+        HIGH("High 180M", "180M", 180_000_000, 75_000_000, 1),
+        INTRA("Intra 200M", "Intra", 200_000_000, 90_000_000, 0);
+
+        fun bitrateFor(crop: CropRect, fps: Int): Int {
+            val base = if (crop.width >= 3000) bitrate4kBps else bitrate2kBps
+            return if (fps > 24) (base * (fps / 24.0)).roundToInt() else base
+        }
+    }
+
+    /** Sensor-to-CPU memory bus format from Camera2. Default is [RAW16] (`ImageFormat.RAW_SENSOR`). */
+    enum class SensorBusFormat(val label: String, val shortLabel: String) {
+        RAW16("RAW16 Bus", "RAW16"),
+        RAW10("RAW10 Bus", "RAW10"),
     }
 
     /** Recording frame rates. 30 fps writes 25% more data per second than 24. */
@@ -116,6 +164,11 @@ object RbrawFormat {
                 val h = min(sensorH, (w / (16.0 / 9.0)).roundToInt())
                 w to h
             }
+            CropPreset.CROP_3K_16_9 -> {
+                val w = min(sensorW, 3072)
+                val h = min(sensorH, (w / (16.0 / 9.0)).roundToInt())
+                w to h
+            }
             CropPreset.SCOPE_239 -> {
                 val w = sensorW
                 val h = min(sensorH, (w / 2.39).roundToInt())
@@ -138,19 +191,28 @@ object RbrawFormat {
         return CropRect(x, y, w, h)
     }
 
-    /** Picks a safe ring capacity (slots) that stays within [budgetBytes]: up to 64 slots (~2.7 s) for LOSSLESS10 on 12-16 GB phones. */
+    /** Picks a safe ring capacity (slots) that stays within [budgetBytes]: up to 64 slots (~2.7 s) for compressed RAW on 12-16 GB phones. */
     fun recommendedRingCapacity(
         crop: CropRect,
         pixelFormat: Int = RawVideoNative.PIXEL_LOSSLESS10,
         budgetBytes: Long = MAX_RING_BYTES,
     ): Int {
         val slotBytes = when (pixelFormat) {
-            RawVideoNative.PIXEL_LOSSLESS10 -> (crop.packed10FrameBytes * 0.62).roundToLong() + 256L * 1024L
+            RawVideoNative.PIXEL_LOSSLESS10, RawVideoNative.PIXEL_LOSSLESS10_2D ->
+                (crop.packed10FrameBytes * 0.62).roundToLong() + 256L * 1024L
+            RawVideoNative.PIXEL_COMPAND8 ->
+                (crop.packed10FrameBytes * 0.40).roundToLong() + 256L * 1024L
+            RawVideoNative.PIXEL_WAVELET10 ->
+                (crop.packed10FrameBytes * 0.32).roundToLong() + 256L * 1024L
             RawVideoNative.PIXEL_PACKED10 -> crop.packed10FrameBytes
             else -> crop.raw16FrameBytes
         }
         if (slotBytes <= 0L) return 24
-        val capMax = if (pixelFormat == RawVideoNative.PIXEL_LOSSLESS10) 64 else 32
+        val compressed = pixelFormat == RawVideoNative.PIXEL_LOSSLESS10 ||
+            pixelFormat == RawVideoNative.PIXEL_LOSSLESS10_2D ||
+            pixelFormat == RawVideoNative.PIXEL_COMPAND8 ||
+            pixelFormat == RawVideoNative.PIXEL_WAVELET10
+        val capMax = if (compressed) 64 else 32
         return (budgetBytes / slotBytes).toInt().coerceIn(12, capMax)
     }
 
@@ -158,12 +220,28 @@ object RbrawFormat {
     fun estimatedMBps(crop: CropRect, fps: Int = TARGET_FPS, pixelFormat: Int = RawVideoNative.PIXEL_LOSSLESS10): Double {
         val frameBytes = when (pixelFormat) {
             RawVideoNative.PIXEL_LOSSLESS10 -> (crop.packed10FrameBytes * 0.55).roundToLong()
+            RawVideoNative.PIXEL_LOSSLESS10_2D -> (crop.packed10FrameBytes * 0.48).roundToLong()
+            RawVideoNative.PIXEL_COMPAND8 -> (crop.packed10FrameBytes * 0.30).roundToLong()
+            RawVideoNative.PIXEL_WAVELET10 -> (crop.packed10FrameBytes * 0.25).roundToLong()
             RawVideoNative.PIXEL_PACKED10 -> crop.packed10FrameBytes
             else -> crop.raw16FrameBytes
         }
         val alignedFrame = ((frameBytes + 4095L) and 4095L.inv()) + 4096L // header + alignment overhead
         val audioBytesPerSec = 48_000L * 2L * 2L
         return (alignedFrame * fps.toLong() + audioBytesPerSec) / (1024.0 * 1024.0)
+    }
+
+    /** Estimated sequential disk write rate in MiB/s for any [RecordingCodec] (`.rbraw` or live hardware Log MP4). */
+    fun estimatedMBps(
+        crop: CropRect,
+        fps: Int = TARGET_FPS,
+        codec: RecordingCodec,
+        hwBitrate: HwBitratePreset = HwBitratePreset.STANDARD,
+    ): Double {
+        if (!codec.isHardwareLog) return estimatedMBps(crop, fps, codec.pixelFormat)
+        val videoBps = hwBitrate.bitrateFor(crop, fps).toDouble()
+        val audioBps = 256_000.0
+        return ((videoBps + audioBps) / 8.0) / (1024.0 * 1024.0)
     }
 
     /** Estimated remaining recording seconds given [availableBytes] (reserving 1 GB safety margin). */
@@ -176,6 +254,21 @@ object RbrawFormat {
     ): Long {
         val usable = (availableBytes - reserveBytes).coerceAtLeast(0L)
         val bytesPerSec = estimatedMBps(crop, fps, pixelFormat) * 1024.0 * 1024.0
+        if (bytesPerSec <= 0.0) return 0L
+        return (usable / bytesPerSec).toLong()
+    }
+
+    /** Estimated remaining recording seconds for any [RecordingCodec]. */
+    fun estimatedRemainingSeconds(
+        availableBytes: Long,
+        crop: CropRect,
+        fps: Int = TARGET_FPS,
+        codec: RecordingCodec,
+        hwBitrate: HwBitratePreset = HwBitratePreset.STANDARD,
+        reserveBytes: Long = 1024L * 1024L * 1024L,
+    ): Long {
+        val usable = (availableBytes - reserveBytes).coerceAtLeast(0L)
+        val bytesPerSec = estimatedMBps(crop, fps, codec, hwBitrate) * 1024.0 * 1024.0
         if (bytesPerSec <= 0.0) return 0L
         return (usable / bytesPerSec).toLong()
     }

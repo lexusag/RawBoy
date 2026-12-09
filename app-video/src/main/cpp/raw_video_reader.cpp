@@ -1,10 +1,12 @@
 #include "raw_video_reader.h"
 
+#include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <cstring>
 #include <fcntl.h>
 #include <sys/stat.h>
+#include <thread>
 #include <unistd.h>
 
 namespace rbraw {
@@ -196,10 +198,16 @@ bool RawVideoReader::readFrameUnpacked(uint32_t index, uint16_t* outRaw16, Decod
     }
 
     const uint32_t maxBytes = maxPayloadBytes(header_.cropWidth, header_.cropHeight, header_.pixelFormat);
-    if (header_.pixelFormat == PIXEL_LOSSLESS10) {
+    if (header_.pixelFormat == PIXEL_WAVELET10) {
+        const uint32_t tableBytes = waveletStripCount(header_.cropHeight) * static_cast<uint32_t>(sizeof(uint32_t));
+        if (outMeta.header.payloadSize < tableBytes || outMeta.header.payloadSize > maxBytes) {
+            lastError_ = "Invalid wavelet payload size";
+            return false;
+        }
+    } else if (isVariablePayloadFormat(header_.pixelFormat)) {
         const uint32_t tableBytes = header_.cropHeight * static_cast<uint32_t>(sizeof(uint32_t));
         if (outMeta.header.payloadSize < tableBytes || outMeta.header.payloadSize > maxBytes) {
-            lastError_ = "Invalid lossless payload size";
+            lastError_ = "Invalid compressed payload size";
             return false;
         }
     } else if (outMeta.header.payloadSize != maxBytes) {
@@ -233,22 +241,119 @@ bool RawVideoReader::readFrameUnpacked(uint32_t index, uint16_t* outRaw16, Decod
 
     const uint32_t w = header_.cropWidth;
     const uint32_t h = header_.cropHeight;
-    if (header_.pixelFormat == PIXEL_LOSSLESS10) {
+    constexpr uint32_t DECODE_THREADS = 4u;
+
+    if (header_.pixelFormat == PIXEL_WAVELET10) {
+        const uint32_t strips = waveletStripCount(h);
+        const uint32_t tableBytes = strips * static_cast<uint32_t>(sizeof(uint32_t));
+        std::vector<uint32_t> offsets(strips);
+        std::vector<uint32_t> lengths(strips);
+        uint32_t pos = tableBytes;
+        for (uint32_t s = 0; s < strips; ++s) {
+            uint32_t stripLen = 0;
+            std::memcpy(&stripLen, packedScratch_.data() + static_cast<size_t>(s) * sizeof(uint32_t), sizeof(uint32_t));
+            if (pos + stripLen > outMeta.header.payloadSize) {
+                lastError_ = "Truncated wavelet strip";
+                return false;
+            }
+            offsets[s] = pos;
+            lengths[s] = stripLen;
+            pos += stripLen;
+        }
+        std::atomic<bool> failed{false};
+        auto decodeRange = [&](uint32_t s0, uint32_t s1) {
+            for (uint32_t s = s0; s < s1; ++s) {
+                if (failed.load(std::memory_order_relaxed)) return;
+                const uint32_t y0 = s * STRIP_HEIGHT;
+                const uint32_t stripH = std::min<uint32_t>(STRIP_HEIGHT, h - y0);
+                if (!decodeWavelet10Strip(packedScratch_.data() + offsets[s], lengths[s], w, stripH, header_.cfaPattern,
+                                          outRaw16 + static_cast<size_t>(y0) * w, w)) {
+                    failed.store(true, std::memory_order_relaxed);
+                    return;
+                }
+            }
+        };
+        const uint32_t nThreads = (strips >= DECODE_THREADS * 2u) ? DECODE_THREADS : 1u;
+        if (nThreads == 1u) {
+            decodeRange(0, strips);
+        } else {
+            std::vector<std::thread> workers;
+            workers.reserve(nThreads - 1u);
+            for (uint32_t t = 1u; t < nThreads; ++t) {
+                const uint32_t s0 = (strips * t) / nThreads;
+                const uint32_t s1 = (strips * (t + 1u)) / nThreads;
+                workers.emplace_back(decodeRange, s0, s1);
+            }
+            decodeRange(0, strips / nThreads);
+            for (auto& th : workers) th.join();
+        }
+        if (failed.load(std::memory_order_acquire)) {
+            lastError_ = "Failed to decode wavelet strip";
+            return false;
+        }
+        return true;
+    }
+
+    if (header_.pixelFormat == PIXEL_LOSSLESS10 || header_.pixelFormat == PIXEL_LOSSLESS10_2D ||
+        header_.pixelFormat == PIXEL_COMPAND8) {
         const uint32_t tableBytes = h * static_cast<uint32_t>(sizeof(uint32_t));
+        std::vector<uint32_t> offsets(h);
+        std::vector<uint32_t> descs(h);
         uint32_t pos = tableBytes;
         for (uint32_t y = 0; y < h; ++y) {
             uint32_t desc = 0;
             std::memcpy(&desc, packedScratch_.data() + static_cast<size_t>(y) * sizeof(uint32_t), sizeof(uint32_t));
             const uint32_t rowLen = desc & 0x7FFFFFFFu;
             if (pos + rowLen > outMeta.header.payloadSize) {
-                lastError_ = "Truncated lossless row";
+                lastError_ = "Truncated compressed row";
                 return false;
             }
-            if (!decodeLossless10Row(packedScratch_.data() + pos, desc, outRaw16 + static_cast<size_t>(y) * w, w)) {
-                lastError_ = "Failed to decode lossless row";
-                return false;
-            }
+            offsets[y] = pos;
+            descs[y] = desc;
             pos += rowLen;
+        }
+        std::atomic<bool> failed{false};
+        const uint32_t fmt = header_.pixelFormat;
+        auto decodeRows = [&](uint32_t y0, uint32_t y1) {
+            for (uint32_t y = y0; y < y1; ++y) {
+                if (failed.load(std::memory_order_relaxed)) return;
+                bool ok = false;
+                if (fmt == PIXEL_LOSSLESS10) {
+                    ok = decodeLossless10Row(packedScratch_.data() + offsets[y], descs[y],
+                                             outRaw16 + static_cast<size_t>(y) * w, w);
+                } else if (fmt == PIXEL_LOSSLESS10_2D) {
+                    const uint16_t* prev2 =
+                        ((y % STRIP_HEIGHT) >= 2u) ? (outRaw16 + static_cast<size_t>(y - 2u) * w) : nullptr;
+                    ok = decodeLossless102dRow(packedScratch_.data() + offsets[y], descs[y], prev2,
+                                               outRaw16 + static_cast<size_t>(y) * w, w);
+                } else {
+                    ok = decodeCompand8Row(packedScratch_.data() + offsets[y], descs[y],
+                                           outRaw16 + static_cast<size_t>(y) * w, w);
+                }
+                if (!ok) {
+                    failed.store(true, std::memory_order_relaxed);
+                    return;
+                }
+            }
+        };
+        const uint32_t strips = waveletStripCount(h);
+        const uint32_t nThreads = (strips >= DECODE_THREADS * 2u) ? DECODE_THREADS : 1u;
+        if (nThreads == 1u) {
+            decodeRows(0, h);
+        } else {
+            std::vector<std::thread> workers;
+            workers.reserve(nThreads - 1u);
+            for (uint32_t t = 1u; t < nThreads; ++t) {
+                const uint32_t y0 = std::min(h, ((strips * t) / nThreads) * STRIP_HEIGHT);
+                const uint32_t y1 = std::min(h, ((strips * (t + 1u)) / nThreads) * STRIP_HEIGHT);
+                workers.emplace_back(decodeRows, y0, y1);
+            }
+            decodeRows(0, std::min(h, (strips / nThreads) * STRIP_HEIGHT));
+            for (auto& th : workers) th.join();
+        }
+        if (failed.load(std::memory_order_acquire)) {
+            lastError_ = "Failed to decode compressed row";
+            return false;
         }
         return true;
     }

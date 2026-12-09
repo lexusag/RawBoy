@@ -47,7 +47,7 @@ object VideoUiHelpers {
 
     /**
      * Compact summary shown on the Capture screen's Format pill (e.g. `4K · 24p · L10` or
-     * `4K · 30p · L10 · SSD`).
+     * `4K · 30p · C8 · SSD`).
      */
     fun formatSummary(
         crop: RbrawFormat.CropPreset,
@@ -55,13 +55,27 @@ object VideoUiHelpers {
         lossless: Boolean,
         recordToSsd: Boolean,
         motionData: Boolean,
+    ): String = formatSummary(
+        crop = crop,
+        frameRate = frameRate,
+        codec = if (lossless) RbrawFormat.RecordingCodec.LOSSLESS10 else RbrawFormat.RecordingCodec.PACKED10,
+        recordToSsd = recordToSsd,
+        motionData = motionData,
+    )
+
+    fun formatSummary(
+        crop: RbrawFormat.CropPreset,
+        frameRate: RbrawFormat.FrameRate,
+        codec: RbrawFormat.RecordingCodec,
+        recordToSsd: Boolean,
+        motionData: Boolean,
     ): String = buildString {
         append(crop.shortLabel)
         append(" · ")
         append(frameRate.label)
         append(" · ")
-        append(if (lossless) "L10" else "P10")
-        if (recordToSsd) append(" · SSD")
-        if (motionData) append(" · GYRO")
+        append(codec.shortLabel)
+        if (recordToSsd && !codec.isHardwareLog) append(" · SSD")
+        if (motionData && !codec.isHardwareLog) append(" · GYRO")
     }
 }

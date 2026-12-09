@@ -165,6 +165,10 @@ class RawVideoCameraController(
         private set
 
     @Volatile
+    var sensorBusFormat: RbrawFormat.SensorBusFormat = RbrawFormat.SensorBusFormat.RAW16
+        private set
+
+    @Volatile
     var onTelemetry: ((LiveTelemetry) -> Unit)? = null
 
     @Volatile
@@ -183,6 +187,8 @@ class RawVideoCameraController(
     private var fallbackSurfaceTexture: SurfaceTexture? = null
     private var fallbackSurface: Surface? = null
     private var usingRawOnly = true
+    private var usingRaw10Bus = false
+    private var raw10UnpackBuf: java.nio.ByteBuffer? = null
     private var started = false
     private var fallbackTried = false
 
@@ -215,9 +221,11 @@ class RawVideoCameraController(
     /** The last usable as-shot neutral of this camera: frames that report none (or 0/0) keep it. Camera thread. */
     private var lastNeutral: FloatArray? = null
 
-    // Recording state (camera thread only except handle read for stats)
+    // Recording state (camera thread only except handle/hwRecorder read for stats)
     @Volatile
     private var writerHandle: Long = 0L
+    @Volatile
+    private var hwRecorder: LiveHwVideoRecorder? = null
     private var activeHeader: RbrawHeader? = null
     private var firstRecTsNs: Long = 0L
     private var firstRecExposureNs: Long = 0L
@@ -347,6 +355,22 @@ class RawVideoCameraController(
         cropPreset = preset
         handler.post {
             activeLens?.let { publishViewfinderFrame(it) }
+        }
+    }
+
+    /** Whether [lens] is a 10-bit sensor advertising MIPI `ImageFormat.RAW10` at its full RAW size. */
+    fun supportsRaw10(lens: RawLens): Boolean = lens.whiteLevel <= 1023 && lens.rawSize in lens.raw10Sizes
+
+    /** Switches the Camera2 sensor stream between 16-bit `RAW_SENSOR` (default) and 10-bit MIPI `RAW10`. */
+    fun setSensorBusFormat(format: RbrawFormat.SensorBusFormat) {
+        handler.post {
+            if (writerHandle != 0L || hwRecorder != null || sensorBusFormat == format) return@post
+            sensorBusFormat = format
+            val cam = cameraDevice
+            val lens = activeLens
+            if (started && cam != null && lens != null) {
+                createSession(cam, lens, rawOnly = !fallbackTried && !needsPreviewStream)
+            }
         }
     }
 
@@ -485,13 +509,68 @@ class RawVideoCameraController(
         return resultRef.get()
     }
 
-    /** Polls live native ring/write stats safely from any thread while recording. */
+    /** Polls live native ring/write stats (or hardware Log encoder stats) safely from any thread while recording. */
     fun currentWriterStats(): RbrawWriterStats? {
+        hwRecorder?.let { return it.stats() }
         val h = writerHandle
         if (h == 0L) return null
         val longs = LongArray(7)
         val doubles = DoubleArray(2)
         return if (RawVideoNative.writerStats(h, longs, doubles)) RbrawWriterStats.fromArrays(longs, doubles) else null
+    }
+
+    /** Starts live GPU Apple Log -> hardware HEVC/AV1 MP4 recording into `Movies/RawBoy Video/`. */
+    fun startHwLogRecording(
+        codec: RbrawFormat.RecordingCodec,
+        bitratePreset: RbrawFormat.HwBitratePreset,
+        deviceDegrees: Int,
+        withAudio: Boolean,
+    ): Boolean {
+        val okRef = AtomicReference(false)
+        val latch = CountDownLatch(1)
+        handler.post {
+            try {
+                val lens = activeLens
+                if (lens == null || writerHandle != 0L || hwRecorder != null) return@post
+                val crop = RbrawFormat.computeCrop(lens.rawSize.width, lens.rawSize.height, cropPreset)
+                val rotation = ((lens.sensorOrientation + deviceDegrees) % 360 + 360) % 360
+                val rec = LiveHwVideoRecorder(
+                    context = appContext,
+                    codec = codec,
+                    bitratePreset = bitratePreset,
+                    crop = crop,
+                    sensorWidth = lens.rawSize.width,
+                    sensorHeight = lens.rawSize.height,
+                    rotation = rotation,
+                    fps = frameRate.fps,
+                    withAudio = withAudio,
+                )
+                if (rec.start()) {
+                    recSubmittedCount = 0
+                    hwRecorder = rec
+                    okRef.set(true)
+                } else {
+                    onError?.invoke("Failed to start ${codec.chipLabel} hardware encoder")
+                }
+            } finally {
+                latch.countDown()
+            }
+        }
+        latch.await(3, TimeUnit.SECONDS)
+        return okRef.get()
+    }
+
+    /** Stops live hardware Log recording and finalizes the MP4 file. */
+    fun stopHwLogRecording(): LiveHwVideoRecorder.Result? {
+        val recRef = AtomicReference<LiveHwVideoRecorder?>(null)
+        val latch = CountDownLatch(1)
+        handler.post {
+            recRef.set(hwRecorder)
+            hwRecorder = null
+            latch.countDown()
+        }
+        latch.await(2, TimeUnit.SECONDS)
+        return recRef.get()?.stop()
     }
 
     /** Stops recording, flushes queued frames, patches the `.rbraw` footer & A/V sync offset. */
@@ -579,7 +658,15 @@ class RawVideoCameraController(
         if (Build.VERSION.SDK_INT >= 31) {
             appendLine("SoC: ${Build.SOC_MANUFACTURER} ${Build.SOC_MODEL}")
         }
-        appendLine("Session mode: ${if (usingRawOnly) "RAW-only (no ISP preview)" else "RAW + preview fallback"}")
+        appendLine(
+            "Session mode: ${if (usingRawOnly) "RAW-only (no ISP preview)" else "RAW + preview fallback"} · " +
+                "Bus: ${if (usingRaw10Bus) "MIPI RAW10" else "RAW16 (RAW_SENSOR)"}",
+        )
+        val hw = LiveHwVideoRecorder.queryHardwareEncoders()
+        appendLine(
+            "HW Encoders: HEVC=${hw.hevcName ?: "none"}${if (hw.hevc10Bit) " (10-bit)" else ""} · " +
+                "AV1=${hw.av1Name ?: "none"}${if (hw.av110Bit) " (10-bit)" else ""}",
+        )
         if (directMBps != null) {
             appendLine(String.format(Locale.ROOT, "Direct /data 256 MB sequential write: %.1f MB/s", directMBps))
         }
@@ -641,14 +728,20 @@ class RawVideoCameraController(
 
     private fun createSession(camera: CameraDevice, lens: RawLens, rawOnly: Boolean) {
         rawReader?.close()
-        val reader = ImageReader.newInstance(lens.rawSize.width, lens.rawSize.height, ImageFormat.RAW_SENSOR, MAX_IMAGES)
+        val wantRaw10 = sensorBusFormat == RbrawFormat.SensorBusFormat.RAW10 && supportsRaw10(lens)
+        val imgFormat = if (wantRaw10) ImageFormat.RAW10 else ImageFormat.RAW_SENSOR
+        usingRaw10Bus = wantRaw10
+        val reader = ImageReader.newInstance(lens.rawSize.width, lens.rawSize.height, imgFormat, MAX_IMAGES)
         reader.setOnImageAvailableListener({ r -> onRawImage(lens, r) }, handler)
         rawReader = reader
         // Without the viewfinder's texture yet, the session is RAW-only until setSurfaceTexture builds it again.
         usingRawOnly = rawOnly || liveTexture() == null
         framesWithoutNeutral = 0
         val generation = ++sessionGeneration
-        Log.i(TAG, "session on camera ${lens.cameraId}: ${if (usingRawOnly) "RAW-only" else "RAW + preview"}")
+        Log.i(
+            TAG,
+            "session on camera ${lens.cameraId}: ${if (usingRawOnly) "RAW-only" else "RAW + preview"} (${if (wantRaw10) "RAW10" else "RAW16"})",
+        )
 
         val outputs = ArrayList<OutputConfiguration>(2)
         val rawOut = OutputConfiguration(reader.surface)
@@ -971,12 +1064,13 @@ class RawVideoCameraController(
             return
         }
         try {
-            if (img.format != ImageFormat.RAW_SENSOR) return
+            val isRaw10 = img.format == ImageFormat.RAW10
+            if (!isRaw10 && img.format != ImageFormat.RAW_SENSOR) return
             val plane = img.planes[0]
             val ts = img.timestamp
             val meta = metaByTimestamp[ts] ?: latestMeta
 
-            // 1. Hot path: submit to native .rbraw ring writer if recording.
+            // 1. Hot path: submit to native .rbraw ring writer if recording RAW.
             val handle = writerHandle
             if (handle != 0L && meta != null) {
                 val ctrl = exposureControl
@@ -999,19 +1093,35 @@ class RawVideoCameraController(
                 jniMetaFloats[8] = meta.noise[0]
                 jniMetaFloats[9] = meta.noise[1]
 
-                val submitted = RawVideoNative.writerSubmit(
-                    handle = handle,
-                    rawBuffer = plane.buffer,
-                    rawWidth = img.width,
-                    rawHeight = img.height,
-                    rowStride = plane.rowStride,
-                    metaLongs = jniMetaLongs,
-                    metaInts = jniMetaInts,
-                    metaFloats = jniMetaFloats,
-                    shading = meta.shading,
-                    shadingCols = meta.shadingCols,
-                    shadingRows = meta.shadingRows,
-                )
+                val submitted = if (isRaw10) {
+                    RawVideoNative.writerSubmitRaw10(
+                        handle = handle,
+                        rawBuffer = plane.buffer,
+                        rawWidth = img.width,
+                        rawHeight = img.height,
+                        rowStride = plane.rowStride,
+                        metaLongs = jniMetaLongs,
+                        metaInts = jniMetaInts,
+                        metaFloats = jniMetaFloats,
+                        shading = meta.shading,
+                        shadingCols = meta.shadingCols,
+                        shadingRows = meta.shadingRows,
+                    )
+                } else {
+                    RawVideoNative.writerSubmit(
+                        handle = handle,
+                        rawBuffer = plane.buffer,
+                        rawWidth = img.width,
+                        rawHeight = img.height,
+                        rowStride = plane.rowStride,
+                        metaLongs = jniMetaLongs,
+                        metaInts = jniMetaInts,
+                        metaFloats = jniMetaFloats,
+                        shading = meta.shading,
+                        shadingCols = meta.shadingCols,
+                        shadingRows = meta.shadingRows,
+                    )
+                }
                 if (submitted) {
                     if (firstRecTsNs == 0L) {
                         firstRecTsNs = ts
@@ -1024,28 +1134,79 @@ class RawVideoCameraController(
                 }
             }
 
-            // 2. Live monitoring: feed RawPreviewFrames (non-blocking 3-slot pool).
-            // In low-power Fast monitor modes, throttle preview copies while recording (e.g. 12 fps)
-            // to halve the 25 MB/frame CPU memcpy + GPU texture upload bandwidth.
-            val stride = if (handle != 0L) previewStrideWhileRecording.coerceAtLeast(1) else 1
+            // Prepare a 16-bit buffer for GPU consumers (live HW Log recorder and/or viewfinder) when using RAW10 bus.
+            val activeHw = hwRecorder
+            val isRecording = handle != 0L || activeHw != null
+            val stride = if (isRecording) previewStrideWhileRecording.coerceAtLeast(1) else 1
             val shouldOfferPreview = stride <= 1 || (recSubmittedCount % stride == 0)
-            if (meta != null && shouldOfferPreview) {
-                rawFrames.offer(
-                    plane = plane.buffer,
-                    width = img.width,
-                    height = img.height,
-                    rowStride = plane.rowStride,
-                    cfa = lens.cfa,
-                    black = meta.black,
-                    white = meta.white,
-                    neutral = meta.neutral,
-                    colorRowMajor = lens.cameraToSrgb,
-                    extraBlack = lens.extraBlack,
-                    shading = meta.shading,
-                    shadingCols = meta.shadingCols,
-                    shadingRows = meta.shadingRows,
-                    timestampNs = ts,
-                )
+            val needGpu16 = meta != null && (activeHw != null || shouldOfferPreview)
+            if (needGpu16) {
+                val gpuBuf: java.nio.ByteBuffer
+                val gpuStride: Int
+                if (isRaw10) {
+                    val needed = img.width * img.height * 2
+                    val existing = raw10UnpackBuf
+                    val dst = if (existing != null && existing.capacity() >= needed) {
+                        existing
+                    } else {
+                        java.nio.ByteBuffer.allocateDirect(needed)
+                            .order(java.nio.ByteOrder.nativeOrder())
+                            .also { raw10UnpackBuf = it }
+                    }
+                    dst.clear()
+                    if (!RawVideoNative.unpackMipiRaw10(plane.buffer, img.width, img.height, plane.rowStride, dst)) {
+                        return
+                    }
+                    gpuBuf = dst
+                    gpuStride = img.width * 2
+                } else {
+                    gpuBuf = plane.buffer
+                    gpuStride = plane.rowStride
+                }
+
+                // 2. Live hardware Apple Log recording (DirectLog HEVC / AV1).
+                if (activeHw != null) {
+                    if (activeHw.submitFrame(
+                            plane = gpuBuf,
+                            width = img.width,
+                            height = img.height,
+                            rowStride = gpuStride,
+                            cfa = lens.cfa,
+                            black = meta.black,
+                            white = meta.white,
+                            neutral = meta.neutral,
+                            colorRowMajor = lens.cameraToSrgb,
+                            extraBlack = lens.extraBlack,
+                            shading = meta.shading,
+                            shadingCols = meta.shadingCols,
+                            shadingRows = meta.shadingRows,
+                            timestampNs = ts,
+                            postRawBoost = meta.postRawBoost,
+                        )
+                    ) {
+                        recSubmittedCount++
+                    }
+                }
+
+                // 3. Live monitoring: feed RawPreviewFrames (non-blocking 3-slot pool).
+                if (shouldOfferPreview) {
+                    rawFrames.offer(
+                        plane = gpuBuf,
+                        width = img.width,
+                        height = img.height,
+                        rowStride = gpuStride,
+                        cfa = lens.cfa,
+                        black = meta.black,
+                        white = meta.white,
+                        neutral = meta.neutral,
+                        colorRowMajor = lens.cameraToSrgb,
+                        extraBlack = lens.extraBlack,
+                        shading = meta.shading,
+                        shadingCols = meta.shadingCols,
+                        shadingRows = meta.shadingRows,
+                        timestampNs = ts,
+                    )
+                }
             }
         } finally {
             img.close()
