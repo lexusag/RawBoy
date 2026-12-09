@@ -410,8 +410,10 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
     private var device: CameraDevice? = null
     private var session: CameraCaptureSession? = null
     private var previewSurface: Surface? = null
+    @Volatile
     private var rawReader: ImageReader? = null
     /** Optional secondary max-resolution RAW reader configured in the same session for per-request 50 MP stills. */
+    @Volatile
     private var maxResReader: ImageReader? = null
     /** True when the active session includes both default and max-res RAW readers (no restart needed for 50 MP stills). */
     @Volatile
@@ -427,7 +429,7 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
      * `DEPTH16`, [DepthSource.DUAL_PIXEL]: the raw dual-pixel stream); null or [DepthSource.AI] = none.
      */
     @Volatile private var depthWanted: DepthSource? = null
-    private var depthReader: ImageReader? = null
+    @Volatile private var depthReader: ImageReader? = null
     /**
      * Lenses ([Info.name]) whose dual-pixel stream the phone refused next to the raw (Pixel 9 Pro selfie), so Settings
      * stops offering it there; learned when the stream is first asked for.
@@ -894,7 +896,11 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
             if (info.hiRes) 1 else if (info.raw && (rawViewfinder || rawRingWanted || platform.preview.rawViewfinder)) 2 + MAX_PARKED else 2,
         ).also { r ->
             r.setOnImageAvailableListener({ rd ->
-                val image = rd.acquireNextImage() ?: return@setOnImageAvailableListener
+                val image = runCatching { rd.acquireNextImage() }.getOrNull() ?: return@setOnImageAvailableListener
+                if (rd !== rawReader) {
+                    image.close()
+                    return@setOnImageAvailableListener
+                }
                 if (streamStamps.remove(image.timestamp)) {
                     // A raw viewfinder frame: copied for the GL thread and let go, never taken for a still or a burst.
                     image.use { offerRawFrame(info, it) }
@@ -920,7 +926,11 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
             runCatching {
                 ImageReader.newInstance(sz.width, sz.height, info.maxResFormat, 1).also { mr ->
                     mr.setOnImageAvailableListener({ rd ->
-                        val image = rd.acquireNextImage() ?: return@setOnImageAvailableListener
+                        val image = runCatching { rd.acquireNextImage() }.getOrNull() ?: return@setOnImageAvailableListener
+                        if (rd !== maxResReader) {
+                            image.close()
+                            return@setOnImageAvailableListener
+                        }
                         toStill(image)
                     }, handler)
                 }
@@ -1149,7 +1159,11 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
 
     private fun newDepthReader(size: Size, format: Int): ImageReader = ImageReader.newInstance(size.width, size.height, format, 2).also { r ->
         r.setOnImageAvailableListener({ rd ->
-            val image = rd.acquireNextImage() ?: return@setOnImageAvailableListener
+            val image = runCatching { rd.acquireNextImage() }.getOrNull() ?: return@setOnImageAvailableListener
+            if (rd !== depthReader) {
+                image.close()
+                return@setOnImageAvailableListener
+            }
             image.use { img ->
                 val plane = img.planes[0]
                 val bytes = ByteArray(plane.buffer.remaining()).also { plane.buffer.get(it) }
@@ -1909,10 +1923,12 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
             } finally {
                 if (readerCloseDeferred) {
                     readerCloseDeferred = false
-                    rawReader?.close()
+                    val oldRaw = rawReader
                     rawReader = null
-                    maxResReader?.close()
+                    val oldMaxRes = maxResReader
                     maxResReader = null
+                    closeReaderOnHandler(oldRaw)
+                    closeReaderOnHandler(oldMaxRes)
                 }
             }
         }
@@ -2295,8 +2311,12 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
         } finally {
             if (readerCloseDeferred) {
                 readerCloseDeferred = false
-                rawReader?.close()
+                val oldRaw = rawReader
                 rawReader = null
+                val oldMaxRes = maxResReader
+                maxResReader = null
+                closeReaderOnHandler(oldRaw)
+                closeReaderOnHandler(oldMaxRes)
             }
         }
     }
@@ -3376,22 +3396,24 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
             device?.close()
             device = null
         }
-        depthReader?.close()
+        val oldDepth = depthReader
         depthReader = null
         depthCameras = listOf(null)
         synchronized(depthLock) { latestDepth = null }
+        var oldRaw: ImageReader? = null
+        var oldMaxRes: ImageReader? = null
         if (alreadyLocked) {
             readerCloseDeferred = false
-            rawReader?.close()
+            oldRaw = rawReader
             rawReader = null
-            maxResReader?.close()
+            oldMaxRes = maxResReader
             maxResReader = null
         } else if (captureLock.tryLock()) {
             try {
                 readerCloseDeferred = false
-                rawReader?.close()
+                oldRaw = rawReader
                 rawReader = null
-                maxResReader?.close()
+                oldMaxRes = maxResReader
                 maxResReader = null
             } finally {
                 captureLock.unlock()
@@ -3403,10 +3425,16 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
         previewSurface?.release()
         previewSurface = null
         val closed = IOException("Camera closed")
-        handler.post {
+        // Close ImageReaders on [handler] (the same thread their onImageAvailable listeners run on) after draining
+        // [parked]: closing on the main thread while onImageAvailable copies a raw plane unmaps the GraphicBuffer
+        // mid-memcpy and crashes with SIGSEGV (SEGV_MAPERR).
+        if (!handler.post {
             streamStamps.clear()
             streamingRaw = false
             while (parked.isNotEmpty()) parked.removeFirst().close()
+            runCatching { oldRaw?.close() }
+            runCatching { oldMaxRes?.close() }
+            runCatching { oldDepth?.close() }
             streamLevels = null
             destroyRawRingOnHandler()
             pendingResult?.completeExceptionally(closed)
@@ -3415,6 +3443,18 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
             pendingImage = null
             pendingBurst?.complete(Unit)
             pendingBurst = null
+        }) {
+            runCatching { oldRaw?.close() }
+            runCatching { oldMaxRes?.close() }
+            runCatching { oldDepth?.close() }
+        }
+    }
+
+    /** Closes [reader] on [handler] so it never races with `onImageAvailable` reading its GraphicBuffer. */
+    private fun closeReaderOnHandler(reader: ImageReader?) {
+        if (reader == null) return
+        if (!handler.post { runCatching { reader.close() } }) {
+            runCatching { reader.close() }
         }
     }
 
