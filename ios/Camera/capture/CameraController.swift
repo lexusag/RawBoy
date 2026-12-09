@@ -542,16 +542,37 @@ final class CameraController: NSObject, @unchecked Sendable {
         }
     }
 
+    /** Puts [device] back on sRGB, which every format supports (a video mode leaves Apple Log / HLG on it). */
+    private func resetColorSpace(of device: AVCaptureDevice) {
+        guard device.activeColorSpace != .sRGB, device.activeFormat.supportedColorSpaces.contains(.sRGB) else { return }
+        do {
+            try device.lockForConfiguration()
+            device.activeColorSpace = .sRGB
+            device.unlockForConfiguration()
+        } catch {
+            Self.log.error("colour space reset: \(error.localizedDescription)")
+        }
+    }
+
     /** [jpeg]: the lens has no raw format; shoot the phone's JPEG (shootsJpeg). */
     private func configure(_ lens: Info, _ format: RawFormat, jpeg: Bool = false) throws -> RawFormat {
         guard let device = AVCaptureDevice(uniqueID: lens.deviceId) else { throw Failure(message: "camera not found") }
         session.beginConfiguration()
         defer { session.commitConfiguration() }
+        // Take the old input out first, handing its device back in a state every preset accepts. Setting the preset
+        // makes the session re-pick the device's active format; with a video mode's 10-bit Apple Log / HLG format and
+        // colour space still on an attached device, that raised inside `setSessionPreset` and aborted the app
+        // (TestFlight 1.26.2 (24), iPhone 17 Pro Max, switching between video and photo).
+        if let input {
+            session.removeInput(input)
+            resetColorSpace(of: input.device)
+            self.input = nil
+        }
         // Video mode picks an explicit 10-bit Apple Log / HLG / SDR activeFormat via `.inputPriority`.
-        session.sessionPreset = videoFormat ? .inputPriority : .photo
+        let preset: AVCaptureSession.Preset = videoFormat ? .inputPriority : .photo
+        if session.canSetSessionPreset(preset) { session.sessionPreset = preset }
         // Explicit colour space control (sRGB/P3 for photos; Apple Log / HLG / P3 for video).
         session.automaticallyConfiguresCaptureDeviceForWideColor = false
-        if let input { session.removeInput(input) }
         let newInput = try AVCaptureDeviceInput(device: device)
         guard session.canAddInput(newInput) else { throw Failure(message: "cannot use this camera") }
         session.addInput(newInput)
