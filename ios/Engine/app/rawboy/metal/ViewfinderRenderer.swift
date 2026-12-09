@@ -60,10 +60,12 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
         public var transfer: InputTransfer
         /** True in video mode: camera-driven single-pass develop on a background queue, screen blits the result. */
         public var videoPipeline: Bool
+        /** Monotonic session generation bumped on lens/session switches for atomic frame + zoom handoff. */
+        public var generation: Int
 
         public init(fullWidth: Int, fullHeight: Int, scale: Float, rotation: Int = 0, mirror: Bool = false,
                     toneCurve: Bool = false, saturation: Float = 1, displayP3: Bool = false,
-                    transfer: InputTransfer = .srgb, videoPipeline: Bool = false) {
+                    transfer: InputTransfer = .srgb, videoPipeline: Bool = false, generation: Int = 0) {
             self.fullWidth = fullWidth
             self.fullHeight = fullHeight
             self.scale = scale
@@ -74,6 +76,7 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
             self.displayP3 = displayP3
             self.transfer = transfer
             self.videoPipeline = videoPipeline
+            self.generation = generation
         }
     }
 
@@ -258,6 +261,30 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
         set { lock.withLock { zoomValue = max(1, newValue) } }
     }
     private var zoomValue: Float = 1
+    /** Frame that produced the currently displayed [linear] texture (main thread). */
+    private var drawnFrame: Frame?
+
+    /**
+     * Atomically updates [frame] and [zoom] for a lens or pipeline switch: discards any queued buffer from the
+     * previous lens and resets the base readback timer so the first frame of the new lens is analysed immediately,
+     * while Pass 2 keeps showing the last graded frame until that first new frame arrives.
+     */
+    public func setFrame(_ newFrame: Frame, zoom newZoom: Float) {
+        let video = lock.withLock { () -> Bool in
+            let changed = frameValue?.videoPipeline != newFrame.videoPipeline
+                || frameValue?.fullWidth != newFrame.fullWidth
+                || frameValue?.fullHeight != newFrame.fullHeight
+                || frameValue?.transfer != newFrame.transfer
+            frameValue = newFrame
+            zoomValue = max(1, newZoom)
+            pendingBuffer = nil
+            pendingTime = .invalid
+            lastBase = .distantPast
+            if changed { latestVideoTexture = nil }
+            return newFrame.videoPipeline
+        }
+        updateViewFrameRate(video: video)
+    }
 
     /**
      * While set, every new camera frame's develop is written into the sink's buffers (the video file),
@@ -629,6 +656,7 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
         // Photo mode: the camera frame's own passes go in a buffer of their own, timed apart from the screen's develop.
         if let buffer, let f, let input = cameraInput(buffer), let frameCommands = ctx.queue.makeCommandBuffer() {
             linearizeFrame(frameCommands, input, f, allowReadback: true)
+            drawnFrame = f
             if let sink, let p, time.isValid { encodeLegacyVideo(frameCommands, sink, p, f, time: time, grain: Float(frameIndex & 0xFFFF)) }
             frameCommands.addCompletedHandler { [weak self] cb in
                 withExtendedLifetime((buffer, input)) {}
@@ -647,8 +675,9 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
             return
         }
         let encoder = commands.makeRenderCommandEncoder(descriptor: pass)!
-        // Pass 2: develop to the screen, aspect-fit. The first params come from the first readback.
-        if let p, let f, let linear, let small, let halo, let tail {
+        // Pass 2: develop to the screen, aspect-fit. Keep drawing with [drawnFrame] while waiting for a new lens's
+        // first frame so the held image stays matched to the texture that built it.
+        if let p, let f = drawnFrame ?? f, let linear, let small, let halo, let tail {
             texturesLock.withLock {
                 textures.bind(p)
                 let viewW = max(1, Int(view.drawableSize.width))

@@ -499,7 +499,7 @@ struct CameraScreen: View {
     }
 
     private var shutterButton: some View {
-        let ready = vm.status == .ready
+        let ready = vm.status == .ready && !vm.switchingLens
         return Button(action: vm.shutter) {
             Group {
                 if vm.videoMode {
@@ -535,7 +535,7 @@ struct CameraScreen: View {
         }
         .padding(2)
         .background(Capsule().fill(Color(white: 0.16)))
-        .disabled(vm.recordingSeconds != nil || vm.status != .ready)
+        .disabled(vm.recordingSeconds != nil || vm.status != .ready || vm.switchingLens)
         .opacity(vm.recordingSeconds != nil ? 0.4 : 1)
     }
 
@@ -578,7 +578,7 @@ struct CameraScreen: View {
                         .frame(width: 56, height: 56)
                         .background(RoundedRectangle(cornerRadius: 14).fill(Color(white: 0.16)))
                 }
-                .disabled(vm.status == .opening || vm.recordingSeconds != nil)
+                .disabled(vm.status == .opening || vm.switchingLens || vm.recordingSeconds != nil)
                 .accessibilityLabel(vm.settings.front ? tr("Back camera") : tr("Selfie camera"))
             } else {
                 Color.clear

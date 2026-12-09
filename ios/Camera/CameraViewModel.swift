@@ -51,6 +51,11 @@ final class CameraViewModel: ObservableObject {
     @Published private(set) var digitalZoom: Float = 1.0
     /** Preset pills for `ZoomMode.zoom` (`0.5`, `1`, `2`, `5`...). */
     @Published private(set) var zoomPresets: [ZoomPolicy.Preset] = []
+    private var hasOpenedCamera = false
+    private var frameGeneration = 0
+    private var pendingSwitchZoom: Float?
+    /** True while a lens switch is reconfiguring the session: the picture stays up but capture and mode changes wait. */
+    @Published private(set) var switchingLens = false
     @Published private(set) var frontAvailable = false
     @Published private(set) var flashAvailable = false
     /** The shutter sound can't be turned off here (the law, or before iOS 18): it plays whatever the setting says. */
@@ -290,6 +295,9 @@ final class CameraViewModel: ObservableObject {
         }
         startTask?.cancel()
         startTask = nil
+        switchingLens = false
+        pendingSwitchZoom = nil
+        hasOpenedCamera = false
         controller.stop()
         setExposureLock(false)
         focusPoint = nil
@@ -305,7 +313,7 @@ final class CameraViewModel: ObservableObject {
 
     private func startIfReady() {
         guard active, startTask == nil, AVCaptureDevice.authorizationStatus(for: .video) == .authorized else { return }
-        status = .opening
+        if !hasOpenedCamera { status = .opening }
         startTask = Task {
             do {
                 let back = CameraController.lenses(front: false, nonRaw: settings.nonRawLenses)
@@ -319,14 +327,18 @@ final class CameraViewModel: ObservableObject {
                 if useFront != settings.front { change { $0.front = useFront } }
                 let lens = info ?? all.first { $0.label == settings.lens } ?? all.first { $0.label == "W" } ?? all[0]
                 info = lens
+                let targetDigitalZoom: Float
                 if settings.zoomMode == .lensSwitch {
                     displayZoom = lens.zoomFactor
-                    digitalZoom = 1.0
+                    targetDigitalZoom = 1.0
                 } else {
                     if displayZoom < lens.zoomFactor * 0.99 { displayZoom = lens.zoomFactor }
-                    digitalZoom = max(1.0, displayZoom / max(lens.zoomFactor, 0.01))
+                    targetDigitalZoom = max(1.0, displayZoom / max(lens.zoomFactor, 0.01))
                 }
-                renderer.zoom = digitalZoom
+                if !hasOpenedCamera {
+                    digitalZoom = targetDigitalZoom
+                    renderer.zoom = targetDigitalZoom
+                }
                 flashAvailable = lens.hasFlash
                 controller.setJpegExposure(settings.exposureEv)
                 controller.setVideoExposure(settings.exposureEv)
@@ -349,6 +361,11 @@ final class CameraViewModel: ObservableObject {
                 shutterSoundRequired = controller.shutterSoundRequired
                 let size = controller.rawSize
                 aspect = size.width / size.height
+                frameGeneration &+= 1
+                let committedZoom = pendingSwitchZoom ?? targetDigitalZoom
+                pendingSwitchZoom = nil
+                digitalZoom = committedZoom
+                switchingLens = false
                 if videoMode {
                     let tier = controller.activeVideoTier
                     activeVideoTier = tier
@@ -366,7 +383,7 @@ final class CameraViewModel: ObservableObject {
                         transfer = .displayInverse
                         scale = 1
                     }
-                    renderer.frame = ViewfinderRenderer.Frame(
+                    renderer.setFrame(ViewfinderRenderer.Frame(
                         fullWidth: Int(size.width), fullHeight: Int(size.height),
                         scale: scale,
                         rotation: CameraController.viewfinderRotation,
@@ -375,12 +392,13 @@ final class CameraViewModel: ObservableObject {
                         saturation: 1,
                         displayP3: tier == .sdr && controller.framesDisplayP3,
                         transfer: transfer,
-                        videoPipeline: true)
+                        videoPipeline: true,
+                        generation: frameGeneration), zoom: committedZoom)
                     videoDefaults = DevelopParams()
                     videoBase = nil
                 } else {
                     activeVideoSummary = ""
-                    renderer.frame = ViewfinderRenderer.Frame(
+                    renderer.setFrame(ViewfinderRenderer.Frame(
                         fullWidth: Int(size.width), fullHeight: Int(size.height),
                         scale: settings.previewScale,
                         rotation: CameraController.viewfinderRotation,
@@ -389,8 +407,10 @@ final class CameraViewModel: ObservableObject {
                         saturation: Self.frameSaturation,
                         displayP3: controller.framesDisplayP3,
                         transfer: .srgb,
-                        videoPipeline: false)
+                        videoPipeline: false,
+                        generation: frameGeneration), zoom: committedZoom)
                 }
+                hasOpenedCamera = true
                 status = .ready
                 if lens.label != settings.lens { change { $0.lens = lens.label } }
                 if videoMode { publish() }
@@ -405,9 +425,14 @@ final class CameraViewModel: ObservableObject {
                 info = nil
                 startTask = nil
                 startIfReady()
+            } catch is CancellationError {
+                // A newer switch replaced this start: it owns switchingLens, pendingSwitchZoom and startTask now.
+                return
             } catch {
                 Self.log.error("camera start: \(error.localizedDescription, privacy: .public)")
                 message = tr("Camera: %s", error.localizedDescription)
+                switchingLens = false
+                pendingSwitchZoom = nil
                 status = .failed
                 startTask = nil
             }
@@ -426,7 +451,7 @@ final class CameraViewModel: ObservableObject {
 
     /** Focus lock at a point of the viewfinder (upright normalised, as shown). */
     func focusAt(_ x: Double, _ y: Double) {
-        guard status == .ready else { return }
+        guard status == .ready, !switchingLens else { return }
         focusPoint = CGPoint(x: x, y: y)
         stopTracking()
         let ux = unzoom(x), uy = unzoom(y)
@@ -636,15 +661,31 @@ final class CameraViewModel: ObservableObject {
         let range = ZoomPolicy.zoomRange(for: policyLenses)
         let clamped = min(max(target, range.lowerBound), range.upperBound)
 
-        if commitLensSwitch && recorder == nil && lenses.count > 1 {
+        if switchingLens && !commitLensSwitch {
+            // Keep tracking the user's fingers while a lens switch is in flight so the new lens lands at their exact zoom.
+            displayZoom = clamped
+            pendingSwitchZoom = max(1.0, clamped / max(current.zoomFactor, 0.01))
+            return
+        }
+
+        // Pinching out below the active lens's native factor would freeze the preview at 1.0x until finger lift;
+        // switch down to the wider lens immediately once past the downward hysteresis threshold.
+        let pinchNeedsWiderLens = !commitLensSwitch && recorder == nil && lenses.count > 1
+            && clamped < current.zoomFactor * ZoomPolicy.downHysteresis
+            && policyLenses.contains(where: { $0.factor < current.zoomFactor - 0.05 })
+
+        if (commitLensSwitch || pinchNeedsWiderLens) && recorder == nil && lenses.count > 1 {
             let decision = ZoomPolicy.decide(targetZoom: clamped, lenses: policyLenses,
                                              currentLensId: current.label, lowLight: isLowLight)
             displayZoom = decision.displayZoom
             if decision.lensId != current.label, let next = lenses.first(where: { $0.label == decision.lensId }) {
-                digitalZoom = decision.digitalZoom
-                renderer.zoom = decision.digitalZoom
+                pendingSwitchZoom = decision.digitalZoom
                 switchTo(next)
                 change { $0.lens = next.label }
+                return
+            }
+            if switchingLens {
+                pendingSwitchZoom = decision.digitalZoom
                 return
             }
             applyDigitalZoom(decision.digitalZoom)
@@ -674,8 +715,7 @@ final class CameraViewModel: ObservableObject {
                                          explicitLensId: preset.lensId)
         displayZoom = decision.displayZoom
         if let next = lenses.first(where: { $0.label == decision.lensId }), next != info {
-            digitalZoom = decision.digitalZoom
-            renderer.zoom = decision.digitalZoom
+            pendingSwitchZoom = decision.digitalZoom
             switchTo(next)
             change { $0.lens = next.label }
         } else {
@@ -695,8 +735,7 @@ final class CameraViewModel: ObservableObject {
     func selectLens(_ label: String) {
         guard recorder == nil, let lens = lenses.first(where: { $0.label == label }), lens != info else { return }
         displayZoom = lens.zoomFactor
-        digitalZoom = 1.0
-        renderer.zoom = 1.0
+        pendingSwitchZoom = 1.0
         switchTo(lens)
         change { $0.lens = label }
     }
@@ -709,8 +748,7 @@ final class CameraViewModel: ObservableObject {
         guard let lens = all.first(where: { $0.label == "W" }) ?? all.first else { return }
         lenses = all
         displayZoom = lens.zoomFactor
-        digitalZoom = 1.0
-        renderer.zoom = 1.0
+        pendingSwitchZoom = 1.0
         switchTo(lens)
         change {
             $0.front = front
@@ -726,14 +764,15 @@ final class CameraViewModel: ObservableObject {
 
     private func switchTo(_ lens: CameraController.Info) {
         info = lens
+        switchingLens = true
         setExposureLock(false)  // a new lens or format must converge AE/AWB fresh
         focusPoint = nil  // the restart ends any focus lock
         stopTracking()
         endDrag()
-        // The live develop belongs to the old lens: start the new one fresh.
+        // Keep the last graded ShaderParams on screen while the new lens opens so the viewfinder never flashes black;
+        // clearing [live] makes the first frame's base readback publish fresh AutoTone params immediately.
         live = nil
         videoBase = nil
-        renderer.params = nil
         clearQr()
         startTask?.cancel()
         startTask = nil
@@ -1428,7 +1467,7 @@ final class CameraViewModel: ObservableObject {
     // MARK: - Video
 
     func setVideoMode(_ on: Bool) {
-        guard on != videoMode, recorder == nil, status == .ready else { return }
+        guard on != videoMode, recorder == nil, status == .ready, !switchingLens else { return }
         videoMode = on
         renderer.animateGrain = on
         let stabilization = settings.videoStabilization
@@ -1485,7 +1524,7 @@ final class CameraViewModel: ObservableObject {
     }
 
     private func startRecording() {
-        guard status == .ready, recorder == nil else { return }
+        guard status == .ready, !switchingLens, recorder == nil else { return }
         let s = settings
         // As photos do: how the phone is held, so a phone held sideways records a landscape file.
         let degrees = currentDeviceDegrees()
@@ -1630,6 +1669,7 @@ final class CameraViewModel: ObservableObject {
 
     /** Takes a raw now; it is developed into a JPEG in the background. */
     func shutter() {
+        guard !switchingLens else { return }
         if videoMode {
             // The shutter, the volume buttons and the Camera Control record in video mode.
             if recorder != nil { stopRecording() } else { startRecording() }
