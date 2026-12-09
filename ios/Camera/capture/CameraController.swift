@@ -542,15 +542,42 @@ final class CameraController: NSObject, @unchecked Sendable {
         }
     }
 
-    /** Puts [device] back on sRGB, which every format supports (a video mode leaves Apple Log / HLG on it). */
-    private func resetColorSpace(of device: AVCaptureDevice) {
-        guard device.activeColorSpace != .sRGB, device.activeFormat.supportedColorSpaces.contains(.sRGB) else { return }
+    /**
+     * Hands [device] back in the state photo mode starts from: an 8-bit 4:2:0 format that supports sRGB, sRGB, and
+     * the default frame durations. A video mode leaves a 10-bit Apple Log / HLG format with a pinned frame rate on
+     * it; the session then raised inside `_setActiveFormat:…sessionPreset:` (from `addInput`) when it re-picked the
+     * format for `.photo` (TestFlight 1.26.4 (25), iPhone 17 Pro Max, after #629 had moved the abort from
+     * `setSessionPreset` to `addInput`). Called with the device out of the session.
+     */
+    private func resetToPhotoState(of device: AVCaptureDevice) {
+        let eightBit = kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+        let current = device.activeFormat
+        let isPlain = CMFormatDescriptionGetMediaSubType(current.formatDescription) == eightBit
+            && current.supportedColorSpaces.contains(.sRGB)
+        let plain: AVCaptureDevice.Format? = isPlain ? nil : device.formats.filter {
+            CMFormatDescriptionGetMediaSubType($0.formatDescription) == eightBit
+                && $0.supportedColorSpaces.contains(.sRGB)
+                && $0.isHighestPhotoQualitySupported
+        }.max {
+            let a = CMVideoFormatDescriptionGetDimensions($0.formatDescription)
+            let b = CMVideoFormatDescriptionGetDimensions($1.formatDescription)
+            return Int(a.width) * Int(a.height) < Int(b.width) * Int(b.height)
+        }
+        let pinned = device.activeVideoMinFrameDuration.isValid
+        guard plain != nil || pinned || device.activeColorSpace != .sRGB else { return }
         do {
             try device.lockForConfiguration()
-            device.activeColorSpace = .sRGB
+            device.activeVideoMinFrameDuration = .invalid
+            device.activeVideoMaxFrameDuration = .invalid
+            if let plain { device.activeFormat = plain }
+            if device.activeColorSpace != .sRGB, device.activeFormat.supportedColorSpaces.contains(.sRGB) {
+                device.activeColorSpace = .sRGB
+            }
             device.unlockForConfiguration()
+            let dims = CMVideoFormatDescriptionGetDimensions(device.activeFormat.formatDescription)
+            Self.log.notice("photo state restored: \(dims.width)x\(dims.height), colorSpace \(device.activeColorSpace.rawValue)")
         } catch {
-            Self.log.error("colour space reset: \(error.localizedDescription)")
+            Self.log.error("photo state reset: \(error.localizedDescription, privacy: .public)")
         }
     }
 
@@ -565,7 +592,7 @@ final class CameraController: NSObject, @unchecked Sendable {
         // (TestFlight 1.26.2 (24), iPhone 17 Pro Max, switching between video and photo).
         if let input {
             session.removeInput(input)
-            resetColorSpace(of: input.device)
+            resetToPhotoState(of: input.device)
             self.input = nil
         }
         // Video mode picks an explicit 10-bit Apple Log / HLG / SDR activeFormat via `.inputPriority`.
@@ -575,6 +602,8 @@ final class CameraController: NSObject, @unchecked Sendable {
         session.automaticallyConfiguresCaptureDeviceForWideColor = false
         let newInput = try AVCaptureDeviceInput(device: device)
         guard session.canAddInput(newInput) else { throw Failure(message: "cannot use this camera") }
+        // Logged first: if the abort recurs, the last line shows which device state the session choked on.
+        Self.log.notice("adding input \(lens.label, privacy: .public): preset \(preset.rawValue, privacy: .public), format \(String(describing: device.activeFormat), privacy: .public), colorSpace \(device.activeColorSpace.rawValue), minDuration \(device.activeVideoMinFrameDuration.seconds)")
         session.addInput(newInput)
         input = newInput
         if !configured {
