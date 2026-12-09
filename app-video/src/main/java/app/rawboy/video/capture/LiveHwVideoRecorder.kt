@@ -26,8 +26,6 @@ import java.nio.ByteBuffer
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import java.util.concurrent.ArrayBlockingQueue
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -70,13 +68,7 @@ class LiveHwVideoRecorder(
         val error: String?,
     )
 
-    private class PendingFrame(
-        val timestampNs: Long,
-        val postRawBoost: Int,
-    )
-
-    private val rawQueue = RawPreviewFrames(poolSize = QUEUE_CAPACITY)
-    private val metaQueue = ArrayBlockingQueue<PendingFrame>(QUEUE_CAPACITY)
+    private val rawQueue = RawPreviewFrames(poolSize = QUEUE_CAPACITY, fifo = true)
     private val running = AtomicBoolean(false)
     private val stopping = AtomicBoolean(false)
     private val ioError = AtomicBoolean(false)
@@ -176,7 +168,7 @@ class LiveHwVideoRecorder(
         }
     }
 
-    /** Non-blocking frame submission from Camera2's `onRawImage` thread. */
+    /** Non-blocking frame submission from Camera2's `onRawImage` thread into the FIFO pool. */
     fun submitFrame(
         plane: ByteBuffer,
         width: Int,
@@ -195,11 +187,7 @@ class LiveHwVideoRecorder(
         postRawBoost: Int,
     ): Boolean {
         if (!running.get() || stopping.get() || ioError.get()) return false
-        if (metaQueue.remainingCapacity() == 0) {
-            droppedFrames.incrementAndGet()
-            return false
-        }
-        rawQueue.offer(
+        val queued = rawQueue.offer(
             plane = plane,
             width = width,
             height = height,
@@ -214,8 +202,9 @@ class LiveHwVideoRecorder(
             shadingCols = shadingCols,
             shadingRows = shadingRows,
             timestampNs = timestampNs,
+            postRawBoost = postRawBoost,
         )
-        if (!metaQueue.offer(PendingFrame(timestampNs, postRawBoost))) {
+        if (!queued) {
             droppedFrames.incrementAndGet()
             return false
         }
@@ -225,7 +214,7 @@ class LiveHwVideoRecorder(
     fun stats(): RbrawWriterStats = RbrawWriterStats(
         framesWritten = framesWritten.get(),
         droppedFrames = droppedFrames.get(),
-        queuedFrames = metaQueue.size,
+        queuedFrames = rawQueue.queuedCount,
         maxQueueDepth = QUEUE_CAPACITY,
         ringCapacity = QUEUE_CAPACITY,
         bytesWritten = bytesWritten.get(),
@@ -243,6 +232,7 @@ class LiveHwVideoRecorder(
         runCatching { audioThread?.join(3_000L) }
         videoThread = null
         audioThread = null
+        rawQueue.clear()
 
         synchronized(muxerLock) {
             maybeStartMuxerLocked(forceWithoutAudio = true)
@@ -297,8 +287,12 @@ class LiveHwVideoRecorder(
         val enc = videoEncoder ?: return
         val surf = inputSurface ?: return
         val bufInfo = MediaCodec.BufferInfo()
-        val cropFracX = (crop.width.toFloat() / sensorWidth.coerceAtLeast(1)).coerceIn(0.05f, 1f)
-        val cropFracY = (crop.height.toFloat() / sensorHeight.coerceAtLeast(1)).coerceIn(0.05f, 1f)
+        // Crop fractions are applied in the upright (post-rotation) texture space, so swap axes on 90°/270°.
+        val swap = rotation % 180 != 0
+        val cropFracX = (if (swap) crop.height.toFloat() / sensorHeight.coerceAtLeast(1)
+        else crop.width.toFloat() / sensorWidth.coerceAtLeast(1)).coerceIn(0.05f, 1f)
+        val cropFracY = (if (swap) crop.width.toFloat() / sensorWidth.coerceAtLeast(1)
+        else crop.height.toFloat() / sensorHeight.coerceAtLeast(1)).coerceIn(0.05f, 1f)
         var renderer: RawVideoFrameRenderer? = null
         var lastPtsNs = -1L
         var windowStartNs = System.nanoTime()
@@ -306,21 +300,21 @@ class LiveHwVideoRecorder(
 
         try {
             renderer = RawVideoFrameRenderer(surf, outWidth, outHeight, tenBit = useTenBit)
-            while (!stopping.get() || metaQueue.isNotEmpty()) {
-                val pf = metaQueue.poll(30L, TimeUnit.MILLISECONDS)
-                if (pf == null) {
+            while (!stopping.get() || rawQueue.queuedCount > 0) {
+                val rf = rawQueue.poll(30L)
+                if (rf == null) {
                     windowBytes += drainEncoder(enc, isVideo = true, bufInfo = bufInfo, waitForEos = false)
                     continue
                 }
-                val rf = rawQueue.take() ?: continue
                 try {
-                    if (firstTsNs == 0L) firstTsNs = pf.timestampNs
-                    lastTsNs = pf.timestampNs
-                    val relNs = max(0L, pf.timestampNs - firstTsNs)
+                    val ts = rf.timestampNs
+                    if (firstTsNs == 0L) firstTsNs = ts
+                    lastTsNs = ts
+                    val relNs = max(0L, ts - firstTsNs)
                     val ptsNs = if (lastPtsNs < 0L) 0L else max(relNs, lastPtsNs + 1_000_000L)
                     lastPtsNs = ptsNs
 
-                    val gain = (pf.postRawBoost / 100f).coerceIn(1f, 8f)
+                    val gain = (rf.postRawBoost / 100f).coerceIn(1f, 8f)
                     renderer.renderLogFrame(
                         frame = rf,
                         rotation = rotation,

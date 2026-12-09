@@ -1,6 +1,15 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { PIXEL_LOSSLESS10, PIXEL_PACKED10, RbrawFile, colourOf, colourOf2020 } from '../rbraw';
+import {
+  PIXEL_COMPAND8,
+  PIXEL_LOSSLESS10,
+  PIXEL_LOSSLESS10_2D,
+  PIXEL_PACKED10,
+  PIXEL_WAVELET10,
+  RbrawFile,
+  colourOf,
+  colourOf2020,
+} from '../rbraw';
 import { readWav } from '../wav';
 
 // Written by RawBoy Video's own C++ writer (app-video/src/main/cpp/raw_video_writer.cpp): 64 × 32, GRBG, 3 frames,
@@ -13,7 +22,11 @@ const expected = (x: number, y: number, k: number) =>
   y === 5 && k === 1 ? (x * 389 + 7) % 1024 : (64 + x * 7 + y * 3 + k * 11 + ((x * y) % 13)) % 1024;
 
 describe('rbraw', () => {
-  for (const [name, format] of [['packed10.rbraw', PIXEL_PACKED10], ['lossless10.rbraw', PIXEL_LOSSLESS10]] as const) {
+  for (const [name, format] of [
+    ['packed10.rbraw', PIXEL_PACKED10],
+    ['lossless10.rbraw', PIXEL_LOSSLESS10],
+    ['lossless10_2d.rbraw', PIXEL_LOSSLESS10_2D],
+  ] as const) {
     it(`reads ${name} bit-exactly`, async () => {
       const f = await RbrawFile.open(fixture(name));
       const h = f.header;
@@ -40,6 +53,28 @@ describe('rbraw', () => {
         let bad = 0;
         for (let y = 0; y < 32; y++) for (let x = 0; x < 64; x++) if (fr.raw[y * 64 + x] !== expected(x, y, k)) bad++;
         expect(bad).toBe(0);
+      }
+    });
+  }
+
+  for (const [name, format, maxErr] of [
+    ['compand8.rbraw', PIXEL_COMPAND8, 8],
+    ['wavelet10.rbraw', PIXEL_WAVELET10, 24],
+  ] as const) {
+    it(`reads ${name} within bounded lossy error`, async () => {
+      const f = await RbrawFile.open(fixture(name));
+      expect(f.header.pixelFormat).toBe(format);
+      expect(f.frameCount).toBe(3);
+      for (const k of [0, 1, 2]) {
+        const fr = await f.readFrame(k);
+        let worst = 0;
+        for (let y = 0; y < 32; y++) {
+          for (let x = 0; x < 64; x++) {
+            const d = Math.abs(fr.raw[y * 64 + x] - expected(x, y, k));
+            if (d > worst) worst = d;
+          }
+        }
+        expect(worst).toBeLessThanOrEqual(maxErr);
       }
     });
   }

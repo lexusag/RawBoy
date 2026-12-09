@@ -25,7 +25,11 @@ FRAME_ALIGN = 4096
 PIXEL_PACKED10 = 1
 PIXEL_RAW16 = 2
 PIXEL_LOSSLESS10 = 3
+PIXEL_LOSSLESS10_2D = 4
+PIXEL_COMPAND8 = 5
+PIXEL_WAVELET10 = 6
 ROW_FLAG_RAW_PACKED10 = 0x80000000
+STRIP_HEIGHT = 16
 
 HEADER_FMT = "<8s16I63f3f64s16s4IqQ2I"
 FRAME_FMT = "<4sI3q2If4f3f2f2H3I8I"
@@ -211,6 +215,258 @@ def unpack_lossless10_frame(payload: bytes, width: int, height: int) -> bytes:
     return bytes(out)
 
 
+def _expand8_to_10(c: int) -> int:
+    if c < 80:
+        return c
+    if c < 128:
+        return 80 + ((c - 80) << 1)
+    if c < 192:
+        return 176 + ((c - 128) << 2) + 2
+    if c < 246:
+        return 432 + ((c - 192) << 3) + 4
+    return 864 + ((c - 246) << 4) + 8
+
+
+def unpack_compand8_frame(payload: bytes, width: int, height: int) -> bytes:
+    descs = struct.unpack_from(f"<{height}I", payload, 0)
+    pos = height * 4
+    out = bytearray(width * height * 2)
+    for y in range(height):
+        desc = descs[y]
+        row_len = desc & 0x7FFFFFFF
+        row_bytes = payload[pos:pos + row_len]
+        pos += row_len
+        if desc & ROW_FLAG_RAW_PACKED10:
+            px = [_expand8_to_10(b) for b in row_bytes]
+            struct.pack_into(f"<{width}H", out, y * width * 2, *px)
+            continue
+        prev0 = row_bytes[0]
+        prev1 = row_bytes[1]
+        px = [0] * width
+        px[0] = _expand8_to_10(prev0)
+        px[1] = _expand8_to_10(prev1)
+        in_pos = 2
+        x = 2
+        while x < width:
+            hdr = row_bytes[in_pos]
+            in_pos += 1
+            b0 = hdr & 0x0F
+            b1 = (hdr >> 4) & 0x0F
+            pairs = min(16, (width - x) >> 1)
+            bytes0 = (pairs * b0 + 7) >> 3
+            bytes1 = (pairs * b1 + 7) >> 3
+            u0 = _unpack_block_bits(row_bytes[in_pos:in_pos + bytes0], pairs, b0)
+            in_pos += bytes0
+            u1 = _unpack_block_bits(row_bytes[in_pos:in_pos + bytes1], pairs, b1)
+            in_pos += bytes1
+            for i in range(pairs):
+                z0, z1 = u0[i], u1[i]
+                prev0 += (z0 >> 1) ^ -(z0 & 1)
+                prev1 += (z1 >> 1) ^ -(z1 & 1)
+                px[x] = _expand8_to_10(max(0, min(255, prev0)))
+                px[x + 1] = _expand8_to_10(max(0, min(255, prev1)))
+                x += 2
+        struct.pack_into(f"<{width}H", out, y * width * 2, *px)
+    return bytes(out)
+
+
+class _BitReader:
+    def __init__(self, data: bytes):
+        self.val = int.from_bytes(data, "little")
+        self.rem = len(data) * 8
+
+    def get_bits(self, bits: int) -> int:
+        if bits == 0:
+            return 0
+        v = self.val & ((1 << bits) - 1)
+        self.val >>= bits
+        self.rem -= bits
+        return v
+
+    def get_rice(self, k: int, esc_bits: int = 11) -> int:
+        q = 0
+        while q < 16:
+            bit = self.val & 1
+            self.val >>= 1
+            self.rem -= 1
+            if bit:
+                return (q << k) | self.get_bits(k)
+            q += 1
+        self.get_bits(1)
+        return self.get_bits(esc_bits)
+
+
+def _rice_k(s: int, c: int, max_k: int = 9) -> int:
+    k = 0
+    while (c << k) < s and k < max_k:
+        k += 1
+    return k
+
+
+def _med(a: int, b: int, c: int) -> int:
+    mn, mx = (a, b) if a < b else (b, a)
+    if c >= mx:
+        return mn
+    if c <= mn:
+        return mx
+    return a + b - c
+
+
+def unpack_lossless10_2d_frame(payload: bytes, width: int, height: int) -> bytes:
+    descs = struct.unpack_from(f"<{height}I", payload, 0)
+    pos = height * 4
+    rows: list[list[int]] = []
+    out = bytearray(width * height * 2)
+    for y in range(height):
+        desc = descs[y]
+        row_len = desc & 0x7FFFFFFF
+        row_bytes = payload[pos:pos + row_len]
+        pos += row_len
+        if desc & ROW_FLAG_RAW_PACKED10:
+            raw_row = unpack10_row(row_bytes, width)
+            px = list(struct.unpack(f"<{width}H", raw_row))
+            rows.append(px)
+            out[y * width * 2:(y + 1) * width * 2] = raw_row
+            continue
+        br = _BitReader(row_bytes)
+        s0, c0, s1, c1 = 16, 4, 16, 4
+        left0 = br.get_bits(10)
+        left1 = br.get_bits(10)
+        px = [0] * width
+        px[0], px[1] = left0, left1
+        prev2 = rows[y - 2] if (y % STRIP_HEIGHT) >= 2 else None
+        if prev2 is None:
+            for x in range(2, width, 2):
+                z0 = br.get_rice(_rice_k(s0, c0))
+                s0 += z0; c0 += 1
+                if c0 >= 32: s0 >>= 1; c0 >>= 1
+                z1 = br.get_rice(_rice_k(s1, c1))
+                s1 += z1; c1 += 1
+                if c1 >= 32: s1 >>= 1; c1 >>= 1
+                left0 += (z0 >> 1) ^ -(z0 & 1)
+                left1 += (z1 >> 1) ^ -(z1 & 1)
+                px[x], px[x + 1] = left0, left1
+        else:
+            tl0, tl1 = prev2[0], prev2[1]
+            for x in range(2, width, 2):
+                z0 = br.get_rice(_rice_k(s0, c0))
+                s0 += z0; c0 += 1
+                if c0 >= 32: s0 >>= 1; c0 >>= 1
+                z1 = br.get_rice(_rice_k(s1, c1))
+                s1 += z1; c1 += 1
+                if c1 >= 32: s1 >>= 1; c1 >>= 1
+                top0, top1 = prev2[x], prev2[x + 1]
+                left0 = _med(left0, top0, tl0) + ((z0 >> 1) ^ -(z0 & 1))
+                left1 = _med(left1, top1, tl1) + ((z1 >> 1) ^ -(z1 & 1))
+                tl0, tl1 = top0, top1
+                px[x], px[x + 1] = left0, left1
+        rows.append(px)
+        struct.pack_into(f"<{width}H", out, y * width * 2, *px)
+    return bytes(out)
+
+
+def _inverse53_1d(arr: list[int], n: int) -> None:
+    half = n >> 1
+    for i in range(half):
+        l = arr[half + (i - 1 if i > 0 else 0)]
+        arr[i] -= (l + arr[half + i] + 2) >> 2
+    for i in range(half):
+        r = arr[i + 1 if i + 1 < half else half - 1]
+        arr[half + i] += (arr[i] + r) >> 1
+    tmp = [0] * n
+    for i in range(half):
+        tmp[i * 2] = arr[i]
+        tmp[i * 2 + 1] = arr[half + i]
+    arr[:n] = tmp
+
+
+def unpack_wavelet10_frame(payload: bytes, width: int, height: int, cfa: int) -> bytes:
+    strips = (height + STRIP_HEIGHT - 1) // STRIP_HEIGHT
+    lengths = struct.unpack_from(f"<{strips}I", payload, 0)
+    pos = strips * 4
+    out = bytearray(width * height * 2)
+    diag_green = cfa in (0, 3)
+
+    def dequant(c: int, q: int) -> int:
+        if q <= 1 or c == 0:
+            return c
+        return c * q + (q >> 1) if c > 0 else c * q - (q >> 1)
+
+    for s in range(strips):
+        slen = lengths[s]
+        sdata = payload[pos:pos + slen]
+        pos += slen
+        y0 = s * STRIP_HEIGHT
+        strip_h = min(STRIP_HEIGHT, height - y0)
+        mode = sdata[0]
+        if mode == 1:
+            rb = ((width + 3) // 4) * 5
+            for r in range(strip_h):
+                raw_row = unpack10_row(sdata[4 + r * rb:4 + (r + 1) * rb], width)
+                out[(y0 + r) * width * 2:(y0 + r + 1) * width * 2] = raw_row
+            continue
+        q_green = max(1, sdata[1])
+        q_chroma = max(1, sdata[2])
+        pw, ph = width >> 1, strip_h >> 1
+        w1, h1 = pw >> 1, ph >> 1
+        w2, h2 = w1 >> 1, h1 >> 1
+        br = _BitReader(sdata[4:])
+        strip_rows = [[0] * width for _ in range(strip_h)]
+        for p in range(4):
+            is_green = (p in (1, 2)) if diag_green else (p in (0, 3))
+            q1 = q_green if is_green else q_chroma
+            q2 = max(1, q1 >> 1)
+            plane = [[0] * pw for _ in range(ph)]
+            s_acc, c_acc = 16, 4
+            for py in range(h2):
+                prev = 0
+                for px in range(w2):
+                    z = br.get_rice(_rice_k(s_acc, c_acc, 10), 13)
+                    s_acc += z; c_acc += 1
+                    if c_acc >= 32: s_acc >>= 1; c_acc >>= 1
+                    prev += (z >> 1) ^ -(z & 1)
+                    plane[py][px] = prev
+
+            def decode_band(by0: int, by1: int, bx0: int, bx1: int, q: int) -> None:
+                sa, ca = 4, 4
+                for py in range(by0, by1):
+                    for px in range(bx0, bx1):
+                        z = br.get_rice(_rice_k(sa, ca, 9), 12)
+                        sa += z; ca += 1
+                        if ca >= 32: sa >>= 1; ca >>= 1
+                        c = (z >> 1) ^ -(z & 1)
+                        plane[py][px] = dequant(c, q)
+
+            decode_band(0, h2, w2, w1, q2)
+            decode_band(h2, h1, 0, w1, q2)
+            decode_band(0, h1, w1, pw, q1)
+            decode_band(h1, ph, 0, pw, q1)
+
+            for px in range(w1):
+                col = [plane[py][px] for py in range(h1)]
+                _inverse53_1d(col, h1)
+                for py in range(h1): plane[py][px] = col[py]
+            for py in range(h1):
+                _inverse53_1d(plane[py], w1)
+            for px in range(pw):
+                col = [plane[py][px] for py in range(ph)]
+                _inverse53_1d(col, ph)
+                for py in range(ph): plane[py][px] = col[py]
+            for py in range(ph):
+                _inverse53_1d(plane[py], pw)
+
+            dy, dx = p >> 1, p & 1
+            for py in range(ph):
+                dst_row = strip_rows[py * 2 + dy]
+                src_row = plane[py]
+                for px in range(pw):
+                    v = src_row[px]
+                    dst_row[px * 2 + dx] = 0 if v < 0 else (1023 if v > 1023 else v)
+        for r in range(strip_h):
+            struct.pack_into(f"<{width}H", out, (y0 + r) * width * 2, *strip_rows[r])
+    return bytes(out)
+
+
 def to_srational(val: float, denom: int = 10000) -> bytes:
     return struct.pack("<ii", int(round(val * denom)), denom)
 
@@ -362,7 +618,14 @@ def cmd_inspect(rbraw_path: Path) -> None:
     print(f"Camera:      {header['cameraModel']} ({header['lensLabel']})")
     print(f"Sensor/Crop: {header['sensorWidth']}x{header['sensorHeight']} -> "
           f"{header['cropWidth']}x{header['cropHeight']} @ ({header['cropX']},{header['cropY']})")
-    fmt_name = {PIXEL_PACKED10: "PACKED10", PIXEL_RAW16: "RAW16", PIXEL_LOSSLESS10: "LOSSLESS10"}.get(
+    fmt_name = {
+        PIXEL_PACKED10: "PACKED10",
+        PIXEL_RAW16: "RAW16",
+        PIXEL_LOSSLESS10: "LOSSLESS10",
+        PIXEL_LOSSLESS10_2D: "LOSSLESS10_2D",
+        PIXEL_COMPAND8: "COMPAND8",
+        PIXEL_WAVELET10: "WAVELET10",
+    }.get(
         header["pixelFormat"], f"UNKNOWN({header['pixelFormat']})"
     )
     print(f"Format:      {fmt_name}, "
@@ -407,6 +670,12 @@ def cmd_unpack(src: Path, dst: Path, cfr: bool) -> None:
             payload = f.read(fh["payloadSize"])
             if header["pixelFormat"] == PIXEL_LOSSLESS10:
                 raw16 = unpack_lossless10_frame(payload, header["cropWidth"], header["cropHeight"])
+            elif header["pixelFormat"] == PIXEL_LOSSLESS10_2D:
+                raw16 = unpack_lossless10_2d_frame(payload, header["cropWidth"], header["cropHeight"])
+            elif header["pixelFormat"] == PIXEL_COMPAND8:
+                raw16 = unpack_compand8_frame(payload, header["cropWidth"], header["cropHeight"])
+            elif header["pixelFormat"] == PIXEL_WAVELET10:
+                raw16 = unpack_wavelet10_frame(payload, header["cropWidth"], header["cropHeight"], header["cfaPattern"])
             elif header["pixelFormat"] == PIXEL_PACKED10:
                 raw16 = unpack10_frame(payload, header["cropWidth"], header["cropHeight"])
             else:

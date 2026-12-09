@@ -185,7 +185,9 @@ class RawVideoFrameRenderer(
         val swap = rotation % 180 != 0
         val fullW = if (swap) frame.height else frame.width
         val fullH = if (swap) frame.width else frame.height
-        val fullRes = outputWidth > fullW / 2 || outputHeight > fullH / 2
+        val croppedFullW = (fullW * cropX).roundToInt().coerceAtLeast(1)
+        val croppedFullH = (fullH * cropY).roundToInt().coerceAtLeast(1)
+        val fullRes = outputWidth > croppedFullW / 2 || outputHeight > croppedFullH / 2
         val linearW = if (fullRes) fullW else fullW / 2
         val linearH = if (fullRes) fullH else fullH / 2
 

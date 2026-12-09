@@ -358,8 +358,8 @@ class RawVideoCameraController(
         }
     }
 
-    /** Whether [lens] advertises MIPI `ImageFormat.RAW10` at its full RAW size. */
-    fun supportsRaw10(lens: RawLens): Boolean = lens.rawSize in lens.raw10Sizes
+    /** Whether [lens] is a 10-bit sensor advertising MIPI `ImageFormat.RAW10` at its full RAW size. */
+    fun supportsRaw10(lens: RawLens): Boolean = lens.whiteLevel <= 1023 && lens.rawSize in lens.raw10Sizes
 
     /** Switches the Camera2 sensor stream between 16-bit `RAW_SENSOR` (default) and 10-bit MIPI `RAW10`. */
     fun setSensorBusFormat(format: RbrawFormat.SensorBusFormat) {

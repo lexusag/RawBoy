@@ -21,6 +21,7 @@ import app.rawboy.gl.ViewfinderRenderer
 import app.rawboy.lens.LensInfo
 import app.rawboy.lens.LensTransform
 import app.rawboy.video.capture.AudioWavRecorder
+import app.rawboy.video.capture.LiveHwVideoRecorder
 import app.rawboy.video.capture.RawVideoCameraController
 import app.rawboy.video.capture.SsdRules
 import app.rawboy.video.capture.SsdStore
@@ -257,7 +258,7 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
         }
 
         val initialLens = camera.activeLens
-        val hwCaps = runCatching { app.rawboy.video.capture.LiveHwVideoRecorder.queryHardwareEncoders() }.getOrNull()
+        val hwCaps = runCatching { LiveHwVideoRecorder.queryHardwareEncoders() }.getOrNull()
         _ui.update {
             it.copy(
                 lenses = camera.lenses,
