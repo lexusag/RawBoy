@@ -806,6 +806,13 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     fun setDepthPortrait(on: Boolean) = change { it.copy(depthPortrait = on) }
 
     init {
+        // Entries left IS_PENDING by a save the process didn't finish (killed, crashed) clutter Storage cleanup; once per process.
+        if (pendingSwept.compareAndSet(false, true)) {
+            viewModelScope.launch(Dispatchers.IO) {
+                runCatching { MediaStoreOutput.deleteStalePending(app.contentResolver) }
+                    .onFailure { Log.w(TAG, "stale pending sweep", it) }
+            }
+        }
         // A lens that turns out to refuse its dual-pixel stream next to the raw stops offering it.
         viewModelScope.launch { controller.dualPixelRefused.collect { info?.let { _dualPixelAvailable.value = controller.dualPixelUsable(it) } } }
         // A stabilized copy being rendered waits while a new video records: the recording gets the GPU and encoder.
@@ -3294,6 +3301,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         private fun isoOf(r: android.hardware.camera2.CaptureResult): Float =
             (r.get(android.hardware.camera2.CaptureResult.SENSOR_SENSITIVITY) ?: 0).toFloat()
         val JPEG_NAMING = OutputNaming(folder = Edition.FOLDER, suffix = Edition.JPEG_SUFFIX)
+        private val pendingSwept = java.util.concurrent.atomic.AtomicBoolean(false)
         val RAW_NAMING = OutputNaming(folder = Edition.FOLDER + "/RAW", suffix = "")
 
         /**
