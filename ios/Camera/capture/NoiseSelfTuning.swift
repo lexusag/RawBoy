@@ -109,21 +109,18 @@ enum NoiseSelfTuning {
     private static let key = "camera.noiseScales"
 
     /**
-     * The scale the luma denoise's ISO table uses for a shot on [lensKey]. The learned scale ([learned], what
-     * `scale(...)` returns) stays what the device report shows, but it is a ratio of the colour noise to the ISO, and a
-     * phone's colour noise doesn't fall with the ISO (a clean low-ISO shot reads as "40x noisier than its ISO"), so a
-     * lens nobody fitted (everything but `fitted`) would have luma smoothed as at ISO 10000 on a 640 shot: it keeps the
-     * default and takes what the shot's own noise asks for through `lumaDenoise`.
+     * Whether a shot's luma denoise follows its own measured noise instead of the ISO table: Bayer RAW on a lens no
+     * tester's zip fitted (everything but `fitted`). The learned scale is only a ratio of the colour noise to the ISO
+     * and drives the report; a 640 shot on an iPhone 17 (learned 7.6) got luma 40 where its measured noise asks for 14.
      */
-    static func lumaScale(lensKey: String, front: Bool, model: String, proRaw: Bool, learned: Float) -> Float {
-        guard applies(model: model, proRaw: proRaw), fitted[model]?[lensKey] == nil else { return learned }
-        return defaultScale(front: front)
+    static func followsMeasuredLuma(lensKey: String, model: String, proRaw: Bool) -> Bool {
+        applies(model: model, proRaw: proRaw) && fitted[model]?[lensKey] == nil
     }
 
-    /** Luma denoise: the ISO [table] value, raised to what the measured [noise] needs at the develop's [exposure]. */
-    static func lumaDenoise(table: Float, noise: NoiseLevel, exposure: Float) -> Float {
-        guard noise.measured else { return table }
-        return max(table, AutoTone.measuredNoiseSettings(noise, exposure: exposure).0)
+    /** Luma denoise at the develop's [exposure]: the measured [noise]'s (Auto's calibration) if it is [measured], else the ISO [table] value. */
+    static func lumaDenoise(table: Float, noise: NoiseLevel, exposure: Float, measured: Bool) -> Float {
+        guard measured, noise.measured else { return table }
+        return AutoTone.measuredNoiseSettings(noise, exposure: exposure).0
     }
 
     /** The scale a shot on [lensKey] develops with. */

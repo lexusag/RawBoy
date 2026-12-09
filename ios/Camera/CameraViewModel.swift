@@ -1799,11 +1799,10 @@ final class CameraViewModel: ObservableObject {
                     let proRaw = shot.rawFormat == .proRaw
                     let noiseKey = CameraSettings.lensKey(s.front, s.lens, shot.rawFormat)
                     let noiseScale = Self.noiseIsoScale(lensKey: noiseKey, front: s.front, proRaw: proRaw)
-                    // The luma denoise's ISO table: a learned scale only where a tester's zip fitted it (see lumaScale).
+                    // Luma follows the shot's measured noise on lenses nobody fitted (see followsMeasuredLuma).
                     let model = DeviceReport.modelIdentifier
-                    let lumaScale = NoiseSelfTuning.lumaScale(lensKey: noiseKey, front: s.front, model: model, proRaw: proRaw,
-                                                              learned: noiseScale)
-                    let selfTuned = NoiseSelfTuning.applies(model: model, proRaw: proRaw)
+                    let measuredLuma = NoiseSelfTuning.followsMeasuredLuma(lensKey: noiseKey, model: model, proRaw: proRaw)
+                    let lumaScale = measuredLuma ? NoiseSelfTuning.defaultScale(front: s.front) : noiseScale
                     // The phone's auto exposure already metered the raw (ProRAW's or Bayer's BaselineExposure carries
                     // its boost): keep it, but lift it where the AE protected a highlight and took the scene down
                     // (AutoTone.phoneKey). Re-metering it to Auto's camera-raw target put ordinary rooms 1-2 EV under
@@ -1833,8 +1832,13 @@ final class CameraViewModel: ObservableObject {
                     } else {
                         autoBase = SceneRecognition.apply(a.autoBase, stats: a.stats, light: sceneLight)
                     }
-                    var params = s.develop(autoBase, hasFace: a.stats.hasFace)
                     let noise = img.measureNoise()
+                    var lumaBase = autoBase
+                    if !displaySource && measuredLuma && noise.measured {
+                        // Replaces the ISO table's luma; the look's own floor (LUT looks) still applies in develop.
+                        lumaBase.denoise = NoiseSelfTuning.lumaDenoise(table: 0, noise: noise, exposure: autoBase.exposure, measured: true)
+                    }
+                    var params = s.develop(lumaBase, hasFace: a.stats.hasFace)
                     var learned: NoiseSelfTuning.Entry?
                     if displaySource {
                         // The look alone: no LUT noise floors, no high-ISO or measured denoise on the phone's JPEG.
@@ -1848,9 +1852,8 @@ final class CameraViewModel: ObservableObject {
                         params.filmGrain *= Self.displaySourceGrain
                     } else {
                         // High ISO: more denoise than the auto develop's table, up to the coarse stage (denoise > 65).
-                        params.denoise = max(params.denoise, Self.highIsoDenoise(a.stats.iso * lumaScale))
-                        if selfTuned {
-                            params.denoise = NoiseSelfTuning.lumaDenoise(table: params.denoise, noise: noise, exposure: params.exposure)
+                        if !(measuredLuma && noise.measured) {
+                            params.denoise = max(params.denoise, Self.highIsoDenoise(a.stats.iso * lumaScale))
                         }
                         params.colorDenoise = max(Self.measuredColorDenoise(noise, exposure: params.exposure, denoise: params.denoise) ?? params.denoise,
                                                   params.colorDenoise ?? 0)
