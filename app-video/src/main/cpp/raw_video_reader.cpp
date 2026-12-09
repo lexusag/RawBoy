@@ -196,10 +196,16 @@ bool RawVideoReader::readFrameUnpacked(uint32_t index, uint16_t* outRaw16, Decod
     }
 
     const uint32_t maxBytes = maxPayloadBytes(header_.cropWidth, header_.cropHeight, header_.pixelFormat);
-    if (header_.pixelFormat == PIXEL_LOSSLESS10) {
+    if (header_.pixelFormat == PIXEL_WAVELET10) {
+        const uint32_t tableBytes = waveletStripCount(header_.cropHeight) * static_cast<uint32_t>(sizeof(uint32_t));
+        if (outMeta.header.payloadSize < tableBytes || outMeta.header.payloadSize > maxBytes) {
+            lastError_ = "Invalid wavelet payload size";
+            return false;
+        }
+    } else if (isVariablePayloadFormat(header_.pixelFormat)) {
         const uint32_t tableBytes = header_.cropHeight * static_cast<uint32_t>(sizeof(uint32_t));
         if (outMeta.header.payloadSize < tableBytes || outMeta.header.payloadSize > maxBytes) {
-            lastError_ = "Invalid lossless payload size";
+            lastError_ = "Invalid compressed payload size";
             return false;
         }
     } else if (outMeta.header.payloadSize != maxBytes) {
@@ -233,7 +239,31 @@ bool RawVideoReader::readFrameUnpacked(uint32_t index, uint16_t* outRaw16, Decod
 
     const uint32_t w = header_.cropWidth;
     const uint32_t h = header_.cropHeight;
-    if (header_.pixelFormat == PIXEL_LOSSLESS10) {
+    if (header_.pixelFormat == PIXEL_WAVELET10) {
+        const uint32_t strips = waveletStripCount(h);
+        const uint32_t tableBytes = strips * static_cast<uint32_t>(sizeof(uint32_t));
+        uint32_t pos = tableBytes;
+        for (uint32_t s = 0; s < strips; ++s) {
+            uint32_t stripLen = 0;
+            std::memcpy(&stripLen, packedScratch_.data() + static_cast<size_t>(s) * sizeof(uint32_t), sizeof(uint32_t));
+            if (pos + stripLen > outMeta.header.payloadSize) {
+                lastError_ = "Truncated wavelet strip";
+                return false;
+            }
+            const uint32_t y0 = s * STRIP_HEIGHT;
+            const uint32_t stripH = std::min<uint32_t>(STRIP_HEIGHT, h - y0);
+            if (!decodeWavelet10Strip(packedScratch_.data() + pos, stripLen, w, stripH, header_.cfaPattern,
+                                      outRaw16 + static_cast<size_t>(y0) * w, w)) {
+                lastError_ = "Failed to decode wavelet strip";
+                return false;
+            }
+            pos += stripLen;
+        }
+        return true;
+    }
+
+    if (header_.pixelFormat == PIXEL_LOSSLESS10 || header_.pixelFormat == PIXEL_LOSSLESS10_2D ||
+        header_.pixelFormat == PIXEL_COMPAND8) {
         const uint32_t tableBytes = h * static_cast<uint32_t>(sizeof(uint32_t));
         uint32_t pos = tableBytes;
         for (uint32_t y = 0; y < h; ++y) {
@@ -241,11 +271,21 @@ bool RawVideoReader::readFrameUnpacked(uint32_t index, uint16_t* outRaw16, Decod
             std::memcpy(&desc, packedScratch_.data() + static_cast<size_t>(y) * sizeof(uint32_t), sizeof(uint32_t));
             const uint32_t rowLen = desc & 0x7FFFFFFFu;
             if (pos + rowLen > outMeta.header.payloadSize) {
-                lastError_ = "Truncated lossless row";
+                lastError_ = "Truncated compressed row";
                 return false;
             }
-            if (!decodeLossless10Row(packedScratch_.data() + pos, desc, outRaw16 + static_cast<size_t>(y) * w, w)) {
-                lastError_ = "Failed to decode lossless row";
+            bool ok = false;
+            if (header_.pixelFormat == PIXEL_LOSSLESS10) {
+                ok = decodeLossless10Row(packedScratch_.data() + pos, desc, outRaw16 + static_cast<size_t>(y) * w, w);
+            } else if (header_.pixelFormat == PIXEL_LOSSLESS10_2D) {
+                const uint16_t* prev2 = ((y % STRIP_HEIGHT) >= 2u) ? (outRaw16 + static_cast<size_t>(y - 2u) * w) : nullptr;
+                ok = decodeLossless102dRow(packedScratch_.data() + pos, desc, prev2,
+                                           outRaw16 + static_cast<size_t>(y) * w, w);
+            } else {
+                ok = decodeCompand8Row(packedScratch_.data() + pos, desc, outRaw16 + static_cast<size_t>(y) * w, w);
+            }
+            if (!ok) {
+                lastError_ = "Failed to decode compressed row";
                 return false;
             }
             pos += rowLen;

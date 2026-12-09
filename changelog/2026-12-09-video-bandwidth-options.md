@@ -1,0 +1,5 @@
+**RawBoy Video: bandwidth codecs, live hardware Apple Log, RAW10 bus, and Restore defaults (Android, Web, 2026-12-09)**
+
+- Added optional bandwidth-saving recording codecs in the Format tray while keeping **L10 Lossless** (`4K 16:9`, `24p`, `RAW16` bus) as the default: **L10+ 2D** (bit-exact 2D MED + adaptive Golomb-Rice, ~105 MB/s at 4K 24p), **C8 Compand** (visually lossless shot-noise-matched 10→8-bit companded RAW, ~68 MB/s), **W10 Wavelet** (2-level 5/3 integer wavelet RAW with ISO-aware quantization, ~57 MB/s), and live hardware **Log HEVC** / **Log AV1** (direct RAW → GPU Apple Log Rec.2020 → hardware 10-bit `MediaCodec` MP4 with `Std 100M` / `High 180M` / `Intra 200M` presets into `Movies/RawBoy Video`).
+- Added **3K 16:9** (`3072×1728`) framing crop, optional **RAW10 Bus** (`ImageFormat.RAW10`, 37.5% less sensor-to-CPU memory traffic on lenses that advertise it), hardware encoder detection in Diagnostics / Probe, and matching `.rbraw` web decoders (`web/src/video/rbraw.ts`).
+- Added a one-tap **Restore defaults** button in the Format tray and plain-English explanations of every bandwidth option in the `?` help sheet.

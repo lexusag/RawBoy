@@ -7,12 +7,16 @@
 export const PIXEL_PACKED10 = 1;
 export const PIXEL_RAW16 = 2;
 export const PIXEL_LOSSLESS10 = 3;
+export const PIXEL_LOSSLESS10_2D = 4;
+export const PIXEL_COMPAND8 = 5;
+export const PIXEL_WAVELET10 = 6;
 
 const FILE_HEADER_SIZE = 4096;
 const FRAME_HEADER_SIZE = 128;
 const FRAME_ALIGN = 4096;
 const INDEX_ENTRY_SIZE = 24;
 const ROW_FLAG_RAW_PACKED10 = 0x80000000;
+const STRIP_HEIGHT = 16;
 const FLAG_HAS_SHADING = 1 << 2;
 
 /** The take's header (offset 0, 4096 bytes). Matrices are row-major. */
@@ -145,9 +149,17 @@ export function parseFrameMeta(v: DataView, at = 0): RbrawFrameMeta {
 /** Bytes of one PACKED10 row (4 pixels in 5 bytes). */
 export const packedRowBytes = (width: number) => ((width + 3) >> 2) * 5;
 
+const waveletStripCount = (height: number) => Math.ceil(height / STRIP_HEIGHT);
+const isVariableFormat = (fmt: number) =>
+  fmt === PIXEL_LOSSLESS10 || fmt === PIXEL_LOSSLESS10_2D || fmt === PIXEL_COMPAND8 || fmt === PIXEL_WAVELET10;
+
 /** Largest payload a frame can have (exact for PACKED10 / RAW16). */
 export function maxPayloadBytes(width: number, height: number, pixelFormat: number): number {
-  if (pixelFormat === PIXEL_LOSSLESS10) return height * 4 + packedRowBytes(width) * height;
+  if (pixelFormat === PIXEL_LOSSLESS10 || pixelFormat === PIXEL_LOSSLESS10_2D) {
+    return height * 4 + packedRowBytes(width) * height;
+  }
+  if (pixelFormat === PIXEL_COMPAND8) return height * 4 + width * height;
+  if (pixelFormat === PIXEL_WAVELET10) return waveletStripCount(height) * 8 + packedRowBytes(width) * height;
   if (pixelFormat === PIXEL_PACKED10) return packedRowBytes(width) * height;
   return width * 2 * height;
 }
@@ -234,8 +246,299 @@ export function decodeLossless10Row(src: Uint8Array, at: number, desc: number, d
   return true;
 }
 
+function expand8To10(c: number): number {
+  if (c < 80) return c;
+  if (c < 128) return 80 + ((c - 80) << 1);
+  if (c < 192) return 176 + ((c - 128) << 2) + 2;
+  if (c < 246) return 432 + ((c - 192) << 3) + 4;
+  return 864 + ((c - 246) << 4) + 8;
+}
+
+export function decodeCompand8Row(src: Uint8Array, at: number, desc: number, dst: Uint16Array, dstAt: number, width: number): boolean {
+  const len = desc & 0x7fffffff;
+  if ((desc & ROW_FLAG_RAW_PACKED10) !== 0) {
+    if (len !== width) return false;
+    for (let x = 0; x < width; x++) dst[dstAt + x] = expand8To10(src[at + x]);
+    return true;
+  }
+  if (width < 4 || len < 2) return false;
+  const end = at + len;
+  let prev0 = src[at];
+  let prev1 = src[at + 1];
+  dst[dstAt] = expand8To10(prev0);
+  dst[dstAt + 1] = expand8To10(prev1);
+  let p = at + 2;
+  let x = 2;
+  while (x < width) {
+    if (p >= end) return false;
+    const hdr = src[p++];
+    const b0 = hdr & 0x0f;
+    const b1 = hdr >> 4;
+    if (b0 > 9 || b1 > 9) return false;
+    const pairs = Math.min(16, (width - x) >> 1);
+    const bytes0 = (pairs * b0 + 7) >> 3;
+    const bytes1 = (pairs * b1 + 7) >> 3;
+    if (p + bytes0 + bytes1 > end) return false;
+    unpackBlockBits(src, p, pairs, b0, u0);
+    p += bytes0;
+    unpackBlockBits(src, p, pairs, b1, u1);
+    p += bytes1;
+    for (let i = 0; i < pairs; i++) {
+      const z0 = u0[i], z1 = u1[i];
+      prev0 += (z0 >>> 1) ^ -(z0 & 1);
+      prev1 += (z1 >>> 1) ^ -(z1 & 1);
+      dst[dstAt + x] = expand8To10(Math.max(0, Math.min(255, prev0)));
+      dst[dstAt + x + 1] = expand8To10(Math.max(0, Math.min(255, prev1)));
+      x += 2;
+    }
+  }
+  return true;
+}
+
+class BitReader {
+  private pos: number;
+  private end: number;
+  private acc = 0;
+  private nbits = 0;
+  eof = false;
+
+  constructor(private readonly src: Uint8Array, start: number, len: number) {
+    this.pos = start;
+    this.end = start + len;
+  }
+
+  private refill(need: number) {
+    while (this.nbits < need && this.pos < this.end) {
+      this.acc += this.src[this.pos++] * (2 ** this.nbits);
+      this.nbits += 8;
+    }
+  }
+
+  getBits(bits: number): number {
+    if (bits === 0) return 0;
+    this.refill(bits);
+    if (this.nbits < bits) {
+      this.eof = true;
+      return 0;
+    }
+    const mask = 2 ** bits;
+    const v = this.acc % mask;
+    this.acc = Math.floor(this.acc / mask);
+    this.nbits -= bits;
+    return v;
+  }
+
+  getRice(k: number, escBits = 11): number {
+    let q = 0;
+    while (q < 16) {
+      if (this.nbits === 0) {
+        this.refill(8);
+        if (this.nbits === 0) {
+          this.eof = true;
+          return 0;
+        }
+      }
+      const bit = this.acc % 2;
+      this.acc = Math.floor(this.acc / 2);
+      this.nbits -= 1;
+      if (bit !== 0) return (q << k) | this.getBits(k);
+      q++;
+    }
+    if (this.getBits(1) === 0) {
+      this.eof = true;
+      return 0;
+    }
+    return this.getBits(escBits);
+  }
+}
+
+function riceK(sum: number, cnt: number, maxK = 9): number {
+  let kv = 0;
+  while ((cnt << kv) < sum && kv < maxK) kv++;
+  return kv;
+}
+
+function medPredict(a: number, b: number, c: number): number {
+  const mn = a < b ? a : b;
+  const mx = a > b ? a : b;
+  if (c >= mx) return mn;
+  if (c <= mn) return mx;
+  return a + b - c;
+}
+
+export function decodeLossless102dRow(
+  src: Uint8Array,
+  at: number,
+  desc: number,
+  dst: Uint16Array,
+  dstAt: number,
+  prev2At: number,
+  width: number,
+): boolean {
+  const len = desc & 0x7fffffff;
+  if ((desc & ROW_FLAG_RAW_PACKED10) !== 0) {
+    if (len !== packedRowBytes(width)) return false;
+    unpack10Row(src, at, dst, dstAt, width);
+    return true;
+  }
+  if (width < 4 || len < 3) return false;
+  const br = new BitReader(src, at, len);
+  let sum0 = 16, cnt0 = 4, sum1 = 16, cnt1 = 4;
+  let left0 = br.getBits(10);
+  let left1 = br.getBits(10);
+  if (br.eof) return false;
+  dst[dstAt] = left0;
+  dst[dstAt + 1] = left1;
+  if (prev2At < 0) {
+    for (let x = 2; x < width; x += 2) {
+      const z0 = br.getRice(riceK(sum0, cnt0));
+      sum0 += z0; cnt0++; if (cnt0 >= 32) { sum0 >>= 1; cnt0 >>= 1; }
+      const z1 = br.getRice(riceK(sum1, cnt1));
+      sum1 += z1; cnt1++; if (cnt1 >= 32) { sum1 >>= 1; cnt1 >>= 1; }
+      if (br.eof) return false;
+      left0 += (z0 >>> 1) ^ -(z0 & 1);
+      left1 += (z1 >>> 1) ^ -(z1 & 1);
+      dst[dstAt + x] = left0;
+      dst[dstAt + x + 1] = left1;
+    }
+  } else {
+    let tl0 = dst[prev2At];
+    let tl1 = dst[prev2At + 1];
+    for (let x = 2; x < width; x += 2) {
+      const z0 = br.getRice(riceK(sum0, cnt0));
+      sum0 += z0; cnt0++; if (cnt0 >= 32) { sum0 >>= 1; cnt0 >>= 1; }
+      const z1 = br.getRice(riceK(sum1, cnt1));
+      sum1 += z1; cnt1++; if (cnt1 >= 32) { sum1 >>= 1; cnt1 >>= 1; }
+      if (br.eof) return false;
+      const top0 = dst[prev2At + x];
+      const top1 = dst[prev2At + x + 1];
+      left0 = medPredict(left0, top0, tl0) + ((z0 >>> 1) ^ -(z0 & 1));
+      left1 = medPredict(left1, top1, tl1) + ((z1 >>> 1) ^ -(z1 & 1));
+      tl0 = top0;
+      tl1 = top1;
+      dst[dstAt + x] = left0;
+      dst[dstAt + x + 1] = left1;
+    }
+  }
+  return true;
+}
+
+function inverse53_1d(x: Int32Array, off: number, tmp: Int32Array, n: number) {
+  const half = n >> 1;
+  for (let i = 0; i < half; i++) {
+    const l = x[off + half + (i > 0 ? i - 1 : 0)];
+    x[off + i] -= (l + x[off + half + i] + 2) >> 2;
+  }
+  for (let i = 0; i < half; i++) {
+    const r = x[off + (i + 1 < half ? i + 1 : half - 1)];
+    x[off + half + i] += (x[off + i] + r) >> 1;
+  }
+  for (let i = 0; i < half; i++) {
+    tmp[i * 2] = x[off + i];
+    tmp[i * 2 + 1] = x[off + half + i];
+  }
+  for (let i = 0; i < n; i++) x[off + i] = tmp[i];
+}
+
+function decodeWavelet10Strip(
+  src: Uint8Array,
+  at: number,
+  srcLen: number,
+  width: number,
+  stripH: number,
+  cfa: number,
+  dst: Uint16Array,
+  dstRowStart: number,
+): boolean {
+  if (srcLen < 4) return false;
+  const mode = src[at];
+  if (mode === 1) {
+    const rb = packedRowBytes(width);
+    if (srcLen !== 4 + rb * stripH) return false;
+    for (let r = 0; r < stripH; r++) unpack10Row(src, at + 4 + r * rb, dst, (dstRowStart + r) * width, width);
+    return true;
+  }
+  if (mode !== 0 || stripH < 8 || (stripH & 3) !== 0 || (width & 7) !== 0) return false;
+  const qGreen = Math.max(1, src[at + 1]);
+  const qChroma = Math.max(1, src[at + 2]);
+  const pw = width >> 1, ph = stripH >> 1;
+  const w1 = pw >> 1, h1 = ph >> 1;
+  const w2 = w1 >> 1, h2 = h1 >> 1;
+  const plane = new Int32Array(pw * ph);
+  const tmp = new Int32Array(Math.max(pw, ph));
+  const col = new Int32Array(ph);
+  const br = new BitReader(src, at + 4, srcLen - 4);
+  const diagGreen = cfa === 0 || cfa === 3;
+
+  const dequant = (c: number, q: number) => (q <= 1 || c === 0 ? c : c > 0 ? c * q + (q >> 1) : c * q - (q >> 1));
+
+  for (let p = 0; p < 4; p++) {
+    const isGreen = diagGreen ? (p === 1 || p === 2) : (p === 0 || p === 3);
+    const q1 = isGreen ? qGreen : qChroma;
+    const q2 = Math.max(1, q1 >> 1);
+    {
+      let sum = 16, cnt = 4;
+      for (let py = 0; py < h2; py++) {
+        let prev = 0;
+        for (let px = 0; px < w2; px++) {
+          const z = br.getRice(riceK(sum, cnt, 10), 13);
+          sum += z; cnt++; if (cnt >= 32) { sum >>= 1; cnt >>= 1; }
+          if (br.eof) return false;
+          prev += (z >>> 1) ^ -(z & 1);
+          plane[py * pw + px] = prev;
+        }
+      }
+    }
+    const decodeBand = (y0: number, y1: number, x0: number, x1: number, q: number): boolean => {
+      let sum = 4, cnt = 4;
+      for (let py = y0; py < y1; py++) {
+        for (let px = x0; px < x1; px++) {
+          const z = br.getRice(riceK(sum, cnt, 9), 12);
+          sum += z; cnt++; if (cnt >= 32) { sum >>= 1; cnt >>= 1; }
+          if (br.eof) return false;
+          const c = (z >>> 1) ^ -(z & 1);
+          plane[py * pw + px] = dequant(c, q);
+        }
+      }
+      return true;
+    };
+    if (!decodeBand(0, h2, w2, w1, q2)) return false;
+    if (!decodeBand(h2, h1, 0, w1, q2)) return false;
+    if (!decodeBand(0, h1, w1, pw, q1)) return false;
+    if (!decodeBand(h1, ph, 0, pw, q1)) return false;
+
+    for (let px = 0; px < w1; px++) {
+      for (let py = 0; py < h1; py++) col[py] = plane[py * pw + px];
+      inverse53_1d(col, 0, tmp, h1);
+      for (let py = 0; py < h1; py++) plane[py * pw + px] = col[py];
+    }
+    for (let py = 0; py < h1; py++) inverse53_1d(plane, py * pw, tmp, w1);
+
+    for (let px = 0; px < pw; px++) {
+      for (let py = 0; py < ph; py++) col[py] = plane[py * pw + px];
+      inverse53_1d(col, 0, tmp, ph);
+      for (let py = 0; py < ph; py++) plane[py * pw + px] = col[py];
+    }
+    for (let py = 0; py < ph; py++) inverse53_1d(plane, py * pw, tmp, pw);
+
+    const dy = p >> 1, dx = p & 1;
+    for (let py = 0; py < ph; py++) {
+      const rowOff = (dstRowStart + py * 2 + dy) * width;
+      for (let px = 0; px < pw; px++) {
+        const v = plane[py * pw + px];
+        dst[rowOff + px * 2 + dx] = v < 0 ? 0 : v > 1023 ? 1023 : v;
+      }
+    }
+  }
+  return true;
+}
+
 /** Turns a frame's payload into width × height samples. */
-export function decodePayload(payload: Uint8Array, h: Pick<RbrawHeader, 'width' | 'height' | 'pixelFormat'>, out: Uint16Array) {
+export function decodePayload(
+  payload: Uint8Array,
+  h: Pick<RbrawHeader, 'width' | 'height' | 'pixelFormat'> & { cfa?: number },
+  out: Uint16Array,
+) {
   const { width: w, height: rows } = h;
   if (h.pixelFormat === PIXEL_RAW16) {
     const v = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
@@ -247,14 +550,41 @@ export function decodePayload(payload: Uint8Array, h: Pick<RbrawHeader, 'width' 
     for (let y = 0; y < rows; y++) unpack10Row(payload, y * rb, out, y * w, w);
     return;
   }
-  if (h.pixelFormat !== PIXEL_LOSSLESS10) throw new Error(`Unknown pixel format ${h.pixelFormat}.`);
+  if (h.pixelFormat === PIXEL_WAVELET10) {
+    const strips = waveletStripCount(rows);
+    const table = new DataView(payload.buffer, payload.byteOffset, strips * 4);
+    let pos = strips * 4;
+    for (let s = 0; s < strips; s++) {
+      const len = table.getUint32(s * 4, true);
+      if (pos + len > payload.byteLength) throw new Error('Damaged frame (truncated wavelet strip).');
+      const y0 = s * STRIP_HEIGHT;
+      const stripH = Math.min(STRIP_HEIGHT, rows - y0);
+      if (!decodeWavelet10Strip(payload, pos, len, w, stripH, h.cfa ?? 0, out, y0)) {
+        throw new Error('Damaged frame (bad wavelet strip).');
+      }
+      pos += len;
+    }
+    return;
+  }
+  if (h.pixelFormat !== PIXEL_LOSSLESS10 && h.pixelFormat !== PIXEL_LOSSLESS10_2D && h.pixelFormat !== PIXEL_COMPAND8) {
+    throw new Error(`Unknown pixel format ${h.pixelFormat}.`);
+  }
   const table = new DataView(payload.buffer, payload.byteOffset, rows * 4);
   let pos = rows * 4;
   for (let y = 0; y < rows; y++) {
     const desc = table.getUint32(y * 4, true);
     const len = desc & 0x7fffffff;
     if (pos + len > payload.byteLength) throw new Error('Damaged frame (truncated row).');
-    if (!decodeLossless10Row(payload, pos, desc, out, y * w, w)) throw new Error('Damaged frame (bad row).');
+    let ok = false;
+    if (h.pixelFormat === PIXEL_LOSSLESS10) {
+      ok = decodeLossless10Row(payload, pos, desc, out, y * w, w);
+    } else if (h.pixelFormat === PIXEL_LOSSLESS10_2D) {
+      const prev2At = (y % STRIP_HEIGHT) >= 2 ? (y - 2) * w : -1;
+      ok = decodeLossless102dRow(payload, pos, desc, out, y * w, prev2At, w);
+    } else {
+      ok = decodeCompand8Row(payload, pos, desc, out, y * w, w);
+    }
+    if (!ok) throw new Error('Damaged frame (bad row).');
     pos += len;
   }
 }
@@ -357,7 +687,8 @@ export class RbrawFile {
     const payloadSize = v.getUint32(84, true);
     const shadingBytes = v.getUint32(88, true);
     const max = maxPayloadBytes(h.width, h.height, h.pixelFormat);
-    if (h.pixelFormat === PIXEL_LOSSLESS10 ? payloadSize < h.height * 4 || payloadSize > max : payloadSize !== max) {
+    const minTable = h.pixelFormat === PIXEL_WAVELET10 ? waveletStripCount(h.height) * 4 : h.height * 4;
+    if (isVariableFormat(h.pixelFormat) ? payloadSize < minTable || payloadSize > max : payloadSize !== max) {
       throw new Error('Damaged frame (payload size).');
     }
     const body = new Uint8Array(await this.read(e.offset + FRAME_HEADER_SIZE, shadingBytes + payloadSize));

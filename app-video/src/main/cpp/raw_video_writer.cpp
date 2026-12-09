@@ -42,11 +42,21 @@ RawVideoWriter::RawVideoWriter(int fd, const RbrawFileHeader& header, uint32_t r
     currentOffset_ = FILE_HEADER_SIZE;
     bytesWritten_.store(FILE_HEADER_SIZE, std::memory_order_relaxed);
 
-    // Preallocate off-heap ring buffer slots. For LOSSLESS10, preallocate ~60% of worst-case so a
-    // 60+ frame (~2.5 s) ring fits comfortably in ~350 MB RAM (grows only if a noisy frame needs more).
-    const size_t initialSlotBytes = (header_.pixelFormat == PIXEL_LOSSLESS10)
-        ? std::min<size_t>(maxPayloadSize_, (static_cast<size_t>(maxPayloadSize_) * 62u) / 100u + 256u * 1024u)
-        : static_cast<size_t>(maxPayloadSize_);
+    // Preallocate off-heap ring buffer slots. For variable compressed formats, preallocate a realistic
+    // fraction of worst-case so a deep ring fits comfortably in RAM (grows only if a noisy frame needs more).
+    const size_t initialSlotBytes = [&]() -> size_t {
+        switch (header_.pixelFormat) {
+            case PIXEL_LOSSLESS10:
+            case PIXEL_LOSSLESS10_2D:
+                return std::min<size_t>(maxPayloadSize_, (static_cast<size_t>(maxPayloadSize_) * 62u) / 100u + 256u * 1024u);
+            case PIXEL_COMPAND8:
+                return std::min<size_t>(maxPayloadSize_, (static_cast<size_t>(maxPayloadSize_) * 45u) / 100u + 256u * 1024u);
+            case PIXEL_WAVELET10:
+                return std::min<size_t>(maxPayloadSize_, (static_cast<size_t>(maxPayloadSize_) * 35u) / 100u + 256u * 1024u);
+            default:
+                return static_cast<size_t>(maxPayloadSize_);
+        }
+    }();
     pool_.reserve(ringCapacity_);
     for (uint32_t i = 0; i < ringCapacity_; ++i) {
         auto slot = std::make_unique<Slot>();
@@ -55,9 +65,14 @@ RawVideoWriter::RawVideoWriter(int fd, const RbrawFileHeader& header, uint32_t r
         pool_.push_back(std::move(slot));
     }
 
-    if (header_.pixelFormat == PIXEL_LOSSLESS10) {
-        const uint32_t rowCap = packedRowBytes(header_.cropWidth, PIXEL_PACKED10);
-        losslessRowScratch_.resize(static_cast<size_t>(header_.cropHeight) * rowCap);
+    if (header_.pixelFormat == PIXEL_WAVELET10) {
+        const uint32_t strips = waveletStripCount(header_.cropHeight);
+        scratchUnitBytes_ = 4u + packedRowBytes(header_.cropWidth, PIXEL_PACKED10) * STRIP_HEIGHT;
+        losslessRowScratch_.resize(static_cast<size_t>(strips) * scratchUnitBytes_);
+        losslessRowDesc_.resize(strips);
+    } else if (isVariablePayloadFormat(header_.pixelFormat)) {
+        scratchUnitBytes_ = packedRowBytes(header_.cropWidth, header_.pixelFormat);
+        losslessRowScratch_.resize(static_cast<size_t>(header_.cropHeight) * scratchUnitBytes_);
         losslessRowDesc_.resize(header_.cropHeight);
     }
 
@@ -80,29 +95,88 @@ RawVideoWriter::~RawVideoWriter() {
     }
 }
 
-void RawVideoWriter::encodeStripe(const uint8_t* rawPlane, uint32_t rowStrideBytes, uint8_t* dstPayload, uint32_t y0,
-                                  uint32_t y1) {
-    const uint32_t dstRowBytes = packedRowBytes(header_.cropWidth, header_.pixelFormat);
-    if (header_.pixelFormat == PIXEL_LOSSLESS10) {
+void RawVideoWriter::encodeStripe(const uint8_t* rawPlane, uint32_t rowStrideBytes, bool isMipiRaw10, uint32_t iso,
+                                  uint8_t* dstPayload, uint32_t y0, uint32_t y1) {
+    if (y0 >= y1) return;
+    const uint32_t w = header_.cropWidth;
+    const uint32_t dstRowBytes = packedRowBytes(w, header_.pixelFormat);
+
+    // Helper: returns a pointer to row `y` (0..cropHeight-1) as 16-bit samples, unpacking MIPI RAW10 into `buf` if needed.
+    auto getRow16 = [&](uint32_t y, std::vector<uint16_t>& buf) -> const uint16_t* {
+        const uint8_t* rawRow = rawPlane + static_cast<size_t>(header_.cropY + y) * rowStrideBytes;
+        if (!isMipiRaw10) {
+            return reinterpret_cast<const uint16_t*>(rawRow + static_cast<size_t>(header_.cropX) * 2u);
+        }
+        if (buf.size() < w) buf.resize(w);
+        unpackMipiRaw10Row(rawRow, buf.data(), header_.cropX, w);
+        return buf.data();
+    };
+
+    if (header_.pixelFormat == PIXEL_WAVELET10) {
+        // y0 and y1 are aligned to STRIP_HEIGHT (except possibly y1 == cropHeight).
+        std::vector<uint16_t> raw10Strip;
+        if (isMipiRaw10) raw10Strip.resize(static_cast<size_t>(STRIP_HEIGHT) * w);
+        const uint16_t* rowPtrs[STRIP_HEIGHT];
+        for (uint32_t y = y0; y < y1; y += STRIP_HEIGHT) {
+            const uint32_t stripIdx = y / STRIP_HEIGHT;
+            const uint32_t stripH = std::min<uint32_t>(STRIP_HEIGHT, y1 - y);
+            for (uint32_t r = 0; r < stripH; ++r) {
+                const uint8_t* rawRow = rawPlane + static_cast<size_t>(header_.cropY + y + r) * rowStrideBytes;
+                if (!isMipiRaw10) {
+                    rowPtrs[r] = reinterpret_cast<const uint16_t*>(rawRow + static_cast<size_t>(header_.cropX) * 2u);
+                } else {
+                    uint16_t* dst16 = raw10Strip.data() + static_cast<size_t>(r) * w;
+                    unpackMipiRaw10Row(rawRow, dst16, header_.cropX, w);
+                    rowPtrs[r] = dst16;
+                }
+            }
+            uint8_t* dstStrip = losslessRowScratch_.data() + static_cast<size_t>(stripIdx) * scratchUnitBytes_;
+            losslessRowDesc_[stripIdx] = encodeWavelet10Strip(rowPtrs, w, stripH, header_.cfaPattern, iso, dstStrip,
+                                                              scratchUnitBytes_);
+        }
+    } else if (header_.pixelFormat == PIXEL_LOSSLESS10_2D) {
+        std::vector<uint16_t> ring[3];
+        if (isMipiRaw10) {
+            ring[0].resize(w);
+            ring[1].resize(w);
+            ring[2].resize(w);
+        }
+        const uint16_t* prevRows[2] = {nullptr, nullptr};
         for (uint32_t y = y0; y < y1; ++y) {
-            const uint8_t* srcRow = rawPlane + static_cast<size_t>(header_.cropY + y) * rowStrideBytes +
-                                    static_cast<size_t>(header_.cropX) * 2u;
-            uint8_t* dstRow = losslessRowScratch_.data() + static_cast<size_t>(y) * dstRowBytes;
-            losslessRowDesc_[y] = encodeLossless10Row(reinterpret_cast<const uint16_t*>(srcRow), dstRow, header_.cropWidth);
+            const uint32_t inStrip = y % STRIP_HEIGHT;
+            const uint16_t* cur = getRow16(y, ring[y % 3u]);
+            const uint16_t* prev2 = (inStrip >= 2u) ? prevRows[y & 1u] : nullptr;
+            uint8_t* dstRow = losslessRowScratch_.data() + static_cast<size_t>(y) * scratchUnitBytes_;
+            losslessRowDesc_[y] = encodeLossless102dRow(cur, prev2, dstRow, w);
+            prevRows[y & 1u] = cur;
+        }
+    } else if (header_.pixelFormat == PIXEL_COMPAND8) {
+        std::vector<uint16_t> tmp;
+        for (uint32_t y = y0; y < y1; ++y) {
+            const uint16_t* cur = getRow16(y, tmp);
+            uint8_t* dstRow = losslessRowScratch_.data() + static_cast<size_t>(y) * scratchUnitBytes_;
+            losslessRowDesc_[y] = encodeCompand8Row(cur, dstRow, w);
+        }
+    } else if (header_.pixelFormat == PIXEL_LOSSLESS10) {
+        std::vector<uint16_t> tmp;
+        for (uint32_t y = y0; y < y1; ++y) {
+            const uint16_t* cur = getRow16(y, tmp);
+            uint8_t* dstRow = losslessRowScratch_.data() + static_cast<size_t>(y) * scratchUnitBytes_;
+            losslessRowDesc_[y] = encodeLossless10Row(cur, dstRow, w);
         }
     } else if (header_.pixelFormat == PIXEL_PACKED10) {
+        std::vector<uint16_t> tmp;
         for (uint32_t y = y0; y < y1; ++y) {
-            const uint8_t* srcRow = rawPlane + static_cast<size_t>(header_.cropY + y) * rowStrideBytes +
-                                    static_cast<size_t>(header_.cropX) * 2u;
+            const uint16_t* cur = getRow16(y, tmp);
             uint8_t* dstRow = dstPayload + static_cast<size_t>(y) * dstRowBytes;
-            pack10Row(reinterpret_cast<const uint16_t*>(srcRow), dstRow, header_.cropWidth);
+            pack10Row(cur, dstRow, w);
         }
     } else {
+        std::vector<uint16_t> tmp;
         for (uint32_t y = y0; y < y1; ++y) {
-            const uint8_t* srcRow = rawPlane + static_cast<size_t>(header_.cropY + y) * rowStrideBytes +
-                                    static_cast<size_t>(header_.cropX) * 2u;
+            const uint16_t* cur = getRow16(y, tmp);
             uint8_t* dstRow = dstPayload + static_cast<size_t>(y) * dstRowBytes;
-            std::memcpy(dstRow, srcRow, dstRowBytes);
+            std::memcpy(dstRow, cur, dstRowBytes);
         }
     }
 }
@@ -120,9 +194,12 @@ void RawVideoWriter::packWorkerLoop(uint32_t workerIdx) {
         }
 
         const uint32_t h = header_.cropHeight;
-        const uint32_t y0 = (h * workerIdx) / packThreads_;
-        const uint32_t y1 = (h * (workerIdx + 1)) / packThreads_;
-        encodeStripe(job.rawPlane, job.rowStrideBytes, job.dstPayload, y0, y1);
+        const uint32_t totalStrips = waveletStripCount(h);
+        const uint32_t s0 = (totalStrips * workerIdx) / packThreads_;
+        const uint32_t s1 = (totalStrips * (workerIdx + 1)) / packThreads_;
+        const uint32_t y0 = std::min(h, s0 * STRIP_HEIGHT);
+        const uint32_t y1 = std::min(h, s1 * STRIP_HEIGHT);
+        encodeStripe(job.rawPlane, job.rowStrideBytes, job.isMipiRaw10, job.iso, job.dstPayload, y0, y1);
 
         {
             std::lock_guard<std::mutex> lk(packMu_);
@@ -133,54 +210,60 @@ void RawVideoWriter::packWorkerLoop(uint32_t workerIdx) {
     }
 }
 
-uint32_t RawVideoWriter::packBands(const uint8_t* rawPlane, uint32_t rowStrideBytes, std::vector<uint8_t>& dstVec) {
+uint32_t RawVideoWriter::packBands(const uint8_t* rawPlane, uint32_t rowStrideBytes, bool isMipiRaw10, uint32_t iso,
+                                   std::vector<uint8_t>& dstVec) {
     const uint32_t h = header_.cropHeight;
-    if (header_.pixelFormat != PIXEL_LOSSLESS10 && dstVec.size() < maxPayloadSize_) {
+    const bool variable = isVariablePayloadFormat(header_.pixelFormat);
+    if (!variable && dstVec.size() < maxPayloadSize_) {
         dstVec.resize(maxPayloadSize_);
     }
 
-    if (packThreads_ <= 1 || h < 64) {
-        encodeStripe(rawPlane, rowStrideBytes, dstVec.data(), 0, h);
+    const uint32_t totalStrips = waveletStripCount(h);
+    if (packThreads_ <= 1 || totalStrips < packThreads_) {
+        encodeStripe(rawPlane, rowStrideBytes, isMipiRaw10, iso, dstVec.data(), 0, h);
     } else {
         {
             std::lock_guard<std::mutex> lk(packMu_);
             packJob_.rawPlane = rawPlane;
             packJob_.rowStrideBytes = rowStrideBytes;
+            packJob_.isMipiRaw10 = isMipiRaw10;
+            packJob_.iso = iso;
             packJob_.dstPayload = dstVec.data();
             packJob_.generation++;
             packRemaining_ = packThreads_ - 1;
         }
         packStartCv_.notify_all();
 
-        // Caller runs stripe 0.
-        encodeStripe(rawPlane, rowStrideBytes, dstVec.data(), 0, h / packThreads_);
+        // Caller runs stripe 0 (aligned to STRIP_HEIGHT).
+        const uint32_t s1 = totalStrips / packThreads_;
+        encodeStripe(rawPlane, rowStrideBytes, isMipiRaw10, iso, dstVec.data(), 0, std::min(h, s1 * STRIP_HEIGHT));
 
         std::unique_lock<std::mutex> lk(packMu_);
         packDoneCv_.wait(lk, [&] { return packRemaining_ == 0; });
     }
 
-    if (header_.pixelFormat != PIXEL_LOSSLESS10) {
+    if (!variable) {
         return maxPayloadSize_;
     }
 
     // Compute exact compressed byte size first and ensure slot buffer can hold it.
-    const uint32_t tableBytes = h * static_cast<uint32_t>(sizeof(uint32_t));
+    const uint32_t unitCount = static_cast<uint32_t>(losslessRowDesc_.size());
+    const uint32_t tableBytes = unitCount * static_cast<uint32_t>(sizeof(uint32_t));
     uint32_t totalBytes = tableBytes;
-    for (uint32_t y = 0; y < h; ++y) {
-        totalBytes += (losslessRowDesc_[y] & 0x7FFFFFFFu);
+    for (uint32_t i = 0; i < unitCount; ++i) {
+        totalBytes += (losslessRowDesc_[i] & 0x7FFFFFFFu);
     }
     if (dstVec.size() < totalBytes) {
         dstVec.resize(totalBytes);
     }
 
-    // Compact row descriptors + compressed rows into one contiguous buffer for a single write().
+    // Compact descriptors + compressed rows/strips into one contiguous buffer for a single write().
     uint8_t* dstPayload = dstVec.data();
     std::memcpy(dstPayload, losslessRowDesc_.data(), tableBytes);
     uint32_t pos = tableBytes;
-    const uint32_t rowCap = packedRowBytes(header_.cropWidth, PIXEL_PACKED10);
-    for (uint32_t y = 0; y < h; ++y) {
-        const uint32_t len = losslessRowDesc_[y] & 0x7FFFFFFFu;
-        std::memcpy(dstPayload + pos, losslessRowScratch_.data() + static_cast<size_t>(y) * rowCap, len);
+    for (uint32_t i = 0; i < unitCount; ++i) {
+        const uint32_t len = losslessRowDesc_[i] & 0x7FFFFFFFu;
+        std::memcpy(dstPayload + pos, losslessRowScratch_.data() + static_cast<size_t>(i) * scratchUnitBytes_, len);
         pos += len;
     }
     return pos;
@@ -188,11 +271,22 @@ uint32_t RawVideoWriter::packBands(const uint8_t* rawPlane, uint32_t rowStrideBy
 
 bool RawVideoWriter::submitFrame(const uint8_t* rawPlane, uint32_t rawWidth, uint32_t rawHeight,
                                  uint32_t rowStrideBytes, const FrameMetadata& meta) {
+    return submitFrameInternal(rawPlane, rawWidth, rawHeight, rowStrideBytes, false, meta);
+}
+
+bool RawVideoWriter::submitFrameRaw10(const uint8_t* raw10Plane, uint32_t rawWidth, uint32_t rawHeight,
+                                      uint32_t rowStrideBytes, const FrameMetadata& meta) {
+    return submitFrameInternal(raw10Plane, rawWidth, rawHeight, rowStrideBytes, true, meta);
+}
+
+bool RawVideoWriter::submitFrameInternal(const uint8_t* rawPlane, uint32_t rawWidth, uint32_t rawHeight,
+                                         uint32_t rowStrideBytes, bool isMipiRaw10, const FrameMetadata& meta) {
     if (!open_.load(std::memory_order_acquire) || ioError_.load(std::memory_order_acquire)) {
         return false;
     }
+    const uint32_t minStride = isMipiRaw10 ? (((rawWidth + 3u) / 4u) * 5u) : (rawWidth * 2u);
     if (!rawPlane || header_.cropX + header_.cropWidth > rawWidth || header_.cropY + header_.cropHeight > rawHeight ||
-        rowStrideBytes < rawWidth * 2u) {
+        rowStrideBytes < minStride) {
         droppedFrames_.fetch_add(1, std::memory_order_relaxed);
         return false;
     }
@@ -209,7 +303,7 @@ bool RawVideoWriter::submitFrame(const uint8_t* rawPlane, uint32_t rawWidth, uin
     }
 
     const auto t0 = std::chrono::steady_clock::now();
-    const uint32_t encodedBytes = packBands(rawPlane, rowStrideBytes, slot->payload);
+    const uint32_t encodedBytes = packBands(rawPlane, rowStrideBytes, isMipiRaw10, meta.iso, slot->payload);
     const auto t1 = std::chrono::steady_clock::now();
     const double packMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
     lastPackMs_.store(packMs, std::memory_order_relaxed);

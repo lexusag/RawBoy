@@ -12,7 +12,23 @@ val VIDEO_HELP_SECTIONS: List<HelpSection> = listOf(
             HelpItem("Long-press viewfinder", "Focuses, meters, and locks AE, AF, and white balance on that spot until unlocked."),
             HelpItem("Volume buttons", "Starts and stops recording while on the Capture screen."),
             HelpItem("AE / WB Lock", "Locks auto exposure and white balance (or white balance only when shutter/ISO are manual)."),
-            HelpItem("Format pill", "Opens resolution/crop, 24p/30p frame rate, L10 lossless vs P10 packed, SSD target, OIS, and Gyro recording."),
+            HelpItem("Format pill", "Opens frame crop, recording codec, 24p/30p rate, RAW16/RAW10 sensor bus, SSD target, OIS, Gyro data, and Restore defaults."),
+        ),
+    ),
+    HelpSection(
+        title = "Bandwidth & codecs (4K 24p)",
+        items = listOf(
+            HelpItem("L10 Lossless (default)", "Bit-exact 10-bit RAW (~125 MB/s). Same quality as uncompressed RAW in half the space. Works great on internal storage and USB-3 SSDs."),
+            HelpItem("L10+ 2D", "Bit-exact 10-bit RAW using 2D prediction + Golomb-Rice (~105 MB/s). Saves another 10–20% with zero quality loss, uses a bit more CPU."),
+            HelpItem("C8 Compand", "Visually lossless RAW (~65–75 MB/s). Keeps shadows 1:1 exact and gently rounds bright highlights below sensor shot noise. Cuts file size nearly in half while staying full Bayer RAW."),
+            HelpItem("W10 Wavelet", "Cinema-style lossy wavelet RAW (~45–60 MB/s). Compresses high-frequency sensor noise (more at high ISO) so you keep true RAW white balance and grading at ~4–5× smaller sizes."),
+            HelpItem("P10 Packed", "Uncompressed 10-bit RAW (~249 MB/s). Fastest CPU path, biggest files."),
+            HelpItem("Log HEVC (HW)", "Live hardware 10-bit Apple Log MP4 (~12–25 MB/s). Demosaics raw on the GPU (no ISP sharpening) and encodes with the phone's hardware HEVC chip. Saves 10–20× space into Movies/RawBoy Video."),
+            HelpItem("Log AV1 (HW)", "Same live Apple Log pipeline using the phone's hardware AV1 encoder (e.g. Pixel 8/9/10). Tiny files, though editing in NLEs is heavier than HEVC."),
+            HelpItem("HW Bitrate (Std / High / Intra)", "Shown for Log HEVC/AV1: Std (~100 Mbps) for longest recording, High (~180 Mbps) for extra detail, Intra (~200 Mbps, every frame a keyframe) for smooth timeline scrubbing."),
+            HelpItem("3K / 2K / Scope crops", "Recording a smaller sensor crop (e.g. 3K 16:9 or 2K 2×) cuts data rate proportionally while keeping crisp native pixels."),
+            HelpItem("RAW10 Bus", "Optional sensor bus format (when supported by the lens). Cuts camera-to-CPU memory traffic by 37.5% to reduce heat; default is RAW16."),
+            HelpItem("Restore defaults", "Button in the Format tray that resets crop (4K), rate (24p), codec (L10), RAW16 bus, phone target, monitor, and exposure back to defaults."),
         ),
     ),
     HelpSection(
@@ -27,13 +43,13 @@ val VIDEO_HELP_SECTIONS: List<HelpSection> = listOf(
         title = "External SSD & Probe",
         items = listOf(
             HelpItem("USB-C SSD", "Choose a folder on an exFAT drive in Clips or Probe to stream `.rbraw` directly to the SSD."),
-            HelpItem("Probe", "Inspects camera RAW capabilities and benchmarks internal `/data` vs FUSE and external SSD sustained write speed."),
+            HelpItem("Probe", "Inspects camera RAW capabilities, hardware HEVC/AV1 encoders, and benchmarks internal `/data` vs FUSE and external SSD sustained write speed."),
         ),
     ),
     HelpSection(
         title = "Playback & export",
         items = listOf(
-            HelpItem("Clips", "Lists takes on the connected SSD and phone. Tap any take to inspect, re-grade live, or export."),
+            HelpItem("Clips", "Lists RAW takes on the connected SSD and phone. Tap any take to inspect, re-grade live, or export. Live Log HEVC/AV1 clips go straight to Movies/RawBoy Video."),
             HelpItem("Export MP4 / Raw", "Export graded 1080p/4K MP4 (with optional gyro stabilization), single-frame DNG, raw `.rbraw` + `.wav` to Downloads, or a CinemaDNG sequence."),
         ),
     ),

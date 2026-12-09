@@ -25,6 +25,7 @@ class RawVideoFrameRenderer(
     surface: Surface,
     val outputWidth: Int,
     val outputHeight: Int,
+    val tenBit: Boolean = false,
 ) : AutoCloseable {
 
     private var display: EGLDisplay = EGL14.EGL_NO_DISPLAY
@@ -37,6 +38,7 @@ class RawVideoFrameRenderer(
     private val develop: DevelopProgram
     private val copyProgram: SimplePassProgram
     private val boostProgram: SimplePassProgram
+    private val appleLogProgram: AppleLogPassProgram
     private val lutTexture: LutTexture
     private val filmTextures: FilmTextures
     private val shadingTexture: ShadingTexture
@@ -55,6 +57,7 @@ class RawVideoFrameRenderer(
             develop = DevelopProgram(forExport = false)
             copyProgram = SimplePassProgram(COPY_FRAGMENT, trilinear = true)
             boostProgram = SimplePassProgram(BOOST_FRAGMENT, trilinear = false)
+            appleLogProgram = AppleLogPassProgram()
             lutTexture = LutTexture()
             filmTextures = FilmTextures()
             shadingTexture = ShadingTexture()
@@ -164,6 +167,56 @@ class RawVideoFrameRenderer(
         }
     }
 
+    /**
+     * Direct RAW -> GPU demosaic -> Apple Log (Rec.2020) pass straight into a hardware 10-bit HEVC/AV1
+     * encoder surface. Bypasses the ISP tone curve, sharpening, and temporal denoise while cutting
+     * bandwidth 10x-20x compared to `.rbraw`.
+     */
+    fun renderLogFrame(
+        frame: RawPreviewFrame,
+        rotation: Int,
+        exposureGain: Float,
+        presentationTimeNs: Long,
+        cropX: Float = 1f,
+        cropY: Float = 1f,
+    ) {
+        check(!closed) { "RawVideoFrameRenderer already closed" }
+
+        val swap = rotation % 180 != 0
+        val fullW = if (swap) frame.height else frame.width
+        val fullH = if (swap) frame.width else frame.height
+        val fullRes = outputWidth > fullW / 2 || outputHeight > fullH / 2
+        val linearW = if (fullRes) fullW else fullW / 2
+        val linearH = if (fullRes) fullH else fullH / 2
+
+        rawLinearize.upload(frame)
+        linear.ensure(linearW, linearH, mipmapped = false)
+        linear.bindForDrawing()
+        if (fullRes) {
+            rawLinearize.drawFullRes(quad = quad, frame = frame, rotation = rotation, scale = exposureGain)
+        } else {
+            rawLinearize.draw(
+                quad = quad,
+                frame = frame,
+                rotation = rotation,
+                mirror = false,
+                zoom = 1f,
+                cropX = 1f,
+                cropY = 1f,
+                scale = exposureGain,
+            )
+        }
+
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+        GLES30.glViewport(0, 0, outputWidth, outputHeight)
+        appleLogProgram.draw(quad, linear.texture, cropX = cropX, cropY = cropY)
+
+        EGLExt.eglPresentationTimeANDROID(display, eglSurface, presentationTimeNs)
+        if (!EGL14.eglSwapBuffers(display, eglSurface)) {
+            error("eglSwapBuffers failed: 0x${EGL14.eglGetError().toString(16)}")
+        }
+    }
+
     override fun close() {
         if (closed) return
         closed = true
@@ -176,6 +229,7 @@ class RawVideoFrameRenderer(
                 develop.release()
                 copyProgram.release()
                 boostProgram.release()
+                appleLogProgram.release()
                 quad.release()
                 lutTexture.release()
                 filmTextures.release()
@@ -192,7 +246,8 @@ class RawVideoFrameRenderer(
         val version = IntArray(2)
         check(EGL14.eglInitialize(display, version, 0, version, 1)) { "eglInitialize failed" }
 
-        val config = chooseConfig(display, EncoderConfig.recordableRgba8888Attribs())
+        val config = (if (tenBit) chooseConfig(display, EncoderConfig.recordableRgba1010102Attribs()) else null)
+            ?: chooseConfig(display, EncoderConfig.recordableRgba8888Attribs())
             ?: chooseConfig(display, FALLBACK_RGBA8888_ATTRIBS)
             ?: error("No compatible GLES3 EGLConfig for encoder surface")
 
@@ -327,6 +382,23 @@ class RawVideoFrameRenderer(
         fun release() = GLES30.glDeleteProgram(id)
     }
 
+    private class AppleLogPassProgram {
+        private val id = GlUtil.createProgram(VERTEX, APPLE_LOG_FRAGMENT)
+        private val uSource = GLES30.glGetUniformLocation(id, "uSource")
+        private val uCrop = GLES30.glGetUniformLocation(id, "uCrop")
+
+        fun draw(quad: FullscreenQuad, texture: Int, cropX: Float, cropY: Float) {
+            GLES30.glUseProgram(id)
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texture)
+            GLES30.glUniform1i(uSource, 0)
+            GLES30.glUniform2f(uCrop, cropX, cropY)
+            quad.draw()
+        }
+
+        fun release() = GLES30.glDeleteProgram(id)
+    }
+
     private companion object {
         const val BASE_MAX_DIMENSION = 512
         const val GRAIN_FRAME_PERIOD = 100_000
@@ -365,6 +437,25 @@ void main() {
     vec3 c = max(texture(uSource, vUp).rgb, 0.0);
     float t = clamp((max(c.r, max(c.g, c.b)) - 0.6) / 0.4, 0.0, 1.25);
     fragColor = vec4(c * (1.0 + 6.0 * t * t), 1.0);
+}
+"""
+        // Apple Log (Apple Log Profile white paper, 2023) on scene-linear Rec.2020, y-flipped for encoder Surface.
+        const val APPLE_LOG_FRAGMENT = """#version 300 es
+precision highp float;
+uniform sampler2D uSource;
+uniform vec2 uCrop;
+in vec2 vUp;
+out vec4 fragColor;
+vec3 appleLogEncode(vec3 x) {
+    const float R0 = -0.05641088, RT = 0.01, C = 47.28711236, B = 0.00964052, G = 0.08550479, BETA = 0.69336945;
+    vec3 lo = C * (x - R0) * (x - R0);
+    vec3 hi = G * log2(max(x, RT) + B) + BETA;
+    return mix(mix(vec3(0.0), lo, step(vec3(R0), x)), hi, step(vec3(RT), x));
+}
+void main() {
+    vec2 uv = (vec2(vUp.x, 1.0 - vUp.y) - 0.5) * uCrop + 0.5;
+    vec3 lin = max(texture(uSource, uv).rgb, 0.0);
+    fragColor = vec4(clamp(appleLogEncode(lin), 0.0, 1.0), 1.0);
 }
 """
     }

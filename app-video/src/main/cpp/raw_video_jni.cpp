@@ -170,6 +170,71 @@ JNIEXPORT jboolean JNICALL Java_app_rawboy_video_raw_RawVideoNative_writerSubmit
     return ok ? JNI_TRUE : JNI_FALSE;
 }
 
+JNIEXPORT jboolean JNICALL Java_app_rawboy_video_raw_RawVideoNative_writerSubmitRaw10(
+    JNIEnv* env, jclass, jlong handle, jobject rawBuffer, jint rawWidth, jint rawHeight, jint rowStride,
+    jlongArray jMetaLongs, jintArray jMetaInts, jfloatArray jMetaFloats, jfloatArray jShading, jint shadingCols,
+    jint shadingRows) {
+    if (handle == 0 || !rawBuffer || !jMetaLongs || !jMetaInts || !jMetaFloats) return JNI_FALSE;
+    auto* writer = reinterpret_cast<rbraw::RawVideoWriter*>(handle);
+    auto* rawPtr = static_cast<const uint8_t*>(env->GetDirectBufferAddress(rawBuffer));
+    if (!rawPtr) return JNI_FALSE;
+
+    jlong longs[3];
+    jint ints[3];
+    jfloat floats[10];
+    env->GetLongArrayRegion(jMetaLongs, 0, 3, longs);
+    env->GetIntArrayRegion(jMetaInts, 0, 3, ints);
+    env->GetFloatArrayRegion(jMetaFloats, 0, 10, floats);
+
+    rbraw::FrameMetadata meta{};
+    meta.timestampNs = longs[0];
+    meta.exposureTimeNs = longs[1];
+    meta.frameDurationNs = longs[2];
+    meta.iso = static_cast<uint32_t>(ints[0]);
+    meta.postRawBoost = static_cast<uint32_t>(ints[1]);
+    meta.flags = static_cast<uint32_t>(ints[2]);
+    meta.focusDistance = floats[0];
+    for (int i = 0; i < 4; ++i) meta.blackLevel[i] = floats[1 + i];
+    for (int i = 0; i < 3; ++i) meta.asShotNeutral[i] = floats[5 + i];
+    meta.noiseProfile[0] = floats[8];
+    meta.noiseProfile[1] = floats[9];
+
+    jfloat* shadingPtr = nullptr;
+    if (jShading && shadingCols > 0 && shadingRows > 0) {
+        const jsize needed = shadingCols * shadingRows * 4;
+        if (env->GetArrayLength(jShading) >= needed) {
+            shadingPtr = env->GetFloatArrayElements(jShading, nullptr);
+            meta.shading = shadingPtr;
+            meta.shadingCols = static_cast<uint16_t>(shadingCols);
+            meta.shadingRows = static_cast<uint16_t>(shadingRows);
+        }
+    }
+
+    const bool ok = writer->submitFrameRaw10(rawPtr, static_cast<uint32_t>(rawWidth), static_cast<uint32_t>(rawHeight),
+                                             static_cast<uint32_t>(rowStride), meta);
+
+    if (shadingPtr) {
+        env->ReleaseFloatArrayElements(jShading, shadingPtr, JNI_ABORT);
+    }
+    return ok ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL Java_app_rawboy_video_raw_RawVideoNative_unpackMipiRaw10(
+    JNIEnv* env, jclass, jobject raw10Buffer, jint width, jint height, jint rowStride, jobject outRaw16Buffer) {
+    if (!raw10Buffer || !outRaw16Buffer || width <= 0 || height <= 0 || (width & 3) != 0) return JNI_FALSE;
+    auto* src = static_cast<const uint8_t*>(env->GetDirectBufferAddress(raw10Buffer));
+    auto* dst = static_cast<uint16_t*>(env->GetDirectBufferAddress(outRaw16Buffer));
+    const jlong dstCap = env->GetDirectBufferCapacity(outRaw16Buffer);
+    const jlong needed = static_cast<jlong>(width) * height * 2;
+    const uint32_t minStride = ((static_cast<uint32_t>(width) + 3u) / 4u) * 5u;
+    if (!src || !dst || dstCap < needed || static_cast<uint32_t>(rowStride) < minStride) return JNI_FALSE;
+    for (int y = 0; y < height; ++y) {
+        rbraw::unpackMipiRaw10Row(src + static_cast<size_t>(y) * rowStride, dst + static_cast<size_t>(y) * width, 0u,
+                                  static_cast<uint32_t>(width));
+    }
+    return JNI_TRUE;
+}
+
 JNIEXPORT jboolean JNICALL Java_app_rawboy_video_raw_RawVideoNative_writerStats(
     JNIEnv* env, jclass, jlong handle, jlongArray outLongs, jdoubleArray outDoubles) {
     if (handle == 0) return JNI_FALSE;

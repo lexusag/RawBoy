@@ -65,6 +65,10 @@ public:
     bool submitFrame(const uint8_t* rawPlane, uint32_t rawWidth, uint32_t rawHeight, uint32_t rowStrideBytes,
                      const FrameMetadata& meta);
 
+    // Same as `submitFrame`, but accepts Android's MIPI RAW10 plane (5 bytes per 4 pixels).
+    bool submitFrameRaw10(const uint8_t* raw10Plane, uint32_t rawWidth, uint32_t rawHeight, uint32_t rowStrideBytes,
+                          const FrameMetadata& meta);
+
     // Flushes remaining queued frames, writes the RBIX index, patches the file header (including
     // audioOffsetUs), fsyncs, and closes the file descriptor. Returns final writer stats.
     WriterStats finish(int64_t audioOffsetUs);
@@ -79,10 +83,14 @@ private:
         std::vector<uint8_t> payload;
     };
 
+    bool submitFrameInternal(const uint8_t* rawPlane, uint32_t rawWidth, uint32_t rawHeight, uint32_t rowStrideBytes,
+                             bool isMipiRaw10, const FrameMetadata& meta);
     void writerLoop();
     bool writeAll(const void* data, size_t len);
-    uint32_t packBands(const uint8_t* rawPlane, uint32_t rowStrideBytes, std::vector<uint8_t>& dstVec);
-    void encodeStripe(const uint8_t* rawPlane, uint32_t rowStrideBytes, uint8_t* dstPayload, uint32_t y0, uint32_t y1);
+    uint32_t packBands(const uint8_t* rawPlane, uint32_t rowStrideBytes, bool isMipiRaw10, uint32_t iso,
+                       std::vector<uint8_t>& dstVec);
+    void encodeStripe(const uint8_t* rawPlane, uint32_t rowStrideBytes, bool isMipiRaw10, uint32_t iso,
+                      uint8_t* dstPayload, uint32_t y0, uint32_t y1);
     void packWorkerLoop(uint32_t workerIdx);
 
     int fd_ = -1;
@@ -95,9 +103,10 @@ private:
     std::deque<Slot*> freeSlots_;
     std::deque<Slot*> readySlots_;
 
-    // Reusable scratch for parallel PIXEL_LOSSLESS10 row encoding (camera thread + pack workers only).
+    // Reusable scratch for parallel compressed row/strip encoding (camera thread + pack workers only).
     std::vector<uint8_t> losslessRowScratch_;
     std::vector<uint32_t> losslessRowDesc_;
+    uint32_t scratchUnitBytes_ = 0;
 
     mutable std::mutex queueMu_;
     std::condition_variable readyCv_;
@@ -108,6 +117,8 @@ private:
     struct PackJob {
         const uint8_t* rawPlane = nullptr;
         uint32_t rowStrideBytes = 0;
+        bool isMipiRaw10 = false;
+        uint32_t iso = 100;
         uint8_t* dstPayload = nullptr;
         uint64_t generation = 0;
     };

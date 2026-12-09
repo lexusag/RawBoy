@@ -92,7 +92,10 @@ fun CaptureScreen(
     onSurfaceTexture: (android.graphics.SurfaceTexture) -> Unit,
     onSelectLens: (RawVideoCameraController.RawLens) -> Unit,
     onSelectCrop: (RbrawFormat.CropPreset) -> Unit,
-    onToggleLossless: () -> Unit,
+    onSelectCodec: (RbrawFormat.RecordingCodec) -> Unit,
+    onSelectHwBitrate: (RbrawFormat.HwBitratePreset) -> Unit,
+    onSelectSensorBus: (RbrawFormat.SensorBusFormat) -> Unit,
+    onRestoreDefaults: () -> Unit,
     onToggleMotionData: () -> Unit,
     onSelectMonitorMode: (MonitorMode) -> Unit,
     onCycleMonitorMode: () -> Unit,
@@ -136,7 +139,7 @@ fun CaptureScreen(
     }
 
     val totalTakes = state.takes.size + state.ssdTakes.size
-    val ssdWarning = state.recordToSsd &&
+    val ssdWarning = !state.recordingCodec.isHardwareLog && state.recordToSsd &&
         ((!state.ssdConnected && !state.ssdFallbackToPhone) || !SsdRules.keepsUp(state.estimatedMBps, state.ssdMeasuredMBps))
 
     Surface(color = VideoColors.InkBlack, modifier = Modifier.fillMaxSize()) {
@@ -234,11 +237,14 @@ fun CaptureScreen(
                                     ControlTray.FORMAT -> FormatControlTray(
                                         state = state,
                                         onSelectCrop = onSelectCrop,
+                                        onSelectCodec = onSelectCodec,
+                                        onSelectHwBitrate = onSelectHwBitrate,
+                                        onSelectSensorBus = onSelectSensorBus,
                                         onToggleFrameRate = onToggleFrameRate,
-                                        onToggleLossless = onToggleLossless,
                                         onToggleRecordTarget = onToggleRecordTarget,
                                         onToggleMotionData = onToggleMotionData,
                                         onToggleOis = onToggleOis,
+                                        onRestoreDefaults = onRestoreDefaults,
                                     )
                                     ControlTray.EXPOSURE -> ExposureControlTray(
                                         state = state,
@@ -432,17 +438,19 @@ private fun CaptureViewfinderPane(
                     RbrawFormat.computeCrop(it.rawSize.width, it.rawSize.height, state.cropPreset)
                 }
                 val dimLabel = if (crop != null) "${crop.width}×${crop.height}" else "—"
-                val codecTag = if (state.losslessCompression) "RAW10-L" else "RAW10"
-                val tooFast = state.recordToSsd &&
+                val codecTag = state.recordingCodec.hudTag
+                val isHwLog = state.recordingCodec.isHardwareLog
+                val tooFast = !isHwLog && state.recordToSsd &&
                     !SsdRules.keepsUp(state.estimatedMBps, state.ssdMeasuredMBps)
                 val target = when {
+                    isHwLog -> " · Movies"
                     !state.recordToSsd -> ""
                     !state.ssdConnected && state.ssdFallbackToPhone -> " · SSD missing: phone"
                     !state.ssdConnected -> " · SSD missing"
                     tooFast -> " · SSD too slow"
                     else -> " · SSD"
                 }
-                val warn = tooFast || (state.recordToSsd && !state.ssdConnected && !state.ssdFallbackToPhone)
+                val warn = tooFast || (!isHwLog && state.recordToSsd && !state.ssdConnected && !state.ssdFallbackToPhone)
                 HudPill(
                     text = "$codecTag · $dimLabel · ${state.frameRate.label}",
                     subtext = "~${String.format(Locale.US, "%.0f", state.estimatedMBps)} MB/s · ${
@@ -589,7 +597,7 @@ private fun PortraitControlDeck(
     val fmtSummary = VideoUiHelpers.formatSummary(
         crop = state.cropPreset,
         frameRate = state.frameRate,
-        lossless = state.losslessCompression,
+        codec = state.recordingCodec,
         recordToSsd = state.recordToSsd,
         motionData = state.motionData,
     )
@@ -1098,11 +1106,14 @@ private fun VuBar(label: String, db: Float) {
 private fun FormatControlTray(
     state: VideoUiState,
     onSelectCrop: (RbrawFormat.CropPreset) -> Unit,
+    onSelectCodec: (RbrawFormat.RecordingCodec) -> Unit,
+    onSelectHwBitrate: (RbrawFormat.HwBitratePreset) -> Unit,
+    onSelectSensorBus: (RbrawFormat.SensorBusFormat) -> Unit,
     onToggleFrameRate: () -> Unit,
-    onToggleLossless: () -> Unit,
     onToggleRecordTarget: () -> Unit,
     onToggleMotionData: () -> Unit,
     onToggleOis: () -> Unit,
+    onRestoreDefaults: () -> Unit,
 ) {
     Column(
         modifier = Modifier
@@ -1122,7 +1133,34 @@ private fun FormatControlTray(
             }
         }
 
-        // Frame rate & RAW packing
+        // Codec / Compression (default: L10 Lossless)
+        TrayRow(label = "Codec") {
+            for (codec in RbrawFormat.RecordingCodec.entries) {
+                val supported = codec != RbrawFormat.RecordingCodec.LOG_AV1 || state.hwAv1Supported
+                CompactChip(
+                    label = codec.chipLabel,
+                    selected = state.recordingCodec == codec,
+                    enabled = !state.recording && supported,
+                    onClick = { onSelectCodec(codec) },
+                )
+            }
+        }
+
+        // Hardware Log bitrate / GOP preset (only when Log HEVC or Log AV1 is active)
+        if (state.recordingCodec.isHardwareLog) {
+            TrayRow(label = "Bitrate") {
+                for (preset in RbrawFormat.HwBitratePreset.entries) {
+                    CompactChip(
+                        label = preset.label,
+                        selected = state.hwBitratePreset == preset,
+                        enabled = !state.recording,
+                        onClick = { onSelectHwBitrate(preset) },
+                    )
+                }
+            }
+        }
+
+        // Frame rate & optional sensor bus format (RAW16 default vs RAW10 when lens supports it)
         TrayRow(label = "Rate") {
             for (rate in RbrawFormat.FrameRate.entries) {
                 val active = state.frameRate == rate
@@ -1133,45 +1171,52 @@ private fun FormatControlTray(
                     onClick = { if (!active) onToggleFrameRate() },
                 )
             }
-            Spacer(Modifier.width(6.dp))
-            CompactChip(
-                label = "L10 Lossless",
-                selected = state.losslessCompression,
-                enabled = !state.recording,
-                onClick = { if (!state.losslessCompression) onToggleLossless() },
-            )
-            CompactChip(
-                label = "P10 Packed",
-                selected = !state.losslessCompression,
-                enabled = !state.recording,
-                onClick = { if (state.losslessCompression) onToggleLossless() },
-            )
+            if (state.activeLensSupportsRaw10) {
+                Spacer(Modifier.width(6.dp))
+                for (bus in RbrawFormat.SensorBusFormat.entries) {
+                    CompactChip(
+                        label = bus.label,
+                        selected = state.sensorBusFormat == bus,
+                        enabled = !state.recording,
+                        onClick = { onSelectSensorBus(bus) },
+                    )
+                }
+            }
         }
 
-        // Storage target & stabilization / gyro
+        // Storage target, stabilization / gyro, and Restore defaults
         TrayRow(label = "Target") {
-            CompactChip(
-                label = "Phone",
-                selected = !state.recordToSsd,
-                enabled = !state.recording,
-                onClick = { if (state.recordToSsd) onToggleRecordTarget() },
-            )
-            val ssdWarn = state.recordToSsd &&
-                (!state.ssdConnected || !SsdRules.keepsUp(state.estimatedMBps, state.ssdMeasuredMBps))
-            CompactChip(
-                label = state.ssdLabel?.let { "SSD · $it" } ?: "SSD…",
-                selected = state.recordToSsd,
-                enabled = !state.recording,
-                warning = ssdWarn,
-                onClick = { if (!state.recordToSsd) onToggleRecordTarget() },
-            )
-            Spacer(Modifier.width(6.dp))
-            CompactChip(
-                label = "Gyro data",
-                selected = state.motionData,
-                enabled = !state.recording,
-                onClick = onToggleMotionData,
-            )
+            if (!state.recordingCodec.isHardwareLog) {
+                CompactChip(
+                    label = "Phone",
+                    selected = !state.recordToSsd,
+                    enabled = !state.recording,
+                    onClick = { if (state.recordToSsd) onToggleRecordTarget() },
+                )
+                val ssdWarn = state.recordToSsd &&
+                    (!state.ssdConnected || !SsdRules.keepsUp(state.estimatedMBps, state.ssdMeasuredMBps))
+                CompactChip(
+                    label = state.ssdLabel?.let { "SSD · $it" } ?: "SSD…",
+                    selected = state.recordToSsd,
+                    enabled = !state.recording,
+                    warning = ssdWarn,
+                    onClick = { if (!state.recordToSsd) onToggleRecordTarget() },
+                )
+                Spacer(Modifier.width(6.dp))
+                CompactChip(
+                    label = "Gyro data",
+                    selected = state.motionData,
+                    enabled = !state.recording,
+                    onClick = onToggleMotionData,
+                )
+            } else {
+                CompactChip(
+                    label = "Movies/RawBoy Video",
+                    selected = true,
+                    enabled = false,
+                    onClick = {},
+                )
+            }
             if (state.activeLens?.hasOis == true) {
                 CompactChip(
                     label = if (state.exposure.oisEnabled) "OIS On" else "OIS Off",
@@ -1180,6 +1225,13 @@ private fun FormatControlTray(
                     onClick = onToggleOis,
                 )
             }
+            Spacer(Modifier.width(6.dp))
+            CompactChip(
+                label = "Restore defaults",
+                selected = false,
+                enabled = !state.recording,
+                onClick = onRestoreDefaults,
+            )
         }
     }
 }

@@ -58,7 +58,7 @@ Each recorded take is stored in its own folder under **`context.filesDir/takes/V
 | 16 | `uint32[2]` | `sensorWidth`, `sensorHeight` | Full `RAW_SENSOR` buffer size |
 | 24 | `uint32[4]` | `cropX`, `cropY`, `cropWidth`, `cropHeight` | Even Bayer crop recorded in payload |
 | 40 | `uint32` | `cfaPattern` | Camera2 CFA: `0`=RGGB, `1`=GRBG, `2`=GBRG, `3`=BGGR |
-| 44 | `uint32` | `pixelFormat` | `1`=`PACKED10` (4 px → 5 B), `2`=`RAW16`, `3`=`LOSSLESS10` (default: row-independent same-CFA DPCM + 16-pixel block bitpacking, bit-exact 10-bit, ~2× smaller) |
+| 44 | `uint32` | `pixelFormat` | `1`=`PACKED10` (4 px → 5 B), `2`=`RAW16`, `3`=`LOSSLESS10` (default: row-independent same-CFA DPCM + 16-px block bitpacking, bit-exact 10-bit), `4`=`LOSSLESS10_2D` (16-row strip 2D MED + Golomb-Rice, bit-exact 10-bit), `5`=`COMPAND8` (shot-noise-matched 10→8-bit companding LUT + DPCM, visually lossless), `6`=`WAVELET10` (16-row strip 2-level 5/3 integer wavelet + ISO-aware quant + Rice) |
 | 48 | `uint32` | `whiteLevel` | Sensor white level (e.g. `1023`) |
 | 52 | `uint32` | `sensorOrientation` | Clockwise degrees (`0`, `90`, `180`, `270`) |
 | 56 | `uint32[2]` | `targetFpsNum`, `targetFpsDen` | `24`, `1` |

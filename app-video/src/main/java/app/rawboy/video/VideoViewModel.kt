@@ -72,7 +72,16 @@ data class VideoUiState(
     val lenses: List<RawVideoCameraController.RawLens> = emptyList(),
     val activeLens: RawVideoCameraController.RawLens? = null,
     val cropPreset: RbrawFormat.CropPreset = RbrawFormat.CropPreset.UHD_4K_16_9,
-    val losslessCompression: Boolean = true,
+    /** Recording codec / compression mode (default: L10 Lossless — current behavior). */
+    val recordingCodec: RbrawFormat.RecordingCodec = RbrawFormat.RecordingCodec.LOSSLESS10,
+    /** Bitrate / GOP preset when [recordingCodec] is live hardware Apple Log (HEVC / AV1). */
+    val hwBitratePreset: RbrawFormat.HwBitratePreset = RbrawFormat.HwBitratePreset.STANDARD,
+    /** Camera2 sensor bus format (default: RAW16 `RAW_SENSOR`). */
+    val sensorBusFormat: RbrawFormat.SensorBusFormat = RbrawFormat.SensorBusFormat.RAW16,
+    /** True when the device exposes a hardware AV1 video encoder (e.g. Pixel 8/9/10). */
+    val hwAv1Supported: Boolean = false,
+    /** True when [activeLens] advertises `ImageFormat.RAW10` at its full RAW size. */
+    val activeLensSupportsRaw10: Boolean = false,
     /** Recording rate: 24 (cinema) or 30 fps. */
     val frameRate: RbrawFormat.FrameRate = RbrawFormat.FrameRate.FPS_24,
     /** Record gyro/OIS motion data beside each take (needed for stabilized export). Off: it slowed capture down. */
@@ -248,10 +257,13 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
         }
 
         val initialLens = camera.activeLens
+        val hwCaps = runCatching { app.rawboy.video.capture.LiveHwVideoRecorder.queryHardwareEncoders() }.getOrNull()
         _ui.update {
             it.copy(
                 lenses = camera.lenses,
                 activeLens = initialLens,
+                hwAv1Supported = hwCaps?.av1Name != null,
+                activeLensSupportsRaw10 = initialLens?.let(camera::supportsRaw10) == true,
                 takes = takeStore.listTakes(),
             )
         }
@@ -295,11 +307,21 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
 
     fun selectLens(lens: RawVideoCameraController.RawLens) {
         if (_ui.value.recording) return
+        val supportsRaw10 = camera.supportsRaw10(lens)
+        val bus = if (supportsRaw10) _ui.value.sensorBusFormat else RbrawFormat.SensorBusFormat.RAW16
+        camera.setSensorBusFormat(bus)
         camera.selectLens(lens)
         // A lens that can't stream raw at 30 fps goes back to 24.
         val rate = _ui.value.frameRate.takeIf { camera.supports(lens, it) } ?: RbrawFormat.FrameRate.FPS_24
         camera.setFrameRate(rate)
-        _ui.update { it.copy(activeLens = lens, frameRate = rate) }
+        _ui.update {
+            it.copy(
+                activeLens = lens,
+                frameRate = rate,
+                sensorBusFormat = bus,
+                activeLensSupportsRaw10 = supportsRaw10,
+            )
+        }
         refreshStorageEstimate()
     }
 
@@ -324,10 +346,76 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
         refreshStorageEstimate()
     }
 
-    fun toggleLossless() {
+    fun selectRecordingCodec(codec: RbrawFormat.RecordingCodec) {
         if (_ui.value.recording) return
-        _ui.update { it.copy(losslessCompression = !it.losslessCompression) }
+        if (codec == RbrawFormat.RecordingCodec.LOG_AV1 && !_ui.value.hwAv1Supported) {
+            showToast("This phone has no hardware AV1 encoder")
+            return
+        }
+        _ui.update { it.copy(recordingCodec = codec) }
         refreshStorageEstimate()
+    }
+
+    fun selectHwBitrate(preset: RbrawFormat.HwBitratePreset) {
+        if (_ui.value.recording) return
+        _ui.update { it.copy(hwBitratePreset = preset) }
+        refreshStorageEstimate()
+    }
+
+    fun selectSensorBus(format: RbrawFormat.SensorBusFormat) {
+        if (_ui.value.recording) return
+        val lens = _ui.value.activeLens
+        if (format == RbrawFormat.SensorBusFormat.RAW10 && (lens == null || !camera.supportsRaw10(lens))) {
+            showToast("This lens does not support RAW10 bus")
+            return
+        }
+        camera.setSensorBusFormat(format)
+        _ui.update { it.copy(sensorBusFormat = format) }
+    }
+
+    /** Resets all capture, format, bandwidth, monitor, and exposure options back to their defaults. */
+    fun restoreDefaults() {
+        if (_ui.value.recording) return
+        lockJob?.cancel()
+        lockedForTake = false
+        val defaultCrop = RbrawFormat.CropPreset.UHD_4K_16_9
+        val defaultRate = RbrawFormat.FrameRate.FPS_24
+        val defaultCodec = RbrawFormat.RecordingCodec.LOSSLESS10
+        val defaultHwBitrate = RbrawFormat.HwBitratePreset.STANDARD
+        val defaultBus = RbrawFormat.SensorBusFormat.RAW16
+        val defaultExp = RawVideoCameraController.ExposureControl()
+        val defaultLook = FilmLooks.ALL.firstOrNull { it.id == "vision250d" } ?: FilmLooks.PORTRA_400
+
+        camera.setCropPreset(defaultCrop)
+        camera.setFrameRate(defaultRate)
+        camera.setSensorBusFormat(defaultBus)
+        camera.setMotionData(false)
+        camera.previewStrideWhileRecording = 1
+        camera.updateExposure(defaultExp)
+        ssdStore.recordToSsd = false
+        settings.edit().putBoolean(KEY_LOCK_ON_RECORD, false).apply()
+
+        _ui.update {
+            it.copy(
+                cropPreset = defaultCrop,
+                recordingCodec = defaultCodec,
+                hwBitratePreset = defaultHwBitrate,
+                sensorBusFormat = defaultBus,
+                frameRate = defaultRate,
+                recordToSsd = false,
+                motionData = false,
+                lockOnRecord = false,
+                lockedAtSpot = false,
+                monitorMode = MonitorMode.GRADED,
+                exposure = defaultExp,
+                selectedLook = defaultLook,
+                monitorExposureEv = 0f,
+                monitorWarmth = 0f,
+            )
+        }
+        refreshStorageEstimate()
+        rebuildShaderParams()
+        showToast("Restored default settings")
     }
 
     fun toggleMotionData() {
@@ -352,8 +440,7 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
         _ui.update { it.copy(playerFastPreview = !it.playerFastPreview) }
     }
 
-    private fun activePixelFormat(): Int =
-        if (_ui.value.losslessCompression) RawVideoNative.PIXEL_LOSSLESS10 else RawVideoNative.PIXEL_PACKED10
+    private fun activePixelFormat(): Int = _ui.value.recordingCodec.pixelFormat
 
     fun selectShutter(preset: RbrawFormat.ShutterPreset) {
         val cur = _ui.value.exposure
@@ -456,8 +543,77 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private var recordingHwLog = false
+
     private fun startRecording(hasAudioPermission: Boolean) {
         if (_ui.value.recording) return
+        val codec = _ui.value.recordingCodec
+        if (codec.isHardwareLog) {
+            val avail = takeStore.availableBytes()
+            if (avail < MIN_FREE_BYTES) {
+                showToast("Low storage (< 1 GB free)")
+                return
+            }
+            if (_ui.value.lockOnRecord && !_ui.value.exposure.aeLocked) {
+                lockJob?.cancel()
+                setLock(true)
+                lockedForTake = true
+            }
+            val ok = camera.startHwLogRecording(codec, _ui.value.hwBitratePreset, deviceDegrees, hasAudioPermission)
+            if (!ok) {
+                if (lockedForTake) setLock(false)
+                return
+            }
+            recordingHwLog = true
+            recordingStartMs = SystemClock.elapsedRealtime()
+            _ui.update {
+                it.copy(
+                    recording = true,
+                    recordingElapsedSec = 0L,
+                    takeMaxTemperatureC = it.temperatureC,
+                    writerStats = RbrawWriterStats(ringCapacity = 4),
+                    audioActiveSource = if (hasAudioPermission) "AAC" else "OFF",
+                )
+            }
+            statsJob?.cancel()
+            statsJob = viewModelScope.launch {
+                while (isActive && _ui.value.recording) {
+                    delay(200)
+                    val st = camera.currentWriterStats()
+                    val elapsed = (SystemClock.elapsedRealtime() - recordingStartMs) / 1000L
+                    val free = takeStore.availableBytes()
+                    val lens = _ui.value.activeLens
+                    val remSec = if (lens != null) {
+                        RbrawFormat.estimatedRemainingSeconds(
+                            free,
+                            RbrawFormat.computeCrop(lens.rawSize.width, lens.rawSize.height, _ui.value.cropPreset),
+                            fps = _ui.value.frameRate.fps,
+                            codec = codec,
+                            hwBitrate = _ui.value.hwBitratePreset,
+                        )
+                    } else 0L
+                    _ui.update { cur ->
+                        cur.copy(
+                            recordingElapsedSec = elapsed,
+                            writerStats = st ?: cur.writerStats,
+                            availableBytes = free,
+                            remainingSec = remSec,
+                        )
+                    }
+                    if (st?.ioError == true) {
+                        stopRecording(reason = "Stopped: hardware encoder error")
+                        break
+                    }
+                    if (free in 0 until MIN_FREE_BYTES / 2) {
+                        stopRecording(reason = "Stopped: storage full")
+                        break
+                    }
+                }
+            }
+            return
+        }
+
+        recordingHwLog = false
         var chosen: SsdStore.Recording? = null
         val dir: File
         if (_ui.value.recordToSsd) {
@@ -607,6 +763,32 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
         statsJob = null
         _ui.update { it.copy(recording = false, audioLeftDb = -60f, audioRightDb = -60f) }
         if (lockedForTake) setLock(false)
+
+        if (recordingHwLog) {
+            recordingHwLog = false
+            viewModelScope.launch(Dispatchers.IO) {
+                val res = camera.stopHwLogRecording()
+                val msg = when {
+                    reason != null -> reason
+                    res == null -> "Hardware recording stopped"
+                    res.error != null -> res.error
+                    else -> String.format(
+                        Locale.US,
+                        "Saved %s (%d frames, %.1f fps, %.1f MB/s, %d drops) in Movies/RawBoy Video",
+                        res.displayName,
+                        res.framesWritten,
+                        res.actualFps,
+                        res.avgMBps,
+                        res.droppedFrames,
+                    )
+                }
+                withContext(Dispatchers.Main) {
+                    refreshStorageEstimate()
+                    showToast(msg)
+                }
+            }
+            return
+        }
 
         val dir = activeTakeDir
         val rbraw = activeRbrawFile
@@ -1194,10 +1376,9 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
         val state = _ui.value
         // On the drive: its free space once read (unknown counts as none, so the HUD doesn't promise hours).
         val phoneFree = takeStore.availableBytes()
-        val onDrive = state.recordToSsd && (state.ssdConnected || !state.ssdFallbackToPhone)
+        val onDrive = !state.recordingCodec.isHardwareLog && state.recordToSsd && (state.ssdConnected || !state.ssdFallbackToPhone)
         val free = if (onDrive) state.ssdFreeBytes.coerceAtLeast(0L) else phoneFree
         val lens = _ui.value.activeLens
-        val pxFmt = activePixelFormat()
         val crop = if (lens != null) {
             RbrawFormat.computeCrop(lens.rawSize.width, lens.rawSize.height, _ui.value.cropPreset)
         } else {
@@ -1207,8 +1388,19 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
             it.copy(
                 availableBytes = free,
                 phoneFreeBytes = phoneFree,
-                estimatedMBps = RbrawFormat.estimatedMBps(crop, fps = state.frameRate.fps, pixelFormat = pxFmt),
-                remainingSec = RbrawFormat.estimatedRemainingSeconds(free, crop, fps = state.frameRate.fps, pixelFormat = pxFmt),
+                estimatedMBps = RbrawFormat.estimatedMBps(
+                    crop = crop,
+                    fps = state.frameRate.fps,
+                    codec = state.recordingCodec,
+                    hwBitrate = state.hwBitratePreset,
+                ),
+                remainingSec = RbrawFormat.estimatedRemainingSeconds(
+                    availableBytes = free,
+                    crop = crop,
+                    fps = state.frameRate.fps,
+                    codec = state.recordingCodec,
+                    hwBitrate = state.hwBitratePreset,
+                ),
             )
         }
     }
@@ -1270,9 +1462,13 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
     override fun onCleared() {
         statsJob?.cancel()
         if (_ui.value.recording) {
-            audioRecorder?.stop()
-            camera.stopRecording(null)
-            activeSsd?.close()
+            if (recordingHwLog) {
+                camera.stopHwLogRecording()
+            } else {
+                audioRecorder?.stop()
+                camera.stopRecording(null)
+                activeSsd?.close()
+            }
         }
         closePlayer()
         thermal.stop()
