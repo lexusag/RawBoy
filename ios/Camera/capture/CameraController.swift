@@ -604,8 +604,22 @@ final class CameraController: NSObject, @unchecked Sendable {
         guard session.canAddInput(newInput) else { throw Failure(message: "cannot use this camera") }
         // Logged first: if the abort recurs, the last line shows which device state the session choked on.
         Self.log.notice("adding input \(lens.label, privacy: .public): preset \(preset.rawValue, privacy: .public), format \(String(describing: device.activeFormat), privacy: .public), colorSpace \(device.activeColorSpace.rawValue), minDuration \(device.activeVideoMinFrameDuration.seconds)")
+        // The session picks the preset's format to suit the outputs too: with video mode's 10-bit x420 still asked of
+        // the frame output, no `.photo` format matched and `addInput` raised "Unsupported format ((null))" (TestFlight
+        // 1.26.9 (27), iPhone 17 Pro Max, video → photo; the console showed the reason). Take the output out while
+        // the input goes in and hand it back as BGRA, which every format offers.
+        let bgra = kCVPixelFormatType_32BGRA
+        let outputPixelFormat = videoOutput.videoSettings?[kCVPixelBufferPixelFormatTypeKey as String] as? OSType
+        let detachOutput = !videoFormat && configured && outputPixelFormat != nil && outputPixelFormat != bgra
+            && session.outputs.contains(videoOutput)
+        if detachOutput { session.removeOutput(videoOutput) }
         session.addInput(newInput)
         input = newInput
+        if detachOutput {
+            videoOutput.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: bgra]
+            if session.canAddOutput(videoOutput) { session.addOutput(videoOutput) }
+            videoOutput.setSampleBufferDelegate(self, queue: frameQueue)
+        }
         if !configured {
             videoOutput.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
             videoOutput.alwaysDiscardsLateVideoFrames = true
