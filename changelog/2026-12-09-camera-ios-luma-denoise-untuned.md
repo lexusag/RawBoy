@@ -1,0 +1,5 @@
+**RawBoy Camera: less luma smoothing on iPhones nobody has tuned (iOS, 2026-12-09)**
+
+- An iPhone 17 (Bayer RAW, ISO 640, a dark glass door and a plain wall) came out over-smoothed. The shot's noise itself measures flat and ordinary across every brightness band (the grid and the glass don't inflate it); the likely cause is the learned noise scale: it is the colour noise over the ISO, and clean low-ISO shots teach it far too high (the fitted iPhone 11 Pro seeds, 16 and 24 at ISO 32-320, show the same), which put a 640 shot's luma denoise where ISO 10000 would be.
+- Lenses a tester's zip hasn't fitted now use the default scale (4 back, 8 front) for the luma table and raise luma to what the shot's measured noise asks for (`NoiseSelfTuning.lumaScale` / `lumaDenoise`). The learned scale is still kept and shown in the device report; fitted lenses, ProRAW and the iPhone 17 Pro Max are unchanged.
+- Code: `NoiseSelfTuning.swift`, `CameraViewModel.swift`, `NoiseSelfTuningTests`. Not built or run here (no Swift toolchain), not tested on a device; the phone's stored scale was not available, so the cause is inferred from the DNG.
