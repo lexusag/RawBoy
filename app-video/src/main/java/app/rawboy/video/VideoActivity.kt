@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material3.Surface as M3Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -46,6 +47,7 @@ import app.rawboy.video.ui.ActionTone
 import app.rawboy.video.ui.CaptureScreen
 import app.rawboy.video.ui.ClipsScreen
 import app.rawboy.video.ui.DiagnosticsDialog
+import app.rawboy.video.ui.ClipPlayerScreen
 import app.rawboy.video.ui.ExportDialog
 import app.rawboy.video.ui.PlayerScreen
 import app.rawboy.video.ui.RawBoyVideoTheme
@@ -69,6 +71,16 @@ class VideoActivity : ComponentActivity() {
     /** System folder picker for the external drive (SSD): the only way Android lets an app write to a USB drive. */
     private val ssdFolderLauncher = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         vm.onSsdFolderChosen(uri)
+    }
+
+    /** System picker for any video to grade (read access lasts while the app has it open). */
+    private val videoPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        vm.openVideoUri(uri)
+    }
+
+    private fun pickVideo() {
+        runCatching { videoPicker.launch(arrayOf("video/*")) }
+            .onFailure { Toast.makeText(this, "No file picker on this phone", Toast.LENGTH_LONG).show() }
     }
 
     private fun chooseSsdFolder() {
@@ -101,6 +113,17 @@ class VideoActivity : ComponentActivity() {
                     }
                 }
 
+                // Camera without the microphone: takes are silent. Say so once, without blocking the camera.
+                LaunchedEffect(hasCamera, hasAudio) {
+                    if (hasCamera && !hasAudio) {
+                        Toast.makeText(
+                            this@VideoActivity,
+                            "Microphone access is off: takes record without sound",
+                            Toast.LENGTH_LONG,
+                        ).show()
+                    }
+                }
+
                 if (!hasCamera) {
                     PermissionPrompt(
                         onGrant = {
@@ -124,7 +147,6 @@ class VideoActivity : ComponentActivity() {
                             onRestoreDefaults = vm::restoreDefaults,
                             onToggleMotionData = vm::toggleMotionData,
                             onSelectMonitorMode = vm::setMonitorMode,
-                            onCycleMonitorMode = vm::cycleMonitorMode,
                             onSelectShutter = vm::selectShutter,
                             onSelectIso = vm::setManualIso,
                             onToggleAeLock = vm::toggleAeLock,
@@ -167,23 +189,56 @@ class VideoActivity : ComponentActivity() {
                             onDelete = vm::deleteTake,
                             onCopyToPhone = vm::copySsdTakeToPhone,
                             onChooseSsd = ::chooseSsdFolder,
+                            videos = state.videoClips,
+                            onOpenVideo = vm::openVideoClip,
+                            onPickVideo = ::pickVideo,
                         )
                         AppScreen.PLAYER -> PlayerScreen(
                             state = state,
                             rawFrames = vm.playerRawFrames,
-                            displayTurns = turns,
                             onBack = vm::openClips,
                             onTogglePlay = vm::togglePlayerPlay,
                             onSeek = vm::seekPlayer,
                             onStep = vm::stepPlayer,
                             onSelectLook = vm::selectLook,
                             onToggleFastPreview = vm::togglePlayerFastPreview,
-                            onExposure = vm::setMonitorExposure,
+                            onExposure = vm::setPlayerExposure,
                             onWarmth = vm::setMonitorWarmth,
                             onSaveDng = vm::savePlayerFrameDng,
                             onExportMp4 = { state.playerTake?.let(vm::openExportDialog) },
                             onExportRaw = { state.playerTake?.let(vm::exportRawToDownloads) },
                             onExportCinemaDng = vm::exportPlayerCinemaDng,
+                            onCopyToPhone = { state.playerTake?.let(vm::copySsdTakeToPhone) },
+                        )
+                        AppScreen.VIDEO -> ClipPlayerScreen(
+                            state = state,
+                            rawFrames = vm.playerRawFrames,
+                            onSurfaceTexture = vm::onVideoSurfaceTexture,
+                            onBack = vm::openClips,
+                            onTogglePlay = vm::toggleClipPlay,
+                            onSeek = vm::seekClip,
+                            onStep = vm::stepClip,
+                            onSelectTransfer = vm::setClipTransfer,
+                            onSelectLook = vm::selectLook,
+                            onExposure = vm::setPlayerExposure,
+                            onWarmth = vm::setMonitorWarmth,
+                            onExportMp4 = vm::openClipExportDialog,
+                        )
+                    }
+
+                    state.exportDialogClip?.let { clip ->
+                        ExportDialog(
+                            subtitle = "${clip.displayName} · ${clip.uprightWidth}×${clip.uprightHeight}",
+                            longEdge = maxOf(clip.width, clip.height),
+                            settings = state.exportSettings,
+                            stabilizeUnavailableReason = state.exportStabilizeUnavailableReason,
+                            onChange = vm::changeExportSettings,
+                            onExport = {
+                                val settings = state.exportSettings.copy(stabilize = false)
+                                vm.dismissClipExportDialog()
+                                vm.exportClip(clip, settings)
+                            },
+                            onDismiss = vm::dismissClipExportDialog,
                         )
                     }
 
@@ -310,7 +365,10 @@ private fun rememberViewfinderTurns(): Int {
 @Composable
 private fun PermissionPrompt(onGrant: () -> Unit) {
     M3Surface(color = VideoColors.InkBlack, modifier = Modifier.fillMaxSize()) {
-        Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+        Box(
+            modifier = Modifier.fillMaxSize().safeDrawingPadding().padding(24.dp),
+            contentAlignment = Alignment.Center,
+        ) {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(10.dp),

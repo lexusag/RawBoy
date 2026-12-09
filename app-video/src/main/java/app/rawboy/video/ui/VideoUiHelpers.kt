@@ -12,6 +12,15 @@ enum class FrameGuide(val label: String) {
     fun next(): FrameGuide = entries[(ordinal + 1) % entries.size]
 }
 
+/** A rectangle in pane pixels (origin top-left). */
+data class FitRect(val left: Float, val top: Float, val width: Float, val height: Float) {
+    val right: Float get() = left + width
+    val bottom: Float get() = top + height
+}
+
+/** What the recording HUD says about sound: [label], and whether L/R level bars are worth showing ([metered]). */
+data class AudioBadge(val label: String, val metered: Boolean)
+
 /**
  * Pure UI formatting and coordinate helpers for RawBoy Video (kept free of Android framework
  * classes so every rule can be unit-tested on the JVM).
@@ -77,5 +86,50 @@ object VideoUiHelpers {
         append(codec.shortLabel)
         if (recordToSsd && !codec.isHardwareLog) append(" · SSD")
         if (motionData && !codec.isHardwareLog) append(" · GYRO")
+    }
+
+    /**
+     * Where an upright [imageWidth] x [imageHeight] picture lands inside a [paneWidth] x [paneHeight] pane when the
+     * viewfinder aspect-fits it after turning it [displayTurns] clockwise quarter turns (as `ViewfinderRenderer` draws
+     * it). Centred; an empty image size fills the pane.
+     */
+    fun fittedRect(paneWidth: Float, paneHeight: Float, imageWidth: Int, imageHeight: Int, displayTurns: Int): FitRect {
+        if (paneWidth <= 0f || paneHeight <= 0f || imageWidth <= 0 || imageHeight <= 0) {
+            return FitRect(0f, 0f, paneWidth.coerceAtLeast(0f), paneHeight.coerceAtLeast(0f))
+        }
+        val odd = (((displayTurns % 4) + 4) % 4) % 2 == 1
+        val iw = (if (odd) imageHeight else imageWidth).toFloat()
+        val ih = (if (odd) imageWidth else imageHeight).toFloat()
+        val scale = minOf(paneWidth / iw, paneHeight / ih)
+        val w = iw * scale
+        val h = ih * scale
+        return FitRect((paneWidth - w) / 2f, (paneHeight - h) / 2f, w, h)
+    }
+
+    /**
+     * Maps a touch at ([px], [py]) in pane pixels to normalized coordinates inside [rect] (the picture), clamped to
+     * its edges, so a tap on a letterbox bar meters the nearest edge of the picture.
+     */
+    fun normalizeInRect(px: Float, py: Float, rect: FitRect): Pair<Float, Float> {
+        val x = if (rect.width > 0f) ((px - rect.left) / rect.width).coerceIn(0f, 1f) else 0.5f
+        val y = if (rect.height > 0f) ((py - rect.top) / rect.height).coerceIn(0f, 1f) else 0.5f
+        return x to y
+    }
+
+    /**
+     * The recording HUD's sound badge: RAW takes write a metered WAV ("WAV <mic>"), hardware Log MP4s encode AAC
+     * without level metering, and either says MIC OFF when nothing is recorded ([source] "OFF", blank, or no
+     * microphone permission).
+     */
+    fun audioBadge(hardwareLog: Boolean, source: String, micAllowed: Boolean): AudioBadge = when {
+        !micAllowed || source.isBlank() || source == "OFF" -> AudioBadge("MIC OFF", metered = false)
+        hardwareLog -> AudioBadge("AAC", metered = false)
+        else -> AudioBadge("WAV $source", metered = true)
+    }
+
+    /** Short shutter label for the EXP chip: "EXP" for Auto, "180°" for an angle, "1/250" for a fixed time. */
+    fun compactShutterLabel(preset: RbrawFormat.ShutterPreset, fps: Int): String {
+        if (preset == RbrawFormat.ShutterPreset.AUTO) return "EXP"
+        return preset.label(fps).substringBefore(" · ")
     }
 }

@@ -79,128 +79,136 @@ fun DiagnosticsDialog(
 
             HorizontalDivider(color = VideoColors.Hairline)
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+            // Everything under the title scrolls, so a landscape phone reaches the report and the SSD choices.
+            Column(
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                ActionButton(
-                    label = if (benchmarkRunning) "Benchmarking…" else "UFS Bench",
-                    tone = ActionTone.PRIMARY,
-                    enabled = !benchmarkRunning,
-                    onClick = onRunBenchmark,
-                    modifier = Modifier.weight(1f),
-                )
-                ActionButton(
-                    label = "Share",
-                    icon = Icons.Filled.Share,
-                    tone = ActionTone.SECONDARY,
-                    enabled = true,
-                    onClick = onShare,
-                )
-            }
-
-            if (benchmarkMBps != null) {
-                val verdict = when {
-                    benchmarkMBps >= 260.0 -> "4K L10 (~130 MB/s) & P10 (~240 MB/s) ready"
-                    benchmarkMBps >= 145.0 -> "4K L10 (~130 MB/s) ready!"
-                    else -> "Use 2K 2× Crop (~40 MB/s) for long takes"
-                }
-                val fuseNote = fuseBenchmarkMBps?.let { String.format(Locale.US, " · FUSE: %.0f MB/s", it) }.orEmpty()
-                Text(
-                    text = String.format(Locale.US, "Direct /data: %.0f MB/s%s — %s", benchmarkMBps, fuseNote, verdict),
-                    color = if (benchmarkMBps >= 145.0) VideoColors.HealthyGreen else VideoColors.SafelightAmber,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                    lineHeight = 17.sp,
-                )
-            }
-
-            HorizontalDivider(color = VideoColors.Hairline)
-
-            // External drive: the same sustained write as recording does, through the system's file access.
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (ssdLabel == null) {
-                    ActionButton(
-                        label = "Choose SSD folder…",
-                        tone = ActionTone.SECONDARY,
-                        enabled = true,
-                        onClick = onChooseSsd,
-                    )
-                } else {
-                    ActionButton(
-                        label = if (ssdBenchmarkRunning) "Testing SSD…" else "Test SSD (1 GB)",
-                        tone = ActionTone.SECONDARY,
-                        enabled = !ssdBenchmarkRunning && ssdConnected,
-                        onClick = onRunSsdBenchmark,
-                    )
-                    Text(
-                        text = if (ssdConnected) ssdLabel else "$ssdLabel (not plugged in)",
-                        color = if (ssdConnected) VideoColors.AshMuted else VideoColors.SafelightAmber,
-                        fontSize = 12.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-            }
-            if (ssdBenchmarkText != null) {
-                Text(
-                    text = ssdBenchmarkText,
-                    color = if (ssdBenchmarkRunning && ssdLiveMBps != null) VideoColors.SafelightAmber else VideoColors.PaperWhite,
-                    fontSize = if (ssdBenchmarkRunning) 14.sp else 12.sp,
-                    fontWeight = FontWeight.Medium,
-                    fontFamily = if (ssdBenchmarkRunning) FontFamily.Monospace else FontFamily.Default,
-                )
-            }
-            if (ssdLabel != null) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    ActionButton(
+                        label = if (benchmarkRunning) "Benchmarking…" else "UFS Bench",
+                        tone = ActionTone.PRIMARY,
+                        enabled = !benchmarkRunning,
+                        onClick = onRunBenchmark,
+                        modifier = Modifier.weight(1f),
+                    )
+                    ActionButton(
+                        label = "Share",
+                        icon = Icons.Filled.Share,
+                        tone = ActionTone.SECONDARY,
+                        enabled = true,
+                        onClick = onShare,
+                    )
+                }
+
+                if (benchmarkMBps != null) {
+                    val verdict = when {
+                        benchmarkMBps >= 260.0 -> "4K L10 (~130 MB/s) & P10 (~240 MB/s) ready"
+                        benchmarkMBps >= 145.0 -> "4K L10 (~130 MB/s) ready!"
+                        else -> "Use 2K 2× Crop (~40 MB/s) for long takes"
+                    }
+                    val fuseNote = fuseBenchmarkMBps?.let { String.format(Locale.US, " · FUSE: %.0f MB/s", it) }.orEmpty()
+                    Text(
+                        text = String.format(Locale.US, "Direct /data: %.0f MB/s%s — %s", benchmarkMBps, fuseNote, verdict),
+                        color = if (benchmarkMBps >= 145.0) VideoColors.HealthyGreen else VideoColors.SafelightAmber,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        lineHeight = 17.sp,
+                    )
+                }
+
+                HorizontalDivider(color = VideoColors.Hairline)
+
+                // External drive: the same sustained write as recording does, through the system's file access.
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (ssdLabel == null) {
+                        ActionButton(
+                            label = "Choose SSD folder…",
+                            tone = ActionTone.SECONDARY,
+                            enabled = true,
+                            onClick = onChooseSsd,
+                        )
+                    } else {
+                        ActionButton(
+                            label = if (ssdBenchmarkRunning) "Testing SSD…" else "Test SSD (1 GB)",
+                            tone = ActionTone.SECONDARY,
+                            enabled = !ssdBenchmarkRunning && ssdConnected,
+                            onClick = onRunSsdBenchmark,
+                        )
+                        Text(
+                            text = if (ssdConnected) ssdLabel else "$ssdLabel (not plugged in)",
+                            color = if (ssdConnected) VideoColors.AshMuted else VideoColors.SafelightAmber,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+                if (ssdBenchmarkText != null) {
+                    Text(
+                        text = ssdBenchmarkText,
+                        color = if (ssdBenchmarkRunning && ssdLiveMBps != null) VideoColors.SafelightAmber else VideoColors.PaperWhite,
+                        fontSize = if (ssdBenchmarkRunning) 14.sp else 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        fontFamily = if (ssdBenchmarkRunning) FontFamily.Monospace else FontFamily.Default,
+                    )
+                }
+                if (ssdLabel != null) {
                     Text(
                         text = "If the SSD isn't plugged in",
                         color = VideoColors.AshMuted,
                         fontSize = 12.sp,
-                        modifier = Modifier.weight(1f),
+                        fontWeight = FontWeight.Medium,
                     )
-                    CompactChip(
-                        label = "Record to phone",
-                        selected = ssdFallbackToPhone,
-                        enabled = true,
-                        onClick = { onSetSsdFallback(true) },
-                    )
-                    CompactChip(
-                        label = "Wait for it",
-                        selected = !ssdFallbackToPhone,
-                        enabled = true,
-                        onClick = { onSetSsdFallback(false) },
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        CompactChip(
+                            label = "Record to phone",
+                            selected = ssdFallbackToPhone,
+                            enabled = true,
+                            onClick = { onSetSsdFallback(true) },
+                        )
+                        CompactChip(
+                            label = "Wait for it",
+                            selected = !ssdFallbackToPhone,
+                            enabled = true,
+                            onClick = { onSetSsdFallback(false) },
+                        )
+                    }
+                }
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 320.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(VideoColors.InkBlack)
+                        .border(1.dp, VideoColors.Hairline, RoundedCornerShape(8.dp))
+                        .verticalScroll(rememberScrollState())
+                        .padding(10.dp),
+                ) {
+                    Text(
+                        text = reportText,
+                        color = VideoColors.PaperWhite,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp,
+                        lineHeight = 15.sp,
                     )
                 }
-            }
-
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 320.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(VideoColors.InkBlack)
-                    .border(1.dp, VideoColors.Hairline, RoundedCornerShape(8.dp))
-                    .verticalScroll(rememberScrollState())
-                    .padding(10.dp),
-            ) {
-                Text(
-                    text = reportText,
-                    color = VideoColors.PaperWhite,
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 11.sp,
-                    lineHeight = 15.sp,
-                )
             }
             Spacer(Modifier.height(2.dp))
         }

@@ -86,6 +86,11 @@ class ViewfinderRenderer(
         val rawCropY: Float = 1f,
         /** True when Camera2 streams 10-bit HLG10 BT.2020 video frames (decoded via inverse HLG OETF). */
         val hlg10: Boolean = false,
+        /**
+         * The frames are Apple Log on Rec.2020 primaries (a recorded log video played into the SurfaceTexture, e.g.
+         * RawBoy Video's Log HEVC/AV1 clips): decoded with the inverse Apple Log curve, BT.2020 Y'CbCr. Wins over [hlg10].
+         */
+        val appleLog: Boolean = false,
         /** Monotonic session generation: a new lens's [zoom] and [Frame] only take effect once its first frame arrives. */
         val generation: Int = 0,
     ) {
@@ -1368,6 +1373,7 @@ class ViewfinderRenderer(
         private val uGamma = GLES30.glGetUniformLocation(id, "uGamma")
         private val uLinearToe = GLES30.glGetUniformLocation(id, "uLinearToe")
         private val uHlg = GLES30.glGetUniformLocation(id, "uHlg")
+        private val uAppleLog = GLES30.glGetUniformLocation(id, "uAppleLog")
         private val uScale = GLES30.glGetUniformLocation(id, "uScale")
         private val uMirror = GLES30.glGetUniformLocation(id, "uMirror")
         private val uZoom = GLES30.glGetUniformLocation(id, "uZoom")
@@ -1376,6 +1382,7 @@ class ViewfinderRenderer(
         private val uYuvOffset = GLES30.glGetUniformLocation(id, "uYuvOffset")
         private var yuvDataSpace = -1
         private var yuvHlg = false
+        private var yuvWide = false
         private var cachedYuvMatrix: FloatArray? = null
         private var cachedYuvOffset: FloatArray? = null
 
@@ -1396,15 +1403,17 @@ class ViewfinderRenderer(
             GLES30.glUniform1f(uZoom, zoom)
             GLES30.glUniform1f(uGamma, f.gamma)
             GLES30.glUniform1f(uLinearToe, f.linearToe)
-            GLES30.glUniform1f(uHlg, if (f.hlg10) 1f else 0f)
+            GLES30.glUniform1f(uHlg, if (f.hlg10 && !f.appleLog) 1f else 0f)
+            GLES30.glUniform1f(uAppleLog, if (f.appleLog) 1f else 0f)
             GLES30.glUniform1f(uScale, f.scale)
-            val color = f.color ?: if (f.hlg10) REC2020_IDENTITY else SRGB_TO_REC2020
+            val color = f.color ?: if (f.hlg10 || f.appleLog) REC2020_IDENTITY else SRGB_TO_REC2020
             GLES30.glUniformMatrix3fv(uColor, 1, false, color, 0)
             if (yuv) {
-                if (dataSpace != yuvDataSpace || f.hlg10 != yuvHlg || cachedYuvMatrix == null) {
+                if (dataSpace != yuvDataSpace || f.hlg10 != yuvHlg || f.appleLog != yuvWide || cachedYuvMatrix == null) {
                     yuvDataSpace = dataSpace
                     yuvHlg = f.hlg10
-                    val (matrix, offset) = yuvToRgb(dataSpace, f.hlg10)
+                    yuvWide = f.appleLog
+                    val (matrix, offset) = yuvToRgb(dataSpace, f.hlg10 && !f.appleLog, bt2020Source = f.appleLog)
                     cachedYuvMatrix = matrix
                     cachedYuvOffset = offset
                     Log.d("RawBoyViewfinder", "camera data space 0x${dataSpace.toString(16)} hlg10=${f.hlg10}")
@@ -1422,10 +1431,10 @@ class ViewfinderRenderer(
          * encodes BT.601; fitted against the raw, BT.601 leaves no cross-channel error.
          * Returns a GL column-major matrix and the offset to subtract first.
          */
-        private fun yuvToRgb(dataSpace: Int, hlg10: Boolean): Pair<FloatArray, FloatArray> {
+        private fun yuvToRgb(dataSpace: Int, hlg10: Boolean, bt2020Source: Boolean = false): Pair<FloatArray, FloatArray> {
             val standard = (dataSpace shr 16) and 0x3f
             val range = (dataSpace shr 27) and 0x7
-            val bt2020 = hlg10 || standard == 6 || standard == 7
+            val bt2020 = hlg10 || bt2020Source || standard == 6 || standard == 7
             val (kr, kb) = if (bt2020) 0.2627f to 0.0593f else 0.299f to 0.114f
             val kg = 1f - kr - kb
             // HLG10 P010 streams are ITU-R BT.2100 limited range (64..940 / 64..960) unless explicitly RANGE_FULL (1).
@@ -1447,7 +1456,7 @@ class ViewfinderRenderer(
                 2f * (1f - kr) * sc, -2f * kr * (1f - kr) / kg * sc, 0f,
             )
             val yOff = if (!limited) 0f else if (hlg10) 64f / 1023f else 16f / 255f
-            val cOff = if (hlg10) 512f / 1023f else 128f / 255f
+            val cOff = if (hlg10 || bt2020Source) 512f / 1023f else 128f / 255f
             val offset = floatArrayOf(yOff, cOff, cOff)
             return matrix to offset
         }
@@ -1501,6 +1510,7 @@ uniform int uRotation; // clockwise quarter turns from buffer to upright
 uniform float uGamma;  // <= 0: sRGB curve
 uniform float uLinearToe; // > 0: the sRGB curve is a straight line from black up to this input (Frame.linearToe)
 uniform float uHlg;    // > 0.5: 10-bit ITU-R BT.2100 HLG inverse OETF
+uniform float uAppleLog; // > 0.5: inverse Apple Log (Apple Log Profile white paper; as film_form.glsl encodes it)
 uniform float uScale;
 uniform float uMirror; // 1: show a mirror image
 uniform float uZoom;   // digital zoom: the centre 1/uZoom of the frame
@@ -1514,6 +1524,14 @@ vec3 hlgDecode(vec3 e) {
     vec3 lo = (x * x) / 3.0;
     vec3 hi = (exp((x - c) / a) + b) / 12.0;
     return mix(lo, hi, step(vec3(0.5), x));
+}
+
+vec3 appleLogDecode(vec3 p) {
+    const float R0 = -0.05641088, RT = 0.01, C = 47.28711236, B = 0.00964052, G = 0.08550479, BETA = 0.69336945;
+    float pt = C * (RT - R0) * (RT - R0);
+    vec3 lo = sqrt(max(p, 0.0) / C) + R0;
+    vec3 hi = exp2((p - BETA) / G) - B;
+    return mix(lo, hi, step(vec3(pt), p));
 }
 
 void main() {
@@ -1530,7 +1548,9 @@ void main() {
     vec2 st = (uTexMatrix * vec4(b.x, 1.0 - b.y, 0.0, 1.0)).xy;
     vec3 c = clamp(texture(uCamera, st).rgb, 0.0, 1.0);
     vec3 lin;
-    if (uHlg > 0.5) {
+    if (uAppleLog > 0.5) {
+        lin = max(appleLogDecode(c), 0.0);
+    } else if (uHlg > 0.5) {
         lin = hlgDecode(c);
     } else {
         lin = uGamma > 0.0

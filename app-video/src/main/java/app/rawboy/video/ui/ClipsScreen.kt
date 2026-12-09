@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -25,6 +26,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -42,10 +44,17 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.rawboy.video.capture.TakeSummary
+import app.rawboy.video.playback.VideoClip
+import app.rawboy.video.playback.VideoClipRules
 import app.rawboy.video.raw.RbrawFormat
 import java.util.Locale
 
 private const val CARD_WARM_C = 40f
+
+/** Hardware Log clips are ordinary MP4s, saved where other video apps look, listed under Videos. */
+private const val LOG_CLIPS_NOTE =
+    "Log HEVC / AV1 clips and graded exports are MP4s in Movies/RawBoy Video: tap one under Videos to grade it, " +
+        "or open any other video with Open video."
 
 @Composable
 fun ClipsScreen(
@@ -66,6 +75,11 @@ fun ClipsScreen(
     onDelete: (TakeSummary) -> Unit,
     onCopyToPhone: (TakeSummary) -> Unit,
     onChooseSsd: () -> Unit,
+    /** MP4s in Movies/RawBoy Video. */
+    videos: List<VideoClip> = emptyList(),
+    onOpenVideo: (VideoClip) -> Unit = {},
+    /** Opens the system picker for any video. */
+    onPickVideo: () -> Unit = {},
 ) {
     val busy = exportStatus != null
     var pendingDelete by remember { mutableStateOf<TakeSummary?>(null) }
@@ -98,7 +112,7 @@ fun ClipsScreen(
                         onClick = onBack,
                     )
                     Text(
-                        text = "RAW Takes (${takes.size + ssdTakes.size})",
+                        text = "Clips (${takes.size + ssdTakes.size + videos.size})",
                         color = VideoColors.PaperWhite,
                         fontSize = 17.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -141,14 +155,14 @@ fun ClipsScreen(
                 HorizontalDivider(color = VideoColors.Hairline, thickness = 1.dp)
             }
 
-            if (ssdTakes.isEmpty() && takes.isEmpty()) {
+            if (ssdTakes.isEmpty() && takes.isEmpty() && videos.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier.padding(horizontal = 24.dp),
                     ) {
                         Text(
-                            "No RAW takes yet",
+                            "No clips yet",
                             color = VideoColors.PaperWhite,
                             fontSize = 16.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -159,10 +173,22 @@ fun ClipsScreen(
                             color = VideoColors.AshMuted,
                             fontSize = 13.sp,
                         )
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            LOG_CLIPS_NOTE,
+                            color = VideoColors.AshMuted,
+                            fontSize = 12.sp,
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        ActionButton(
+                            label = "Open video…",
+                            tone = ActionTone.SECONDARY,
+                            enabled = !busy,
+                            onClick = onPickVideo,
+                        )
                     }
                 }
             } else {
-                val showSections = ssdTakes.isNotEmpty() && takes.isNotEmpty()
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxSize()
@@ -190,10 +216,9 @@ fun ClipsScreen(
                         }
                     }
                     if (takes.isNotEmpty()) {
-                        if (showSections) {
-                            item(key = "header-phone") {
-                                SectionHeader(title = "ON PHONE (${takes.size})")
-                            }
+                        // Videos always have their header below, so the phone's takes get one too.
+                        item(key = "header-phone") {
+                            SectionHeader(title = "RAW TAKES · ON PHONE (${takes.size})")
                         }
                         items(takes, key = { it.key }) { take ->
                             TakeCard(
@@ -207,6 +232,32 @@ fun ClipsScreen(
                                 onCopyToPhone = { onCopyToPhone(take) },
                             )
                         }
+                    }
+                    item(key = "header-videos") {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            SectionHeader(title = "VIDEOS · MP4 (${videos.size})")
+                            ActionButton(
+                                label = "Open video…",
+                                tone = ActionTone.GHOST,
+                                enabled = !busy,
+                                onClick = onPickVideo,
+                            )
+                        }
+                    }
+                    items(videos, key = { it.key }) { clip ->
+                        VideoClipRow(clip = clip, enabled = !busy, onOpen = { onOpenVideo(clip) })
+                    }
+                    item(key = "footer-log") {
+                        Text(
+                            text = LOG_CLIPS_NOTE,
+                            color = VideoColors.AshMuted,
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(horizontal = 2.dp, vertical = 4.dp),
+                        )
                     }
                 }
             }
@@ -238,7 +289,7 @@ fun ClipsScreen(
 private fun SectionHeader(title: String) {
     Text(
         text = title,
-        color = VideoColors.SafelightAmber,
+        color = VideoColors.AshMuted,
         fontSize = 11.sp,
         fontWeight = FontWeight.Bold,
         letterSpacing = 0.6.sp,
@@ -297,6 +348,13 @@ private fun TakeCard(
                         )
                     }
                 }
+                // The whole card plays the take; the icon says so.
+                Icon(
+                    imageVector = Icons.Filled.PlayArrow,
+                    contentDescription = null,
+                    tint = VideoColors.PaperWhite,
+                    modifier = Modifier.size(18.dp),
+                )
                 Text(
                     text = take.id,
                     color = VideoColors.PaperWhite,
@@ -309,7 +367,7 @@ private fun TakeCard(
             }
             Text(
                 text = String.format(Locale.US, "%.1f MB", sizeMb),
-                color = VideoColors.SafelightAmber,
+                color = VideoColors.PaperWhite,
                 fontFamily = FontFamily.Monospace,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold,
@@ -371,13 +429,7 @@ private fun TakeCard(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            ActionButton(
-                label = "Play",
-                icon = Icons.Filled.PlayArrow,
-                tone = ActionTone.PRIMARY,
-                enabled = enabled,
-                onClick = onPlay,
-            )
+            // Tapping the card plays the take, so the row holds the other actions and fits without scrolling.
             if (take.onSsd) {
                 // Exports run on phone takes; on a computer the web page exports straight from the drive.
                 ActionButton(
@@ -454,6 +506,61 @@ private fun SsdBar(
             tone = ActionTone.SECONDARY,
             enabled = enabled,
             onClick = onChoose,
+        )
+    }
+}
+
+/** One MP4 in Movies/RawBoy Video: tap to grade it. */
+@Composable
+private fun VideoClipRow(clip: VideoClip, enabled: Boolean, onOpen: () -> Unit) {
+    val graded = VideoClipRules.isGradedExport(clip.displayName)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(VideoColors.GraphiteSurface)
+            .border(1.dp, VideoColors.Hairline, RoundedCornerShape(10.dp))
+            .clickable(enabled = enabled, role = Role.Button, onClick = onOpen)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = Icons.Filled.PlayArrow,
+            contentDescription = null,
+            tint = if (enabled) VideoColors.PaperWhite else VideoColors.AshMuted,
+            modifier = Modifier.size(18.dp),
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = clip.displayName,
+                color = VideoColors.PaperWhite,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            val size = if (clip.width > 0 && clip.height > 0) "${clip.uprightWidth}×${clip.uprightHeight} · " else ""
+            Text(
+                text = size + RbrawFormat.formatDuration(clip.durationMs / 1000L) + " · " +
+                    String.format(Locale.US, "%.0f MB", clip.sizeBytes / (1024.0 * 1024.0)) +
+                    if (graded) " · graded" else "",
+                color = VideoColors.AshMuted,
+                fontSize = 11.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Text(
+            text = if (graded) "Rec.709" else when (clip.transfer) {
+                app.rawboy.gl.VideoTransfer.APPLE_LOG -> "Log"
+                app.rawboy.gl.VideoTransfer.HLG -> "HLG"
+                app.rawboy.gl.VideoTransfer.SDR -> "Rec.709"
+            },
+            color = VideoColors.AshMuted,
+            fontFamily = FontFamily.Monospace,
+            fontSize = 11.sp,
         )
     }
 }

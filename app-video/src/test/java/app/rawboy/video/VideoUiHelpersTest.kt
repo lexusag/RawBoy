@@ -1,6 +1,8 @@
 package app.rawboy.video
 
 import app.rawboy.video.raw.RbrawFormat
+import app.rawboy.video.ui.AudioBadge
+import app.rawboy.video.ui.FitRect
 import app.rawboy.video.ui.FrameGuide
 import app.rawboy.video.ui.VideoUiHelpers
 import org.junit.Assert.assertEquals
@@ -100,5 +102,67 @@ class VideoUiHelpersTest {
         assertEquals(FrameGuide.THIRDS, FrameGuide.OFF.next())
         assertEquals(FrameGuide.SCOPE_239, FrameGuide.THIRDS.next())
         assertEquals(FrameGuide.OFF, FrameGuide.SCOPE_239.next())
+    }
+
+    @Test
+    fun fittedRect_letterboxesAndPillarboxes() {
+        // 16:9 landscape picture in a tall portrait pane: full width, bars above and below.
+        val tall = VideoUiHelpers.fittedRect(1080f, 1920f, 3840, 2160, displayTurns = 0)
+        assertEquals(0f, tall.left, 1e-3f)
+        assertEquals(1080f, tall.width, 1e-3f)
+        assertEquals(607.5f, tall.height, 1e-3f)
+        assertEquals((1920f - 607.5f) / 2f, tall.top, 1e-3f)
+
+        // Portrait (upright 2160x3840) picture in a wide pane: full height, bars left and right.
+        val wide = VideoUiHelpers.fittedRect(2000f, 1000f, 2160, 3840, displayTurns = 0)
+        assertEquals(1000f, wide.height, 1e-3f)
+        assertEquals(562.5f, wide.width, 1e-3f)
+        assertEquals((2000f - 562.5f) / 2f, wide.left, 1e-3f)
+        assertEquals(0f, wide.top, 1e-3f)
+    }
+
+    @Test
+    fun fittedRect_oddTurnsSwapThePicturesAspect() {
+        // A portrait-upright picture turned a quarter onto a landscape screen fills it like a landscape picture.
+        val r = VideoUiHelpers.fittedRect(1920f, 1080f, 2160, 3840, displayTurns = 1)
+        assertEquals(0f, r.left, 1e-3f)
+        assertEquals(0f, r.top, 1e-3f)
+        assertEquals(1920f, r.width, 1e-3f)
+        assertEquals(1080f, r.height, 1e-3f)
+        val r3 = VideoUiHelpers.fittedRect(1920f, 1080f, 2160, 3840, displayTurns = -1)
+        assertEquals(r, r3)
+    }
+
+    @Test
+    fun fittedRect_unknownPictureFillsThePane() {
+        val r = VideoUiHelpers.fittedRect(400f, 300f, 0, 0, displayTurns = 0)
+        assertEquals(FitRect(0f, 0f, 400f, 300f), r)
+    }
+
+    @Test
+    fun normalizeInRect_clampsTapsOnBars() {
+        val rect = FitRect(0f, 100f, 400f, 200f)
+        assertEquals(0.5f to 0.5f, VideoUiHelpers.normalizeInRect(200f, 200f, rect))
+        // A tap on the top bar meters the picture's top edge.
+        assertEquals(0.25f to 0f, VideoUiHelpers.normalizeInRect(100f, 20f, rect))
+        assertEquals(1f to 1f, VideoUiHelpers.normalizeInRect(500f, 390f, rect))
+    }
+
+    @Test
+    fun audioBadge_saysWhatIsRecorded() {
+        assertEquals(AudioBadge("WAV MIC", metered = true), VideoUiHelpers.audioBadge(false, "MIC", micAllowed = true))
+        assertEquals(AudioBadge("AAC", metered = false), VideoUiHelpers.audioBadge(true, "AAC", micAllowed = true))
+        assertEquals(AudioBadge("MIC OFF", metered = false), VideoUiHelpers.audioBadge(true, "OFF", micAllowed = true))
+        assertEquals(AudioBadge("MIC OFF", metered = false), VideoUiHelpers.audioBadge(false, "OFF", micAllowed = true))
+        assertEquals(AudioBadge("MIC OFF", metered = false), VideoUiHelpers.audioBadge(false, "", micAllowed = true))
+        assertEquals(AudioBadge("MIC OFF", metered = false), VideoUiHelpers.audioBadge(false, "MIC", micAllowed = false))
+    }
+
+    @Test
+    fun compactShutterLabel_dropsTheTimeFromAngles() {
+        assertEquals("EXP", VideoUiHelpers.compactShutterLabel(RbrawFormat.ShutterPreset.AUTO, 24))
+        assertEquals("180°", VideoUiHelpers.compactShutterLabel(RbrawFormat.ShutterPreset.ANGLE_180, 24))
+        assertEquals("90°", VideoUiHelpers.compactShutterLabel(RbrawFormat.ShutterPreset.ANGLE_90, 30))
+        assertEquals("1/250", VideoUiHelpers.compactShutterLabel(RbrawFormat.ShutterPreset.S_1_250, 24))
     }
 }

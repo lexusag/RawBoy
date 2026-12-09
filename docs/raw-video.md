@@ -227,8 +227,47 @@ level. Each take stores its hottest reading (`maxTemperatureC` in `take.json`), 
   controls, `MM:SS:FF` timecode and a menu for the secondary exports (Save Frame as DNG, Export CinemaDNG Sequence, Save RAW Take to Downloads); MP4 stays one tap.
   Dialogs follow `DESIGN.md`. Code: `app-video/.../ui/` (`CaptureScreen`, `ClipsScreen`, `PlayerScreen`, `ExportDialog`,
   `VideoComponents`, `VideoUiHelpers`). Not checked on a phone yet.
+- **UI review pass (2026-12-09).** The player's top bar follows where the take is: an SSD take shows **Copy to phone**
+  in place of Export MP4 and its menu keeps only Save Frame as DNG (the MP4, RAW and CinemaDNG exports read the phone's
+  copy). While recording, the sound badge says what is recorded: `WAV <mic>` with L/R meters for RAW takes, `AAC`
+  without meters for Log HEVC/AV1 (the encoder isn't metered), `MIC OFF` without the microphone
+  (`VideoUiHelpers.audioBadge`). The export and Diagnostics dialogs scroll between their title and buttons, so a landscape
+  phone reaches Cancel / Export. Guides are drawn on the recorded picture, not over the letterbox bars, and taps on a bar
+  meter the picture's nearest edge (`VideoUiHelpers.fittedRect`, `normalizeInRect`); the 2.39:1 guide is hidden when the
+  crop is already Scope. **Restore defaults…** moved from the Target chips to the bottom of the Format tray and asks
+  first. The record button stays centred in portrait (Clips | ● | EXP + Look) and the EXP chip shows only the angle or
+  time (`180°`, `1/250`). The landscape rail is up to 156 dp wide. Trays open over the bottom of the viewfinder in
+  portrait too, so the picture no longer jumps. **Mon EV** (Capture) only brightens the viewfinder; the player's
+  **Exposure** is a separate value and is what MP4 exports use; the player's Warmth no longer tints the Capture monitor.
+  Picking a stock while the monitor is Fast Raw switches it back to Film Look. Clips notes that Log HEVC/AV1 clips are
+  MP4s in Movies/RawBoy Video; the take card's Play button is gone (the card plays), sizes and section headers are no
+  longer amber, Play in the player is secondary, icon buttons are 40 dp and lens buttons 38 × 36 dp, and the Material
+  surface containers are graphite (no violet tint in the Help sheet). Not checked on a phone yet.
 
 ---
+
+## 6e. Grading recorded MP4s (2026-12-09)
+
+Log HEVC / AV1 recordings (and any video the phone decodes) can be graded in the app like a RAW take.
+
+- **Where:** Clips lists the MP4s in `Movies/RawBoy Video` under *Videos · MP4* (MediaStore, the app's own files, no
+  permission; `playback/VideoClipLibrary.kt`). *Open video…* takes any video through the system picker.
+- **Player** (`ui/ClipPlayerScreen.kt`, `AppScreen.VIDEO`): the platform `MediaPlayer` plays the clip with sound into the
+  viewfinder's `SurfaceTexture` (`playback/VideoClipPlayer.kt`); `ViewfinderRenderer`'s pass 1 decodes it to scene-linear
+  Rec.2020 and the usual develop grades it with the player's look, Exposure and Warmth. Frame steps seek with
+  `SEEK_CLOSEST`.
+- **Input** (`gl/VideoTransfer.kt`, guessed by `VideoClipRules.guessTransfer`): *Apple Log* (Rec.2020; `Frame.appleLog`,
+  BT.2020 Y'CbCr) for names with `_Log_HEVC` / `_Log_AV1` / `-flat`; *HLG* for an HLG or PQ transfer tag (PQ is decoded as
+  HLG for now); *Rec.709* otherwise. RawBoy's Log clips hold the raw's own units × the ISP boost
+  (`LiveHwVideoRecorder`), so they develop at Exposure 0 exactly like the RAW take would; Rec.709 and HLG are scaled so
+  their grey lands on 0.18 after the develop's +0.7 EV lift.
+- **Export** (`playback/GradedClipExporter.kt`): `MediaExtractor` + the hardware decoder into an OES texture in the export
+  renderer's own context → `RawVideoFrameRenderer.renderExternalFrame` (same transfer maths as the viewfinder) → H.264
+  BT.709 (`GradedMp4Exporter.createVideoEncoder`), the sound track copied untouched. Saved as
+  `<source>_<look>_<size>.mp4` next to the source. No stabilization: MP4s carry no gyro data.
+- **Not checked on a phone yet:** the driver's Y'CbCr → RGB for the export's external texture (the viewfinder converts
+  BT.2020 itself, the export trusts the driver), 180° clips in the preview, HDR clips whose decoder output is tone mapped.
+- Tests: `VideoClipRulesTest`.
 
 ## 7. Phased Roadmap
 
