@@ -120,11 +120,11 @@ export default defineConfig({
   base: './',
   plugins: [react(), copyModels(), seo(), versionFile(), isolationHeaders()],
   server: { fs: { allow: [repo] } },
-  // The app, the Google Drive window (src/drive/popup.ts) and RawBoy Packer (src/packer; deployed on its own site as
+  // The app, the Google Drive window (src/drive/popup.ts), RawBoy Video, RawBoy Montage (src/montage) and RawBoy Packer (src/packer; deployed on its own site as
   // index.html, see .github/workflows/release.yml).
   build: {
     rollupOptions: {
-      input: { main: resolve(__dirname, 'index.html'), drive: resolve(__dirname, 'drive.html'), packer: resolve(__dirname, 'packer.html'), video: resolve(__dirname, 'video.html') },
+      input: { main: resolve(__dirname, 'index.html'), drive: resolve(__dirname, 'drive.html'), packer: resolve(__dirname, 'packer.html'), video: resolve(__dirname, 'video.html'), montage: resolve(__dirname, 'montage.html') },
     },
   },
   worker: { format: 'es' },
