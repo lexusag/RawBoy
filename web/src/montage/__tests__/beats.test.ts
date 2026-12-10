@@ -42,6 +42,10 @@ describe('beats', () => {
     expect(first).toBeGreaterThanOrEqual(0);
     expect((((g.beats.findIndex((b) => Math.abs(b - (0.37 + 4 * 0.5)) < 0.03) - g.downbeat) % 4) + 4) % 4).toBe(0);
   });
+  it('falls back to 120 BPM on silence', () => {
+    expect(detectBeats([new Float32Array(48000 * 5)], 48000).bpm).toBeCloseTo(120, 6);
+    expect(detectBeats([new Float32Array(100)], 48000).bpm).toBeCloseTo(120, 6);
+  });
   it('makes a steady grid', () => {
     const g = steadyGrid(120, 2);
     expect(g.beats).toEqual([0, 0.5, 1, 1.5]);

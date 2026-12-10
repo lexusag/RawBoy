@@ -2,7 +2,7 @@
 import { ALL_FORMATS, AudioSample, AudioSampleSource, BlobSource, BufferTarget, CanvasSink, CanvasSource, Input, Mp4OutputFormat, Output, getFirstEncodableAudioCodec, type WrappedCanvas } from 'mediabunny';
 import { pickCodec, qualityOf, type ExportCodec, type QualityPreset } from '../video/exportOptions';
 import { VideoRenderer, type VideoGrade } from '../video/render';
-import { drawFrame, type Picture } from './compose';
+import { drawFrame, drawTitle, type Picture } from './compose';
 import { loadPhoto } from './media';
 import type { MontagePlan, Segment } from './plan';
 import { frameSpan, musicGain, photoLoadSide } from './timing';
@@ -60,13 +60,16 @@ self.onmessage = async (e: MessageEvent<MontageExportRequest | { cancel: true }>
     const ctx = comp.getContext('2d')!;
     const graded = req.grade && req.grade.mode !== 0 ? new OffscreenCanvas(plan.width, plan.height) : null;
     const renderer = graded ? new VideoRenderer(graded) : null;
+    // With a look and a title, the title goes over the graded frame on a third canvas.
+    const titled = graded && req.title ? new OffscreenCanvas(plan.width, plan.height) : null;
+    const titledCtx = titled?.getContext('2d') ?? null;
     const output = new Output({ format: new Mp4OutputFormat({ fastStart: 'in-memory' }), target: new BufferTarget() });
-    const video = new CanvasSource(graded ?? comp, { codec, bitrate: qualityOf(req.quality), keyFrameInterval: 2 });
+    const video = new CanvasSource(titled ?? graded ?? comp, { codec, bitrate: qualityOf(req.quality), keyFrameInterval: 2 });
     output.addVideoTrack(video, { frameRate: fps });
 
     let audio: AudioSampleSource | null = null;
     const pcm = req.audio;
-    if (pcm) {
+    if (pcm && pcm.channels.length && pcm.channels[0].length) {
       const channels = Math.min(2, pcm.channels.length);
       const ac = await getFirstEncodableAudioCodec(['aac', 'opus'], { numberOfChannels: channels, sampleRate: pcm.sampleRate });
       if (ac) {
@@ -102,7 +105,7 @@ self.onmessage = async (e: MessageEvent<MontageExportRequest | { cancel: true }>
           p.then((b) => b.close(), () => {});
         }
         if (s.end <= t && clips.has(s)) {
-          clips.get(s)!.input.dispose();
+          closeClip(clips.get(s)!);
           clips.delete(s);
         }
       }
@@ -114,14 +117,19 @@ self.onmessage = async (e: MessageEvent<MontageExportRequest | { cancel: true }>
           pictureCache.set(s, { image: b, width: b.width, height: b.height });
         } else pictureCache.set(s, await clipFrame(s, req.files[s.item], plan, fps, clips));
       }
-      drawFrame(ctx, plan, t, (s) => pictureCache.get(s) ?? null, req.title);
+      drawFrame(ctx, plan, t, (s) => pictureCache.get(s) ?? null);
       if (renderer && req.grade) renderer.draw(comp, plan.width, plan.height, req.grade, k);
+      if (titledCtx && graded) {
+        titledCtx.drawImage(graded, 0, 0);
+        drawTitle(titledCtx, plan, t, req.title);
+      } else if (!graded) drawTitle(ctx, plan, t, req.title);
       await video.add(t, 1 / fps);
 
       // Music in one-second pieces, kept just ahead of the picture.
       if (audio && pcm) {
         while (audioDone < Math.min(plan.duration, t + 1)) {
           const len = Math.min(1, plan.duration - audioDone);
+          if (Math.round(len * pcm.sampleRate) <= 0) break;
           await addMusic(audio, musicPiece(pcm, audioDone, len, plan));
           audioDone += len;
         }
@@ -131,6 +139,7 @@ self.onmessage = async (e: MessageEvent<MontageExportRequest | { cancel: true }>
     if (audio && pcm) {
       while (audioDone < plan.duration - 1e-6) {
         const len = Math.min(1, plan.duration - audioDone);
+        if (Math.round(len * pcm.sampleRate) <= 0) break;
         await addMusic(audio, musicPiece(pcm, audioDone, len, plan));
         audioDone += len;
       }
@@ -142,11 +151,17 @@ self.onmessage = async (e: MessageEvent<MontageExportRequest | { cancel: true }>
     if (err instanceof Error && err.name === 'Canceled') post({ type: 'canceled' });
     else post({ type: 'error', message: err instanceof Error ? err.message : String(err) });
   } finally {
-    for (const c of clips.values()) c.input.dispose();
+    for (const c of clips.values()) closeClip(c);
     for (const p of photos.values()) p.then((b) => b.close(), () => {});
     canceled = false;
   }
 };
+
+/** Ends the clip's frame generator first, so Mediabunny hands back its pooled frames, then the input. */
+function closeClip(c: ClipState) {
+  void c.frames.return(undefined).catch(() => {});
+  c.input.dispose();
+}
 
 /** The clip's frame for the next output frame of [s] (frames are asked for in order, one per output frame). */
 async function clipFrame(s: Segment, file: File, plan: MontagePlan, fps: number, clips: Map<Segment, ClipState>): Promise<Picture | null> {

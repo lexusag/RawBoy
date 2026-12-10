@@ -52,6 +52,8 @@ export interface PlanOptions {
   height: number;
   /** Seed for the Ken Burns moves and the mixed style's choices. */
   seed?: number;
+  /** The first shot lasts at least this long, seconds (a title over it needs time to be read). */
+  minFirst?: number;
 }
 
 /** How long a photo stays, roughly, at each pace; clips get twice that (as long as they last). */
@@ -97,32 +99,57 @@ export function planMontage(items: PlanItem[], grid: BeatGrid, opts: PlanOptions
   const beat = 60 / grid.bpm;
   const perPhoto = beatsPerShot(grid.bpm, opts.pace);
   const fadeIn = Math.min(1, beat * 2);
+  const fadeOut = Math.min(2, beat * 4);
   const segments: Segment[] = [];
+  const cutLengths: number[] = []; // each shot's length from cut to cut
   let startBeat = 0; // index of the beat the current shot's cut falls on
   let time = 0;
+  // Where shot [i] of [n] beats is cut: on a beat, a bar line for shots of 4 beats or more (and, as long as it
+  // fits, at least [minFirst] seconds in for the first, so a title can be read).
+  const endOf = (i: number, n: number, alignBars: boolean) => {
+    if (i === 0) {
+      // The first shot ends on the first beat after its length (the music may start before its first beat).
+      let e = 0;
+      while (beatAt(grid, e) < Math.max(n * beat * 0.75, opts.minFirst ?? 0)) e++;
+      if (alignBars && n >= 4) while (((e - grid.downbeat) % 4 + 4) % 4 !== 0) e++;
+      return e;
+    }
+    let e = startBeat + n;
+    if (alignBars && n >= 4) {
+      const off = (((e - grid.downbeat) % 4) + 4) % 4;
+      if (off !== 0) e += 4 - off;
+    }
+    return e;
+  };
   for (let i = 0; i < items.length; i++) {
     const it = items[i];
     let n = perPhoto;
+    let endBeat: number;
     if (it.kind === 'clip') {
+      // A clip must last its whole visible span: cut to cut, plus up to half of that again in the transitions
+      // either side (they are capped at half a shot), plus the closing fade if it is last. Past its end it would
+      // freeze on its last frame.
+      const dur = Math.min(MAX_CLIP_SECONDS, it.duration ?? MAX_CLIP_SECONDS);
+      const room = (dur - (i === items.length - 1 ? fadeOut : 0)) / (opts.style === 'cuts' ? 1 : 1.5);
       n = perPhoto * 2;
-      const max = Math.min(MAX_CLIP_SECONDS, it.duration ?? MAX_CLIP_SECONDS);
-      while (n > 1 && n * beat > max) n = Math.ceil(n / 2);
-    }
-    // Long shots start on a bar line: move the cut forward to the next downbeat if it isn't on one.
-    let endBeat = startBeat + n;
-    if (n >= 4) {
-      const off = (((endBeat - grid.downbeat) % 4) + 4) % 4;
-      if (off !== 0) endBeat += 4 - off;
-    }
-    if (i === 0) {
-      // The first shot ends on the first beat after its length (the music may start before its first beat).
-      endBeat = 0;
-      while (beatAt(grid, endBeat) < n * beat * 0.75) endBeat++;
-      if (n >= 4) while (((endBeat - grid.downbeat) % 4 + 4) % 4 !== 0) endBeat++;
-    }
+      const fits = (e: number) => beatAt(grid, e) - time <= room + 1e-9;
+      endBeat = endOf(i, n, true);
+      while (!fits(endBeat) && n > 1) {
+        endBeat = endOf(i, n, false); // bar lines are a nicety: drop them before the length
+        if (fits(endBeat)) break;
+        n = Math.ceil(n / 2);
+        endBeat = endOf(i, n, true);
+      }
+    } else endBeat = endOf(i, n, true);
     const cutIn = time;
     const cutOut = beatAt(grid, endBeat);
-    const transition = i === 0 ? { kind: 'cut' as const, duration: 0 } : chooseTransition(opts.style, i, n, beat, random);
+    cutLengths.push(cutOut - cutIn);
+    let transition: Segment['transition'] = { kind: 'cut', duration: 0 };
+    if (i > 0) {
+      transition = chooseTransition(opts.style, i, n, beat, random);
+      // At most half the shorter of the two shots, so no more than two shots ever show at once.
+      transition.duration = Math.min(transition.duration, 0.5 * Math.min(cutLengths[i - 1], cutLengths[i]));
+    }
     // The transition is centred on the cut: this shot appears half of it before, the previous one leaves half after.
     const start = Math.max(0, cutIn - transition.duration / 2);
     if (i > 0) segments[i - 1].end = Math.max(segments[i - 1].end, cutIn + transition.duration / 2);
@@ -131,7 +158,6 @@ export function planMontage(items: PlanItem[], grid: BeatGrid, opts: PlanOptions
     time = cutOut;
     startBeat = endBeat;
   }
-  const fadeOut = Math.min(2, beat * 4);
   const last = segments[segments.length - 1];
   if (last) last.end += fadeOut;
   // Motion and clip ranges need each segment's final span.

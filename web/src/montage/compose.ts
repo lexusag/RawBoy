@@ -12,10 +12,11 @@ type Ctx = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
 
 /**
  * Draws the montage at [t] seconds into [ctx] ([plan]'s size): the one or two segments showing, the transition
- * between them, the fades at both ends and the title. [pictureOf] gives each showing segment's picture (null: not
- * loaded yet, drawn black). Used by the preview and the export alike, so both show the same frame.
+ * between them and the fades at both ends. [pictureOf] gives each showing segment's picture (null: not loaded yet,
+ * drawn black). Used by the preview and the export alike, so both show the same frame. The title is drawn apart
+ * ([drawTitle]), after the look, so the look's grain and colour stay off the lettering.
  */
-export function drawFrame(ctx: Ctx, plan: MontagePlan, t: number, pictureOf: (s: Segment) => Picture | null, title = '') {
+export function drawFrame(ctx: Ctx, plan: MontagePlan, t: number, pictureOf: (s: Segment) => Picture | null) {
   const { width: W, height: H } = plan;
   ctx.globalAlpha = 1;
   ctx.fillStyle = '#000';
@@ -55,7 +56,6 @@ export function drawFrame(ctx: Ctx, plan: MontagePlan, t: number, pictureOf: (s:
     ctx.fillStyle = '#000';
     ctx.fillRect(0, 0, W, H);
   }
-  if (title) drawTitle(ctx, plan, t, title);
   ctx.globalAlpha = 1;
 }
 
@@ -67,13 +67,23 @@ function drawSegment(ctx: Ctx, plan: MontagePlan, s: Segment, t: number, pic: Pi
   ctx.drawImage(pic.image, r.x * pic.width, r.y * pic.height, r.w * pic.width, r.h * pic.height, dx, 0, W, H);
 }
 
-/** The title over the first shot: fades in after the opening fade, holds, fades out before the first cut. */
-function drawTitle(ctx: Ctx, plan: MontagePlan, t: number, title: string) {
+/** Shortest first shot when there is a title, seconds (the planner's [PlanOptions.minFirst]). */
+export const TITLE_SECONDS = 2.5;
+
+/** How opaque the title is at [t]: in after half the opening fade, out before the first shot gives way. */
+export function titleAlpha(plan: MontagePlan, t: number): number {
   const first = plan.segments[0];
-  if (!first) return;
-  const cut = plan.segments[1]?.start ?? first.end;
-  const a = Math.min(1, Math.max(0, (t - plan.fadeIn * 0.5) / 0.6), Math.max(0, (cut - 0.2 - t) / 0.6));
-  if (a <= 0) return;
+  if (!first) return 0;
+  const from = plan.fadeIn * 0.5, to = (plan.segments[1]?.start ?? first.end) - 0.2;
+  // Fades take at most a quarter of the time each, so a short first shot still shows the title fully.
+  const fade = Math.max(0.05, Math.min(0.6, (to - from) / 4));
+  return Math.max(0, Math.min(1, (t - from) / fade, (to - t) / fade));
+}
+
+/** The title over the first shot, on top of the (graded) frame. */
+export function drawTitle(ctx: Ctx, plan: MontagePlan, t: number, title: string) {
+  const a = titleAlpha(plan, t);
+  if (!title || a <= 0) return;
   const { width: W, height: H } = plan;
   const size = Math.round(Math.min(W, H) * 0.075);
   ctx.globalAlpha = a;
@@ -86,4 +96,5 @@ function drawTitle(ctx: Ctx, plan: MontagePlan, t: number, title: string) {
   ctx.fillText(title, W / 2, H * 0.82, W * 0.9);
   ctx.shadowBlur = 0;
   ctx.shadowColor = 'transparent';
+  ctx.globalAlpha = 1;
 }

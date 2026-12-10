@@ -111,7 +111,7 @@ export function tempoPeriod(raw: Float32Array, frameRate: number): number {
   // The finest strong period first (hi-hats on the eighths make it half a beat), then the beat is it times a power
   // of two (4/4), the one nearest 120 BPM that still correlates well. Without this step a song with loud hi-hats
   // came out at 1.5 beats (150 BPM read as 100), where kick and hat line up as well as kick and kick.
-  const fineMin = Math.floor((frameRate * 60) / 320);
+  const fineMin = Math.max(1, Math.floor((frameRate * 60) / 320));
   let max = 0;
   const scores: [number, number][] = [];
   for (let lag = fineMin; lag <= maxLag; lag += 0.25) {
@@ -119,6 +119,8 @@ export function tempoPeriod(raw: Float32Array, frameRate: number): number {
     scores.push([lag, c]);
     max = Math.max(max, c);
   }
+  // Silence (or a clip too short to correlate): no tempo to find, so a plain 120 BPM.
+  if (!(max > 0)) return (60 * frameRate) / 120;
   let fine = maxLag;
   for (let i = 0; i < scores.length; i++) {
     const [lag, c] = scores[i];

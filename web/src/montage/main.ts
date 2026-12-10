@@ -1,12 +1,14 @@
 import { FilmStocks } from '../engine/film/FilmStocks';
 import { LutRepository, loadLutCached } from '../engine/lut/LutRepository';
+import { RAW_ACCEPT } from '../ui/common/files';
 import { createLeaveGuard } from '../ui/common/leaveGuard';
 import { CODECS, QUALITY_PRESETS, codecLabel, type ExportCodec, type QualityPreset } from '../video/exportOptions';
 import { VideoRenderer, type VideoGrade } from '../video/render';
 import { detectBeats, steadyGrid, type BeatGrid } from './beats';
-import { drawFrame, type Picture } from './compose';
+import { TITLE_SECONDS, drawFrame, drawTitle, type Picture } from './compose';
 import type { MontageExportMessage, MontageExportRequest } from './exportWorker';
-import { byDate, dropPairs, isMediaName, loadPhoto, probe, type MediaItem } from './media';
+import { byDate, dropPairs, isAudioName, isMediaName, loadPhoto, probe, type MediaItem } from './media';
+import { musicGain } from './timing';
 import { planMontage, type MontagePlan, type Pace, type Segment, type Style } from './plan';
 
 /**
@@ -26,7 +28,7 @@ app.innerHTML = `
     </div>
     <div class="panel">
       <div class="row"><button id="add">Add photos and clips…</button><button id="addFolder" style="flex:0 0 auto;width:auto">Folder…</button></div>
-      <input id="files" type="file" multiple accept="image/*,video/*,.dng,.cr2,.cr3,.nef,.arw,.raf,.rw2,.orf,.pef,.srw" hidden />
+      <input id="files" type="file" multiple accept="image/*,video/*,${RAW_ACCEPT}" hidden />
       <input id="folder" type="file" webkitdirectory hidden />
       <button id="music">Choose music…</button>
       <input id="musicFile" type="file" accept="audio/*" hidden />
@@ -66,20 +68,25 @@ app.innerHTML = `
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const canvas = $<HTMLCanvasElement>('cv');
+const out = canvas.getContext('2d')!;
 const comp = document.createElement('canvas');
 const ctx = comp.getContext('2d')!;
+// The look runs on a canvas of its own: the shown canvas stays 2D, so the title goes on after the look.
+const gradeCanvas = document.createElement('canvas');
 let renderer: VideoRenderer | null = null;
+const titleText = () => ($<HTMLInputElement>('title')?.value ?? '').trim();
 const status = (s: string) => ($('status').textContent = s);
 const fmt = (t: number) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
 
 /** Long side of the photos kept for the preview. */
 const PREVIEW_SIDE = 1600;
 const PREVIEW_WIDTH = 960;
+const THUMB_WIDTH = 192;
 
 interface Entry extends MediaItem {
   added: number;
-  preview?: Promise<ImageBitmap>;
   video?: HTMLVideoElement;
+  /** Object URL of the strip's small picture, made once when the file is read. */
   thumb?: string;
 }
 let entries: Entry[] = [];
@@ -107,8 +114,9 @@ async function addFiles(list: FileList | File[]) {
   for (const f of files) {
     status(`Reading ${++done} of ${files.length}…`);
     try {
-      const it = (await probe(f)) as Entry;
+      const it = (await probe(f, THUMB_WIDTH)) as Entry;
       it.added = addedCount++;
+      if (it.thumbnail) it.thumb = URL.createObjectURL(it.thumbnail);
       if (it.kind === 'clip') {
         const v = document.createElement('video');
         v.src = URL.createObjectURL(f);
@@ -128,8 +136,49 @@ async function addFiles(list: FileList | File[]) {
   rebuild();
 }
 
-function photoPreview(e: Entry): Promise<ImageBitmap> {
-  return (e.preview ??= loadPhoto(e.file, PREVIEW_SIDE));
+/** Leaves [e] out: frees its picture, its clip element and its thumbnail. */
+function remove(e: Entry) {
+  entries = entries.filter((o) => o !== e);
+  ready.get(e)?.close();
+  ready.delete(e);
+  if (e.video) {
+    e.video.pause();
+    URL.revokeObjectURL(e.video.src);
+    e.video.removeAttribute('src');
+    e.video.load();
+  }
+  if (e.thumb) URL.revokeObjectURL(e.thumb);
+  rebuild();
+}
+
+// Preview pictures: only the photos around the playhead are kept decoded, so a batch of hundreds stays a few
+// bitmaps in memory.
+const ready = new Map<Entry, ImageBitmap>();
+const loading = new Set<Entry>();
+
+function want(e: Entry) {
+  if (ready.has(e) || loading.has(e)) return;
+  loading.add(e);
+  loadPhoto(e.file, PREVIEW_SIDE).then(
+    (b) => {
+      loading.delete(e);
+      if (!entries.includes(e)) return b.close(); // left out while it loaded
+      ready.set(e, b);
+      if (!playing) redraw();
+    },
+    () => loading.delete(e),
+  );
+}
+
+/** Loads the photos showing from [t] - 2 s to [t] + 5 s and drops the others. */
+function keepAround(p: MontagePlan, t: number) {
+  const keep = new Set<Entry>();
+  for (const s of p.segments) {
+    const e = order[s.item];
+    if (e?.kind === 'photo' && s.start - 5 <= t && t < s.end + 2) keep.add(e);
+  }
+  for (const e of keep) want(e);
+  for (const [e, b] of ready) if (!keep.has(e)) { b.close(); ready.delete(e); }
 }
 
 // ---- music ----
@@ -176,13 +225,12 @@ function rebuild() {
   }
   const [w, h] = outputSize();
   const grid = music?.grid ?? steadyGrid(100, 3600);
-  plan = planMontage(order, grid, { pace: $<HTMLSelectElement>('pace').value as Pace, style: $<HTMLSelectElement>('style').value as Style, width: w, height: h, seed });
+  const minFirst = titleText() ? TITLE_SECONDS : 0;
+  plan = planMontage(order, grid, { pace: $<HTMLSelectElement>('pace').value as Pace, style: $<HTMLSelectElement>('style').value as Style, width: w, height: h, seed, minFirst });
   $('empty').hidden = true;
   for (const id of ['play', 'seek', 'export']) $<HTMLButtonElement>(id).disabled = false;
   const long = music && plan.duration > music.buffer.duration + 0.5 ? ` The music is shorter (${fmt(music.buffer.duration)}): it loops.` : '';
   status(`${order.length} shots, ${fmt(plan.duration)}, ${w} × ${h}.${long}`);
-  // Preload the first photos so Play starts at once.
-  order.slice(0, 4).forEach((e) => e.kind === 'photo' && void photoPreview(e).then(() => redraw()));
   renderStrip();
   renderBeats();
   position = Math.min(position, plan.duration);
@@ -200,22 +248,9 @@ function renderStrip() {
     tile.className = 'tile';
     tile.title = `${e.name}${seg ? `, ${(seg.end - seg.start).toFixed(1)} s` : ''}`;
     const img = document.createElement('img');
-    if (e.kind === 'photo') void photoPreview(e).then(async (b) => {
-      if (!e.thumb) {
-        const c = new OffscreenCanvas(192, Math.round((192 * b.height) / b.width));
-        c.getContext('2d')!.drawImage(b, 0, 0, c.width, c.height);
-        e.thumb = URL.createObjectURL(await c.convertToBlob({ type: 'image/jpeg', quality: 0.8 }));
-      }
-      img.src = e.thumb;
-    });
-    else if (e.video) {
-      const v = e.video.cloneNode() as HTMLVideoElement;
-      v.muted = true;
-      v.currentTime = Math.min(1, (e.duration ?? 2) / 2);
-      tile.append(v);
-      v.style.cssText = 'width:100%;height:100%;object-fit:cover';
-    }
-    if (e.kind === 'photo') tile.append(img);
+    if (e.thumb) img.src = e.thumb;
+    img.alt = '';
+    tile.append(img);
     const badge = document.createElement('span');
     badge.className = 'badge';
     badge.textContent = `${i + 1}${e.kind === 'clip' ? ' ▶' : ''}`;
@@ -225,9 +260,7 @@ function renderStrip() {
     x.title = 'Leave out';
     x.onclick = (ev) => {
       ev.stopPropagation();
-      entries = entries.filter((o) => o !== e);
-      e.preview?.then((b) => b.close());
-      rebuild();
+      remove(e);
     };
     tile.onclick = () => seg && seekTo(seg.start + (seg.transition.duration || 0) / 2 + 0.01);
     tile.append(badge, x);
@@ -254,15 +287,13 @@ function previewPlan(): MontagePlan | null {
   return { ...plan, width: w, height: Math.round((w * plan.height) / plan.width) };
 }
 
-const ready = new Map<Entry, ImageBitmap>();
-
 function pictureOf(s: Segment): Picture | null {
   const e = order[s.item];
   if (!e) return null;
   if (e.kind === 'photo') {
     const b = ready.get(e);
     if (b) return { image: b, width: b.width, height: b.height };
-    void photoPreview(e).then((bmp) => { ready.set(e, bmp); if (!playing) redraw(); });
+    want(e);
     return null;
   }
   const v = e.video!;
@@ -294,18 +325,16 @@ function syncClips(p: MontagePlan, t: number) {
 function redraw() {
   const p = previewPlan();
   if (!p) return;
-  comp.width = p.width;
-  comp.height = p.height;
+  for (const c of [comp, canvas]) if (c.width !== p.width || c.height !== p.height) { c.width = p.width; c.height = p.height; }
+  keepAround(p, position);
   syncClips(p, position);
-  drawFrame(ctx, p, position, pictureOf, $<HTMLInputElement>('title').value.trim());
-  // Photos coming up next load ahead.
-  for (const s of p.segments) if (s.start > position && s.start < position + 4) {
-    const e = order[s.item];
-    if (e?.kind === 'photo' && !ready.has(e)) void photoPreview(e).then((b) => ready.set(e, b));
-  }
-  // Through the grade even for Original (mode 0 passes the picture through), so the canvas keeps one WebGL context.
-  renderer ??= new VideoRenderer(canvas);
-  renderer.draw(comp, p.width, p.height, grade, Math.round(position * 30));
+  drawFrame(ctx, p, position, pictureOf);
+  if (grade.mode !== 0) {
+    renderer ??= new VideoRenderer(gradeCanvas);
+    renderer.draw(comp, p.width, p.height, grade, Math.round(position * 30));
+    out.drawImage(gradeCanvas, 0, 0);
+  } else out.drawImage(comp, 0, 0);
+  drawTitle(out, p, position, titleText());
   const D = p.duration;
   $<HTMLInputElement>('seek').value = String(Math.round((position / D) * 1000));
   $('time').textContent = `${fmt(position)} / ${fmt(D)}`;
@@ -327,10 +356,14 @@ function play() {
     audioNode.buffer = music.buffer;
     audioNode.loop = true;
     const gain = audioCtx.createGain();
-    // The same fade-out as the export.
-    const end = audioCtx.currentTime + (plan.duration - position);
-    gain.gain.setValueAtTime(1, Math.max(audioCtx.currentTime, end - plan.fadeOut));
-    gain.gain.linearRampToValueAtTime(0, end);
+    // The same fade-out as the export ([musicGain]), from wherever playing starts.
+    const D = plan.duration, fade = plan.fadeOut;
+    const from = Math.max(position, D - fade);
+    gain.gain.setValueAtTime(musicGain(position, D, fade), audioCtx.currentTime);
+    if (D - from > 0.01) {
+      const curve = Float32Array.from({ length: 64 }, (_, i) => musicGain(from + ((D - from) * i) / 63, D, fade));
+      gain.gain.setValueCurveAtTime(curve, audioCtx.currentTime + (from - position), D - from);
+    }
     audioNode.connect(gain).connect(audioCtx.destination);
     audioNode.start(0, position % music.buffer.duration);
   }
@@ -435,6 +468,8 @@ $('export').onclick = () => {
       const name = ($<HTMLInputElement>('title').value.trim() || 'montage').replace(/[^\p{L}\p{N} _-]+/gu, '').trim() || 'montage';
       a.download = `${name}.mp4`;
       a.click();
+      // The download has its own copy by then; the URL would otherwise hold the whole MP4 until the tab closes.
+      setTimeout(() => URL.revokeObjectURL(a.href), 60_000);
       const fell = m.fellBack ? ` ${codecLabel(wanted)} is not available here, so it used ${codecLabel(m.codec)}.` : '';
       finish(`Saved ${a.download}: ${(m.buffer.byteLength / 1e6).toFixed(1)} MB, ${codecLabel(m.codec)}, made in ${m.seconds.toFixed(1)} s.${fell}`);
     } else if (m.type === 'canceled') finish('Export canceled.');
@@ -466,12 +501,17 @@ $('addFolder').onclick = () => $<HTMLInputElement>('folder').click();
 $<HTMLInputElement>('files').onchange = (e) => { const f = (e.target as HTMLInputElement).files; if (f) void addFiles(f); (e.target as HTMLInputElement).value = ''; };
 $<HTMLInputElement>('folder').onchange = (e) => { const f = (e.target as HTMLInputElement).files; if (f) void addFiles(f); (e.target as HTMLInputElement).value = ''; };
 $('music').onclick = () => $<HTMLInputElement>('musicFile').click();
-$<HTMLInputElement>('musicFile').onchange = (e) => { const f = (e.target as HTMLInputElement).files?.[0]; if (f) void setMusic(f); };
+$<HTMLInputElement>('musicFile').onchange = (e) => { const f = (e.target as HTMLInputElement).files?.[0]; if (f) void setMusic(f); (e.target as HTMLInputElement).value = ''; };
 $('play').onclick = () => (playing ? stop() : play());
 $<HTMLInputElement>('seek').oninput = (e) => plan && seekTo((Number((e.target as HTMLInputElement).value) / 1000) * plan.duration);
 for (const id of ['shape', 'pace', 'style', 'order', 'size']) $(id).onchange = rebuild;
 $('remix').onclick = () => { seed = (seed * 7919 + 13) % 100003; rebuild(); };
-$('title').oninput = () => !playing && redraw();
+// A title needs a first shot long enough to read it: adding or clearing one re-plans, editing it only redraws.
+let hadTitle = false;
+$('title').oninput = () => {
+  const has = titleText() !== '';
+  if (has !== hadTitle) { hadTitle = has; rebuild(); } else if (!playing) redraw();
+};
 $('kind').onchange = fillChoices;
 $('choice').onchange = () => void applyChoice();
 $<HTMLInputElement>('strength').oninput = (e) => { grade.strength = Number((e.target as HTMLInputElement).value) / 100; if (!playing) redraw(); };
@@ -479,7 +519,7 @@ document.addEventListener('dragover', (e) => e.preventDefault());
 document.addEventListener('drop', (e) => {
   e.preventDefault();
   const files = [...(e.dataTransfer?.files ?? [])];
-  const audio = files.find((f) => f.type.startsWith('audio/'));
+  const audio = files.find((f) => f.type.startsWith('audio/') || isAudioName(f.name));
   if (audio) void setMusic(audio);
   const rest = files.filter((f) => f !== audio);
   if (rest.length) void addFiles(rest);
