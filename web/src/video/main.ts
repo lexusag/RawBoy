@@ -7,6 +7,7 @@ import type { ExportMessage, ExportRequest } from './exportWorker';
 import { RbrawFile } from './rbraw';
 import { rawOutputSize } from './render';
 import type { RawExportMessage, RawExportRequest } from './rawExportWorker';
+import { TINT_RANGE, WARMTH_RANGE } from './wb';
 import { clampRange, formatTime, frameRange, isWhole } from './range';
 
 const app = document.getElementById('app')!;
@@ -38,6 +39,8 @@ app.innerHTML = `
       <label>Strength <input id="strength" type="range" min="0" max="100" value="100" /></label>
       <label id="offsetRow">Exposure raise in the clip (undone) <span id="offsetVal"></span><input id="offset" type="range" min="0" max="40" value="0" /></label>
       <label>Exposure <input id="ev" type="range" min="-30" max="30" value="0" /></label>
+      <label id="warmthRow" hidden>Warmth <span id="warmthVal"></span><input id="warmth" type="range" min="-${WARMTH_RANGE}" max="${WARMTH_RANGE}" value="0" /></label>
+      <label id="tintRow" hidden>Tint <span id="tintVal"></span><input id="tint" type="range" min="-${TINT_RANGE}" max="${TINT_RANGE}" value="0" /></label>
       <label>Contrast <input id="contrast" type="range" min="60" max="160" value="100" /></label>
       <label>Grain <input id="grain" type="range" min="0" max="100" value="30" /></label>
       <div class="range" id="rangeBox">
@@ -62,6 +65,7 @@ app.innerHTML = `
       <button id="fast" class="primary" disabled>Export graded clip (fast, background)</button>
       <progress id="prog" max="100" value="0" hidden style="width:100%"></progress>
       <button id="cancel" hidden>Cancel export</button>
+      <button id="batch" hidden title="Export every take in the folder with the look, white balance, size, quality and format set here (the export range is not used)">Export all takes…</button>
       <button id="export" disabled>Export in real time (records the preview)</button>
       <div class="note" id="status">Runs in your browser; the clip is not uploaded. Fast export runs in the background; the real-time one records the preview, with sound.</div>
     </div>
@@ -348,6 +352,18 @@ $('input').onchange = () => {
 $('offset').oninput = () => { offsetEv = Number($<HTMLInputElement>('offset').value) / 10; applyExposure(); redraw(); };
 $('strength').oninput = () => { grade.strength = Number($<HTMLInputElement>('strength').value) / 100; redraw(); };
 $('ev').oninput = () => { applyExposure(); redraw(); };
+function applyWb() {
+  const w = Number($<HTMLInputElement>('warmth').value), t = Number($<HTMLInputElement>('tint').value);
+  grade.warmth = w;
+  grade.tint = t;
+  $('warmthVal').textContent = w > 0 ? `+${w}` : String(w);
+  $('tintVal').textContent = t > 0 ? `+${t}` : String(t);
+}
+for (const id of ['warmth', 'tint']) {
+  $(id).oninput = () => { applyWb(); redraw(); };
+  $(id).ondblclick = () => { $<HTMLInputElement>(id).value = '0'; applyWb(); redraw(); };
+}
+applyWb();
 $('contrast').oninput = () => { grade.contrast = Number($<HTMLInputElement>('contrast').value) / 100; redraw(); };
 $('grain').oninput = () => { grade.grain = Number($<HTMLInputElement>('grain').value) / 100; redraw(); };
 
@@ -539,6 +555,9 @@ function leaveRaw() {
   for (const id of ['inputRow']) $(id).hidden = false;
   for (const id of ['takeRow', 'rawSizeRow']) $(id).hidden = true;
   $('export').hidden = false;
+  for (const id of ['warmthRow', 'tintRow', 'batch']) $(id).hidden = true;
+  takeList = [];
+  grade.warmth = grade.tint = 0;
   applyExposure();
   status(IDLE_NOTE);
   rangeStart = rangeEnd = 0;
@@ -557,6 +576,8 @@ async function useTake(rbraw: File, wav: File | null, name: string, dir: FileSys
   grade.input = 3;
   $('inputRow').hidden = true;
   $('rawSizeRow').hidden = false;
+  for (const id of ['warmthRow', 'tintRow']) $(id).hidden = false;
+  applyWb();
   $('export').hidden = true; // the real-time export records a playing <video>
   const sizes = $<HTMLSelectElement>('rawSize');
   const keep = sizes.value || 'half';
@@ -609,6 +630,9 @@ async function chooseRawFolder() {
     sel.innerHTML = '';
     for (const t of takes) sel.add(new Option(t.name, t.name));
     $('takeRow').hidden = takes.length < 2;
+    takeList = takes;
+    $('batch').hidden = !fastOk || takes.length < 2;
+    $('batch').textContent = `Export all ${takes.length} takes…`;
     sel.onchange = () => {
       const t = takes.find((x) => x.name === sel.value);
       if (t) openTakeDir(t.dir, t.name).catch((e: Error) => status(`Could not open ${t.name}: ${e.message}`));
@@ -627,6 +651,8 @@ async function openRawFiles(files: File[]) {
   const rel = (rbraw as File & { webkitRelativePath?: string }).webkitRelativePath;
   const name = rel?.split('/').slice(-2, -1)[0] || rbraw.name.replace(/\.rbraw$/i, '');
   $('takeRow').hidden = true;
+  $('batch').hidden = true;
+  takeList = [];
   try {
     await useTake(rbraw, wav, name === 'take' ? 'take' : name, null);
     if (!wav) status(`${rawNote()} Add take.wav to the selection for sound.`);
@@ -670,7 +696,7 @@ async function exportRaw() {
   const prog = $<HTMLProgressElement>('prog');
   const cancel = $<HTMLButtonElement>('cancel');
   const busy = (on: boolean) => {
-    for (const id of ['fast', 'open', 'openRaw', 'rawSize', 'takes']) $<HTMLButtonElement>(id).disabled = on;
+    for (const id of ['fast', 'open', 'openRaw', 'rawSize', 'takes', 'batch']) $<HTMLButtonElement>(id).disabled = on;
     prog.hidden = cancel.hidden = !on;
     prog.value = 0;
   };
@@ -706,6 +732,96 @@ async function exportRaw() {
   const request: RawExportRequest = { rbraw: r.rbraw, wav: r.wav, grade: { ...grade, input: 3 }, codec: wanted, quality: wantedQuality(), half: rawHalf(), out, ...range, stabilize: stabilise };
   worker.postMessage(request);
 }
+
+/** The takes found in the folder that was opened last (batch export works through them). */
+let takeList: { name: string; dir: FileSystemDirectoryHandle }[] = [];
+
+/** A file name in [dir] that does not exist yet: name.mp4, then name-2.mp4, name-3.mp4… */
+async function freeName(dir: FileSystemDirectoryHandle, base: string): Promise<string> {
+  const exists = (n: string) => dir.getFileHandle(n).then(() => true, () => false);
+  let name = `${base}.mp4`;
+  for (let i = 2; await exists(name); i++) name = `${base}-${i}.mp4`;
+  return name;
+}
+
+/** Exports every take of the opened folder, one after another, with the grade and settings now on screen, into a folder chosen once. */
+async function exportAllTakes() {
+  const pick = dirPicker();
+  if (!pick || takeList.length < 2) return;
+  let outDir: FileSystemDirectoryHandle;
+  try {
+    outDir = await pick({ id: 'rawboy-video-export-folder', mode: 'readwrite' });
+  } catch {
+    return; // closed the picker
+  }
+  stopRaw();
+  const wanted = wantedCodec();
+  const quality = wantedQuality();
+  const half = rawHalf();
+  const stabilise = wantStab();
+  const gradeNow: VideoGrade = { ...grade, input: 3 };
+  const prog = $<HTMLProgressElement>('prog');
+  const cancel = $<HTMLButtonElement>('cancel');
+  const ids = ['fast', 'open', 'openRaw', 'rawSize', 'takes', 'batch'];
+  for (const id of ids) $<HTMLButtonElement>(id).disabled = true;
+  prog.hidden = cancel.hidden = false;
+  prog.value = 0;
+  exportRunning(true);
+  let worker: Worker | null = null;
+  let stopped = false;
+  cancel.onclick = () => { stopped = true; worker?.postMessage({ cancel: true }); };
+  const t0 = performance.now();
+  const saved: string[] = [];
+  const failed: string[] = [];
+  try {
+    for (let n = 0; n < takeList.length && !stopped; n++) {
+      const t = takeList[n];
+      const label = `Take ${n + 1} of ${takeList.length} (${t.name})`;
+      status(`${label}: opening…`);
+      let fileName = '';
+      let finished = false;
+      try {
+        const rbraw = await (await t.dir.getFileHandle('take.rbraw')).getFile();
+        const wav = await t.dir.getFileHandle('take.wav').then((h) => h.getFile(), () => null);
+        const header = (await RbrawFile.open(rbraw)).header;
+        const [w, h] = rawOutputSize(header, half);
+        const res = resolutionSuffix(w, h);
+        fileName = await freeName(outDir, `${t.name}-rawboyvideo${res ? `-${res}` : ''}`);
+        if (stopped) break;
+        const out = await outDir.getFileHandle(fileName, { create: true });
+        await new Promise<void>((resolve, reject) => {
+          worker = new Worker(new URL('./rawExportWorker.ts', import.meta.url), { type: 'module' });
+          const done = (fn: () => void) => { worker?.terminate(); worker = null; fn(); };
+          worker.onmessage = (e: MessageEvent<RawExportMessage>) => {
+            const m = e.data;
+            if (m.type === 'progress') {
+              const p = (n + overallProgress(m, stabilise)) / takeList.length;
+              prog.value = Math.round(p * 100);
+              status(`${label}: ${phaseLabel(m, 'exporting')} ${Math.round(overallProgress(m, stabilise) * 100)} %`);
+            } else if (m.type === 'done') done(() => { saved.push(fileName); finished = true; resolve(); });
+            else if (m.type === 'canceled') done(resolve);
+            else done(() => reject(new Error(m.message)));
+          };
+          worker.onerror = (e) => done(() => reject(new Error(e.message)));
+          const request: RawExportRequest = { rbraw, wav, grade: gradeNow, codec: wanted, quality, half, out, stabilize: stabilise };
+          if (stopped) return done(resolve);
+          worker.postMessage(request);
+        });
+      } catch (e) {
+        failed.push(`${t.name}: ${(e as Error).message}`);
+      }
+      // A canceled or failed take leaves an empty file behind: take it away.
+      if (fileName && !finished) await outDir.removeEntry(fileName).catch(() => {});
+    }
+  } finally {
+    exportRunning(false);
+    for (const id of ids) $<HTMLButtonElement>(id).disabled = false;
+    prog.hidden = cancel.hidden = true;
+    const secs = ((performance.now() - t0) / 1000).toFixed(0);
+    status(`${stopped ? 'Stopped. ' : ''}Saved ${saved.length} of ${takeList.length} takes into ${outDir.name} (${secs} s).${failed.length ? ` Failed: ${failed.join('; ')}.` : ''}`);
+  }
+}
+$('batch').onclick = () => void exportAllTakes();
 
 applyExposure();
 fillChoices();
