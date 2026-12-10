@@ -1,5 +1,5 @@
 import type { BeatGrid } from './beats';
-import { kenBurns, type Motion } from './motion';
+import { kenBurns, kenBurnsOn, type Motion } from './motion';
 
 /**
  * Lays the photos and clips out on the music: how long each shows, where its cut falls (on a beat, on a bar line for
@@ -17,6 +17,13 @@ export interface PlanItem {
   height: number;
   /** A clip's length in seconds. */
   duration?: number;
+  /** Set by a smart edit; absent = the planner decides as before. Beats this shot lasts (clips: at most). */
+  beats?: number;
+  /** The transition into this shot. */
+  transition?: TransitionKind;
+  /** Photos: where the subject is (fractions of the photo) and whether the move goes towards it or away. */
+  focus?: { x: number; y: number };
+  move?: 'in' | 'out' | 'still';
 }
 
 export interface Segment {
@@ -123,7 +130,7 @@ export function planMontage(items: PlanItem[], grid: BeatGrid, opts: PlanOptions
   };
   for (let i = 0; i < items.length; i++) {
     const it = items[i];
-    let n = perPhoto;
+    let n = it.beats ?? perPhoto;
     let endBeat: number;
     if (it.kind === 'clip') {
       // A clip must last its whole visible span: cut to cut, plus up to half of that again in the transitions
@@ -131,7 +138,7 @@ export function planMontage(items: PlanItem[], grid: BeatGrid, opts: PlanOptions
       // freeze on its last frame.
       const dur = Math.min(MAX_CLIP_SECONDS, it.duration ?? MAX_CLIP_SECONDS);
       const room = (dur - (i === items.length - 1 ? fadeOut : 0)) / (opts.style === 'cuts' ? 1 : 1.5);
-      n = perPhoto * 2;
+      n = it.beats ?? perPhoto * 2;
       const fits = (e: number) => beatAt(grid, e) - time <= room + 1e-9;
       endBeat = endOf(i, n, true);
       while (!fits(endBeat) && n > 1) {
@@ -146,7 +153,7 @@ export function planMontage(items: PlanItem[], grid: BeatGrid, opts: PlanOptions
     cutLengths.push(cutOut - cutIn);
     let transition: Segment['transition'] = { kind: 'cut', duration: 0 };
     if (i > 0) {
-      transition = chooseTransition(opts.style, i, n, beat, random);
+      transition = it.transition ? transitionOf(it.transition, n, beat) : chooseTransition(opts.style, i, n, beat, random);
       // At most half the shorter of the two shots, so no more than two shots ever show at once.
       transition.duration = Math.min(transition.duration, 0.5 * Math.min(cutLengths[i - 1], cutLengths[i]));
     }
@@ -163,7 +170,10 @@ export function planMontage(items: PlanItem[], grid: BeatGrid, opts: PlanOptions
   // Motion and clip ranges need each segment's final span.
   for (const s of segments) {
     const it = items[s.item];
-    if (it.kind === 'photo') s.motion = kenBurns(it.width, it.height, opts.width, opts.height, random);
+    if (it.kind === 'photo')
+      s.motion = it.focus || it.move
+        ? kenBurnsOn(it.width, it.height, opts.width, opts.height, it.focus ?? { x: 0.5, y: 0.4 }, it.move ?? 'in')
+        : kenBurns(it.width, it.height, opts.width, opts.height, random);
     else {
       const len = s.end - s.start;
       const dur = it.duration ?? len;
@@ -174,8 +184,18 @@ export function planMontage(items: PlanItem[], grid: BeatGrid, opts: PlanOptions
   return { segments, duration: last ? last.end : 0, fadeIn, fadeOut, width: opts.width, height: opts.height };
 }
 
+/** A fade's length for a shot of [beats] beats: up to 2 beats, at most 1.2 s. */
+const fadeLength = (beats: number, beat: number) => Math.min(beat * Math.min(2, beats / 2), 1.2);
+
+/** The transition a smart edit asked for, with the length the planner gives that kind. */
+function transitionOf(kind: TransitionKind, beats: number, beat: number): Segment['transition'] {
+  if (kind === 'cut') return { kind, duration: 0 };
+  if (kind === 'push') return { kind, duration: Math.min(beat, 0.6) };
+  return { kind, duration: fadeLength(beats, beat) };
+}
+
 function chooseTransition(style: Style, i: number, beats: number, beat: number, random: () => number): Segment['transition'] {
-  const fade = Math.min(beat * Math.min(2, beats / 2), 1.2);
+  const fade = fadeLength(beats, beat);
   if (style === 'cuts') return { kind: 'cut', duration: 0 };
   if (style === 'smooth') return { kind: 'fade', duration: fade };
   // Mixed: mostly cuts on the beat, a fade every fourth shot, now and then a push or a dip through black.

@@ -7,9 +7,13 @@ import { VideoRenderer, type VideoGrade } from '../video/render';
 import { detectBeats, steadyGrid, type BeatGrid } from './beats';
 import { TITLE_SECONDS, drawFrame, drawTitle, type Picture } from './compose';
 import type { MontageExportMessage, MontageExportRequest } from './exportWorker';
-import { byDate, dropPairs, isAudioName, isMediaName, loadPhoto, probe, type MediaItem } from './media';
+import { byDate, dropPairs, isAudioName, isMediaName, loadPhoto, notePicture, probe, type MediaItem } from './media';
 import { musicGain } from './timing';
-import { planMontage, type MontagePlan, type Pace, type Segment, type Style } from './plan';
+import { beatsPerShot, planMontage, type MontagePlan, type Pace, type PlanItem, type Segment, type Style } from './plan';
+import { barEnergy, dHash, duplicateGroups, greyOf, sharpness, type Bar } from './smart/analyse';
+import { EditRefused, editWithClaude } from './smart/claude';
+import { editRequest, estimateCost, localEdit, type EditDecision, type EditShot, type MusicInfo, type ShotInfo } from './smart/edit';
+import { DEFAULT_MODEL, DEFAULT_OLLAMA, LocalModelError, NOTE_SIDE, describeWithOllama, noteKey, type ShotNote } from './smart/notes';
 
 /**
  * RawBoy Montage: photos and clips in, a montage cut to the music out. Everything is automatic (order by capture
@@ -33,6 +37,22 @@ app.innerHTML = `
       <button id="music">Choose music…</button>
       <input id="musicFile" type="file" accept="audio/*" hidden />
       <div class="note" id="musicNote">No music: shots change at a steady 100 BPM.</div>
+      <label>Edit
+        <select id="mode"><option value="beat" selected>Beat only: every shot, in order</option><option value="smart">Smart: picks and orders the shots</option></select>
+      </label>
+      <div id="smart" class="smart" hidden>
+        <label>Brief <textarea id="brief" rows="3" placeholder="e.g. 40 s backstage reel of the studio shoot, calm start, end on the final look"></textarea></label>
+        <details><summary>Model on this computer</summary>
+          <label>Ollama address <input id="ollama" type="text" value="${DEFAULT_OLLAMA}" /></label>
+          <label>Vision model <input id="vision" type="text" value="${DEFAULT_MODEL}" /></label>
+          <div class="note">Install Ollama, then run <code>ollama pull ${DEFAULT_MODEL}</code>. The pictures go only to it.</div>
+        </details>
+        <label>Claude API key (optional) <input id="key" type="password" autocomplete="off" placeholder="Empty: the edit is made on this computer by rules" /></label>
+        <label class="check"><input id="rememberKey" type="checkbox" /> Remember the key in this browser</label>
+        <div class="row"><button id="describe">Describe shots</button><button id="smartEdit" disabled>Make the edit</button></div>
+        <details id="sentBox" hidden><summary>What goes to Claude (text only)</summary><pre id="sent"></pre></details>
+        <div class="note" id="smartNote">Pictures are described by a model on this computer; only those words go to Claude.</div>
+      </div>
       <label>Title <input id="title" type="text" placeholder="Shown over the first shot (optional)" /></label>
       <label>Shape
         <select id="shape"><option value="16:9">Landscape 16:9</option><option value="9:16">Vertical 9:16 (stories, reels)</option><option value="1:1">Square 1:1</option><option value="4:5">Portrait 4:5</option></select>
@@ -91,7 +111,7 @@ interface Entry extends MediaItem {
 }
 let entries: Entry[] = [];
 let addedCount = 0;
-let music: { buffer: AudioBuffer; grid: BeatGrid; name: string } | null = null;
+let music: { buffer: AudioBuffer; grid: BeatGrid; name: string; bars: Bar[] } | null = null;
 let plan: MontagePlan | null = null;
 let order: Entry[] = [];
 let seed = 1;
@@ -193,7 +213,8 @@ async function setMusic(file: File) {
     const channels = Array.from({ length: buffer.numberOfChannels }, (_, i) => buffer.getChannelData(i));
     const t0 = performance.now();
     const grid = detectBeats(channels, buffer.sampleRate);
-    music = { buffer, grid, name: file.name };
+    music = { buffer, grid, name: file.name, bars: barEnergy(channels, buffer.sampleRate, grid, buffer.duration) };
+    smartEdit = null; // made for other music
     $('musicNote').textContent = `${file.name}: ${Math.round(grid.bpm)} BPM, ${fmt(buffer.duration)} (beats found in ${((performance.now() - t0) / 1000).toFixed(1)} s).`;
     status('Music set. Shots now change on its beats.');
     rebuild();
@@ -214,7 +235,12 @@ function outputSize(): [number, number] {
 
 function rebuild() {
   stop();
-  order = $<HTMLSelectElement>('order').value === 'date' ? (byDate(entries) as Entry[]) : [...entries].sort((a, b) => a.added - b.added);
+  const smart = smartOn() && smartEdit;
+  order = smart
+    ? smartEdit!.shots.filter((x) => entries.includes(x.entry)).map((x) => x.entry)
+    : $<HTMLSelectElement>('order').value === 'date' ? (byDate(entries) as Entry[]) : [...entries].sort((a, b) => a.added - b.added);
+  // The smart edit sets the order and the transitions itself.
+  $<HTMLSelectElement>('order').disabled = $<HTMLSelectElement>('style').disabled = !!smart;
   if (!order.length) {
     plan = null;
     renderStrip();
@@ -226,13 +252,15 @@ function rebuild() {
   const [w, h] = outputSize();
   const grid = music?.grid ?? steadyGrid(100, 3600);
   const minFirst = titleText() ? TITLE_SECONDS : 0;
-  plan = planMontage(order, grid, { pace: $<HTMLSelectElement>('pace').value as Pace, style: $<HTMLSelectElement>('style').value as Style, width: w, height: h, seed, minFirst });
+  plan = planMontage(smart ? smartItems() : order, grid, { pace: $<HTMLSelectElement>('pace').value as Pace, style: $<HTMLSelectElement>('style').value as Style, width: w, height: h, seed, minFirst });
   $('empty').hidden = true;
   for (const id of ['play', 'seek', 'export']) $<HTMLButtonElement>(id).disabled = false;
   const long = music && plan.duration > music.buffer.duration + 0.5 ? ` The music is shorter (${fmt(music.buffer.duration)}): it loops.` : '';
-  status(`${order.length} shots, ${fmt(plan.duration)}, ${w} × ${h}.${long}`);
+  const used = smart && order.length < entries.length ? ` (${entries.length - order.length} left out by the smart edit)` : '';
+  status(`${order.length} shots${used}, ${fmt(plan.duration)}, ${w} × ${h}.${long}`);
   renderStrip();
   renderBeats();
+  if (smartOn() && !smartBusy) refreshSmart();
   position = Math.min(position, plan.duration);
   redraw();
   leave.refresh();
@@ -246,7 +274,8 @@ function renderStrip() {
     const seg = plan?.segments[i];
     const tile = document.createElement('div');
     tile.className = 'tile';
-    tile.title = `${e.name}${seg ? `, ${(seg.end - seg.start).toFixed(1)} s` : ''}`;
+    const note = notes.get(e);
+    tile.title = `${e.name}${seg ? `, ${(seg.end - seg.start).toFixed(1)} s` : ''}${note ? `\n${note.summary} (quality ${note.quality})` : ''}`;
     const img = document.createElement('img');
     if (e.thumb) img.src = e.thumb;
     img.alt = '';
@@ -433,6 +462,155 @@ async function applyChoice() {
   }
 }
 
+// ---- smart edit ----
+
+/** Notes per shot, from the model on this computer (cached in localStorage per file and model). */
+const notes = new Map<Entry, ShotNote>();
+/** The smart edit in use: its shots in order, with their beats, transitions and moves. */
+let smartEdit: { decision: EditDecision; shots: (EditShot & { entry: Entry })[] } | null = null;
+let claudeBaseUrl: string | undefined; // tests: a local stand-in for the API
+let smartBusy: AbortController | null = null;
+const smartOn = () => $<HTMLSelectElement>('mode').value === 'smart';
+const smartNote = (s: string) => ($('smartNote').textContent = s);
+const KEY_STORE = 'montage.claudeKey';
+
+/** The planner's items for the smart edit: each shot with its beats, transition and move towards its subject. */
+function smartItems(): PlanItem[] {
+  const by = new Map(smartEdit!.shots.map((x) => [x.entry, x]));
+  return order.map((e) => {
+    const x = by.get(e)!;
+    const n = notes.get(e);
+    return { kind: e.kind, width: e.width, height: e.height, duration: e.duration, beats: x.beats, transition: x.transition, move: x.move, focus: n?.subject };
+  });
+}
+
+const toBase64 = async (b: Blob) => {
+  const bytes = new Uint8Array(await b.arrayBuffer());
+  let s = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(s);
+};
+
+/** Describes every shot without a note yet, one at a time, with the model on this computer. */
+async function describe() {
+  if (smartBusy) return smartBusy.abort();
+  const url = $<HTMLInputElement>('ollama').value.trim() || DEFAULT_OLLAMA;
+  const model = $<HTMLInputElement>('vision').value.trim() || DEFAULT_MODEL;
+  const todo = byDate(entries) as Entry[];
+  const ac = (smartBusy = new AbortController());
+  $('describe').textContent = 'Stop';
+  let done = 0, failed = 0;
+  try {
+    for (const e of todo) {
+      if (ac.signal.aborted) break;
+      done++;
+      const key = noteKey(e.file, model);
+      const cached = localStorage.getItem(key);
+      if (cached) {
+        notes.set(e, JSON.parse(cached) as ShotNote);
+        continue;
+      }
+      smartNote(`Describing ${done} of ${todo.length} on this computer…`);
+      try {
+        const pic = await notePicture(e, NOTE_SIDE);
+        const px = pic.getContext('2d')!.getImageData(0, 0, pic.width, pic.height).data;
+        const grey = greyOf(px, pic.width, pic.height);
+        const jpeg = await toBase64(await pic.convertToBlob({ type: 'image/jpeg', quality: 0.85 }));
+        const m = await describeWithOllama(url, model, jpeg, ac.signal);
+        const note: ShotNote = { ...m, hash: dHash(grey, pic.width, pic.height), sharpness: sharpness(grey, pic.width, pic.height) };
+        notes.set(e, note);
+        try { localStorage.setItem(key, JSON.stringify(note)); } catch { /* storage full: kept for this session */ }
+      } catch (err) {
+        if ((err as Error).name === 'AbortError') break;
+        if (err instanceof LocalModelError) throw err; // the same for every shot: stop and say why
+        failed++;
+        console.warn(err);
+      }
+    }
+    const have = todo.filter((e) => notes.has(e)).length;
+    smartNote(`${have} of ${todo.length} shots described${failed ? `, ${failed} could not be read` : ''}. ${have ? 'Read them in “What goes to Claude”, then make the edit.' : ''}`);
+  } catch (err) {
+    smartNote((err as Error).message);
+  } finally {
+    smartBusy = null;
+    $('describe').textContent = 'Describe shots';
+    refreshSmart();
+    renderStrip();
+  }
+}
+
+/** The shots with notes, in shooting order, and what the editor is told about them. */
+function smartRequest() {
+  const shots = (byDate(entries) as Entry[]).filter((e) => notes.has(e));
+  const info: ShotInfo[] = shots.map((e) => ({ kind: e.kind, date: e.date, width: e.width, height: e.height, duration: e.duration, note: notes.get(e)! }));
+  const groups = duplicateGroups(info.map((s) => s.note.hash));
+  const bpm = music?.grid.bpm ?? 100;
+  const base = beatsPerShot(bpm, $<HTMLSelectElement>('pace').value as Pace);
+  const mi: MusicInfo | null = music ? { bpm, duration: music.buffer.duration, bars: music.bars } : null;
+  const text = editRequest(info, groups, base, mi, $<HTMLTextAreaElement>('brief').value);
+  return { shots, info, groups, base, mi, text };
+}
+
+const apiKey = () => $<HTMLInputElement>('key').value.trim();
+
+/** Shows what would be sent and what it would cost; enables the edit once there are notes. */
+function refreshSmart() {
+  const r = smartRequest();
+  $<HTMLButtonElement>('smartEdit').disabled = !r.shots.length || !!smartBusy;
+  $('sentBox').hidden = !r.shots.length;
+  $('sent').textContent = r.text;
+  $('smartEdit').textContent = !r.shots.length ? 'Make the edit' : apiKey() ? `Edit with Claude, ~$${estimateCost(r.text, r.shots.length).toFixed(2)}` : 'Edit on this computer';
+}
+
+async function makeSmartEdit() {
+  const r = smartRequest();
+  if (!r.shots.length) return;
+  let decision: EditDecision;
+  const key = apiKey();
+  if (key) {
+    const ac = (smartBusy = new AbortController());
+    $<HTMLButtonElement>('smartEdit').disabled = true;
+    smartNote('Claude is editing (text only; this can take a minute)…');
+    try {
+      const res = await editWithClaude(key, r.text, r.shots.length, ac.signal, claudeBaseUrl);
+      decision = res.edit;
+      smartNote(`${decision.notes} (${res.model}, $${res.cost.toFixed(3)})`);
+    } catch (err) {
+      decision = localEdit(r.info, r.groups, r.base, r.mi);
+      const why = err instanceof EditRefused ? 'Claude declined these shots' : `Claude could not edit: ${(err as Error).message}`;
+      smartNote(`${why}. Edited on this computer instead. ${decision.notes}`);
+    } finally {
+      smartBusy = null;
+    }
+  } else {
+    decision = localEdit(r.info, r.groups, r.base, r.mi);
+    smartNote(decision.notes);
+  }
+  smartEdit = { decision, shots: decision.shots.map((x) => ({ ...x, entry: r.shots[x.id - 1] })) };
+  const title = $<HTMLInputElement>('title');
+  if (decision.title && !title.value.trim()) title.value = decision.title;
+  hadTitle = titleText() !== '';
+  refreshSmart();
+  rebuild();
+}
+
+$('mode').onchange = () => {
+  $('smart').hidden = !smartOn();
+  if (smartOn()) refreshSmart();
+  rebuild();
+};
+$('describe').onclick = () => void describe();
+$('smartEdit').onclick = () => void makeSmartEdit();
+$('brief').oninput = () => refreshSmart();
+$<HTMLInputElement>('key').value = localStorage.getItem(KEY_STORE) ?? '';
+$<HTMLInputElement>('rememberKey').checked = !!localStorage.getItem(KEY_STORE);
+const saveKey = () => {
+  if ($<HTMLInputElement>('rememberKey').checked && apiKey()) localStorage.setItem(KEY_STORE, apiKey());
+  else localStorage.removeItem(KEY_STORE);
+};
+$('key').oninput = () => { saveKey(); refreshSmart(); };
+$('rememberKey').onchange = saveKey;
+
 // ---- export ----
 
 $('export').onclick = () => {
@@ -530,4 +708,8 @@ document.addEventListener('keydown', (e) => {
 });
 
 // Debug/testing hook: lets a test page drive the montage without file pickers.
-(window as unknown as { montage: object }).montage = { addFiles, setMusic, get plan() { return plan; }, seekTo, play, stop };
+(window as unknown as { montage: object }).montage = {
+  addFiles, setMusic, get plan() { return plan; }, seekTo, play, stop,
+  describe, makeSmartEdit, get smartEdit() { return smartEdit?.decision ?? null; }, get order() { return order.map((e) => e.name); },
+  set claudeBaseUrl(u: string) { claudeBaseUrl = u; },
+};

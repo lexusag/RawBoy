@@ -51,6 +51,29 @@ export function kenBurns(pw: number, ph: number, ow: number, oh: number, random:
   return random() < 0.6 ? { from: cover, to: tight } : { from: tight, to: cover };
 }
 
+/**
+ * A move for a smart edit: towards the subject at [focus] (fractions of the photo) for 'in', away from it for 'out',
+ * a slight hold on it for 'still'. Photos much taller or wider than the frame pan along their long side and end
+ * (or start) on the subject.
+ */
+export function kenBurnsOn(pw: number, ph: number, ow: number, oh: number, focus: { x: number; y: number }, move: 'in' | 'out' | 'still'): Motion {
+  const cover = coverRect(pw, ph, ow, oh);
+  const fx = clamp(focus.x, 0, 1), fy = clamp(focus.y, 0, 1);
+  const spare = Math.max(1 - cover.w, 1 - cover.h);
+  if (spare > 0.25) {
+    const r = zoomed(cover, 1.05, 0.5, 0.5);
+    const on = zoomed(cover, 1.05, fx, fy); // the cover rect slid onto the subject
+    const away = { ...r };
+    if (1 - cover.w > 1 - cover.h) away.x = on.x + r.w / 2 > 0.5 ? 0.1 * (1 - r.w) : 0.9 * (1 - r.w);
+    else away.y = on.y + r.h / 2 > 0.5 ? 0.1 * (1 - r.h) : 0.9 * (1 - r.h);
+    if (move === 'still') return { from: on, to: zoomed(cover, 1.08, fx, fy) };
+    return move === 'in' ? { from: away, to: on } : { from: on, to: away };
+  }
+  if (move === 'still') return { from: zoomed(cover, 1.03, fx, fy), to: zoomed(cover, 1.06, fx, fy) };
+  const tight = zoomed(cover, ZOOM, fx, fy);
+  return move === 'in' ? { from: cover, to: tight } : { from: tight, to: cover };
+}
+
 /** The rect at [p] (0..1) along [m]: linear, as the classic move (an ease would make it seem to stop at the cuts). */
 export function rectAt(m: Motion, p: number): Rect {
   const q = clamp(p, 0, 1);
