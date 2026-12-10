@@ -2,22 +2,11 @@
 # workflow artifact so it can be downloaded and installed directly on the Pixel 9 Pro without a PC.
 # Uses the shared signing secrets (KEYSTORE_FILE, KEYSTORE_PASS, keyAlias "rawboy") and shares the
 # Android NDK ccache + DNG SDK zip caches with ci.yml and release.yml.
+# Manual only (Run workflow): releases build and attach the Video APK in release.yml, so nothing here
+# runs on push or pull request.
 name: RawBoy Video APK
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'app-video/**'
-      - 'engine/**'
-      - 'shaders/**'
-      - 'luts/**'
-      - 'licenses/**'
-      - 'gradle/**'
-      - 'build.gradle.kts'
-      - 'settings.gradle.kts'
-      - 'gradle.properties'
-      - '.github/workflows/video-apk.yml'
   workflow_dispatch:
     inputs:
       version_name:
