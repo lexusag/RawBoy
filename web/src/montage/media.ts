@@ -118,3 +118,35 @@ export function dropPairs(files: File[]): File[] {
   const jpegs = new Set(files.filter((f) => /\.jpe?g$/i.test(f.name)).map((f) => stem(f.name)));
   return files.filter((f) => !(isRawName(f.name) && jpegs.has(stem(f.name))));
 }
+
+/**
+ * The picture a smart edit looks at for [item], its long side [side] px: the photo (a raw's preview), or a clip's
+ * frame at its middle.
+ */
+export async function notePicture(item: MediaItem, side: number): Promise<OffscreenCanvas> {
+  const scale = Math.min(1, side / Math.max(item.width, item.height));
+  const w = Math.max(1, Math.round(item.width * scale)), h = Math.max(1, Math.round(item.height * scale));
+  const c = new OffscreenCanvas(w, h);
+  const g = c.getContext('2d')!;
+  g.imageSmoothingQuality = 'high';
+  if (item.kind === 'photo') {
+    const bmp = await loadPhoto(item.file, side);
+    try {
+      g.drawImage(bmp, 0, 0, w, h);
+    } finally {
+      bmp.close();
+    }
+    return c;
+  }
+  const input = new Input({ source: new BlobSource(item.file), formats: ALL_FORMATS });
+  try {
+    const track = await input.getPrimaryVideoTrack();
+    if (!track) throw new Error(`${item.name}: no video in this file`);
+    const frame = await new CanvasSink(track, { width: w, height: h, fit: 'fill', poolSize: 1 }).getCanvas((item.duration ?? 0) / 2);
+    if (!frame) throw new Error(`${item.name}: no frame to look at`);
+    g.drawImage(frame.canvas, 0, 0, w, h);
+    return c;
+  } finally {
+    input.dispose();
+  }
+}

@@ -12,5 +12,11 @@
 .beats i { position:absolute; top:0; bottom:0; width:1px; background:#555; }
 .beats i.cut { background:var(--acc); width:2px; }
 .beats b { position:absolute; top:0; bottom:0; width:2px; background:#fff; }
-input[type=text] { background:#2a2a2e; color:var(--fg); border:1px solid var(--line); border-radius:6px; padding:8px; font:inherit; }
+input[type=text], input[type=password] { background:#2a2a2e; color:var(--fg); border:1px solid var(--line); border-radius:6px; padding:8px; font:inherit; }
 progress { width:100%; }
+textarea { background:#2a2a2e; color:var(--fg); border:1px solid var(--line); border-radius:6px; padding:8px; font:inherit; resize:vertical; width:100%; box-sizing:border-box; }
+.smart { display:flex; flex-direction:column; gap:8px; padding:8px 0; border-top:1px solid var(--line); border-bottom:1px solid var(--line); }
+.smart details summary { cursor:pointer; color:var(--dim); font-size:13px; }
+.smart details[open] { display:flex; flex-direction:column; gap:6px; }
+.smart pre { max-height:220px; overflow:auto; white-space:pre-wrap; font-size:11px; background:#1a1a1c; padding:6px; border-radius:4px; margin:4px 0 0; }
+.smart code { font-size:12px; }

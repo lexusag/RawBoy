@@ -225,6 +225,8 @@ Web "Browser" tab = culling; Desktop's counterpart is Browse mode, which hosts R
 
 Photos and clips cut to music automatically: beats found in the browser, cuts on the beat, Ken Burns moves,
 transitions, a look or film stock, MP4 export (`web/src/montage/`, unreleased, not linked from the app; [montage.md](montage.md)).
+**Smart edit** (unreleased): a vision model on the computer (Ollama) describes each shot, and Claude (the person's own
+API key) or local rules choose, order and time the shots from those words only; no pictures leave the computer.
 
 ## RawBoy Video (web only)
 
