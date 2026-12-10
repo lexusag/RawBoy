@@ -41,3 +41,13 @@ export async function pickCodec(wanted: ExportCodec, w: number, h: number): Prom
 }
 
 export const codecLabel = (c: ExportCodec) => CODECS.find((x) => x.id === c)!.label;
+
+/** File-name tag for the exported picture size, by its long side (so portrait clips match): 4k, 2k, hd (1080p), 720p; smaller sizes get none. */
+export function resolutionSuffix(w: number, h: number): string {
+  const long = Math.max(w, h);
+  if (long >= 3200) return '4k';
+  if (long >= 2400) return '2k';
+  if (long >= 1800) return 'hd';
+  if (long >= 1200) return '720p';
+  return '';
+}
