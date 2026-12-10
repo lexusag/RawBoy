@@ -1,4 +1,5 @@
 import type { LutData } from '../engine/lut/LutData';
+import { warmthMatrix } from './wb';
 import { colourOf, colourOf2020, type RbrawFrame, type RbrawHeader } from './rbraw';
 
 /** What the shader should do to the clip. */
@@ -8,6 +9,9 @@ export interface VideoGrade {
   /** How the clip is encoded: 0 Rec.709/sRGB, 1 Apple Log (BT.2020), 2 HLG (BT.2020), 3 a RAW take (linear BT.2020, developed by [VideoRenderer.drawRaw]). */
   input: 0 | 1 | 2 | 3;
   exposureEv: number;
+  /** RAW takes only: white balance shift from the as-shot one (Warmth -30..30, + = warmer; Tint, + = more magenta). Omitted = 0. */
+  warmth?: number;
+  tint?: number;
   /** 1 = unchanged; power of luma/0.18 around middle grey. */
   contrast: number;
   /** 0..1 mix between the original and the graded picture. */
@@ -121,6 +125,7 @@ uniform vec4 uRange;
 uniform float uExtraBlack;
 uniform vec3 uWb;
 uniform mat3 uColor;
+uniform mat3 uWbShift; // Warmth / Tint, Rec.2020 -> Rec.2020 (identity as shot)
 uniform float uScale;
 out vec4 fragColor;
 
@@ -178,7 +183,7 @@ void main() {
   cam *= uWb;
   float hi = max(max(cam.r, cam.g), cam.b);
   cam = mix(cam, vec3(hi), smoothstep(0.9, 1.0, peak));
-  fragColor = vec4(uColor * max(cam, vec3(0.0)) * uScale, 1.0);
+  fragColor = vec4(uWbShift * (uColor * max(cam, vec3(0.0))) * uScale, 1.0);
 }`;
 
 /** RawBoy's base exposure (ShaderParams.BASE_EXPOSURE_EV): after it, linear 0.18 is middle grey, as the grade expects. */
@@ -318,6 +323,7 @@ export class VideoRenderer {
     const { wb, toRec2020 } = colourOf2020(h, f.meta.asShotNeutral);
     gl.uniform3fv(u('uWb'), wb);
     gl.uniformMatrix3fv(u('uColor'), true, toRec2020);
+    gl.uniformMatrix3fv(u('uWbShift'), true, warmthMatrix(g.warmth ?? 0, g.tint ?? 0));
     gl.uniform1f(u('uScale'), rawFrameScale(f.meta.postRawBoost));
     const size = `${w}x${hh}`;
     gl.activeTexture(gl.TEXTURE0);

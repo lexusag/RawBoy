@@ -235,6 +235,9 @@ iOS. On Android the **RawBoy Video** app (`app-video`, prototype) records and pl
 RAW takes from the RawBoy Video Android app (`take.rbraw` + `take.wav`, e.g. on the SSD they were recorded to) open,
 play and export here too (unreleased, [raw-video.md](raw-video.md) §6c): the app's phone develop, then the same looks and
 film stocks, MP4 with the take's sound. Folder access in Chrome/Edge; elsewhere pick the two files.
+RAW takes also have **Warmth** (−30..30, 45 K a step around 5500 K, as on Android) and **Tint** (white balance shifted from the
+as-shot one, in the preview and both exports; double-click resets), and **Export all takes…** (a folder with several takes: each
+one to an MP4 in a folder you choose, with the grade and export settings on screen).
 
 Export range (**From** / **To** sliders, or **Start here** / **End here** at the frame shown; clips and RAW takes, both exports) and
 an optional **Stabilise** switch (off by default; fast export only, for clips and RAW takes): the browser has no gyro data, so it
