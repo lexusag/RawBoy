@@ -221,6 +221,11 @@ Web "Browser" tab = culling; Desktop's counterpart is Browse mode, which hosts R
 | **Jump to top, persistent Clear finished, done pop-up** | 1.8.12 / 1.8.16 | ✓ | ◐ | n/a | n/a | Desktop has Clear and a result line, no jump to top |
 | Raw details in the list | 1.8.15 | ✓ | ✓ 1.17.4 | n/a | n/a | |
 
+## RawBoy Montage (web only, prototype)
+
+Photos and clips cut to music automatically: beats found in the browser, cuts on the beat, Ken Burns moves,
+transitions, a look or film stock, MP4 export (`web/src/montage/`, unreleased, not linked from the app; [montage.md](montage.md)).
+
 ## RawBoy Video (web only)
 
 Grade clips with RawBoy's looks (`web/src/video/`; 1.13.0 added export quality and format). Not planned for Desktop,

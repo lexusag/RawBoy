@@ -31,7 +31,7 @@ Android raw developer with an **AgX** tone mapper (RawBoy also offers Filmic and
 - [RawBoy Auto](docs/auto.md)
 - [RawBoy Camera](docs/camera.md), including its Film mode; [phone profiles](docs/camera-platforms.md): how the camera adapts to a phone and how to add one
 - [RawBoy Video](docs/raw-video.md): RAW video on Android (prototype); [its first exploration](docs/video.md)
-- [RawBoy Web](docs/web.md)
+- [RawBoy Web](docs/web.md); [RawBoy Montage](docs/montage.md) (web prototype: photos and clips cut to music)
 - [RawBoy Packer](docs/packer.md): raws and DNGs to smaller DNGs
 - [Google Drive in RawBoy Web](docs/google-drive.md): setting up opening from and saving to Drive
 - [Pipeline](docs/pipeline.md): how a raw is developed
