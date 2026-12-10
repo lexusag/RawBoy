@@ -556,6 +556,7 @@ function leaveRaw() {
   for (const id of ['takeRow', 'rawSizeRow']) $(id).hidden = true;
   $('export').hidden = false;
   for (const id of ['warmthRow', 'tintRow', 'batch']) $(id).hidden = true;
+  takeList = [];
   grade.warmth = grade.tint = 0;
   applyExposure();
   status(IDLE_NOTE);
@@ -630,7 +631,7 @@ async function chooseRawFolder() {
     for (const t of takes) sel.add(new Option(t.name, t.name));
     $('takeRow').hidden = takes.length < 2;
     takeList = takes;
-    $('batch').hidden = takes.length < 2;
+    $('batch').hidden = !fastOk || takes.length < 2;
     $('batch').textContent = `Export all ${takes.length} takes…`;
     sel.onchange = () => {
       const t = takes.find((x) => x.name === sel.value);
@@ -651,6 +652,7 @@ async function openRawFiles(files: File[]) {
   const name = rel?.split('/').slice(-2, -1)[0] || rbraw.name.replace(/\.rbraw$/i, '');
   $('takeRow').hidden = true;
   $('batch').hidden = true;
+  takeList = [];
   try {
     await useTake(rbraw, wav, name === 'take' ? 'take' : name, null);
     if (!wav) status(`${rawNote()} Add take.wav to the selection for sound.`);
@@ -775,13 +777,17 @@ async function exportAllTakes() {
     for (let n = 0; n < takeList.length && !stopped; n++) {
       const t = takeList[n];
       const label = `Take ${n + 1} of ${takeList.length} (${t.name})`;
+      status(`${label}: opening…`);
+      let fileName = '';
+      let finished = false;
       try {
         const rbraw = await (await t.dir.getFileHandle('take.rbraw')).getFile();
         const wav = await t.dir.getFileHandle('take.wav').then((h) => h.getFile(), () => null);
         const header = (await RbrawFile.open(rbraw)).header;
         const [w, h] = rawOutputSize(header, half);
         const res = resolutionSuffix(w, h);
-        const fileName = await freeName(outDir, `${t.name}-rawboyvideo${res ? `-${res}` : ''}`);
+        fileName = await freeName(outDir, `${t.name}-rawboyvideo${res ? `-${res}` : ''}`);
+        if (stopped) break;
         const out = await outDir.getFileHandle(fileName, { create: true });
         await new Promise<void>((resolve, reject) => {
           worker = new Worker(new URL('./rawExportWorker.ts', import.meta.url), { type: 'module' });
@@ -792,17 +798,20 @@ async function exportAllTakes() {
               const p = (n + overallProgress(m, stabilise)) / takeList.length;
               prog.value = Math.round(p * 100);
               status(`${label}: ${phaseLabel(m, 'exporting')} ${Math.round(overallProgress(m, stabilise) * 100)} %`);
-            } else if (m.type === 'done') done(() => { saved.push(fileName); resolve(); });
+            } else if (m.type === 'done') done(() => { saved.push(fileName); finished = true; resolve(); });
             else if (m.type === 'canceled') done(resolve);
             else done(() => reject(new Error(m.message)));
           };
           worker.onerror = (e) => done(() => reject(new Error(e.message)));
           const request: RawExportRequest = { rbraw, wav, grade: gradeNow, codec: wanted, quality, half, out, stabilize: stabilise };
+          if (stopped) return done(resolve);
           worker.postMessage(request);
         });
       } catch (e) {
         failed.push(`${t.name}: ${(e as Error).message}`);
       }
+      // A canceled or failed take leaves an empty file behind: take it away.
+      if (fileName && !finished) await outDir.removeEntry(fileName).catch(() => {});
     }
   } finally {
     exportRunning(false);
