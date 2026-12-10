@@ -1,7 +1,7 @@
 import { FilmStocks } from '../engine/film/FilmStocks';
 import { LutRepository, loadLutCached } from '../engine/lut/LutRepository';
 import { VideoRenderer, type VideoGrade } from './render';
-import { CODECS, QUALITY_PRESETS, codecLabel, encodableCodecs, recorderBitrate, type ExportCodec, type QualityPreset } from './exportOptions';
+import { CODECS, QUALITY_PRESETS, codecLabel, encodableCodecs, recorderBitrate, resolutionSuffix, type ExportCodec, type QualityPreset } from './exportOptions';
 import { createLeaveGuard } from '../ui/common/leaveGuard';
 import type { ExportMessage, ExportRequest } from './exportWorker';
 import { RbrawFile } from './rbraw';
@@ -95,10 +95,12 @@ export function offsetFromName(name: string): number {
   const m = /-flat([+-]\d+(?:\.\d+)?)ev/i.exec(name);
   return m ? Number(m[1]) : 0;
 }
-/** The graded file keeps the clip's own name plus a suffix: VID_x-flat+1.0ev.mp4 -> VID_x-flat+1.0ev-rawboyvideo.mp4. */
+/** The graded file keeps the clip's own name plus suffixes: VID_x-flat+1.0ev.mp4 -> VID_x-flat+1.0ev-rawboyvideo-hd.mp4. */
 function outputName(ext: string): string {
   const base = raw ? raw.name : (source?.name ?? 'video').replace(/\.[^./\\]+$/, '');
-  return `${base}-rawboyvideo.${ext}`;
+  const [w, h] = raw ? rawOutputSize(raw.take.header, rawHalf()) : [video.videoWidth, video.videoHeight];
+  const res = resolutionSuffix(w, h);
+  return `${base}-rawboyvideo${res ? `-${res}` : ''}.${ext}`;
 }
 let offsetEv = 0;
 /** Light is brought back down by the recorded raise (linear light, before the look), then the user's own exposure. */
