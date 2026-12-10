@@ -26,7 +26,7 @@ packages:
   # viewer-package:begin
   RawBoyViewerPackages:
     url: https://github.com/lexusag/RawBoyImageViewer
-    exactVersion: 0.6.3
+    exactVersion: 0.6.4
   # viewer-package:end
 targets:
   RawBoyEngine:
