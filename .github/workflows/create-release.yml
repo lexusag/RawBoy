@@ -1,7 +1,8 @@
 name: Create release
 
-# Creates a GitHub release with auto-generated release notes for the next version. Runs only by hand:
-# Actions → "Create release" → Run workflow, pick major, minor or patch. The next version is the highest vX.Y.Z tag
+# Creates a GitHub release with auto-generated release notes for the next version. Runs by hand:
+# Actions → "Create release" → Run workflow, pick major, minor or patch, or merge a PR labelled release:patch / release:minor /
+# release:major (+ release:prerelease), which "Release on merge" turns into a run of this workflow. The next version is the highest vX.Y.Z tag
 # plus that bump (v1.24.2 + minor = v1.25.0), the tag is made on the chosen branch's head.
 # Publishing the release triggers no other workflow when it is made with the workflow token, so this one dispatches
 # the "Release RawBoy" build itself for the new tag, as publishing a release by hand would.
