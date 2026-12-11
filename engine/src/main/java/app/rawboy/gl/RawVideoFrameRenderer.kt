@@ -210,6 +210,12 @@ class RawVideoFrameRenderer(
         }
     }
 
+    /** Compiles the Log pass ahead of the first [renderLogFrame], so a recorder can do it before frames arrive. */
+    fun prepareLog() {
+        check(!closed) { "RawVideoFrameRenderer already closed" }
+        if (appleLog == null) appleLog = AppleLogPassProgram()
+    }
+
     /**
      * Direct RAW -> GPU demosaic -> Apple Log (Rec.2020) pass straight into a hardware 10-bit HEVC/AV1
      * encoder surface. Bypasses the ISP tone curve, sharpening, and temporal denoise while cutting

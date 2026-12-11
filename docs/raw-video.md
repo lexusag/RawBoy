@@ -269,6 +269,15 @@ Log HEVC / AV1 recordings (and any video the phone decodes) can be graded in the
   BT.2020 itself, the export trusts the driver), 180° clips in the preview, HDR clips whose decoder output is tone mapped.
 - Tests: `VideoClipRulesTest`.
 
+## 6f. Log HEVC / AV1 start (2026-12-11)
+
+`LiveHwVideoRecorder` warms up before the file starts: the first frames run through the queue, the Log pass and the
+encoder, but their packets are thrown away until 6 frames in a row arrive on time (no drop, nothing waiting; at least 8
+frames, at most 2 s). Then it asks the encoder for a key frame and the MP4 starts at it; the AAC is cut to the same
+instant through `CLOCK_BOOTTIME` (`AudioRecord.getTimestamp` against the camera's `SENSOR_TIMESTAMP`). On the Pixel 9 Pro
+the warm-up takes ~0.55-0.65 s, so the file starts about that much after the tap; before, the first 1.3 s of every take
+skipped 5-10 frames (a 0.42 s hole after the 4th frame, then single drops).
+
 ## 7. Phased Roadmap
 
 | Phase | Scope | Status |

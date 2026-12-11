@@ -5,6 +5,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.media.AudioFormat
 import android.media.AudioRecord
+import android.media.AudioTimestamp
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaCodecList
@@ -13,8 +14,10 @@ import android.media.MediaMuxer
 import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.os.Environment
 import android.os.ParcelFileDescriptor
+import android.os.SystemClock
 import android.provider.MediaStore
 import android.util.Log
 import android.view.Surface
@@ -37,6 +40,12 @@ import kotlin.math.min
  * `:engine`'s GPU demosaic + Apple Log (Rec.2020) pass ([RawVideoFrameRenderer.renderLogFrame])
  * into the device's hardware 10-bit HEVC or AV1 [MediaCodec] ASIC, muxed with live AAC audio into
  * a standard `.mp4` under `Movies/RawBoy Video/`.
+ *
+ * The file starts only once the pipeline runs smoothly: the first frames after [start] go through the whole path
+ * (queue, GPU, encoder) as a warm-up whose output is thrown away, because the first second used to skip 5-10 frames
+ * (the Log pass compiling, the frame pool being allocated, the encoder spinning up). When [WARM_SMOOTH_FRAMES] frames
+ * in a row arrived with no drop and no backlog, the recorder asks the encoder for a key frame and the MP4 begins at it;
+ * audio is cut to the same moment through `CLOCK_BOOTTIME` ([realtimeTimestamps]: the camera's timestamps are on it).
  */
 class LiveHwVideoRecorder(
     private val context: Context,
@@ -48,6 +57,8 @@ class LiveHwVideoRecorder(
     private val rotation: Int,
     private val fps: Int,
     private val withAudio: Boolean,
+    /** True when the camera's `SENSOR_TIMESTAMP` is `CLOCK_BOOTTIME` (`SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME`). */
+    private val realtimeTimestamps: Boolean = true,
 ) {
     data class HwEncoderCaps(
         val hevcName: String?,
@@ -97,6 +108,25 @@ class LiveHwVideoRecorder(
     private var hasAudioTrack = false
     private var lastMuxVideoPtsUs = Long.MIN_VALUE
     private var lastMuxAudioPtsUs = Long.MIN_VALUE
+
+    /** Encoder timestamp (µs) of the first frame meant for the file: earlier packets are the warm-up. */
+    @Volatile
+    private var keepFromPtsUs = Long.MAX_VALUE
+
+    /** Encoder timestamp (µs) of the key frame the file starts at, under [muxerLock]; -1 while warming up. */
+    private var muxBaseUs = -1L
+
+    /** Sensor timestamp of the warm-up's first frame: encoder timestamps count from it. */
+    @Volatile
+    private var encoderZeroTsNs = 0L
+
+    /** `CLOCK_BOOTTIME` minus the sensor clock (0 when the camera's timestamps are already on it). */
+    @Volatile
+    private var sensorToBootNs = 0L
+
+    /** `CLOCK_BOOTTIME` of the file's first frame, 0 until the file has started: the audio is cut to it. */
+    @Volatile
+    private var fileStartBootNs = 0L
     private val pendingPackets = ArrayDeque<BufferedPacket>()
 
     private var videoEncoder: MediaCodec? = null
@@ -187,6 +217,7 @@ class LiveHwVideoRecorder(
         postRawBoost: Int,
     ): Boolean {
         if (!running.get() || stopping.get() || ioError.get()) return false
+        if (!realtimeTimestamps && sensorToBootNs == 0L) sensorToBootNs = SystemClock.elapsedRealtimeNanos() - timestampNs
         // The first offer allocates the pool (QUEUE_CAPACITY sensor-size direct buffers, ~25 MB each at 4080x3072),
         // which counts against the Java heap: end the take cleanly instead of crashing the camera thread.
         val queued = try {
@@ -306,9 +337,20 @@ class LiveHwVideoRecorder(
         var lastPtsNs = -1L
         var windowStartNs = System.nanoTime()
         var windowBytes = 0L
+        val framePeriodNs = 1_000_000_000L / fps.coerceAtLeast(1)
+
+        // Warm-up: frames are encoded but kept out of the file until the pipeline keeps pace.
+        var warming = true
+        var goLive = false
+        var warmFrames = 0
+        var smoothFrames = 0
+        var warmStartNs = 0L
+        var prevTs = 0L
+        var prevDrops = 0
 
         try {
             renderer = RawVideoFrameRenderer(surf, outWidth, outHeight, tenBit = useTenBit)
+            renderer.prepareLog()
             while (!stopping.get() || rawQueue.queuedCount > 0) {
                 val rf = rawQueue.poll(30L)
                 if (rf == null) {
@@ -317,11 +359,27 @@ class LiveHwVideoRecorder(
                 }
                 try {
                     val ts = rf.timestampNs
-                    if (firstTsNs == 0L) firstTsNs = ts
-                    lastTsNs = ts
-                    val relNs = max(0L, ts - firstTsNs)
+                    if (encoderZeroTsNs == 0L) {
+                        encoderZeroTsNs = ts
+                        warmStartNs = System.nanoTime()
+                    }
+                    val relNs = max(0L, ts - encoderZeroTsNs)
                     val ptsNs = if (lastPtsNs < 0L) 0L else max(relNs, lastPtsNs + 1_000_000L)
                     lastPtsNs = ptsNs
+
+                    if (goLive) {
+                        // This frame opens the file: a key frame here, drops counted from here.
+                        goLive = false
+                        warming = false
+                        keepFromPtsUs = ptsNs / 1000L
+                        droppedFrames.set(0)
+                        firstTsNs = ts
+                        runCatching {
+                            enc.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) })
+                        }.onFailure { Log.w(TAG, "Key frame request failed", it) }
+                        Log.i(TAG, "Warm-up done after $warmFrames frames, ${(System.nanoTime() - warmStartNs) / 1_000_000} ms")
+                    }
+                    if (!warming) lastTsNs = ts
 
                     val gain = (rf.postRawBoost / 100f).coerceIn(1f, 8f)
                     renderer.renderLogFrame(
@@ -332,7 +390,21 @@ class LiveHwVideoRecorder(
                         cropX = cropFracX,
                         cropY = cropFracY,
                     )
-                    framesWritten.incrementAndGet()
+
+                    if (warming) {
+                        warmFrames++
+                        val drops = droppedFrames.get()
+                        val onTime = prevTs != 0L && ts - prevTs < framePeriodNs * 3 / 2 && drops == prevDrops &&
+                            rawQueue.queuedCount == 0
+                        smoothFrames = if (onTime) smoothFrames + 1 else 0
+                        prevTs = ts
+                        prevDrops = drops
+                        val timedOut = System.nanoTime() - warmStartNs > WARM_MAX_NS
+                        if ((smoothFrames >= WARM_SMOOTH_FRAMES && warmFrames >= WARM_MIN_FRAMES) || timedOut) {
+                            if (timedOut) Log.w(TAG, "Warm-up never settled ($smoothFrames smooth of $warmFrames): starting anyway")
+                            goLive = true
+                        }
+                    }
                 } finally {
                     rawQueue.recycle(rf)
                 }
@@ -412,33 +484,101 @@ class LiveHwVideoRecorder(
     }
 
     private fun audioEncodeLoop(rec: AudioRecord, aEnc: MediaCodec, sampleRate: Int) {
-        val pcm = ByteArray(4096)
+        val frameBytes = 4 // 16-bit stereo
         val bufInfo = MediaCodec.BufferInfo()
-        var samplesRead = 0L
+        val stamp = AudioTimestamp()
+        // CLOCK_BOOTTIME of audio frame 0: AudioRecord's own timestamp once it has one, else when recording started.
+        var bootAtFrame0Ns = SystemClock.elapsedRealtimeNanos()
+        var stamped = false
+        var framesRead = 0L
+        // Sound read while the video warms up, until the file's start is known (bounded: oldest dropped).
+        val held = ArrayDeque<ByteArray>()
+        var heldFrames = 0L
+        var heldFrame0 = 0L
+        val maxHeldFrames = sampleRate.toLong() * (WARM_MAX_NS / 1_000_000_000L + 2L)
+        // Frame index → µs in the file, fixed when the file starts.
+        var fileOffsetNs = Long.MIN_VALUE
+        var lastPtsUs = -1L
+
+        fun feed(chunk: ByteArray, firstFrame: Long) {
+            var offset = 0
+            // Sound from before the file's first frame is cut.
+            val framePtsNs0 = fileOffsetNs + firstFrame * 1_000_000_000L / sampleRate
+            if (framePtsNs0 < 0L) {
+                val skip = ((-framePtsNs0) * sampleRate + 999_999_999L) / 1_000_000_000L
+                offset = (skip * frameBytes).coerceAtMost(chunk.size.toLong()).toInt()
+            }
+            while (offset < chunk.size) {
+                val inIdx = aEnc.dequeueInputBuffer(10_000L)
+                if (inIdx < 0) {
+                    drainEncoder(aEnc, isVideo = false, bufInfo = bufInfo, waitForEos = false)
+                    if (stopping.get() || ioError.get()) return
+                    continue
+                }
+                val inBuf = aEnc.getInputBuffer(inIdx) ?: return
+                inBuf.clear()
+                val len = (min(inBuf.remaining(), chunk.size - offset) / frameBytes) * frameBytes
+                inBuf.put(chunk, offset, len)
+                val frame = firstFrame + offset / frameBytes
+                val ptsUs = max((fileOffsetNs + frame * 1_000_000_000L / sampleRate) / 1000L, lastPtsUs + 1L)
+                lastPtsUs = ptsUs
+                aEnc.queueInputBuffer(inIdx, 0, len, ptsUs, 0)
+                offset += len
+                if (len == 0) break
+            }
+            drainEncoder(aEnc, isVideo = false, bufInfo = bufInfo, waitForEos = false)
+        }
+
         try {
             while (!stopping.get() && !ioError.get()) {
+                val pcm = ByteArray(4096)
                 val n = rec.read(pcm, 0, pcm.size)
                 if (n <= 0) continue
-                val ptsUs = (samplesRead * 1_000_000L) / sampleRate.toLong()
-                samplesRead += n / 4L
-                val inIdx = aEnc.dequeueInputBuffer(10_000L)
-                if (inIdx >= 0) {
-                    val inBuf = aEnc.getInputBuffer(inIdx)
-                    if (inBuf != null) {
-                        inBuf.clear()
-                        val copyLen = min(inBuf.remaining(), n)
-                        inBuf.put(pcm, 0, copyLen)
-                        aEnc.queueInputBuffer(inIdx, 0, copyLen, ptsUs, 0)
-                    }
+                val chunk = if (n == pcm.size) pcm else pcm.copyOf(n)
+                val chunkFrame0 = framesRead
+                framesRead += n / frameBytes
+
+                if (!stamped && framesRead >= sampleRate / 10 &&
+                    rec.getTimestamp(stamp, AudioTimestamp.TIMEBASE_BOOTTIME) == AudioRecord.SUCCESS &&
+                    stamp.framePosition > 0 && stamp.nanoTime > 0
+                ) {
+                    bootAtFrame0Ns = stamp.nanoTime - stamp.framePosition * 1_000_000_000L / sampleRate
+                    stamped = true
                 }
-                drainEncoder(aEnc, isVideo = false, bufInfo = bufInfo, waitForEos = false)
+
+                if (fileOffsetNs == Long.MIN_VALUE) {
+                    val start = fileStartBootNs
+                    if (start == 0L) {
+                        if (held.isEmpty()) heldFrame0 = chunkFrame0
+                        held.addLast(chunk)
+                        heldFrames += n / frameBytes
+                        while (heldFrames > maxHeldFrames && held.isNotEmpty()) {
+                            val old = held.removeFirst()
+                            heldFrames -= old.size / frameBytes
+                            heldFrame0 += old.size / frameBytes
+                        }
+                        continue
+                    }
+                    fileOffsetNs = bootAtFrame0Ns - start
+                    Log.i(TAG, "Audio cut at file start: offset ${fileOffsetNs / 1_000_000} ms (stamped=$stamped)")
+                    var f = heldFrame0
+                    while (held.isNotEmpty()) {
+                        val c = held.removeFirst()
+                        feed(c, f)
+                        f += c.size / frameBytes
+                    }
+                    heldFrames = 0L
+                }
+                feed(chunk, chunkFrame0)
             }
-            val eosPtsUs = (samplesRead * 1_000_000L) / sampleRate.toLong()
-            val inIdx = aEnc.dequeueInputBuffer(20_000L)
-            if (inIdx >= 0) {
-                aEnc.queueInputBuffer(inIdx, 0, 0, eosPtsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+            if (fileOffsetNs != Long.MIN_VALUE) {
+                val eosPtsUs = max((fileOffsetNs + framesRead * 1_000_000_000L / sampleRate) / 1000L, lastPtsUs + 1L)
+                val inIdx = aEnc.dequeueInputBuffer(20_000L)
+                if (inIdx >= 0) {
+                    aEnc.queueInputBuffer(inIdx, 0, 0, eosPtsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                }
+                drainEncoder(aEnc, isVideo = false, bufInfo = bufInfo, waitForEos = true)
             }
-            drainEncoder(aEnc, isVideo = false, bufInfo = bufInfo, waitForEos = true)
         } catch (t: Throwable) {
             Log.w(TAG, "Hardware audio encode loop warning", t)
         } finally {
@@ -484,9 +624,11 @@ class LiveHwVideoRecorder(
                     eosRetries = 0
                     val outBuf = codec.getOutputBuffer(outIdx)
                     if (outBuf != null && bufInfo.size > 0 && (bufInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
-                        writeOrQueueSample(isVideo, outBuf, bufInfo)
-                        drainedBytes += bufInfo.size.toLong()
-                        bytesWritten.addAndGet(bufInfo.size.toLong())
+                        if (writeOrQueueSample(isVideo, outBuf, bufInfo)) {
+                            drainedBytes += bufInfo.size.toLong()
+                            bytesWritten.addAndGet(bufInfo.size.toLong())
+                            if (isVideo) framesWritten.incrementAndGet()
+                        }
                     }
                     val isEos = (bufInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
                     codec.releaseOutputBuffer(outIdx, false)
@@ -496,11 +638,21 @@ class LiveHwVideoRecorder(
         }
     }
 
-    private fun writeOrQueueSample(isVideo: Boolean, data: ByteBuffer, info: MediaCodec.BufferInfo) {
+    /** Muxes (or holds until the muxer starts) one encoded packet. False for a warm-up packet, which is dropped. */
+    private fun writeOrQueueSample(isVideo: Boolean, data: ByteBuffer, info: MediaCodec.BufferInfo): Boolean {
         synchronized(muxerLock) {
+            if (isVideo && muxBaseUs < 0L) {
+                val key = (info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0
+                if (!key || info.presentationTimeUs < keepFromPtsUs) return false
+                // The file starts here; the audio is cut to the same instant.
+                muxBaseUs = info.presentationTimeUs
+                fileStartBootNs = encoderZeroTsNs + muxBaseUs * 1000L + sensorToBootNs
+                Log.i(TAG, "File starts at encoder ${muxBaseUs / 1000} ms (key frame asked at ${keepFromPtsUs / 1000} ms)")
+            }
             val ptsUs = if (isVideo) {
-                val p = if (lastMuxVideoPtsUs == Long.MIN_VALUE) info.presentationTimeUs
-                else max(info.presentationTimeUs, lastMuxVideoPtsUs + 1L)
+                val rel = info.presentationTimeUs - muxBaseUs
+                val p = if (lastMuxVideoPtsUs == Long.MIN_VALUE) rel
+                else max(rel, lastMuxVideoPtsUs + 1L)
                 lastMuxVideoPtsUs = p
                 p
             } else {
@@ -511,7 +663,7 @@ class LiveHwVideoRecorder(
             }
             val cleanFlags = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM.inv()
             if (muxerStarted) {
-                val m = muxer ?: return
+                val m = muxer ?: return false
                 val track = if (isVideo) videoTrack else audioTrack
                 if (track >= 0) {
                     data.position(info.offset)
@@ -525,6 +677,7 @@ class LiveHwVideoRecorder(
                 data.get(copy)
                 pendingPackets.addLast(BufferedPacket(isVideo, copy, ptsUs, cleanFlags))
             }
+            return true
         }
     }
 
@@ -574,6 +727,15 @@ class LiveHwVideoRecorder(
     companion object {
         private const val TAG = "LiveHwVideoRecorder"
         private const val QUEUE_CAPACITY = 4
+
+        /** Frames in a row that must arrive on time, with no drop and no backlog, before the file starts. */
+        private const val WARM_SMOOTH_FRAMES = 6
+
+        /** At least this many warm-up frames, so the encoder has run a little. */
+        private const val WARM_MIN_FRAMES = 8
+
+        /** The file starts after this long even if the warm-up never settles. */
+        private const val WARM_MAX_NS = 2_000_000_000L
         private const val MIME_AV1 = "video/av01"
 
         /** Probes available hardware HEVC and AV1 encoders on this device (Tensor G3/G4 exposes both). */

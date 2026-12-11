@@ -544,6 +544,7 @@ class RawVideoCameraController(
                     rotation = rotation,
                     fps = frameRate.fps,
                     withAudio = withAudio,
+                    realtimeTimestamps = lens.timestampSource == CameraMetadata.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME,
                 )
                 if (rec.start()) {
                     recSubmittedCount = 0
