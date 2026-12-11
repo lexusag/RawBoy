@@ -19,7 +19,7 @@ final class KeyboardShortcuts {
         case a = 0, y = 16, z = 6, d = 2, c = 8, b = 11, e = 14, v = 9, o = 31, f = 3, h = 4, tab = 48
         case leftBracket = 33, rightBracket = 30, backslash = 42
         case left = 123, right = 124, down = 125, up = 126, one = 18, two = 19
-        case three = 20, delete = 51, forwardDelete = 117, space = 49, `return` = 36, keypadEnter = 76, escape = 53, slash = 44
+        case three = 20, zero = 29, minus = 27, equal = 24, delete = 51, forwardDelete = 117, space = 49, `return` = 36, keypadEnter = 76, escape = 53, slash = 44
     }
 
     init(model: DesktopModel) { self.model = model }
@@ -42,6 +42,23 @@ final class KeyboardShortcuts {
         guard let window = NSApp.keyWindow else { return true }
         if window.attachedSheet != nil { return true }
         return window.firstResponder is NSText  // a text field's field editor
+    }
+
+
+    /**
+     * Exposure keys, the same in Pro and Auto: `=` brighter, `-` darker, by 1/3 EV; ⇧ 1 EV, ⌥ 1/10 EV. Returns the step
+     * in EV, or nil when [key] is not one of them (or the modifiers are not none, ⇧ or ⌥ alone).
+     */
+    private func exposureStep(_ key: Key, _ flags: NSEvent.ModifierFlags) -> Float? {
+        guard key == .equal || key == .minus else { return nil }
+        let size: Float
+        switch flags {
+        case []: size = 1.0 / 3
+        case [.shift]: size = 1
+        case [.option]: size = 0.1
+        default: return nil
+        }
+        return key == .equal ? size : -size
     }
 
     /**
@@ -82,6 +99,14 @@ final class KeyboardShortcuts {
         // ⇧C in the photo view: Copy previous (the look, brightness and settings of the photo before it), as on the web.
         if flags == [.shift], key == .c, auto.export == nil, let id = auto.selected {
             auto.copyPrevious(id)
+            return nil
+        }
+        // Exposure (Brightness): the open photo, else the grid's selection. 100 Brightness = 3 EV.
+        if auto.export == nil, !auto.cropping, key == .zero || exposureStep(key, flags) != nil {
+            if key == .zero, !flags.isEmpty { return event }
+            let ids = auto.selected.map { [$0] } ?? Array(auto.selection)
+            guard !ids.isEmpty else { return event }
+            auto.nudgeBrightness(ids, byEV: key == .zero ? nil : exposureStep(key, flags))
             return nil
         }
         guard flags.isEmpty, auto.export == nil else { return event }
@@ -156,7 +181,7 @@ final class KeyboardShortcuts {
             commands.spaceHeld = held
             return commands.pointer != nil ? nil : event
         }
-        guard event.type == .keyDown, !event.isARepeat || key == .leftBracket || key == .rightBracket, !typing else { return event }
+        guard event.type == .keyDown, !event.isARepeat || key == .leftBracket || key == .rightBracket || key == .minus || key == .equal, !typing else { return event }
         let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
         let vm = model.vm
         if flags == [.command] {
@@ -177,6 +202,16 @@ final class KeyboardShortcuts {
         }
         if flags == [.command, .shift], key == .z {
             vm.redo()
+            return nil
+        }
+        // Exposure: = brighter, - darker, 0 back to the photo's own (not while a tool has its own keys).
+        if vm.state.hasImage, key == .zero || exposureStep(key, flags) != nil {
+            if key == .zero {
+                guard flags.isEmpty, !commands.masksOpen, !commands.healOpen, !commands.cropOpen else { return event }
+                vm.nudgeExposure(byEV: nil)
+            } else {
+                vm.nudgeExposure(byEV: exposureStep(key, flags))
+            }
             return nil
         }
         guard flags.isEmpty || flags == [.shift] else { return event }

@@ -342,6 +342,14 @@ final class EditorViewModel: ObservableObject {
 
     func update(_ change: (inout DevelopParams) -> Void) { edit(force: false, change) }
 
+    /** Exposure hotkeys: [ev] EV brighter (negative: darker), or nil for the photo's own exposure. Quick presses are one undo step. */
+    func nudgeExposure(byEV ev: Float?) {
+        guard state.hasImage else { return }
+        update {
+            if let ev { $0.exposure = min(5, max(-5, (($0.exposure + ev) * 100).rounded() / 100)) } else { $0.exposure = state.defaults.exposure }
+        }
+    }
+
     /** Applies [params] as an edit; [force] makes it its own undo step (a button, not a drag). */
     private func commit(_ params: DevelopParams, force: Bool) {
         history.record(state.params, force: force)
