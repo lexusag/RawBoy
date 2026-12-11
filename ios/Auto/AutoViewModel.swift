@@ -1185,6 +1185,19 @@ final class AutoViewModel: ObservableObject {
         changeDevelop(id, force: force) { change(&$0.adjust) }
     }
 
+    /**
+     * Exposure hotkeys: Brightness of [ids] by [ev] EV (100 = 3 EV), or back to 0 for nil; one undo step per press.
+     * Photos still being analysed are left alone.
+     */
+    func nudgeBrightness(_ ids: [String], byEV ev: Float?) {
+        guard export == nil else { return }
+        for id in ids where photo(id)?.analysis != nil {
+            setAdjust(id) {
+                if let ev { $0.brightness = min(100, max(-100, (($0.brightness + ev * 100 / 3) * 10).rounded() / 10)) } else { $0.brightness = 0 }
+            }
+        }
+    }
+
     /** White balance picker: sets warmth and tint so the tapped spot of the preview (fit or 100% view) renders neutral grey. */
     func pickWhite(_ id: String, _ x: Float, _ y: Float, frameWidth: Int) {
         guard let p = photo(id), let a = p.analysis, export == nil else { return }
