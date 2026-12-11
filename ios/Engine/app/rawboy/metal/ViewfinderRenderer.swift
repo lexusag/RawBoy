@@ -150,6 +150,17 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
     private var tail: MTLTexture?
     private var videoDeveloped: MTLTexture?
     private var latestVideoTexture: MTLTexture?
+    private var readbackTex: MTLTexture?
+    /**
+     * The screen pass runs only when something changed (a new camera frame, new params, loupe, zoom, view size, ...),
+     * not on every display tick: a camera that delivers 15 fps in the dark, or video at 24/30 fps on a 60 Hz view,
+     * no longer costs a full develop per tick. A heartbeat redraws at least every `redrawHeartbeat` so a missed
+     * trigger can't freeze the picture. Guarded by `lock`.
+     */
+    private var needsDrawValue = true
+    private var lastDrawAt: TimeInterval = 0
+    private var lastDrawSize: CGSize = .zero
+    private static let redrawHeartbeat: TimeInterval = 0.25
     private var videoTurned: MTLTexture?
     private var lastBase = Date.distantPast
     private var readbackInFlight = false
@@ -235,6 +246,7 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
                     || frameValue?.fullHeight != newValue?.fullHeight
                     || frameValue?.transfer != newValue?.transfer
                 frameValue = newValue
+                needsDrawValue = true
                 if changed { latestVideoTexture = nil }
                 return newValue?.videoPipeline == true
             }
@@ -244,12 +256,12 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
 
     public var params: ShaderParams? {
         get { lock.withLock { paramsValue } }
-        set { lock.withLock { paramsValue = newValue } }
+        set { lock.withLock { paramsValue = newValue; needsDrawValue = true } }
     }
 
     public var loupe: Loupe? {
         get { lock.withLock { loupeValue } }
-        set { lock.withLock { loupeValue = newValue } }
+        set { lock.withLock { loupeValue = newValue; needsDrawValue = true } }
     }
 
     /**
@@ -258,7 +270,7 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
      */
     public var zoom: Float {
         get { lock.withLock { zoomValue } }
-        set { lock.withLock { zoomValue = max(1, newValue) } }
+        set { lock.withLock { zoomValue = max(1, newValue); needsDrawValue = true } }
     }
     private var zoomValue: Float = 1
     /** Frame that produced the currently displayed [linear] texture (main thread). */
@@ -277,6 +289,7 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
                 || frameValue?.transfer != newFrame.transfer
             frameValue = newFrame
             zoomValue = max(1, newZoom)
+            needsDrawValue = true
             pendingBuffer = nil
             pendingTime = .invalid
             lastBase = .distantPast
@@ -316,6 +329,7 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
             let changed = lock.withLock { () -> Bool in
                 guard pausedValue != newValue else { return false }
                 pausedValue = newValue
+                needsDrawValue = true
                 if newValue && videoSinkValue == nil {
                     pendingBuffer = nil
                     pendingTime = .invalid
@@ -469,6 +483,7 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
             if frameValue?.videoPipeline == true { return true }
             pendingBuffer = buffer
             pendingTime = time
+            needsDrawValue = true
             return false
         }
         guard routeToVideo else { return }
@@ -486,7 +501,22 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
         }
     }
 
-    public func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
+    public func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
+        lock.withLock { needsDrawValue = true }
+    }
+
+    /** True when this display tick should draw the screen pass (see `needsDrawValue`); consumes the request. */
+    private func consumeRedraw(_ view: MTKView) -> Bool {
+        let now = ProcessInfo.processInfo.systemUptime
+        let size = view.drawableSize
+        return lock.withLock {
+            guard needsDrawValue || size != lastDrawSize || now - lastDrawAt >= Self.redrawHeartbeat else { return false }
+            needsDrawValue = false
+            lastDrawAt = now
+            lastDrawSize = size
+            return true
+        }
+    }
 
     // MARK: - Video mode (camera-driven single-pass develop)
 
@@ -538,7 +568,8 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
         linearizeFrame(commands, input, f, allowReadback: true)
 
         var encodedFrame: (sink: VideoSink, buffer: CVPixelBuffer, keepA: CVMetalTexture, keepB: CVMetalTexture?)?
-        if let p, let linear, let small, let halo, let tail {
+        if let p, let set = textureSet() {
+            let (linear, small, halo, tail) = set
             let pw = max(1, f.fullWidth)
             let ph = max(1, f.fullHeight)
             let videoScale = lock.withLock { videoQualityValue.level.renderScale }
@@ -577,7 +608,7 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
                 }
                 e.endEncoding()
             }
-            lock.withLock { latestVideoTexture = developed }
+            lock.withLock { latestVideoTexture = developed; needsDrawValue = true }
 
             if let sink, time.isValid, let outBuffer = sink.makeBuffer() {
                 var turns = Int32(((sink.turns % 4) + 4) % 4)
@@ -653,6 +684,7 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
             return (b, pendingTime, frameValue, paramsValue, loupeValue, videoSinkValue, animateGrainValue, pausedValue)
         }
         if isPaused && sink == nil { return }
+        let redraw = consumeRedraw(view)
         // Photo mode: the camera frame's own passes go in a buffer of their own, timed apart from the screen's develop.
         if let buffer, let f, let input = cameraInput(buffer), let frameCommands = ctx.queue.makeCommandBuffer() {
             linearizeFrame(frameCommands, input, f, allowReadback: true)
@@ -667,7 +699,7 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
             }
             frameCommands.commit()
         }
-        if isPaused { return }
+        if isPaused || !redraw { return }
         guard let commands = ctx.queue.makeCommandBuffer() else { return }
         let grainFrame: Float = (animate || sink != nil) ? Float(frameIndex & 0xFFFF) : 0
         guard let pass = view.currentRenderPassDescriptor, let drawable = view.currentDrawable else {
@@ -677,7 +709,8 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
         let encoder = commands.makeRenderCommandEncoder(descriptor: pass)!
         // Pass 2: develop to the screen, aspect-fit. Keep drawing with [drawnFrame] while waiting for a new lens's
         // first frame so the held image stays matched to the texture that built it.
-        if let p, let f = drawnFrame ?? f, let linear, let small, let halo, let tail {
+        if let p, let f = drawnFrame ?? f, let set = textureSet() {
+            let (linear, small, halo, tail) = set
             texturesLock.withLock {
                 textures.bind(p)
                 let viewW = max(1, Int(view.drawableSize.width))
@@ -729,7 +762,7 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
     /** Video mode display pass: blits the latest already-developed 1080p frame to screen (<0.2 ms on main thread). */
     private func drawVideoBlit(in view: MTKView) {
         let (tex, loupe, isPaused) = lock.withLock { (latestVideoTexture, loupeValue, pausedValue) }
-        guard !isPaused else { return }
+        guard !isPaused, consumeRedraw(view) else { return }
         guard let commands = ctx.queue.makeCommandBuffer() else { return }
         guard let pass = view.currentRenderPassDescriptor, let drawable = view.currentDrawable else {
             commands.commit()
@@ -976,9 +1009,16 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
             }
             if shouldRead {
                 let full = (f.fullWidth, f.fullHeight)
+                // Read a copy made inside this command buffer: `small` is already the target of the next frame's
+                // passes when this buffer completes, which mixed two frames into one base (AE flicker).
+                let snapshot = readbackTexture(sw, sh)
+                if let blit = commands.makeBlitCommandEncoder() {
+                    blit.copy(from: small, to: snapshot)
+                    blit.endEncoding()
+                }
                 commands.addCompletedHandler { [weak self] _ in
                     var rgba = [UInt16](repeating: 0, count: sw * sh * 4)
-                    small.getBytes(&rgba, bytesPerRow: sw * 8, from: MTLRegionMake2D(0, 0, sw, sh), mipmapLevel: 0)
+                    snapshot.getBytes(&rgba, bytesPerRow: sw * 8, from: MTLRegionMake2D(0, 0, sw, sh), mipmapLevel: 0)
                     var rgb = [UInt16](repeating: 0, count: sw * sh * 3)
                     for i in 0..<(sw * sh) {
                         for c in 0..<3 { rgb[i * 3 + c] = rgba[i * 4 + c] & 0x8000 != 0 ? 0 : rgba[i * 4 + c] }
@@ -1041,13 +1081,37 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
 
     /** A half-float target, reallocated when its size changes. */
     private func target(_ slot: inout MTLTexture?, _ w: Int, _ h: Int, mipmapped: Bool, shared: Bool) -> MTLTexture {
-        if let t = slot, t.width == w, t.height == h { return t }
-        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: w, height: h, mipmapped: mipmapped)
-        d.usage = [.renderTarget, .shaderRead]
-        d.storageMode = shared ? .shared : .private
-        let t = ctx.device.makeTexture(descriptor: d)!
-        slot = t
-        return t
+        // Slots are read from the display thread and the video queue: replace them under the same lock.
+        texturesLock.withLock {
+            if let t = slot, t.width == w, t.height == h { return t }
+            let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: w, height: h, mipmapped: mipmapped)
+            d.usage = [.renderTarget, .shaderRead]
+            d.storageMode = shared ? .shared : .private
+            let t = ctx.device.makeTexture(descriptor: d)!
+            slot = t
+            return t
+        }
+    }
+
+    /** CPU-readable copy of the 512 px base for the readback; only one readback is in flight, so one texture is enough. */
+    private func readbackTexture(_ w: Int, _ h: Int) -> MTLTexture {
+        texturesLock.withLock {
+            if let t = readbackTex, t.width == w, t.height == h { return t }
+            let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: w, height: h, mipmapped: false)
+            d.usage = [.shaderRead]
+            d.storageMode = .shared
+            let t = ctx.device.makeTexture(descriptor: d)!
+            readbackTex = t
+            return t
+        }
+    }
+
+    /** The four whole-image textures as one consistent set (they are replaced together when the frame size changes). */
+    private func textureSet() -> (MTLTexture, MTLTexture, MTLTexture, MTLTexture)? {
+        texturesLock.withLock {
+            guard let linear, let small, let halo, let tail else { return nil }
+            return (linear, small, halo, tail)
+        }
     }
 
     /** Half-float upright developed frame in video mode (written once by DevelopProgram, read by screen blit & encoder). */

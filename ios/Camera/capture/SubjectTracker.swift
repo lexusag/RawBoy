@@ -77,12 +77,11 @@ final class SubjectTracker: @unchecked Sendable {
         let width = CVPixelBufferGetWidth(buffer)
         let height = CVPixelBufferGetHeight(buffer)
         let turn = width > height ? rotation : 0
-        guard case let (w, h, grey)? = Self.grey(buffer, rotation: turn, mirror: mirror) else {
-            lock.withLock { busy = false }
-            return
-        }
+        // The grey copy is made here on the tracker's own queue, not on the camera's frame queue it was taken on: that
+        // queue also feeds the viewfinder. The buffer stays held meanwhile (one at a time: `busy`).
         queue.async { [self] in
             defer { lock.withLock { busy = false } }
+            guard case let (w, h, grey)? = Self.grey(buffer, rotation: turn, mirror: mirror) else { return }
             let ms = Int64(now * 1000)
             let event: Event?
             if let p = startAt {
@@ -127,15 +126,20 @@ final class SubjectTracker: @unchecked Sendable {
         let h = max(1, Int((Double(uh) * scale).rounded()))
         let px = base.assumingMemoryBound(to: UInt8.self)
         let sub = 4
+        // The sample positions along each axis, worked out once instead of per pixel (the grid is the same on every row).
+        let us: [Double] = (0..<(w * sub)).map { i in
+            let u = (Double(i) + 0.5) / Double(w * sub)
+            return mirror ? 1 - u : u
+        }
+        let vs: [Double] = (0..<(h * sub)).map { (Double($0) + 0.5) / Double(h * sub) }
         var out = [UInt8](repeating: 0, count: w * h)
         for y in 0..<h {
             for x in 0..<w {
                 var sum = 0
                 for j in 0..<sub {
-                    let v = (Double(y) + (Double(j) + 0.5) / Double(sub)) / Double(h)
+                    let v = vs[y * sub + j]
                     for i in 0..<sub {
-                        var u = (Double(x) + (Double(i) + 0.5) / Double(sub)) / Double(w)
-                        if mirror { u = 1 - u }
+                        let u = us[x * sub + i]
                         // Buffer position that lands at (u, v) after turning clockwise (linearizeFragment's rule).
                         let b: (Double, Double)
                         switch rotation {

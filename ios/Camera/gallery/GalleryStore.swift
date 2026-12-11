@@ -34,6 +34,9 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     private var assetsById: [String: PHAsset] = [:]
     private var sessionItems: [GalleryItemGroup] = []
     private var sessionImages: [String: UIImage] = [:]
+    private var sessionImageOrder: [String] = []
+    /** In-session pictures kept (add-only Photos access): about 24 x 12 MB at 2048 px. */
+    private static let maxSessionImages = 24
     private let imageManager = PHCachingImageManager()
     private var observerRegistered = false
     private var refreshTask: Task<Void, Never>?
@@ -115,7 +118,15 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
             return
         }
         let key = id ?? UUID().uuidString
-        if let preview { sessionImages[key] = preview }
+        if let preview {
+            sessionImages[key] = preview
+            sessionImageOrder.append(key)
+            // Add-only access can't read Photos back, so these are the only pictures of the session: keep the newest
+            // few (the saver hands over a 2048 px picture, not the full photo) and let the rest fall back to blank.
+            while sessionImageOrder.count > Self.maxSessionImages {
+                sessionImages[sessionImageOrder.removeFirst()] = nil
+            }
+        }
         let entry = GalleryRawEntry(
             id: key,
             displayName: displayName,
