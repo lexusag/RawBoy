@@ -526,6 +526,18 @@ struct CameraScreen: View {
             }
             .frame(width: 76, height: 76)
         }
+        .overlay(alignment: .topTrailing) {
+            if vm.thermalHot {
+                // The phone is hot: the camera holds back (a simpler viewfinder, shots developed later).
+                Image(systemName: "thermometer.high")
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundStyle(.white)
+                    .padding(5)
+                    .background(Circle().fill(Color.orange))
+                    .offset(x: 6, y: -6)
+                    .accessibilityLabel(tr("The phone is hot"))
+            }
+        }
         .disabled(!ready)
         .scaleEffect(shutterScale)
         .accessibilityLabel(vm.videoMode ? (vm.recordingSeconds != nil ? tr("Stop recording") : tr("Record")) : tr("Shutter"))

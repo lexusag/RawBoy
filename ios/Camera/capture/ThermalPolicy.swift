@@ -1,0 +1,106 @@
+import Foundation
+
+/**
+ * How hot the phone is, from nothing to "the camera is about to be switched off". The levels of
+ * `AVCaptureDevice.SystemPressureState` (which also knows `shutdown`) and of `ProcessInfo.thermalState`, on one scale.
+ */
+enum ThermalLevel: Int, Comparable, Sendable {
+    case nominal, fair, serious, critical, shutdown
+
+    static func < (a: ThermalLevel, b: ThermalLevel) -> Bool { a.rawValue < b.rawValue }
+}
+
+/** What the camera does at the current level. */
+struct ThermalActions: Equatable {
+    var level = ThermalLevel.nominal
+    /** The screen draws the viewfinder at 24 fps instead of 30 (photo) or 60 (video); capture and recording are untouched. */
+    var previewFps24: Bool { level >= .serious }
+    /** The photo viewfinder leaves out grain, halation and bloom (the video's develop is what the file records: it stays). */
+    var lightPreview: Bool { level >= .serious }
+    /** The thermometer next to the shutter. */
+    var indicator: Bool { level >= .serious }
+    /** Shots wait on disk instead of being developed: the GPU gets to cool. */
+    var pauseDevelop: Bool { level >= .critical }
+    /** A recording may not start: the camera is about to be switched off. */
+    var blocksRecording: Bool { level >= .shutdown }
+}
+
+enum ThermalEvent: Equatable {
+    /** The level went up to this one. */
+    case raised(ThermalLevel)
+    /** The level came down to this one (after the cool-down). */
+    case cooled(ThermalLevel)
+    /** The running recording must be finished and saved now; `shutdown` is true when the camera is going off already. */
+    case stopRecording(shutdown: Bool)
+}
+
+/**
+ * The thermal rules, pure: the monitor feeds it the two raw readings and the time.
+ *
+ * - The effective level follows the hotter of the two readings up at once, and comes down only after the readings
+ *   have stayed lower for `cooldown` seconds (so a phone hovering around a threshold doesn't flip the picture back and
+ *   forth).
+ * - `serious`: simpler, slower preview and the indicator. `critical`: shots stop being developed and a warning is
+ *   shown. A recording is finished and saved when the level reaches `shutdown`, or has been `critical` for
+ *   `criticalRecordingGrace` seconds while recording (the warning has been on screen by then); once per recording.
+ */
+struct ThermalPolicy {
+    static let cooldown: TimeInterval = 10
+    static let criticalRecordingGrace: TimeInterval = 20
+
+    private(set) var level = ThermalLevel.nominal
+    private var thermal = ThermalLevel.nominal
+    private var pressure = ThermalLevel.nominal
+    private var lowerSince: TimeInterval?
+    private var criticalSince: TimeInterval?
+    private var stopSent = false
+
+    var actions: ThermalActions { ThermalActions(level: level) }
+
+    /** The latest raw readings (the thermal state and the camera's system pressure). */
+    mutating func set(thermal: ThermalLevel, pressure: ThermalLevel) {
+        self.thermal = thermal
+        self.pressure = pressure
+    }
+
+    /** True while a reading is above nominal or the level hasn't settled: the monitor keeps ticking. */
+    var needsTicks: Bool { level > .nominal || max(thermal, pressure) > .nominal }
+
+    /** Moves the level for the readings and the time; returns what changed. [recording]: a video is being recorded. */
+    mutating func evaluate(now: TimeInterval, recording: Bool) -> [ThermalEvent] {
+        var events: [ThermalEvent] = []
+        let raw = max(thermal, pressure)
+        if raw > level {
+            level = raw
+            lowerSince = nil
+            events.append(.raised(raw))
+        } else if raw < level {
+            if let since = lowerSince {
+                if now - since >= Self.cooldown {
+                    level = raw
+                    lowerSince = nil
+                    events.append(.cooled(raw))
+                }
+            } else {
+                lowerSince = now
+            }
+        } else {
+            lowerSince = nil
+        }
+
+        if level >= .critical {
+            if criticalSince == nil { criticalSince = now }
+        } else {
+            criticalSince = nil
+        }
+        if !recording { stopSent = false }
+        if recording, !stopSent {
+            let hot = criticalSince.map { now - $0 >= Self.criticalRecordingGrace } ?? false
+            if level >= .shutdown || hot {
+                stopSent = true
+                events.append(.stopRecording(shutdown: level >= .shutdown))
+            }
+        }
+        return events
+    }
+}

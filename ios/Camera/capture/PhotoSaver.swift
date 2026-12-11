@@ -92,6 +92,8 @@ final class PhotoSaver {
     private var queue: [CapturedShot] = []
     private var running = false
     private var foreground = true
+    /** The phone is too hot (ThermalPolicy.pauseDevelop): shots wait on disk, nothing is developed. */
+    private var thermalHold = false
     private var retrying = false
     private var tries: [String: Int] = [:]
     /** Files being saved right now, which Retry must not pick up. */
@@ -145,7 +147,9 @@ final class PhotoSaver {
 
     /** Why the next shutter press must wait (the queue is full, or the phone is out of space), nil when it can go ahead. */
     func refusal() -> String? {
-        if queue.count >= Self.maxQueued { return tr("Still saving photos, wait a moment") }
+        if queue.count >= Self.maxQueued {
+            return thermalHold ? tr("The phone is too hot: photos wait to be developed") : tr("Still saving photos, wait a moment")
+        }
         if UnsavedStore.freeBytes() < Self.minFreeBytes { return tr("Not enough free space for another photo") }
         return nil
     }
@@ -166,10 +170,17 @@ final class PhotoSaver {
         retryUnsaved(quiet: true)
     }
 
+    /** Pauses (or resumes) the develop while the phone is too hot; the shots already on disk lose nothing. */
+    func setThermalHold(_ on: Bool) {
+        guard thermalHold != on else { return }
+        thermalHold = on
+        if !on { kick() }
+    }
+
     // MARK: - The queue
 
     private func kick() {
-        guard !running, foreground, !queue.isEmpty else { return }
+        guard !running, foreground, !thermalHold, !queue.isEmpty else { return }
         running = true
         // One background task for the whole run: a shot already developing when the app leaves gets time to finish
         // (and its files to reach Photos), with no gap between one shot's task and the next.
@@ -178,7 +189,7 @@ final class PhotoSaver {
     }
 
     private func drain() async {
-        while foreground, !queue.isEmpty {
+        while foreground, !thermalHold, !queue.isEmpty {
             await process(queue.removeFirst())
         }
         running = false

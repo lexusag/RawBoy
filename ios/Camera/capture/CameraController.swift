@@ -378,6 +378,8 @@ final class CameraController: NSObject, @unchecked Sendable {
         var front = false
     }
     private var frameContext = FrameContext()
+    /** The device of the lens in use (its system pressure is watched for heat), or nil before the camera is open. */
+    var activeDevice: AVCaptureDevice? { stateLock.withLock { frameContext.device } }
     private var captures: [Int64: PhotoDelegate] = [:]
     private let stateLock = NSLock()
     private var state = FrameState()

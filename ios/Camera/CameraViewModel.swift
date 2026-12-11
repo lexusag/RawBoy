@@ -54,6 +54,12 @@ final class CameraViewModel: ObservableObject {
     private var hasOpenedCamera = false
     /** The camera session is interrupted (a call, Siri, another app): see sessionInterrupted. */
     private var interrupted = false
+    /** Heat: how hot the phone is and what the camera does about it (ThermalPolicy). */
+    private let thermal = ThermalMonitor()
+    /** The thermometer next to the shutter: the phone is hot enough (serious or worse) for the camera to hold back. */
+    @Published private(set) var thermalHot = false
+    /** The photo viewfinder leaves out grain, halation and bloom while the phone is hot (video keeps what it records). */
+    private var thermalLight = false
     private var frameGeneration = 0
     private var pendingSwitchZoom: Float?
     /** True while a lens switch is reconfiguring the session: the picture stays up but capture and mode changes wait. */
@@ -189,6 +195,7 @@ final class CameraViewModel: ObservableObject {
         saver.onThumbnail = { [weak self] in self?.lastShot = $0 }
         saver.onMessage = { [weak self] in self?.message = $0 }
         saver.onUnsavedChanged = { [weak self] in self?.unsaved = $0 }
+        thermal.onChange = { [weak self] actions, events in self?.thermalChanged(actions, events) }
         unsaved = saver.unsaved
         Strings.choose(settings.language)
         if saver.recovered > 0 { message = tr("Recovered %s unsaved shots from last time", saver.recovered) }
@@ -254,6 +261,7 @@ final class CameraViewModel: ObservableObject {
         active = true
         // Back in front: develops wait for the GPU, which is ours again, and files Photos refused are offered once more.
         saver.setForeground(true)
+        thermal.start()
         startOrientationTracking()
         // Location access taken away in the Settings app: geotagging can't work, so it shows as off.
         if settings.geotag && !location.authorized && !location.undetermined {
@@ -279,6 +287,7 @@ final class CameraViewModel: ObservableObject {
         stopRecording()
         // No GPU in the background: the queue waits on disk until the app is back (a shot already developing may finish).
         saver.setForeground(false)
+        thermal.stop()
         active = false
         stopOrientationTracking()
         updateLocation()
@@ -322,6 +331,36 @@ final class CameraViewModel: ObservableObject {
         }
         // The frozen picture must not read as ready: the spinner shows and the shutter waits.
         if status == .ready { status = .opening }
+    }
+
+    // MARK: - Heat
+
+    /**
+     * serious: a 24 fps screen, a simpler photo viewfinder, the thermometer; critical: the shots on disk wait
+     * (nothing is developed) and a warning shows; a recording is finished and saved when the camera is about to go.
+     */
+    private func thermalChanged(_ actions: ThermalActions, _ events: [ThermalEvent]) {
+        thermalHot = actions.indicator
+        renderer.thermalLimited = actions.previewFps24
+        saver.setThermalHold(actions.pauseDevelop)
+        if thermalLight != actions.lightPreview {
+            thermalLight = actions.lightPreview
+            publish()
+        }
+        for event in events {
+            switch event {
+            case .raised(.serious): message = tr("The phone is getting hot: the viewfinder is simplified")
+            case .raised(.critical): message = tr("The phone is very hot: photos are not developed until it cools down")
+            case .raised(.shutdown): message = tr("The phone is too hot: the camera is about to stop")
+            case .cooled(.nominal), .cooled(.fair): if message == nil { message = tr("The phone has cooled down") }
+            case .stopRecording(let shutdown):
+                if recorder != nil {
+                    stopRecording(failure: shutdown ? tr("Recording stopped: the phone is too hot, the camera is about to stop")
+                                                    : tr("Recording stopped: the phone is too hot"))
+                }
+            default: break
+            }
+        }
     }
 
     /** The interruption is over; the session runs again by itself. */
@@ -396,6 +435,7 @@ final class CameraViewModel: ObservableObject {
                     notedJpegLens = nil
                 }
                 shutterSoundRequired = controller.shutterSoundRequired
+                thermal.attach(device: controller.activeDevice)
                 let size = controller.rawSize
                 aspect = size.width / size.height
                 frameGeneration &+= 1
@@ -962,6 +1002,13 @@ final class CameraViewModel: ObservableObject {
         p.skinRetouch = 0
         // Drop colour denoise when a GPU can't keep up (ViewfinderQuality, e.g. an iPhone 11): photos keep it.
         if renderer.quality.dropsColorDenoise { p.colorDenoise = 0 }
+        // A hot phone: the heaviest viewfinder-only effects go (the photo is developed from the raw with all of them).
+        if thermalLight {
+            p.grain = 0
+            p.filmGrain = 0
+            p.bloom = 0
+            p.halation = 0
+        }
         let params = p
         let lutId = p.lut
         let filmId = p.film
@@ -1562,6 +1609,10 @@ final class CameraViewModel: ObservableObject {
 
     private func startRecording() {
         guard status == .ready, !switchingLens, recorder == nil else { return }
+        if thermal.policy.actions.blocksRecording {
+            message = tr("The phone is too hot to record")
+            return
+        }
         let s = settings
         // As photos do: how the phone is held, so a phone held sideways records a landscape file.
         let degrees = currentDeviceDegrees()
@@ -1574,6 +1625,8 @@ final class CameraViewModel: ObservableObject {
                                       degrees: degrees, preferTenBit: true, audioSettings: audio)
             controller.onAudio = { [weak r] sample in r?.appendAudio(sample) }
             recorder = r
+            thermal.recording = true
+            thermal.update()
             renderer.videoSink = r.sink
             recordingSeconds = 0
             UIApplication.shared.isIdleTimerDisabled = true
@@ -1610,6 +1663,7 @@ final class CameraViewModel: ObservableObject {
     func stopRecording(failure: String? = nil) {
         guard let r = recorder else { return }
         recorder = nil
+        thermal.recording = false
         recordingTask?.cancel()
         recordingTask = nil
         let gpuDropped = renderer.videoGpuDropped

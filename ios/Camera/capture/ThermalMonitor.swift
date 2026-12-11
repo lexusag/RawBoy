@@ -1,0 +1,118 @@
+import AVFoundation
+import Foundation
+
+/**
+ * Feeds `ThermalPolicy` from the two things iOS reports about heat: the camera's own `systemPressureState` (observed on
+ * the active lens' device, so it follows a lens switch) and `ProcessInfo.thermalState`, and ticks it once a second
+ * while the phone is warm (the cool-down and the recording grace are timed). Main actor: the KVO and notification
+ * callbacks hop to it.
+ */
+@MainActor
+final class ThermalMonitor {
+    private(set) var policy = ThermalPolicy()
+    /** Set by the owner: a video is being recorded (the rules finish it when it gets too hot). */
+    var recording = false
+    /** Called when the level, and so the actions, changed, and for every event. */
+    var onChange: ((ThermalActions, [ThermalEvent]) -> Void)?
+    /** The clock, replaceable in tests. */
+    var clock: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+
+    private var device: AVCaptureDevice?
+    private var pressureObservation: NSKeyValueObservation?
+    private var thermalObserver: NSObjectProtocol?
+    private var ticker: Task<Void, Never>?
+    private var thermal = ThermalLevel.nominal
+    private var pressure = ThermalLevel.nominal
+    private var lastActions = ThermalActions()
+
+    func start() {
+        guard thermalObserver == nil else { return }
+        thermalObserver = NotificationCenter.default.addObserver(
+            forName: ProcessInfo.thermalStateDidChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.readThermal() }
+        }
+        readThermal()
+    }
+
+    func stop() {
+        if let thermalObserver { NotificationCenter.default.removeObserver(thermalObserver) }
+        thermalObserver = nil
+        pressureObservation = nil
+        device = nil
+        ticker?.cancel()
+        ticker = nil
+        thermal = .nominal
+        pressure = .nominal
+        update()
+    }
+
+    /** Watches [device]'s system pressure (nil: none). Called again when a lens switch changes the device. */
+    func attach(device newDevice: AVCaptureDevice?) {
+        guard newDevice !== device else { return }
+        device = newDevice
+        pressureObservation = newDevice?.observe(\.systemPressureState, options: [.initial, .new]) { [weak self] d, _ in
+            let level = Self.level(of: d.systemPressureState.level)
+            Task { @MainActor [weak self] in self?.feed(pressure: level) }
+        }
+        if newDevice == nil { feed(pressure: .nominal) }
+    }
+
+    /** The two readings arrive here (also what tests call). */
+    func feed(thermal: ThermalLevel? = nil, pressure: ThermalLevel? = nil) {
+        if let thermal { self.thermal = thermal }
+        if let pressure { self.pressure = pressure }
+        update()
+    }
+
+    /** Re-evaluates now, e.g. after `recording` changed. */
+    func update() {
+        policy.set(thermal: thermal, pressure: pressure)
+        let events = policy.evaluate(now: clock(), recording: recording)
+        let actions = policy.actions
+        if actions != lastActions || !events.isEmpty {
+            lastActions = actions
+            onChange?(actions, events)
+        }
+        if policy.needsTicks {
+            if ticker == nil {
+                ticker = Task { [weak self] in
+                    while !Task.isCancelled {
+                        try? await Task.sleep(for: .seconds(1))
+                        guard let self, !Task.isCancelled else { return }
+                        self.update()
+                        if !self.policy.needsTicks {
+                            self.ticker = nil
+                            return
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func readThermal() {
+        feed(thermal: Self.level(of: ProcessInfo.processInfo.thermalState))
+    }
+
+    nonisolated static func level(of state: ProcessInfo.ThermalState) -> ThermalLevel {
+        switch state {
+        case .nominal: .nominal
+        case .fair: .fair
+        case .serious: .serious
+        case .critical: .critical
+        @unknown default: .serious
+        }
+    }
+
+    nonisolated static func level(of level: AVCaptureDevice.SystemPressureState.Level) -> ThermalLevel {
+        switch level {
+        case .nominal: .nominal
+        case .fair: .fair
+        case .serious: .serious
+        case .critical: .critical
+        case .shutdown: .shutdown
+        default: .serious
+        }
+    }
+}

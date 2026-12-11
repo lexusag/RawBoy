@@ -387,7 +387,7 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
         view.colorPixelFormat = MetalContext.previewPixelFormat
         view.framebufferOnly = true
         let video = lock.withLock { frameValue?.videoPipeline == true }
-        view.preferredFramesPerSecond = video ? 60 : 30
+        view.preferredFramesPerSecond = thermalLimited ? 24 : (video ? 60 : 30)
         view.clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
         view.enableSetNeedsDisplay = false
         view.delegate = self
@@ -397,10 +397,28 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
         if level != .full && !video { DispatchQueue.main.async { [weak self] in self?.applyRenderScale(level) } }
     }
 
+    /**
+     * The phone is hot (serious or worse): the screen draws at 24 fps in photo and video mode alike. The camera, the
+     * recording and the photos keep their rate and quality; only how often the display is refreshed drops.
+     */
+    public var thermalLimited: Bool {
+        get { lock.withLock { thermalLimitedValue } }
+        set {
+            let (changed, video) = lock.withLock { () -> (Bool, Bool) in
+                let changed = thermalLimitedValue != newValue
+                thermalLimitedValue = newValue
+                needsDrawValue = true
+                return (changed, frameValue?.videoPipeline == true)
+            }
+            if changed { updateViewFrameRate(video: video) }
+        }
+    }
+    private var thermalLimitedValue = false
+
     private func updateViewFrameRate(video: Bool) {
         let apply = { [weak self] in
             guard let self, let view = self.lock.withLock({ self.attachedView }) else { return }
-            let fps = video ? 60 : 30
+            let fps = self.thermalLimited ? 24 : (video ? 60 : 30)
             if view.preferredFramesPerSecond != fps { view.preferredFramesPerSecond = fps }
             if video {
                 // Video blits an already-developed 1080p texture: always show at full display sharpness.

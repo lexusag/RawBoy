@@ -1038,6 +1038,24 @@ let ukrainian: [String: String] = [
         "Збережено у Фото файлів, що чекали: %s",
     "Recovered %s unsaved shots from last time":
         "Знайдено незбережених знімків з минулого разу: %s",
+    "The phone is getting hot: the viewfinder is simplified":
+        "Телефон нагрівається: видошукач спрощено",
+    "The phone is very hot: photos are not developed until it cools down":
+        "Телефон дуже гарячий: фото не проявляються, доки він не охолоне",
+    "The phone is too hot: the camera is about to stop":
+        "Телефон надто гарячий: камера ось-ось вимкнеться",
+    "The phone has cooled down":
+        "Телефон охолонув",
+    "Recording stopped: the phone is too hot, the camera is about to stop":
+        "Запис зупинено: телефон надто гарячий, камера ось-ось вимкнеться",
+    "Recording stopped: the phone is too hot":
+        "Запис зупинено: телефон надто гарячий",
+    "The phone is too hot to record":
+        "Телефон надто гарячий для запису",
+    "The phone is hot":
+        "Телефон гарячий",
+    "The phone is too hot: photos wait to be developed":
+        "Телефон надто гарячий: фото чекають на проявку",
     "Recovered a video from last time":
         "Знайдено відео, яке не встигло зберегтись минулого разу",
     "%s unsaved · Retry":
