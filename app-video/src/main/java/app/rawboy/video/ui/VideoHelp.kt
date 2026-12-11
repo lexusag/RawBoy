@@ -53,7 +53,7 @@ val VIDEO_HELP_SECTIONS: List<HelpSection> = listOf(
         items = listOf(
             HelpItem("Clips", "Lists RAW takes on the connected SSD and phone, and the MP4s in Movies/RawBoy Video (Log HEVC/AV1 recordings and graded exports). Tap any take or video to inspect, re-grade live, or export."),
             HelpItem("Grade an MP4", "Tap a video under Videos, or Open video… for any clip on the phone. It plays with sound through the same looks, Exposure and Warmth as a RAW take; Input says how it is encoded (Apple Log for RawBoy's Log clips, Rec.709 for ordinary video, HLG for HDR). Export MP4 saves a graded H.264 copy with the original sound."),
-            HelpItem("Export MP4 / Raw", "Export graded 1080p/4K MP4 (with optional gyro stabilization) with the player's look, Exposure and Warmth, single-frame DNG, raw `.rbraw` + `.wav` to Downloads, or a CinemaDNG sequence."),
+            HelpItem("Export MP4 / Raw", "Export graded 1080p/4K MP4 (with optional stabilization: from the gyro when Gyro data was on, else from the picture) with the player's look, Exposure and Warmth, single-frame DNG, raw `.rbraw` + `.wav` to Downloads, or a CinemaDNG sequence."),
             HelpItem("Takes on the SSD", "Play and Save Frame as DNG work straight from the drive; Copy to phone first for MP4, RAW and CinemaDNG exports."),
         ),
     ),

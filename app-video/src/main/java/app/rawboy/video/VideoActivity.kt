@@ -247,6 +247,7 @@ class VideoActivity : ComponentActivity() {
                             take = take,
                             settings = state.exportSettings,
                             stabilizeUnavailableReason = state.exportStabilizeUnavailableReason,
+                            stabilizeNote = state.exportStabilizeNote,
                             onChange = vm::changeExportSettings,
                             onExport = {
                                 val settings = state.exportSettings

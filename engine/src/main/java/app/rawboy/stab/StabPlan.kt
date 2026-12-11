@@ -2,6 +2,7 @@ package app.rawboy.stab
 
 import app.rawboy.motion.MotionData
 import app.rawboy.motion.MotionFrame
+import org.json.JSONObject
 import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.min
@@ -30,7 +31,44 @@ class StabInput(
     val distortion: FloatArray = FloatArray(0),
     /** Level camera roll against the accelerometer gravity vector (bounded by the crop guard). */
     val horizonLock: Boolean = false,
-)
+) {
+    companion object {
+        /** The geometry and lens [StabPlan] needs, from a `.motion` header. */
+        fun of(headerJson: String): StabInput {
+            val h = JSONObject(headerJson)
+            val rec = h.getJSONObject("recording")
+            val lens = h.getJSONObject("lens")
+            val width = rec.getInt("width")
+            val height = rec.getInt("height")
+            val active = lens.optJSONArray("activeArray")
+            val activeWidth = active?.let { it.getInt(2) - it.getInt(0) } ?: 0
+            val distArr = lens.optJSONArray("distortion")
+            val distortion = if (distArr != null && distArr.length() >= 5) {
+                FloatArray(distArr.length()) { distArr.optDouble(it, 0.0).toFloat() }
+            } else FloatArray(0)
+            // Full-frame 4:3 recordings (1920x1440, 1440x1920, or 4K Open Gate 2888x3840) crop to 16:9 for higher sharpness.
+            val minSide = minOf(width, height).coerceAtLeast(1)
+            val maxSide = maxOf(width, height)
+            val fullFrame43 = kotlin.math.abs(maxSide.toDouble() / minSide.toDouble() - 4.0 / 3.0) < 0.02
+            val short16x9 = ((maxSide * 9 / 16) and 7.inv()).coerceAtLeast(16)
+            val outWidth = if (fullFrame43) if (width > height) width else short16x9 else width
+            val outHeight = if (fullFrame43) if (width > height) short16x9 else height else height
+            return StabInput(
+                width = width,
+                height = height,
+                turns = rec.getInt("turns"),
+                sensorOrientation = lens.optInt("sensorOrientation", 90),
+                front = lens.optString("facing") == "front",
+                activeWidth = activeWidth,
+                label = lens.optString("label"),
+                outWidth = outWidth,
+                outHeight = outHeight,
+                distortion = distortion,
+                horizonLock = rec.optBoolean("horizonLock", false),
+            )
+        }
+    }
+}
 
 /**
  * The stabilized camera path of one recording and the warp of each output frame, from its motion data: the gyro

@@ -37,6 +37,7 @@ fun ExportDialog(
     onChange: (ExportSettings) -> Unit,
     onExport: () -> Unit,
     onDismiss: () -> Unit,
+    stabilizeNote: String? = null,
 ) = ExportDialog(
     subtitle = "${take.id} · ${take.width}×${take.height} · ${
         RbrawFormat.formatDuration(take.durationSec.toLong())
@@ -47,6 +48,7 @@ fun ExportDialog(
     onChange = onChange,
     onExport = onExport,
     onDismiss = onDismiss,
+    stabilizeNote = stabilizeNote,
 )
 
 /** The same choices for any source: [subtitle] names it, [longEdge] (pixels) limits the sizes offered. */
@@ -59,6 +61,8 @@ fun ExportDialog(
     onChange: (ExportSettings) -> Unit,
     onExport: () -> Unit,
     onDismiss: () -> Unit,
+    /** Replaces the usual explanation while Stabilization is on (stabilizing from the picture, without gyro data). */
+    stabilizeNote: String? = null,
 ) {
     val canStabilize = stabilizeUnavailableReason == null
     Dialog(onDismissRequest = onDismiss) {
@@ -140,7 +144,9 @@ fun ExportDialog(
                     Text(
                         text = when {
                             stabilizeUnavailableReason != null -> stabilizeUnavailableReason
+                            settings.stabilize && stabilizeNote != null -> stabilizeNote
                             settings.stabilize -> "Grades first, then stabilizes from the gyro. Keeps 70–90% of the picture (calmer takes keep more; 88% for Open Gate 4:3, the best choice for stabilized takes) and takes about twice as long."
+                            stabilizeNote != null -> "No gyro data with this take: stabilizes from the picture."
                             else -> "Uses the gyro recorded with the take."
                         },
                         color = VideoColors.AshMuted,
