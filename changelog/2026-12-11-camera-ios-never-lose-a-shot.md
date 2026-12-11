@@ -5,3 +5,4 @@
 - No develop runs in the background; interrupted ones are queued again. Calls, Siri and other apps using the camera are handled (the camera reopens by itself).
 - The queue of shots is bounded by count and free space; thumbnails and gallery pictures are made off the main thread, the gallery keeps at most 24 full pictures.
 - The viewfinder draws only when something changed, and the 512 px analysis copy can no longer mix two frames (steadier auto exposure). Camera state shared between threads is now locked, and a manual-exposure shot no longer hangs on a lens switch.
+- A video cut off by a crash or a dead battery is no longer lost: it is recorded as a fragmented MP4 and the next start saves the part that plays.

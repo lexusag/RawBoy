@@ -60,6 +60,16 @@ final class UnsavedStoreTests: XCTestCase {
         XCTAssertEqual(UnsavedStore.recoverQueued(), 0)
     }
 
+    func testRecordingFolderFeedsReadyThroughStage() throws {
+        let file = UnsavedStore.recording.appendingPathComponent("VID_1.mp4")
+        try Data([0, 0, 0, 24]).write(to: file)
+        XCTAssertEqual(UnsavedStore.files(in: UnsavedStore.recording), [file])
+        XCTAssertEqual(UnsavedStore.kind(of: file), .video)
+        let ready = try UnsavedStore.stage(file)
+        XCTAssertEqual(ready.deletingLastPathComponent().lastPathComponent, "ready")
+        XCTAssertTrue(UnsavedStore.files(in: UnsavedStore.recording).isEmpty)
+    }
+
     func testFreeSpaceIsReported() {
         XCTAssertGreaterThan(UnsavedStore.freeBytes(), 0)
     }

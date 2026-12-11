@@ -59,8 +59,8 @@ final class VideoRecorder: @unchecked Sendable {
      */
     init(name: String, bitrate: Int, fps: Int = 30, degrees: Int, preferTenBit: Bool = true,
          audioSettings: [String: Any]?) throws {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("RawBoyVideo", isDirectory: true)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        // Not the temporary folder: the system may empty it, and a recording cut off by a crash is recovered from here.
+        let folder = UnsavedStore.recording
         url = folder.appendingPathComponent(name + ".mp4")
         try? FileManager.default.removeItem(at: url)
         self.name = name
@@ -68,6 +68,9 @@ final class VideoRecorder: @unchecked Sendable {
         let turns = CameraOrientation.videoTurns(deviceDegrees: degrees)
         let (width, height) = CameraOrientation.videoSize(turns: turns, long: Self.size.long, short: Self.size.short)
         writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
+        // A movie fragment every 2 s: the index is written as the recording goes, not only at the end, so a file cut
+        // off by a crash, a kill or a dead battery still plays up to the last fragment.
+        writer.movieFragmentInterval = CMTime(seconds: 2, preferredTimescale: 600)
 
         func settings(_ codec: AVVideoCodecType, tenBit: Bool) -> [String: Any] {
             var compression: [String: Any] = [

@@ -1,4 +1,5 @@
 import Foundation
+import AVFoundation
 import ImageIO
 import os
 import RawBoyEngine
@@ -106,6 +107,34 @@ final class PhotoSaver {
         self.gallery = gallery
         recovered = UnsavedStore.recoverQueued()
         unsaved = Self.waiting(excluding: [])
+        // The list is taken now, before any new recording starts in the same folder.
+        let leftovers = UnsavedStore.files(in: UnsavedStore.recording)
+        if !leftovers.isEmpty {
+            Task { [weak self] in
+                let kept = await Self.playable(leftovers)
+                guard let self else { return }
+                for file in kept { _ = try? UnsavedStore.stage(file) }
+                self.refreshUnsaved()
+                if !kept.isEmpty {
+                    self.onMessage?(tr("Recovered a video from last time"))
+                    self.retryUnsaved(quiet: true)
+                }
+            }
+        }
+    }
+
+    /**
+     * Of the recordings a crash left behind, the ones that play (fragmented MP4 plays up to its last fragment). The
+     * others hold nothing to save and are deleted.
+     */
+    private nonisolated static func playable(_ files: [URL]) async -> [URL] {
+        var kept: [URL] = []
+        for file in files {
+            let asset = AVURLAsset(url: file)
+            let ok = (try? await asset.load(.isPlayable, .duration)).map { $0.0 && $0.1.seconds > 0 } ?? false
+            if ok { kept.append(file) } else { try? FileManager.default.removeItem(at: file) }
+        }
+        return kept
     }
 
     private static func waiting(excluding busy: Set<String>) -> Int {

@@ -7,6 +7,7 @@ import Foundation
  * Two folders in Application Support (kept out of the backup):
  *  - `queued`: a captured raw (or a lens without RAW's JPEG) that is not developed yet. After a crash the ones left
  *    here are saved as they are (`recoverQueued`): the develop is lost, the raw isn't.
+ *  - `recording`: the video being recorded; after a crash the playable ones move to `ready`, the rest are dropped.
  *  - `ready`: a finished file waiting for Photos (the JPEG, the DNG with its preview, a rescued raw, a video). A file
  *    leaves it only once Photos has it; the ones left are what "Retry" saves.
  *
@@ -21,6 +22,12 @@ enum UnsavedStore {
 
     static var queued: URL { directory("queued") }
     static var ready: URL { directory("ready") }
+    /**
+     * The video being recorded, and what a crash left of one. Fragmented MP4 (`VideoRecorder.movieFragmentInterval`),
+     * so a file cut off by a kill or a dead battery still plays up to its last fragment. A finished recording moves to
+     * `ready` through `stage` like any other file.
+     */
+    static var recording: URL { directory("recording") }
 
     private static func directory(_ name: String) -> URL {
         var dir = root.appendingPathComponent(name, isDirectory: true)

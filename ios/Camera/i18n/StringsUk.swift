@@ -1038,6 +1038,8 @@ let ukrainian: [String: String] = [
         "Збережено у Фото файлів, що чекали: %s",
     "Recovered %s unsaved shots from last time":
         "Знайдено незбережених знімків з минулого разу: %s",
+    "Recovered a video from last time":
+        "Знайдено відео, яке не встигло зберегтись минулого разу",
     "%s unsaved · Retry":
         "Не збережено: %s · Повторити",
     "Saves the kept photos to Photos again":
