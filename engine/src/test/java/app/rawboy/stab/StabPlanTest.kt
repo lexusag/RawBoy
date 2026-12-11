@@ -81,11 +81,60 @@ class StabPlanTest {
     }
 
     @Test
-    fun unreadableOisIsLeftAlone() {
-        // OIS on with no lens-shift samples (Pixel 9 Pro T2, T3): the optical stabilization keeps the video.
+    fun unreadOisIsModelled() {
+        // OIS on with no lens-shift samples (Pixel 9 Pro W, T2, T3): planned through the lens model, not refused.
         assertTrue(StabPlan.unreadOis(data(30, ois = 1)))
-        assertNull(StabPlan.make(input(1920, 1440, 3), data(30, ois = 1), 0.7))
-        assertNotNull(StabPlan.make(input(1920, 1440, 3), data(30, ois = 0), 0.7))
+        assertNotNull(StabPlan.make(input(1920, 1440, 3), data(30, ois = 1), 0.7))
+        // A small 4 Hz tremor (0.2 deg) is mostly the lens's: the warp follows only what reaches the picture.
+        val amp = 0.2 * PI / 180 * 2 * PI * 4
+        val shake = { t: Double -> doubleArrayOf(amp * kotlin.math.cos(2 * PI * 4 * t), 0.0, 0.0) }
+        fun spread(ois: Int): Double {
+            val plan = StabPlan.make(input(1920, 1440, 3), data(120, ois = ois, rate = shake), 0.7)!!
+            val centres = (20 until 100).map { plan.warp(it, 3, 3)[8].toDouble() }
+            return centres.max() - centres.min()
+        }
+        val off = spread(0)
+        val on = spread(1)
+        assertTrue("off $off on $on", on < off * 0.2)
+    }
+
+    @Test
+    fun opticalModelTakesTremorButNotPans() {
+        val dt = 0.0025
+        // Tremor: +-0.1 deg at 5 Hz, well within the lens's travel: ~7% reaches the picture.
+        var m = OpticalModel()
+        var body = 0.0
+        var picture = 0.0
+        var maxBody = 0.0
+        var maxPicture = 0.0
+        val a = 0.1 * PI / 180
+        for (k in 1..800) {
+            val step = a * (kotlin.math.sin(2 * PI * 5 * k * dt) - kotlin.math.sin(2 * PI * 5 * (k - 1) * dt))
+            body += step
+            picture += m.pictureStep(0, step, dt)
+            if (k > 400) { maxBody = maxOf(maxBody, abs(body)); maxPicture = maxOf(maxPicture, abs(picture - body * 0.07)) }
+        }
+        assertTrue("picture $picture body $body", maxPicture < maxBody * 0.1)
+        // A steady 20 deg/s pan for 1 s runs the lens to its end: the picture turns by all but the travel.
+        m = OpticalModel()
+        val rate = 20 * PI / 180
+        var total = 0.0
+        for (k in 1..400) total += m.pictureStep(1, rate * dt, dt)
+        assertTrue("total $total", abs(total - rate * 1.0) <= OpticalModel.STROKE_RAD + 1e-9)
+        assertTrue(total > rate * 0.9)
+    }
+
+    @Test
+    fun calmClipsKeepAWiderCrop() {
+        val inp = input(1920, 1080, 3)
+        assertEquals(listOf(0.9, 0.86, 0.82, 0.78, 0.74, 0.7), StabCrop.cropsFor(inp))
+        assertEquals(listOf(StabCrop.CROP_16_9), StabCrop.cropsFor(StabInput(1920, 1440, 3, 90, false, 4080, "W", outWidth = 1920, outHeight = 1080)))
+        // Still: the widest crop.
+        assertEquals(0.9, StabCrop.plan(inp, data(90))!!.crop, 1e-9)
+        // A big slow sway (6 deg at 0.5 Hz, ~140 px) needs more margin than 90% leaves (96 px a side).
+        val amp = 6.0 * PI / 180 * 2 * PI * 0.5
+        val sway = StabCrop.plan(inp, data(150) { t -> doubleArrayOf(amp * kotlin.math.cos(2 * PI * 0.5 * t), 0.0, 0.0) })!!
+        assertTrue("crop ${sway.crop}", sway.crop < 0.9 && sway.crop > StabCrop.CROP)
     }
 
     @Test

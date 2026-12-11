@@ -1,0 +1,4 @@
+**Stabilization works with OIS on and crops less on calm clips (Android, 2026-12-11)**
+
+- RawBoy Video's stabilized MP4 export and RawBoy Camera's *Stabilize after recording* no longer refuse takes from lenses that keep their optical stabilization on without reporting its movement (Pixel 9 Pro W, T2, T3). The stabilizer models the lens instead: it takes out most small tremor itself (93% within ±0.65°, back to centre over 0.35 s), so that part isn't corrected twice, while sways, steps and pans still come from the gyro. You no longer have to turn OIS off to stabilize. The figures are a OnePlus 11's and aren't fitted to the Pixel yet.
+- RawBoy Video's 16:9 takes are cropped per take: the widest of 90% … 70% of each side that never reaches the frame's edge, instead of always 70%. A calm take keeps much more of the picture. Open Gate 4:3 takes still keep 88% of the width and remain the best choice for stabilized exports.

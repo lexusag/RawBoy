@@ -240,22 +240,21 @@ class StabPlan private constructor(
         }
 
         /**
-         * True when the lens's optical stabilization was on and sent no lens-shift samples: the picture then moved by
-         * an unknown part of what the gyro says (Pixel 9 Pro T2, 2026-11-21: 0.57 sideways, 0.80 up/down), so such
-         * videos are left to the optical stabilization.
+         * True when the lens's optical stabilization was on and sent no lens-shift samples (Pixel 9 Pro W, T2, T3): the
+         * picture then moved by only part of what the gyro says (T2, 2026-11-21: 0.57 sideways, 0.80 up/down), so the
+         * plan follows [OpticalModel]'s estimate of the lens instead of the gyro alone.
          */
         fun unreadOis(data: MotionData): Boolean =
             data.frames.isNotEmpty() && data.frames.none { it.oisT.isNotEmpty() } &&
                 data.frames.map { it.oisMode }.sorted()[data.frames.size / 2] == 1
 
         /**
-         * The plan for [data], or null when it can't be stabilized (no gyro, no encoded frames, the selfie camera, an
-         * optical stabilization that can't be read: [unreadOis]).
+         * The plan for [data], or null when it can't be stabilized (no gyro, no encoded frames, the selfie camera). A lens
+         * whose optical stabilization was on without samples ([unreadOis]) is planned through [OpticalModel].
          * [gain] is the lens's picture-per-gyro scale (x, y) over its focal length (`LensProfile.motionGain`).
          */
         fun make(input: StabInput, data: MotionData, crop: Double, gain: FloatArray = floatArrayOf(1f, 1f)): StabPlan? {
             if (input.front || data.gyroT.size < 2 || data.encoded.size < 4 || data.frames.isEmpty()) return null
-            if (unreadOis(data)) return null
             val quarterTurns = ((input.sensorOrientation / 90 + input.turns) % 4 + 4) % 4
             val streamW = if (quarterTurns % 2 == 0) input.width else input.height
             val streamH = if (quarterTurns % 2 == 0) input.height else input.width
@@ -305,6 +304,9 @@ class StabPlan private constructor(
             val n = data.gyroT.size
             val orientations = arrayOfNulls<Quat>(n)
             orientations[0] = Quat.IDENTITY
+            // With an unread optical stabilization these are the picture's orientations, not the body's: the modelled
+            // lens takes its share of each pitch and yaw step (roll is never stabilized optically).
+            val lens = if (unreadOis(data)) OpticalModel() else null
             for (k in 1 until n) {
                 val dt = (data.gyroT[k] - data.gyroT[k - 1]) * 1e-9
                 val g0 = (k - 1) * 6
@@ -312,7 +314,13 @@ class StabPlan private constructor(
                 val wx = -(unbiased(g0, 1) + unbiased(g1, 1)) / 2.0 * ax
                 val wy = -(unbiased(g0, 0) + unbiased(g1, 0)) / 2.0 * ay
                 val wz = -(unbiased(g0, 2) + unbiased(g1, 2)) / 2.0
-                orientations[k] = (orientations[k - 1]!! * Quat.fromRotvec(wx * dt, wy * dt, wz * dt)).normalized()
+                var sx = wx * dt
+                var sy = wy * dt
+                if (lens != null) {
+                    sx = lens.pictureStep(0, sx, dt)
+                    sy = lens.pictureStep(1, sy, dt)
+                }
+                orientations[k] = (orientations[k - 1]!! * Quat.fromRotvec(sx, sy, wz * dt)).normalized()
             }
             val orient = orientations.requireNoNulls()
 
@@ -540,5 +548,38 @@ class StabPlan private constructor(
                 s
             }
         }
+    }
+}
+
+/**
+ * The optical stabilization of a lens that doesn't report where it moved, as a spring: per axis (pitch, yaw) the lens
+ * takes up [ABSORBED] of each turn of the body, up to its travel ([STROKE_RAD]), and drifts back to centre with time
+ * constant [TAU_S]. The picture turns by the body's turn minus the lens's move, so a small tremor mostly stays out of
+ * it while a sway or a pan, which runs the lens to its end, comes through whole. Tremor the lens took out is then not
+ * "corrected" a second time (that showed a counter-shake), and the gyro still stabilizes the rest.
+ *
+ * Constants: a OnePlus 11 main camera's (IMX890) as measured by Fasticamera (MIT/Apache-2.0, `video-stabilization`
+ * crate, `ois.rs`); not yet fitted to the Pixel 9 Pro.
+ */
+internal class OpticalModel {
+    private val offset = DoubleArray(2)
+
+    /** The picture's turn about axis [axis] (0 = camera x, 1 = camera y) for a body turn [body] over [dt] seconds. */
+    fun pictureStep(axis: Int, body: Double, dt: Double): Double {
+        val before = offset[axis]
+        val after = (before * exp(-dt / TAU_S) + ABSORBED * body).coerceIn(-STROKE_RAD, STROKE_RAD)
+        offset[axis] = after
+        return body - (after - before)
+    }
+
+    companion object {
+        /** The lens's travel, radians of body turn (~0.65 degrees). */
+        const val STROKE_RAD = 0.0115
+
+        /** How fast the lens drifts back to centre, seconds. */
+        const val TAU_S = 0.35
+
+        /** Share of a small turn the lens takes out (93%). */
+        const val ABSORBED = 0.93
     }
 }

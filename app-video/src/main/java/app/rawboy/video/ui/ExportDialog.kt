@@ -140,7 +140,7 @@ fun ExportDialog(
                     Text(
                         text = when {
                             stabilizeUnavailableReason != null -> stabilizeUnavailableReason
-                            settings.stabilize -> "Grades first, then stabilizes from the gyro. Crops the picture to about 70% (88% for 4:3 Open Gate) and takes about twice as long."
+                            settings.stabilize -> "Grades first, then stabilizes from the gyro. Keeps 70–90% of the picture (calmer takes keep more; 88% for Open Gate 4:3, the best choice for stabilized takes) and takes about twice as long."
                             else -> "Uses the gyro recorded with the take."
                         },
                         color = VideoColors.AshMuted,

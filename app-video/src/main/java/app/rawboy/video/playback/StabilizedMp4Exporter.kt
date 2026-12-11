@@ -42,7 +42,7 @@ object StabilizedMp4Exporter {
 
     /**
      * Checks whether [take] can be gyro-stabilized without rendering. Returns null when ready, or a
-     * clear user-facing explanation (e.g. OIS ON without lens-shift samples) when unavailable.
+     * clear user-facing explanation when unavailable.
      */
     fun unavailableReason(take: TakeSummary, gain: FloatArray = MotionGains.forLens(take.lensLabel)): String? {
         val file = motionFile(take)
@@ -59,7 +59,7 @@ object StabilizedMp4Exporter {
             ExportResolution.HD.maxLongEdge,
         )
         val expectedHeader = patchHeader(data.headerJson, w, h, take.targetFps, ExportSettings().bitrateBps, turns)
-        return Stabilizer.refusal(data, gain, expectedHeader)?.let(::refusalNote)
+        return Stabilizer.refusal(data, gain, expectedHeader)?.let { NO_PLAN_NOTE }
     }
 
     fun exportToMovies(
@@ -92,7 +92,7 @@ object StabilizedMp4Exporter {
             options.maxLongEdge,
         )
         val expectedHeader = patchHeader(data.headerJson, w, h, take.targetFps, options.bitrateBps, turns)
-        Stabilizer.refusal(data, gain, expectedHeader)?.let { why -> return plain(refusalNote(why)) }
+        Stabilizer.refusal(data, gain, expectedHeader)?.let { return plain(NO_PLAN_NOTE) }
 
         val stabCacheDir = File(context.cacheDir, "stabilize").apply { mkdirs() }
         // Clear any stale multi-GB intermediates left behind if an earlier export was interrupted.
@@ -118,9 +118,9 @@ object StabilizedMp4Exporter {
                 is Stabilizer.Outcome.Saved -> Result(
                     "$name-stab.mp4", outcome.uri, finalInput.outWidth, finalInput.outHeight, stabilized = true, note = null,
                 )
-                is Stabilizer.Outcome.KeepsOptical, Stabilizer.Outcome.NoPlan -> {
+                Stabilizer.Outcome.NoPlan -> {
                     pre.delete()
-                    plain(refusalNote(outcome))
+                    plain(NO_PLAN_NOTE)
                 }
             }
         } finally {
@@ -137,11 +137,7 @@ object StabilizedMp4Exporter {
         return uprightDeg to turns
     }
 
-    private fun refusalNote(o: Stabilizer.Outcome): String = when (o) {
-        is Stabilizer.Outcome.KeepsOptical ->
-            "${o.lens} had OIS ON without lens-shift data — toggle OIS OFF before recording to enable gyro stabilization."
-        else -> "Not enough motion data to stabilize this take."
-    }
+    private const val NO_PLAN_NOTE = "Not enough motion data to stabilize this take."
 
     /** The `.motion` header, with the recording's size, rate, bitrate, and orientation turns as the exported video has them. */
     internal fun patchHeader(

@@ -24,18 +24,9 @@ import java.nio.ByteBuffer
 object Stabilizer {
     private const val TAG = "RawBoyStab"
 
-    /** Fallback crop when output aspect matches source aspect. */
-    const val CROP = 0.7
-
-    /** Horizontal crop for 4:3 -> 16:9 output (keeps 88% horizontal detail and ~34% vertical stabilization margin). */
-    const val CROP_16_9 = 0.88
-
     sealed interface Outcome {
         /** The stabilized copy was saved at [uri] after [seconds]. */
         class Saved(val uri: Uri, val seconds: Float) : Outcome
-
-        /** The lens's optical stabilization was on and sent no lens-shift samples ([StabPlan.unreadOis]). */
-        class KeepsOptical(val lens: String) : Outcome
 
         /** No plan could be made (selfie camera, no gyro or no frames in the motion data). */
         data object NoPlan : Outcome
@@ -59,9 +50,8 @@ object Stabilizer {
     ): Outcome {
         val started = SystemClock.elapsedRealtime()
         val input = inputOf(headerJson)
-        if (StabPlan.unreadOis(data)) return Outcome.KeepsOptical(input.label)
-        val crop = if (input.outWidth != input.width || input.outHeight != input.height) CROP_16_9 else CROP
-        val plan = StabPlan.make(input, data, crop, gain) ?: return Outcome.NoPlan
+        val plan = StabCrop.plan(input, data, gain) ?: return Outcome.NoPlan
+        val crop = plan.crop
         val rec = JSONObject(headerJson).getJSONObject("recording")
         val bitrate = rec.optInt("bitrate", 0)
         val fps = rec.optInt("fps", 30).coerceIn(24, 60)
@@ -69,7 +59,7 @@ object Stabilizer {
         Log.i(
             TAG,
             "$name: plan in ${SystemClock.elapsedRealtime() - started} ms, ${input.width}x${input.height} -> " +
-                "${input.outWidth}x${input.outHeight}, ${plan.outputs.size} frames, crop $crop, horizonLock=${input.horizonLock}, eased ${"%.2f".format(plan.eased)}",
+                "${input.outWidth}x${input.outHeight}, ${plan.outputs.size} frames, crop $crop, horizonLock=${input.horizonLock}, opticalModel=${StabPlan.unreadOis(data)}, eased ${"%.2f".format(plan.eased)}",
         )
 
         val resolver = context.contentResolver
@@ -129,9 +119,8 @@ object Stabilizer {
      */
     fun refusal(data: MotionData, gain: FloatArray = floatArrayOf(1f, 1f), headerJson: String = data.headerJson): Outcome? {
         val input = inputOf(headerJson)
-        if (StabPlan.unreadOis(data)) return Outcome.KeepsOptical(input.label)
-        val crop = if (input.outWidth != input.width || input.outHeight != input.height) CROP_16_9 else CROP
-        return if (StabPlan.make(input, data, crop, gain) == null) Outcome.NoPlan else null
+        // Whether a plan can be made doesn't depend on the crop: one try is enough.
+        return if (StabPlan.make(input, data, StabCrop.cropsFor(input).last(), gain) == null) Outcome.NoPlan else null
     }
 
     /** [Mp4Times.Io] on a descriptor ([FileDescriptor] streams can only read or only write). */
