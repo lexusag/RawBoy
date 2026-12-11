@@ -35,12 +35,12 @@ jobs:
             echo "Merged into $BASE, not the default branch: no release."
             exit 0
           fi
-          bump=patch
+          bump="patch"
           has() { echo "$LABELS" | grep -qF "\"$1\""; }
-          has release:minor && bump=minor
-          has release:major && bump=major
-          pre=false
-          has release:prerelease && pre=true
+          has release:minor && bump="minor"
+          has release:major && bump="major"
+          pre="false"
+          has release:prerelease && pre="true"
           echo "Starting Create release: $bump, prerelease $pre"
           gh workflow run create-release.yml --repo "$GITHUB_REPOSITORY" \
             --ref "$BASE" -f bump="$bump" -f prerelease="$pre"
