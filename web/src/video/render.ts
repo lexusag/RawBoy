@@ -135,6 +135,27 @@ float sampleNorm(ivec2 pos) {
   return (float(texelFetch(uRaw, p, 0).r) - uBlack[q]) * uRange[q] - uExtraBlack;
 }
 
+// The decoders' blendClipped (engine cpp/color_math.h, gl/RawViewfinder.kt's BLEND_CLIPPED; keep in step): blown
+// highlights go neutral only within 10% of a channel's clip and only where every channel has substantial light, so a
+// red sunrise (red at clip, green and blue far below) keeps its colour.
+vec3 blendClipped(vec3 c, vec3 clip) {
+  clip = max(clip, vec3(1e-6));
+  float rMax = max(max(c.r / clip.r, c.g / clip.g), c.b / clip.b);
+  float lowest = min(min(clip.r, clip.g), clip.b);
+  float rMin = min(min(c.r, c.g), c.b) / lowest;
+  float u = clamp((rMax - 0.9) / 0.1, 0.0, 1.0) * clamp((rMin - 0.5) / 0.3, 0.0, 1.0);
+  float t = u * u * (3.0 - 2.0 * u);
+  if (!(t > 0.0)) return c;
+  vec3 k = min(c, vec3(lowest));
+  float a0 = 1.7320508 * (c.r - c.g), b0 = 2.0 * c.b - c.r - c.g;
+  float a1 = 1.7320508 * (k.r - k.g), b1 = 2.0 * k.b - k.r - k.g;
+  float s0 = a0 * a0 + b0 * b0;
+  float ratio = s0 > 0.0 ? sqrt((a1 * a1 + b1 * b1) / s0) : 1.0;
+  float l = (c.r + c.g + c.b) / 3.0, a = a0 * ratio / 3.0, bb = b0 * ratio / 3.0;
+  vec3 blended = vec3(l + 0.8660254 * a - 0.5 * bb, l - 0.8660254 * a - 0.5 * bb, l + bb);
+  return mix(c, blended, t);
+}
+
 void main() {
   // Row 0 of the target is the picture's top.
   vec2 up = gl_FragCoord.xy / uOutSize;
@@ -174,15 +195,13 @@ void main() {
     }
     cam = max(cam, vec3(0.0));
   }
-  // Nearest clip before shading and white balance, for the highlight blend.
-  float peak = max(max(cam.r, cam.g), cam.b);
+  // Each channel clips at 1 here; shading and white balance move the clip with the channel.
+  vec3 gain = uWb;
   if (uHasShading > 0.5) {
     vec2 grid = vec2(textureSize(uShadingMap, 0));
-    cam *= texture(uShadingMap, (b * (grid - 1.0) + 0.5) / grid).rgb;
+    gain *= texture(uShadingMap, (b * (grid - 1.0) + 0.5) / grid).rgb;
   }
-  cam *= uWb;
-  float hi = max(max(cam.r, cam.g), cam.b);
-  cam = mix(cam, vec3(hi), smoothstep(0.9, 1.0, peak));
+  cam = blendClipped(max(cam, vec3(0.0)) * gain, gain);
   fragColor = vec4(uWbShift * (uColor * max(cam, vec3(0.0))) * uScale, 1.0);
 }`;
 

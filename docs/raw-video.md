@@ -133,6 +133,8 @@ Because testing often happens away from a PC, the prototype includes full on-pho
 
 ---
 
+**Blown highlights** (2026-12-11): the raw develop (`RawLinearizeProgram`, both the 2x2 bin and the full-size demosaic, and the web's `video/render.ts`) blends clipped pixels with `blendClipped`, the photo decoders' rule (`color_math.h`): neutral only within 10% of a channel's clip *and* where every channel has substantial light. Before, one channel near clip sent the whole pixel to its brightest channel, so a red sunrise (red at clip, green and blue far below) came out white-pink.
+
 ## 6b. MP4 export options and stabilization (2026-12-05)
 
 The **MP4** button (Clips and the player) opens an export sheet:

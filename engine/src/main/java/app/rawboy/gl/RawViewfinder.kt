@@ -529,6 +529,35 @@ void main() {
 }
 """
 
+        /**
+         * GLSL port of the decoders' `blendClipped` (`cpp/color_math.h`, keep in step): blown highlights blend to
+         * neutral only within 10% of a channel's clip and only where every channel has substantial light. The old
+         * stand-in blended any pixel with one channel near clip to its brightest channel, so a red sunrise or a red
+         * light (red at clip, green and blue far below) came out a flat white-pink band.
+         */
+        private const val BLEND_CLIPPED = """
+// c: white-balanced camera RGB; clip: each channel's value at the sensor's clip (after shading and white balance).
+vec3 blendClipped(vec3 c, vec3 clip) {
+    clip = max(clip, vec3(1e-6));
+    float rMax = max(max(c.r / clip.r, c.g / clip.g), c.b / clip.b);
+    float lowest = min(min(clip.r, clip.g), clip.b);
+    float rMin = min(min(c.r, c.g), c.b) / lowest;
+    float u = clamp((rMax - 0.9) / 0.1, 0.0, 1.0) * clamp((rMin - 0.5) / 0.3, 0.0, 1.0);
+    float t = u * u * (3.0 - 2.0 * u);
+    if (!(t > 0.0)) return c;
+    vec3 k = min(c, vec3(lowest));
+    // Lightness and two opponent axes (dcraw's trans matrix for three colours): keep the lightness and hue, take
+    // the chroma of the copy clipped at the lowest clip.
+    float a0 = 1.7320508 * (c.r - c.g), b0 = 2.0 * c.b - c.r - c.g;
+    float a1 = 1.7320508 * (k.r - k.g), b1 = 2.0 * k.b - k.r - k.g;
+    float s0 = a0 * a0 + b0 * b0;
+    float ratio = s0 > 0.0 ? sqrt((a1 * a1 + b1 * b1) / s0) : 1.0;
+    float l = (c.r + c.g + c.b) / 3.0, a = a0 * ratio / 3.0, bb = b0 * ratio / 3.0;
+    vec3 blended = vec3(l + 0.8660254 * a - 0.5 * bb, l - 0.8660254 * a - 0.5 * bb, l + bb);
+    return mix(c, blended, t);
+}
+"""
+
         private const val FRAGMENT = """#version 300 es
 precision highp float;
 precision highp int;
@@ -550,7 +579,7 @@ uniform mat3 uColor;     // white-balanced camera RGB -> Rec.2020
 uniform float uScale;
 in vec2 vUp;
 out vec4 fragColor;
-
+""" + BLEND_CLIPPED + """
 void main() {
     vec2 zoomed = 0.5 + (vUp - 0.5) / uZoom;
     float u = mix(zoomed.x, 1.0 - zoomed.x, uMirror);
@@ -578,17 +607,14 @@ void main() {
         count[c] += 1.0;
     }
     cam /= max(count, vec3(1.0));
-    // Nearest clip before shading and white balance, for the highlight blend below.
-    float peak = max(max(cam.r, cam.g), cam.b);
+    // Each channel clips at 1 here; shading and white balance move the clip with the channel.
+    vec3 gain = uWb;
     if (uHasShading > 0.5) {
         vec2 grid = vec2(textureSize(uShadingMap, 0));
         vec2 st = (b * (grid - 1.0) + 0.5) / grid;
-        cam *= texture(uShadingMap, st).rgb;
+        gain *= texture(uShadingMap, st).rgb;
     }
-    cam *= uWb;
-    // Blown channels to neutral, as the decoder blends clipped pixels (a simple stand-in for blendClipped).
-    float hi = max(max(cam.r, cam.g), cam.b);
-    cam = mix(cam, vec3(hi), smoothstep(0.9, 1.0, peak));
+    cam = blendClipped(max(cam, vec3(0.0)) * gain, gain);
     fragColor = vec4(uColor * max(cam, vec3(0.0)) * uScale, 1.0);
 }
 """
@@ -615,7 +641,7 @@ uniform mat3 uColor;
 uniform float uScale;
 in vec2 vUp;
 out vec4 fragColor;
-
+""" + BLEND_CLIPPED + """
 float sampleNorm(ivec2 pos) {
     ivec2 p = clamp(pos, ivec2(0), uRawSize - 1);
     int q = (p.y & 1) * 2 + (p.x & 1);
@@ -663,16 +689,13 @@ void main() {
         cam = (hCol == 0) ? vec3(horiz, C, vert) : vec3(vert, C, horiz);
     }
 
-    cam = max(cam, vec3(0.0));
-    float peak = max(max(cam.r, cam.g), cam.b);
+    vec3 gain = uWb;
     if (uHasShading > 0.5) {
         vec2 grid = vec2(textureSize(uShadingMap, 0));
         vec2 st = (b * (grid - 1.0) + 0.5) / grid;
-        cam *= texture(uShadingMap, st).rgb;
+        gain *= texture(uShadingMap, st).rgb;
     }
-    cam *= uWb;
-    float hi = max(max(cam.r, cam.g), cam.b);
-    cam = mix(cam, vec3(hi), smoothstep(0.9, 1.0, peak));
+    cam = blendClipped(max(cam, vec3(0.0)) * gain, gain);
     fragColor = vec4(uColor * max(cam, vec3(0.0)) * uScale, 1.0);
 }
 """
