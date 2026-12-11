@@ -461,3 +461,14 @@ the battery: 25 min on screen, 43 min in the background, with raw viewfinder, ZS
   `DNG rewrite ... onScreen=... in N ms`, `lossy DNG waits for the charger`, `DNG compress job: N compressed`, `preview
   held (covered)`, `idle: ...`; `RawBoyViewfinder`: `raw viewfinder: ... copied N, shared N, dropped N`.
 
+## Never lose a shot (iOS, 2026-12-11)
+
+How RawBoy Camera on iPhone keeps a photo it has already taken.
+
+- **Shots live on disk from the shutter.** The raw is written to `Application Support/Unsaved/queued` as soon as it is captured; the finished DNG and JPEG wait in `Unsaved/ready` until Photos has them. After a crash or a kill the leftovers are picked up on the next start ("Recovered N unsaved shots from last time").
+- **Order:** raw on disk, develop, DNG to Photos, then JPEG. If the develop fails, the plain raw is saved instead (the DNG is the file that matters). The queue is bounded (8 shots, at least 500 MB free); past that the shutter says why instead of taking a shot it cannot keep.
+- **Photos save failed** (access denied, library full): the files stay and the status line shows **N unsaved · Retry**. Tap it, or come back to the app: it tries again by itself. Videos too ("Could not save the video… tap Retry").
+- **Background:** no develop runs in the background (the GPU is not available there); a develop cut off by leaving the app is queued again (up to 3 tries) and one background task covers the save of a queue run.
+- **Interruptions:** a call, Siri, another app using the camera or a media-services reset stops a recording, shows "Opening camera…" while interrupted and restarts the session when it ends; other runtime errors show the failed state.
+- **Smoother viewfinder, less work:** the screen pass runs only when a camera frame, setting, loupe, zoom or size changed (and at least four times a second), the 512 px base readback reads a copy made in the same GPU pass (no more mixed frames and AE flicker), the gallery keeps only the last 24 session pictures in memory, and the subject tracker's grey copy is made off the camera queue.
+- Not yet checked on a phone: the background and interruption behaviour, a denied Photos permission, 48 MP ProRAW memory and disk use, the viewfinder cadence in low light and in video.
