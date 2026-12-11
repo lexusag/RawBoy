@@ -1284,11 +1284,17 @@ class ViewfinderRenderer(
         }
     }
 
-    /** Stops delivering frames; call when the camera closes. */
+    /**
+     * Stops delivering frames; call when the camera closes (after the GL view has paused). Gives the raw frame on show
+     * back to its pool: a [RawPreviewFrames] pool is shared by every view made on it, and a frame kept by a view that
+     * has gone is lost to the pool for good (RawBoy Video's player, a pool of 2, went black on the third take opened).
+     */
     fun release() {
         surfaceTexture?.setOnFrameAvailableListener(null)
         rawFrames?.onFrame = null
         rawFrames?.paused = false
+        rawShown?.let { rawFrames?.recycle(it) }
+        rawShown = null
     }
 
     /** A half-float colour target (RGBA8 with [bytes], RGB10_A2 with [tenBit]); row 0 = top of the image. */

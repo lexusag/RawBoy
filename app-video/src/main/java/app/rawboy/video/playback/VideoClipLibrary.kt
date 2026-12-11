@@ -2,6 +2,7 @@ package app.rawboy.video.playback
 
 import android.content.ContentUris
 import android.content.Context
+import android.media.MediaCodecList
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.net.Uri
@@ -61,7 +62,10 @@ object VideoClipLibrary {
         return out
     }
 
-    /** Reads a clip's video track (size, rotation, rate, transfer tag). Null when it has no video the phone decodes. */
+    /**
+     * Reads a clip's video track (size, rotation, rate, transfer tag). Null when it has no video track;
+     * [VideoClip.decodable] false when the phone has no decoder for it (AV1 above 3840×2160 on a Pixel 9 Pro).
+     */
     fun probe(context: Context, uri: Uri, knownName: String? = null): VideoClip? {
         val extractor = MediaExtractor()
         try {
@@ -85,6 +89,7 @@ object VideoClipLibrary {
                 sizeBytes = sizeOf(context, uri),
                 dateMs = System.currentTimeMillis(),
                 transfer = VideoClipRules.guessTransfer(name, transferTag),
+                decodable = hasDecoder(f),
             )
         } catch (t: Throwable) {
             Log.w(TAG, "Cannot read $uri", t)
@@ -93,6 +98,14 @@ object VideoClipLibrary {
             extractor.release()
         }
     }
+
+    /** True when some decoder on the phone takes [format] (codec, profile and size). Unknown counts as yes. */
+    private fun hasDecoder(format: MediaFormat): Boolean = runCatching {
+        val f = MediaFormat(format)
+        // findDecoderForFormat must not be given a frame rate on some releases; the size and profile are what matter.
+        f.removeKey(MediaFormat.KEY_FRAME_RATE)
+        MediaCodecList(MediaCodecList.REGULAR_CODECS).findDecoderForFormat(f) != null
+    }.getOrDefault(true)
 
     private fun frameRateOf(f: MediaFormat, extractor: MediaExtractor, track: Int): Float {
         val declared = runCatching {

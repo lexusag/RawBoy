@@ -269,7 +269,18 @@ Log HEVC / AV1 recordings (and any video the phone decodes) can be graded in the
   BT.2020 itself, the export trusts the driver), 180° clips in the preview, HDR clips whose decoder output is tone mapped.
 - Tests: `VideoClipRulesTest`.
 
-## 6f. Log HEVC / AV1 start (2026-12-11)
+## 6f. Opening clips (2026-12-11)
+
+- Each player screen's `ViewfinderRenderer` kept the raw frame it was showing when the screen closed, so the player's
+  2-frame `RawPreviewFrames` pool lost one per take opened and RAW takes stayed black from the third on. `release()`
+  now gives it back (the Capture viewfinder's pool leaked the same way on each Clips round trip).
+- RawBoy Video never enabled `GlProgramCache`, so every viewfinder compiled the develop shader again: ~2.5-3 s of black
+  per clip opened. `VideoViewModel` turns it on; a take now shows within ~1 s.
+- An MP4 the phone has no decoder for (Log AV1 at Open Gate, 3072×4080: the Pixel 9 Pro's AV1 decoders stop at
+  3840×2160) used to open on a green frame for good; `VideoClipLibrary.probe` checks `findDecoderForFormat` and Clips
+  says so instead (and `VideoClipPlayer` reports `MEDIA_INFO_VIDEO_NOT_PLAYING`).
+
+## 6g. Log HEVC / AV1 start (2026-12-11)
 
 `LiveHwVideoRecorder` warms up before the file starts: the first frames run through the queue, the Log pass and the
 encoder, but their packets are thrown away until 6 frames in a row arrive on time (no drop, nothing waiting; at least 8

@@ -21,6 +21,8 @@ data class VideoClip(
     val dateMs: Long,
     /** How its pixels are encoded; the player's input chips can change it. */
     val transfer: VideoTransfer,
+    /** False when the phone has no decoder for its picture (known only after [VideoClipLibrary.probe]). */
+    val decodable: Boolean = true,
 ) {
     val uprightWidth: Int get() = if (rotation % 180 == 0) width else height
     val uprightHeight: Int get() = if (rotation % 180 == 0) height else width

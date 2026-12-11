@@ -33,6 +33,14 @@ class VideoClipPlayer(
             player.seekTo(0L, MediaPlayer.SEEK_CLOSEST)
         }
         player.setOnCompletionListener { onPlayingChanged(false) }
+        // No decoder for the picture: MediaPlayer plays the sound and only says so as info, the view stays empty.
+        player.setOnInfoListener { _, what, _ ->
+            if (what == MediaPlayer.MEDIA_INFO_VIDEO_NOT_PLAYING) {
+                Log.w(TAG, "No picture for ${clip.displayName}")
+                onError("The phone can't decode the picture of ${clip.displayName}")
+            }
+            false
+        }
         player.setOnErrorListener { _, what, extra ->
             Log.w(TAG, "MediaPlayer error $what/$extra on ${clip.displayName}")
             onError("Can't play ${clip.displayName} (error $what)")
