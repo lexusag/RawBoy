@@ -15,6 +15,7 @@ import app.rawboy.auto.looks.Look
 import app.rawboy.develop.DevelopParams
 import app.rawboy.film.FilmData
 import app.rawboy.film.FilmStocks
+import app.rawboy.gl.GlProgramCache
 import app.rawboy.gl.RawPreviewFrames
 import app.rawboy.gl.ShaderParams
 import app.rawboy.gl.VideoTransfer
@@ -268,6 +269,9 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
     private var lastAppliedBoostEv: Float = 0f
 
     init {
+        // Linked shader binaries on disk: without them every viewfinder (Capture, Player, each clip opened) compiled the
+        // develop shader again, ~2.5 s of black on a Pixel 9 Pro.
+        GlProgramCache.init(app.cacheDir)
         _ui.update { it.copy(lockOnRecord = settings.getBoolean(KEY_LOCK_ON_RECORD, false)) }
         camera.onTelemetry = { tel ->
             _ui.update { it.copy(telemetry = tel) }
@@ -1088,6 +1092,10 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
             withContext(Dispatchers.Main) {
                 if (clip == null) {
                     showToast("Can't open this video: no picture track the phone decodes")
+                    return@withContext
+                }
+                if (!clip.decodable) {
+                    showToast("This phone has no decoder for this ${clip.width}×${clip.height} video, so it can't show it")
                     return@withContext
                 }
                 val player = runCatching {
