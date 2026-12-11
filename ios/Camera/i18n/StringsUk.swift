@@ -1022,4 +1022,42 @@ let ukrainian: [String: String] = [
         "Стабілізація самої камери: трохи обрізає кадр, лише у відеорежимі",
     "What the next photo will be shot at":
         "З якими параметрами буде знято наступне фото",
+    "Still saving photos, wait a moment":
+        "Фото ще зберігаються, зачекайте",
+    "Not enough free space for another photo":
+        "Недостатньо місця для ще одного фото",
+    "Could not develop %s: %s. The RAW was saved instead.":
+        "Не вдалося проявити %s: %s. Натомість збережено RAW.",
+    "Could not keep %s: %s":
+        "Не вдалося залишити %s: %s",
+    "Could not save %s to Photos: %s. It is kept: tap Retry.":
+        "Не вдалося зберегти %s у Фото: %s. Файл залишено на телефоні: торкніться «Повторити».",
+    "Still can't save to Photos: %s":
+        "Досі не вдається зберегти у Фото: %s",
+    "Saved %s kept files to Photos":
+        "Збережено у Фото файлів, що чекали: %s",
+    "Recovered %s unsaved shots from last time":
+        "Знайдено незбережених знімків з минулого разу: %s",
+    "%s unsaved · Retry":
+        "Не збережено: %s · Повторити",
+    "Saves the kept photos to Photos again":
+        "Знову зберігає у Фото файли, що чекають",
+    "Could not save the video: %s. It is kept: tap Retry.":
+        "Не вдалося зберегти відео: %s. Файл залишено на телефоні: торкніться «Повторити».",
+    "another app is using the camera":
+        "камеру використовує інший застосунок",
+    "the camera is not available with several apps on screen":
+        "камера недоступна, коли на екрані кілька застосунків",
+    "the phone is too hot":
+        "телефон надто нагрівся",
+    "the system took the camera":
+        "систему перехопила камеру",
+    "Camera paused: %s":
+        "Камеру призупинено: %s",
+    "Recording stopped: the camera stopped":
+        "Запис зупинено: камера зупинилась",
+    "The camera restarted":
+        "Камеру перезапущено",
+    "Camera error: %s":
+        "Помилка камери: %s",
 ]

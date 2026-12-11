@@ -52,6 +52,8 @@ final class CameraViewModel: ObservableObject {
     /** Preset pills for `ZoomMode.zoom` (`0.5`, `1`, `2`, `5`...). */
     @Published private(set) var zoomPresets: [ZoomPolicy.Preset] = []
     private var hasOpenedCamera = false
+    /** The camera session is interrupted (a call, Siri, another app): see sessionInterrupted. */
+    private var interrupted = false
     private var frameGeneration = 0
     private var pendingSwitchZoom: Float?
     /** True while a lens switch is reconfiguring the session: the picture stays up but capture and mode changes wait. */
@@ -142,45 +144,10 @@ final class CameraViewModel: ObservableObject {
     private let histogramRenderer = ThumbnailRenderer()
     private var histogramBusy = false
 
-    /** A captured raw waiting to be developed, with the controls as they were at the shutter. */
-    private struct Shot {
-        let dng: Data
-        let name: String
-        let settings: CameraSettings
-        /** The viewfinder's scene key at the shutter, for calibrating previewScale. */
-        let viewfinderKey: Float?
-        /** Sensor ISO from the capture, in case the DNG lacks it. */
-        let iso: Float
-        /** Exposure duration in seconds at the shutter (0 = unknown, falls back to DNG EXIF). */
-        let exposureSeconds: Float
-        /** EV the raw got over AE's metering (Exposure's manual exposure), taken back out by the develop. */
-        let compensationEv: Float
-        /** The camera saw a face at the shutter: run skin detection. */
-        let mayHaveFace: Bool
-        /** The viewfinder's 512 px copy at the shutter (debug snapshots and Pure RAW thumbnail). */
-        let viewfinder: PreviewImage?
-        /** Live auto exposure (EV) at the shutter, used to tone-map the Pure RAW viewfinder thumbnail. */
-        let viewfinderExposure: Float
-        /** Where the photo is metered, in the photo's own (level) orientation: see meterArea. */
-        let meter: MeterArea
-        /** Capture timestamp, used when settings.photoFrame is .dateStamp. */
-        let date: Date
-        /** 1-based daily frame counter, used when settings.photoFrame is .pentax645. */
-        let frameNumber: Int
-        /** True when metered on a tapped focus point, false for auto centre metering. */
-        let spotMetered: Bool
-        /** Auto-develop exposure (EV) held while AE/WB lock is active; nil when unlocked. */
-        let lockedExposureEv: Float?
-        /** The raw format the camera recorded (ProRAW falls back to Bayer on phones without it). */
-        let rawFormat: RawFormat
-        /** The shot's number in a tuning data collection (TuningData), with the viewfinder's note; nil when not collecting. */
-        let tuning: Int?
-        let tuningNote: String
-        /** Per-lens digital zoom factor at the shutter (>= 1): crops the developed JPEG/preview while keeping the DNG full-sensor. */
-        let digitalZoom: Float
-    }
-    private var shots: [Shot] = []
-    private var developing = false
+    /** Takes each shot from the shutter to Photos (queue on disk, retries, background); the develop itself is `developShot`. */
+    let saver: PhotoSaver
+    /** Files Photos refused, kept on the phone: the status line offers to save them again. */
+    @Published private(set) var unsaved = 0
     /** Shots develop one at a time (each needs a full-resolution decode) on one queue that keeps its GPU developer. */
     private let developQueue = DispatchQueue(label: "RawBoy-develop", qos: .userInitiated)
     private let exportGpu = ExportGpu()
@@ -213,7 +180,18 @@ final class CameraViewModel: ObservableObject {
     private static let grainSizeScale: Float = 0.5
 
     init() {
+        saver = PhotoSaver(gallery: gallery)
+        saver.developer = { [weak self] shot in
+            guard let self else { throw CameraController.Failure(message: "camera closed") }
+            return try await self.developShot(shot)
+        }
+        saver.onFinished = { [weak self] in self?.pending -= 1 }
+        saver.onThumbnail = { [weak self] in self?.lastShot = $0 }
+        saver.onMessage = { [weak self] in self?.message = $0 }
+        saver.onUnsavedChanged = { [weak self] in self?.unsaved = $0 }
+        unsaved = saver.unsaved
         Strings.choose(settings.language)
+        if saver.recovered > 0 { message = tr("Recovered %s unsaved shots from last time", saver.recovered) }
         UIDevice.current.beginGeneratingDeviceOrientationNotifications()
         seedOrientationFromSystem()
         controller.onFrame = { [renderer, subject] buffer, time in
@@ -236,6 +214,15 @@ final class CameraViewModel: ObservableObject {
         controller.onQr = { [weak self] text in
             Task { @MainActor in self?.qrSeen(text) }
         }
+        controller.onInterrupted = { [weak self] reason in
+            Task { @MainActor in self?.sessionInterrupted(reason) }
+        }
+        controller.onInterruptionEnded = { [weak self] in
+            Task { @MainActor in self?.sessionResumed() }
+        }
+        controller.onRuntimeError = { [weak self] error in
+            Task { @MainActor in self?.sessionFailed(error) }
+        }
         controller.setScanQr(settings.scanQr)
         controller.setInstantCapture(settings.instantCapture)
         Task { [weak self] in
@@ -245,6 +232,9 @@ final class CameraViewModel: ObservableObject {
             }
         }
     }
+
+    /** The status line's Retry: saves again the files Photos refused. */
+    func retryUnsaved() { saver.retryUnsaved() }
 
     /** Refreshes the shutter thumbnail after the user closes the internal gallery (e.g. after deleting the latest shot). */
     func syncLastShotFromGallery() {
@@ -262,6 +252,8 @@ final class CameraViewModel: ObservableObject {
     /** Asks for camera access (once) and starts the camera. */
     func activate() {
         active = true
+        // Back in front: develops wait for the GPU, which is ours again, and files Photos refused are offered once more.
+        saver.setForeground(true)
         startOrientationTracking()
         // Location access taken away in the Settings app: geotagging can't work, so it shows as off.
         if settings.geotag && !location.authorized && !location.undetermined {
@@ -285,6 +277,8 @@ final class CameraViewModel: ObservableObject {
     func deactivate() {
         // A recording never carries on in the background: the file is finished and kept.
         stopRecording()
+        // No GPU in the background: the queue waits on disk until the app is back (a shot already developing may finish).
+        saver.setForeground(false)
         active = false
         stopOrientationTracking()
         updateLocation()
@@ -305,6 +299,49 @@ final class CameraViewModel: ObservableObject {
         endDrag()
         clearQr()
         if status == .ready { status = .opening }
+    }
+
+    // MARK: - Session interruptions
+
+    /** The camera session stopped on its own (call, Siri, another app, heat): stop a recording and say why. */
+    private func sessionInterrupted(_ reason: AVCaptureSession.InterruptionReason?) {
+        // Leaving the screen is also an "interruption" (the camera isn't available in the background): deactivate has it.
+        guard active else { return }
+        interrupted = true
+        let why: String
+        switch reason {
+        case .videoDeviceInUseByAnotherClient, .audioDeviceInUseByAnotherClient: why = tr("another app is using the camera")
+        case .videoDeviceNotAvailableWithMultipleForegroundApps: why = tr("the camera is not available with several apps on screen")
+        case .videoDeviceNotAvailableDueToSystemPressure: why = tr("the phone is too hot")
+        default: why = tr("the system took the camera")
+        }
+        if recorder != nil {
+            stopRecording(failure: tr("Recording stopped: %s", why))
+        } else {
+            message = tr("Camera paused: %s", why)
+        }
+        // The frozen picture must not read as ready: the spinner shows and the shutter waits.
+        if status == .ready { status = .opening }
+    }
+
+    /** The interruption is over; the session runs again by itself. */
+    private func sessionResumed() {
+        guard interrupted else { return }
+        interrupted = false
+        if active, hasOpenedCamera, status == .opening { status = .ready }
+    }
+
+    /** The session failed at run time. A media services reset was already restarted by the controller. */
+    private func sessionFailed(_ error: AVError?) {
+        guard active else { return }
+        if recorder != nil { stopRecording(failure: tr("Recording stopped: the camera stopped")) }
+        if error?.code == .mediaServicesWereReset {
+            message = tr("The camera restarted")
+            return
+        }
+        interrupted = false
+        status = .failed
+        message = tr("Camera error: %s", error?.localizedDescription ?? "")
     }
 
     func openSettingsApp() {
@@ -1591,16 +1628,14 @@ final class CameraViewModel: ObservableObject {
             var saved = false
             if let url = await r.stop(gpuDropped: gpuDropped, meanGpuMs: meanGpuMs) {
                 let videoName = url.lastPathComponent
-                let videoExt = url.pathExtension.lowercased()
                 let thumb = await Self.videoThumbnail(for: url)
-                do {
-                    let savedId = try await PhotoLibraryOutput.save(url, naming: Self.jpegNaming, video: true)
+                // A file Photos refuses stays on the phone (Retry) instead of being deleted with the temporary folder.
+                if let error = await saver.saveVideo(url, thumbnail: thumb) {
+                    Self.log.error("video save \(videoName, privacy: .public): \(error.localizedDescription)")
+                    message = tr("Could not save the video: %s. It is kept: tap Retry.", error.localizedDescription)
+                } else {
                     saved = true
                     if let thumb { lastShot = thumb }
-                    gallery.recordSaved(id: savedId, displayName: videoName, preview: thumb, isRaw: false, isVideo: true, fileExtension: videoExt.isEmpty ? "mov" : videoExt)
-                } catch {
-                    Self.log.error("video save: \(error.localizedDescription)")
-                    message = tr("Could not save the video: %s", error.localizedDescription)
                 }
             }
             pending -= 1
@@ -1676,6 +1711,10 @@ final class CameraViewModel: ObservableObject {
             return
         }
         guard status == .ready else { return }
+        if let why = saver.refusal() {
+            message = why
+            return
+        }
         // A lens without RAW (Settings › Cameras without RAW): the phone's JPEG; there is no raw to keep, so a JPEG is
         // always saved, and it doesn't calibrate the viewfinder (it is the phone's render, not a raw).
         let jpegLens = controller.shootsJpeg
@@ -1721,10 +1760,13 @@ final class CameraViewModel: ObservableObject {
                                                              exposureEv: s.exposureEv, hiRes: useHiRes) { [weak self] in
                     Task { @MainActor in self?.shutterCount += 1 }
                 }
-                shots.append(Shot(dng: result.dng, name: name, settings: s, viewfinderKey: viewfinderKey,
-                                  iso: result.iso, exposureSeconds: result.exposureSeconds, compensationEv: result.compensationEv, mayHaveFace: mayHaveFace, viewfinder: live?.base, viewfinderExposure: live?.auto.exposure ?? 0, meter: meter, date: Date(), frameNumber: frameNumber, spotMetered: spotMetered, lockedExposureEv: lockedEv,
-                                  rawFormat: rawFormat, tuning: tuningNumber, tuningNote: tuningNote, digitalZoom: shotZoom))
-                developNext()
+                // On disk at once (off the main thread: 25-100 MB): from here on a kill, a crash or a long queue
+                // can't take the shot, and the queue holds a file name instead of the raw's bytes.
+                let data = result.dng
+                let file = try await Task.detached(priority: .userInitiated) { try UnsavedStore.store(data, name: name) }.value
+                saver.enqueue(CapturedShot(file: file, name: name, settings: s, viewfinderKey: viewfinderKey,
+                                           iso: result.iso, exposureSeconds: result.exposureSeconds, compensationEv: result.compensationEv, mayHaveFace: mayHaveFace, viewfinder: live?.base, viewfinderExposure: live?.auto.exposure ?? 0, meter: meter, date: Date(), frameNumber: frameNumber, spotMetered: spotMetered, lockedExposureEv: lockedEv,
+                                           rawFormat: rawFormat, tuning: tuningNumber, tuningNote: tuningNote, digitalZoom: shotZoom))
             } catch {
                 Self.log.error("capture: \(error.localizedDescription)")
                 message = tr("Capture failed: %s", error.localizedDescription)
@@ -1740,60 +1782,26 @@ final class CameraViewModel: ObservableObject {
         return f.string(from: Date())
     }
 
-    /** Develops queued shots one at a time. */
-    private func developNext() {
-        guard !developing, !shots.isEmpty else { return }
-        developing = true
-        let shot = shots.removeFirst()
-        Task {
-            do {
-                try await develop(shot)
-            } catch {
-                Self.log.error("develop \(shot.name): \(error.localizedDescription)")
-                message = tr("Could not save %s: %s", shot.name, error.localizedDescription)
-            }
-            pending -= 1
-            developing = false
-            developNext()
-        }
-    }
-
-    /** Raw -> auto develop + look -> JPEG / DNG with embedded preview, or Pure RAW directly to Photos. */
-    private func develop(_ shot: Shot) async throws {
+    /**
+     * Raw -> auto develop + look -> a JPEG file and, with Keep RAW, the DNG with the developed preview embedded.
+     * Everything heavy runs on the develop queue, reading the raw from its file; PhotoSaver does the rest (thumbnails,
+     * Photos, what to do when this throws).
+     */
+    private func developShot(_ shot: CapturedShot) async throws -> ShotOutcome {
         let s = shot.settings
-        let started = Date()
-        var bgTask = UIBackgroundTaskIdentifier.invalid
-        bgTask = UIApplication.shared.beginBackgroundTask(withName: "RawBoy photo") {
-            UIApplication.shared.endBackgroundTask(bgTask)
-        }
-        defer { if bgTask != .invalid { UIApplication.shared.endBackgroundTask(bgTask) } }
-
-        let tempDir = FileManager.default.temporaryDirectory
-        let dngURL = tempDir.appendingPathComponent(shot.name + ".dng")
-        defer { try? FileManager.default.removeItem(at: dngURL) }
-
-        if s.pureRaw {
-            // Pure RAW: no standalone JPEG and no embedded preview -> bypass decode, analysis and GPU develop.
-            let previewThumb = shot.viewfinder.flatMap { Self.viewfinderThumbnail($0, exposureEv: shot.viewfinderExposure) }
-            if let previewThumb { lastShot = previewThumb }
-            try shot.dng.write(to: dngURL)
-            let savedId = try await PhotoLibraryOutput.save(dngURL, naming: Self.rawNaming)
-            gallery.recordSaved(id: savedId, displayName: dngURL.lastPathComponent, preview: previewThumb, isRaw: true, isVideo: false, fileExtension: "dng")
-            Self.log.notice("saved pure RAW \(shot.name) in \(Int(Date().timeIntervalSince(started) * 1000)) ms")
-            return
-        }
-
         let look = s.look
         // LUT first, on the main actor (it's cached there).
         let preliminary = LookApplier.apply(DevelopParams(), look: look, strength: s.strength, adjust: .none, hasFace: false)
         let lut = try await preliminary.lut.asyncMap { try await loadLut($0) }
         let film = try await preliminary.film.asyncMap { try await loadFilm($0) }
         let gpu = exportGpu
-        let outcome = try await withCheckedThrowingContinuation { (c: CheckedContinuation<(jpeg: URL?, preview: Data?, dng: Data?, rawKey: Float, orientation: Int), Error>) in
+        let outcome = try await withCheckedThrowingContinuation { (c: CheckedContinuation<(jpeg: URL?, preview: Data?, dng: URL?, rawKey: Float, orientation: Int), Error>) in
             developQueue.async {
                 do {
                     let decodeStart = Date()
-                    let img = try RawImage.open(data: shot.dng)
+                    // Read from the shot's file on disk, mapped: a 48 MP ProRAW is ~75 MB and the decoder copies what it needs.
+                    let raw = try Data(contentsOf: shot.file, options: .mappedIfSafe)
+                    let img = try RawImage.open(data: raw)
                     defer { img.close() }
                     let decodeMs = Int(Date().timeIntervalSince(decodeStart) * 1000)
                     let proRaw = shot.rawFormat == .proRaw
@@ -1956,47 +1964,31 @@ final class CameraViewModel: ObservableObject {
                         ].joined(separator: "\n") + "\n")
                     }
 
-                    var dngData: Data?
-                    if s.keepDng {
-                        if let previewData {
-                            let embedStart = Date()
-                            do {
-                                dngData = try DngPreview.embed(previewData, in: shot.dng) ?? shot.dng
-                                Self.log.notice("\(shot.name): embedded DNG preview (\(previewData.count / 1024) KB) in \(Int(Date().timeIntervalSince(embedStart) * 1000)) ms")
-                            } catch {
-                                Self.log.error("\(shot.name): DNG preview embed failed: \(error.localizedDescription)")
-                                dngData = shot.dng
+                    // The DNG with the developed preview embedded, in the folder Photos saves from. Without one (no preview, or
+                    // the embed failed) the original raw goes in as it was captured.
+                    var dngFile: URL?
+                    if s.keepDng, let previewData {
+                        let embedStart = Date()
+                        do {
+                            if let embedded = try DngPreview.embed(previewData, in: raw) {
+                                let target = UnsavedStore.readyURL(name: shot.name, ext: "dng")
+                                try embedded.write(to: target, options: .atomic)
+                                dngFile = target
+                                Self.log.notice("\(shot.name, privacy: .public): embedded DNG preview (\(previewData.count / 1024) KB) in \(Int(Date().timeIntervalSince(embedStart) * 1000)) ms")
                             }
-                        } else {
-                            dngData = shot.dng
+                        } catch {
+                            Self.log.error("\(shot.name, privacy: .public): DNG preview embed failed: \(error.localizedDescription, privacy: .public)")
                         }
                     }
-                    c.resume(returning: (jpegURL, previewData, dngData, a.stats.key, dngOrientation))
+                    #if DEBUG
+                    if let jpegURL { DebugSnapshots.save(shot.name, jpeg: jpegURL, viewfinder: shot.viewfinder, dng: (try? Data(contentsOf: dngFile ?? shot.file, options: .mappedIfSafe)) ?? raw) }
+                    #endif
+                    c.resume(returning: (jpegURL, previewData, dngFile, a.stats.key, dngOrientation))
                 } catch {
                     c.resume(throwing: error)
                 }
             }
         }
-        if let jpeg = outcome.jpeg {
-            let fullPreview = UIImage(contentsOfFile: jpeg.path)
-            lastShot = fullPreview?.preparingThumbnail(of: CGSize(width: 160, height: 160))
-            #if DEBUG
-            DebugSnapshots.save(shot.name, jpeg: jpeg, viewfinder: shot.viewfinder, dng: outcome.dng ?? shot.dng)
-            #endif
-            let jpegName = jpeg.lastPathComponent
-            let jpegExt = jpeg.pathExtension.lowercased()
-            let savedId = try await PhotoLibraryOutput.save(jpeg, naming: Self.jpegNaming)
-            gallery.recordSaved(id: savedId, displayName: jpegName, preview: fullPreview ?? lastShot, isRaw: false, isVideo: false, fileExtension: jpegExt.isEmpty ? "jpg" : jpegExt)
-        } else if let preview = outcome.preview {
-            lastShot = Self.orientedThumbnail(preview, exifOrientation: outcome.orientation)
-        }
-        if let dngData = outcome.dng {
-            try dngData.write(to: dngURL)
-            let dngName = dngURL.lastPathComponent
-            let rawId = try await PhotoLibraryOutput.save(dngURL, naming: Self.rawNaming)
-            gallery.recordSaved(id: rawId, displayName: dngName, preview: lastShot, isRaw: true, isVideo: false, fileExtension: "dng")
-        }
-        Self.log.notice("saved \(shot.name, privacy: .public) in \(Int(Date().timeIntervalSince(started) * 1000)) ms")
         if shot.tuning != nil {
             // Reading the log takes seconds (10-20 s on an iPhone 11 Pro): in the background, never holding up the next
             // shot's develop or the shutter.
@@ -2004,6 +1996,7 @@ final class CameraViewModel: ObservableObject {
             tuning = TuningData.state()
         }
         if let key = shot.viewfinderKey { calibrate(rawKey: outcome.rawKey, viewfinderKey: key, lens: s.lensKey, scaleAtShutter: s.previewScale) }
+        return ShotOutcome(jpeg: outcome.jpeg, dng: outcome.dng, preview: outcome.preview, orientation: outcome.orientation)
     }
 
     /**
@@ -2035,58 +2028,6 @@ final class CameraViewModel: ObservableObject {
         guard let dest = CGImageDestinationCreateWithData(out as CFMutableData, "public.jpeg" as CFString, 1, nil) else { return nil }
         CGImageDestinationAddImage(dest, cgImage, [kCGImageDestinationLossyCompressionQuality: Double(quality) / 100] as CFDictionary)
         return CGImageDestinationFinalize(dest) ? out as Data : nil
-    }
-
-    private nonisolated static func orientedThumbnail(_ preview: Data, exifOrientation: Int) -> UIImage? {
-        guard let raw = UIImage(data: preview), let cg = raw.cgImage else { return nil }
-        let uiOrient: UIImage.Orientation
-        switch exifOrientation {
-        case 2: uiOrient = .upMirrored
-        case 3: uiOrient = .down
-        case 4: uiOrient = .downMirrored
-        case 5: uiOrient = .leftMirrored
-        case 6: uiOrient = .right
-        case 7: uiOrient = .rightMirrored
-        case 8: uiOrient = .left
-        default: uiOrient = .up
-        }
-        return UIImage(cgImage: cg, scale: 1, orientation: uiOrient).preparingThumbnail(of: CGSize(width: 160, height: 160))
-    }
-
-    /**
-     * Builds a tiny (~160 px) sRGB thumbnail from the live 512 px linear Rec.2020 viewfinder frame in <1 ms,
-     * so Pure RAW shots still update the shutter thumbnail without decoding the DNG.
-     */
-    private nonisolated static func viewfinderThumbnail(_ preview: PreviewImage, exposureEv: Float) -> UIImage? {
-        let srcW = preview.width
-        let srcH = preview.height
-        guard srcW > 0, srcH > 0, preview.pixels.count >= srcW * srcH * 3 else { return nil }
-        let step = max(1, max(srcW, srcH) / 160)
-        let dstW = (srcW + step - 1) / step
-        let dstH = (srcH + step - 1) / step
-        let gain = powf(2, exposureEv)
-        var rgba = [UInt8](repeating: 255, count: dstW * dstH * 4)
-        var out = 0
-        for y in 0..<dstH {
-            let sy = min(y * step, srcH - 1)
-            for x in 0..<dstW {
-                let sx = min(x * step, srcW - 1)
-                let off = (sy * srcW + sx) * 3
-                let r2020 = Float(Float16(bitPattern: preview.pixels[off])) * gain
-                let g2020 = Float(Float16(bitPattern: preview.pixels[off + 1])) * gain
-                let b2020 = Float(Float16(bitPattern: preview.pixels[off + 2])) * gain
-                // Linear Rec.2020 -> sRGB, soft Reinhard roll-off, sRGB gamma.
-                let r = max(0, 1.6605 * r2020 - 0.5876 * g2020 - 0.0728 * b2020)
-                let g = max(0, -0.1246 * r2020 + 1.1329 * g2020 - 0.0083 * b2020)
-                let b = max(0, -0.0182 * r2020 - 0.1006 * g2020 + 1.1187 * b2020)
-                rgba[out] = UInt8(min(max((255 * powf(r / (1 + r), 1 / 2.2)).rounded(), 0), 255))
-                rgba[out + 1] = UInt8(min(max((255 * powf(g / (1 + g), 1 / 2.2)).rounded(), 0), 255))
-                rgba[out + 2] = UInt8(min(max((255 * powf(b / (1 + b), 1 / 2.2)).rounded(), 0), 255))
-                out += 4
-            }
-        }
-        guard let cg = try? ThumbnailRenderer.cgImage(rgba, dstW, dstH) else { return nil }
-        return UIImage(cgImage: cg)
     }
 
     /**

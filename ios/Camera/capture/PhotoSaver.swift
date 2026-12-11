@@ -1,0 +1,418 @@
+import Foundation
+import ImageIO
+import os
+import RawBoyEngine
+import UIKit
+
+/** A captured raw (or a lens without RAW's JPEG) waiting to be developed, with the controls as they were at the shutter. */
+struct CapturedShot {
+    /** The captured file in UnsavedStore.queued: shots live on disk from the shutter, not in memory. */
+    let file: URL
+    let name: String
+    let settings: CameraSettings
+    /** The viewfinder's scene key at the shutter, for calibrating previewScale. */
+    let viewfinderKey: Float?
+    /** Sensor ISO from the capture, in case the DNG lacks it. */
+    let iso: Float
+    /** Exposure duration in seconds at the shutter (0 = unknown, falls back to DNG EXIF). */
+    let exposureSeconds: Float
+    /** EV the raw got over AE's metering (Exposure's manual exposure), taken back out by the develop. */
+    let compensationEv: Float
+    /** The camera saw a face at the shutter: run skin detection. */
+    let mayHaveFace: Bool
+    /** The viewfinder's 512 px copy at the shutter (debug snapshots and Pure RAW thumbnail). */
+    let viewfinder: PreviewImage?
+    /** Live auto exposure (EV) at the shutter, used to tone-map the Pure RAW viewfinder thumbnail. */
+    let viewfinderExposure: Float
+    /** Where the photo is metered, in the photo's own (level) orientation: see meterArea. */
+    let meter: MeterArea
+    /** Capture timestamp, used when settings.photoFrame is .dateStamp. */
+    let date: Date
+    /** 1-based daily frame counter, used when settings.photoFrame is .pentax645. */
+    let frameNumber: Int
+    /** True when metered on a tapped focus point, false for auto centre metering. */
+    let spotMetered: Bool
+    /** Auto-develop exposure (EV) held while AE/WB lock is active; nil when unlocked. */
+    let lockedExposureEv: Float?
+    /** The raw format the camera recorded (ProRAW falls back to Bayer on phones without it). */
+    let rawFormat: RawFormat
+    /** The shot's number in a tuning data collection (TuningData), with the viewfinder's note; nil when not collecting. */
+    let tuning: Int?
+    let tuningNote: String
+    /** Per-lens digital zoom factor at the shutter (>= 1): crops the developed JPEG/preview while keeping the DNG full-sensor. */
+    let digitalZoom: Float
+}
+
+/** What the develop made of a shot, as files (nothing big is held in memory). */
+struct ShotOutcome {
+    /** The developed JPEG (a temporary file), when the settings save one. */
+    var jpeg: URL?
+    /** The DNG with the developed preview embedded, in UnsavedStore.ready; nil: the original raw goes into Photos as it is. */
+    var dng: URL?
+    /** The developed preview (JPEG bytes) when there is no standalone JPEG: it only feeds the thumbnail. */
+    var preview: Data?
+    /** The preview's orientation, for that thumbnail. */
+    var orientation: Int
+}
+
+/**
+ * Takes each shot from the shutter to Photos, one at a time, and never loses one on the way (Android's ShotSaver, in
+ * spirit):
+ *  - a shot is on disk from the moment it is captured (UnsavedStore), so killing the app, a crash or a slow develop
+ *    queue costs nothing, and the queue is bounded (`refusal`);
+ *  - when the develop fails, the RAW itself goes to Photos instead (`rescue`); the DNG goes in before the JPEG;
+ *  - a file Photos refuses stays on the phone and is offered again (`retryUnsaved`, and on every return to the app);
+ *  - in the background the GPU is not available, so no develop starts there: the queue waits for the app to return
+ *    (`setForeground`), and a develop that dies because the app left is run again.
+ *
+ * How a raw is developed is the view model's (`developer`); this type owns the queue, the files and Photos.
+ */
+@MainActor
+final class PhotoSaver {
+    private static let log = Logger(subsystem: "app.rawboy", category: "RawBoyCamera")
+
+    /** Shots allowed to wait for their develop; one more is refused until the queue shrinks. */
+    static let maxQueued = 8
+    /** Below this much free space the shutter is refused: a 48 MP ProRAW is ~75 MB, and the develop needs room too. */
+    static let minFreeBytes: Int64 = 500_000_000
+    /** A develop interrupted by the app leaving the screen is tried again this many times before the RAW is rescued. */
+    private static let maxBackgroundTries = 3
+
+    private let gallery: GalleryStore
+    /** Develops a shot into files; set by the view model. */
+    var developer: (@MainActor (CapturedShot) async throws -> ShotOutcome)?
+    /** A queued shot has left the queue for good (saved or rescued): the view model's `pending` goes down. */
+    var onFinished: (() -> Void)?
+    var onThumbnail: ((UIImage) -> Void)?
+    var onMessage: ((String) -> Void)?
+    /** Files in Photos' waiting room (kept after a failed save). */
+    var onUnsavedChanged: ((Int) -> Void)?
+
+    private var queue: [CapturedShot] = []
+    private var running = false
+    private var foreground = true
+    private var retrying = false
+    private var tries: [String: Int] = [:]
+    /** Files being saved right now, which Retry must not pick up. */
+    private var inFlight: Set<String> = []
+    private var backgroundTask = UIBackgroundTaskIdentifier.invalid
+    /** Files left in `queued` by an earlier run, found at start (see recoverQueued). */
+    let recovered: Int
+    private(set) var unsaved = 0 {
+        didSet { if unsaved != oldValue { onUnsavedChanged?(unsaved) } }
+    }
+
+    init(gallery: GalleryStore) {
+        self.gallery = gallery
+        recovered = UnsavedStore.recoverQueued()
+        unsaved = Self.waiting(excluding: [])
+    }
+
+    private static func waiting(excluding busy: Set<String>) -> Int {
+        UnsavedStore.files(in: UnsavedStore.ready).filter { !busy.contains($0.path) }.count
+    }
+
+    private func refreshUnsaved() { unsaved = Self.waiting(excluding: inFlight) }
+
+    /** Why the next shutter press must wait (the queue is full, or the phone is out of space), nil when it can go ahead. */
+    func refusal() -> String? {
+        if queue.count >= Self.maxQueued { return tr("Still saving photos, wait a moment") }
+        if UnsavedStore.freeBytes() < Self.minFreeBytes { return tr("Not enough free space for another photo") }
+        return nil
+    }
+
+    func enqueue(_ shot: CapturedShot) {
+        queue.append(shot)
+        kick()
+    }
+
+    /**
+     * The app is in front (or not). Behind the screen the GPU is not ours, so the queue waits; coming back resumes it
+     * and offers the files Photos refused earlier once more.
+     */
+    func setForeground(_ on: Bool) {
+        foreground = on
+        guard on else { return }
+        kick()
+        retryUnsaved(quiet: true)
+    }
+
+    // MARK: - The queue
+
+    private func kick() {
+        guard !running, foreground, !queue.isEmpty else { return }
+        running = true
+        // One background task for the whole run: a shot already developing when the app leaves gets time to finish
+        // (and its files to reach Photos), with no gap between one shot's task and the next.
+        beginBackgroundTask()
+        Task { await drain() }
+    }
+
+    private func drain() async {
+        while foreground, !queue.isEmpty {
+            await process(queue.removeFirst())
+        }
+        running = false
+        endBackgroundTask()
+        kick()
+    }
+
+    private func process(_ shot: CapturedShot) async {
+        let started = Date()
+        if shot.settings.pureRaw {
+            // Pure RAW: no standalone JPEG and no embedded preview -> no decode, analysis or GPU develop.
+            let thumb = await Task.detached(priority: .userInitiated) {
+                shot.viewfinder.flatMap { Self.viewfinderThumbnail($0, exposureEv: shot.viewfinderExposure) }
+            }.value
+            if let thumb { onThumbnail?(thumb) }
+            if let raw = stage(shot.file), let error = await savePhotos(raw, preview: thumb) { failed(shot.name, error) }
+            finish(shot)
+            Self.log.notice("saved pure RAW \(shot.name, privacy: .public) in \(Int(Date().timeIntervalSince(started) * 1000)) ms")
+            return
+        }
+        let outcome: ShotOutcome
+        do {
+            guard let developer else { throw CameraController.Failure(message: "no developer") }
+            outcome = try await developer(shot)
+        } catch {
+            let n = tries[shot.name, default: 0]
+            if !foreground, n < Self.maxBackgroundTries {
+                // The GPU went with the app: the shot is on disk, so it waits for the app to come back.
+                tries[shot.name] = n + 1
+                queue.insert(shot, at: 0)
+                Self.log.notice("develop \(shot.name, privacy: .public) interrupted in the background (try \(n + 1)): \(error.localizedDescription, privacy: .public)")
+                return
+            }
+            Self.log.error("develop \(shot.name, privacy: .public): \(error.localizedDescription, privacy: .public)")
+            await rescue(shot, error)
+            return
+        }
+        await save(shot, outcome)
+        finish(shot)
+        Self.log.notice("saved \(shot.name, privacy: .public) in \(Int(Date().timeIntervalSince(started) * 1000)) ms")
+    }
+
+    /**
+     * The develop failed: the original raw goes into Photos as it is, so the shot is not lost (only its JPEG and the
+     * preview embedded in a DNG need the develop).
+     */
+    private func rescue(_ shot: CapturedShot, _ error: Error) async {
+        var rescued = false
+        if let raw = stage(shot.file) {
+            let saveError = await savePhotos(raw, preview: nil)
+            if saveError == nil {
+                rescued = true
+            } else if let saveError {
+                failed(shot.name, saveError)
+            }
+        }
+        if rescued {
+            onMessage?(tr("Could not develop %s: %s. The RAW was saved instead.", shot.name, error.localizedDescription))
+        }
+        finish(shot)
+    }
+
+    /** A shot is done with: its captured file is no longer needed (what is left to save is in `ready`). */
+    private func finish(_ shot: CapturedShot) {
+        try? FileManager.default.removeItem(at: shot.file)
+        tries[shot.name] = nil
+        onFinished?()
+    }
+
+    // MARK: - Saving
+
+    /**
+     * Saves a developed shot: the DNG first (the RAW is the part that can't be made again), then the JPEG. Each file
+     * is its own try: one refused by Photos stays in `ready` and the other still goes in.
+     */
+    private func save(_ shot: CapturedShot, _ outcome: ShotOutcome) async {
+        let s = shot.settings
+        var small: UIImage?
+        var forGallery: UIImage?
+        var jpegFile: URL?
+        if let jpeg = outcome.jpeg {
+            jpegFile = stage(jpeg)
+            if let jpegFile {
+                let thumbs = await Task.detached(priority: .userInitiated) { Self.thumbnails(of: jpegFile) }.value
+                small = thumbs?.small
+                forGallery = thumbs?.gallery
+            }
+        } else if let preview = outcome.preview {
+            let orientation = outcome.orientation
+            small = await Task.detached(priority: .userInitiated) { Self.orientedThumbnail(preview, exifOrientation: orientation) }.value
+        }
+        if let small { onThumbnail?(small) }
+        var errors: [Error] = []
+        if s.keepDng {
+            // The DNG with the developed preview, else the original as it was captured.
+            if let raw = stage(outcome.dng ?? shot.file), let e = await savePhotos(raw, preview: forGallery ?? small) { errors.append(e) }
+        }
+        if let jpegFile, let e = await savePhotos(jpegFile, preview: forGallery ?? small) { errors.append(e) }
+        if let first = errors.first { failed(shot.name, first) }
+    }
+
+    /** Moves [file] into `ready` and marks it busy. Nil (with a message) when it can't be moved. */
+    private func stage(_ file: URL) -> URL? {
+        do {
+            let staged = try UnsavedStore.stage(file)
+            inFlight.insert(staged.path)
+            return staged
+        } catch {
+            Self.log.error("stage \(file.lastPathComponent, privacy: .public): \(error.localizedDescription, privacy: .public)")
+            onMessage?(tr("Could not keep %s: %s", file.lastPathComponent, error.localizedDescription))
+            return nil
+        }
+    }
+
+    /** Puts a staged file into Photos; on failure it stays in `ready`. Returns the error, nil when Photos has it. */
+    private func savePhotos(_ file: URL, preview: UIImage?) async -> Error? {
+        let kind = UnsavedStore.kind(of: file)
+        let name = file.lastPathComponent
+        let ext = file.pathExtension.lowercased()
+        inFlight.insert(file.path)
+        defer {
+            inFlight.remove(file.path)
+            refreshUnsaved()
+        }
+        do {
+            let id = try await PhotoLibraryOutput.save(file, naming: kind == .raw ? CameraViewModel.rawNaming : CameraViewModel.jpegNaming,
+                                                       video: kind == .video, keepOnFailure: true)
+            gallery.recordSaved(id: id, displayName: name, preview: preview, isRaw: kind == .raw, isVideo: kind == .video,
+                                fileExtension: ext.isEmpty ? (kind == .video ? "mov" : kind == .raw ? "dng" : "jpg") : ext)
+            return nil
+        } catch {
+            Self.log.error("photos \(name, privacy: .public): \(error.localizedDescription, privacy: .public)")
+            return error
+        }
+    }
+
+    private func failed(_ name: String, _ error: Error) {
+        onMessage?(tr("Could not save %s to Photos: %s. It is kept: tap Retry.", name, error.localizedDescription))
+    }
+
+    /** A recorded video, kept on the phone if Photos refuses it. Nil when Photos has it, else why not. */
+    func saveVideo(_ file: URL, thumbnail: UIImage?) async -> Error? {
+        guard let staged = stage(file) else { return CameraController.Failure(message: "could not keep the video") }
+        return await savePhotos(staged, preview: thumbnail)
+    }
+
+    /**
+     * Saves again every file Photos refused: after the user fixed the access, freed space or tapped Retry.
+     * [quiet]: no message when it still fails (the automatic try on coming back to the app).
+     */
+    func retryUnsaved(quiet: Bool = false) {
+        guard !retrying else { return }
+        let files = UnsavedStore.files(in: UnsavedStore.ready).filter { !inFlight.contains($0.path) }
+        guard !files.isEmpty else {
+            refreshUnsaved()
+            return
+        }
+        retrying = true
+        let task = UIApplication.shared.beginBackgroundTask(withName: "RawBoy retry") {}
+        Task {
+            var saved = 0
+            var failure: Error?
+            for file in files {
+                if let e = await savePhotos(file, preview: nil) {
+                    failure = e
+                    break  // Photos refuses one, it refuses the rest
+                }
+                saved += 1
+            }
+            retrying = false
+            if task != .invalid { UIApplication.shared.endBackgroundTask(task) }
+            if let failure {
+                if !quiet { onMessage?(tr("Still can't save to Photos: %s", failure.localizedDescription)) }
+            } else if saved > 0 {
+                onMessage?(tr("Saved %s kept files to Photos", saved))
+            }
+        }
+    }
+
+    // MARK: - Background time
+
+    private func beginBackgroundTask() {
+        guard backgroundTask == .invalid else { return }
+        backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "RawBoy photos") { [weak self] in
+            MainActor.assumeIsolated { self?.endBackgroundTask() }
+        }
+    }
+
+    private func endBackgroundTask() {
+        guard backgroundTask != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(backgroundTask)
+        backgroundTask = .invalid
+    }
+
+    // MARK: - Thumbnails (off the main thread: they decode whole photos)
+
+    /**
+     * A 160 px thumbnail for the shutter button and a 2048 px picture for the in-session gallery (Photos with add-only
+     * access can't be read back), from the saved JPEG, made by ImageIO without decoding it twice at full size.
+     */
+    nonisolated static func thumbnails(of jpeg: URL) -> (small: UIImage, gallery: UIImage)? {
+        guard let src = CGImageSourceCreateWithURL(jpeg as CFURL, nil) else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: 2048,
+        ]
+        guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, options as CFDictionary) else { return nil }
+        let big = UIImage(cgImage: cg)
+        guard let small = big.preparingThumbnail(of: CGSize(width: 160, height: 160)) else { return nil }
+        return (small, big)
+    }
+
+    nonisolated static func orientedThumbnail(_ preview: Data, exifOrientation: Int) -> UIImage? {
+        guard let raw = UIImage(data: preview), let cg = raw.cgImage else { return nil }
+        let uiOrient: UIImage.Orientation
+        switch exifOrientation {
+        case 2: uiOrient = .upMirrored
+        case 3: uiOrient = .down
+        case 4: uiOrient = .downMirrored
+        case 5: uiOrient = .leftMirrored
+        case 6: uiOrient = .right
+        case 7: uiOrient = .rightMirrored
+        case 8: uiOrient = .left
+        default: uiOrient = .up
+        }
+        return UIImage(cgImage: cg, scale: 1, orientation: uiOrient).preparingThumbnail(of: CGSize(width: 160, height: 160))
+    }
+
+    /**
+     * Builds a tiny (~160 px) sRGB thumbnail from the live 512 px linear Rec.2020 viewfinder frame in <1 ms,
+     * so Pure RAW shots still update the shutter thumbnail without decoding the DNG.
+     */
+    nonisolated static func viewfinderThumbnail(_ preview: PreviewImage, exposureEv: Float) -> UIImage? {
+        let srcW = preview.width
+        let srcH = preview.height
+        guard srcW > 0, srcH > 0, preview.pixels.count >= srcW * srcH * 3 else { return nil }
+        let step = max(1, max(srcW, srcH) / 160)
+        let dstW = (srcW + step - 1) / step
+        let dstH = (srcH + step - 1) / step
+        let gain = powf(2, exposureEv)
+        var rgba = [UInt8](repeating: 255, count: dstW * dstH * 4)
+        var out = 0
+        for y in 0..<dstH {
+            let sy = min(y * step, srcH - 1)
+            for x in 0..<dstW {
+                let sx = min(x * step, srcW - 1)
+                let off = (sy * srcW + sx) * 3
+                let r2020 = Float(Float16(bitPattern: preview.pixels[off])) * gain
+                let g2020 = Float(Float16(bitPattern: preview.pixels[off + 1])) * gain
+                let b2020 = Float(Float16(bitPattern: preview.pixels[off + 2])) * gain
+                // Linear Rec.2020 -> sRGB, soft Reinhard roll-off, sRGB gamma.
+                let r = max(0, 1.6605 * r2020 - 0.5876 * g2020 - 0.0728 * b2020)
+                let g = max(0, -0.1246 * r2020 + 1.1329 * g2020 - 0.0083 * b2020)
+                let b = max(0, -0.0182 * r2020 - 0.1006 * g2020 + 1.1187 * b2020)
+                rgba[out] = UInt8(min(max((255 * powf(r / (1 + r), 1 / 2.2)).rounded(), 0), 255))
+                rgba[out + 1] = UInt8(min(max((255 * powf(g / (1 + g), 1 / 2.2)).rounded(), 0), 255))
+                rgba[out + 2] = UInt8(min(max((255 * powf(b / (1 + b), 1 / 2.2)).rounded(), 0), 255))
+                out += 4
+            }
+        }
+        guard let cg = try? ThumbnailRenderer.cgImage(rgba, dstW, dstH) else { return nil }
+        return UIImage(cgImage: cg)
+    }
+}

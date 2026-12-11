@@ -155,6 +155,13 @@ struct CameraScreen: View {
             Text("● " + String(format: "%d:%02d", seconds / 60, seconds % 60))
                 .font(.caption.monospacedDigit().weight(.semibold)).foregroundStyle(Self.recordRed)
                 .accessibilityLabel(tr("Recording %s seconds", seconds))
+        } else if vm.pending == 0 && vm.unsaved > 0 {
+            // Photos refused some files (no access, no space): they are kept on the phone, one tap saves them again.
+            Button(action: vm.retryUnsaved) {
+                Label(tr("%s unsaved · Retry", vm.unsaved), systemImage: "arrow.clockwise")
+                    .font(.caption.weight(.semibold)).foregroundStyle(Self.recordRed)
+            }
+            .accessibilityHint(tr("Saves the kept photos to Photos again"))
         } else {
             Text(statusText).font(.caption).foregroundStyle(Color.cameraAccent)
         }

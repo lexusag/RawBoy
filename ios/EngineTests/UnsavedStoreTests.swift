@@ -1,0 +1,66 @@
+import XCTest
+
+/** Camera's on-disk home for shots not yet in Photos (`Camera/capture/UnsavedStore.swift`). */
+final class UnsavedStoreTests: XCTestCase {
+    private var saved: URL!
+
+    override func setUp() {
+        super.setUp()
+        saved = UnsavedStore.root
+        UnsavedStore.root = FileManager.default.temporaryDirectory.appendingPathComponent("unsaved-\(UUID().uuidString)", isDirectory: true)
+    }
+
+    override func tearDown() {
+        try? FileManager.default.removeItem(at: UnsavedStore.root)
+        UnsavedStore.root = saved
+        super.tearDown()
+    }
+
+    func testExtensionFollowsTheBytes() {
+        XCTAssertEqual(UnsavedStore.fileExtension(of: Data([0x49, 0x49, 0x2A, 0x00, 1, 2, 3])), "dng")
+        XCTAssertEqual(UnsavedStore.fileExtension(of: Data([0x4D, 0x4D, 0x00, 0x2A, 1, 2, 3])), "dng")
+        XCTAssertEqual(UnsavedStore.fileExtension(of: Data([0xFF, 0xD8, 0xFF, 0xE0])), "jpg")
+        XCTAssertEqual(UnsavedStore.fileExtension(of: Data([0, 0, 0, 0x18] + Array("ftypheic".utf8))), "heic")
+        XCTAssertEqual(UnsavedStore.fileExtension(of: Data()), "dng")
+    }
+
+    func testStoreWritesTheShotUnderItsName() throws {
+        let url = try UnsavedStore.store(Data([0xFF, 0xD8, 1, 2]), name: "IMG_1")
+        XCTAssertEqual(url.lastPathComponent, "IMG_1.jpg")
+        XCTAssertEqual(try Data(contentsOf: url), Data([0xFF, 0xD8, 1, 2]))
+    }
+
+    func testKindByExtension() {
+        XCTAssertEqual(UnsavedStore.kind(of: URL(fileURLWithPath: "/a/IMG_1.dng")), .raw)
+        XCTAssertEqual(UnsavedStore.kind(of: URL(fileURLWithPath: "/a/IMG_1.JPG")), .photo)
+        XCTAssertEqual(UnsavedStore.kind(of: URL(fileURLWithPath: "/a/IMG_1.heic")), .photo)
+        XCTAssertEqual(UnsavedStore.kind(of: URL(fileURLWithPath: "/a/MOV_1.mp4")), .video)
+        XCTAssertEqual(UnsavedStore.kind(of: URL(fileURLWithPath: "/a/MOV_1.MOV")), .video)
+    }
+
+    func testStageMovesTheFileToReadyAndReplacesAnOlderOne() throws {
+        let first = try UnsavedStore.store(Data([1, 2, 3]), name: "IMG_2")
+        let ready = try UnsavedStore.stage(first)
+        XCTAssertEqual(ready.deletingLastPathComponent().lastPathComponent, "ready")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: first.path))
+        // The develop's DNG with a preview and the original raw share a name: the later move wins.
+        let again = try UnsavedStore.store(Data([9, 9]), name: "IMG_2")
+        let replaced = try UnsavedStore.stage(again)
+        XCTAssertEqual(replaced, ready)
+        XCTAssertEqual(try Data(contentsOf: replaced), Data([9, 9]))
+        XCTAssertEqual(UnsavedStore.files(in: UnsavedStore.ready).count, 1)
+    }
+
+    func testRecoverQueuedMovesWhatACrashLeftToReady() throws {
+        _ = try UnsavedStore.store(Data([1]), name: "IMG_3")
+        _ = try UnsavedStore.store(Data([0xFF, 0xD8]), name: "IMG_4")
+        XCTAssertEqual(UnsavedStore.recoverQueued(), 2)
+        XCTAssertTrue(UnsavedStore.files(in: UnsavedStore.queued).isEmpty)
+        XCTAssertEqual(UnsavedStore.files(in: UnsavedStore.ready).map(\.lastPathComponent), ["IMG_3.dng", "IMG_4.jpg"])
+        XCTAssertEqual(UnsavedStore.recoverQueued(), 0)
+    }
+
+    func testFreeSpaceIsReported() {
+        XCTAssertGreaterThan(UnsavedStore.freeBytes(), 0)
+    }
+}

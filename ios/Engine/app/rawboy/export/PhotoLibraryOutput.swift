@@ -12,10 +12,16 @@ public enum PhotoLibraryOutput {
         public var errorDescription: String? { message }
     }
 
-    /** Moves [file] into Photos, as a video when [video] (the temporary file is deleted afterwards). Returns the created asset's localIdentifier. */
+    /**
+     * Moves [file] into Photos, as a video when [video] (the temporary file is deleted afterwards). Returns the created
+     * asset's localIdentifier. With [keepOnFailure] the file stays where it is when Photos refuses it (no access, disk
+     * full), so the caller can offer a retry; it is deleted only once Photos has it.
+     */
     @discardableResult
-    public static func save(_ file: URL, naming: OutputNaming = OutputNaming(), video: Bool = false) async throws -> String? {
-        defer { try? FileManager.default.removeItem(at: file) }
+    public static func save(_ file: URL, naming: OutputNaming = OutputNaming(), video: Bool = false,
+                            keepOnFailure: Bool = false) async throws -> String? {
+        var saved = false
+        defer { if saved || !keepOnFailure { try? FileManager.default.removeItem(at: file) } }
         var status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
         if status == .notDetermined { status = await PHPhotoLibrary.requestAuthorization(for: .readWrite) }
         let fullAccess = status == .authorized || status == .limited
@@ -37,6 +43,7 @@ public enum PhotoLibraryOutput {
                 change.addAssets([placeholder] as NSArray)
             }
         }
+        saved = true
         return createdId
     }
 

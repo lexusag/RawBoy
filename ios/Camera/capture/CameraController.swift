@@ -72,6 +72,11 @@ final class CameraController: NSObject, @unchecked Sendable {
      * still use the manual exposure (back-to-back shots share it). The camera queue's own; nil = AE runs.
      */
     private var manual: (meteredNs: Int64, meteredIso: Float, captures: Int)?
+    /**
+     * Bumped each time `manual` is dropped by a lens switch (configure): the fallback timer of a manual exposure that
+     * started before it must not then write its stale compensation. The camera queue's own.
+     */
+    private var manualEpoch = 0
 
     /**
      * The Exposure setting for a lens without RAW (shootsJpeg): AE's target bias, so the phone exposes and tones its
@@ -232,12 +237,15 @@ final class CameraController: NSObject, @unchecked Sendable {
             return
         }
         manual = (metered.0, metered.1, (manual?.captures ?? 0) + 1)
+        let epoch = manualEpoch
         let meteredGain = Double(metered.0) / 1e9 * Double(metered.1)
         // Once: the frames at the new exposure have arrived, or (no completion, e.g. the session was interrupted) a
         // second has passed and the shot goes ahead at what the camera reports.
         let once = Once()
         let proceed = { [weak self] in
             guard let self, once.first() else { return }
+            // The lens was switched meanwhile: this exposure belonged to the old one, the shot goes at AE's own.
+            guard epoch == self.manualEpoch else { ready(nil); return }
             // What the camera applied (it may round the time or ISO), measured against the same metering.
             let applied = ExposureProgram.capturedEv(
                 exposureNs: Int64((device.exposureDuration.seconds * 1e9).rounded()), iso: device.iso, meteredGain: meteredGain)
@@ -254,7 +262,10 @@ final class CameraController: NSObject, @unchecked Sendable {
 
     /** One manual still is done: AE takes over once none is left (or the lock holds AE's exposure). Call on the queue. */
     private func endManualExposure() {
-        guard var m = manual else { return }
+        guard var m = manual else {
+            stateLock.withLock { state.compensationEv = 0 }
+            return
+        }
         m.captures -= 1
         if m.captures > 0 { manual = m; return }
         manual = nil
@@ -309,6 +320,11 @@ final class CameraController: NSObject, @unchecked Sendable {
     private static let log = Logger(subsystem: "app.rawboy", category: "RawBoyCamera")
 
     let session = AVCaptureSession()
+
+    override init() {
+        super.init()
+        observeSession()
+    }
     let queue = DispatchQueue(label: "RawBoy-camera")
     private let frameQueue = DispatchQueue(label: "RawBoy-frames", qos: .userInteractive)
     private let videoOutput = AVCaptureVideoDataOutput()
@@ -329,7 +345,9 @@ final class CameraController: NSObject, @unchecked Sendable {
     private var videoFps: Int = VideoFrameRate.fps30.rawValue
     private var videoTierPreference: VideoTierPreference = .auto
     private var photoOutputAttached = false
-    private var input: AVCaptureDeviceInput?
+    private var input: AVCaptureDeviceInput? {
+        didSet { stateLock.withLock { frameContext.device = input?.device } }
+    }
     /**
      * `AVCaptureConnection.videoRotationAngle` that makes the active lens upright in portrait (90° on back lenses and
      * iPhone ≤ 16 front; 0° on iPhone 17/Pro/Air front). Read from the fresh video connection's default angle in
@@ -343,23 +361,74 @@ final class CameraController: NSObject, @unchecked Sendable {
      * The shutter sound can't be turned off: before iOS 18, or where the law requires it (Japan, Korea…), which
      * AVFoundation reports as no shutter sound suppression. Set by start.
      */
-    private(set) var shutterSoundRequired = true
-    private var current: Info?
+    private(set) var shutterSoundRequired: Bool {
+        get { stateLock.withLock { shutterSoundRequiredValue } }
+        set { stateLock.withLock { shutterSoundRequiredValue = newValue } }
+    }
+    private var shutterSoundRequiredValue = true
+    private var current: Info? {
+        didSet { stateLock.withLock { frameContext.front = current?.isFront == true } }
+    }
+    /**
+     * What the frame and metadata queues need of the camera queue's `input` and `current`, kept under `stateLock`: they
+     * read it on every frame while a lens switch changes it.
+     */
+    private struct FrameContext {
+        var device: AVCaptureDevice?
+        var front = false
+    }
+    private var frameContext = FrameContext()
     private var captures: [Int64: PhotoDelegate] = [:]
     private let stateLock = NSLock()
     private var state = FrameState()
     private var configured = false
-    /** Log the next frame's size (after each start), to check its orientation. */
-    private var logNextFrame = true
+    /** Log the next frame's size (after each start), to check its orientation. Set on the camera queue, cleared on the frame queue. */
+    private var logNextFrame: Bool {
+        get { stateLock.withLock { logNextFrameFlag } }
+        set { stateLock.withLock { logNextFrameFlag = newValue } }
+    }
+    private var logNextFrameFlag = true
+    /** The callbacks below are set from the main thread and called from the frame, audio and notification queues. */
+    private let callbackLock = NSLock()
+    private var frameCallback: ((CVPixelBuffer, CMTime) -> Void)?
+    private var audioCallback: ((CMSampleBuffer) -> Void)?
+    private var qrCallback: ((String) -> Void)?
+    private var interruptedCallback: ((AVCaptureSession.InterruptionReason?) -> Void)?
+    private var interruptionEndedCallback: (() -> Void)?
+    private var runtimeErrorCallback: ((AVError?) -> Void)?
 
     /** Each viewfinder frame with its presentation time (frame queue). */
-    var onFrame: ((CVPixelBuffer, CMTime) -> Void)?
+    var onFrame: ((CVPixelBuffer, CMTime) -> Void)? {
+        get { callbackLock.withLock { frameCallback } }
+        set { callbackLock.withLock { frameCallback = newValue } }
+    }
 
     /** A microphone buffer while video mode's microphone is on (audio queue). */
-    var onAudio: ((CMSampleBuffer) -> Void)?
+    var onAudio: ((CMSampleBuffer) -> Void)? {
+        get { callbackLock.withLock { audioCallback } }
+        set { callbackLock.withLock { audioCallback = newValue } }
+    }
 
     /** The text of a QR code the camera sees (frame queue), while setScanQr is on. */
-    var onQr: ((String) -> Void)?
+    var onQr: ((String) -> Void)? {
+        get { callbackLock.withLock { qrCallback } }
+        set { callbackLock.withLock { qrCallback = newValue } }
+    }
+
+    /** The session stopped on its own (a call, Siri, another app using the camera, heat): the picture is frozen until it ends. */
+    var onInterrupted: ((AVCaptureSession.InterruptionReason?) -> Void)? {
+        get { callbackLock.withLock { interruptedCallback } }
+        set { callbackLock.withLock { interruptedCallback = newValue } }
+    }
+    var onInterruptionEnded: (() -> Void)? {
+        get { callbackLock.withLock { interruptionEndedCallback } }
+        set { callbackLock.withLock { interruptionEndedCallback = newValue } }
+    }
+    /** The session failed at run time (after the media services were reset it was started again here). */
+    var onRuntimeError: ((AVError?) -> Void)? {
+        get { callbackLock.withLock { runtimeErrorCallback } }
+        set { callbackLock.withLock { runtimeErrorCallback = newValue } }
+    }
     /** Guarded by queue. */
     private var scanQr = false
 
@@ -367,7 +436,11 @@ final class CameraController: NSObject, @unchecked Sendable {
     var frames: FrameState { stateLock.withLock { state } }
 
     /** The raw stills' full upright size for the current lens (sizes grain like the final), set by [start]. */
-    private(set) var rawSize = CGSize(width: 3024, height: 4032)
+    private(set) var rawSize: CGSize {
+        get { stateLock.withLock { rawSizeValue } }
+        set { stateLock.withLock { rawSizeValue = newValue } }
+    }
+    private var rawSizeValue = CGSize(width: 3024, height: 4032)
     /** Default (~12 MP) and optional high-res (~48 MP, ProRAW) photo dimensions for the active lens; guarded by queue. */
     private var defaultPhotoDimensions = CMVideoDimensions(width: 4032, height: 3024)
     private var hiResPhotoDimensions: CMVideoDimensions?
@@ -645,6 +718,7 @@ final class CameraController: NSObject, @unchecked Sendable {
 
         // A new lens meters afresh: a manual exposure in flight belonged to the old one.
         manual = nil
+        manualEpoch += 1
         stateLock.withLock {
             state.compensationEv = 0
             jpegOnly = false
@@ -831,6 +905,35 @@ final class CameraController: NSObject, @unchecked Sendable {
 
     /** Clockwise quarter turns from a sensor-oriented buffer to the portrait UI: the 90° AVFoundation uses. */
     static let viewfinderRotation = 1
+
+    /**
+     * A call, Siri or another app using the camera stops the session without any call of ours, and a media services
+     * reset kills it: both are reported so the screen doesn't sit on a frozen picture saying "ready" (and a recording
+     * ends cleanly), and after a reset the session is started again.
+     */
+    private func observeSession() {
+        let center = NotificationCenter.default
+        center.addObserver(forName: AVCaptureSession.wasInterruptedNotification, object: session, queue: nil) { [weak self] note in
+            let raw = note.userInfo?[AVCaptureSessionInterruptionReasonKey] as? Int
+            let reason = raw.flatMap(AVCaptureSession.InterruptionReason.init(rawValue:))
+            Self.log.notice("session interrupted: \(reason.map { "\($0.rawValue)" } ?? "unknown", privacy: .public)")
+            self?.onInterrupted?(reason)
+        }
+        center.addObserver(forName: AVCaptureSession.interruptionEndedNotification, object: session, queue: nil) { [weak self] _ in
+            Self.log.notice("session interruption ended")
+            self?.onInterruptionEnded?()
+        }
+        center.addObserver(forName: AVCaptureSession.runtimeErrorNotification, object: session, queue: nil) { [weak self] note in
+            guard let self else { return }
+            let error = note.userInfo?[AVCaptureSessionErrorKey] as? AVError
+            Self.log.error("session runtime error: \(error?.localizedDescription ?? "unknown", privacy: .public)")
+            // The media services were reset: the session is stopped for good until it is started again.
+            if error?.code == .mediaServicesWereReset {
+                queue.async { if !self.session.isRunning { self.session.startRunning() } }
+            }
+            onRuntimeError?(error)
+        }
+    }
 
     func stop() {
         queue.async {
@@ -1266,7 +1369,8 @@ extension CameraController: AVCaptureVideoDataOutputSampleBufferDelegate, AVCapt
             return
         }
         guard let buffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
-        if let device = input?.device {
+        let context = stateLock.withLock { frameContext }
+        if let device = context.device {
             // As-shot white for the live develop, from the camera's current white balance.
             let gains = device.deviceWhiteBalanceGains
             let max = device.maxWhiteBalanceGain
@@ -1300,7 +1404,7 @@ extension CameraController: AVCaptureVideoDataOutputSampleBufferDelegate, AVCapt
             if h > w {
                 // Defensive safeguard: if the sensor delivers an upright portrait buffer at rotation 0 (iPhone 17
                 // front) even if a connection was reused with angle 0, ensure portraitCaptureAngle stays 0.
-                let deviceId = input?.device.uniqueID
+                let deviceId = context.device?.uniqueID
                 queue.async {
                     guard self.current?.deviceId == deviceId, self.portraitCaptureAngle % 180 != 0 else { return }
                     self.portraitCaptureAngle = 0
@@ -1313,7 +1417,7 @@ extension CameraController: AVCaptureVideoDataOutputSampleBufferDelegate, AVCapt
 
     func metadataOutput(_ output: AVCaptureMetadataOutput, didOutput objects: [AVMetadataObject],
                         from connection: AVCaptureConnection) {
-        let front = current?.isFront == true
+        let front = stateLock.withLock { frameContext.front }
         if let qr = objects.lazy.compactMap({ ($0 as? AVMetadataMachineReadableCodeObject)?.stringValue }).first {
             onQr?(qr)
         }
