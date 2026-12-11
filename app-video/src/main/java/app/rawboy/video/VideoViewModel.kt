@@ -163,6 +163,8 @@ data class VideoUiState(
     val exportDialogTake: TakeSummary? = null,
     val exportSettings: ExportSettings = ExportSettings(),
     val exportStabilizeUnavailableReason: String? = null,
+    /** Shown under Stabilization when it is on and the take will be stabilized from the picture (no gyro data). */
+    val exportStabilizeNote: String? = null,
     // Recorded MP4s (AppScreen.VIDEO)
     /** Videos in Movies/RawBoy Video (Log recordings and graded exports), newest first. */
     val videoClips: List<VideoClip> = emptyList(),
@@ -1362,11 +1364,7 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
         val cur = _ui.value.exportSettings
         val longEdge = maxOf(take.width, take.height)
         val hasMotionFile = StabilizedMp4Exporter.hasMotion(take)
-        val initialReason = if (hasMotionFile) null else {
-            "This take has no motion data. Turn on Gyro data in the Format tray before recording to stabilize later."
-        }
         val settings = cur.copy(
-            stabilize = cur.stabilize && hasMotionFile,
             resolution = if (ExportSettings.fits(cur.resolution, longEdge)) cur.resolution else ExportResolution.HD,
             extraRotationDeg = 0,
         )
@@ -1374,17 +1372,20 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
             it.copy(
                 exportDialogTake = take,
                 exportSettings = settings,
-                exportStabilizeUnavailableReason = initialReason,
+                exportStabilizeUnavailableReason = null,
+                exportStabilizeNote = if (hasMotionFile) null else StabilizedMp4Exporter.PICTURE_NOTE,
             )
         }
         if (hasMotionFile) {
             viewModelScope.launch(Dispatchers.IO) {
                 val reason = StabilizedMp4Exporter.unavailableReason(take)
+                val pictureOnly = StabilizedMp4Exporter.pictureOnly(take)
                 withContext(Dispatchers.Main) {
                     _ui.update { state ->
                         if (state.exportDialogTake?.id != take.id) state
                         else state.copy(
                             exportStabilizeUnavailableReason = reason,
+                            exportStabilizeNote = if (pictureOnly) StabilizedMp4Exporter.PICTURE_NOTE else null,
                             exportSettings = if (reason != null) state.exportSettings.copy(stabilize = false) else state.exportSettings,
                         )
                     }
@@ -1398,14 +1399,14 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     fun dismissExportDialog() {
-        _ui.update { it.copy(exportDialogTake = null, exportStabilizeUnavailableReason = null) }
+        _ui.update { it.copy(exportDialogTake = null, exportStabilizeUnavailableReason = null, exportStabilizeNote = null) }
     }
 
     fun exportMp4(take: TakeSummary, settings: ExportSettings = _ui.value.exportSettings) {
         if (_ui.value.exportStatus != null || refuseOnSsd(take)) return
         clipPlayer?.pause()
         val state = _ui.value
-        val stabilize = settings.stabilize && StabilizedMp4Exporter.hasMotion(take)
+        val stabilize = settings.stabilize
         val opts = GradedMp4Exporter.Options(
             look = state.selectedLook,
             exposureEv = state.playerExposureEv,
@@ -1423,7 +1424,11 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
                 if (stabilize) {
                     StabilizedMp4Exporter.exportToMovies(app, take, opts, gain) { stage, done, total ->
                         if (done == 0 || done == 1 || done % 4 == 0 || done == total) {
-                            val verb = if (stage == StabilizedMp4Exporter.Stage.GRADING) "Grading" else "Stabilizing"
+                            val verb = when (stage) {
+                                StabilizedMp4Exporter.Stage.GRADING -> "Grading"
+                                StabilizedMp4Exporter.Stage.TRACKING -> "Tracking motion of"
+                                StabilizedMp4Exporter.Stage.STABILIZING -> "Stabilizing"
+                            }
                             _ui.update { it.copy(exportStatus = "$verb $what $done/$total…") }
                         }
                     }

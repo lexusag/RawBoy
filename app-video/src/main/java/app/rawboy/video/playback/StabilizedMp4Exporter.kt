@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.util.Log
 import app.rawboy.motion.MotionData
+import app.rawboy.stab.PictureMotionReader
 import app.rawboy.stab.Stabilizer
 import app.rawboy.video.capture.RawVideoCameraController
 import app.rawboy.video.capture.TakeSummary
@@ -17,7 +18,8 @@ import java.util.concurrent.CancellationException
  * Graded MP4 export through RawBoy's stabilizer (the engine's [Stabilizer], shared with RawBoy Camera): the take is
  * graded and encoded by [GradedMp4Exporter] into a temporary file at the final size and twice the bitrate, then
  * [Stabilizer] renders `<name>-stab.mp4` from it with the gyro recorded beside the take (`take.motion`) and the
- * temporary file goes. A take without usable motion data exports as a plain graded MP4 instead, with a note saying why.
+ * temporary file goes. A take without usable motion data (GYRO off) is stabilized from its picture instead
+ * ([PictureMotionReader]): less accurate, so the result carries [PICTURE_NOTE].
  */
 object StabilizedMp4Exporter {
     private const val TAG = "StabilizedMp4Exporter"
@@ -29,11 +31,16 @@ object StabilizedMp4Exporter {
         val width: Int,
         val height: Int,
         val stabilized: Boolean,
-        /** Why the export is not stabilized, when it was asked to be. */
+        /** Why the export is not stabilized when it was asked to be, or how it was stabilized when that matters. */
         val note: String?,
     )
 
-    enum class Stage { GRADING, STABILIZING }
+    enum class Stage { GRADING, TRACKING, STABILIZING }
+
+    /** What stabilizing from the picture gives up, for the export sheet and the result. */
+    const val PICTURE_NOTE =
+        "No gyro data: stabilizes from the picture itself. Less accurate than the gyro (no rolling-shutter correction; " +
+            "moving subjects and dark or plain scenes can pull or stall it). Keeps 70–90% of the picture."
 
     fun motionFile(take: TakeSummary) = File(take.dir, RawVideoCameraController.MOTION_FILE_NAME)
 
@@ -41,16 +48,15 @@ object StabilizedMp4Exporter {
     fun hasMotion(take: TakeSummary): Boolean = motionFile(take).let { it.exists() && it.length() > 64 }
 
     /**
-     * Checks whether [take] can be gyro-stabilized without rendering. Returns null when ready, or a
-     * clear user-facing explanation (e.g. OIS ON without lens-shift samples) when unavailable.
+     * Checks whether [take] can be stabilized without rendering. Returns null when ready, or a
+     * clear user-facing explanation when unavailable. A take without (readable) motion data is stabilized from the
+     * picture, so it is ready too ([pictureOnly] says so).
      */
     fun unavailableReason(take: TakeSummary, gain: FloatArray = MotionGains.forLens(take.lensLabel)): String? {
         val file = motionFile(take)
-        if (!hasMotion(take)) {
-            return "This take has no motion data (recorded before motion capture, or without a gyroscope)."
-        }
+        if (!hasMotion(take)) return null
         val data = runCatching { BufferedInputStream(FileInputStream(file), 1 shl 16).use { MotionData.read(it) } }
-            .getOrNull() ?: return "This take's motion data could not be read."
+            .getOrNull() ?: return null
         val (orientation, turns) = effectiveOrientation(data.headerJson, extraRotationDeg = 0)
         val swap = orientation % 180 != 0
         val (w, h) = GradedMp4Exporter.computeExportSize(
@@ -59,8 +65,13 @@ object StabilizedMp4Exporter {
             ExportResolution.HD.maxLongEdge,
         )
         val expectedHeader = patchHeader(data.headerJson, w, h, take.targetFps, ExportSettings().bitrateBps, turns)
-        return Stabilizer.refusal(data, gain, expectedHeader)?.let(::refusalNote)
+        return Stabilizer.refusal(data, gain, expectedHeader)?.let { NO_PLAN_NOTE }
     }
+
+    /** Whether [take] will be stabilized from its picture: no motion file, or one that can't be read. */
+    fun pictureOnly(take: TakeSummary): Boolean =
+        !hasMotion(take) ||
+            runCatching { BufferedInputStream(FileInputStream(motionFile(take)), 1 shl 16).use { MotionData.read(it) } }.isFailure
 
     fun exportToMovies(
         context: Context,
@@ -76,11 +87,11 @@ object StabilizedMp4Exporter {
         }
 
         val file = motionFile(take)
-        if (!hasMotion(take)) return plain("No motion data was recorded with this take")
+        if (!hasMotion(take)) return fromPicture(context, take, options, isCancelled, onProgress, ::plain)
         val data = runCatching { BufferedInputStream(FileInputStream(file), 1 shl 16).use { MotionData.read(it) } }
             .getOrElse {
                 Log.w(TAG, "unreadable motion data of ${take.id}", it)
-                return plain("The take's motion data can't be read")
+                return fromPicture(context, take, options, isCancelled, onProgress, ::plain)
             }
 
         // The video's size is known before it exists: the take's raw crop turned upright and fitted to the choice.
@@ -92,7 +103,7 @@ object StabilizedMp4Exporter {
             options.maxLongEdge,
         )
         val expectedHeader = patchHeader(data.headerJson, w, h, take.targetFps, options.bitrateBps, turns)
-        Stabilizer.refusal(data, gain, expectedHeader)?.let { why -> return plain(refusalNote(why)) }
+        Stabilizer.refusal(data, gain, expectedHeader)?.let { return plain(NO_PLAN_NOTE) }
 
         val stabCacheDir = File(context.cacheDir, "stabilize").apply { mkdirs() }
         // Clear any stale multi-GB intermediates left behind if an earlier export was interrupted.
@@ -118,9 +129,58 @@ object StabilizedMp4Exporter {
                 is Stabilizer.Outcome.Saved -> Result(
                     "$name-stab.mp4", outcome.uri, finalInput.outWidth, finalInput.outHeight, stabilized = true, note = null,
                 )
-                is Stabilizer.Outcome.KeepsOptical, Stabilizer.Outcome.NoPlan -> {
+                Stabilizer.Outcome.NoPlan -> {
                     pre.delete()
-                    plain(refusalNote(outcome))
+                    plain(NO_PLAN_NOTE)
+                }
+            }
+        } finally {
+            runCatching { pre.delete() }
+        }
+    }
+
+    /**
+     * Grades [take] into a temporary file, measures its motion from the picture and stabilizes it ([PICTURE_NOTE]);
+     * a video the stabilizer can't plan exports as [plain].
+     */
+    private fun fromPicture(
+        context: Context,
+        take: TakeSummary,
+        options: GradedMp4Exporter.Options,
+        isCancelled: () -> Boolean,
+        onProgress: (stage: Stage, done: Int, total: Int) -> Unit,
+        plain: (String?) -> Result,
+    ): Result {
+        val stabCacheDir = File(context.cacheDir, "stabilize").apply { mkdirs() }
+        stabCacheDir.listFiles()?.forEach { runCatching { it.delete() } }
+        val pre = File(stabCacheDir, "${take.id}.mp4")
+        try {
+            val graded = GradedMp4Exporter.exportToMovies(
+                context, take,
+                options.copy(bitrateBps = ExportSettings.intermediateBitrateBps(options.bitrateBps), outputFile = pre),
+                isCancelled,
+            ) { d, t -> onProgress(Stage.GRADING, d, t) }
+            val name = graded.displayName.removeSuffix(".mp4")
+            onProgress(Stage.TRACKING, 0, 100)
+            val data = PictureMotionReader.read(context, Uri.fromFile(pre), take.targetFps, options.bitrateBps) { share ->
+                if (isCancelled()) throw CancellationException("MP4 export cancelled")
+                onProgress(Stage.TRACKING, (share * 100).toInt().coerceIn(0, 100), 100)
+            }
+            val input = Stabilizer.inputOf(data.headerJson)
+            onProgress(Stage.STABILIZING, 0, 100)
+            // The steps are the picture's own: no lens gain applies.
+            val outcome = Stabilizer.render(context, Uri.fromFile(pre), name, data, FOLDER) { share ->
+                if (isCancelled()) throw CancellationException("MP4 export cancelled")
+                onProgress(Stage.STABILIZING, (share * 100).toInt().coerceIn(0, 100), 100)
+            }
+            return when (outcome) {
+                is Stabilizer.Outcome.Saved -> Result(
+                    "$name-stab.mp4", outcome.uri, input.outWidth, input.outHeight, stabilized = true,
+                    note = "stabilized from the picture, no gyro data",
+                )
+                Stabilizer.Outcome.NoPlan -> {
+                    pre.delete()
+                    plain(NO_PLAN_NOTE)
                 }
             }
         } finally {
@@ -137,11 +197,7 @@ object StabilizedMp4Exporter {
         return uprightDeg to turns
     }
 
-    private fun refusalNote(o: Stabilizer.Outcome): String = when (o) {
-        is Stabilizer.Outcome.KeepsOptical ->
-            "${o.lens} had OIS ON without lens-shift data — toggle OIS OFF before recording to enable gyro stabilization."
-        else -> "Not enough motion data to stabilize this take."
-    }
+    private const val NO_PLAN_NOTE = "Not enough motion data to stabilize this take."
 
     /** The `.motion` header, with the recording's size, rate, bitrate, and orientation turns as the exported video has them. */
     internal fun patchHeader(

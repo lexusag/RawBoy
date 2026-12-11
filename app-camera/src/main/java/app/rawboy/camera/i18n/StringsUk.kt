@@ -644,7 +644,6 @@ internal val UKRAINIAN: Map<String, String> = mapOf(
     "Video not stabilized" to "Відео не стабілізовано",
     "Video stabilized" to "Відео стабілізовано",
     "Couldn't stabilize the video: %s" to "Не вдалося стабілізувати відео: %s",
-    "Not stabilized: %s keeps its optical stabilization" to "Не стабілізовано: %s зберігає оптичну стабілізацію",
     "This video can't be stabilized (selfie camera or no motion data)" to "Це відео не можна стабілізувати (фронтальна камера або немає даних руху)",
     "Stabilized copy saved to Movies/%s" to "Стабілізовану копію збережено в Movies/%s",
     "Video saved to Movies/%s; stabilizing a copy…" to

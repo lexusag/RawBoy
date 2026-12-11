@@ -89,14 +89,13 @@ object VideoStabilizer {
         val label = Stabilizer.inputOf(data.headerJson).label
         val g = gain[label]
         return when (
-            val outcome = Stabilizer.render(
+            Stabilizer.render(
                 context, video, name, data, Edition.FOLDER,
                 gain = floatArrayOf(g?.x ?: 1f, g?.y ?: 1f),
                 onProgress = { waitWhileRecording() },
             )
         ) {
             is Stabilizer.Outcome.Saved -> tr("Stabilized copy saved to Movies/%s", Edition.FOLDER) to true
-            is Stabilizer.Outcome.KeepsOptical -> tr("Not stabilized: %s keeps its optical stabilization", outcome.lens) to false
             Stabilizer.Outcome.NoPlan -> tr("This video can't be stabilized (selfie camera or no motion data)") to false
         }
     }

@@ -24,18 +24,9 @@ import java.nio.ByteBuffer
 object Stabilizer {
     private const val TAG = "RawBoyStab"
 
-    /** Fallback crop when output aspect matches source aspect. */
-    const val CROP = 0.7
-
-    /** Horizontal crop for 4:3 -> 16:9 output (keeps 88% horizontal detail and ~34% vertical stabilization margin). */
-    const val CROP_16_9 = 0.88
-
     sealed interface Outcome {
         /** The stabilized copy was saved at [uri] after [seconds]. */
         class Saved(val uri: Uri, val seconds: Float) : Outcome
-
-        /** The lens's optical stabilization was on and sent no lens-shift samples ([StabPlan.unreadOis]). */
-        class KeepsOptical(val lens: String) : Outcome
 
         /** No plan could be made (selfie camera, no gyro or no frames in the motion data). */
         data object NoPlan : Outcome
@@ -59,9 +50,8 @@ object Stabilizer {
     ): Outcome {
         val started = SystemClock.elapsedRealtime()
         val input = inputOf(headerJson)
-        if (StabPlan.unreadOis(data)) return Outcome.KeepsOptical(input.label)
-        val crop = if (input.outWidth != input.width || input.outHeight != input.height) CROP_16_9 else CROP
-        val plan = StabPlan.make(input, data, crop, gain) ?: return Outcome.NoPlan
+        val plan = StabCrop.plan(input, data, gain) ?: return Outcome.NoPlan
+        val crop = plan.crop
         val rec = JSONObject(headerJson).getJSONObject("recording")
         val bitrate = rec.optInt("bitrate", 0)
         val fps = rec.optInt("fps", 30).coerceIn(24, 60)
@@ -69,7 +59,7 @@ object Stabilizer {
         Log.i(
             TAG,
             "$name: plan in ${SystemClock.elapsedRealtime() - started} ms, ${input.width}x${input.height} -> " +
-                "${input.outWidth}x${input.outHeight}, ${plan.outputs.size} frames, crop $crop, horizonLock=${input.horizonLock}, eased ${"%.2f".format(plan.eased)}",
+                "${input.outWidth}x${input.outHeight}, ${plan.outputs.size} frames, crop $crop, horizonLock=${input.horizonLock}, opticalModel=${StabPlan.unreadOis(data)}, eased ${"%.2f".format(plan.eased)}",
         )
 
         val resolver = context.contentResolver
@@ -129,9 +119,8 @@ object Stabilizer {
      */
     fun refusal(data: MotionData, gain: FloatArray = floatArrayOf(1f, 1f), headerJson: String = data.headerJson): Outcome? {
         val input = inputOf(headerJson)
-        if (StabPlan.unreadOis(data)) return Outcome.KeepsOptical(input.label)
-        val crop = if (input.outWidth != input.width || input.outHeight != input.height) CROP_16_9 else CROP
-        return if (StabPlan.make(input, data, crop, gain) == null) Outcome.NoPlan else null
+        // Whether a plan can be made doesn't depend on the crop: one try is enough.
+        return if (StabPlan.make(input, data, StabCrop.cropsFor(input).last(), gain) == null) Outcome.NoPlan else null
     }
 
     /** [Mp4Times.Io] on a descriptor ([FileDescriptor] streams can only read or only write). */
@@ -141,38 +130,6 @@ object Stabilizer {
         override fun write(buffer: ByteBuffer, position: Long) = Os.pwrite(fd, buffer, position)
     }
 
-    /** The geometry and lens [StabPlan] needs, from a `.motion` header. */
-    fun inputOf(headerJson: String): StabInput {
-        val h = JSONObject(headerJson)
-        val rec = h.getJSONObject("recording")
-        val lens = h.getJSONObject("lens")
-        val width = rec.getInt("width")
-        val height = rec.getInt("height")
-        val active = lens.optJSONArray("activeArray")
-        val activeWidth = active?.let { it.getInt(2) - it.getInt(0) } ?: 0
-        val distArr = lens.optJSONArray("distortion")
-        val distortion = if (distArr != null && distArr.length() >= 5) {
-            FloatArray(distArr.length()) { distArr.optDouble(it, 0.0).toFloat() }
-        } else FloatArray(0)
-        // Full-frame 4:3 recordings (1920x1440, 1440x1920, or 4K Open Gate 2888x3840) crop to 16:9 for higher sharpness.
-        val minSide = minOf(width, height).coerceAtLeast(1)
-        val maxSide = maxOf(width, height)
-        val fullFrame43 = kotlin.math.abs(maxSide.toDouble() / minSide.toDouble() - 4.0 / 3.0) < 0.02
-        val short16x9 = ((maxSide * 9 / 16) and 7.inv()).coerceAtLeast(16)
-        val outWidth = if (fullFrame43) if (width > height) width else short16x9 else width
-        val outHeight = if (fullFrame43) if (width > height) short16x9 else height else height
-        return StabInput(
-            width = width,
-            height = height,
-            turns = rec.getInt("turns"),
-            sensorOrientation = lens.optInt("sensorOrientation", 90),
-            front = lens.optString("facing") == "front",
-            activeWidth = activeWidth,
-            label = lens.optString("label"),
-            outWidth = outWidth,
-            outHeight = outHeight,
-            distortion = distortion,
-            horizonLock = rec.optBoolean("horizonLock", false),
-        )
-    }
+    /** The geometry and lens [StabPlan] needs, from a `.motion` header ([StabInput.of]). */
+    fun inputOf(headerJson: String): StabInput = StabInput.of(headerJson)
 }
