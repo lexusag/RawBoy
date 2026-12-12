@@ -1251,6 +1251,14 @@ final class CameraViewModel: ObservableObject {
         let nowUptime = ProcessInfo.processInfo.systemUptime
         whiteEasedAt = nowUptime
         let generation = frameGeneration
+        // ISO and shutter by hand: the frame's light over the takeover's metering, from the ISO and time the camera
+        // reports for it now. The completion handler's compensation (state.compensationEv) is late, and during a drag
+        // it stays at the value before it (only the last value's handler runs).
+        let handAtStart = manualExposure
+        let manualFrameEv = handAtStart?.frameEv(exposureSeconds: state.exposureSeconds, iso: state.iso)
+        // A held exposure (by hand or AE LOCK): the photo skips SceneRecognition (developShot's lockedExposureEv), so
+        // the viewfinder does too. Its sunlight guess reads ISO and time, which the hand moves.
+        let heldAtStart = handAtStart != nil || exposureHeld
         Task.detached(priority: .userInitiated) { [weak self] in
             var defaults = DevelopParams()
             if let xy = state.whiteXY {
@@ -1264,12 +1272,10 @@ final class CameraViewModel: ObservableObject {
             let stats = SceneAnalyzer.analyze(base, skin: skin, iso: state.iso, meter: meter)
             // The phone's auto exposure set the frame (and the shot's raw): keep it, lifted where it went dark, as the
             // shot does (see develop).
-            let captureEv = state.compensationEv
+            let captureEv = manualFrameEv ?? state.compensationEv
             let sceneLight = SceneLight(exposureSeconds: state.exposureSeconds, postRawBoost: 1, captureEv: captureEv)
-            let auto = SceneRecognition.apply(
-                AutoTone.develop(stats, asShot: defaults, phoneAe: true, captureEv: captureEv, splitLuma: false),
-                stats: stats,
-                light: sceneLight)
+            let toned = AutoTone.develop(stats, asShot: defaults, phoneAe: true, captureEv: captureEv, splitLuma: false)
+            let auto = heldAtStart ? toned : SceneRecognition.apply(toned, stats: stats, light: sceneLight)
             await MainActor.run {
                 guard let self else { return }
                 self.analysing = false
@@ -1284,7 +1290,11 @@ final class CameraViewModel: ObservableObject {
                 var eased = auto
                 if let manual = self.manualExposure {
                     // ISO and shutter by hand: no metering, the exposure the develop had when they were taken over.
-                    eased.exposure = manual.liveEv(frameEv: captureEv)
+                    eased.exposure = manual.liveEv
+                    // Readable on a retest: a frame whose key (taken back to the metered exposure) drifts while ISO and
+                    // time stay is the phone's video processing, not the develop.
+                    let key = stats.key * exp2f(-captureEv)
+                    Self.log.notice("manual live: hand ISO \(manual.iso, privacy: .public) \(manual.exposureNs, privacy: .public) ns raw \(manual.capturedEv, privacy: .public) EV, frame ISO \(state.iso, privacy: .public) \(state.exposureSeconds, privacy: .public) s \(captureEv, privacy: .public) EV, completion \(state.compensationEv, privacy: .public) EV, develop \(eased.exposure, privacy: .public) EV, key \(stats.key, privacy: .public) metered \(key, privacy: .public), shadows \(eased.shadows, privacy: .public) highlights \(eased.highlights, privacy: .public)")
                 } else if self.exposureHeld {
                     // Held as if uncompensated: a manual still or a bias moved under the lock changes the frames' light.
                     let held = self.lockedExposureEv ?? (auto.exposure + captureEv)
@@ -1565,7 +1575,7 @@ final class CameraViewModel: ObservableObject {
         // The viewfinder's develop at once; the next analysed frame confirms it.
         if let l = live {
             var auto = l.auto
-            auto.exposure = m.liveEv(frameEv: l.captureEv)
+            auto.exposure = m.liveEv
             live = Live(base: l.base, stats: l.stats, defaults: l.defaults, auto: auto, captureEv: l.captureEv)
         }
         updateStillExposure()

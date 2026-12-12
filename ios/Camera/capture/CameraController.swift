@@ -267,6 +267,7 @@ final class CameraController: NSObject, @unchecked Sendable {
             guard let self, self.hand == hand, self.manual == nil, let device = self.input?.device else { return }
             let applied = Self.capturedEv(device, meteredGain: hand.meteredGain)
             self.stateLock.withLock { self.state.compensationEv = applied }
+            Self.log.notice("ISO/shutter by hand applied: asked ISO \(hand.iso, privacy: .public) \(hand.exposureNs, privacy: .public) ns (\(hand.capturedEv, privacy: .public) EV), device ISO \(device.iso, privacy: .public) \(device.exposureDuration.seconds, privacy: .public) s (\(applied, privacy: .public) EV), mode \(device.exposureMode.rawValue, privacy: .public)")
         }
     }
 

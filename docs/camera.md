@@ -299,8 +299,10 @@ picture, Film and B&W buttons beside the Look menu, a Frames and a help button i
 - **ISO and shutter by hand** (photo mode): the first drag takes over both values as the panel shows them, the other one
   stays where it was, both turn yellow, **MANUAL ✕** shows at the top and **EV** is off (it goes back to 0). Nothing
   meters from then on: the develop keeps the exposure it had at that moment, so a picture made darker or brighter by hand
-  stays so, in the viewfinder and in the photo (no backlight shadow lift either), and the shot doesn't calibrate the
-  viewfinder. **AUTO**, a double tap or the **MANUAL** pill releases both, and so do a lens switch, video mode, turning
+  stays so, in the viewfinder and in the photo (no backlight shadow lift and no scene recognition either, as with AE
+  LOCK), and the shot doesn't calibrate the viewfinder. The viewfinder changes only as the camera applies the new ISO
+  or time, a few frames after the scale moves, and never goes past the photo's brightness. **AUTO** shows as a filled
+  light pill while the selected value is automatic and as plain gray text otherwise. **AUTO**, a double tap or the **MANUAL** pill releases both, and so do a lens switch, video mode, turning
   the flash on, leaving the app and a camera restart. It also ends **AE LOCK**, and a press and hold does nothing meanwhile.
   In video ISO and SHUTTER are hidden; with the flash on, or on a lens without RAW, they are readouts. Long shutter
   speeds slow the viewfinder down.

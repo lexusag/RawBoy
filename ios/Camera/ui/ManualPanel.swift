@@ -259,7 +259,8 @@ struct ManualPanel: View {
             action("LOCK", on: vm.whiteBalanceLocked, color: NoticeColors.lock,
                    label: tr("Lock white balance")) { if vm.manualWhite == nil { vm.setWhiteBalanceLock(true) } }
         }
-        action("AUTO", on: !isManual(current) && !isOff(current), color: .white,
+        // Filled while automatic holds (as ZoomSelector marks the active lens); yellow stays for held values.
+        action("AUTO", on: !isManual(current) && !isOff(current), color: .black, filled: true,
                label: tr("Automatic %s", spokenName(current))) {
             switch current {
             case .iso, .shutter:
@@ -274,8 +275,11 @@ struct ManualPanel: View {
         .opacity(isOff(current) ? 0.35 : 1)
     }
 
-    /** A plain text button: `on` = that is what holds now. */
-    private func action(_ title: String, on: Bool, color: Color, label: String,
+    /**
+     * A text button: `on` = that is what holds now, in `color`; `filled` puts it on a light capsule then (ZoomSelector's selected fill). Off, it is plain
+     * gray text.
+     */
+    private func action(_ title: String, on: Bool, color: Color, filled: Bool = false, label: String,
                         perform: @escaping () -> Void) -> some View {
         Button {
             UISelectionFeedbackGenerator().selectionChanged()
@@ -286,6 +290,9 @@ struct ManualPanel: View {
                 .foregroundStyle(on ? color : .white.opacity(0.55))
                 .lineLimit(1)
                 .minimumScaleFactor(0.6)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(Capsule().fill(on && filled ? Color(white: 0.82) : .clear))
                 .frame(minWidth: 48, minHeight: 44)
                 .contentShape(Rectangle())
         }

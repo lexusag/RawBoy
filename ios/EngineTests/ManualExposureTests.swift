@@ -39,17 +39,51 @@ final class ManualExposureTests: XCTestCase {
         // +2 EV back to the metered brightness.
         let compensation = m.capturedEv
         XCTAssertEqual(m.lockedEv(compensationEv: compensation) - compensation, 0.5, accuracy: 0.001)
-        // The viewfinder, once its frames are at the new exposure: the same.
-        XCTAssertEqual(m.liveEv(frameEv: compensation), 0.5, accuracy: 0.001)
-        // While the camera still delivers the old frames, the develop darkens them meanwhile.
-        XCTAssertEqual(m.liveEv(frameEv: 0), -1.5, accuracy: 0.001)
+        // The viewfinder: the same, its frames carry the darker light themselves.
+        XCTAssertEqual(m.liveEv, 0.5, accuracy: 0.001)
     }
 
     func testABrightFrameStaysBright() {
         var m = takeOver()
         m.setIso(1600)
         XCTAssertEqual(m.capturedEv, 3, accuracy: 0.001)
-        XCTAssertEqual(m.liveEv(frameEv: m.capturedEv), m.developEv, accuracy: 0.001)
+        XCTAssertEqual(m.liveEv, m.developEv, accuracy: 0.001)
+    }
+
+    /**
+     * Regression (iPhone 15 Pro Max, 2026-12-12): lowering ISO darkened the viewfinder, then it brightened back by
+     * itself. The develop darkened ahead of the camera and took the frames' compensation from the completion handler,
+     * which during a drag stays at the old value: frames and develop both darker, twice the change, then back.
+     * Now the viewfinder (develop EV + frame light) only ever moves towards the photo's brightness and ends at it.
+     */
+    func testLoweringIsoDarkensOnceAndStays() {
+        var m = takeOver()
+        let photoBefore = m.lockedEv(compensationEv: m.capturedEv)
+        m.setIso(50)  // two stops down from ISO 200, dragged a third at a time
+        let compensation = m.capturedEv
+        XCTAssertEqual(compensation, -2, accuracy: 0.001)
+        // What the photo gets: the raw's light plus its develop.
+        let photo = m.lockedEv(compensationEv: compensation) - compensation + compensation
+        XCTAssertEqual(photo, photoBefore - 2, accuracy: 0.001)
+        // The frames as the camera delivers them: old ones first, then a third of a stop at a time, the completion
+        // handler (state.compensationEv) never told. The develop doesn't look at it.
+        let frameLight: [Float] = [0, 0, -1.0 / 3, -2.0 / 3, -1, -4.0 / 3, -5.0 / 3, -2, -2, -2]
+        var last = Float.infinity
+        for light in frameLight {
+            let shown = m.liveEv + light
+            XCTAssertLessThanOrEqual(shown, last + 0.001, "the viewfinder brightened back")
+            XCTAssertGreaterThanOrEqual(shown, photo - 0.001, "the viewfinder went darker than the photo")
+            last = shown
+        }
+        XCTAssertEqual(last, photo, accuracy: 0.001)
+    }
+
+    func testFrameEvIsTheFramesLightOverTheMetering() {
+        var m = takeOver()
+        m.setIso(50)
+        XCTAssertEqual(m.frameEv(exposureSeconds: 0.01, iso: 200)!, 0, accuracy: 0.001)
+        XCTAssertEqual(m.frameEv(exposureSeconds: 0.01, iso: 50)!, -2, accuracy: 0.001)
+        XCTAssertNil(m.frameEv(exposureSeconds: 0, iso: 50))
     }
 
     func testValuesStayWithinTheSensor() {

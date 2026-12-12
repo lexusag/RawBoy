@@ -67,10 +67,26 @@ struct ManualExposure: Equatable {
     func lockedEv(compensationEv: Float) -> Float { developEv + compensationEv }
 
     /**
-     * The viewfinder's develop exposure for a frame carrying `frameEv`: `developEv` once the frames are at these
-     * values, and already showing their brightness while the camera still applies them.
+     * The viewfinder's develop exposure: `developEv`, whatever the frames carry. The frames' own light already moves with
+     * the ISO and time the camera applies, as the raw's does, and the photo develops at `developEv` too (`lockedEv`
+     * minus what the raw carries), so the viewfinder shows the photo with no metering of its own.
+     *
+     * It used to be `developEv + capturedEv - frameEv`, darkening ahead of the camera, with `frameEv` the compensation
+     * the camera's completion handler reported. While the scale was dragged only the last value's handler ran (the
+     * others were superseded), so the frames darkened with the camera and the develop darkened them again: twice the
+     * change until the drag ended, then it brightened back to it (owner's report on an iPhone 15 Pro Max, 2026-12-12).
      */
-    func liveEv(frameEv: Float) -> Float { lockedEv(compensationEv: capturedEv) - frameEv }
+    var liveEv: Float { developEv }
+
+    /**
+     * EV a frame at `exposureSeconds` and `iso` (what the camera reports for it) carries over the metered exposure: the
+     * live auto develop's `captureEv` (its tone sliders read the frame as if uncompensated). nil before the camera says.
+     */
+    func frameEv(exposureSeconds: Float, iso: Float) -> Float? {
+        guard exposureSeconds > 0, iso > 0 else { return nil }
+        return ExposureProgram.capturedEv(exposureNs: Int64((Double(exposureSeconds) * 1e9).rounded()), iso: iso,
+                                          meteredGain: meteredGain)
+    }
 
     /** The stops within `range` (the nearest one beyond each end, which `set` clamps), as indices into `stops`. */
     static func indices<T: Comparable>(of stops: [T], in range: ClosedRange<T>) -> ClosedRange<Int> {
