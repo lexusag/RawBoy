@@ -9,7 +9,7 @@ enum ManualControl: CaseIterable { case iso, shutter, wb, ev }
  * tick scale for the selected value with AUTO. `vertical` is the landscape column: the values one under another and the
  * scale standing beside them. A value in yellow is held by hand or locked; a gray one with a small "A" is automatic.
  *
- * Every scale is dragged; white balance also locks where it is (LOCK). Dragging ISO or shutter speed takes both over
+ * Every scale is dragged; white balance also locks where it is (LOCK), and so does the exposure (the lock under EV). Dragging ISO or shutter speed takes both over
  * from auto exposure (EV is off meanwhile). Video has no ISO and shutter. With the flash on, or on a lens without RAW,
  * ISO and shutter only show: their scales move by themselves.
  */
@@ -97,7 +97,7 @@ struct ManualPanel: View {
         switch control {
         case .iso, .shutter: return vm.manualExposure != nil || vm.aeLock.isOn || vm.settings.exposureEv != 0
         case .wb: return vm.whiteBalanceLocked
-        case .ev: return vm.settings.exposureEv != 0
+        case .ev: return vm.settings.exposureEv != 0 || vm.aeLock.isOn
         }
     }
 
@@ -108,7 +108,7 @@ struct ManualPanel: View {
         switch control {
         case .iso, .shutter: byHand = vm.manualExposure != nil
         case .wb: byHand = vm.manualWhite != nil
-        case .ev: byHand = true
+        case .ev: byHand = vm.settings.exposureEv != 0
         }
         return byHand ? tr("Set by hand") : tr("Locked")
     }
@@ -252,12 +252,19 @@ struct ManualPanel: View {
         if vm.manualWhite != before { UISelectionFeedbackGenerator().selectionChanged() }
     }
 
-    // MARK: - LOCK and AUTO
+    // MARK: - Locks and AUTO
 
     @ViewBuilder private var actions: some View {
         if current == .wb {
             action("LOCK", on: vm.whiteBalanceLocked, color: NoticeColors.lock,
                    label: tr("Lock white balance")) { if vm.manualWhite == nil { vm.setWhiteBalanceLock(true) } }
+        }
+        // AE LOCK at the exposure as it is, as a press and hold does; off with ISO and shutter by hand, as EV is.
+        if current == .ev {
+            LockToggleButton(locked: vm.aeLock.isOn, lockLabel: tr("Lock exposure"), unlockLabel: tr("Unlock exposure"),
+                             onToggle: { on in if on { vm.lockExposure() } else { vm.releaseExposure() } })
+                .disabled(isOff(.ev))
+                .opacity(isOff(.ev) ? 0.35 : 1)
         }
         // Filled while automatic holds (as ZoomSelector marks the active lens); yellow stays for held values.
         action("AUTO", on: !isManual(current) && !isOff(current), color: .black, filled: true,
@@ -268,7 +275,9 @@ struct ManualPanel: View {
                 vm.setExposure(0)
                 vm.releaseExposure()
             case .wb: vm.setWhiteBalanceLock(false)
-            case .ev: vm.setExposure(0)
+            case .ev:
+                vm.setExposure(0)
+                vm.releaseExposure()
             }
         }
         .disabled(isOff(current))
@@ -299,6 +308,32 @@ struct ManualPanel: View {
         .buttonStyle(.plain)
         .accessibilityLabel(label)
         .accessibilityAddTraits(on ? .isSelected : [])
+    }
+}
+
+/** A round lock button in its own 44 pt hit area: yellow only while locked. */
+private struct LockToggleButton: View {
+    let locked: Bool
+    let lockLabel: String
+    let unlockLabel: String
+    let onToggle: (Bool) -> Void
+
+    var body: some View {
+        Button {
+            UISelectionFeedbackGenerator().selectionChanged()
+            onToggle(!locked)
+        } label: {
+            Image(systemName: locked ? "lock.fill" : "lock.open.fill")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(locked ? Color.black : .white)
+                .frame(width: 28, height: 28)
+                .background(Circle().fill(locked ? NoticeColors.lock : Color.white.opacity(0.14)))
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(locked ? unlockLabel : lockLabel)
+        .accessibilityAddTraits(locked ? .isSelected : [])
     }
 }
 
