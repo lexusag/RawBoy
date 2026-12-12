@@ -121,7 +121,7 @@ struct CameraScreen: View {
         .onAppear { orientation.start() }
         .background(Color.black)
         .foregroundStyle(.white)
-        // Messages (heat, errors, saving) show in the viewfinder's top stack (`topStack`), never over the controls.
+        // Messages (heat, errors, saving) show in the viewfinder's bottom stack, above the lenses, never over the controls.
         .sheet(isPresented: $showSettings) { SettingsSheet(vm: vm) }
         .fullScreenCover(isPresented: $showGallery, onDismiss: { vm.syncLastShotFromGallery() }) {
             GalleryView(store: vm.gallery, onDismiss: { showGallery = false })
@@ -517,29 +517,26 @@ struct CameraScreen: View {
                 case .opening:
                     ProgressView()
                 case .failed:
-                    // The critical card at the top says why; red here would be a second error style.
+                    // The critical card above the lenses says why; red here would be a second error style.
                     Text(tr("Camera unavailable")).foregroundStyle(.white.opacity(0.7))
                 case .ready:
                     EmptyView()
                 }
                 // Top left: press and hold for the auto develop without the look.
                 if !stockTrayOpen {
-                    HStack(spacing: 8) {
-                        Image(systemName: "eye")
-                            .foregroundStyle(.white)
-                            .frame(width: 36, height: 36)
-                            .background(Circle().fill(Color.black.opacity(0.4)))
-                            .frame(width: 44, height: 44)
-                            .contentShape(Rectangle())
-                            .onLongPressGesture(minimumDuration: 3600, maximumDistance: 60, perform: {},
-                                                onPressingChanged: { vm.setCompare($0) })
-                            .accessibilityLabel(tr("Without look"))
-                            .accessibilityAddTraits(.isButton)
-                            .accessibilityAction { vm.setCompare(!vm.compare) }
-                        if vm.compare { OverlayLabel(tr("Without look")) }
-                    }
-                    .padding([.top, .leading], 8)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    Image(systemName: "eye")
+                        .foregroundStyle(.white)
+                        .frame(width: 36, height: 36)
+                        .background(Circle().fill(Color.black.opacity(0.4)))
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                        .onLongPressGesture(minimumDuration: 3600, maximumDistance: 60, perform: {},
+                                            onPressingChanged: { vm.setCompare($0) })
+                        .accessibilityLabel(tr("Without look"))
+                        .accessibilityAddTraits(.isButton)
+                        .accessibilityAction { vm.setCompare(!vm.compare) }
+                        .padding([.top, .leading], 8)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 }
                 // Top right: the histogram (Settings), the next photo's shutter speed and ISO (Settings), then the raw
                 // format when it isn't the chosen one.
@@ -866,12 +863,13 @@ private struct QrBar: View {
                 }
                 .padding(.leading, 14)
                 .padding(.vertical, 10)
+                .frame(minHeight: cameraHitSize)
                 .contentShape(Rectangle())
             }
             .accessibilityLabel(tr("QR code: %s, %s", code.label, tr(code.verb)))
             Button(action: onDismiss) {
                 Text("✕").font(.subheadline).foregroundStyle(.white.opacity(0.7))
-                    .frame(width: 44, height: 40)
+                    .frame(width: 44, height: cameraHitSize)
                     .contentShape(Rectangle())
             }
             .accessibilityLabel(tr("Hide QR code"))

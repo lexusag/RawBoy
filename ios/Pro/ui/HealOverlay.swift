@@ -309,6 +309,10 @@ struct HealOverlay: View {
     private func ended() {
         if case .paint = drag { actions.onEnd() }
         drag = nil
+        #if canImport(UIKit)
+        // No pointer stays after a finger lifts: the reticle goes with it.
+        hover = nil
+        #endif
     }
 }
 
@@ -363,7 +367,7 @@ private final class HealTouchView: UIView {
     private var lastSpread: CGFloat?
 
     private func live(_ touches: Set<UITouch>, _ event: UIEvent?) -> Set<UITouch> {
-        event?.allTouches?.filter { $0.phase != .ended && $0.phase != .cancelled } ?? touches
+        event?.touches(for: self)?.filter { $0.phase != .ended && $0.phase != .cancelled } ?? touches
     }
 
     private func centroid(_ touches: Set<UITouch>) -> CGPoint {

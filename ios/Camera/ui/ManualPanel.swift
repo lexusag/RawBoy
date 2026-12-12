@@ -256,8 +256,11 @@ struct ManualPanel: View {
 
     @ViewBuilder private var actions: some View {
         if current == .wb {
+            // A second tap releases, as the lock button under EV does.
             action("LOCK", on: vm.whiteBalanceLocked, color: NoticeColors.lock,
-                   label: tr("Lock white balance")) { if vm.manualWhite == nil { vm.setWhiteBalanceLock(true) } }
+                   label: vm.whiteBalanceLocked ? tr("Unlock white balance") : tr("Lock white balance")) {
+                vm.setWhiteBalanceLock(!vm.whiteBalanceLocked)
+            }
         }
         // AE LOCK at the exposure as it is, as a press and hold does; off with ISO and shutter by hand, as EV is.
         if current == .ev {
@@ -353,6 +356,8 @@ private struct TickScale: View {
     var onReset: (() -> Void)?
     /** The position when the drag began. */
     @State private var dragFrom: Double?
+    /** Resets itself when a drag ends or is cancelled (a system gesture), which `onEnded` doesn't hear of. */
+    @GestureState private var dragging = false
 
     private static let spacing: CGFloat = 16
 
@@ -362,7 +367,7 @@ private struct TickScale: View {
             let centre = length / 2
             let at = min(max(position, Double(ticks.lowerBound)), Double(ticks.upperBound))
             /** The ticks' line: across the scale, leaving room for the numbers. */
-            let line: CGFloat = vertical ? size.width - 14 : 16
+            let line: CGFloat = vertical ? size.width - 10 : 16
             func segment(_ along: CGFloat, _ half: CGFloat, _ color: Color, _ width: CGFloat) {
                 var path = Path()
                 if vertical {
@@ -386,7 +391,7 @@ private struct TickScale: View {
                 if isMajor {
                     let text = Text(label(i)).font(.caption2.monospacedDigit())
                         .foregroundStyle(Color.white.opacity(0.65 * opacity))
-                    context.draw(text, at: vertical ? CGPoint(x: line - 14, y: along) : CGPoint(x: along, y: line + 22),
+                    context.draw(text, at: vertical ? CGPoint(x: line - 11, y: along) : CGPoint(x: along, y: line + 22),
                                  anchor: vertical ? .trailing : .center)
                 }
             }
@@ -396,6 +401,7 @@ private struct TickScale: View {
         .onTapGesture(count: 2) { onReset?() }
         .gesture(
             DragGesture(minimumDistance: 4)
+                .updating($dragging) { _, state, _ in state = true }
                 .onChanged { drag in
                     guard let onMove else { return }
                     let start = dragFrom ?? min(max(position, Double(ticks.lowerBound)), Double(ticks.upperBound))
@@ -407,5 +413,6 @@ private struct TickScale: View {
                 }
                 .onEnded { _ in dragFrom = nil }
         )
+        .onChange(of: dragging) { _, on in if !on { dragFrom = nil } }
     }
 }
