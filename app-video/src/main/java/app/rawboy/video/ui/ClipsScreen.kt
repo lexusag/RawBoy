@@ -17,7 +17,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -80,6 +82,8 @@ fun ClipsScreen(
     onOpenVideo: (VideoClip) -> Unit = {},
     /** Opens the system picker for any video. */
     onPickVideo: () -> Unit = {},
+    /** Owned by the caller so the scroll position survives opening a clip and coming back. */
+    listState: LazyListState = rememberLazyListState(),
 ) {
     val busy = exportStatus != null
     var pendingDelete by remember { mutableStateOf<TakeSummary?>(null) }
@@ -190,6 +194,7 @@ fun ClipsScreen(
                 }
             } else {
                 LazyColumn(
+                    state = listState,
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(horizontal = 12.dp, vertical = 10.dp),
