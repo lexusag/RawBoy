@@ -10,7 +10,7 @@ Pages:
 |---|---|
 | 00 Design System | colours, type, components |
 | 01 Viewfinder | photo, stock tray, video recording, manual panel |
-| 02 Settings | settings sheet |
+| 02 Settings (зараз у коді) | the old one-list Settings, until page 16 is coded |
 | 03 Screens | frames, licences, help, gallery, info |
 | 04 Flow | flow between screens |
 | 07 Notifications | message levels and placement |
