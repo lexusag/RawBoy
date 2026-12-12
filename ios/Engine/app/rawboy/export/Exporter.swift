@@ -181,9 +181,9 @@ public final class Exporter {
         scanExport = false
         let size = BandDownscaler.outputSize(params.lens.outputWidth, params.lens.outputHeight, maxLongSide: maxLongSide)
         let (w, h) = size
-        var rgba = [UInt8](repeating: 255, count: w * h * 4)
-        try renderOutput(image, params, size, 0, "", .classic, nil, false, { _ in }) { y, rows, band in
-            rgba.withUnsafeMutableBufferPointer { dst in
+        // Rendered straight into the CGImage's buffer: no second full-size copy.
+        return try ThumbnailRenderer.cgImage(w, h) { dst in
+            try self.renderOutput(image, params, size, 0, "", .classic, nil, false, { _ in }) { y, rows, band in
                 for i in 0..<(w * rows) {
                     let o = (y * w + i) * 4
                     dst[o] = Self.to8(band[i * 3])
@@ -192,7 +192,6 @@ public final class Exporter {
                 }
             }
         }
-        return try ThumbnailRenderer.cgImage(rgba, w, h)
     }
 
     /** ImageIO's JPEG: 8-bit input, so the whole image is held as 8-bit RGBA. */
@@ -200,9 +199,10 @@ public final class Exporter {
                                  _ quality: Int, _ sharpen: Float, _ dateStamp: String, _ dateStampStyle: DateStampStyle,
                                  _ pentax645: Pentax645Info?, _ monochrome: Bool, _ onProgress: (Float) -> Void) throws {
         let (w, h) = outSize
-        var rgba = [UInt8](repeating: 255, count: w * h * 4)
-        try renderOutput(image, params, size, sharpen, dateStamp, dateStampStyle, pentax645, monochrome, onProgress) { y, rows, band in
-            rgba.withUnsafeMutableBufferPointer { dst in
+        // Rendered straight into the CGImage's buffer: no second full-size copy.
+        let cg = try ThumbnailRenderer.cgImage(w, h) { dst in
+            try self.renderOutput(image, params, size, sharpen, dateStamp, dateStampStyle, pentax645, monochrome,
+                                  onProgress) { y, rows, band in
                 for i in 0..<(w * rows) {
                     let o = (y * w + i) * 4
                     dst[o] = Self.to8(band[i * 3])
@@ -211,7 +211,6 @@ public final class Exporter {
                 }
             }
         }
-        let cg = try ThumbnailRenderer.cgImage(rgba, w, h)
         guard let dest = CGImageDestinationCreateWithURL(url as CFURL, "public.jpeg" as CFString, 1, nil) else {
             throw MetalError(message: "Cannot write \(url.lastPathComponent)")
         }
@@ -227,9 +226,10 @@ public final class Exporter {
                            _ quality: Int, _ sharpen: Float, _ dateStamp: String, _ dateStampStyle: DateStampStyle,
                            _ pentax645: Pentax645Info?, _ monochrome: Bool, _ onProgress: (Float) -> Void) throws {
         let (w, h) = outSize
-        var rgba = [UInt8](repeating: 255, count: w * h * 4)
-        try renderOutput(image, params, size, sharpen, dateStamp, dateStampStyle, pentax645, monochrome, onProgress) { y, rows, band in
-            rgba.withUnsafeMutableBufferPointer { dst in
+        // Rendered straight into the CGImage's buffer: no second full-size copy.
+        let cg = try ThumbnailRenderer.cgImage(w, h) { dst in
+            try self.renderOutput(image, params, size, sharpen, dateStamp, dateStampStyle, pentax645, monochrome,
+                                  onProgress) { y, rows, band in
                 for i in 0..<(w * rows) {
                     let o = (y * w + i) * 4
                     dst[o] = Self.to8(band[i * 3])
@@ -238,7 +238,6 @@ public final class Exporter {
                 }
             }
         }
-        let cg = try ThumbnailRenderer.cgImage(rgba, w, h)
         guard let dest = CGImageDestinationCreateWithURL(url as CFURL, "public.heic" as CFString, 1, nil) else {
             throw MetalError(message: "HEIC isn't supported here")
         }
@@ -411,7 +410,9 @@ public final class Exporter {
                 if input.count < count { input = [UInt16](repeating: 0, count: count) }
                 let t0 = Date()
                 try input.withUnsafeMutableBufferPointer { inBuf in
-                    image.copyTile(x: src.x, y: src.y, w: src.width, h: src.height, out: inBuf.baseAddress!)
+                    // A photo closed under a running export fails it instead of writing blank tiles.
+                    guard image.copyTile(x: src.x, y: src.y, w: src.width, h: src.height, out: inBuf.baseAddress!)
+                    else { throw MetalError(message: "The photo was closed during export") }
                     try output.withUnsafeMutableBufferPointer { outBuf in
                         try developer.render(params, input: inBuf.baseAddress!, inRect: src, out: out,
                                              output: outBuf.baseAddress!, scale: scale)

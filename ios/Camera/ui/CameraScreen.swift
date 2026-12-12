@@ -2,129 +2,370 @@ import AVKit
 import RawBoyEngine
 import SwiftUI
 
-/** Viewfinder with the look controls, shutter and the last photo. */
+/** The smallest hit area of a control (Apple's HIG: 44 × 44 pt); the camera's slider rows are as tall. */
+private let cameraHitSize: CGFloat = 44
+
+private extension View {
+    /** A bar button's glyph in its 44 pt box; put on the label, so the whole box takes the tap. */
+    func barHitArea() -> some View {
+        frame(width: cameraHitSize, height: cameraHitSize).contentShape(Rectangle())
+    }
+
+    /** Gone from the screen, touch and VoiceOver, its place kept. */
+    func hidden(when gone: Bool) -> some View {
+        opacity(gone ? 0 : 1).allowsHitTesting(!gone).accessibilityHidden(gone)
+    }
+}
+
+/** Viewfinder with the stock name, shutter and the last photo; the manual panel and the stock tray open over it. */
 struct CameraScreen: View {
     @ObservedObject var vm: CameraViewModel
     @State private var showSettings = false
-    @State private var showHelp = false
     @State private var showGallery = false
     @State private var stockTrayOpen = false
+    /** The manual panel (the adjust button), and which of its values the scale stands under. */
+    @State private var panelOpen = false
+    @State private var manual = ManualControl.ev
     @State private var stockHudVisible = false
     @State private var stockHudTask: Task<Void, Never>?
+    /** Which way the film's name slides in: 1 for one further down the list, -1 for one back, 0 for a plain fade. */
+    @State private var stockSlide = 0
+    /** The name the last change replaced, how far the new one has come in (1 = there), and the count that starts it. */
+    @State private var oldStockName: String?
+    @State private var nameProgress: CGFloat = 1
+    @State private var stockChanges = 0
+    @State private var captionWanted = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /** The viewfinder drag in progress, and the ruler its vertical direction shows (until a second after). */
+    @State private var swipe: SwipeDrag?
+    /** The shutter time as the drag found it, for a cancelled one: a time taken over from AE needn't be a stop. */
+    @State private var swipeStartShutterNs: Int64?
+    @State private var ruler: SwipeValue?
+    @State private var rulerTask: Task<Void, Never>?
+    /** True while a finger drags the viewfinder: it falls back to false even when the system cancels the drag. */
+    @GestureState private var dragging = false
     @State private var blink = 0.0
     @State private var shutterScale = 1.0
-    @State private var holding = false
     /** The focus point when the ring's drag began. */
     @State private var dragStart: CGPoint?
+    /** The finger on the focus ring, nil when none is; `ringHeld` falls back also when the system cancels it. */
+    @State private var ringTouch: RingTouch?
+    @GestureState private var ringHeld = false
     /** Unified zoom factor at the start of a two-finger pinch gesture, nil when not pinching. */
     @State private var pinchBaseZoom: Float?
-    /** Landscape: what the tall slider changes; Exposure first. */
-    @State private var adjust: Adjust = .exposure
+    /** When a pinch last moved or ended: the swipe that two fingers leaving the glass can end must not step the stock. */
+    @State private var lastPinch = Date.distantPast
+    private static let pinchSwipeGap: TimeInterval = 0.4
     @StateObject private var orientation = InterfaceOrientation()
-
-    /** Width of the landscape controls column (look menu, S/B/W picker and the tall slider) beside the shutter column. */
-    private static let landscapeControlsWidth: CGFloat = 232
 
     private static let viewfinderSpace = "viewfinder"
     /** Grab area around the focus ring (the ring is 72 pt). */
     private static let focusHandleSize: CGFloat = 96
+    /** A finger that rested this long on the ring drags it (well under AE LOCK's 0.5 s); one that left sooner swipes. */
+    private static let ringHoldSeconds: TimeInterval = 0.25
+    /** Travel at which the ring decides which of the two it is: past a resting finger's jitter, short of a swipe's lock. */
+    private static let ringMoveDistance: CGFloat = 10
     /** Focus loupe: its side, its distance from the point (clear of the finger) and its magnification. */
     private static let loupeSize: CGFloat = 128
     private static let loupeGap: CGFloat = 64
     private static let loupeZoom: Float = 3
     private static let stockSwipeThreshold: Double = 44
     private static let stockHudDurationNs: UInt64 = 1_350_000_000
+    /** How long the swipe's ruler stays after the finger lifts. */
+    private static let rulerLingerNs: UInt64 = 1_000_000_000
+    /**
+     * The viewfinder zone's upright width over height (design page 18): the photo frame's, whatever the frame is now, so
+     * nothing over the viewfinder moves between photo and video. The picture letterboxes inside.
+     */
+    private static let zoneAspect: CGFloat = 3.0 / 4.0
 
-    private func flashStockHud() {
+    private func flashStockHud(for duration: UInt64 = stockHudDurationNs) {
         stockHudTask?.cancel()
         withAnimation(.easeOut(duration: 0.12)) { stockHudVisible = true }
         stockHudTask = Task {
-            try? await Task.sleep(nanoseconds: Self.stockHudDurationNs)
+            try? await Task.sleep(nanoseconds: duration)
             guard !Task.isCancelled else { return }
             withAnimation(.easeOut(duration: 0.25)) { stockHudVisible = false }
+            stockSlide = 0
         }
     }
 
+    /** The next or previous film: the swipe and VoiceOver. */
     private func stepStock(_ delta: Int) {
-        if vm.stepLook(delta) != nil {
-            UISelectionFeedbackGenerator().selectionChanged()
-            if !stockTrayOpen { flashStockHud() }
+        changeStock(slide: delta) { vm.stepLook(delta) != nil }
+    }
+
+    /** A film picked in the tray: its name slides in from the side of the list it lies on, as a swipe to it would. */
+    private func pickStock(_ look: Look) {
+        let slide = Looks.direction(vm.settings.activeLooks, from: vm.settings.look.id, to: look.id)
+        guard slide != 0 else { return }
+        changeStock(slide: slide) {
+            vm.setLook(look.id)
+            return true
         }
     }
+
+    /**
+     * Every change of film by hand: the name slides and its description shows for a moment. `change` loads the film
+     * and says whether it did. Sideways under the open tray the tray's own note line is the description.
+     */
+    private func changeStock(slide: Int, _ change: () -> Bool) {
+        let old = vm.settings.look.name
+        guard change() else { return }
+        startNameChange(from: old, slide: slide)
+        UISelectionFeedbackGenerator().selectionChanged()
+    }
+
+    /** The Film and B&W toggles swap the list: the name crossfades, with no description. */
+    private func changeList(_ change: () -> Void) {
+        let old = vm.settings.look.name
+        change()
+        if vm.settings.look.name != old { startNameChange(from: old, slide: 0, caption: false) }
+    }
+
+    /**
+     * Sets the names up as they stand before the move; `runNameChange` animates them once that has been drawn. Not a
+     * SwiftUI `.transition`: its first one after launch crossfaded the two names over each other instead of sliding.
+     */
+    private func startNameChange(from old: String, slide: Int, caption: Bool = true) {
+        stockSlide = slide
+        oldStockName = old
+        nameProgress = 0
+        captionWanted = caption
+        stockChanges += 1
+    }
+
+    private func runNameChange() {
+        let change = stockChanges
+        withAnimation(.easeOut(duration: 0.25)) { nameProgress = 1 } completion: {
+            if change == stockChanges { oldStockName = nil }
+        }
+        if captionWanted { flashStockHud() }
+    }
+
+    // MARK: - The viewfinder's drag (design page 17)
+
+    private var swipeBlocked: Bool {
+        stockTrayOpen || vm.compare || vm.recordingSeconds != nil || vm.dragPoint != nil || pinchBaseZoom != nil
+            || Date().timeIntervalSince(lastPinch) <= Self.pinchSwipeGap
+    }
+
+    /** `translation` in the upright picture's coordinates: the direction is judged as the user sees it on the screen. */
+    private func swipeChanged(_ translation: CGSize, turns: Int) {
+        let t = CameraOrientation.screenTranslation(dx: translation.width, dy: translation.height, turns: turns)
+        if swipeBlocked {
+            cancelSwipe()
+            return
+        }
+        if swipe == nil {
+            guard let axis = ViewfinderSwipe.axis(dx: t.dx, dy: t.dy) else { return }
+            let value = axis == .vertical ? swipeValue() : nil
+            swipe = SwipeDrag(axis: axis, value: value, travelAtLock: t.dy, startIndex: value?.index ?? 0)
+            swipeStartShutterNs = vm.manualExposure?.exposureNs
+            if let value { showRuler(value) }
+        }
+        guard let drag = swipe, drag.axis == .vertical, var value = drag.value else { return }
+        // The ticks move with the finger, so a point of travel is a point of the ruler.
+        let position = DialMath.position(from: Double(drag.startIndex), travel: -(t.dy - drag.travelAtLock),
+                                         spacing: ViewfinderSwipe.pointsPerStep, range: value.range)
+        ruler?.position = position
+        let index = DialMath.snap(position, range: value.range)
+        guard index != value.index else { return }
+        let old = value.index
+        guard apply(value.kind, index) else { return }
+        switch ViewfinderSwipe.tick(from: old, to: index, detent: value.kind == .ev ? 0 : nil) {
+        case .none: break
+        case .light: UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        case .strong: UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
+        }
+        value.index = index
+        swipe?.value = value
+        value.position = position
+        ruler = value
+    }
+
+    /** The end of the drag, or its cancellation by the system: a sideways one steps the film. */
+    private func swipeEnded(_ translation: CGSize, turns: Int) {
+        guard let drag = swipe, drag.axis == .horizontal, !swipeBlocked else { return }
+        let delta = CameraOrientation.swipeStockDelta(dx: translation.width, dy: translation.height, turns: turns,
+                                                      threshold: Self.stockSwipeThreshold)
+        if delta != 0 { stepStock(delta) }
+    }
+
+    private func finishSwipe() {
+        swipe = nil
+        guard ruler != nil else { return }
+        // The ticks settle on the value the finger left.
+        ruler?.position = nil
+        rulerTask?.cancel()
+        rulerTask = Task {
+            try? await Task.sleep(nanoseconds: Self.rulerLingerNs)
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.25)) { ruler = nil }
+        }
+    }
+
+    /** Gives the drag up, putting back what it changed: a second finger made it a pinch, or a recording started. */
+    private func cancelSwipe() {
+        if let drag = swipe, let value = drag.value, putBack(value, from: drag) {
+            ruler?.index = drag.startIndex
+            ruler?.position = nil
+        }
+        swipe = SwipeDrag()
+    }
+
+    /** Sets the value from before the drag again; false where nothing changed. */
+    private func putBack(_ value: SwipeValue, from drag: SwipeDrag) -> Bool {
+        guard value.kind == .shutter else { return value.index != drag.startIndex && apply(value.kind, drag.startIndex) }
+        // The time itself, not its nearest stop.
+        guard let before = vm.manualExposure, let ns = swipeStartShutterNs else { return false }
+        vm.setManualShutter(ns)
+        return vm.manualExposure != before
+    }
+
+    /**
+     * What a vertical drag moves now: the shutter while ISO and shutter are set by hand (ISO stays), else EV. nil where
+     * neither can change.
+     */
+    private func swipeValue() -> SwipeValue? {
+        if let manual = vm.manualExposure {
+            guard vm.canSetExposure else { return nil }
+            let stops = ManualExposure.shutterStopsNs
+            let reach = vm.manualReadout().exposureRangeNs
+            let range = reach.upperBound > 0 ? ManualExposure.indices(of: stops, in: reach) : 0...(stops.count - 1)
+            return SwipeValue(kind: .shutter, index: ViewfinderSwipe.nearestStop(manual.exposureNs, in: stops),
+                              range: range)
+        }
+        guard vm.status == .ready else { return nil }
+        let thirds = Int(ExposureProgram.rangeEv * ExposureProgram.stepsPerEv)
+        return SwipeValue(kind: .ev, index: Int((vm.settings.exposureEv * ExposureProgram.stepsPerEv).rounded()),
+                          range: -thirds...thirds)
+    }
+
+    /** Sets the swiped value; false where the camera didn't take it. */
+    private func apply(_ kind: SwipeValue.Kind, _ index: Int) -> Bool {
+        switch kind {
+        case .ev:
+            let before = vm.settings.exposureEv
+            vm.setExposure(Float(index) / ExposureProgram.stepsPerEv)
+            return vm.settings.exposureEv != before
+        case .shutter:
+            let before = vm.manualExposure
+            vm.setManualShutter(ManualExposure.shutterStopsNs[index])
+            return vm.manualExposure != before
+        }
+    }
+
+    private func showRuler(_ value: SwipeValue) {
+        rulerTask?.cancel()
+        withAnimation(.easeOut(duration: 0.12)) { ruler = value }
+    }
+
+    #if DEBUG
+    /**
+     * RAWBOY_PROBE=video,ev,manual,ruler,film,tray,panel,iso,shutter,wb,rec,unsaved: the Simulator's screenshots of states a camera
+     * would make. `panel` opens the manual panel, on the value named (EV without one).
+     */
+    private func probe() async {
+        guard let text = ProcessInfo.processInfo.environment["RAWBOY_PROBE"] else { return }
+        let what = Set(text.split(separator: ",").map(String.init))
+        try? await Task.sleep(nanoseconds: 2_000_000_000)
+        vm.probe(what)
+        stockTrayOpen = what.contains("tray")
+        panelOpen = what.contains("panel")
+        manual = what.contains("iso") ? .iso : what.contains("shutter") ? .shutter : what.contains("wb") ? .wb : .ev
+        if what.contains("ruler") {
+            ruler = what.contains("manual")
+                ? SwipeValue(kind: .shutter, index: ViewfinderSwipe.nearestStop(16_666_667, in: ManualExposure.shutterStopsNs),
+                             range: 0...(ManualExposure.shutterStopsNs.count - 1))
+                : SwipeValue(kind: .ev, index: 2, range: -9...9)
+        }
+        if what.contains("film") { flashStockHud(for: 3_600_000_000_000) }
+    }
+    #endif
 
     var body: some View {
-        // Portrait: the bar, viewfinder, controls and shutter row stacked. Landscape (the phone turned sideways): the
-        // bar's buttons in a column at the left, the viewfinder, then the S/B/W picker with one tall slider and the
-        // shutter column at the right edge, all under the right thumb. One layout, so the Metal view stays on a turn.
+        // Portrait: the bar, the full-width viewfinder (video's 9:16 runs on under the buttons), the stock name and the
+        // two button rows. Landscape (the phone turned sideways): the picture over the screen's whole height between two
+        // narrow columns, the shutter's away from the Dynamic Island. One layout, so the Metal view stays on a turn.
         GeometryReader { geo in
             let landscape = geo.size.width > geo.size.height
             let turns = viewfinderTurns(orientation.value)
-            CameraLayout(landscape: landscape, controlsWidth: Self.landscapeControlsWidth) {
-                Group {
+            let safe = geo.safeAreaInsets
+            // The island (or notch) on the right: the columns change sides.
+            let mirrored = orientation.value == .landscapeLeft && max(safe.leading, safe.trailing) > 20
+            let tall = !landscape && vm.aspect < Self.zoneAspect - 0.01
+            let width = geo.size.width + (landscape ? safe.leading + safe.trailing : 0)
+            let height = geo.size.height + (landscape ? safe.top + safe.bottom : 0)
+            // iPhone SE: a smaller readout and histogram.
+            let narrow = width < (landscape ? Self.narrowLandscapeWidth : Self.narrowWidth)
+            CameraLayout(landscape: landscape, mirrored: mirrored, zoneAspect: Self.zoneAspect, aspect: vm.aspect,
+                         safeArea: safe) {
+                // First, so it lies under everything.
+                picture(turns: turns, tall: tall)
+                ZStack {
                     if landscape {
-                        VStack(spacing: 0) {
-                            if vm.recordingSeconds != nil { statusLabel }
-                            barButtons.frame(maxHeight: .infinity)
-                        }
-                            .frame(width: 52)
-                            .padding(.vertical, 8)
+                        sideColumn
                     } else {
-                        topBar
+                        topBar(narrow: narrow, width: geo.size.width)
+                            // On a short screen the tall picture reaches under the bar.
+                            .shadow(color: .black.opacity(tall ? 0.8 : 0), radius: 2)
                     }
                 }
-                viewfinder(turns: turns)
-                Group {
+                .opacity(1 - vm.idleStage.dim)
+                overlays(landscape: landscape, narrow: narrow, bottomInset: landscape ? safe.bottom : 0)
+                ZStack {
                     if landscape {
-                        landscapeControls
+                        Color.clear.allowsHitTesting(false)
                     } else {
-                        // A menu instead of a strip of chips, and one row per slider: the viewfinder keeps the screen.
-                        VStack(spacing: 0) {
-                            lookPicker
-                            ValueSlider(tr("Exposure"), value: vm.settings.exposureEv * Self.exposureThirds,
-                                        range: -Self.exposureRangeThirds...Self.exposureRangeThirds, defaultValue: 0,
-                                        format: { Self.formatExposure($0 / Self.exposureThirds) + " EV" },
-                                        onChange: { vm.setExposure($0 / Self.exposureThirds) })
-                            if vm.settings.monoMode {
-                                FilterRow(selected: vm.settings.filter, onSelect: vm.setFilter)
-                            } else {
-                                ValueSlider(tr("Warmth"), value: vm.settings.warmth, range: -100...100, defaultValue: 0,
-                                            onChange: vm.setWarmth)
-                            }
-                        }
-                        .padding(.horizontal, 16)
-                        .padding(.top, 4)
+                        stockName(pill: tall).frame(maxHeight: .infinity)
                     }
                 }
-                Group {
+                .opacity(1 - vm.idleStage.dim)
+                ZStack {
                     if landscape {
-                        // The switch above, the shutter at the middle of the edge, the last photo below.
-                        VStack(spacing: 0) {
-                            switchButton
-                            Spacer()
-                            modeSwitch(vertical: true)
-                            shutterButton
-                            Spacer()
-                            lastPhoto
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
+                        shutterColumn(height: height)
                     } else {
-                        bottomBar
+                        bottomControls
                     }
                 }
+                .opacity(1 - vm.idleStage.dim)
             }
+            // Before `ignoresSafeArea`: the capture event's modifier hosts its content in a UIKit view, and no touch
+            // reaches what lies outside that view. Around the whole screen it was as big as the safe area, and
+            // landscape's columns, which lie beside it, couldn't be tapped.
+            .modifier(HardwareShutter(enabled: !showSettings && !showGallery, down: vm.hardwareButtonDown,
+                                      action: vm.hardwareShutter))
+            .ignoresSafeArea(.container, edges: landscape ? .all : [])
         }
         .onAppear { orientation.start() }
+        .onChange(of: stockChanges) { _, _ in runNameChange() }
+        #if DEBUG
+        .task { await probe() }
+        #endif
         .background(Color.black)
         .foregroundStyle(.white)
-        .toast($vm.message)
+        // Messages (heat, errors, saving) show in the viewfinder's bottom stack, above the lenses, never over the controls.
         .sheet(isPresented: $showSettings) { SettingsSheet(vm: vm) }
+        .onChange(of: showSettings) { _, open in vm.setSettingsOpen(open) }
+        .onChange(of: panelShown, initial: true) { _, shown in vm.setPanelOpen(shown) }
+        .background(TouchWatcher(onTouch: vm.touch).allowsHitTesting(false))
+        // Dimmed or asleep, the first touch only wakes: nothing under it hears of it.
+        .overlay {
+            if vm.idleStage >= .dimmed {
+                Color.clear.contentShape(Rectangle()).ignoresSafeArea()
+                    .gesture(DragGesture(minimumDistance: 0).onEnded { _ in vm.userActivity() })
+            }
+        }
         .fullScreenCover(isPresented: $showGallery, onDismiss: { vm.syncLastShotFromGallery() }) {
             GalleryView(store: vm.gallery, onDismiss: { showGallery = false })
         }
-        .modifier(HardwareShutter(enabled: !showSettings && !showHelp && !showGallery, action: vm.shutter))
         .onChange(of: vm.recordingSeconds != nil) { _, recording in
             if recording { stockTrayOpen = false }
+        }
+        // The camera behind a gallery that stays open is stopped (battery) and started again when it closes.
+        .onChange(of: showGallery) { _, open in
+            if open { vm.galleryOpened() } else { vm.galleryClosed() }
         }
         .onChange(of: vm.shutterCount) { _, _ in
             // Shutter feedback: the viewfinder blinks dark, the shutter button dips, and a haptic tick.
@@ -136,69 +377,212 @@ struct CameraScreen: View {
         }
     }
 
-    private var topBar: some View {
-        HStack(spacing: 18) {
-            statusLabel
-            Spacer()
-            barButtons
+    /** Flash, with the status next to it, at the left; RAW and Settings at the right; the info readout at the centre. */
+    private func topBar(narrow: Bool, width: CGFloat) -> some View {
+        ZStack {
+            HStack(spacing: 0) {
+                flashButton
+                if statusShown {
+                    statusLabel(compact: true).frame(width: cameraHitSize)
+                }
+                Spacer(minLength: 0)
+                rawButton
+                settingsButton
+            }
+            .font(.title3)
+            // The wider side's two buttons on both sides, so the text stays centred and clear of them. Held values add
+            // the ✕, which needs the room beside the flash button (when no status is there) on all but the widest phones.
+            readout(infoState, narrow: narrow,
+                    tight: width < Self.centredHeldWidth && (statusShown || infoState.evHeld))
+                .padding(.leading, width < Self.centredHeldWidth && infoState.held && !statusShown
+                    ? cameraHitSize : 2 * cameraHitSize)
+                .padding(.trailing, 2 * cameraHitSize)
         }
-        .font(.title3)
-        .padding(.horizontal, 16)
+        // The buttons' 44 pt boxes already stand clear of the edges.
+        .padding(.horizontal, 8)
         .frame(height: 44)
+    }
+
+    /** The readout and chip rules for what is on screen now. */
+    private var infoState: InfoReadout {
+        InfoReadout(
+            focusLocked: vm.focusPoint != nil, tracking: vm.tracking, aeLocked: vm.aeLock.isOn,
+            manualExposure: vm.manualExposure != nil, whiteBalanceHeld: vm.whiteBalanceShownLocked,
+            exposureEv: vm.settings.exposureEv)
+    }
+
+    /** The bar has a status to show next to the flash: the recording timer, Retry or Saving. */
+    private var statusShown: Bool { vm.recordingSeconds != nil || vm.pending > 0 || vm.unsaved > 0 }
+
+    /**
+     * Shutter speed, ISO and white balance of the next photo, one line: in the top bar, or over the picture in
+     * landscape. A tap on a value opens the manual panel at it. Held values are yellow, with a ✕ that goes back to auto.
+     * It is always on screen, photo and video. `tight`: a narrow bar with more than usual in it, so the targets give up
+     * their minimum width and the text shrinks.
+     */
+    private func readout(_ info: InfoReadout, narrow: Bool, tight: Bool = false) -> some View {
+        // The camera's exposure and white balance aren't published: read a few times a second, as the panel does.
+        TimelineView(.periodic(from: .now, by: 0.25)) { _ in
+            let values = vm.manualReadout()
+            let shutter = values.exposure.map { Self.formatShutter($0.exposureNs) } ?? "—"
+            let iso = values.exposure.map { "ISO \($0.iso)" } ?? "ISO —"
+            let kelvin = values.kelvin.map(InfoReadout.kelvinText) ?? "—"
+            let ev = info.evHeld ? evLabel : nil
+            let exposureColor = info.exposureHeld ? NoticeColors.lock : Color.white
+            let wbColor = info.whiteBalanceHeld ? NoticeColors.lock : Color.white
+            let font = Font.system(size: narrow ? 11 : 12).monospacedDigit()
+            let shutterSpoken = "\(tr("Shutter speed")) \(shutter)"
+            let exposureState = info.exposureHeld ? tr("Locked") : tr("Auto")
+            let wbState = info.whiteBalanceHeld ? tr("Locked") : tr("Auto")
+            let width = tight ? nil : Optional(cameraHitSize)
+            HStack(spacing: 0) {
+                if let ev {
+                    readoutValue(ev + " ·", NoticeColors.lock, font, "\(tr("Exposure")) \(ev)", tr("Set by hand"), width) {
+                        openPanel(.ev)
+                    }
+                }
+                readoutValue(shutter + " ·", exposureColor, font, shutterSpoken, exposureState, width) { openPanel(.shutter) }
+                readoutValue(iso + " ·", exposureColor, font, iso, exposureState, width) { openPanel(.iso) }
+                readoutValue(kelvin, wbColor, font, "\(tr("White balance")) \(kelvin)", wbState, width) { openPanel(.wb) }
+                if info.held { releaseButton(font, width: tight ? 28 : cameraHitSize) }
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    /** The Exposure setting as the readout and the chip write it: "+⅔ EV". */
+    private var evLabel: String { Self.formatExposure(vm.settings.exposureEv) + " EV" }
+
+    /** One value of the top bar's readout, in a 44 pt target. */
+    private func readoutValue(_ text: String, _ color: Color, _ font: Font, _ spoken: String, _ state: String,
+                              _ width: CGFloat?, open: @escaping () -> Void) -> some View {
+        Button(action: open) {
+            Text(text)
+                .font(font)
+                .foregroundStyle(color)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .padding(.horizontal, 2)
+                .frame(minWidth: width, minHeight: cameraHitSize)
+                .contentShape(Rectangle())
+        }
+        // Without the separator VoiceOver reads.
+        .accessibilityLabel(spoken)
+        .accessibilityValue(state)
+        .accessibilityHint(tr("Opens the manual controls"))
+    }
+
+    /** The readout's ✕: every held value back to auto. */
+    private func releaseButton(_ font: Font, width: CGFloat = cameraHitSize) -> some View {
+        Button(action: vm.releaseHeldValues) {
+            Text(verbatim: "✕")
+                .font(font)
+                .foregroundStyle(NoticeColors.lock)
+                .frame(width: width, height: cameraHitSize)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel(tr("Goes back to auto"))
+    }
+
+    /** The manual panel from the readout, at `control`; nil keeps the value last picked. The stock tray gives way. */
+    private func openPanel(_ control: ManualControl?) {
+        UISelectionFeedbackGenerator().selectionChanged()
+        if let control { manual = control }
+        withAnimation(.easeOut(duration: 0.16)) { stockTrayOpen = false }
+        panelOpen = true
     }
 
     private var statusText: String { vm.pending > 0 ? tr("Saving %s…", vm.pending) : "" }
 
-    /** The recording's timer (red dot, m:ss) while recording, else the saving count. */
-    @ViewBuilder private var statusLabel: some View {
+    /**
+     The recording's timer (red dot, m:ss) while recording, else the unsaved photos' Retry, else the saving count: the
+     top bar's status. `compact` (next to the flash, and the landscape column): the Retry button is its icon over the
+     count, and the text shrinks to the place.
+     */
+    @ViewBuilder private func statusLabel(compact: Bool = false) -> some View {
         if let seconds = vm.recordingSeconds {
             Text("● " + String(format: "%d:%02d", seconds / 60, seconds % 60))
-                .font(.caption.monospacedDigit().weight(.semibold)).foregroundStyle(Self.recordRed)
+                .font(.caption.monospacedDigit().weight(.semibold)).foregroundStyle(NoticeColors.critical)
+                .lineLimit(1).minimumScaleFactor(0.7)
                 .accessibilityLabel(tr("Recording %s seconds", seconds))
+        } else if vm.pending == 0 && vm.unsaved > 0 {
+            // Photos refused some files (no access, no space): they are kept on the phone, one tap saves them again.
+            Button(action: vm.retryUnsaved) {
+                if compact {
+                    VStack(spacing: 0) {
+                        Image(systemName: "arrow.clockwise")
+                        Text("\(vm.unsaved)").font(.caption2.monospacedDigit())
+                    }
+                    .font(.caption.weight(.semibold)).foregroundStyle(NoticeColors.critical)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+                } else {
+                    Label(tr("%s unsaved · Retry", vm.unsaved), systemImage: "arrow.clockwise")
+                        .font(.caption.weight(.semibold)).foregroundStyle(NoticeColors.critical)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+            }
+            .accessibilityLabel(tr("%s unsaved · Retry", vm.unsaved))
+            .accessibilityHint(tr("Saves the kept photos to Photos again"))
         } else {
-            Text(statusText).font(.caption).foregroundStyle(Color.cameraAccent)
+            Text(statusText).font(compact ? .caption2 : .caption).foregroundStyle(.white.opacity(0.8))
+                .multilineTextAlignment(.center)
+                .lineLimit(compact ? 2 : 1)
+                .minimumScaleFactor(compact ? 0.7 : 1)
         }
     }
 
-    private static let recordRed = Color(red: 0xE5 / 255, green: 0x39 / 255, blue: 0x35 / 255)
+    /** A recording's red is the critical notices' red (the design system's one red). */
+    private static let recordRed = NoticeColors.critical
 
-    /** RAW, flash, help and Settings: a row on top in portrait, a column at the left in landscape. */
-    @ViewBuilder private var barButtons: some View {
-        Group {
-            if !vm.videoMode {
+    /** The camera records another format than the chosen one. Before it is up, `recording` says nothing yet. */
+    private var rawMismatch: Bool { vm.status == .ready && vm.recording != vm.settings.rawFormat }
+
+    /** RAW on = white, off = struck through and dim. Not in video mode: its place stays, so Settings doesn't move. */
+    @ViewBuilder private var rawButton: some View {
+        if !vm.videoMode {
             Button { vm.setKeepDng(!vm.settings.keepDng) } label: {
-                Text("RAW").font(.caption.bold()).strikethrough(!vm.settings.keepDng)
-                    .foregroundStyle(vm.settings.keepDng ? Color.cameraAccent : .white.opacity(0.6))
+                // Orange where the format being recorded isn't the chosen one (the lens has no ProRAW, or no Bayer RAW),
+                // whichever way round. Off records none, so it is only dim.
+                Text(rawMismatch && vm.recording == .proRaw ? "ProRAW" : "RAW")
+                    .font(.caption.bold()).strikethrough(!vm.settings.keepDng)
+                    .lineLimit(1).minimumScaleFactor(0.75)
+                    .foregroundStyle((rawMismatch && vm.settings.keepDng ? NoticeColors.warning : Color.white).opacity(vm.settings.keepDng ? 1 : 0.45))
+                    .barHitArea()
             }
             .accessibilityLabel(tr("Keep RAW (DNG)"))
-            Button(action: vm.togglePhotoFrame) {
-                Image(systemName: "rectangle.inset.filled")
-                    .foregroundStyle(vm.settings.photoFrame != .none ? Color.cameraAccent : .white.opacity(0.6))
-            }
-            .accessibilityLabel(tr("Frames"))
-            .accessibilityValue(vm.settings.photoFrame != .none ? tr(vm.settings.photoFrame.label) : tr("Off"))
-            if vm.flashAvailable {
-                Button(action: vm.toggleFlash) {
-                    Image(systemName: vm.settings.flash == .on ? "bolt.fill" : "bolt.slash")
-                        .foregroundStyle(vm.settings.flash == .on ? Color.cameraAccent : .white)
-                }
-                .accessibilityLabel(vm.settings.flash == .on ? tr("Flash on") : tr("Flash off"))
-            }
-            }
-            HelpButton(Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "RawBoy Camera",
-                       sections: cameraHelp.map { HelpSection(tr($0.title), $0.items.map { HelpItem(tr($0.how), tr($0.text)) }) }, isPresented: $showHelp)
-            Button { showSettings = true } label: { Image(systemName: "gearshape") }.accessibilityLabel(tr("Settings"))
+            .accessibilityValue((vm.settings.keepDng ? tr("On") : tr("Off"))
+                + (rawMismatch ? ", " + (vm.recording == .proRaw ? "ProRAW" : "RAW") : ""))
+        } else {
+            Color.clear.frame(width: cameraHitSize, height: cameraHitSize)
         }
-        .font(.title3)
-        .frame(minWidth: 32, minHeight: 44)
+    }
+
+    @ViewBuilder private var flashButton: some View {
+        if !vm.videoMode && vm.flashAvailable {
+            Button(action: vm.toggleFlash) {
+                Image(systemName: vm.settings.flash == .on ? "bolt.fill" : "bolt.slash")
+                    .barHitArea()
+            }
+            .accessibilityLabel(vm.settings.flash == .on ? tr("Flash on") : tr("Flash off"))
+        } else {
+            Color.clear.frame(width: cameraHitSize, height: cameraHitSize)
+        }
+    }
+
+    private var settingsButton: some View {
+        Button { showSettings = true } label: { Image(systemName: "gearshape").barHitArea() }
+            .accessibilityLabel(tr("Settings"))
     }
 
     /**
-     * Where the focus ring at `p` can be grabbed: a drag moves the point (with a loupe) and focuses there on release, a
-     * tap focuses at the tap as anywhere else. It sits above the viewfinder's own gestures, so a drag here doesn't also
-     * start the press-and-hold comparison.
+     * Where the focus ring at `p` can be grabbed: a finger held for a moment and then moved drags the point (with a
+     * loupe) and focuses there on release; one that moves at once is the viewfinder's own drag (exposure, film), so a
+     * swipe may start on the ring; a tap focuses at the tap as anywhere else. It sits above the viewfinder's own
+     * gestures, which get nothing from a touch here, so the drag is passed on by hand.
      */
-    private func focusHandle(_ p: CGPoint, _ size: CGSize) -> some View {
+    private func focusHandle(_ p: CGPoint, _ size: CGSize, turns: Int) -> some View {
         Color.clear
             .frame(width: Self.focusHandleSize, height: Self.focusHandleSize)
             .contentShape(Circle())
@@ -206,21 +590,46 @@ struct CameraScreen: View {
                 vm.focusAt(tap.location.x / size.width, tap.location.y / size.height)
             })
             .simultaneousGesture(
-                DragGesture(minimumDistance: 4, coordinateSpace: .named(Self.viewfinderSpace))
+                // From the touch itself: `time` of the first change is when the finger landed.
+                DragGesture(minimumDistance: 0, coordinateSpace: .named(Self.viewfinderSpace))
+                    .updating($ringHeld) { _, active, _ in active = true }
                     .onChanged { drag in
-                        // From where the point was, not where the finger landed on the ring.
-                        guard let start = dragStart ?? vm.focusPoint else { return }
-                        if dragStart == nil { dragStart = start }
-                        let point = CGPoint(x: start.x + drag.translation.width / size.width,
-                                            y: start.y + drag.translation.height / size.height)
-                        vm.dragFocus(point.x, point.y, loupe: Self.loupe(at: point, in: size))
+                        var touch = ringTouch ?? RingTouch(start: drag.time)
+                        if touch.focuses == nil, hypot(drag.translation.width, drag.translation.height) >= Self.ringMoveDistance {
+                            touch.focuses = drag.time.timeIntervalSince(touch.start) >= Self.ringHoldSeconds
+                        }
+                        if ringTouch?.focuses != touch.focuses || ringTouch == nil { ringTouch = touch }
+                        switch touch.focuses {
+                        case true?:
+                            // From where the point was, not where the finger landed on the ring.
+                            guard let start = dragStart ?? vm.focusPoint else { return }
+                            if dragStart == nil { dragStart = start }
+                            let point = CGPoint(x: start.x + drag.translation.width / size.width,
+                                                y: start.y + drag.translation.height / size.height)
+                            vm.dragFocus(point.x, point.y, loupe: Self.loupe(at: point, in: size))
+                        case false?:
+                            swipeChanged(drag.translation, turns: turns)
+                        case nil:
+                            break
+                        }
                     }
-                    .onEnded { _ in
-                        dragStart = nil
-                        vm.endDragFocus()
+                    .onEnded { drag in
+                        if ringTouch?.focuses == false {
+                            swipeEnded(drag.translation, turns: turns)
+                        } else {
+                            dragStart = nil
+                            vm.endDragFocus()
+                        }
+                        ringTouch = nil
                     }
             )
             .position(x: p.x * size.width, y: p.y * size.height)
+    }
+
+    /** A touch on the focus ring: when it landed, and what it turned out to be (nil until it moves). */
+    private struct RingTouch {
+        let start: Date
+        var focuses: Bool?
     }
 
     /**
@@ -240,7 +649,199 @@ struct CameraScreen: View {
     }
 
     // Viewfinder, at the raw's aspect ratio, in whatever height the controls leave.
-    private func viewfinder(turns: Int) -> some View {
+    /**
+     The viewfinder's top centre, on one row with the eye and the histogram (centres 30 pt under its top): the one lock
+     chip (InfoReadout.chip), a yellow pill that a tap releases. Notices are not up here: they sit above the lens
+     buttons (`bottomStack`).
+     */
+    @ViewBuilder private func topStack(landscape: Bool) -> some View {
+        ZStack(alignment: .top) {
+            if !stockTrayOpen, let chip = infoState.chip {
+                lockPill(chip)
+                    // The 44 pt box around the 26 pt pill.
+                    // Sideways, under the readout.
+                    .padding(.top, landscape ? Self.chipTopSideways : Self.rowCenter - cameraHitSize / 2)
+                    // Clear of the histogram's side, and as much on the eye's so it stays centred.
+                    .padding(.horizontal, Self.histogramWidth + Self.rowInset + 4)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+    }
+
+    private func lockPill(_ chip: InfoReadout.Chip) -> some View {
+        let text: String
+        let label: String
+        switch chip {
+        case .tracking: (text, label) = (tr("TRACKING  ✕"), tr("Stop tracking"))
+        case .aeAfLock: (text, label) = (tr("AE/AF LOCK  ✕"), tr("Unlock focus and exposure"))
+        case .afLock: (text, label) = (tr("AF LOCK  ✕"), tr("Unlock focus"))
+        }
+        return LockPill(text) { vm.release(chip) }.accessibilityLabel(label).accessibilityIdentifier("cam.lockchip")
+    }
+
+    /** The histogram at the top right of the viewfinder. */
+    @ViewBuilder private func infoWidget(landscape: Bool, narrow: Bool) -> some View {
+        let width = narrow ? Self.narrowHistogramWidth : Self.histogramWidth
+        if vm.settings.showHistogram {
+            HistogramLayer(state: vm.histogramState)
+                // The levels sit inside the widget's rounded corners.
+                .frame(width: width - 12, height: 28)
+                .frame(width: width, height: 36)
+                .background(Color.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 12))
+                .allowsHitTesting(false)
+                .padding(.top, landscape ? Self.sidewaysInset : Self.rowCenter - 18)
+                .padding(.trailing, landscape ? Self.sidewaysInset : Self.rowInset)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+        }
+    }
+
+    /**
+     Sideways, at the top centre of the picture: the readout in its pill, and left of it the bar's status (recording
+     timer, Retry, Saving…).
+     */
+    private func readoutPill(narrow: Bool) -> some View {
+        readout(infoState, narrow: narrow)
+            .padding(.horizontal, 10)
+            .background(Capsule().fill(Color.black.opacity(0.6)).frame(height: 24))
+            // Empty without a status. Not under an `if`: the alignment guide is lost through one.
+            .overlay(alignment: .leading) {
+                statusLabel(compact: true)
+                    .shadow(color: .black.opacity(0.9), radius: 2)
+                    .fixedSize()
+                    .alignmentGuide(.leading) { $0[.trailing] + 8 }
+            }
+            // The 44 pt targets around the pill's centre line, 24 pt under the top.
+            .padding(.top, 2)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+    }
+
+    /** Widest notice card in the viewfinder. */
+    private static let noticeMaxWidth: CGFloat = 328
+
+    /** Sideways: the histogram's distance from the picture's corner, and the lock chip's from its top (under the pill). */
+    private static let sidewaysInset: CGFloat = 8
+    private static let chipTopSideways: CGFloat = 34
+    /** The top row on the viewfinder (eye, chip, histogram): its centre under the top, and the sides' inset. */
+    private static let rowCenter: CGFloat = 30
+    private static let rowInset: CGFloat = 12
+    private static let histogramWidth: CGFloat = 80
+    private static let narrowHistogramWidth: CGFloat = 72
+    /** Screens under these widths, upright or sideways (iPhone SE), get the narrow histogram and the smaller readout. */
+    private static let narrowWidth: CGFloat = 390
+    private static let narrowLandscapeWidth: CGFloat = 700
+    /** From this width the readout with its ✕ fits centred between two buttons' width on each side. */
+    private static let centredHeldWidth: CGFloat = 430
+
+    /** The manual panel is on screen: opened, and the stock tray isn't over its place. */
+    private var panelShown: Bool { panelOpen && !stockTrayOpen }
+
+    /**
+     The viewfinder's bottom, bottom up: the manual panel or the stock tray, the film's name (landscape), the zoom or lens
+     buttons, the QR code's bar, and the notices (critical, warning, info; at most two cards, `noticeMaxWidth` wide at
+     most). Stacked, so a card never covers the buttons and rises when something below it grows. `bottomInset` is the home
+     indicator's, where the picture runs under it.
+     */
+    private func bottomStack(landscape: Bool, bottomInset: CGFloat) -> some View {
+        VStack(spacing: 8) {
+            Spacer(minLength: 0)
+            NoticeStack(notices: $vm.notices, maxWidth: Self.noticeMaxWidth, dismissLabel: tr("Dismiss"))
+                .padding(.horizontal, 16)
+            // Notices stay bright over the dimmed screen; what follows dims with it.
+            Group {
+            if stockTrayOpen {
+                if vm.recordingSeconds == nil {
+                    stockTray.padding(.bottom, bottomInset).transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+            } else {
+                if let code = vm.qrCode {
+                    QrBar(code: code, onOpen: { vm.openQr(code) }, onDismiss: vm.dismissQr)
+                        .padding(.horizontal, 16)
+                }
+                let panel = panelOpen
+                VStack(spacing: 8) {
+                    if vm.settings.zoomMode == .zoom && (vm.zoomPresets.count > 1 || vm.displayZoom > 1.05) {
+                        ZoomSelector(presets: vm.zoomPresets, displayZoom: vm.displayZoom, onSelect: { preset in
+                            UISelectionFeedbackGenerator().selectionChanged()
+                            vm.selectZoomPreset(preset)
+                        })
+                        .padding(.bottom, panel || landscape ? 0 : 16)
+                    } else if vm.settings.zoomMode == .lensSwitch && vm.lenses.count > 1 {
+                        LensSelector(labels: vm.lenses.map(\.label), selected: vm.settings.lens, onSelect: vm.selectLens)
+                            .disabled(vm.recordingSeconds != nil)
+                            .padding(.bottom, panel || landscape ? 0 : 16)
+                    } else {
+                        Color.clear.frame(height: 8)
+                    }
+                    if panel {
+                        ManualPanel(vm: vm, selected: $manual)
+                            // A tap between the values must not reach the viewfinder and move the focus.
+                            .contentShape(Rectangle())
+                            .onTapGesture {}
+                            .frame(maxWidth: landscape ? Self.panelWidthSideways : .infinity)
+                            // Sideways the panel lies on the picture, on a shade as wide as it; beside it the
+                            // picture still takes taps and swipes.
+                            .padding(.top, landscape ? 8 : 0)
+                            .padding(.bottom, landscape ? max(bottomInset - 5, 0) : 0)
+                            .background(Color.black.opacity(landscape ? 0.65 : 0))
+                            .frame(maxWidth: .infinity)
+                    } else if landscape {
+                        sidewaysFilmName
+                    }
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.top, panel && !landscape ? 8 : 0)
+                .padding(.bottom, landscape && !panel ? 8 : 0)
+                .background {
+                    // Hardly a plate: the ticks and numbers carry their own shadows.
+                    if panel && !landscape {
+                        LinearGradient(colors: [.clear, .black.opacity(0.35)], startPoint: .top, endPoint: .bottom)
+                            .allowsHitTesting(false)
+                    }
+                }
+            }
+            }
+            .opacity(1 - vm.idleStage.dim)
+        }
+    }
+
+    /** Landscape's film name, under the lenses. Its place stays while recording and comparing, so the lenses don't move. */
+    private var sidewaysFilmName: some View {
+        Text(vm.settings.look.name)
+            .font(.caption)
+            .shadow(color: .black.opacity(0.9), radius: 2)
+            .lineLimit(1)
+            .padding(.horizontal, 16)
+            .frame(height: 24)
+            .hidden(when: vm.compare || vm.recordingSeconds != nil)
+            .allowsHitTesting(false)
+    }
+
+    // Film mode lists the film stocks; B&W mode only the mono stocks (Film on or not) and has Filter where Warmth is.
+    private var stockTray: some View {
+        // Non-blocking: keeps the upper viewfinder live while auditioning stocks.
+        StockTray(
+            looks: vm.settings.activeLooks,
+            selected: vm.settings.look,
+            onSelect: pickStock,
+            onClose: {
+                withAnimation(.easeOut(duration: 0.16)) { stockTrayOpen = false }
+            },
+            film: vm.settings.film,
+            onFilm: { on in changeList { vm.setFilm(on) } },
+            mono: Edition.monoLooks.isEmpty ? nil : vm.settings.monoMode,
+            onMono: { on in changeList { vm.setMono(on) } },
+            filter: vm.settings.filter,
+            onFilter: vm.setFilter,
+            warmth: vm.settings.warmth,
+            onWarmth: vm.setWarmth
+        )
+    }
+
+    /**
+     The picture with its gestures, focus ring and level, in the slot the layout gives it; what lies over the viewfinder is
+     `overlays`, placed on its own. `tall`: it runs on under the buttons (upright video).
+     */
+    private func picture(turns: Int, tall: Bool) -> some View {
         ZStack {
             Color.black
             ZStack {
@@ -248,224 +849,244 @@ struct CameraScreen: View {
                 // The picture, taps, focus ring and loupe in the upright picture's coordinates, turned with it.
                 Turned(turns: turns) {
                     ZStack {
-                        Viewfinder(renderer: vm.renderer, paused: showSettings || showGallery)
+                        // Asleep, the last frame stays.
+                        Viewfinder(renderer: vm.renderer,
+                                   paused: showSettings || showGallery || vm.interrupted || vm.idleStage == .asleep)
                         GeometryReader { geo in
+                          ZStack(alignment: .topLeading) {
                             Color.clear.contentShape(Rectangle())
-                                // Tap: dismiss the stock tray if open, else focus lock at that point.
-                                .onTapGesture { p in
-                                    if stockTrayOpen {
-                                        withAnimation(.easeOut(duration: 0.16)) { stockTrayOpen = false }
-                                    } else {
-                                        vm.focusAt(p.x / geo.size.width, p.y / geo.size.height)
-                                    }
-                                }
-                                // Press and hold: the auto develop without the look.
-                                .onLongPressGesture(minimumDuration: 0.25, perform: {}, onPressingChanged: { pressing in
-                                    guard !stockTrayOpen else { return }
-                                    if pressing {
-                                        holding = true
-                                        Task {
-                                            try? await Task.sleep(nanoseconds: 250_000_000)
-                                            if holding { vm.setCompare(true) }
+                                // Press and hold: AE LOCK. A tap dismisses the stock tray if open, else locks focus there.
+                                .gesture(
+                                    LongPressGesture(minimumDuration: 0.5, maximumDistance: 12)
+                                        .onEnded { _ in
+                                            guard !stockTrayOpen, pinchBaseZoom == nil else { return }
+                                            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                                            vm.lockExposure()
                                         }
-                                    } else {
-                                        holding = false
-                                        if vm.compare { vm.setCompare(false) }
-                                    }
-                                })
-                                // Horizontal swipe: step through the active mode's stocks/looks (in screen coordinates).
-                                .simultaneousGesture(
-                                    DragGesture(minimumDistance: 16)
-                                        .onChanged { drag in
-                                            if hypot(drag.translation.width, drag.translation.height) > 12 {
-                                                holding = false
-                                                if vm.compare { vm.setCompare(false) }
+                                        .exclusively(before: SpatialTapGesture().onEnded { tap in
+                                            if stockTrayOpen {
+                                                withAnimation(.easeOut(duration: 0.16)) { stockTrayOpen = false }
+                                            } else {
+                                                vm.focusAt(tap.location.x / geo.size.width, tap.location.y / geo.size.height)
                                             }
-                                        }
-                                        .onEnded { drag in
-                                            guard pinchBaseZoom == nil, vm.recordingSeconds == nil, vm.dragPoint == nil, !vm.compare else { return }
-                                            let delta = CameraOrientation.swipeStockDelta(
-                                                dx: drag.translation.width,
-                                                dy: drag.translation.height,
-                                                turns: turns,
-                                                threshold: Self.stockSwipeThreshold
-                                            )
-                                            if delta != 0 { stepStock(delta) }
-                                        }
+                                        })
                                 )
-                                // Two-finger pinch: continuous multi-lens zoom when Zoom mode is active.
+                                // A drag: sideways steps the active mode's stocks/looks, up and down the
+                                // exposure (the shutter while set by hand). Directions are as on the screen.
                                 .simultaneousGesture(
-                                    MagnifyGesture()
-                                        .onChanged { value in
-                                            guard vm.settings.zoomMode == .zoom, !stockTrayOpen else { return }
-                                            holding = false
-                                            if vm.compare { vm.setCompare(false) }
-                                            let base = pinchBaseZoom ?? vm.displayZoom
-                                            if pinchBaseZoom == nil { pinchBaseZoom = base }
-                                            vm.setZoom(base * Float(value.magnification), commitLensSwitch: false)
-                                        }
-                                        .onEnded { value in
-                                            guard vm.settings.zoomMode == .zoom, let base = pinchBaseZoom else {
-                                                pinchBaseZoom = nil
-                                                return
-                                            }
-                                            pinchBaseZoom = nil
-                                            vm.setZoom(base * Float(value.magnification), commitLensSwitch: true)
-                                        }
+                                    DragGesture(minimumDistance: ViewfinderSwipe.lockDistance)
+                                        .updating($dragging) { _, active, _ in active = true }
+                                        // A second finger stays out of a swipe that started on the focus ring.
+                                        .onChanged { if ringTouch?.focuses != false { swipeChanged($0.translation, turns: turns) } }
+                                        .onEnded { if ringTouch?.focuses != false { swipeEnded($0.translation, turns: turns) } }
                                 )
                             // While the ring is dragged it shows there, with a loupe; it focuses on release.
                             if let p = vm.dragPoint ?? vm.focusPoint {
-                                let state = vm.controller.frames
-                                FocusRing(scanning: vm.dragPoint == nil && state.focusing,
-                                          box: CGFloat(state.focusBox) * min(geo.size.width, geo.size.height))
-                                    .position(x: p.x * geo.size.width, y: p.y * geo.size.height)
-                                if !stockTrayOpen { focusHandle(p, geo.size) }
-                                if vm.dragPoint != nil, let l = Self.loupe(at: p, in: geo.size) {
-                                    let side = CGFloat(l.size) * geo.size.width
-                                    LoupeFrame(box: CGFloat(state.focusBox) * min(geo.size.width, geo.size.height) * CGFloat(l.zoom))
-                                        .frame(width: side, height: side)
-                                        .position(x: CGFloat(l.centerX) * geo.size.width, y: CGFloat(l.centerY) * geo.size.height)
+                                // The controller's focus state isn't published: the ring looks at it ten times a second
+                                // while a point is set, instead of riding on the view model's other updates.
+                                TimelineView(.periodic(from: .now, by: 0.1)) { _ in
+                                    let state = vm.controller.frames
+                                    ZStack {
+                                        FocusRing(scanning: vm.dragPoint == nil && state.focusing,
+                                                  box: CGFloat(state.focusBox) * min(geo.size.width, geo.size.height))
+                                            .position(x: p.x * geo.size.width, y: p.y * geo.size.height)
+                                        if vm.dragPoint != nil, let l = Self.loupe(at: p, in: geo.size) {
+                                            let side = CGFloat(l.size) * geo.size.width
+                                            LoupeFrame(box: CGFloat(state.focusBox) * min(geo.size.width, geo.size.height) * CGFloat(l.zoom))
+                                                .frame(width: side, height: side)
+                                                .position(x: CGFloat(l.centerX) * geo.size.width, y: CGFloat(l.centerY) * geo.size.height)
+                                        }
+                                    }
                                 }
+                                if !stockTrayOpen { focusHandle(p, geo.size, turns: turns) }
                             }
+                          }
+                          // Two-finger pinch: continuous multi-lens zoom when Zoom mode is active. On the picture and
+                          // the focus ring together, so a finger may land on the ring.
+                          .simultaneousGesture(
+                              MagnifyGesture()
+                                  .onChanged { value in
+                                      lastPinch = Date()
+                                      if swipe?.axis != nil { cancelSwipe() }
+                                      guard vm.settings.zoomMode == .zoom, !stockTrayOpen else { return }
+                                      if vm.compare { vm.setCompare(false) }
+                                      let base = pinchBaseZoom ?? vm.displayZoom
+                                      if pinchBaseZoom == nil { pinchBaseZoom = base }
+                                      vm.setZoom(base * Float(value.magnification), commitLensSwitch: false)
+                                  }
+                                  .onEnded { value in
+                                      lastPinch = Date()
+                                      guard vm.settings.zoomMode == .zoom, let base = pinchBaseZoom else {
+                                          pinchBaseZoom = nil
+                                          return
+                                      }
+                                      pinchBaseZoom = nil
+                                      vm.setZoom(base * Float(value.magnification), commitLensSwitch: true)
+                                  }
+                          )
                         }
                         .coordinateSpace(.named(Self.viewfinderSpace))
-                        if vm.videoMode { VideoFrameMask() }
-                        if vm.settings.showLevel, let tilt = vm.tilt { LevelOverlay(tilt: tilt) }
+                        if vm.settings.showLevel { LevelLayer(state: vm.levelState) }
                     }
-                }
-                switch vm.status {
-                case .needsPermission:
-                    Button(tr("Allow camera")) { vm.openSettingsApp() }.buttonStyle(.borderedProminent)
-                case .opening:
-                    ProgressView()
-                case .failed:
-                    Text(tr("Camera unavailable")).foregroundStyle(.red)
-                case .ready:
-                    EmptyView()
-                }
-                if !stockTrayOpen {
-                    if vm.settings.zoomMode == .zoom && (vm.zoomPresets.count > 1 || vm.displayZoom > 1.05) {
-                        ZoomSelector(presets: vm.zoomPresets, displayZoom: vm.displayZoom, onSelect: { preset in
-                            UISelectionFeedbackGenerator().selectionChanged()
-                            vm.selectZoomPreset(preset)
-                        })
-                        .frame(maxHeight: .infinity, alignment: .bottom)
-                        .padding(.bottom, 16)
-                    } else if vm.settings.zoomMode == .lensSwitch && vm.lenses.count > 1 {
-                        LensSelector(labels: vm.lenses.map(\.label), selected: vm.settings.lens, onSelect: vm.selectLens)
-                            .disabled(vm.recordingSeconds != nil)
-                            .frame(maxHeight: .infinity, alignment: .bottom)
-                            .padding(.bottom, 16)
-                    }
-                }
-                // Above the lens selector, out of the way of the focus ring and the top badges.
-                if !stockTrayOpen, let code = vm.qrCode {
-                    QrBar(code: code, onOpen: { vm.openQr(code) }, onDismiss: vm.dismissQr)
-                        .frame(maxHeight: .infinity, alignment: .bottom)
-                        .padding(.horizontal, 16)
-                        .padding(.bottom, vm.lenses.count > 1 ? 84 : 16)
-                }
-                if vm.focusPoint != nil {
-                    Button { vm.releaseFocus() } label: {
-                        Text(vm.tracking ? tr("TRACKING  ✕") : tr("AF LOCK  ✕"))
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.black)
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 8)
-                            .background(Capsule().fill(Color(red: 1, green: 0.84, blue: 0.31)))
-                            .frame(minWidth: 120, minHeight: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .frame(maxHeight: .infinity, alignment: .top)
-                    .padding(.top, 8)
-                }
-                if !stockTrayOpen {
-                    Button { vm.setExposureLock(!vm.exposureLocked) } label: {
-                        Text(vm.exposureLocked ? tr("AE/WB LOCK  ✕") : tr("AE/WB LOCK"))
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(vm.exposureLocked ? Color.black : .white)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                            .background(Capsule().fill(vm.exposureLocked ? Color(red: 1, green: 0.84, blue: 0.31) : Color.black.opacity(0.4)))
-                            .frame(minHeight: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
-                    .padding(.leading, 12)
-                    .padding(.bottom, vm.lenses.count > 1 ? 56 : 8)
-                    .accessibilityLabel(vm.exposureLocked ? tr("Unlock exposure and white balance") : tr("Lock exposure and white balance"))
-                }
-                if vm.compare {
-                    OverlayLabel(tr("Without look")).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                }
-                // Top right: the histogram (Settings), the next photo's shutter speed and ISO (Settings), then the raw
-                // format when it isn't the chosen one.
-                VStack(alignment: .trailing, spacing: 6) {
-                    if vm.settings.showHistogram {
-                        HistogramView(histogram: vm.histogram)
-                            .frame(width: 120, height: 48)
-                            .allowsHitTesting(false)
-                    }
-                    if let e = vm.stillExposure {
-                        Text("\(Self.formatShutter(e.exposureNs))  ISO \(e.iso)")
-                            .font(.caption.monospacedDigit())
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(Color.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 6))
-                            .allowsHitTesting(false)
-                            .accessibilityLabel(tr("Next photo: %s seconds, ISO %s", Self.formatShutter(e.exposureNs), e.iso))
-                    }
-                    if vm.recording != vm.settings.rawFormat {
-                        Text(vm.recording == .proRaw ? "ProRAW" : "RAW")
-                            .font(.caption)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(Color.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 6))
-                    }
-                }
-                .padding([.top, .trailing], 10)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-                // Transient HUD over the frame when swiping stocks or toggling Film/B&W.
-                if stockHudVisible && !stockTrayOpen && !vm.compare {
-                    StockSwitchHud(look: vm.settings.look)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                        .padding(.top, vm.focusPoint != nil ? 58 : 12)
-                        .padding(.horizontal, 24)
-                        .allowsHitTesting(false)
-                        .transition(.opacity)
-                }
-                // Non-blocking bottom-docked stock tray: keeps the upper viewfinder live while auditioning stocks.
-                if stockTrayOpen && vm.recordingSeconds == nil {
-                    StockTray(
-                        looks: vm.settings.activeLooks,
-                        selected: vm.settings.look,
-                        onSelect: { look in
-                            vm.setLook(look.id)
-                            UISelectionFeedbackGenerator().selectionChanged()
-                        },
-                        onClose: {
-                            withAnimation(.easeOut(duration: 0.16)) { stockTrayOpen = false }
-                        }
-                    )
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
                 if vm.settings.showGrid { GridOverlay() }
-                Color.black.opacity(blink).allowsHitTesting(false)
             }
+            // The buttons over a tall picture's foot stay readable.
+            .overlay(alignment: .bottom) {
+                if tall {
+                    LinearGradient(colors: [.clear, .black.opacity(0.65)], startPoint: .top, endPoint: .bottom)
+                        .frame(height: Self.footShadeHeight)
+                        .allowsHitTesting(false)
+                }
+            }
+            .overlay(Color.black.opacity(vm.idleStage.dim).allowsHitTesting(false))
+            .overlay(Color.black.opacity(blink).allowsHitTesting(false))
             .aspectRatio(turns % 2 == 1 ? 1 / vm.aspect : vm.aspect, contentMode: .fit)
+        }
+        .onChange(of: dragging) { _, active in
+            if !active && ringTouch?.focuses != false { finishSwipe() }
+        }
+        .onChange(of: ringHeld) { _, active in
+            if !active {
+                // Cancelled by the system (a normal end has already cleared `ringTouch`): the drag must not stay up.
+                if ringTouch?.focuses == true { vm.endDragFocus() }
+                ringTouch = nil
+                dragStart = nil
+                finishSwipe()
+            }
         }
     }
 
-    private var bottomBar: some View {
-        VStack(spacing: 6) {
-            modeSwitch(vertical: false)
+    /**
+     What lies over the viewfinder: the eye, histogram, lock chip and ruler, the camera's state, and the bottom stack. In
+     portrait the zone keeps its place whatever the picture is (design page 18); in landscape it is the picture between
+     the columns. Its empty parts pass touches on to the picture.
+     */
+    private func overlays(landscape: Bool, narrow: Bool, bottomInset: CGFloat) -> some View {
+        ZStack {
+            switch vm.status {
+            case .needsPermission:
+                Button(tr("Allow camera")) { vm.openSettingsApp() }.buttonStyle(.borderedProminent)
+            case .opening:
+                ProgressView()
+            case .failed:
+                // The critical card above the lenses says why; red here would be a second error style.
+                Text(tr("Camera unavailable")).foregroundStyle(.white.opacity(0.7))
+            case .ready:
+                EmptyView()
+            }
+            Group {
+                // Top left: press and hold for the auto develop without the look.
+                if !stockTrayOpen {
+                    Image(systemName: "eye")
+                        .foregroundStyle(.white)
+                        .frame(width: 36, height: 36)
+                        .background(Circle().fill(Color.black.opacity(0.4)))
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                        .onLongPressGesture(minimumDuration: 3600, maximumDistance: 60, perform: {},
+                                            onPressingChanged: { vm.setCompare($0) })
+                        .accessibilityLabel(tr("Without look"))
+                        .accessibilityAddTraits(.isButton)
+                        .accessibilityAction { vm.setCompare(!vm.compare) }
+                        .padding([.top, .leading], 8)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    if vm.tripod {
+                        Text(tr("Tripod"))
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
+                            .frame(width: 68, height: 24)
+                            .background(Color.black.opacity(0.65), in: Capsule())
+                            .padding(.top, 56)
+                            .padding(.leading, 8)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                            .allowsHitTesting(false)
+                    }
+                }
+                infoWidget(landscape: landscape, narrow: narrow)
+                if landscape { readoutPill(narrow: narrow) }
+                topStack(landscape: landscape)
+                rulerLayer(landscape: landscape, bottomInset: bottomInset)
+            }
+            .opacity(1 - vm.idleStage.dim)
+            if vm.idleStage == .asleep {
+                Text(tr("Tap to continue"))
+                    .font(.system(size: 17, weight: .semibold))
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 16)
+                    .allowsHitTesting(false)
+                    .accessibilityIdentifier("cam.tapToContinue")
+            }
+            bottomStack(landscape: landscape, bottomInset: bottomInset)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    /** The swipe's ruler at the right edge: from under the histogram down the zone. Its mark
+     * is at the middle of that. */
+    @ViewBuilder private func rulerLayer(landscape: Bool, bottomInset: CGFloat) -> some View {
+        if let ruler {
+            // A GeometryReader takes what the zone offers: a fixed height alone would hold the zone at the size it had.
+            GeometryReader { geo in
+                SwipeRuler(value: ruler, text: rulerText(ruler), label: { rulerLabel(ruler.kind, $0) })
+                    .frame(height: rulerSpan(zone: geo.size.height, bottomInset: bottomInset))
+                    .padding(.top, Self.rulerTop)
+                    .padding(.trailing, Self.rowInset)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+            }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .transition(.opacity)
+        }
+    }
+
+    /** The ruler's height in the zone. Over the manual panel it stops above the panel. */
+    private func rulerSpan(zone: CGFloat, bottomInset: CGFloat) -> CGFloat {
+        // Above the home indicator sideways (`bottomInset`), and never past the zone, even where the minimum doesn't fit.
+        let room = max(0, zone - Self.rulerTop - bottomInset)  // the zone may be 0 on a first layout pass
+        let panel = panelShown ? Self.rulerBottomOverPanel : 0
+        return min(max(Self.rulerMinHeight, room - panel), room)
+    }
+
+    /** The whole stop written beside a long tick. */
+    private func rulerLabel(_ kind: SwipeValue.Kind, _ index: Int) -> String {
+        switch kind {
+        case .ev: return InfoReadout.evText(thirds: index)
+        case .shutter: return Self.formatShutter(ManualExposure.shutterStopsNs[index])
+        }
+    }
+
+    private func rulerText(_ value: SwipeValue) -> String {
+        switch value.kind {
+        case .ev: return InfoReadout.evText(thirds: value.index) + " EV"
+        case .shutter: return Self.formatShutter(vm.manualExposure?.exposureNs ?? ManualExposure.shutterStopsNs[value.index])
+        }
+    }
+
+    /** The ruler's place under the top row. The lens buttons are in the middle, clear of the right edge. */
+    private static let rulerTop: CGFloat = 56
+    private static let rulerBottomOverPanel: CGFloat = 176
+    /** The manual panel's width, and the foot shade's height under the buttons (the design's numbers). */
+    private static let panelWidthSideways: CGFloat = 430
+    private static let footShadeHeight: CGFloat = 220
+    private static let rulerMinHeight: CGFloat = 120
+
+    /** Look | shutter | adjust, and under them last photo | PHOTO VIDEO | camera flip. */
+    private var bottomControls: some View {
+        VStack(spacing: 8) {
+            HStack {
+                lookButton
+                Spacer()
+                shutterButton
+                Spacer()
+                adjustButton
+            }
             HStack {
                 lastPhoto
                 Spacer()
-                shutterButton
+                modeSwitch(vertical: false)
                 Spacer()
                 switchButton
             }
@@ -481,16 +1102,129 @@ struct CameraScreen: View {
         })
     }
 
+    private func toggleStockTray() {
+        withAnimation(.easeOut(duration: 0.18)) { stockTrayOpen.toggle() }
+    }
+
+    /** The loaded stock or look: a tap opens the tray; VoiceOver steps it up and down. */
+    private func stockName(pill: Bool) -> some View {
+        let look = vm.settings.look
+        // Just stepped: the name is white, with what the stock is under it for a moment.
+        let fresh = stockHudVisible && !vm.compare
+        let about = ([tr(Looks.categoryLabel(look))] + [look.note.map { tr($0) }].compactMap { $0 })
+            .joined(separator: " · ")
+        return Button(action: toggleStockTray) {
+            VStack(spacing: 2) {
+                ZStack {
+                    let slide = reduceMotion ? 0 : stockSlide
+                    if let old = oldStockName {
+                        stockNameText(old, fresh: fresh, pill: pill)
+                            .modifier(NameMotion(progress: nameProgress, incoming: false, slide: slide))
+                    }
+                    stockNameText(look.name, fresh: fresh, pill: pill)
+                        .modifier(NameMotion(progress: nameProgress, incoming: true, slide: slide))
+                }
+                .clipped()
+                // Its line is always there, so nothing moves when it comes and goes.
+                Text(about)
+                    .font(.caption)
+                    .foregroundStyle(.white.opacity(0.72))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .padding(.horizontal, 16)
+                    // The text is swapped at once, only its showing and going fade.
+                    .transaction(value: look.id) { $0.animation = nil }
+                    .opacity(fresh ? 1 : 0)
+                    .accessibilityHidden(true)
+            }
+            .frame(maxWidth: .infinity, minHeight: cameraHitSize)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(vm.recordingSeconds != nil)
+        .accessibilityLabel(tr("Film stock"))
+        .accessibilityValue(vm.settings.look.name)
+        .accessibilityIdentifier("cam.stock")
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment: stepStock(1)
+            case .decrement: stepStock(-1)
+            @unknown default: break
+            }
+        }
+    }
+
+    private func stockNameText(_ name: String, fresh: Bool, pill: Bool) -> some View {
+        Text(name)
+            .font(.subheadline.weight(fresh ? .semibold : .regular))
+            .foregroundStyle(.white.opacity(fresh ? 1 : 0.65))
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 3)
+            // Over the picture (upright video) it needs a backing.
+            .background(Capsule().fill(Color.black.opacity(pill ? 0.5 : 0)))
+            .frame(maxWidth: .infinity)
+    }
+
+    private var lookButton: some View {
+        Button(action: toggleStockTray) {
+            Image(systemName: "film").font(.title2)
+                .frame(width: 56, height: 56)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(vm.recordingSeconds != nil)
+        .opacity(vm.recordingSeconds != nil ? 0.4 : 1)
+        .accessibilityLabel(tr("Look"))
+        .accessibilityValue(vm.settings.look.name)
+        // Landscape has no stock name button: VoiceOver steps the stocks here.
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment: stepStock(1)
+            case .decrement: stepStock(-1)
+            @unknown default: break
+            }
+        }
+    }
+
+    /** Opens and closes the manual panel (yellow while it is open); over the stock tray it swaps the tray for it. */
+    private var adjustButton: some View {
+        Button {
+            withAnimation(.easeOut(duration: 0.18)) {
+                if stockTrayOpen {
+                    stockTrayOpen = false
+                    panelOpen = true
+                } else {
+                    panelOpen.toggle()
+                }
+            }
+        } label: {
+            Image(systemName: "slider.horizontal.3").font(.title2)
+                .foregroundStyle(panelShown ? NoticeColors.lock : .white)
+                .frame(width: 56, height: 56)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(tr("Manual controls"))
+        .accessibilityValue(panelShown ? tr("On") : tr("Off"))
+        .accessibilityIdentifier("cam.manual")
+    }
+
     private var lastPhoto: some View {
         Group {
             if let shot = vm.lastShot {
-                Image(uiImage: shot).resizable().scaledToFill()
-                    .frame(width: 56, height: 56).clipShape(RoundedRectangle(cornerRadius: 8))
-                    .accessibilityLabel(tr("Gallery"))
-                    .onTapGesture {
-                        vm.gallery.refresh()
-                        showGallery = true
-                    }
+                Button {
+                    vm.gallery.refresh()
+                    showGallery = true
+                } label: {
+                    Image(uiImage: shot).resizable().scaledToFill()
+                        .frame(width: 56, height: 56).clipShape(RoundedRectangle(cornerRadius: 8))
+                        // The fill spills past the square: the clip doesn't clip touches.
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(tr("Gallery"))
             } else {
                 Color.clear
             }
@@ -519,55 +1253,54 @@ struct CameraScreen: View {
             }
             .frame(width: 76, height: 76)
         }
+        .overlay(alignment: .topTrailing) {
+            if vm.thermalHot {
+                // The phone is hot: the camera holds back (a simpler viewfinder, shots developed later). The same
+                // symbol and colour as the heat notice's (orange warning, red critical), so the two read as one.
+                Image(systemName: NoticeState.thermal.icon)
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundStyle(.white)
+                    .padding(5)
+                    .background(Circle().fill(vm.thermalCritical ? NoticeColors.critical : NoticeColors.warning))
+                    .offset(x: 6, y: -6)
+                    .accessibilityLabel(tr("The phone is hot"))
+            }
+        }
         .disabled(!ready)
         .scaleEffect(shutterScale)
         .accessibilityLabel(vm.videoMode ? (vm.recordingSeconds != nil ? tr("Stop recording") : tr("Record")) : tr("Shutter"))
+        .accessibilityIdentifier("cam.shutter")
     }
 
-    /** PHOTO / VIDEO pill by the shutter (as Android's): the active side is filled. Not while recording. */
+    /** PHOTO / VIDEO by the shutter: the active side sits in a capsule. Not while recording. */
     private func modeSwitch(vertical: Bool) -> some View {
         Group {
             if vertical {
-                VStack(spacing: 0) { modeItem("PHOTO", video: false); modeItem("VIDEO", video: true) }
+                VStack(spacing: 0) {
+                    modeItem("PHOTO", video: false, accent: NoticeColors.lock)
+                    modeItem("VIDEO", video: true, accent: NoticeColors.lock)
+                }
             } else {
-                HStack(spacing: 0) { modeItem("PHOTO", video: false); modeItem("VIDEO", video: true) }
+                HStack(spacing: 8) { modeItem("PHOTO", video: false); modeItem("VIDEO", video: true) }
             }
         }
-        .padding(2)
-        .background(Capsule().fill(Color(white: 0.16)))
         .disabled(vm.recordingSeconds != nil || vm.status != .ready || vm.switchingLens)
         .opacity(vm.recordingSeconds != nil ? 0.4 : 1)
     }
 
-    private func modeItem(_ title: String, video: Bool) -> some View {
+    private func modeItem(_ title: String, video: Bool, accent: Color = .white) -> some View {
         let active = vm.videoMode == video
         return Button { vm.setVideoMode(video) } label: {
             Text(tr(title)).font(.caption.weight(.semibold))
-                .foregroundStyle(active ? Color.black : .white.opacity(0.8))
-                .padding(.horizontal, 12).padding(.vertical, 6)
-                .background(Capsule().fill(active ? Color.cameraAccent : .clear))
-                .contentShape(Capsule())
+                .foregroundStyle(active ? accent : .white.opacity(0.6))
+                .padding(.horizontal, 16).padding(.vertical, 8)
+                .background(Capsule().fill(active ? Color(white: 0.2) : .clear))
+                .frame(minHeight: cameraHitSize)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(tr(title.capitalized))
         .accessibilityAddTraits(active ? .isSelected : [])
-    }
-
-    /** Dims what a 9:16 video leaves out of the (4:3) viewfinder, in the upright picture's coordinates. */
-    private struct VideoFrameMask: View {
-        var body: some View {
-            GeometryReader { geo in
-                let target = 9.0 / 16.0
-                let aspect = geo.size.width / max(geo.size.height, 1)
-                let side = target < aspect ? (1 - target / aspect) / 2 * geo.size.width : 0
-                HStack(spacing: 0) {
-                    Color.black.opacity(0.55).frame(width: side)
-                    Spacer(minLength: 0)
-                    Color.black.opacity(0.55).frame(width: side)
-                }
-            }
-            .allowsHitTesting(false)
-        }
     }
 
     private var switchButton: some View {
@@ -576,7 +1309,7 @@ struct CameraScreen: View {
                 Button(action: vm.switchFacing) {
                     Image(systemName: "arrow.triangle.2.circlepath.camera").font(.title2)
                         .frame(width: 56, height: 56)
-                        .background(RoundedRectangle(cornerRadius: 14).fill(Color(white: 0.16)))
+                        .background(Circle().fill(Color(white: 0.16)).padding(4))
                 }
                 .disabled(vm.status == .opening || vm.switchingLens || vm.recordingSeconds != nil)
                 .accessibilityLabel(vm.settings.front ? tr("Back camera") : tr("Selfie camera"))
@@ -587,84 +1320,56 @@ struct CameraScreen: View {
         .frame(width: 56, height: 56)
     }
 
-    // B&W mode lists only the mono stocks (Film on or not) and has Filter where Warmth is. Film mode lists the film stocks.
-    private var lookPicker: some View {
-        LookPicker(
-            selectedName: vm.settings.look.name,
-            open: stockTrayOpen,
-            enabled: vm.recordingSeconds == nil,
-            onToggleOpen: {
-                withAnimation(.easeOut(duration: 0.18)) { stockTrayOpen.toggle() }
-            },
-            onStep: stepStock,
-            film: vm.settings.film,
-            onFilm: { on in
-                vm.setFilm(on)
-                if !stockTrayOpen { flashStockHud() }
-            },
-            mono: Edition.monoLooks.isEmpty ? nil : vm.settings.monoMode,
-            onMono: { on in
-                vm.setMono(on)
-                if !stockTrayOpen { flashStockHud() }
+    /** Landscape's narrow column (the island's side): flash and RAW at the top, the film and Settings at the bottom. */
+    private var sideColumn: some View {
+        VStack(spacing: 0) {
+            VStack(spacing: 11) {
+                flashButton
+                rawButton
             }
-        )
+            Spacer(minLength: 0)
+            VStack(spacing: 6) {
+                lookButton
+                settingsButton
+            }
+        }
+        .font(.title3)
+        .padding(.top, 11)
+        .padding(.bottom, 12)
+        .frame(maxWidth: .infinity)
+        // While recording only the stop button and the manual controls stay in the columns.
+        .hidden(when: vm.recordingSeconds != nil)
     }
 
     /**
-     * Landscape controls, all within the right thumb's reach: the status line and the look row on top; below, round
-     * E / W chips (F, the filter, in B&W mode) pick what the tall slider beside the shutter changes. With F picked
-     * the filters stand there instead of the slider. A double tap on a chip or the slider resets that setting.
+     Landscape's shutter column: the camera flip and PHOTO / VIDEO at the top, the shutter at the middle, under the thumb,
+     the adjust button and the last photo at the bottom. `height` is the screen's: a low one draws them closer.
      */
-    private var landscapeControls: some View {
-        let s = vm.settings
-        return VStack(alignment: .leading, spacing: 0) {
-            Text(statusText).font(.caption).foregroundStyle(Color.cameraAccent).frame(height: 16)
-            lookPicker
-            HStack(spacing: 8) {
-                VStack(spacing: 12) {
-                    AdjustChip(letter: "E", name: tr("Exposure"), value: Self.formatExposure(s.exposureEv), selected: adjust == .exposure,
-                               onSelect: { adjust = .exposure }, onReset: { vm.setExposure(0) })
-                    if s.monoMode {
-                        AdjustChip(letter: "F", name: tr("Filter"), value: tr(s.filter.label), selected: adjust == .warmth,
-                                   onSelect: { adjust = .warmth }, onReset: { vm.setFilter(.off) })
-                    } else {
-                        AdjustChip(letter: "W", name: tr("Warmth"), value: Self.signed(s.warmth), selected: adjust == .warmth,
-                                   onSelect: { adjust = .warmth }, onReset: { vm.setWarmth(0) })
-                    }
+    private func shutterColumn(height: CGFloat) -> some View {
+        let roomy = height >= 400
+        let recording = vm.recordingSeconds != nil
+        return ZStack {
+            shutterButton
+            VStack(spacing: 0) {
+                VStack(spacing: 0) {
+                    switchButton
+                    modeSwitch(vertical: true)
                 }
-                .frame(maxWidth: .infinity)
-                if adjust == .warmth && s.monoMode {
-                    FilterColumn(selected: s.filter, onSelect: vm.setFilter)
-                } else {
-                    switch adjust {
-                    case .exposure:
-                        VerticalSlider(label: tr("Exposure"), value: s.exposureEv * Self.exposureThirds,
-                                       range: -Self.exposureRangeThirds...Self.exposureRangeThirds, defaultValue: 0,
-                                       onChange: { vm.setExposure($0 / Self.exposureThirds) })
-                    case .warmth:
-                        VerticalSlider(label: tr("Warmth"), value: s.warmth, range: -100...100, defaultValue: 0, onChange: vm.setWarmth)
-                    }
-                }
+                .hidden(when: recording)
+                Spacer(minLength: 0)
+                adjustButton
+                Color.clear.frame(height: roomy ? 28 : 8).allowsHitTesting(false)
+                lastPhoto.hidden(when: recording)
             }
-            .frame(maxHeight: .infinity)
-            .padding(.top, 8)
+            .padding(.top, roomy ? 16 : 4)
+            .padding(.bottom, roomy ? 16 : 8)
         }
-        .padding(.leading, 4)
-        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    /** Whole numbers, + on positive values (Android's formatSliderValue). */
-    /** The Exposure sliders run in thirds of a stop. */
-    private static let exposureThirds = ExposureProgram.stepsPerEv
-    private static let exposureRangeThirds = ExposureProgram.rangeEv * ExposureProgram.stepsPerEv
-
-    /** Exposure as cameras show it: 0, +⅓, −1⅔, +3. */
+    /** The Exposure setting in EV, written as `InfoReadout.evText` does. */
     static func formatExposure(_ ev: Float) -> String {
-        let thirds = Int((ev * ExposureProgram.stepsPerEv).rounded())
-        if thirds == 0 { return "0" }
-        let whole = abs(thirds) / 3
-        let fraction = ["", "⅓", "⅔"][abs(thirds) % 3]
-        return (thirds > 0 ? "+" : "−") + (whole > 0 ? "\(whole)" : "") + fraction
+        InfoReadout.evText(thirds: Int((ev * ExposureProgram.stepsPerEv).rounded()))
     }
 
     /** A shutter speed as cameras show it: 1/125, 1/4, 0.5", 2". */
@@ -675,11 +1380,6 @@ struct CameraScreen: View {
             return rounded == rounded.rounded() ? "\(Int(rounded))\"" : "\(rounded)\""
         }
         return "1/\(Int((1 / seconds).rounded()))"
-    }
-
-    private static func signed(_ v: Float) -> String {
-        let n = Int(v.rounded())
-        return n > 0 ? "+\(n)" : "\(n)"
     }
 }
 
@@ -703,12 +1403,13 @@ private struct QrBar: View {
                 }
                 .padding(.leading, 14)
                 .padding(.vertical, 10)
+                .frame(minHeight: cameraHitSize)
                 .contentShape(Rectangle())
             }
             .accessibilityLabel(tr("QR code: %s, %s", code.label, tr(code.verb)))
             Button(action: onDismiss) {
                 Text("✕").font(.subheadline).foregroundStyle(.white.opacity(0.7))
-                    .frame(width: 44, height: 40)
+                    .frame(width: 44, height: cameraHitSize)
                     .contentShape(Rectangle())
             }
             .accessibilityLabel(tr("Hide QR code"))
@@ -734,8 +1435,8 @@ private struct LensSelector: View {
                     .foregroundStyle(isSelected ? .black : .white)
                     .frame(width: 44, height: 44)
                     .background(Circle().fill(isSelected ? Color(white: 0.82) : .clear))
-                    .contentShape(Circle())
-                    .onTapGesture { onSelect(label) }
+                    .tapButton(selected: isSelected) { onSelect(label) }
+                    .accessibilityLabel(label)
             }
         }
         .padding(4)
@@ -762,8 +1463,9 @@ private struct ZoomSelector: View {
                     .foregroundStyle(isSelected ? .black : .white)
                     .frame(width: 44, height: 44)
                     .background(Circle().fill(isSelected ? Color(white: 0.82) : .clear))
-                    .contentShape(Circle())
-                    .onTapGesture { onSelect(preset) }
+                    .tapButton(selected: isSelected) { onSelect(preset) }
+                    .accessibilityLabel(tr("Zoom %s times", isSelected ? ZoomPolicy.formatFactor(displayZoom) : preset.label))
+                    .accessibilityIdentifier("cam.zoom.\(preset.label)")
             }
         }
         .padding(4)
@@ -790,7 +1492,9 @@ private struct FocusRing: View {
             }
         }
         .opacity(scanning && pulse ? 0.4 : 1)
-        .onAppear { withAnimation(.easeInOut(duration: 0.35).repeatForever()) { pulse = true } }
+        // Pulses only while the camera is focusing: a locked ring that animated for ever kept the screen redrawing.
+        .animation(scanning ? .easeInOut(duration: 0.35).repeatForever() : .default, value: pulse)
+        .onChange(of: scanning, initial: true) { _, scanning in pulse = scanning }
         .allowsHitTesting(false)
     }
 }
@@ -822,7 +1526,11 @@ private struct MonoToggle: View {
                 .foregroundStyle(on ? Color.black : Color.white)
                 .frame(width: 36, height: 36)
                 .background(RoundedRectangle(cornerRadius: 10).fill(on ? Color.white : Color(white: 0.16)))
+                .frame(width: cameraHitSize, height: cameraHitSize)
+                .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .padding(.horizontal, -4)
         .accessibilityLabel(tr("Black and white"))
         .accessibilityValue(on ? tr("On") : tr("Off"))
     }
@@ -830,7 +1538,7 @@ private struct MonoToggle: View {
 
 /**
  * The Film toggle (a film strip, filled while Film mode is on): the film stocks or the LUT looks. Each mode keeps its own
- * pick, so the two can be swapped back and forth. It sits next to B&W, left of the Look menu; turning it on in B&W mode
+ * pick, so the two can be swapped back and forth. It sits next to B&W in the stock tray; turning it on in B&W mode
  * leaves B&W. Mirrors Android's FilmToggle.
  */
 private struct FilmToggle: View {
@@ -843,19 +1551,22 @@ private struct FilmToggle: View {
                 .foregroundStyle(on ? Color.black : Color.white)
                 .frame(width: 36, height: 36)
                 .background(RoundedRectangle(cornerRadius: 10).fill(on ? Color.white : Color(white: 0.16)))
+                .frame(width: cameraHitSize, height: cameraHitSize)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .padding(.horizontal, -4)
         .accessibilityLabel(tr("Film stocks"))
         .accessibilityValue(on ? tr("On") : tr("Off"))
     }
 }
 
-/** B&W mode's colour filter: one capsule per BwFilter, a dot of its colour before the name; scrolls on narrow screens. */
+/** B&W mode's colour filter in the stock tray: one capsule per BwFilter, a dot of its colour before the name. */
 private struct FilterRow: View {
     let selected: BwFilter
     let onSelect: (BwFilter) -> Void
 
-    static func dot(_ f: BwFilter) -> Color? {
+    private static func dot(_ f: BwFilter) -> Color? {
         switch f {
         case .off: return nil
         case .yellow: return Color(red: 0.91, green: 0.77, blue: 0)
@@ -866,124 +1577,52 @@ private struct FilterRow: View {
     }
 
     var body: some View {
-        // A menu like the Look picker above it: the chips ran off the edge on phones. Turned sideways, FilterColumn
-        // shows them all.
-        HStack(spacing: 8) {
-            Text(tr("Filter")).font(.subheadline).frame(width: 88, alignment: .leading)
-            Picker(tr("Filter"), selection: Binding(get: { selected }, set: { onSelect($0) })) {
-                ForEach(BwFilter.allCases, id: \.self) { Text(tr($0.label)).tag($0) }
-            }
-            .pickerStyle(.menu)
-            .tint(Color.cameraAccent)
-            Spacer()
-        }
-        .frame(height: ValueSlider.rowHeight)
-    }
-}
-
-/** Film / B&W toggles plus the loaded-stock button that opens the non-blocking StockTray over the viewfinder. */
-private struct LookPicker: View {
-    let selectedName: String
-    let open: Bool
-    let enabled: Bool
-    let onToggleOpen: () -> Void
-    let onStep: (Int) -> Void
-    /** The Film and B&W toggles' states, side by side in the label's place; nil = no such toggle. */
-    var film: Bool? = nil
-    var onFilm: (Bool) -> Void = { _ in }
-    var mono: Bool? = nil
-    var onMono: (Bool) -> Void = { _ in }
-
-    var body: some View {
-        HStack(spacing: 8) {
-            if film == nil && mono == nil {
-                Text(tr("Look")).font(.subheadline).frame(width: 88, alignment: .leading)
-            } else {
-                HStack(spacing: 8) {
-                    if let film { FilmToggle(on: film, onChange: onFilm) }
-                    if let mono { MonoToggle(on: mono, onChange: onMono) }
-                }
-                .frame(width: 88, alignment: .leading)
-            }
-            Button(action: onToggleOpen) {
-                HStack(spacing: 6) {
-                    Text(selectedName)
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                    Spacer(minLength: 0)
-                    Image(systemName: open ? "chevron.up" : "chevron.down")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(Color.cameraAccent)
-                }
-                .padding(.horizontal, 12)
-                .frame(height: 36)
-                .background(
-                    RoundedRectangle(cornerRadius: 10)
-                        .fill(open ? Color.cameraAccent.opacity(0.16) : Color(white: 0.12))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10)
-                        .stroke(open ? Color.cameraAccent : Color(white: 0.28), lineWidth: 1)
-                )
-                .contentShape(RoundedRectangle(cornerRadius: 10))
-            }
-            .buttonStyle(.plain)
-            .disabled(!enabled)
-            .accessibilityLabel(tr("Film stock"))
-            .accessibilityValue(selectedName)
-            .accessibilityAdjustableAction { direction in
-                switch direction {
-                case .increment: onStep(1)
-                case .decrement: onStep(-1)
-                @unknown default: break
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(BwFilter.allCases, id: \.self) { f in
+                    let on = f == selected
+                    Button { onSelect(f) } label: {
+                        HStack(spacing: 4) {
+                            if let c = Self.dot(f) { Circle().fill(c).frame(width: 8, height: 8) }
+                            Text(tr(f.label)).font(.caption)
+                        }
+                        .padding(.horizontal, 12)
+                        .frame(minWidth: cameraHitSize, minHeight: 32)
+                        .foregroundStyle(on ? Color.black : Color.white)
+                        .background(Capsule().fill(on ? Color.white : Color(white: 0.16)))
+                        .frame(minHeight: cameraHitSize)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(on ? .isSelected : [])
                 }
             }
         }
-        .frame(height: ValueSlider.rowHeight)
-    }
-}
-
-/** Brief translucent readout over the viewfinder when swiping stocks or toggling Film/B&W. */
-private struct StockSwitchHud: View {
-    let look: Look
-
-    var body: some View {
-        VStack(spacing: 2) {
-            Text(tr(Looks.categoryLabel(look)).uppercased())
-                .font(.caption2.weight(.semibold))
-                .tracking(0.6)
-                .foregroundStyle(Color.cameraAccent)
-                .lineLimit(1)
-            Text(look.name)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.white)
-                .lineLimit(1)
-            if let note = look.note {
-                Text(tr(note))
-                    .font(.caption)
-                    .foregroundStyle(Color.white.opacity(0.72))
-                    .lineLimit(1)
-            }
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .background(Color(red: 0.07, green: 0.07, blue: 0.08).opacity(0.82), in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(0.2), lineWidth: 1))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(tr("Filter"))
     }
 }
 
 /**
- * Non-blocking bottom-docked stock picker over the bottom edge of the viewfinder: category filter chips when the mode
- * has multiple families (Colour negative / Cinema print / Slide, or Colour / Experimental), a horizontally scrollable
- * strip of stocks that stays open so each tap previews live, and a 1-line character note for the loaded stock.
+ * Non-blocking bottom-docked stock picker over the bottom edge of the viewfinder: the Film and B&W toggles, category
+ * filter chips when the mode has multiple families (Colour negative / Cinema print / Slide, or Colour / Experimental),
+ * a horizontally scrollable strip of stocks that stays open so each tap previews live, a 1-line character note for the
+ * loaded stock, and the look's own setting: Warmth, or the colour Filter in B&W mode.
  */
 private struct StockTray: View {
     let looks: [Look]
     let selected: Look
     let onSelect: (Look) -> Void
     let onClose: () -> Void
+    let film: Bool
+    let onFilm: (Bool) -> Void
+    /** nil = no B&W toggle. */
+    let mono: Bool?
+    let onMono: (Bool) -> Void
+    let filter: BwFilter
+    let onFilter: (BwFilter) -> Void
+    let warmth: Float
+    let onWarmth: (Float) -> Void
 
     @State private var activeCategory: String? = nil
 
@@ -999,8 +1638,10 @@ private struct StockTray: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
+                FilmToggle(on: film, onChange: onFilm)
+                if let mono { MonoToggle(on: mono, onChange: onMono) }
                 if !filterableSections.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 6) {
@@ -1015,15 +1656,19 @@ private struct StockTray: View {
                 } else {
                     Text(tr(Looks.categoryLabel(selected)))
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(Color.cameraAccent)
+                        .foregroundStyle(Color.white.opacity(0.6))
+                        .lineLimit(1)
                     Spacer()
                 }
-                Button(tr("Done"), action: onClose)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(Color.white.opacity(0.85))
-                    .buttonStyle(.plain)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 4)
+                Button(action: onClose) {
+                    Text(tr("Done"))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color.white.opacity(0.85))
+                        .lineLimit(1)
+                        .frame(minWidth: cameraHitSize, minHeight: cameraHitSize)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
             }
 
             ScrollViewReader { proxy in
@@ -1034,18 +1679,20 @@ private struct StockTray: View {
                             Button { onSelect(look) } label: {
                                 Text(look.name)
                                     .font(.caption.weight(isSelected ? .semibold : .regular))
-                                    .foregroundStyle(isSelected ? Color(red: 0.1, green: 0.07, blue: 0.02) : Color(white: 0.93))
+                                    .foregroundStyle(isSelected ? Color.black : Color(white: 0.93))
                                     .lineLimit(1)
                                     .padding(.horizontal, 12)
                                     .padding(.vertical, 8)
                                     .background(
                                         RoundedRectangle(cornerRadius: 8)
-                                            .fill(isSelected ? Color.cameraAccent : Color(white: 0.11))
+                                            .fill(isSelected ? Color.white : Color(white: 0.11))
                                     )
                                     .overlay(
                                         RoundedRectangle(cornerRadius: 8)
-                                            .stroke(isSelected ? Color.cameraAccent : Color(white: 0.2), lineWidth: 1)
+                                            .stroke(isSelected ? Color.white : Color(white: 0.2), lineWidth: 1)
                                     )
+                                    .frame(minHeight: cameraHitSize)
+                                    .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
                             .id(look.id)
@@ -1065,7 +1712,7 @@ private struct StockTray: View {
             HStack(spacing: 4) {
                 Text(tr(Looks.categoryLabel(selected)))
                     .font(.caption2.weight(.semibold))
-                    .foregroundStyle(Color.cameraAccent)
+                    .foregroundStyle(Color.white.opacity(0.6))
                     .lineLimit(1)
                 if let note = selected.note {
                     Text("· " + tr(note))
@@ -1075,368 +1722,55 @@ private struct StockTray: View {
                         .truncationMode(.tail)
                 }
             }
+
+            if mono == true {
+                FilterRow(selected: filter, onSelect: onFilter)
+            } else {
+                ValueSlider(tr("Warmth"), value: warmth, range: -100...100, defaultValue: 0,
+                            accessory: AnyView(warmthReset), resetText: Self.resetText, valueAccessible: false, height: cameraHitSize,
+                            onChange: onWarmth)
+            }
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 10)
+        .padding(.vertical, 8)
         .background(Color(red: 0.07, green: 0.07, blue: 0.08).opacity(0.92))
         .overlay(alignment: .top) { Rectangle().fill(Color(white: 0.2)).frame(height: 1) }
         .onChange(of: looks.map(\.id)) { _, _ in activeCategory = nil }
+    }
+
+    private var warmthReset: some View {
+        Button { onWarmth(0) } label: {
+            Image(systemName: "arrow.counterclockwise").font(.caption.weight(.semibold))
+                .frame(width: cameraHitSize, height: cameraHitSize)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(warmth == 0)
+        .opacity(warmth == 0 ? 0.3 : 1)
+        .accessibilityLabel(Self.resetText.label(tr("Warmth"), "\(Int(warmth.rounded()))"))
+    }
+
+    /** What VoiceOver says of a slider's reset, in the language in force (the engine's sliders speak English by default). */
+    private static var resetText: SliderResetText {
+        SliderResetText(actionName: tr("Reset"), hint: { tr("Resets %s", $0) }, label: { tr("Reset %s, now %s", $0, $1) })
     }
 
     private func categoryChip(label: String, isSelected: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(label)
                 .font(.caption2.weight(isSelected ? .semibold : .regular))
-                .foregroundStyle(isSelected ? Color(red: 0.1, green: 0.07, blue: 0.02) : Color(white: 0.82))
+                .foregroundStyle(isSelected ? Color.black : Color(white: 0.82))
                 .padding(.horizontal, 9)
-                .padding(.vertical, 4)
+                .padding(.vertical, 6)
                 .background(
                     RoundedRectangle(cornerRadius: 6)
-                        .fill(isSelected ? Color.cameraAccent : Color(white: 0.16))
+                        .fill(isSelected ? Color.white : Color(white: 0.16))
                 )
+                .frame(minWidth: cameraHitSize, minHeight: cameraHitSize)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
-    }
-}
-
-private struct SettingsSheet: View {
-    @ObservedObject var vm: CameraViewModel
-    @State private var confirmReset = false
-    /** Cameras without RAW asks before it turns on (what their photos lose). */
-    @State private var confirmNonRaw = false
-    @State private var sharedFile: SharedFile?
-    @State private var preparingShare = false
-
-    /** A switch with a one-line hint; same rows and wording as Android's Settings. */
-    private func row(_ title: String, _ hint: String?, _ isOn: Binding<Bool>) -> some View {
-        Toggle(isOn: isOn) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(tr(title))
-                if let hint { Text(tr(hint)).font(.caption).foregroundStyle(.secondary) }
-            }
-        }
-    }
-
-    private func slider(_ title: String, value: Double, range: ClosedRange<Double>, set: @escaping (Double) -> Void) -> some View {
-        HStack {
-            Text(tr(title))
-            Slider(value: Binding(get: { value }, set: { set($0.rounded()) }), in: range, step: 1)
-            Text("\(Int(value))").foregroundStyle(Color.cameraAccent).monospacedDigit().frame(width: 36, alignment: .trailing)
-        }
-    }
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                Section(tr("Language")) {
-                    Picker(tr("Interface language"), selection: Binding(get: { vm.settings.language }, set: vm.setLanguage)) {
-                        ForEach(AppLanguage.allCases, id: \.self) { Text($0.label).tag($0) }
-                    }
-                }
-                Section(tr("Photo")) {
-                    row("Save as HEIC", vm.settings.saveHeic ? "About half a JPEG's size, 8-bit" : "JPEG (jpegli, 16-bit, 4:4:4)",
-                        Binding(get: { vm.settings.saveHeic }, set: vm.setSaveHeic))
-                    slider(vm.settings.saveHeic ? "HEIC quality" : "JPEG quality", value: Double(vm.settings.jpegQuality),
-                           range: Double(CameraSettings.minQuality)...100) {
-                        vm.setJpegQuality(Int($0))
-                    }
-                    slider("Look strength", value: Double(vm.settings.strength), range: 0...100) { vm.setStrength(Float($0)) }
-                    row("Smaller photos", tr("%s px long side; off saves full size", CameraSettings.smallLongSide),
-                        Binding(get: { vm.settings.smallExport }, set: vm.setSmallExport))
-                    row("Cameras without RAW",
-                        vm.settings.nonRawLenses ? "Shown; photos from them are lower quality" : "Hidden; only cameras with RAW are listed",
-                        Binding(get: { vm.settings.nonRawLenses }, set: { on in
-                            if on { confirmNonRaw = true } else { vm.setNonRawLenses(false) }
-                        }))
-                    row("Keep raw (DNG)",
-                        vm.settings.rawWithJpeg
-                            ? "Saved to Photos › RawBoy Camera RAW (with JPEG)"
-                            : "RAW only, saved to Photos › RawBoy Camera RAW",
-                        Binding(get: { vm.settings.keepDng }, set: vm.setKeepDng))
-                    if vm.settings.keepDng {
-                        row("Also save JPEG", "Save a developed JPEG alongside each DNG",
-                            Binding(get: { vm.settings.rawWithJpeg }, set: vm.setRawWithJpeg))
-                        Picker(tr("Embedded preview"), selection: Binding(get: { vm.settings.rawPreview }, set: vm.setRawPreview)) {
-                            Text(tr("3000 px (Q85)")).tag(RawPreview.p3000)
-                            Text(tr("12 MP (Q85)")).tag(RawPreview.mp12)
-                            Text(tr("Pure RAW (off)")).tag(RawPreview.none)
-                        }
-                    }
-                    Picker(tr("Raw format"), selection: Binding(get: { vm.settings.rawFormat }, set: vm.setRawFormat)) {
-                        Text(tr("ProRAW: cleaner in low light")).tag(RawFormat.proRaw)
-                        Text(tr("RAW: single exposure")).tag(RawFormat.bayer)
-                    }
-                    NavigationLink {
-                        FramesSettingsView(vm: vm)
-                    } label: {
-                        HStack {
-                            Text(tr("Frames"))
-                            Spacer()
-                            Text(tr(vm.settings.photoFrame.label)).foregroundStyle(.secondary)
-                        }
-                    }
-                }
-                Section(tr("Capture")) {
-                    Picker(tr("Zoom mode"), selection: Binding(get: { vm.settings.zoomMode }, set: vm.setZoomMode)) {
-                        Text(tr("Zoom: pinch across lenses")).tag(ZoomMode.zoom)
-                        Text(tr("Lens switch: discrete lenses")).tag(ZoomMode.lensSwitch)
-                    }
-                    // Where the law requires the click, iOS plays it anyway: shown on and locked.
-                    row("Shutter sound", vm.shutterSoundRequired ? "Required on this iPhone" : nil,
-                        Binding(get: { vm.settings.shutterSound || vm.shutterSoundRequired }, set: vm.setShutterSound))
-                        .disabled(vm.shutterSoundRequired)
-                    row("Instant capture", "Shoot again without waiting for the last photo",
-                        Binding(get: { vm.settings.instantCapture }, set: vm.setInstantCapture))
-                    row("Geotag", "GPS position in the JPEG and DNG", Binding(get: { vm.settings.geotag }, set: vm.setGeotag))
-                    row("Track subject after tap", "Focus follows what you tapped",
-                        Binding(get: { vm.settings.trackFocus }, set: vm.setTrackFocus))
-                    row("Grain", "Film grain on the viewfinder and photos",
-                        Binding(get: { vm.settings.grain }, set: vm.setGrain))
-                    row("Random light leak", "Adds a random film light leak to saved photos",
-                        Binding(get: { vm.settings.randomLightLeak }, set: vm.setRandomLightLeak))
-                    if vm.settings.randomLightLeak {
-                        Picker(tr("Frequency"), selection: Binding(get: { vm.settings.randomLightLeakRate }, set: vm.setRandomLightLeakRate)) {
-                            ForEach(CameraSettings.lightLeakRates, id: \.self) { rate in
-                                Text(rate == CameraSettings.lightLeakSequenceSize ? tr("Every shot")
-                                     : tr("%s of every %s shots", rate, CameraSettings.lightLeakSequenceSize)).tag(rate)
-                            }
-                        }
-                        row("Short-side sprockets", "Also on the short edges; off keeps them on the long edges",
-                            Binding(get: { vm.settings.shortSideSprockets }, set: vm.setShortSideSprockets))
-                    }
-                    row("QR codes", "Tap to open a link or copy the text or Wi-Fi password",
-                        Binding(get: { vm.settings.scanQr }, set: vm.setScanQr))
-                }
-                Section(tr("Video")) {
-                    Picker(tr("Frame rate"), selection: Binding(get: { vm.settings.videoFrameRate }, set: vm.setVideoFrameRate)) {
-                        ForEach(VideoFrameRate.allCases, id: \.self) { rate in
-                            Text(tr(rate.label)).tag(rate)
-                        }
-                    }
-                    Picker(tr("Video quality"), selection: Binding(get: { vm.settings.videoQuality }, set: vm.setVideoQuality)) {
-                        ForEach(VideoQuality.allCases, id: \.self) { q in
-                            Text("\(tr(q.label)) · \(q.bitrate / 1_000_000) " + tr("Mbit/s")).tag(q)
-                        }
-                    }
-                    row("Video stabilization", "The camera's own: crops the picture a little, only in video mode",
-                        Binding(get: { vm.settings.videoStabilization }, set: vm.setVideoStabilization))
-                    #if DEBUG
-                    Picker(tr("Capture tier (Debug)"), selection: Binding(get: { vm.settings.videoTierPreference }, set: vm.setVideoTierPreference)) {
-                        ForEach(VideoTierPreference.allCases, id: \.self) { pref in
-                            Text(tr(pref.label)).tag(pref)
-                        }
-                    }
-                    if !vm.activeVideoSummary.isEmpty {
-                        Text(tr("Active: %s", vm.activeVideoSummary))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    #endif
-                }
-                Section(tr("Viewfinder")) {
-                    row("Grid", nil, Binding(get: { vm.settings.showGrid }, set: vm.setShowGrid))
-                    row("Level", nil, Binding(get: { vm.settings.showLevel }, set: vm.setShowLevel))
-                    row("Histogram", nil, Binding(get: { vm.settings.showHistogram }, set: vm.setShowHistogram))
-                    row("Shutter speed and ISO", "What the next photo will be shot at",
-                        Binding(get: { vm.settings.showExposureInfo }, set: vm.setShowExposureInfo))
-                }
-                Section(tr("Opening the camera")) {
-                    row("Remember camera & settings", "Off: each start uses W, Yellow Portrait 400, default sliders",
-                        Binding(get: { vm.settings.rememberLast }, set: vm.setRememberLast))
-                }
-                Section {
-                    Button(tr("Reset settings to defaults"), role: .destructive) { confirmReset = true }
-                }
-                tuningSection
-                Section {
-                    ForEach(Edition.credits, id: \.self) { line in
-                        Text(tr(line)).font(.caption).foregroundStyle(.secondary)
-                    }
-                    NavigationLink(tr("Open-source licences")) { LicensesView() }
-                }
-            }
-            .navigationTitle(tr("Settings"))
-            .navigationBarTitleDisplayMode(.inline)
-            .sheet(item: $sharedFile) { ActivityView(items: [$0.url]) }
-            .confirmationDialog(tr("Reset settings to defaults?"), isPresented: $confirmReset, titleVisibility: .visible) {
-                Button(tr("Reset"), role: .destructive) { vm.resetSettings() }
-                Button(tr("Cancel"), role: .cancel) {}
-            } message: {
-                Text(tr("Photo, capture, viewfinder and look settings return to their defaults. Learned camera calibration is kept."))
-            }
-            .alert(tr("Show cameras without RAW?"), isPresented: $confirmNonRaw) {
-                Button(tr("Show them")) { vm.setNonRawLenses(true) }
-                Button(tr("Cancel"), role: .cancel) {}
-            } message: {
-                Text(tr("Some cameras (often the ultra-wide or the selfie camera) give no RAW, only the phone's processed JPEG. "
-                    + "RawBoy develops that JPEG instead: lower quality than RAW, with less room in highlights and shadows, "
-                    + "and the phone's noise reduction and sharpening already baked in. No DNG is kept for them."))
-            }
-        }
-        .presentationDetents([.medium, .large])
-    }
-}
-
-extension SettingsSheet {
-    /**
-     * Collect tuning data (TuningData): copies and numbers from the next shots plus a device report, zipped for the
-     * share sheet, so someone with an iPhone nobody here has (TestFlight) can send what tuning the camera to it needs.
-     */
-    @ViewBuilder var tuningSection: some View {
-        Section {
-            if vm.tuning.remaining > 0 {
-                Text(tr("Collecting tuning data: %s more shots.", vm.tuning.remaining))
-                Button(tr("Stop collecting")) { vm.stopTuning() }
-            } else {
-                Button(tr("Collect tuning data")) { vm.startTuning() }
-            }
-            if vm.tuning.shots > 0 {
-                Button {
-                    preparingShare = true
-                    Task {
-                        let url = await vm.makeTuningBundle()
-                        preparingShare = false
-                        if let url { sharedFile = SharedFile(url: url) }
-                    }
-                } label: {
-                    HStack {
-                        Text(tr("Share tuning data (%s)", vm.tuning.shots))
-                        if preparingShare { Spacer(); ProgressView() }
-                    }
-                }
-                .disabled(preparingShare)
-                Button(tr("Delete tuning data"), role: .destructive) { vm.clearTuning() }
-            }
-        } header: {
-            Text(tr("Tuning"))
-        } footer: {
-            Text(tr("This iPhone: %s. Collect tuning data keeps a small copy of the viewfinder and of "
-                    + "the photo for the next %s shots, with the camera's log and timings. Take a few "
-                    + "ordinary scenes on each lens, two with a finger over the lens and two of a plain, evenly lit wall. "
-                    + "Share tuning data sends them with a report on the phone's cameras as one file; it goes only where you send it.",
-                    DeviceReport.modelIdentifier, TuningData.shotCount))
-        }
-    }
-}
-
-/** A file handed to the share sheet. */
-private struct SharedFile: Identifiable {
-    let id = UUID()
-    let url: URL
-}
-
-/** The system share sheet. */
-private struct ActivityView: UIViewControllerRepresentable {
-    let items: [Any]
-
-    func makeUIViewController(context: Context) -> UIActivityViewController {
-        UIActivityViewController(activityItems: items, applicationActivities: nil)
-    }
-
-    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
-}
-
-private struct FramesSettingsView: View {
-    @ObservedObject var vm: CameraViewModel
-
-    var body: some View {
-        Form {
-            Section {
-                Picker(tr("Frame"), selection: Binding(get: { vm.settings.photoFrame }, set: vm.setPhotoFrame)) {
-                    ForEach(PhotoFrame.allCases, id: \.self) { frame in
-                        Text(tr(frame.label)).tag(frame)
-                    }
-                }
-                .pickerStyle(.inline)
-            } footer: {
-                switch vm.settings.photoFrame {
-                case .none:
-                    Text(tr("Choose either a film frame or a date stamp."))
-                case .dateStamp:
-                    Text(tr("Imprints today's date in the bottom-right corner."))
-                case .pentax645:
-                    Text(tr("Adds a black film rebate with today's frame #, mode (FILM / LOOK / BW), shutter speed, aperture, EV, metering, and focal length."))
-                case .contax645:
-                    Text(tr("Adds a black film rebate with shoot info along the top edge and the frame number below."))
-                }
-            }
-            if vm.settings.photoFrame == .dateStamp {
-                Section {
-                    Picker(tr("Style"), selection: Binding(get: { vm.settings.dateStampStyle }, set: vm.setDateStampStyle)) {
-                        ForEach(DateStampStyle.allCases, id: \.self) { style in
-                            Text(tr(style.label)).tag(style)
-                        }
-                    }
-                    Picker(tr("Date format"), selection: Binding(
-                        get: { vm.settings.dateStampFormat == .mmmYy ? .dmy : vm.settings.dateStampFormat },
-                        set: vm.setDateStampFormat
-                    )) {
-                        ForEach([DateStampFormat.dmy, .ymd, .mdy], id: \.self) { fmt in
-                            Text(tr(fmt.label)).tag(fmt)
-                        }
-                    }
-                }
-            }
-            if vm.settings.photoFrame == .pentax645 || vm.settings.photoFrame == .contax645 {
-                Section {
-                    Picker(tr("Colour"), selection: Binding(get: { vm.settings.frameColor }, set: vm.setFrameColor)) {
-                        ForEach(FilmFrameColor.allCases, id: \.self) { color in
-                            Text(tr(color.label)).tag(color)
-                        }
-                    }
-                    Toggle(isOn: Binding(get: { vm.settings.frameColorAuto }, set: vm.setFrameColorAuto)) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(tr("Auto colour"))
-                            Text(tr("Colour each photo's imprint from its main colour; Colour above is the fallback")).font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                    if vm.settings.frameColorAuto {
-                        Picker(tr("Auto colour is"), selection: Binding(get: { vm.settings.frameColorMatch }, set: vm.setFrameColorMatch)) {
-                            Text(tr("Complementary")).tag(false)
-                            Text(tr("Matching")).tag(true)
-                        }
-                        .pickerStyle(.segmented)
-                    }
-                    Toggle(isOn: Binding(get: { vm.settings.pentax645Flip }, set: vm.setPentax645Flip)) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(tr("Flip info upside down"))
-                            Text(tr("Rotate shoot info 180° like on real film")).font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                    .tint(Color.cameraAccent)
-                    if vm.settings.pentax645Fields.contains(.date) {
-                        Picker(tr("Date format"), selection: Binding(get: { vm.settings.dateStampFormat }, set: vm.setDateStampFormat)) {
-                            ForEach(DateStampFormat.allCases, id: \.self) { fmt in
-                                Text(tr(fmt.label)).tag(fmt)
-                            }
-                        }
-                    }
-                    if vm.settings.pentax645Fields.contains(.time) {
-                        Picker(tr("Time format"), selection: Binding(get: { vm.settings.timeStampFormat }, set: vm.setTimeStampFormat)) {
-                            ForEach(TimeStampFormat.allCases, id: \.self) { fmt in
-                                Text(tr(fmt.label)).tag(fmt)
-                            }
-                        }
-                    }
-                }
-                Section(tr("Shoot info (drag to reorder)")) {
-                    ForEach(vm.settings.pentax645Order, id: \.self) { field in
-                        Toggle(tr(field.label), isOn: Binding(
-                            get: { vm.settings.pentax645Fields.contains(field) },
-                            set: { vm.setPentax645Field(field, $0) }
-                        ))
-                        .tint(Color.cameraAccent)
-                    }
-                    .onMove { source, destination in
-                        vm.movePentax645Fields(fromOffsets: source, toOffset: destination)
-                    }
-                }
-                .environment(\.editMode, .constant(.active))
-            }
-        }
-        .navigationTitle(tr("Frames"))
-        .navigationBarTitleDisplayMode(.inline)
     }
 }
 
@@ -1446,145 +1780,17 @@ private struct FramesSettingsView: View {
  */
 private struct HardwareShutter: ViewModifier {
     let enabled: Bool
+    let down: () -> Void
     let action: () -> Void
 
     func body(content: Content) -> some View {
         if #available(iOS 18.0, *) {
             content.onCameraCaptureEvent(isEnabled: enabled) { event in
+                if event.phase == .began { down() }
                 if event.phase == .ended { action() }
             }
         } else {
             content
-        }
-    }
-}
-
-/** What the landscape slider changes: Exposure or Warmth (Filter in B&W mode). */
-private enum Adjust { case exposure, warmth }
-
-/** A round picker chip: the setting's letter with its value under it; filled while its setting is on the slider. */
-private struct AdjustChip: View {
-    let letter: String
-    let name: String
-    let value: String
-    let selected: Bool
-    let onSelect: () -> Void
-    let onReset: () -> Void
-
-    var body: some View {
-        VStack(spacing: 0) {
-            Text(letter).font(.subheadline.bold())
-            Text(value).font(.caption2).lineLimit(1).minimumScaleFactor(0.7).opacity(0.8)
-        }
-        .foregroundStyle(selected ? Color.black : .white)
-        .frame(width: 48, height: 48)
-        .background(Circle().fill(selected ? Color.cameraAccent : Color(white: 0.16)))
-        .contentShape(Circle())
-        .onTapGesture(count: 2) {
-            onSelect()
-            onReset()
-        }
-        .onTapGesture(perform: onSelect)
-        // VoiceOver: the setting's name and value; a tap puts it on the slider, an action resets it (the double tap).
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(name)
-        .accessibilityValue(value)
-        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
-        .accessibilityAction { onSelect() }
-        .accessibilityAction(named: tr("Reset")) {
-            onSelect()
-            onReset()
-        }
-    }
-}
-
-/** B&W filters as a column beside the shutter (landscape's F): a dot of each filter's colour before its name. */
-private struct FilterColumn: View {
-    let selected: BwFilter
-    let onSelect: (BwFilter) -> Void
-
-    var body: some View {
-        VStack(spacing: 6) {
-            ForEach(BwFilter.allCases, id: \.self) { f in
-                let on = f == selected
-                Button { onSelect(f) } label: {
-                    HStack(spacing: 4) {
-                        if let c = FilterRow.dot(f) { Circle().fill(c).frame(width: 8, height: 8) }
-                        Text(tr(f.label)).font(.footnote)
-                        Spacer(minLength: 0)
-                    }
-                    .padding(.horizontal, 10)
-                    .frame(width: 92, height: 30)
-                    .foregroundStyle(on ? Color.black : Color.white)
-                    .background(Capsule().fill(on ? Color.white : Color(white: 0.16)))
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .frame(maxHeight: .infinity)
-    }
-}
-
-/**
- * A tall slider for the thumb: dragging moves the value by the distance dragged (it doesn't jump to where the finger
- * lands), a double tap resets it to `defaultValue`. A signed range fills from 0. Port of Android's `VerticalSlider`.
- */
-private struct VerticalSlider: View {
-    let label: String
-    let value: Float
-    let range: ClosedRange<Float>
-    let defaultValue: Float
-    let onChange: (Float) -> Void
-    @State private var dragFrom: Float?
-
-    private static let thumb: CGFloat = 24
-    private static let track: CGFloat = 6
-
-    var body: some View {
-        GeometryReader { geo in
-            let span = range.upperBound - range.lowerBound
-            let travel = max(geo.size.height - Self.thumb, 1)
-            let y = { (v: Float) -> CGFloat in Self.thumb / 2 + travel * CGFloat(1 - (v - range.lowerBound) / span) }
-            let at = y(min(max(value, range.lowerBound), range.upperBound))
-            let signed = range.lowerBound < 0 && range.upperBound > 0
-            let from = signed ? y(0) : y(range.lowerBound)
-            ZStack(alignment: .topLeading) {
-                Capsule().fill(Color(white: 0.33))
-                    .frame(width: Self.track, height: travel)
-                    .position(x: geo.size.width / 2, y: Self.thumb / 2 + travel / 2)
-                Rectangle().fill(Color.cameraAccent)
-                    .frame(width: Self.track, height: abs(from - at))
-                    .position(x: geo.size.width / 2, y: (from + at) / 2)
-                if signed {
-                    Rectangle().fill(Color.white.opacity(0.6))
-                        .frame(width: Self.track * 2, height: 2)
-                        .position(x: geo.size.width / 2, y: from)
-                }
-                Circle().fill(Color.cameraAccent)
-                    .frame(width: Self.thumb, height: Self.thumb)
-                    .position(x: geo.size.width / 2, y: at)
-            }
-            .contentShape(Rectangle())
-            .onTapGesture(count: 2) { onChange(defaultValue) }
-            .gesture(
-                DragGesture(minimumDistance: 2)
-                    .onChanged { g in
-                        let start = dragFrom ?? value
-                        if dragFrom == nil { dragFrom = start }
-                        let v = start - Float(g.translation.height / travel) * span
-                        onChange(min(max(v, range.lowerBound), range.upperBound).rounded())
-                    }
-                    .onEnded { _ in dragFrom = nil }
-            )
-        }
-        .frame(width: 48)
-        .accessibilityElement()
-        .accessibilityLabel(label)
-        .accessibilityValue("\(Int(value.rounded()))")
-        .accessibilityAction(named: tr("Reset")) { onChange(defaultValue) }
-        .accessibilityAdjustableAction { direction in
-            let step: Float = direction == .increment ? 5 : -5
-            onChange(min(max(value + step, range.lowerBound), range.upperBound))
         }
     }
 }
@@ -1644,41 +1850,56 @@ private final class InterfaceOrientation: ObservableObject {
 }
 
 /**
- * The camera screen's four parts in one layout, so the viewfinder's Metal view stays when the phone turns. Portrait:
- * the bar on top, then the viewfinder in the height the others leave, the controls and the shutter row under it.
- * Landscape: the bar a column at the left edge, the viewfinder, the controls a `controlsWidth` column and the shutter
- * column at the right edge, where the right thumb is. Port of Android's `CameraLayout`.
+ * The camera screen's parts in one layout, so the viewfinder's Metal view stays when the phone turns. Subviews: the
+ * picture, the bar, what lies over the viewfinder, the stock name, the shutter's buttons.
+ * Portrait: the bar on top, the viewfinder zone at full width right under it (narrower only where the height doesn't
+ * allow), the button rows at the bottom and the stock name in the space between. The picture fills the zone; a taller one
+ * (video) runs on under the buttons, which stay where they are.
+ * Landscape: the picture over the screen's whole height, a narrow column on the island's side and the shutter column on
+ * the other (`CameraGeometry`, design page 20).
  */
 private struct CameraLayout: Layout {
     let landscape: Bool
-    let controlsWidth: CGFloat
+    let mirrored: Bool
+    /** The viewfinder zone's upright width over height (portrait). */
+    let zoneAspect: CGFloat
+    /** The picture's upright width over height. */
+    let aspect: CGFloat
+    let safeArea: EdgeInsets
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         proposal.replacingUnspecifiedDimensions()
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        guard subviews.count == 4 else { return }
-        let bar = subviews[0], viewfinder = subviews[1], controls = subviews[2], shutter = subviews[3]
+        guard subviews.count == 5 else { return }
+        let picture = subviews[0], bar = subviews[1], overlay = subviews[2], name = subviews[3], shutter = subviews[4]
+        func place(_ view: LayoutSubview, _ r: CGRect) {
+            view.place(at: CGPoint(x: bounds.minX + r.minX, y: bounds.minY + r.minY),
+                       proposal: ProposedViewSize(width: r.width, height: r.height))
+        }
         let w = bounds.width, h = bounds.height
         if landscape {
-            let barW = bar.sizeThatFits(ProposedViewSize(width: nil, height: h)).width
-            let shutterW = shutter.sizeThatFits(ProposedViewSize(width: nil, height: h)).width
-            let cw = min(controlsWidth, w * 0.3)
-            let vw = max(w - barW - cw - shutterW, 0)
-            bar.place(at: CGPoint(x: bounds.minX, y: bounds.minY), proposal: ProposedViewSize(width: barW, height: h))
-            viewfinder.place(at: CGPoint(x: bounds.minX + barW, y: bounds.minY), proposal: ProposedViewSize(width: vw, height: h))
-            controls.place(at: CGPoint(x: bounds.maxX - shutterW - cw, y: bounds.minY), proposal: ProposedViewSize(width: cw, height: h))
-            shutter.place(at: CGPoint(x: bounds.maxX - shutterW, y: bounds.minY), proposal: ProposedViewSize(width: shutterW, height: h))
+            let g = CameraGeometry.landscape(size: bounds.size, aspect: aspect, mirrored: mirrored)
+            place(picture, g.picture)
+            place(bar, g.side)
+            place(overlay, g.overlay)
+            place(name, .zero)
+            place(shutter, g.shutter)
         } else {
             let barH = bar.sizeThatFits(ProposedViewSize(width: w, height: nil)).height
             let shutterH = shutter.sizeThatFits(ProposedViewSize(width: w, height: nil)).height
-            let controlsH = controls.sizeThatFits(ProposedViewSize(width: w, height: nil)).height
-            let vh = max(h - barH - shutterH - controlsH, 0)
-            bar.place(at: CGPoint(x: bounds.minX, y: bounds.minY), proposal: ProposedViewSize(width: w, height: barH))
-            viewfinder.place(at: CGPoint(x: bounds.minX, y: bounds.minY + barH), proposal: ProposedViewSize(width: w, height: vh))
-            controls.place(at: CGPoint(x: bounds.minX, y: bounds.minY + barH + vh), proposal: ProposedViewSize(width: w, height: controlsH))
-            shutter.place(at: CGPoint(x: bounds.minX, y: bounds.maxY - shutterH), proposal: ProposedViewSize(width: w, height: shutterH))
+            let nameH = name.sizeThatFits(ProposedViewSize(width: w, height: nil)).height
+            let vh = min(w / zoneAspect, max(h - barH - shutterH - nameH, 0))
+            let zone = CGRect(x: 0, y: barH, width: w, height: vh)
+            place(picture, aspect < zoneAspect - 0.01
+                ? CameraGeometry.tallPicture(size: bounds.size, barHeight: barH, aspect: aspect, safeTop: safeArea.top,
+                                             safeBottom: safeArea.bottom)
+                : zone)
+            place(bar, CGRect(x: 0, y: 0, width: w, height: barH))
+            place(overlay, zone)
+            place(name, CGRect(x: 0, y: barH + vh, width: w, height: max(h - barH - vh - shutterH, 0)))
+            place(shutter, CGRect(x: 0, y: h - shutterH, width: w, height: shutterH))
         }
     }
 }
@@ -1699,8 +1920,27 @@ private struct GridOverlay: View {
     }
 }
 
+/// The level overlay, observing the tilt alone: it changes up to 20 times a second, and the screen needn't redraw with it.
+private struct LevelLayer: View {
+    @ObservedObject var state: LevelState
+
+    var body: some View {
+        if let tilt = state.tilt { LevelOverlay(tilt: tilt) }
+    }
+}
+
+/// The histogram, observing the levels alone (about three updates a second).
+private struct HistogramLayer: View {
+    @ObservedObject var state: HistogramState
+
+    var body: some View {
+        // The widget's own background (with the readout in landscape) is behind it.
+        HistogramView(histogram: state.histogram, cornerRadius: 4, background: 0)
+    }
+}
+
 /// A horizon line through the middle of the viewfinder, turned against the phone's tilt (continuous degrees clockwise
-/// from upright portrait). Yellow within one degree of the nearest 90° upright, with a short fixed mark each side
+/// from upright portrait). Accent-coloured within one degree of the nearest 90° upright, with a short fixed mark each side
 /// along that axis to compare it with.
 private struct LevelOverlay: View {
     let tilt: Double
@@ -1708,7 +1948,8 @@ private struct LevelOverlay: View {
     @State private var level = false
 
     var body: some View {
-        let colour: Color = level ? Color(red: 1, green: 0.84, blue: 0.31) : .white.opacity(0.7)
+        // Yellow is the lock chips' alone: a straight phone lights the line in the app's accent.
+        let colour: Color = level ? .cameraAccent : .white.opacity(0.7)
         let nearest = (tilt / 90).rounded() * 90
         // The line is a view turned with rotationEffect (a Canvas redraws without interpolating), so the spring can animate it.
         GeometryReader { geo in
@@ -1737,5 +1978,58 @@ private struct LevelOverlay: View {
             level = abs(t - nearest) <= (level ? 1.5 : 1)
         }
         .allowsHitTesting(false)
+    }
+}
+
+/** A lock in force (AF, AE): a yellow pill at the viewfinder's top centre, as in Apple's Camera; a tap releases it. */
+private struct LockPill: View {
+    let text: String
+    let action: () -> Void
+
+    init(_ text: String, action: @escaping () -> Void) {
+        self.text = text
+        self.action = action
+    }
+
+    var body: some View {
+        Button(action: action) {
+            // One line always: it shrinks before it wraps.
+            Text(text)
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.black)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .padding(.horizontal, 10)
+                .frame(height: 26)
+                .background(Capsule().fill(NoticeColors.lock))
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/**
+ * One of the two film names of a change, `progress` of the way through it: they slide past each other in `slide`'s
+ * direction (the way the finger went, or the way the pick lies in the list). With `slide` 0 (Reduce Motion, or the list
+ * itself changed) the old one fades out before the new one fades in, so they are never printed over each other.
+ */
+private struct NameMotion: ViewModifier, Animatable {
+    var progress: CGFloat
+    let incoming: Bool
+    let slide: Int
+
+    var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    func body(content: Content) -> some View {
+        let shift = CGFloat(slide) * (incoming ? 1 - progress : -progress)
+        let opacity = slide != 0 ? (incoming ? progress : 1 - progress)
+            : max(0, incoming ? 2 * progress - 1 : 1 - 2 * progress)
+        content
+            .visualEffect { view, proxy in view.offset(x: proxy.size.width * shift) }
+            .opacity(Double(opacity))
     }
 }

@@ -23,7 +23,7 @@ struct AutoDesktopRoot: View {
                            pickPreset: { ids in presetPick = PresetPick(ids: ids) })
             }
         }
-        .toast($vm.message)
+        .notices($vm.notices)
         .onChange(of: vm.clearRequest) { _, _ in confirmingClear = true }
         .onChange(of: vm.removeSelectionRequest) { _, _ in
             if !vm.selection.isEmpty { confirmingRemoveSelection = true }

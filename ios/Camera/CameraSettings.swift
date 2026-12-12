@@ -138,8 +138,10 @@ struct CameraSettings: Equatable {
     var showHistogram = false
     /** A 3 x 3 grid over the viewfinder (rule of thirds). Off by default. */
     var showGrid = false
-    /** Shows the next photo's shutter speed and ISO over the viewfinder (off by default). */
-    var showExposureInfo = false
+    /** The phone doesn't lock by itself while the camera is on screen (on by default, as camera apps do). */
+    var keepScreenOn = true
+    /** While charging the camera doesn't dim or sleep (unless the phone gets warm). */
+    var noSavingOnCharger = true
     /** A level line over the viewfinder that turns yellow when the phone is straight. Off by default. */
     var showLevel = false
     /** Save where each photo was taken (GPS tags in the JPEG and DNG). Location access is asked for when turned on. */
@@ -188,6 +190,8 @@ struct CameraSettings: Equatable {
     }
     /** Look for QR codes in the viewfinder and offer to open them, as the system camera does. */
     var scanQr = true
+    /** Warn when the phone thinks the lens is smudged (iOS 26's lens smudge detection; no effect before it). */
+    var lensSmudgeWarning = true
     /** The shutter never waits for the previous photo: responsive capture where the iPhone supports it. */
     var instantCapture = true
     /** Film grain on the viewfinder and the saved photos; off = a clean picture (no look's grain, Film's included). */
@@ -343,7 +347,8 @@ enum CameraSettingsStore {
         s.rememberLast = d.bool(forKey: "camera.rememberLast")
         s.showHistogram = d.object(forKey: "camera.showHistogram") as? Bool ?? def.showHistogram
         s.showGrid = d.object(forKey: "camera.showGrid") as? Bool ?? def.showGrid
-        s.showExposureInfo = d.object(forKey: "camera.showExposureInfo") as? Bool ?? def.showExposureInfo
+        s.keepScreenOn = d.object(forKey: "camera.keepScreenOn") as? Bool ?? def.keepScreenOn
+        s.noSavingOnCharger = d.object(forKey: "camera.noSavingOnCharger") as? Bool ?? def.noSavingOnCharger
         s.showLevel = d.object(forKey: "camera.showLevel") as? Bool ?? def.showLevel
         s.geotag = d.object(forKey: "camera.geotag") as? Bool ?? def.geotag
         s.photoFrame = d.string(forKey: "camera.photoFrame").flatMap(PhotoFrame.init(rawValue:))
@@ -362,6 +367,7 @@ enum CameraSettingsStore {
         s.frameColorMatch = d.object(forKey: "camera.frameColorMatch") as? Bool ?? def.frameColorMatch
         s.shutterSound = d.object(forKey: "camera.shutterSound") as? Bool ?? def.shutterSound
         s.scanQr = d.object(forKey: "camera.scanQr") as? Bool ?? def.scanQr
+        s.lensSmudgeWarning = d.object(forKey: "camera.lensSmudgeWarning") as? Bool ?? def.lensSmudgeWarning
         s.instantCapture = d.object(forKey: "camera.instantCapture") as? Bool ?? def.instantCapture
         s.videoQuality = d.string(forKey: "camera.videoQuality").flatMap(VideoQuality.init(rawValue:)) ?? def.videoQuality
         if let fps = d.object(forKey: "camera.videoFrameRate") as? Int, let rate = VideoFrameRate(rawValue: fps) {
@@ -430,7 +436,8 @@ enum CameraSettingsStore {
         d.set(s.rememberLast, forKey: "camera.rememberLast")
         d.set(s.showHistogram, forKey: "camera.showHistogram")
         d.set(s.showGrid, forKey: "camera.showGrid")
-        d.set(s.showExposureInfo, forKey: "camera.showExposureInfo")
+        d.set(s.keepScreenOn, forKey: "camera.keepScreenOn")
+        d.set(s.noSavingOnCharger, forKey: "camera.noSavingOnCharger")
         d.set(s.showLevel, forKey: "camera.showLevel")
         d.set(s.geotag, forKey: "camera.geotag")
         d.set(s.photoFrame.rawValue, forKey: "camera.photoFrame")
@@ -447,6 +454,7 @@ enum CameraSettingsStore {
         d.set(s.frameColorMatch, forKey: "camera.frameColorMatch")
         d.set(s.shutterSound, forKey: "camera.shutterSound")
         d.set(s.scanQr, forKey: "camera.scanQr")
+        d.set(s.lensSmudgeWarning, forKey: "camera.lensSmudgeWarning")
         d.set(s.instantCapture, forKey: "camera.instantCapture")
         d.set(s.videoQuality.rawValue, forKey: "camera.videoQuality")
         d.set(s.videoFrameRate.rawValue, forKey: "camera.videoFrameRate")

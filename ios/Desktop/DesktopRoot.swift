@@ -15,7 +15,7 @@ struct DesktopRoot: View {
             case .pro:
                 EditorScreen(vm: model.vm, session: model.vm.session, openFromPhotos: nil, openFromFiles: { model.openPanel() },
                              commands: model.commands)
-                    .toast(Binding(get: { model.vm.message }, set: { model.vm.message = $0 }))
+                    .notices(Binding(get: { model.vm.notices }, set: { model.vm.notices = $0 }))
             case .auto:
                 AutoDesktopRoot(model: model, vm: model.auto)
             case .browse:

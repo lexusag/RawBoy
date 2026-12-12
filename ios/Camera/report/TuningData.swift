@@ -112,7 +112,7 @@ enum TuningData {
         let x = (img.width - w) / 2
         let y = (img.height - h) / 2
         var pixels = [UInt16](repeating: 0, count: w * h * 3)
-        pixels.withUnsafeMutableBufferPointer { img.copyTile(x: x, y: y, w: w, h: h, out: $0.baseAddress!) }
+        pixels.withUnsafeMutableBufferPointer { _ = img.copyTile(x: x, y: y, w: w, h: h, out: $0.baseAddress!) }
         writeCopy("\(n)-crop", width: w, height: h, fullWidth: img.width, fullHeight: img.height, pixels: pixels,
                   note: "x \(x) y \(y) clip \(img.clipLevel) iso \(img.iso) make \(img.make)")
     }

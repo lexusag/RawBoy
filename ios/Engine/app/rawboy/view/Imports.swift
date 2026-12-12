@@ -34,6 +34,24 @@ public enum Imports {
         try? FileManager.default.removeItem(at: dir)
     }
 
+    /**
+     * Deletes every imported copy the app doesn't hold: at launch nothing is open (the photo and the batch aren't kept
+     * across launches), so what the last run left behind (the system ended it, or `open` was refused) is only disk use,
+     * and iCloud backs the folder up. Call it before anything is copied in (the App's init, ahead of `onOpenURL` and
+     * the launch files); [keeping] are copies to leave alone anyway. The list is read at once, the deleting happens in
+     * the background, so a copy made meanwhile is never in it.
+     */
+    public static func purgeStale(keeping: [URL] = []) {
+        let root = folder
+        let kept = Set(keeping.map { $0.deletingLastPathComponent().standardizedFileURL })
+        let stale = ((try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? [])
+            .filter { !kept.contains($0.standardizedFileURL) }
+        guard !stale.isEmpty else { return }
+        DispatchQueue.global(qos: .utility).async {
+            for url in stale { try? FileManager.default.removeItem(at: url) }
+        }
+    }
+
     public static func displayName(_ url: URL) -> String { url.lastPathComponent }
 
     /**

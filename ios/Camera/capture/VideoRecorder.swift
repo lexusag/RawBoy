@@ -43,6 +43,10 @@ final class VideoRecorder: @unchecked Sendable {
     private var framesWritten = 0
     private var notReady = 0
     private var outOfOrder = 0
+    /** Microphone buffers not written: before the first video frame (or older than it), and while the audio input was busy. */
+    private var audioEarly = 0
+    private var audioBusy = 0
+    private var audioWritten = 0
     private var stopped = false
     private var failureValue: String?
 
@@ -51,24 +55,11 @@ final class VideoRecorder: @unchecked Sendable {
     /** Set once the writer failed (disk full, encoder error): the recording should be stopped and what exists kept. */
     var failure: String? { lock.withLock { failureValue } }
 
-    /**
-     * [degrees] is the phone's rotation (clockwise from portrait) when recording starts: frames are rotated upright on
-     * the GPU into portrait 1080 x 1920 or landscape 1920 x 1080 so the file carries upright pixels with an identity
-     * transform. [bitrate] in bit/s (VideoQuality). [fps]: 24 or 30. [preferTenBit]: tries HEVC Main10 (`x420`) first.
-     * [audioSettings]: the microphone output's recommended writer settings, or nil for a silent video.
-     */
-    init(name: String, bitrate: Int, fps: Int = 30, degrees: Int, preferTenBit: Bool = true,
-         audioSettings: [String: Any]?) throws {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("RawBoyVideo", isDirectory: true)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        url = folder.appendingPathComponent(name + ".mp4")
-        try? FileManager.default.removeItem(at: url)
-        self.name = name
-        self.fps = fps
-        let turns = CameraOrientation.videoTurns(deviceDegrees: degrees)
-        let (width, height) = CameraOrientation.videoSize(turns: turns, long: Self.size.long, short: Self.size.short)
-        writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
+    private static let tenBitLabel = "HEVC 10-bit"
 
+    /** The writer settings and codec a recording gets: HEVC Main10 where `writer` takes it, else 8-bit HEVC, else H.264. */
+    private static func encoder(writer: AVAssetWriter, bitrate: Int, fps: Int, width: Int, height: Int,
+                                preferTenBit: Bool) -> (settings: [String: Any], label: String) {
         func settings(_ codec: AVVideoCodecType, tenBit: Bool) -> [String: Any] {
             var compression: [String: Any] = [
                 AVVideoAverageBitRateKey: bitrate,
@@ -99,21 +90,44 @@ final class VideoRecorder: @unchecked Sendable {
         let hevc10 = settings(.hevc, tenBit: true)
         let hevc8 = settings(.hevc, tenBit: false)
         let h264 = settings(.h264, tenBit: false)
-        let chosen: [String: Any]
-        if preferTenBit, writer.canApply(outputSettings: hevc10, forMediaType: .video) {
-            chosen = hevc10
-            isTenBit = true
-            codecLabel = "HEVC 10-bit"
-        } else if writer.canApply(outputSettings: hevc8, forMediaType: .video) {
-            chosen = hevc8
-            isTenBit = false
-            codecLabel = "HEVC 8-bit"
-        } else {
-            chosen = h264
-            isTenBit = false
-            codecLabel = "H.264 8-bit"
-        }
+        if preferTenBit, writer.canApply(outputSettings: hevc10, forMediaType: .video) { return (hevc10, tenBitLabel) }
+        if writer.canApply(outputSettings: hevc8, forMediaType: .video) { return (hevc8, "HEVC 8-bit") }
+        return (h264, "H.264 8-bit")
+    }
 
+    /** The codec a recording made now would have, by the same question to a writer that records nothing (Settings). */
+    static let expectedCodecLabel: String = {
+        let url = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("codec-probe.mp4")
+        guard let writer = try? AVAssetWriter(outputURL: url, fileType: .mp4) else { return "HEVC" }
+        return encoder(writer: writer, bitrate: VideoQuality.optimal.bitrate, fps: 30, width: size.short,
+                       height: size.long, preferTenBit: true).label
+    }()
+
+    /**
+     * [degrees] is the phone's rotation (clockwise from portrait) when recording starts: frames are rotated upright on
+     * the GPU into portrait 1080 x 1920 or landscape 1920 x 1080 so the file carries upright pixels with an identity
+     * transform. [bitrate] in bit/s (VideoQuality). [fps]: 24 or 30. [preferTenBit]: tries HEVC Main10 (`x420`) first.
+     * [audioSettings]: the microphone output's recommended writer settings, or nil for a silent video.
+     */
+    init(name: String, bitrate: Int, fps: Int = 30, degrees: Int, preferTenBit: Bool = true,
+         audioSettings: [String: Any]?) throws {
+        // Not the temporary folder: the system may empty it, and a recording cut off by a crash is recovered from here.
+        let folder = UnsavedStore.recording
+        url = folder.appendingPathComponent(name + ".mp4")
+        try? FileManager.default.removeItem(at: url)
+        self.name = name
+        self.fps = fps
+        let turns = CameraOrientation.videoTurns(deviceDegrees: degrees)
+        let (width, height) = CameraOrientation.videoSize(turns: turns, long: Self.size.long, short: Self.size.short)
+        writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
+        // A movie fragment every 2 s: the index is written as the recording goes, not only at the end, so a file cut
+        // off by a crash, a kill or a dead battery still plays up to the last fragment.
+        writer.movieFragmentInterval = CMTime(seconds: 2, preferredTimescale: 600)
+
+        let (chosen, label) = Self.encoder(writer: writer, bitrate: bitrate, fps: fps, width: width, height: height,
+                                           preferTenBit: preferTenBit)
+        codecLabel = label
+        isTenBit = label == Self.tenBitLabel
         sink = VideoSink(width: width, height: height, turns: turns, tenBit: isTenBit)
         videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: chosen)
         videoInput.expectsMediaDataInRealTime = true
@@ -172,31 +186,45 @@ final class VideoRecorder: @unchecked Sendable {
         }
     }
 
-    /** A microphone buffer (audio queue). Dropped before the first video frame and while the writer is busy. */
+    /**
+     * A microphone buffer (audio queue). Dropped before the first video frame and while the writer is busy; both are
+     * counted and end up in the "recording ended" log line (a busy drop is an audible gap).
+     */
     func appendAudio(_ sample: CMSampleBuffer) {
         lock.lock()
         defer { lock.unlock() }
-        guard let audioInput, !stopped, sessionStarted, writer.status == .writing else { return }
-        guard CMSampleBufferGetPresentationTimeStamp(sample) >= firstTime else { return }
-        if audioInput.isReadyForMoreMediaData { audioInput.append(sample) }
+        guard let audioInput, !stopped, writer.status == .writing else { return }
+        guard sessionStarted, CMSampleBufferGetPresentationTimeStamp(sample) >= firstTime else { audioEarly += 1; return }
+        if audioInput.isReadyForMoreMediaData {
+            if audioInput.append(sample) { audioWritten += 1 }
+        } else {
+            audioBusy += 1
+        }
     }
 
     /**
      * Ends the file. Returns its URL, or nil when nothing was recorded (the file is deleted). A recording the writer
-     * lost part of through a failure is still finished, and kept when it has frames.
+     * lost part of through a failure is still finished, and kept when it plays.
      */
     func stop(gpuDropped: Int = 0, meanGpuMs: Double = 0) async -> URL? {
         let wrote: Bool = lock.withLock {
             stopped = true
             sink.onFrame = nil
             let gpuLine = String(format: "%.1f ms/frame, %d GPU dropped", meanGpuMs, gpuDropped)
-            Self.log.notice("recording ended (\(self.codecLabel, privacy: .public)): \(self.framesWritten) written, \(self.sink.framesSent) sent, \(self.sink.framesDropped) pool dropped, \(self.notReady) encoder busy, \(self.outOfOrder) out of order, GPU \(gpuLine, privacy: .public)")
+            Self.log.notice("recording ended (\(self.codecLabel, privacy: .public)): \(self.framesWritten) written, \(self.sink.framesSent) sent, \(self.sink.framesDropped) pool dropped, \(self.notReady) encoder busy, \(self.outOfOrder) out of order, audio \(self.audioWritten) written / \(self.audioBusy + self.audioEarly) dropped (\(self.audioBusy) input busy, \(self.audioEarly) before first frame), GPU \(gpuLine, privacy: .public)")
             return sessionStarted && framesWritten > 0
         }
         guard wrote else {
             writer.cancelWriting()
             try? FileManager.default.removeItem(at: url)
             return nil
+        }
+        // A writer that already failed (disk full, encoder error) raises an Objective-C exception on markAsFinished /
+        // finishWriting. The fragmented MP4 keeps what was written, so hand that file on instead of deleting it.
+        guard writer.status == .writing else {
+            Self.log.error("video writer \(self.writer.status.rawValue) before stop: \(self.writer.error?.localizedDescription ?? "unknown", privacy: .public)")
+            // No cancelWriting here: it deletes the output file.
+            return await playableOrDeleted()
         }
         lock.withLock {
             videoInput.markAsFinished()
@@ -205,6 +233,14 @@ final class VideoRecorder: @unchecked Sendable {
         await writer.finishWriting()
         if writer.status == .completed { return url }
         Self.log.error("video not finished: \(self.writer.error?.localizedDescription ?? "unknown", privacy: .public)")
+        // Finishing itself failed (often the disk filling up on the last fragment): the fragmented MP4 still plays up to
+        // its last fragment, so a playable file is handed on (Photos, or Retry) instead of being deleted.
+        return await playableOrDeleted()
+    }
+
+    /** The file of a writer that failed, when it plays; one that doesn't would never get into Photos, so it goes. */
+    private func playableOrDeleted() async -> URL? {
+        if await UnsavedStore.isPlayable(url) { return url }
         try? FileManager.default.removeItem(at: url)
         return nil
     }

@@ -1,0 +1,4 @@
+*.before-*.figcraft
+*-new.figcraft
+*.notifications-*.figcraft
+ref/

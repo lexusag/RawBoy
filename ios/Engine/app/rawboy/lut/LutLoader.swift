@@ -25,6 +25,15 @@ public enum LutLoader {
         return isPng ? try parseHald(id, data) : try parseCube(id, data)
     }
 
+    /**
+     * Largest .cube LUT_3D_SIZE accepted: 129 (the biggest size grading tools write) is ~26 MB of floats; 256 asked
+     * for ~200 MB before a single line was read.
+     */
+    static let maxCubeSize = 129
+
+    /** Widest HaldCLUT accepted: 4096 px (level 16, a 256^3 cube), the largest HaldCLUT supported. */
+    static let maxHaldWidth = 4096
+
     /** Adobe/Resolve .cube: LUT_3D_SIZE N, then N^3 "r g b" lines with red varying fastest. */
     static func parseCube(_ id: String, _ data: Data) throws -> LutData {
         guard let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) else {
@@ -48,7 +57,7 @@ public enum LutLoader {
                 count += 3
             } else if line.hasPrefix("LUT_3D_SIZE") {
                 guard let n = Int(line.dropFirst("LUT_3D_SIZE".count).trimmingCharacters(in: .whitespaces)),
-                      (2...256).contains(n) else { throw LutError(message: "Unsupported LUT size") }
+                      (2...maxCubeSize).contains(n) else { throw LutError(message: "Unsupported LUT size") }
                 size = n
                 values = [Float](repeating: 0, count: n * n * n * 3)
             } else if line.hasPrefix("LUT_1D_SIZE") {
@@ -70,6 +79,7 @@ public enum LutLoader {
               let image = CGImageSourceCreateImageAtIndex(source, 0, nil)
         else { throw LutError(message: "Cannot decode HaldCLUT") }
         let w = image.width
+        guard w <= maxHaldWidth else { throw LutError(message: "HaldCLUT too large (\(w)x\(image.height))") }
         let level = Int(cbrt(Double(w)).rounded())
         if image.height != w || level * level * level != w {
             throw LutError(message: "Not a HaldCLUT image (\(w)x\(image.height))")

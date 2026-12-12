@@ -46,6 +46,32 @@ public final class ThumbnailRenderer: @unchecked Sendable {
         return try Self.cgImage(rgba, w, h)
     }
 
+    /**
+     * A [w]x[h] sRGB CGImage whose 8-bit RGBA buffer (alpha ignored, preset to 255) [fill] writes in place: the image
+     * takes the buffer over, so a full-size export holds it once (the array overload copies it, ~190 MB at 48 MP).
+     */
+    public static func cgImage(_ w: Int, _ h: Int,
+                               fill: (UnsafeMutableBufferPointer<UInt8>) throws -> Void) throws -> CGImage {
+        let count = w * h * 4
+        let raw = UnsafeMutableRawPointer.allocate(byteCount: max(count, 1), alignment: 16)
+        var owned = true
+        defer { if owned { raw.deallocate() } }
+        let bytes = raw.initializeMemory(as: UInt8.self, repeating: 255, count: count)
+        try fill(UnsafeMutableBufferPointer(start: bytes, count: count))
+        guard let provider = CGDataProvider(
+            dataInfo: nil, data: raw, size: count,
+            releaseData: { _, data, _ in UnsafeMutableRawPointer(mutating: data).deallocate() })
+        else { throw MetalError(message: "cannot make a \(w)x\(h) image") }
+        owned = false  // the provider frees it now
+        guard let image = CGImage(
+            width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!,
+            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
+            provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+        else { throw MetalError(message: "cannot make a \(w)x\(h) image") }
+        return image
+    }
+
     /** 8-bit RGBA (alpha ignored) as an sRGB CGImage. */
     public static func cgImage(_ rgba: [UInt8], _ w: Int, _ h: Int) throws -> CGImage {
         guard let provider = CGDataProvider(data: Data(rgba) as CFData),

@@ -1,4 +1,5 @@
 import AVFoundation
+import Combine
 import CoreImage
 import CoreMotion
 import Foundation
@@ -6,9 +7,112 @@ import ImageIO
 import os
 import Photos
 import RawBoyEngine
+import SwiftUI
 import UIKit
 
 enum CameraStatus { case needsPermission, opening, ready, failed }
+
+/**
+ * The horizon level's tilt, in an object of its own: it changes up to 20 times a second, and published on the view
+ * model it redrew the whole camera screen each time. Only the level overlay observes it.
+ */
+@MainActor
+final class LevelState: ObservableObject {
+    /** Clockwise degrees from upright portrait (continuous, unwrapped across 360°); nil while the level is off or the phone lies flat. */
+    @Published fileprivate(set) var tilt: Double?
+}
+
+/** RGB levels of the live develop, in an object of its own for the same reason as `LevelState`: ~3 updates a second. */
+@MainActor
+final class HistogramState: ObservableObject {
+    @Published fileprivate(set) var histogram: Histogram?
+}
+
+/**
+ * What CoreMotion's samples feed: the hold orientation (`DeviceOrientationTracker`) and the level's smoothed tilt. The
+ * samples arrive on CoreMotion's own queue (15-20 a second must not wake the main thread), so this state sits behind a
+ * lock; the main thread reads the orientation when a photo or video starts, and is told only when the tilt shown changes.
+ */
+private final class MotionFeed: @unchecked Sendable {
+    /** What the level shows next: nothing new, no tilt (flat or off), or this angle. */
+    enum TiltChange: Equatable, Sendable { case none, clear, set(Double) }
+
+    private let lock = NSLock()
+    private var tracker = DeviceOrientationTracker()
+    private var showLevel = false
+    private var smooth: (x: Double, y: Double)?
+    private var last: Double = 0
+    /** The tilt the screen shows now, to tell a change from a repeat. */
+    private var shown: Double?
+
+    /** Gravity when the phone last counted as moved. */
+    private var rest: (x: Double, y: Double, z: Double)?
+
+    /** True when the phone has turned since it last did (idle power saving). */
+    func moved(x: Double, y: Double, z: Double) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let from = rest else {
+            rest = (x, y, z)
+            return false
+        }
+        guard IdlePolicy.moved(from: from, to: (x, y, z)) else { return false }
+        rest = (x, y, z)
+        return true
+    }
+
+    func withTracker<T>(_ body: (inout DeviceOrientationTracker) -> T) -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return body(&tracker)
+    }
+
+    func setShowLevel(_ on: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        showLevel = on
+        if !on { smooth = nil }
+    }
+
+    /** The level goes blank (turned off, or CoreMotion stopped): the next sample starts the smoothing afresh. */
+    func clearTilt() {
+        lock.lock()
+        defer { lock.unlock() }
+        smooth = nil
+        shown = nil
+    }
+
+    /** A gravity sample (CoreMotion's device frame): updates the orientation and, with the level on, the tilt. */
+    func gravity(x: Double, y: Double, z: Double) -> TiltChange {
+        lock.lock()
+        defer { lock.unlock() }
+        tracker.update(ax: x, ay: y, az: z)
+        guard showLevel else { return .none }
+        // Gravity along the screen's axes: flat on a table (z dominates) there is no horizon to show.
+        if abs(z) > 0.9 {
+            smooth = nil
+            guard shown != nil else { return .none }
+            shown = nil
+            return .clear
+        }
+        // Portrait upright: gravity is -y. Turned clockwise, it moves to +x.
+        let r = atan2(x, -y)
+        // Low-pass the angle as a unit vector (no jump across 360), alpha 0.2 at 20 Hz (about a 0.2 s time constant).
+        let v = smooth.map { (x: $0.x + 0.2 * (sin(r) - $0.x), y: $0.y + 0.2 * (cos(r) - $0.y)) } ?? (x: sin(r), y: cos(r))
+        smooth = v
+        let degrees = atan2(v.x, v.y) * 180 / .pi
+        let nearest = (degrees / 90).rounded() * 90
+        // Deadband: a hair either side of straight reads as straight. Tenths of a degree: no redraw for noise.
+        let snapped = abs(degrees - nearest) < 0.4 ? nearest : degrees
+        var delta = (snapped - last).truncatingRemainder(dividingBy: 360)
+        if delta > 180 { delta -= 360 } else if delta <= -180 { delta += 360 }
+        let next = ((last + delta) * 10).rounded() / 10
+        last = next
+        guard shown != next else { return .none }
+        shown = next
+        return .set(next)
+    }
+}
 
 /**
  * RawBoy Camera: a viewfinder developed live with the auto develop and the chosen look, and a
@@ -38,8 +142,48 @@ final class CameraViewModel: ObservableObject {
     @Published private(set) var tuning = TuningData.state()
     /** The newest saved photo or video thumbnail, for the button next to the shutter. */
     @Published private(set) var lastShot: UIImage?
-    @Published var message: String?
-    /** The lens without RAW whose "lower quality" note was shown last (Settings › Cameras without RAW). */
+    /** The messages in the viewfinder's top stack (levels: `NoticeLevel`). */
+    @Published var notices: [Notice] = []
+    /** The newest message; setting one posts it as info, which goes by itself. */
+    var message: String? {
+        get { notices.message }
+        set { notices.message = newValue }
+    }
+
+    /**
+     * A yellow notice that stays while `about`'s state lasts (cleared by `clearNotice`) or until tapped away. It never
+     * replaces a red notice about the same state: that one is worse news and stays until dismissed (or until its owner
+     * clears it when the state is over).
+     */
+    func warn(_ text: String, about state: NoticeState) {
+        if notices.contains(where: { $0.key == state.rawValue && $0.level == .critical }) { return }
+        notices.post(Notice(text, level: .warning, icon: state.icon, key: state.rawValue))
+    }
+
+    /** A red notice with a haptic that stays until dismissed, with `action` when there is something to do. */
+    func fail(_ text: String, about state: NoticeState? = nil, action: NoticeAction? = nil) {
+        notices.post(Notice(text, level: .critical, icon: state?.icon, key: state?.rawValue, action: action))
+    }
+
+    /** `state` is over: its notice goes. */
+    func clearNotice(_ state: NoticeState) { notices.clear(key: state.rawValue) }
+
+    /**
+     * A recording could not start because of [limit] (heat, space, battery): red, with the limit's icon, under a key of
+     * its own per limit, so the limit's warnings don't replace it and it goes when a recording does start (or, for heat,
+     * when the phone cools down).
+     */
+    private func failRecordingStart(_ text: String, because limit: NoticeState) {
+        notices.post(Notice(text, level: .critical, icon: limit.icon, key: Self.refusalKey(limit)))
+    }
+
+    private static func refusalKey(_ limit: NoticeState) -> String { NoticeState.recordRefused.rawValue + "." + limit.rawValue }
+
+    /** A recording started after all: the refusals before it no longer hold. */
+    private func clearRecordingRefusals() {
+        for limit in [NoticeState.thermal, .storage, .battery] { notices.clear(key: Self.refusalKey(limit)) }
+    }
+    /** The lens without RAW whose "lower quality" note was shown last (Settings › Show cameras without RAW). */
     private var notedJpegLens: String?
     /** Press and hold: show the auto develop without the look. */
     @Published private(set) var compare = false
@@ -52,6 +196,36 @@ final class CameraViewModel: ObservableObject {
     /** Preset pills for `ZoomMode.zoom` (`0.5`, `1`, `2`, `5`...). */
     @Published private(set) var zoomPresets: [ZoomPolicy.Preset] = []
     private var hasOpenedCamera = false
+    /**
+     * The camera session is interrupted (a call, Siri, another app): see sessionInterrupted. The screen pauses the
+     * viewfinder meanwhile (`Viewfinder(paused:)`), so the GPU doesn't develop the frozen last frame four times a second.
+     */
+    @Published private(set) var interrupted = false {
+        // However the interruption ends (resumed, restarted, left the app), its warning goes with it.
+        didSet { if !interrupted && oldValue { clearNotice(.interrupted) } }
+    }
+    /** Automatic restarts after a session runtime error in a row (sessionFailed), and when the last one began. */
+    private var sessionRestarts = 0
+    private var lastSessionRestart: TimeInterval = 0
+    private static let maxSessionRestarts = 2
+    /** A failure this long after the last restart counts as a new one: the cap is for a camera that fails at once, again and again. */
+    private static let sessionRestartWindow: TimeInterval = 30
+    /** Heat: how hot the phone is and what the camera does about it (ThermalPolicy). */
+    private let thermal = ThermalMonitor()
+    /** The thermometer next to the shutter: the phone is hot enough (serious or worse) for the camera to hold back. */
+    @Published private(set) var thermalHot = false
+    /** Critical or worse: the thermometer turns red, as its notice's bar (orange before). */
+    @Published private(set) var thermalCritical = false
+    #if DEBUG
+    /** Debug builds only: the heat level forced by Settings › Debug (see ThermalMonitor.fakeLevel); nil = real readings. */
+    @Published private(set) var fakeThermal: ThermalLevel? = ThermalMonitor.launchFakeLevel
+    func setFakeThermal(_ level: ThermalLevel?) {
+        fakeThermal = level
+        thermal.fakeLevel = level
+    }
+    #endif
+    /** The photo viewfinder leaves out grain, halation and bloom while the phone is hot (video keeps what it records). */
+    private var thermalLight = false
     private var frameGeneration = 0
     private var pendingSwitchZoom: Float?
     /** True while a lens switch is reconfiguring the session: the picture stays up but capture and mode changes wait. */
@@ -70,9 +244,25 @@ final class CameraViewModel: ObservableObject {
     @Published private(set) var activeVideoSummary = ""
     /** Elapsed recording time in whole seconds, nil when not recording. */
     @Published private(set) var recordingSeconds: Int?
-    /** Exposure and white balance lock (AE/WB LOCK), available in photo and video modes, separate from focus lock. */
-    @Published private(set) var exposureLocked = false
-    /** Live auto-develop exposure (EV) held while AE/WB lock is active so recomposing does not re-meter it. */
+    /** White balance lock (the lock by Warmth, WB LOCK at the top), photo and video modes, separate from the other locks. */
+    @Published private(set) var whiteBalanceLocked = false
+    /** The lens in use can't hold a locked white balance ([carryManualValues]). */
+    @Published private var whiteBalanceUnsupported = false
+    /** What the screen shows as locked. */
+    var whiteBalanceShownLocked: Bool { whiteBalanceLocked && !whiteBalanceUnsupported }
+    /** White balance set by hand on the WB scale (whiteBalanceLocked is then true too); nil = auto or WB LOCK. */
+    @Published private(set) var manualWhite: ManualWhite?
+    /** ISO and shutter speed set by hand (photo mode); nil = auto exposure (or AE LOCK). */
+    @Published private(set) var manualExposure: ManualExposure?
+    /** ISO and shutter set by hand, set aside where they can't apply (video, a lens without them, the flash). */
+    private var parkedExposure: ManualExposure?
+    /** A WB LOCK carried over a camera restart: the white (CIE xy) it held, locked again on the new camera. */
+    private var lockedWhite: [Double]?
+    /** The exposure-only lock (AE LOCK: the Exposure slider off 0, a long press); white balance stays automatic. */
+    @Published private(set) var aeLock = AeLock()
+    /** Either lock holds the exposure. */
+    private var exposureHeld: Bool { aeLock.isOn }
+    /** Live auto-develop exposure (EV) held while the exposure is locked so recomposing does not re-meter it. */
     private var lockedExposureEv: Float?
     /** Where the focus ring is being dragged (upright normalised, as shown), or nil; it focuses there on release. */
     @Published private(set) var dragPoint: CGPoint?
@@ -91,29 +281,71 @@ final class CameraViewModel: ObservableObject {
     @Published private(set) var recording = RawFormat.bayer
     /** Upright raw size of the current lens: the viewfinder's aspect ratio. */
     @Published private(set) var aspect: CGFloat = 3.0 / 4.0
-    /** RGB levels of the live develop (settings.showHistogram), nil when off or before the first one. */
-    @Published private(set) var histogram: Histogram?
-    /**
-     * Shutter speed and ISO the next photo would get (settings.showExposureInfo, photo mode), from the live metering
-     * and Exposure; nil when off or not known yet.
-     */
-    @Published private(set) var stillExposure: ExposureProgram.Exposure?
+    /** RGB levels of the live develop (settings.showHistogram): nil when off or before the first one. Observed by the histogram view alone. */
+    let histogramState = HistogramState()
     /**
      * How far the phone is turned clockwise from upright portrait (continuous degrees, unwrapped across 360°), for the
-     * level line; nil while the level is off or the phone lies flat.
+     * level line; nil while the level is off or the phone lies flat. Observed by the level overlay alone.
      */
-    @Published private(set) var tilt: Double?
+    let levelState = LevelState()
     private let motion = CMMotionManager()
-    private var tiltSmooth: (x: Double, y: Double)?
-    private var tiltLast: Double = 0
+    /** CoreMotion's samples arrive here, off the main thread (see MotionFeed). */
+    private let motionQueue: OperationQueue = {
+        let q = OperationQueue()
+        q.name = "RawBoy-motion"
+        q.maxConcurrentOperationCount = 1
+        q.qualityOfService = .utility
+        return q
+    }()
+    private let motionFeed = MotionFeed()
     /** The QR code in the viewfinder (settings.scanQr), or nil. */
     @Published private(set) var qrCode: QrPayload?
     private var qrTracker = QrTracker()
+    /** When the "the lens looks smudged" warning shows and goes (iOS 26's smudge detection, see CameraController). */
+    private var lensSmudge = LensSmudgePolicy()
 
     private var info: CameraController.Info?
     private var startTask: Task<Void, Never>?
+    /** A lens or mode switch waiting for the shots still being captured before it restarts the session (switchTo). */
+    private var switchTask: Task<Void, Never>?
+    /** The full-screen gallery is up (CameraScreen: galleryOpened / galleryClosed). */
+    private var galleryOpen = false
+    private var galleryOpenedAt: TimeInterval = 0
+
+    /** Idle power saving (IdlePolicy): the stage the screen shows. */
+    @Published private(set) var idleStage = IdleStage.awake
+    /** The Tripod switch: no stages until it is off or the camera is left. */
+    @Published private(set) var tripod = false
+    private var idle = IdlePolicy(now: 0)
+    private var idleTask: Task<Void, Never>?
+    private var batteryObserver: NSObjectProtocol?
+    private var wasCharging = false
+    private var cameraAsleep = false
+    /** The idle rules' "warm, saving power" warning is up: the next activity takes it away. */
+    private var idleHeatWarning = false
+    private var fingersDown = false
+    private var settingsOpen = false
+    private var panelOpen = false
+    private var wokenByButton = false
+    /** When the viewfinder last went back to its full rate (a recording waits a moment after it). */
+    private var fullRateSince: TimeInterval = 0
+    private var idleQr: QrPayload?
+    /** Waits out the gallery's first seconds, then stops the camera under it. */
+    private var gallerySuspendTask: Task<Void, Never>?
+    /** The camera is stopped because the gallery covers it: closing the gallery starts it again. */
+    private var suspendedForGallery = false
+    /**
+     * Long enough for the usual glance (shoot, tap the thumbnail, look, back) to keep the camera running with its locks
+     * and focus point; a longer visit stops it. Stopping drops AE/WB LOCK, a long-press AE LOCK and the focus point, and
+     * the camera takes a moment to come back.
+     */
+    private static let gallerySuspendDelayNs: UInt64 = 20_000_000_000
     private var recorder: VideoRecorder?
     private var recordingTask: Task<Void, Never>?
+    /** The record button's start waiting for the camera's full frame rate (see shutter). */
+    private var pendingVideoStart: Task<Void, Never>?
+    /** Recordings stopped whose file is still being finished (`VideoRecorder.stop`): a new one waits for them. */
+    private var finishingRecordings = 0
     private var audioGranted = false
     /** The microphone is in the capture session (video mode with access). */
     private var microphoneIn = false
@@ -131,6 +363,13 @@ final class CameraViewModel: ObservableObject {
         var captureEv: Float = 0
     }
     private var live: Live?
+    /** The held exposure's develop from before `dropLive`: the next frame takes its tone over. */
+    private var heldTone: DevelopParams?
+    /**
+     The last analysed scene's key from before `dropLive`, for a shot taken before the next frame is analysed: a ProRAW
+     through a manual exposure is matched to it, else it comes out darker. Never used to calibrate.
+     */
+    private var heldMatchKey: Float?
     /** Smoothed as-shot white balance and latest 512 px copy (for optional histogram) in video mode. */
     private var videoDefaults = DevelopParams()
     private var videoBase: PreviewImage?
@@ -142,45 +381,10 @@ final class CameraViewModel: ObservableObject {
     private let histogramRenderer = ThumbnailRenderer()
     private var histogramBusy = false
 
-    /** A captured raw waiting to be developed, with the controls as they were at the shutter. */
-    private struct Shot {
-        let dng: Data
-        let name: String
-        let settings: CameraSettings
-        /** The viewfinder's scene key at the shutter, for calibrating previewScale. */
-        let viewfinderKey: Float?
-        /** Sensor ISO from the capture, in case the DNG lacks it. */
-        let iso: Float
-        /** Exposure duration in seconds at the shutter (0 = unknown, falls back to DNG EXIF). */
-        let exposureSeconds: Float
-        /** EV the raw got over AE's metering (Exposure's manual exposure), taken back out by the develop. */
-        let compensationEv: Float
-        /** The camera saw a face at the shutter: run skin detection. */
-        let mayHaveFace: Bool
-        /** The viewfinder's 512 px copy at the shutter (debug snapshots and Pure RAW thumbnail). */
-        let viewfinder: PreviewImage?
-        /** Live auto exposure (EV) at the shutter, used to tone-map the Pure RAW viewfinder thumbnail. */
-        let viewfinderExposure: Float
-        /** Where the photo is metered, in the photo's own (level) orientation: see meterArea. */
-        let meter: MeterArea
-        /** Capture timestamp, used when settings.photoFrame is .dateStamp. */
-        let date: Date
-        /** 1-based daily frame counter, used when settings.photoFrame is .pentax645. */
-        let frameNumber: Int
-        /** True when metered on a tapped focus point, false for auto centre metering. */
-        let spotMetered: Bool
-        /** Auto-develop exposure (EV) held while AE/WB lock is active; nil when unlocked. */
-        let lockedExposureEv: Float?
-        /** The raw format the camera recorded (ProRAW falls back to Bayer on phones without it). */
-        let rawFormat: RawFormat
-        /** The shot's number in a tuning data collection (TuningData), with the viewfinder's note; nil when not collecting. */
-        let tuning: Int?
-        let tuningNote: String
-        /** Per-lens digital zoom factor at the shutter (>= 1): crops the developed JPEG/preview while keeping the DNG full-sensor. */
-        let digitalZoom: Float
-    }
-    private var shots: [Shot] = []
-    private var developing = false
+    /** Takes each shot from the shutter to Photos (queue on disk, retries, background); the develop itself is `developShot`. */
+    let saver: PhotoSaver
+    /** Files Photos refused, kept on the phone: the status line offers to save them again. */
+    @Published private(set) var unsaved = 0
     /** Shots develop one at a time (each needs a full-resolution decode) on one queue that keeps its GPU developer. */
     private let developQueue = DispatchQueue(label: "RawBoy-develop", qos: .userInitiated)
     private let exportGpu = ExportGpu()
@@ -198,9 +402,8 @@ final class CameraViewModel: ObservableObject {
     /**
      * How the phone is held (0, 90, 180 or 270 degrees clockwise from upright portrait), driven continuously by
      * CoreMotion gravity (with hysteresis and flat-pose memory) and seeded from system orientation as fallback.
-     * Shared by still capture, video recording and tap metering.
+     * Shared by still capture, video recording and tap metering. The tracker lives in `motionFeed`.
      */
-    private var orientationTracker = DeviceOrientationTracker()
     private var orientationObserver: NSObjectProtocol?
     /**
      * The iPhone's video frames are more saturated than the raw: fitted on 30 ProRAW shots (viewfinder 512 px copy at
@@ -213,8 +416,29 @@ final class CameraViewModel: ObservableObject {
     private static let grainSizeScale: Float = 0.5
 
     init() {
+        saver = PhotoSaver(gallery: gallery)
+        saver.developer = { [weak self] shot in
+            guard let self else { throw CameraController.Failure(message: "camera closed") }
+            return try await self.developShot(shot)
+        }
+        saver.onFinished = { [weak self] in self?.pending -= 1 }
+        saver.onThumbnail = { [weak self] in self?.setLastShotFromSave($0) }
+        saver.onMessage = { [weak self] in self?.message = $0 }
+        saver.onFailure = { [weak self] text in self?.fail(text) }
+        saver.onUnsavedFailure = { [weak self] text in
+            self?.fail(text, about: .unsaved, action: NoticeAction(tr("Retry")) { self?.retryUnsaved() })
+        }
+        saver.onUnsavedChanged = { [weak self] count in
+            self?.unsaved = count
+            if count == 0 { self?.clearNotice(.unsaved) }
+        }
+        thermal.onChange = { [weak self] actions, events in self?.thermalChanged(actions, events) }
+        unsaved = saver.unsaved
         Strings.choose(settings.language)
-        UIDevice.current.beginGeneratingDeviceOrientationNotifications()
+        if saver.recovered > 0 { message = tr("Recovered %s unsaved shots from last time", saver.recovered) }
+        motionFeed.setShowLevel(settings.showLevel)
+        // UIDevice's orientation notifications are switched on with the tracking (startOrientationTracking) and off
+        // with it again; here the scene's orientation seeds the tracker until then.
         seedOrientationFromSystem()
         controller.onFrame = { [renderer, subject] buffer, time in
             guard !renderer.isRenderingPaused else { return }
@@ -226,8 +450,8 @@ final class CameraViewModel: ObservableObject {
         subject.onResult = { [weak self] generation, event in
             Task { @MainActor in self?.subjectTracked(generation, event) }
         }
-        renderer.onBase = { [weak self] base in
-            Task { @MainActor in self?.onViewfinderBase(base) }
+        renderer.onBase = { [weak self] base, time in
+            Task { @MainActor in self?.onViewfinderBase(base, time: time) }
         }
         // An older iPhone's GPU can't draw the full develop at 30 fps: the viewfinder drops its colour denoise first.
         renderer.onQualityChange = { [weak self] _ in
@@ -236,8 +460,21 @@ final class CameraViewModel: ObservableObject {
         controller.onQr = { [weak self] text in
             Task { @MainActor in self?.qrSeen(text) }
         }
+        controller.onLensSmudge = { [weak self] lens, reading in
+            Task { @MainActor in self?.lensSmudgeSeen(lens, reading) }
+        }
+        controller.onInterrupted = { [weak self] reason in
+            Task { @MainActor in self?.sessionInterrupted(reason) }
+        }
+        controller.onInterruptionEnded = { [weak self] in
+            Task { @MainActor in self?.sessionResumed() }
+        }
+        controller.onRuntimeError = { [weak self] error in
+            Task { @MainActor in self?.sessionFailed(error) }
+        }
         controller.setScanQr(settings.scanQr)
         controller.setInstantCapture(settings.instantCapture)
+        updateLensSmudge()
         Task { [weak self] in
             guard let self, self.lastShot == nil else { return }
             if let thumb = await self.gallery.loadStartupThumbnail() {
@@ -246,14 +483,74 @@ final class CameraViewModel: ObservableObject {
         }
     }
 
-    /** Refreshes the shutter thumbnail after the user closes the internal gallery (e.g. after deleting the latest shot). */
+    /** The status line's Retry: saves again the files Photos refused. */
+    func retryUnsaved() { saver.retryUnsaved() }
+
+    /** When a save last set `lastShot` (seconds since 1970, as the gallery's dates), 0 = never in this run. */
+    private var lastShotSavedAt: Double = 0
+    /** Waits for the gallery's next list before syncing the thumbnail (see syncLastShotFromGallery). */
+    private var gallerySyncTask: Task<Void, Never>?
+    /** How long syncLastShotFromGallery waits for a scan still running before it trusts the list it has. */
+    private static let gallerySyncWaitNs: UInt64 = 3_000_000_000
+
+    /** A save made a thumbnail: it is the newest shot, whatever list the gallery holds. */
+    private func setLastShotFromSave(_ image: UIImage) {
+        lastShot = image
+        lastShotSavedAt = Date().timeIntervalSince1970
+        gallerySyncTask?.cancel()
+        gallerySyncTask = nil
+    }
+
+    /**
+     * Refreshes the shutter thumbnail after the user closes the internal gallery (e.g. after deleting the latest shot).
+     * The gallery's list can be older than the last save (a scan still running when it closed, or a save while it was
+     * hidden): a newest item older than that save is only trusted once the next list arrives, or none did for a moment
+     * (then the shot was deleted). A save meanwhile wins.
+     */
     func syncLastShotFromGallery() {
-        guard let newest = gallery.items.first else {
+        gallerySyncTask?.cancel()
+        gallerySyncTask = nil
+        let savedAt = lastShotSavedAt
+        // A couple of seconds of slack: Photos dates the file a moment after the thumbnail was made.
+        if let newest = gallery.items.first, newest.dateAddedSeconds + 2 >= savedAt {
+            applyGalleryThumbnail(newest, savedAt: savedAt)
+            return
+        }
+        if gallery.items.isEmpty && savedAt == 0 {
             lastShot = nil
             return
         }
-        gallery.requestThumbnail(for: newest, targetSize: CGSize(width: 160, height: 160)) { [weak self] img in
-            if let img { self?.lastShot = img }
+        gallerySyncTask = Task { [weak self] in
+            guard let gallery = self?.gallery else { return }
+            let wait = Self.gallerySyncWaitNs
+            let fresh: [GalleryItemGroup]? = await withTaskGroup(of: [GalleryItemGroup]?.self) { group in
+                group.addTask { @MainActor in
+                    for await items in gallery.$items.dropFirst().values { return items }
+                    return nil
+                }
+                group.addTask {
+                    try? await Task.sleep(nanoseconds: wait)
+                    return nil
+                }
+                let first = await group.next() ?? nil
+                group.cancelAll()
+                return first
+            }
+            guard let self, !Task.isCancelled, self.lastShotSavedAt == savedAt else { return }
+            self.gallerySyncTask = nil
+            guard let newest = (fresh ?? self.gallery.items).first else {
+                self.lastShot = nil
+                return
+            }
+            self.applyGalleryThumbnail(newest, savedAt: savedAt)
+        }
+    }
+
+    private func applyGalleryThumbnail(_ item: GalleryItemGroup, savedAt: Double) {
+        gallery.requestThumbnail(for: item, targetSize: CGSize(width: 160, height: 160)) { [weak self] img in
+            // A save after the sync asked for this thumbnail is newer: keep it.
+            guard let self, let img, self.lastShotSavedAt == savedAt else { return }
+            self.lastShot = img
         }
     }
 
@@ -262,13 +559,19 @@ final class CameraViewModel: ObservableObject {
     /** Asks for camera access (once) and starts the camera. */
     func activate() {
         active = true
+        startIdleWatch()
+        updateIdleTimer()
+        // Back in front: develops wait for the GPU, which is ours again, and files Photos refused are offered once more.
+        saver.setForeground(true)
+        thermal.start()
         startOrientationTracking()
         // Location access taken away in the Settings app: geotagging can't work, so it shows as off.
         if settings.geotag && !location.authorized && !location.undetermined {
             change { $0.geotag = false }
-            message = tr("Geotagging turned off: no location access")
+            warn(tr("Geotagging turned off: no location access"), about: .location)
         }
         updateLocation()
+        sessionRestarts = 0
         switch AVCaptureDevice.authorizationStatus(for: .video) {
         case .authorized:
             startIfReady()
@@ -280,12 +583,20 @@ final class CameraViewModel: ObservableObject {
         default:
             status = .needsPermission
         }
+        // Back to the app with the gallery still up: the camera starts as usual and is stopped again under it.
+        if galleryOpen { scheduleGallerySuspend() }
     }
 
     func deactivate() {
         // A recording never carries on in the background: the file is finished and kept.
+        cancelPendingVideoStart()
         stopRecording()
+        // No GPU in the background: the queue waits on disk until the app is back (a shot already developing may finish).
+        saver.setForeground(false)
+        thermal.stop()
         active = false
+        stopIdleWatch()
+        updateIdleTimer()
         stopOrientationTracking()
         updateLocation()
         if saveTask != nil {
@@ -295,16 +606,167 @@ final class CameraViewModel: ObservableObject {
         }
         startTask?.cancel()
         startTask = nil
+        switchTask?.cancel()
+        switchTask = nil
+        // Activating again starts the camera whatever the gallery did; it suspends the camera again if it is still up.
+        gallerySuspendTask?.cancel()
+        gallerySuspendTask = nil
+        suspendedForGallery = false
         switchingLens = false
         pendingSwitchZoom = nil
         hasOpenedCamera = false
+        if interrupted { interrupted = false }
         controller.stop()
-        setExposureLock(false)
+        // Back in front the scene may be another: the slider's AE LOCK locks again once AE has settled.
+        releaseManualExposure()
+        parkedExposure = nil  // also one set aside in video: leaving ends ISO and shutter by hand
+        aeLock.release()
+        setWhiteBalanceLock(false)
         focusPoint = nil
         stopTracking()
         endDrag()
         clearQr()
+        resetLensSmudge()
+        // After the locks are released: nothing of the frame is kept.
+        dropLive()
+        heldMatchKey = nil  // another scene by the time we are back
         if status == .ready { status = .opening }
+    }
+
+    // MARK: - Session interruptions
+
+    /** The camera session stopped on its own (call, Siri, another app, heat): stop a recording and say why. */
+    private func sessionInterrupted(_ reason: AVCaptureSession.InterruptionReason?) {
+        // Leaving the screen is also an "interruption" (the camera isn't available in the background): deactivate has it.
+        guard active else { return }
+        interrupted = true
+        let why: String
+        switch reason {
+        case .videoDeviceInUseByAnotherClient, .audioDeviceInUseByAnotherClient: why = tr("another app is using the camera")
+        case .videoDeviceNotAvailableWithMultipleForegroundApps: why = tr("the camera is not available with several apps on screen")
+        case .videoDeviceNotAvailableDueToSystemPressure: why = tr("the phone is too hot")
+        default: why = tr("the system took the camera")
+        }
+        if recorder != nil {
+            stopRecording(failure: tr("Recording stopped: %s", why))
+        } else {
+            warn(tr("Camera paused: %s", why), about: .interrupted)
+        }
+        // The frozen picture must not read as ready: the spinner shows and the shutter waits.
+        if status == .ready { status = .opening }
+        dropLive()
+    }
+
+    // MARK: - Heat
+
+    /**
+     * serious: a 24 fps screen, a simpler photo viewfinder, the thermometer; critical: the shots on disk wait
+     * (nothing is developed) and a warning shows; a recording is finished and saved when the camera is about to go.
+     */
+    private func thermalChanged(_ actions: ThermalActions, _ events: [ThermalEvent]) {
+        thermalHot = actions.indicator
+        updateLensSmudge()
+        thermalCritical = actions.pauseDevelop
+        renderer.thermalLimited = actions.previewFps24
+        saver.setThermalHold(actions.pauseDevelop)
+        // From the level, not only from the events: a phone that cooled down in the background reports none.
+        if !actions.pauseDevelop { notices.clear(key: Self.refusalKey(.thermal)) }
+        if !actions.indicator { clearNotice(.thermal) }
+        if thermalLight != actions.lightPreview {
+            thermalLight = actions.lightPreview
+            publish()
+        }
+        for event in events {
+            switch event {
+            case .raised(.serious): warn(tr("The phone is getting hot: the viewfinder is simplified"), about: .thermal)
+            case .raised(.critical): fail(tr("The phone is very hot: photos are not developed until it cools down"), about: .thermal)
+            case .raised(.shutdown): fail(tr("The phone is too hot: the camera is about to stop"), about: .thermal)
+            case .cooled(.serious):
+                // Down from critical (or worse): photos are developed again, so the red card goes; still warm enough
+                // for the simpler viewfinder, which the warning says.
+                clearNotice(.thermal)
+                notices.clear(key: Self.refusalKey(.thermal))
+                warn(tr("The phone is getting hot: the viewfinder is simplified"), about: .thermal)
+            case .cooled(.critical):
+                // Down from "about to stop": still too hot to develop.
+                notices.clear(key: Self.refusalKey(.thermal))
+                fail(tr("The phone is very hot: photos are not developed until it cools down"), about: .thermal)
+            case .cooled(.nominal), .cooled(.fair):
+                // A "Recording stopped" card has a key of its own and stays until dismissed.
+                clearNotice(.thermal)
+                notices.clear(key: Self.refusalKey(.thermal))
+                message = tr("The phone has cooled down")
+            case .stopRecording(let shutdown):
+                if recorder != nil {
+                    stopRecording(failure: shutdown ? tr("Recording stopped: the phone is too hot, the camera is about to stop")
+                                                    : tr("Recording stopped: the phone is too hot"), about: .thermal)
+                }
+            default: break
+            }
+        }
+    }
+
+    /** The interruption is over; the session runs again by itself. */
+    private func sessionResumed() {
+        guard interrupted else { return }
+        interrupted = false
+        if active, hasOpenedCamera, status == .opening {
+            status = .ready
+            // A slider moved during the interruption (not ready then) locks once AE has settled, as after a start.
+            aeLock.cameraStarted(settings.exposureEv, now: ProcessInfo.processInfo.systemUptime)
+            // The interruption may have left the device on auto exposure.
+            if let manualExposure { controller.setManualExposure(manualExposure) }
+            syncLocks()
+        }
+        // The session restarted by itself under a sleeping screen: back to sleep.
+        if idleStage == .asleep {
+            cameraAsleep = true
+            controller.pause()
+        }
+    }
+
+    /** The session failed at run time. A media services reset was already restarted by the controller. */
+    private func sessionFailed(_ error: AVError?) {
+        // Stopped under the gallery by us: whatever the stopping raised, the restart on closing starts afresh.
+        guard active, !suspendedForGallery else { return }
+        if recorder != nil { stopRecording(failure: tr("Recording stopped: the camera stopped")) }
+        // A restarted session is back on auto exposure.
+        releaseManualExposure()
+        resetLensSmudge()
+        if error?.code == .mediaServicesWereReset {
+            // The device is new: the WB lock (or kelvin) and AE LOCK are gone with the old one, and the screen says so.
+            aeLock.release()
+            setWhiteBalanceLock(false)
+            releaseFocus()
+            aeLock.cameraStarted(settings.exposureEv, now: ProcessInfo.processInfo.systemUptime)
+            message = tr("The camera restarted")
+            return
+        }
+        if interrupted { interrupted = false }
+        // The session is down for good until it is started again. startIfReady stays shut while the failed start's task
+        // is held, so release it and try again, a couple of times, before the screen says the camera is unavailable.
+        let now = ProcessInfo.processInfo.systemUptime
+        if now - lastSessionRestart > Self.sessionRestartWindow { sessionRestarts = 0 }
+        if sessionRestarts < Self.maxSessionRestarts {
+            sessionRestarts += 1
+            lastSessionRestart = now
+            Self.log.error("session failed (\(error?.localizedDescription ?? "unknown", privacy: .public)): restart \(self.sessionRestarts)")
+            startTask?.cancel()
+            startTask = nil
+            hasOpenedCamera = false
+            // The restarted session meters afresh: the slider's AE LOCK waits for it (aeLock.cameraStarted).
+            aeLock.release()
+            syncLocks()
+            releaseFocus()
+            startIfReady()
+            return
+        }
+        startTask?.cancel()
+        startTask = nil
+        switchingLens = false
+        pendingSwitchZoom = nil
+        status = .failed
+        fail(tr("Camera error: %s", error?.localizedDescription ?? ""), about: .camera)
     }
 
     func openSettingsApp() {
@@ -359,6 +821,7 @@ final class CameraViewModel: ObservableObject {
                     notedJpegLens = nil
                 }
                 shutterSoundRequired = controller.shutterSoundRequired
+                thermal.attach(device: controller.activeDevice)
                 let size = controller.rawSize
                 aspect = size.width / size.height
                 frameGeneration &+= 1
@@ -411,11 +874,18 @@ final class CameraViewModel: ObservableObject {
                         generation: frameGeneration), zoom: committedZoom)
                 }
                 hasOpenedCamera = true
+                // The session was just started: whatever interruption paused the viewfinder is over.
+                if interrupted { interrupted = false }
                 status = .ready
+                clearNotice(.camera)
+                carryManualValues()
+                aeLock.cameraStarted(settings.exposureEv, now: ProcessInfo.processInfo.systemUptime)
                 if lens.label != settings.lens { change { $0.lens = lens.label } }
                 if videoMode { publish() }
                 scheduleNeighborPreload()
             } catch let failure as CameraController.Failure where failure.noRaw && info.map({ $0.isFront || $0.label != "W" }) == true {
+                // A newer switch replaced this start: it owns info, switchingLens and startTask now.
+                guard !Task.isCancelled else { return }
                 // A lens without any raw format (an iPhone 11 Pro's ultra-wide or selfie camera): leave it out from now on and start
                 // the side's wide camera (or the back's, for a selfie camera without raw) instead.
                 if let lens = info {
@@ -429,8 +899,10 @@ final class CameraViewModel: ObservableObject {
                 // A newer switch replaced this start: it owns switchingLens, pendingSwitchZoom and startTask now.
                 return
             } catch {
+                // Same: a cancelled start must not clear the state of the one that replaced it.
+                guard !Task.isCancelled else { return }
                 Self.log.error("camera start: \(error.localizedDescription, privacy: .public)")
-                message = tr("Camera: %s", error.localizedDescription)
+                fail(tr("Camera: %s", error.localizedDescription), about: .camera)
                 switchingLens = false
                 pendingSwitchZoom = nil
                 status = .failed
@@ -586,14 +1058,14 @@ final class CameraViewModel: ObservableObject {
     /** The device's turn from portrait now (clockwise, 0/90/180/270), used by photo capture, video and tap metering. */
     private func currentDeviceDegrees() -> Int {
         if motion.isDeviceMotionActive, let g = motion.deviceMotion?.gravity {
-            orientationTracker.update(ax: g.x, ay: g.y, az: g.z)
+            motionFeed.withTracker { $0.update(ax: g.x, ay: g.y, az: g.z) }
         } else if motion.isAccelerometerActive, let a = motion.accelerometerData?.acceleration {
-            orientationTracker.update(ax: a.x, ay: a.y, az: a.z)
+            motionFeed.withTracker { $0.update(ax: a.x, ay: a.y, az: a.z) }
         }
-        if !orientationTracker.hasGravityReading {
+        if !motionFeed.withTracker({ $0.hasGravityReading }) {
             seedOrientationFromSystem()
         }
-        return orientationTracker.degrees
+        return motionFeed.withTracker { $0.degrees }
     }
 
     /** Maps UIDevice orientation (or active window scene interface orientation) to clockwise degrees from portrait. */
@@ -763,38 +1235,71 @@ final class CameraViewModel: ObservableObject {
     }
 
     private func switchTo(_ lens: CameraController.Info) {
+        let sameSide = info?.isFront == lens.isFront
         info = lens
         switchingLens = true
-        setExposureLock(false)  // a new lens or format must converge AE/AWB fresh
+        // What the user set or locked stays over the restart: ISO and shutter and the white by hand are applied to the
+        // new camera once it runs (carryManualValues); WB LOCK keeps the white it held; AE LOCK (and a slider off 0)
+        // locks again once the new camera's AE has settled, its held EV metered afresh.
+        if whiteBalanceLocked, manualWhite == nil, lockedWhite == nil { lockedWhite = controller.frames.whiteXY }
+        aeLock.cameraRestarts()
+        syncLocks()
         focusPoint = nil  // the restart ends any focus lock
         stopTracking()
         endDrag()
         // Keep the last graded ShaderParams on screen while the new lens opens so the viewfinder never flashes black;
         // clearing [live] makes the first frame's base readback publish fresh AutoTone params immediately.
+        // The scene's light is kept: the shutter opens before the new lens's first frame. Not over a flip between front
+        // and back, which look at different scenes.
+        heldMatchKey = sameSide ? live.map { $0.stats.key * exp2f(-$0.captureEv) } ?? heldMatchKey : nil
         live = nil
+        heldTone = nil
         videoBase = nil
         clearQr()
+        resetLensSmudge()
         startTask?.cancel()
         startTask = nil
-        startIfReady()
+        // The restart takes the input (and in video mode the photo output) out of the session: a shot still being
+        // captured would fail, so it is given a moment (waitForCaptures: 2 s at most) to be delivered first. The
+        // flag above is already set, so the shutter waits meanwhile.
+        switchTask?.cancel()
+        switchTask = Task { [weak self] in
+            await self?.controller.waitForCaptures()
+            guard let self, !Task.isCancelled else { return }
+            self.switchTask = nil
+            self.startIfReady()
+            // Nothing started (not in front, no camera access): don't leave the shutter waiting for it.
+            if self.startTask == nil { self.switchingLens = false }
+        }
     }
 
     // MARK: - Live develop
 
-    /** A small copy of the viewfinder frame: analyse it in photo mode; track WB / optional histogram in video mode. */
-    private func onViewfinderBase(_ base: PreviewImage) {
+    /**
+     * A small copy of the viewfinder frame presented at `time`: analyse it in photo mode; track WB / optional histogram
+     * in video mode.
+     */
+    private func onViewfinderBase(_ base: PreviewImage, time: CMTime) {
         // The QR detector reports only codes it sees: these few frames a second let a code that left the view go.
         qrSeen(nil)
         guard status == .ready else { return }
+        // A slider left off 0 over a camera restart locks here, once the new exposure has been metered.
+        if aeLock.isWaiting, !switchingLens, videoMode ? videoBase != nil : live != nil {
+            aeLock.frame(adjusting: controller.activeDevice?.isAdjustingExposure ?? false,
+                         now: ProcessInfo.processInfo.systemUptime)
+            if aeLock.isOn { syncLocks() }
+        }
 
         if videoMode {
             // Video runs like a real camera: no per-frame AutoTone or SceneRecognition pumping. Keep as-shot white
             // gently synced for the Warmth dial and feed the optional histogram when enabled.
             let state = controller.frames
             var changed = renderer.params == nil
-            if !exposureLocked, let xy = state.whiteXY {
+            // A white set by hand is followed at once: the frames already show it.
+            // A lock carried into video has no white yet: the first frames give it.
+            if !whiteBalanceLocked || manualWhite != nil || lockedWhite != nil || videoBase == nil, let xy = state.whiteXY {
                 let tt = WhiteBalance.tempTintFromXY(xy[0], xy[1])
-                let eased = Self.easedWhite(last: videoBase == nil ? nil : (videoDefaults.temperature, videoDefaults.tint),
+                let eased = Self.easedWhite(last: videoBase == nil || manualWhite != nil ? nil : (videoDefaults.temperature, videoDefaults.tint),
                                             target: (Float(tt[0]), Float(tt[1])), now: ProcessInfo.processInfo.systemUptime,
                                             lastAt: whiteEasedAt, tau: Self.videoWhiteTau)
                 let nextTemp = eased.0
@@ -812,22 +1317,36 @@ final class CameraViewModel: ObservableObject {
             return
         }
 
-        guard !analysing else { return }
+        // While a lens switch reconfigures the session the copies are still the old lens's: they must not fill `live`.
+        guard !analysing, !switchingLens else { return }
         // Photo mode: the frame's scale follows the lens's calibration.
         let scale = settings.previewScale
-        if var f = renderer.frame, f.scale != scale {
+        // What the camera reported for this copy's own frame: the device's ISO and time now can already be the next
+        // exposure's (an ISO change by hand or by AE), which read against this frame's light moved the develop.
+        let state = controller.frame(at: time)
+        let cast = Self.frameCast(manual: manualWhite, state: state)
+        if var f = renderer.frame, f.scale != scale || f.cast != cast {
             f.scale = scale
+            f.cast = cast
             renderer.frame = f
         }
-        let state = controller.frames
         let meter = meterArea
         analysing = true
         // The as-shot white eases (see easedWhite): the phone's AWB can swing between two frames.
-        let lastWhite = live.map { ($0.defaults.temperature, $0.defaults.tint) }
+        let lastWhite = manualWhite != nil ? nil : live.map { ($0.defaults.temperature, $0.defaults.tint) }
         let lastWhiteAt = whiteEasedAt
         let photoTau = Self.photoWhiteTau
         let nowUptime = ProcessInfo.processInfo.systemUptime
         whiteEasedAt = nowUptime
+        let generation = frameGeneration
+        // ISO and shutter by hand: the frame's light over the takeover's metering, from the ISO and time the frame
+        // itself carries (`frame(at:)`). The completion handler's compensation (state.compensationEv) is late, and during a drag
+        // it stays at the value before it (only the last value's handler runs).
+        let handAtStart = manualExposure
+        let manualFrameEv = handAtStart?.frameEv(exposureSeconds: state.exposureSeconds, iso: state.iso)
+        // A held exposure (by hand or AE LOCK): the photo skips SceneRecognition (developShot's lockedExposureEv), so
+        // the viewfinder does too. Its sunlight guess reads ISO and time, which the hand moves.
+        let heldAtStart = handAtStart != nil || exposureHeld
         Task.detached(priority: .userInitiated) { [weak self] in
             var defaults = DevelopParams()
             if let xy = state.whiteXY {
@@ -841,35 +1360,68 @@ final class CameraViewModel: ObservableObject {
             let stats = SceneAnalyzer.analyze(base, skin: skin, iso: state.iso, meter: meter)
             // The phone's auto exposure set the frame (and the shot's raw): keep it, lifted where it went dark, as the
             // shot does (see develop).
-            let captureEv = state.compensationEv
+            let captureEv = manualFrameEv ?? state.compensationEv
             let sceneLight = SceneLight(exposureSeconds: state.exposureSeconds, postRawBoost: 1, captureEv: captureEv)
-            let auto = SceneRecognition.apply(
-                AutoTone.develop(stats, asShot: defaults, phoneAe: true, captureEv: captureEv, splitLuma: false),
-                stats: stats,
-                light: sceneLight)
+            let toned = AutoTone.develop(stats, asShot: defaults, phoneAe: true, captureEv: captureEv, splitLuma: false)
+            let auto = heldAtStart ? toned : SceneRecognition.apply(toned, stats: stats, light: sceneLight)
             await MainActor.run {
                 guard let self else { return }
                 self.analysing = false
                 // Photo mode ended while analysis was in flight: ignore stale result.
                 guard !self.videoMode else { return }
+                // A lens switch started or finished meanwhile: this was the old lens's frame. Filling `live` with it
+                // would calibrate the new lens's first shot against another camera's picture (previewScale, up to x16).
+                guard !self.switchingLens, self.frameGeneration == generation else { return }
+                // ISO and shutter were taken over or given back meanwhile: this was toned for the other state.
+                guard (handAtStart == nil) == (self.manualExposure == nil) else { return }
                 // A new metering area (a tap, a release, a tracked subject hiding) can move the exposure by a stop at
                 // once; the viewfinder eases there over a few updates instead of snapping. A manual exposure's EV isn't
-                // eased (see easedExposure). While AE/WB lock is active, hold the locked exposure without re-metering.
+                // eased (see easedExposure). While the exposure is locked, hold it without re-metering.
                 var eased = auto
-                if self.exposureLocked {
-                    let held = self.lockedExposureEv ?? auto.exposure
+                if let manual = self.manualExposure {
+                    // ISO and shutter by hand: no metering, the exposure the develop had when they were taken over.
+                    eased.exposure = manual.liveEv
+                    // Readable on a retest: a frame whose key (taken back to the metered exposure) drifts while ISO and
+                    // time stay is the phone's video processing, not the develop.
+                    let key = stats.key * exp2f(-captureEv)
+                    Self.log.notice("manual live: hand ISO \(manual.iso, privacy: .public) \(manual.exposureNs, privacy: .public) ns raw \(manual.capturedEv, privacy: .public) EV, frame ISO \(state.iso, privacy: .public) \(state.exposureSeconds, privacy: .public) s \(captureEv, privacy: .public) EV, completion \(state.compensationEv, privacy: .public) EV, develop \(eased.exposure, privacy: .public) EV, key \(stats.key, privacy: .public) metered \(key, privacy: .public), shadows \(eased.shadows, privacy: .public) highlights \(eased.highlights, privacy: .public)")
+                } else if self.exposureHeld {
+                    // Held as if uncompensated: a manual still or a bias moved under the lock changes the frames' light.
+                    let held = self.lockedExposureEv ?? (auto.exposure + captureEv)
                     if self.lockedExposureEv == nil { self.lockedExposureEv = held }
-                    eased.exposure = held
+                    eased.exposure = held - captureEv
                 } else {
                     eased.exposure = Self.easedExposure(
                         last: self.live?.auto.exposure, lastCaptureEv: self.live?.captureEv ?? 0,
                         exposure: eased.exposure, captureEv: captureEv,
                         step: Self.maxEvStep)
                 }
+                // A held exposure holds the tone with it: darkening by hand (or under AE LOCK) must not be answered
+                // by lifted shadows and relaxed highlights.
+                if self.manualExposure != nil || self.exposureHeld, let last = self.live?.auto ?? self.heldTone {
+                    eased.shadows = last.shadows
+                    eased.highlights = last.highlights
+                    eased.contrast = last.contrast
+                }
                 self.live = Live(base: base, stats: stats, defaults: defaults, auto: eased, captureEv: captureEv)
-                self.updateStillExposure()
                 self.publish()
             }
+        }
+    }
+
+    /**
+     * The analysed frame is from before the camera stopped: nothing may meter, calibrate or take over from it. Frames
+     * and analyses still on their way are dropped too (a new frame generation).
+     */
+    private func dropLive() {
+        heldTone = manualExposure != nil || exposureHeld ? live?.auto ?? heldTone : nil
+        heldMatchKey = live.map { $0.stats.key * exp2f(-$0.captureEv) } ?? heldMatchKey
+        live = nil
+        videoBase = nil
+        frameGeneration &+= 1
+        if var f = renderer.frame {
+            f.generation = frameGeneration
+            renderer.setFrame(f, zoom: renderer.zoom)
         }
     }
 
@@ -925,6 +1477,13 @@ final class CameraViewModel: ObservableObject {
         p.skinRetouch = 0
         // Drop colour denoise when a GPU can't keep up (ViewfinderQuality, e.g. an iPhone 11): photos keep it.
         if renderer.quality.dropsColorDenoise { p.colorDenoise = 0 }
+        // A hot phone: the heaviest viewfinder-only effects go (the photo is developed from the raw with all of them).
+        if thermalLight {
+            p.grain = 0
+            p.filmGrain = 0
+            p.bloom = 0
+            p.halation = 0
+        }
         let params = p
         let lutId = p.lut
         let filmId = p.film
@@ -967,17 +1526,19 @@ final class CameraViewModel: ObservableObject {
     /** The live develop's histogram at 128 px; a frame is skipped while the last one is still rendering. */
     private func updateHistogram(_ shader: ShaderParams, _ base: PreviewImage) {
         guard settings.showHistogram else {
-            histogram = nil
+            // Assigning nil every time would publish on each viewfinder update, off or not.
+            if histogramState.histogram != nil { histogramState.histogram = nil }
             return
         }
-        if histogramBusy { return }
+        // Dimmed, the histogram stands still.
+        if histogramBusy || idleStage >= .dimmed { return }
         histogramBusy = true
         Task {
             let image = try? await histogramRenderer.render(shader, preview: base, maxDimension: 128)
             histogramBusy = false
             // Turned off meanwhile: stay off.
             guard settings.showHistogram else { return }
-            if let image, let h = Histogram(image: image) { histogram = h }
+            if let image, let h = Histogram(image: image) { histogramState.histogram = h }
         }
     }
 
@@ -1039,24 +1600,184 @@ final class CameraViewModel: ObservableObject {
      */
     func setExposure(_ ev: Float) {
         let snapped = ExposureProgram.snap(ev)
-        guard snapped != settings.exposureEv else { return }
+        // EV is off while ISO and shutter are set by hand.
+        guard manualExposure == nil, snapped != settings.exposureEv else { return }
         change { $0.exposureEv = snapped }
-        updateStillExposure()
-    }
-    func setShowExposureInfo(_ on: Bool) {
-        change { $0.showExposureInfo = on }
-        updateStillExposure()
     }
 
     /** The readout's shutter speed and ISO: a flash shot keeps the iPhone's own (flash) exposure, so it shows AE's. */
-    private func updateStillExposure() {
-        guard settings.showExposureInfo, !videoMode else {
-            if stillExposure != nil { stillExposure = nil }
+    struct ManualReadout {
+        let exposure: ExposureProgram.Exposure?
+        /** The camera's white balance as a colour temperature (K); nil before the first frame. */
+        let kelvin: Double?
+        /** The sensor's ISO and exposure time range (0...0 before the first frame). */
+        let isoRange: ClosedRange<Float>
+        let exposureRangeNs: ClosedRange<Int64>
+    }
+
+    /** Read a few times a second by the manual panel and the info readout (nothing here is published). */
+    func manualReadout() -> ManualReadout {
+        let frames = controller.frames
+        let kelvin = manualWhite?.kelvin ?? frames.whiteXY.map { WhiteBalance.tempTintFromXY($0[0], $0[1])[0] }
+        let exposure = manualExposure.map(Self.shown)
+            ?? controller.stillExposure(ev: videoMode || flashFires ? 0 : settings.exposureEv)
+        return ManualReadout(exposure: exposure, kelvin: kelvin, isoRange: frames.isoRange,
+                             exposureRangeNs: frames.exposureRangeNs)
+    }
+
+    private static func shown(_ m: ManualExposure) -> ExposureProgram.Exposure {
+        ExposureProgram.Exposure(exposureNs: m.exposureNs, iso: Int(m.iso.rounded()))
+    }
+
+    #if DEBUG
+    /** The Simulator stands in for a camera (probe): the manual dials can be dragged there. */
+    private var probing = false
+    /**
+     * States for screenshots in the Simulator, which has no camera (RAWBOY_PROBE, CameraScreen.probe): the camera taken
+     * as ready, the video frame's shape, EV off zero, ISO and shutter by hand. The grid marks the picture's edges.
+     */
+    func probe(_ what: Set<String>) {
+        status = .ready
+        probing = true
+        notices = []
+        videoMode = what.contains("video")
+        aspect = videoMode ? 9.0 / 16.0 : 3.0 / 4.0
+        change {
+            $0.showGrid = true
+            $0.showHistogram = true
+            $0.exposureEv = what.contains("ev") ? 2.0 / 3 : 0
+        }
+        manualExposure = what.contains("manual")
+            ? ManualExposure(shown: .init(exposureNs: 16_666_667, iso: 400), meteredGain: 4, autoEv: 0, exposureEv: 0,
+                             isoRange: 25...3200, exposureRangeNs: 100_000...1_000_000_000) : nil
+        manualWhite = what.contains("wb") ? ManualWhite(kelvin: 5600, tint: 0) : nil
+        whiteBalanceLocked = manualWhite != nil
+        // The top bar's status next to the flash.
+        recordingSeconds = what.contains("rec") ? 754 : nil
+        unsaved = what.contains("unsaved") ? 2 : 0
+    }
+    #endif
+
+    // MARK: - ISO and shutter by hand
+
+    /** The flash is set to fire on this lens. */
+    private var flashFires: Bool { info?.hasFlash == true && settings.flash != .off }
+
+    /** Whether the ISO and shutter scales can be dragged now: photo mode, a RAW lens, the flash off. */
+    var canSetExposure: Bool {
+        #if DEBUG
+        if probing { return true }
+        #endif
+        return status == .ready && !switchingLens && !videoMode && live != nil && !flashFires && !controller.shootsJpeg
+            && controller.canSetExposure
+    }
+
+    func setManualIso(_ iso: Int) { setByHand { $0.setIso(Float(iso)) } }
+    func setManualShutter(_ ns: Int64) { setByHand { $0.setShutter(ns) } }
+
+    /**
+     * Either scale moved. The first move takes over both values as the readout shows them: the other one stays there, the
+     * Exposure setting goes to 0 and AE LOCK ends; from then on nothing meters.
+     */
+    private func setByHand(_ edit: (inout ManualExposure) -> Void) {
+        guard canSetExposure, let live else { return }
+        if var m = manualExposure {
+            edit(&m)
+            if m != manualExposure { hold(m) }
             return
         }
-        let flash = info?.hasFlash == true && settings.flash != .off
-        let e = controller.stillExposure(ev: flash ? 0 : settings.exposureEv)
-        if e != stillExposure { stillExposure = e }
+        let frames = controller.frames
+        let meteredGain = Double(frames.exposureSeconds) * Double(frames.iso) / pow(2, Double(frames.compensationEv))
+        guard let shown = controller.stillExposure(ev: settings.exposureEv),
+              var m = ManualExposure(shown: shown, meteredGain: meteredGain, autoEv: live.auto.exposure + live.captureEv,
+                                     exposureEv: settings.exposureEv, isoRange: frames.isoRange,
+                                     exposureRangeNs: frames.exposureRangeNs)
+        else { return }
+        edit(&m)
+        hold(m)
+        aeLock.release()
+        syncLocks()
+        change { $0.exposureEv = 0 }
+    }
+
+    private func hold(_ m: ManualExposure) {
+        parkedExposure = nil
+        manualExposure = m
+        controller.setManualExposure(m)
+        // The viewfinder's develop at once; the next analysed frame confirms it.
+        if let l = live {
+            var auto = l.auto
+            auto.exposure = m.liveEv
+            live = Live(base: l.base, stats: l.stats, defaults: l.defaults, auto: auto, captureEv: l.captureEv)
+        }
+        publish()
+    }
+
+    /** Sets ISO and shutter aside without forgetting them (see carryManualValues). */
+    private func parkManualExposure() {
+        guard let m = manualExposure else { return }
+        parkedExposure = m
+        manualExposure = nil
+        controller.setManualExposure(nil)
+        publish()
+    }
+
+    /**
+     * The camera (re)started for another lens, format or mode: ISO and shutter by hand and the held white go onto it.
+     * A value out of its range is held at the nearest one, the wanted one is kept for a camera that takes it, and a
+     * notice says so.
+     */
+    private func carryManualValues() {
+        syncLocks()
+        // The value is kept for the next lens; this one must not claim to hold it.
+        whiteBalanceUnsupported = !controller.canSetWhiteBalance
+        if !whiteBalanceLocked { lockedWhite = nil }
+        if let white = manualWhite?.xy ?? lockedWhite {
+            if !controller.canSetWhiteBalance {
+                note(tr("This camera can't hold your white balance"))
+            } else if controller.clampsWhite(white) {
+                note(tr("Your white balance is out of this camera's range: using the nearest"))
+            }
+        }
+        guard let wanted = manualExposure ?? parkedExposure else { return }
+        let ranges = controller.exposureRanges
+        let fits = videoMode || flashFires || controller.shootsJpeg || !controller.canSetExposure ? nil
+            : ranges.flatMap { wanted.moved(isoRange: $0.iso, exposureRangeNs: $0.ns) }
+        guard let moved = fits else {
+            parkManualExposure()
+            note(videoMode ? tr("ISO and shutter are automatic in video; yours come back in photo")
+                 : tr("ISO and shutter are automatic here; yours come back where they can be set"))
+            return
+        }
+        parkedExposure = nil
+        // EV is off under ISO and shutter by hand (it may have been set meanwhile, in video).
+        if settings.exposureEv != 0 { change { $0.exposureEv = 0 } }
+        aeLock.release()
+        syncLocks()
+        manualExposure = moved
+        controller.setManualExposure(moved)
+        publish()
+        if moved.isClamped {
+            note(tr("Out of this camera's range: using %s",
+                    "ISO \(Int(moved.iso.rounded())) · \(CameraScreen.formatShutter(moved.exposureNs))"))
+        }
+    }
+
+    /** An info notice about carried values: the newest replaces the one before. */
+    private func note(_ text: String) {
+        notices.post(Notice(text, key: Self.carryKey))
+    }
+
+    private static let carryKey = "carry"
+
+    /** ISO and shutter back to auto exposure: AUTO, the readout's yellow values, a name tapped again, the flash, leaving. */
+    func releaseManualExposure() {
+        // In video they are set aside, not on screen: the readout's ✕ there leaves them.
+        if !videoMode { parkedExposure = nil }
+        guard manualExposure != nil else { return }
+        manualExposure = nil
+        controller.setManualExposure(nil)
+        publish()
     }
     func setWarmth(_ v: Float) { change { $0.warmth = v } }
     func setJpegQuality(_ q: Int) { change { $0.jpegQuality = min(max(q, CameraSettings.minQuality), 100) } }
@@ -1076,7 +1797,7 @@ final class CameraViewModel: ObservableObject {
         relistLenses()
     }
 
-    /** The current side's lenses again (Cameras without RAW changed): the same lens if still listed, else W. */
+    /** The current side's lenses again (Show cameras without RAW changed): the same lens if still listed, else W. */
     private func relistLenses() {
         let front = CameraController.lenses(front: true, nonRaw: settings.nonRawLenses)
         frontAvailable = !front.isEmpty
@@ -1094,6 +1815,231 @@ final class CameraViewModel: ObservableObject {
     func setRememberLast(_ on: Bool) { change { $0.rememberLast = on } }
     func setShutterSound(_ on: Bool) { change { $0.shutterSound = on } }
     func setShowGrid(_ on: Bool) { change { $0.showGrid = on } }
+    func setKeepScreenOn(_ on: Bool) {
+        change { $0.keepScreenOn = on }
+        updateIdleTimer()
+    }
+
+    func setNoSavingOnCharger(_ on: Bool) {
+        change { $0.noSavingOnCharger = on }
+        userActivity()
+        updateIdleTimer()
+    }
+
+    /**
+     The phone doesn't lock by itself while recording or saving, or while the viewfinder is on screen with Keep screen on
+     or on the charger. iOS honours the flag only while the app is in front, so leaving the app gives the phone its own
+     auto-lock back.
+     */
+    func updateIdleTimer() {
+        let galleryLeft = galleryOpen && ProcessInfo.processInfo.systemUptime - galleryOpenedAt >= IdlePolicy.steps[2]
+        let on = IdlePolicy.keepsScreenOn(
+            recording: recorder != nil || finishingRecordings > 0,
+            // Shots held back by heat don't count: the phone may lock and cool.
+            saving: pending > 0 && !thermal.policy.actions.pauseDevelop,
+            active: active, viewfinder: !galleryLeft && status != .needsPermission, charging: charging,
+            noSavingOnCharger: settings.noSavingOnCharger, keepScreenOn: settings.keepScreenOn)
+        if UIApplication.shared.isIdleTimerDisabled != on { UIApplication.shared.isIdleTimerDisabled = on }
+    }
+
+    // MARK: - Idle power saving
+
+    /** The camera's clock for the idle rules; debug builds can run it faster (RAWBOY_IDLE_SPEED=10). */
+    private var idleNow: TimeInterval {
+        #if DEBUG
+        let speed = ProcessInfo.processInfo.environment["RAWBOY_IDLE_SPEED"].flatMap(Double.init) ?? 1
+        return ProcessInfo.processInfo.systemUptime * speed
+        #else
+        return ProcessInfo.processInfo.systemUptime
+        #endif
+    }
+
+    /** On the charger (or full on it): a power bank too. */
+    private var charging: Bool {
+        #if DEBUG
+        // "1": as if on the charger; "0": as if not (a phone on a cable).
+        if let fake = ProcessInfo.processInfo.environment["RAWBOY_FAKE_CHARGING"] { return fake == "1" }
+        #endif
+        return Self.isCharging
+    }
+
+    private func startIdleWatch() {
+        // Charger detection, and the recording's battery guard.
+        UIDevice.current.isBatteryMonitoringEnabled = true
+        userActivity()
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["RAWBOY_TRIPOD"] == "1" { tripod = true }
+        #endif
+        guard idleTask == nil else { return }
+        wasCharging = charging
+        batteryObserver = NotificationCenter.default.addObserver(
+            forName: UIDevice.batteryStateDidChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.chargerChanged() }
+        }
+        idleTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard let self, !Task.isCancelled else { return }
+                self.idleTick()
+            }
+        }
+    }
+
+    private func stopIdleWatch() {
+        idleTask?.cancel()
+        idleTask = nil
+        if let batteryObserver { NotificationCenter.default.removeObserver(batteryObserver) }
+        batteryObserver = nil
+        // The camera is stopped next: nothing to resume.
+        cameraAsleep = false
+        userActivity()
+        tripod = false
+        fingersDown = false
+        wokenByButton = false
+        // The recording's file may still be finishing: it reads the battery no more.
+        UIDevice.current.isBatteryMonitoringEnabled = false
+    }
+
+    private func chargerChanged() {
+        let now = charging
+        guard now != wasCharging else { return }
+        wasCharging = now
+        userActivity()
+        updateIdleTimer()
+    }
+
+    private func idleTick() {
+        // Control Center, a system question: the clock waits (coming back resets it).
+        guard active, UIApplication.shared.applicationState == .active else { return }
+        let scene = UIApplication.shared.connectedScenes.first { $0 is UIWindowScene } as? UIWindowScene
+        var inputs = IdleInputs()
+        inputs.busy = (status != .ready && !interrupted) || switchingLens || recorder != nil || finishingRecordings > 0
+            || (pending > 0 && !thermal.policy.actions.pauseDevelop) || tracking || fingersDown || dragPoint != nil
+            || galleryOpen || settingsOpen || panelOpen || tuning.remaining > 0
+            // Screen mirroring, AirPlay, a screen recording: somebody is watching.
+            || scene?.screen.isCaptured == true
+        inputs.tripod = tripod
+        inputs.charging = charging
+        inputs.noSavingOnCharger = settings.noSavingOnCharger
+        inputs.thermal = thermal.policy.level
+        inputs.lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+        inputs.assistive = UIAccessibility.isVoiceOverRunning || UIAccessibility.isSwitchControlRunning
+        #if DEBUG
+        debugWake()
+        #endif
+        let result = idle.evaluate(now: idleNow, inputs)
+        // Only warm: the viewfinder is still full, so the text doesn't say otherwise. From serious on the thermal
+        // monitor's own notice stands, and this one mustn't replace it (the critical card above all).
+        // Cooled down or off the charger: what the warning said is over.
+        if inputs.thermal < .fair || !inputs.charging || !inputs.noSavingOnCharger { clearIdleHeatWarning() }
+        if result.warnHeat, thermal.policy.level < .serious {
+            warn(tr("The phone is warm: saving power"), about: .thermal)
+            idleHeatWarning = true
+        }
+        setIdleStage(result.stage)
+        updateIdleTimer()
+    }
+
+    #if DEBUG
+    private var asleepTicks = 0
+    /** RAWBOY_IDLE_CYCLE=1 wakes a sleeping camera after 5 s, to try the wake on a phone nobody is holding. */
+    private func debugWake() {
+        guard ProcessInfo.processInfo.environment["RAWBOY_IDLE_CYCLE"] == "1", idleStage == .asleep else {
+            asleepTicks = 0
+            return
+        }
+        asleepTicks += 1
+        if asleepTicks >= 5 { userActivity() }
+    }
+    #endif
+
+    /** A touch, a key, a move, a new QR code: the camera is in use. */
+    func userActivity() {
+        idle.activity(now: idleNow)
+        // Posted while still at full rate, so no change of stage may follow to take it away.
+        clearIdleHeatWarning()
+        setIdleStage(.awake)
+    }
+
+    private func clearIdleHeatWarning() {
+        guard idleHeatWarning else { return }
+        idleHeatWarning = false
+        // From serious on the notice under this key is the thermal monitor's.
+        if thermal.policy.level < .serious { clearNotice(.thermal) }
+    }
+
+    private func setIdleStage(_ stage: IdleStage) {
+        guard stage != idleStage else { return }
+        Self.log.notice("idle stage \(String(describing: stage), privacy: .public)")
+        // Waking: the last analysed frame is from before the sleep.
+        if idleStage == .asleep { dropLive() }
+        if stage != .awake { cancelPendingVideoStart() }
+        idleStage = stage
+        renderer.idleFps = stage.fps
+        // ISO and shutter by hand keep their frames: a long exposure wouldn't fit a pinned one.
+        controller.setIdleFps(manualExposure == nil ? stage.fps : nil)
+        controller.setIdleQuiet(stage >= .dimmed)
+        if stage == .asleep {
+            // An interrupted session is stopped already, and restarts by itself.
+            if !interrupted {
+                cameraAsleep = true
+                controller.pause()
+            }
+        } else if cameraAsleep {
+            cameraAsleep = false
+            controller.resume()
+        }
+        updateLocation()
+        updateMotionInterval()
+        if stage == .awake {
+            fullRateSince = ProcessInfo.processInfo.systemUptime
+            // The warning the idle heat raised goes; a hotter phone's own stays.
+            if thermal.policy.level < .serious { clearNotice(.thermal) }
+        }
+    }
+
+    /** A finger on the screen or off it (every window touch, sheets too). */
+    func touch(down: Bool) {
+        // Dimmed or asleep, the screen's cover takes the tap and wakes when it lifts.
+        guard idleStage < .dimmed else { return }
+        fingersDown = down
+        userActivity()
+    }
+
+    /** A volume button or the Camera Control went down: dimmed or asleep, the press only wakes. */
+    func hardwareButtonDown() {
+        wokenByButton = idleStage >= .dimmed
+        userActivity()
+    }
+
+    func hardwareShutter() {
+        if wokenByButton {
+            wokenByButton = false
+            return
+        }
+        userActivity()
+        shutter()
+    }
+
+    func setTripod(_ on: Bool) {
+        tripod = on
+        userActivity()
+    }
+
+    /** The manual panel is on screen: its values are being watched, so no winding down. */
+    func setPanelOpen(_ open: Bool) {
+        panelOpen = open
+        userActivity()
+    }
+
+    /** The Settings sheet is up (or gone): no stages under it. */
+    func setSettingsOpen(_ open: Bool) {
+        // No recording starting behind the sheet.
+        if open { cancelPendingVideoStart() }
+        settingsOpen = open
+        userActivity()
+    }
     func setLanguage(_ language: AppLanguage) { change { $0.language = language } }
     func setShowLevel(_ on: Bool) {
         change { $0.showLevel = on }
@@ -1104,6 +2050,8 @@ final class CameraViewModel: ObservableObject {
     private func startOrientationTracking() {
         seedOrientationFromSystem()
         if orientationObserver == nil {
+            // UIDevice.orientation and its notifications only work between these two calls; stopOrientationTracking pairs it.
+            UIDevice.current.beginGeneratingDeviceOrientationNotifications()
             orientationObserver = NotificationCenter.default.addObserver(
                 forName: UIDevice.orientationDidChangeNotification, object: nil, queue: .main
             ) { [weak self] _ in
@@ -1117,24 +2065,28 @@ final class CameraViewModel: ObservableObject {
         if let observer = orientationObserver {
             NotificationCenter.default.removeObserver(observer)
             orientationObserver = nil
+            UIDevice.current.endGeneratingDeviceOrientationNotifications()
         }
         stopMotion()
-        orientationTracker.invalidateGravity()
+        motionFeed.withTracker { $0.invalidateGravity() }
     }
 
     private func seedOrientationFromSystem() {
         if let deg = systemDeviceDegrees() {
-            orientationTracker.seed(degrees: deg)
+            motionFeed.withTracker { $0.seed(degrees: deg) }
         }
     }
 
     private func onSystemOrientationChanged() {
         if let deg = systemDeviceDegrees() {
-            orientationTracker.updateFromSystem(degrees: deg)
+            motionFeed.withTracker { $0.updateFromSystem(degrees: deg) }
         }
     }
 
-    private var motionInterval: TimeInterval { settings.showLevel ? 1.0 / 20 : 1.0 / 15 }
+    private var motionInterval: TimeInterval {
+        // Asleep it only has to notice the phone being picked up.
+        idleStage == .asleep ? 1.0 / 5 : settings.showLevel ? 1.0 / 20 : 1.0 / 15
+    }
 
     private func updateMotionInterval() {
         if motion.isDeviceMotionActive {
@@ -1149,8 +2101,9 @@ final class CameraViewModel: ObservableObject {
     /**
      * Runs one CoreMotion gravity stream while active: prefers `CMDeviceMotion.gravity` (sensor-fused, immune to hand
      * acceleration when lifting the phone) and falls back to raw accelerometer if unavailable or if device motion
-     * reports an error. Feeds both `orientationTracker` (photo/video orientation) and the horizon level line when
-     * `settings.showLevel` is on.
+     * reports an error. Feeds both the orientation tracker (photo/video orientation) and the horizon level line when
+     * `settings.showLevel` is on. The samples are handled on `motionQueue` (see `MotionFeed`); the main thread is
+     * woken only when the level's tilt changes.
      */
     private func startMotion() {
         if motion.isDeviceMotionAvailable {
@@ -1159,19 +2112,12 @@ final class CameraViewModel: ObservableObject {
                 return
             }
             motion.deviceMotionUpdateInterval = motionInterval
-            motion.startDeviceMotionUpdates(to: .main) { [weak self] data, error in
-                MainActor.assumeIsolated {
-                    guard let self else { return }
-                    if let error {
-                        Self.log.error("device motion: \(error.localizedDescription); falling back to accelerometer")
-                        self.motion.stopDeviceMotionUpdates()
-                        self.startAccelerometer()
-                        return
-                    }
-                    guard let g = data?.gravity else { return }
-                    self.handleGravity(x: g.x, y: g.y, z: g.z)
-                }
+            let onError: @Sendable (Error) -> Void = { [weak self] error in
+                guard let self else { return }
+                DispatchQueue.main.async { MainActor.assumeIsolated { self.deviceMotionFailed(error) } }
             }
+            motion.startDeviceMotionUpdates(to: motionQueue, withHandler: Self.deviceMotionHandler(
+                feed: motionFeed, onTilt: tiltSink(), onMove: moveSink(), onError: onError))
         } else {
             startAccelerometer()
         }
@@ -1184,18 +2130,79 @@ final class CameraViewModel: ObservableObject {
             return
         }
         motion.accelerometerUpdateInterval = motionInterval
-        motion.startAccelerometerUpdates(to: .main) { [weak self] data, error in
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                if let error {
-                    Self.log.error("accelerometer: \(error.localizedDescription)")
-                    self.motion.stopAccelerometerUpdates()
-                    return
-                }
-                guard let a = data?.acceleration else { return }
-                self.handleGravity(x: a.x, y: a.y, z: a.z)
-            }
+        let onError: @Sendable (Error) -> Void = { [weak self] error in
+            guard let self else { return }
+            DispatchQueue.main.async { MainActor.assumeIsolated { self.accelerometerFailed(error) } }
         }
+        motion.startAccelerometerUpdates(to: motionQueue, withHandler: Self.accelerometerHandler(
+            feed: motionFeed, onTilt: tiltSink(), onMove: moveSink(), onError: onError))
+    }
+
+    /** The handlers are built outside the main actor: they run on `motionQueue`. */
+    private nonisolated static func deviceMotionHandler(
+        feed: MotionFeed, onTilt: @escaping @Sendable (MotionFeed.TiltChange) -> Void,
+        onMove: @escaping @Sendable () -> Void, onError: @escaping @Sendable (Error) -> Void
+    ) -> CMDeviceMotionHandler {
+        { data, error in
+            if let error { onError(error); return }
+            guard let g = data?.gravity else { return }
+            if feed.moved(x: g.x, y: g.y, z: g.z) { onMove() }
+            let change = feed.gravity(x: g.x, y: g.y, z: g.z)
+            if change != .none { onTilt(change) }
+        }
+    }
+
+    private nonisolated static func accelerometerHandler(
+        feed: MotionFeed, onTilt: @escaping @Sendable (MotionFeed.TiltChange) -> Void,
+        onMove: @escaping @Sendable () -> Void, onError: @escaping @Sendable (Error) -> Void
+    ) -> CMAccelerometerHandler {
+        { data, error in
+            if let error { onError(error); return }
+            guard let a = data?.acceleration else { return }
+            if feed.moved(x: a.x, y: a.y, z: a.z) { onMove() }
+            let change = feed.gravity(x: a.x, y: a.y, z: a.z)
+            if change != .none { onTilt(change) }
+        }
+    }
+
+    /** The phone was moved (from `motionQueue` to the main thread). */
+    private func moveSink() -> @Sendable () -> Void {
+        { [weak self] in
+            guard let self else { return }
+            DispatchQueue.main.async { MainActor.assumeIsolated { self.userActivity() } }
+        }
+    }
+
+    /** Hands a tilt change from `motionQueue` to the main thread. */
+    private func tiltSink() -> @Sendable (MotionFeed.TiltChange) -> Void {
+        { [weak self] change in
+            guard let self else { return }
+            DispatchQueue.main.async { MainActor.assumeIsolated { self.applyTilt(change) } }
+        }
+    }
+
+    private func applyTilt(_ change: MotionFeed.TiltChange) {
+        switch change {
+        case .none:
+            break
+        case .clear:
+            if levelState.tilt != nil { levelState.tilt = nil }
+        case .set(let tilt):
+            // A sample handled just before the level was turned off or the stream stopped arrives late: drop it.
+            guard settings.showLevel, motion.isDeviceMotionActive || motion.isAccelerometerActive else { return }
+            if levelState.tilt != tilt { levelState.tilt = tilt }
+        }
+    }
+
+    private func deviceMotionFailed(_ error: Error) {
+        Self.log.error("device motion: \(error.localizedDescription); falling back to accelerometer")
+        motion.stopDeviceMotionUpdates()
+        startAccelerometer()
+    }
+
+    private func accelerometerFailed(_ error: Error) {
+        Self.log.error("accelerometer: \(error.localizedDescription)")
+        motion.stopAccelerometerUpdates()
     }
 
     private func stopMotion() {
@@ -1205,37 +2212,13 @@ final class CameraViewModel: ObservableObject {
     }
 
     private func clearTilt() {
-        tiltSmooth = nil
-        if tilt != nil { tilt = nil }
-    }
-
-    private func handleGravity(x: Double, y: Double, z: Double) {
-        orientationTracker.update(ax: x, ay: y, az: z)
-        guard settings.showLevel else { return }
-        // Gravity along the screen's axes: flat on a table (z dominates) there is no horizon to show.
-        if abs(z) > 0.9 {
-            clearTilt()
-            return
-        }
-        // Portrait upright: gravity is -y. Turned clockwise, it moves to +x.
-        let r = atan2(x, -y)
-        // Low-pass the angle as a unit vector (no jump across 360), alpha 0.2 at 20 Hz (about a 0.2 s time constant).
-        let v = tiltSmooth.map { (x: $0.x + 0.2 * (sin(r) - $0.x), y: $0.y + 0.2 * (cos(r) - $0.y)) } ?? (x: sin(r), y: cos(r))
-        tiltSmooth = v
-        let degrees = atan2(v.x, v.y) * 180 / .pi
-        let nearest = (degrees / 90).rounded() * 90
-        // Deadband: a hair either side of straight reads as straight. Tenths of a degree: no redraw for noise.
-        let snapped = abs(degrees - nearest) < 0.4 ? nearest : degrees
-        var delta = (snapped - tiltLast).truncatingRemainder(dividingBy: 360)
-        if delta > 180 { delta -= 360 } else if delta <= -180 { delta += 360 }
-        let next = ((tiltLast + delta) * 10).rounded() / 10
-        tiltLast = next
-        if tilt != next { tilt = next }
+        motionFeed.clearTilt()
+        if levelState.tilt != nil { levelState.tilt = nil }
     }
 
     func setShowHistogram(_ on: Bool) {
         change { $0.showHistogram = on }
-        if !on { histogram = nil }
+        if !on, histogramState.histogram != nil { histogramState.histogram = nil }
     }
     func setPhotoFrame(_ frame: PhotoFrame) {
         change {
@@ -1285,8 +2268,9 @@ final class CameraViewModel: ObservableObject {
             guard let self else { return }
             if granted {
                 change { $0.geotag = true }
+                clearNotice(.location)
             } else {
-                message = tr("No location access: allow it for RawBoy Camera in the Settings app")
+                warn(tr("No location access: allow it for RawBoy Camera in the Settings app"), about: .location)
             }
             updateLocation()
         }
@@ -1294,7 +2278,87 @@ final class CameraViewModel: ObservableObject {
 
     /** Listens for the position only while it is used: geotagging on and the app in front. */
     private func updateLocation() {
-        if settings.geotag && active { location.start() } else { location.stop() }
+        if settings.geotag && active && !suspendedForGallery && idleStage != .asleep { location.start() } else { location.stop() }
+    }
+
+    // MARK: - Gallery
+
+    /**
+     * The full-screen gallery went up. The camera behind it has nothing to show, yet its session, autofocus, face and QR
+     * detection, motion updates and location keep running (and the green camera light stays on): after
+     * `gallerySuspendDelayNs` it is stopped, and `galleryClosed` starts it again.
+     */
+    func galleryOpened() {
+        cancelPendingVideoStart()
+        galleryOpen = true
+        galleryOpenedAt = ProcessInfo.processInfo.systemUptime
+        userActivity()
+        scheduleGallerySuspend()
+    }
+
+    /** The gallery was closed: the camera it stopped starts again (a lens restart, like a switch: `switchTo`). */
+    func galleryClosed() {
+        galleryOpen = false
+        userActivity()
+        updateIdleTimer()
+        gallerySuspendTask?.cancel()
+        gallerySuspendTask = nil
+        guard suspendedForGallery else { return }
+        suspendedForGallery = false
+        guard active else { return }
+        startOrientationTracking()
+        updateLocation()
+        if let info { switchTo(info) } else { startIfReady() }
+    }
+
+    private func scheduleGallerySuspend() {
+        gallerySuspendTask?.cancel()
+        gallerySuspendTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: Self.gallerySuspendDelayNs)
+            // Not while the camera is still opening, a lens is switching or a video is recording: look again every second
+            // until it stops (or the gallery closes): giving up after a few tries left the camera running under the
+            // gallery for good when it wasn't ready in time.
+            while true {
+                guard let self, !Task.isCancelled, self.galleryOpen, self.active, !self.suspendedForGallery else { return }
+                if self.recorder == nil, self.status == .ready, !self.switchingLens {
+                    // A shot still being captured needs the session (waitForCaptures: 2 s at most).
+                    await self.controller.waitForCaptures()
+                    if !Task.isCancelled, self.galleryOpen, self.active, self.recorder == nil,
+                       self.status == .ready, !self.switchingLens {
+                        self.suspendForGallery()
+                        return
+                    }
+                }
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+            }
+        }
+    }
+
+    /** Stops what the camera screen runs: the session, motion and location (deactivate's list, less the app's state). */
+    private func suspendForGallery() {
+        gallerySuspendTask = nil
+        suspendedForGallery = true
+        startTask?.cancel()
+        startTask = nil
+        pendingSwitchZoom = nil
+        controller.stop()
+        // The session's own locks are gone with it; the sliders' AE LOCK locks again once the camera is back
+        // (aeLock.cameraStarted). The held exposure goes too: it was metered before the gallery, maybe on another scene.
+        releaseManualExposure()
+        parkedExposure = nil  // also one set aside in video: leaving ends ISO and shutter by hand
+        aeLock.release()
+        setWhiteBalanceLock(false)
+        focusPoint = nil
+        stopTracking()
+        endDrag()
+        clearQr()
+        resetLensSmudge()
+        dropLive()
+        heldMatchKey = nil
+        stopOrientationTracking()
+        updateLocation()
+        // The shutter waits for the camera: closing the gallery starts it again.
+        status = .opening
     }
 
     func toggleFlash() { change { $0.flash = $0.flash == .off ? .on : .off } }
@@ -1324,11 +2388,31 @@ final class CameraViewModel: ObservableObject {
         if !on { clearQr() }
     }
 
+    func setLensSmudgeWarning(_ on: Bool) {
+        change { $0.lensSmudgeWarning = on }
+        updateLensSmudge()
+    }
+
     /** Resets all user-configurable settings to defaults while keeping learned camera calibration. */
     func resetSettings() {
+        // A reset can restart the session (lens, format, frame rate): not under a recording.
+        guard recorder == nil else { return }
+        cancelPendingVideoStart()
         let prev = settings
         let next = prev.resetToDefaults()
+        // Before [change]: with the flash going off it would bring a parked ISO and shutter back, and report on it.
+        releaseManualExposure()
+        parkedExposure = nil  // one set aside in video
         change { $0 = next }
+        // What was set by hand on the viewfinder goes back to auto with the rest.
+        setTripod(false)
+        setWhiteBalanceLock(false)
+        releaseExposure()
+        if prev.instantCapture != next.instantCapture { controller.setInstantCapture(next.instantCapture) }
+        // Before any restart below, which configures with it. Photo mode hands it over with the mode switch.
+        if videoMode, prev.videoStabilization != next.videoStabilization {
+            controller.setVideoStabilization(next.videoStabilization)
+        }
         if prev.front != next.front {
             let all = CameraController.lenses(front: next.front, nonRaw: next.nonRawLenses)
             if let target = all.first(where: { $0.label == next.lens }) ?? all.first {
@@ -1350,8 +2434,8 @@ final class CameraViewModel: ObservableObject {
             clearTilt()
             if active { updateMotionInterval() }
         }
-        if prev.showHistogram && !next.showHistogram {
-            histogram = nil
+        if prev.showHistogram && !next.showHistogram, histogramState.histogram != nil {
+            histogramState.histogram = nil
         }
         if prev.geotag != next.geotag {
             updateLocation()
@@ -1363,12 +2447,55 @@ final class CameraViewModel: ObservableObject {
             controller.setScanQr(next.scanQr)
             if !next.scanQr { clearQr() }
         }
+        if prev.lensSmudgeWarning != next.lensSmudgeWarning { updateLensSmudge() }
+    }
+
+    // MARK: - Smudged lens
+
+    /** The warning can show: the setting is on and neither heat (serious or worse) nor video mode stops the check. */
+    private var lensSmudgeEnabled: Bool { settings.lensSmudgeWarning && !thermalHot && !videoMode && recorder == nil }
+
+    /**
+     * The check runs (the camera's detection costs power) only while the warning can show; anything that stops it
+     * (setting off, heat, video) also takes the warning away.
+     */
+    private func updateLensSmudge() {
+        // Video mode is left to the controller: its restart for the mode switch turns the detection off anyway, and a
+        // separate reconfiguration of the running photo session just before it would be wasted.
+        controller.setLensSmudgeDetection(settings.lensSmudgeWarning && !thermalHot)
+        if !lensSmudgeEnabled { resetLensSmudge() }
+    }
+
+    /** The lens changed, the camera restarted or the check stopped: the warning goes and the readings start again. */
+    private func resetLensSmudge() {
+        lensSmudgeAction(lensSmudge.reset(now: ProcessInfo.processInfo.systemUptime))
+    }
+
+    /** A reading of [lensId]'s smudge detection (readings of a lens we already left are dropped). */
+    private func lensSmudgeSeen(_ lensId: String, _ reading: LensSmudgeReading) {
+        guard active, lensId == info?.deviceId else { return }
+        // Not ready (interrupted, restarting): no news, but a warning that has been up long enough still goes.
+        lensSmudgeAction(lensSmudge.update(status == .ready ? reading : .unknown, lens: lensId,
+                                           now: ProcessInfo.processInfo.systemUptime, enabled: lensSmudgeEnabled))
+    }
+
+    private func lensSmudgeAction(_ action: LensSmudgeAction) {
+        switch action {
+        case .none: break
+        case .show: warn(tr("The lens looks smudged: wipe it"), about: .lensSmudge)
+        case .hide: clearNotice(.lensSmudge)
+        }
     }
 
     /** A sighting of a code (text) or a frame without one (nil). */
     private func qrSeen(_ text: String?) {
         guard settings.scanQr, status == .ready else { return }
         if qrTracker.update(text, now: ProcessInfo.processInfo.systemUptime) { qrCode = qrTracker.shown }
+        // A new code counts as the camera in use, once.
+        if let code = qrCode, code != idleQr {
+            idleQr = code
+            userActivity()
+        }
     }
 
     /** The bar's ✕: hides the code until it has left the view. */
@@ -1438,7 +2565,23 @@ final class CameraViewModel: ObservableObject {
         return URL(string: uri) ?? uri.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed).flatMap(URL.init(string:))
     }
 
+    private static let compareKey = "compare"
+    private var compareStart = Date.distantPast
+
     func setCompare(_ on: Bool) {
+        // Says what the picture now is in the notices' own place, clear of the lock pills beside the eye button.
+        if on != compare {
+            if on {
+                compareStart = Date()
+                notices.post(Notice(tr("Without look"), key: Self.compareKey, held: true))
+            } else {
+                notices.clear(key: Self.compareKey)
+                // A tap isn't a comparison: say how the eye works.
+                if Date().timeIntervalSince(compareStart) < 0.35 {
+                    notices.post(Notice(tr("Hold the eye to see the picture without the look"), key: Self.compareKey))
+                }
+            }
+        }
         compare = on
         publish()
     }
@@ -1447,11 +2590,30 @@ final class CameraViewModel: ObservableObject {
         var s = settings
         edit(&s)
         // A lens without RAW and video mode both take Exposure as hardware AE target bias.
-        if s.exposureEv != settings.exposureEv {
+        let exposureChanged = s.exposureEv != settings.exposureEv
+        if exposureChanged {
+            aeLock.sliderChanged(s.exposureEv, buttonLocked: false, ready: status == .ready && !switchingLens,
+                                 now: ProcessInfo.processInfo.systemUptime)
+            // Lock before the new bias reaches the camera (video then takes the whole Exposure in the develop),
+            // release after it.
+            if aeLock.isOn { syncLocks() }
             controller.setJpegExposure(s.exposureEv)
             controller.setVideoExposure(s.exposureEv)
+            if !aeLock.isOn { syncLocks() }
         }
+        let flashChanged = s.flash != settings.flash
+        // The motion queue reads the level's switch off its own copy (MotionFeed).
+        if s.showLevel != settings.showLevel { motionFeed.setShowLevel(s.showLevel) }
         settings = s
+        // The flash has its own exposure: switching it on puts ISO and shutter back to auto. A lens switch to where it
+        // fires only sets them aside (carryManualValues), and switching it off there brings them back.
+        if flashChanged {
+            if flashFires {
+                releaseManualExposure()
+            } else if parkedExposure != nil && status == .ready && !switchingLens {
+                carryManualValues()
+            }
+        }
         Strings.choose(s.language)
         // A slider drag changes settings every frame: save once it rests.
         saveTask?.cancel()
@@ -1468,16 +2630,29 @@ final class CameraViewModel: ObservableObject {
 
     func setVideoMode(_ on: Bool) {
         guard on != videoMode, recorder == nil, status == .ready, !switchingLens else { return }
+        cancelPendingVideoStart()
+        // Video has no ISO and shutter by hand, and EV works there: they wait for photo mode.
+        parkManualExposure()
         videoMode = on
+        // Set before anything is awaited: until the session has restarted, the shutter and the recording start must
+        // not shoot or record on the old configuration (switchTo sets it again, and every start or failure clears it).
+        switchingLens = true
         renderer.animateGrain = on
         let stabilization = settings.videoStabilization
         Task {
+            // Not while a shot is still being captured: the session's outputs change below.
+            await controller.waitForCaptures()
             // The microphone is asked for the first time video mode is switched on; refusing gives silent videos.
             if on, !audioGranted { audioGranted = await Self.requestMicrophone() }
-            microphoneIn = await controller.setVideoMode(on, audio: audioGranted, stabilization: stabilization)
-            if on && !microphoneIn { message = tr("No microphone access: videos will have no sound") }
             // Video mode uses an explicit 10-bit Apple Log / HLG / SDR format, so the camera restarts on mode switch.
-            if let info { switchTo(info) }
+            // When it restarts, the controller only notes the microphone and stabilization here and puts them into
+            // that one restart's configuration (the session is configured once per switch, not twice).
+            let restarts = active && info != nil
+            microphoneIn = await controller.setVideoMode(on, audio: audioGranted, stabilization: stabilization, deferToRestart: restarts)
+            if on && !microphoneIn { warn(tr("No microphone access: videos will have no sound"), about: .microphone) }
+            // `switchingLens` stays set from the top of this function until the restart ends, so a second toggle (the
+            // guard above), the shutter and a recording start can't interleave with it.
+            if active, let info { switchTo(info) } else { switchingLens = false }
         }
         publish()
     }
@@ -1490,10 +2665,80 @@ final class CameraViewModel: ObservableObject {
         }
     }
 
-    func setExposureLock(_ locked: Bool) {
-        exposureLocked = locked
-        lockedExposureEv = locked ? live?.auto.exposure : nil
-        controller.setExposureLock(locked)
+    /**
+     * The white balance lock (LOCK under WB), and the release, which also ends a kelvin set by
+     * hand: AUTO, a lens switch, leaving the app.
+     */
+    func setWhiteBalanceLock(_ locked: Bool) {
+        whiteBalanceUnsupported = false
+        manualWhite = nil
+        lockedWhite = nil
+        whiteBalanceLocked = locked
+        syncLocks()
+    }
+
+    /** Whether the WB scale can be dragged now. */
+    var canSetWhiteBalance: Bool { status == .ready && !switchingLens && controller.canSetWhiteBalance }
+
+    /**
+     * White balance by hand (the WB scale): the camera locks the gains for `kelvin`, with the tint the automatic white
+     * balance had when the hand took over. The frames and the raw carry them, so the develop follows by itself.
+     */
+    func setWhiteBalanceKelvin(_ kelvin: Double) {
+        guard canSetWhiteBalance else { return }
+        let tint = manualWhite?.tint
+            ?? controller.frames.whiteXY.map { WhiteBalance.tempTintFromXY($0[0], $0[1])[1] } ?? 0
+        let white = ManualWhite(kelvin: kelvin, tint: tint)
+        guard white != manualWhite else { return }
+        manualWhite = white
+        lockedWhite = nil
+        whiteBalanceUnsupported = false
+        whiteBalanceLocked = true
+        syncLocks()
+    }
+
+    /** A long press on the viewfinder: AE LOCK at the exposure as it is. */
+    func lockExposure() {
+        // Nothing to lock while ISO and shutter are set by hand.
+        guard manualExposure == nil else { return }
+        aeLock.longPress(buttonLocked: false, ready: status == .ready && !switchingLens)
+        syncLocks()
+    }
+
+    /** A tap on the readout's yellow values: ISO, shutter, EV and white balance back to auto. Focus is the chip's. */
+    func releaseHeldValues() {
+        releaseManualExposure()
+        setExposure(0)
+        releaseExposure()
+        setWhiteBalanceLock(false)
+    }
+
+    /** A tap on the lock chip: what it names, and no more. */
+    func release(_ chip: InfoReadout.Chip) {
+        switch chip {
+        case .tracking, .afLock: releaseFocus()
+        case .aeAfLock:
+            // Exposure first: releasing focus leaves a locked exposure's point where it is.
+            releaseExposure()
+            releaseFocus()
+        }
+    }
+
+    /** AE LOCK off. */
+    func releaseExposure() {
+        aeLock.release()
+        syncLocks()
+        publish()
+    }
+
+    /** Brings the camera and the held develop exposure in line with the two locks. */
+    private func syncLocks() {
+        if !exposureHeld {
+            lockedExposureEv = nil
+        } else if lockedExposureEv == nil {
+            lockedExposureEv = live.map { $0.auto.exposure + $0.captureEv }
+        }
+        controller.setLocks(exposure: exposureHeld, whiteBalance: whiteBalanceLocked, white: manualWhite?.xy ?? lockedWhite)
     }
 
     /** Not in the middle of a recording: the file's bitrate is fixed when it starts. */
@@ -1523,12 +2768,41 @@ final class CameraViewModel: ObservableObject {
         if recorder == nil, videoMode { controller.setVideoStabilization(on) }
     }
 
+    /** Seconds between two free space and battery readings during a recording. */
+    private static let guardInterval: TimeInterval = 5
+
+    /** Plugged in (charging or full): the battery level no longer limits a recording. */
+    private static var isCharging: Bool {
+        let state = UIDevice.current.batteryState
+        return state == .charging || state == .full
+    }
+
     private func startRecording() {
         guard status == .ready, !switchingLens, recorder == nil else { return }
+        // The last recording's file is still being finished: a new writer started now would compete with it for the
+        // disk and the encoder (and, before names were unique, took over its very file). It takes a moment.
+        if finishingRecordings > 0 {
+            message = tr("Still finishing the last video, wait a moment")
+            return
+        }
+        if thermal.policy.actions.blocksRecording {
+            failRecordingStart(tr("The phone is too hot to record"), because: .thermal)
+            return
+        }
+        if let limit = RecordingGuard.refusal(freeBytes: UnsavedStore.freeBytes(), battery: UIDevice.current.batteryLevel,
+                                              charging: Self.isCharging) {
+            if limit == .storage {
+                failRecordingStart(tr("Not enough free space to record"), because: .storage)
+            } else {
+                failRecordingStart(tr("The battery is too low to record"), because: .battery)
+            }
+            return
+        }
         let s = settings
         // As photos do: how the phone is held, so a phone held sideways records a landscape file.
         let degrees = currentDeviceDegrees()
-        let name = "VID_" + Self.timestamp() + "-" + Edition.jpegSuffix
+        // Unique as the photos' names are: timestamps are to the second, and the writer deletes a file of its name.
+        let name = UnsavedStore.uniqueName("VID_" + Self.timestamp() + "-" + Edition.jpegSuffix)
         let audio = microphoneIn ? controller.audioSettings() : nil
         let fps = controller.activeVideoFps
         do {
@@ -1537,17 +2811,23 @@ final class CameraViewModel: ObservableObject {
                                       degrees: degrees, preferTenBit: true, audioSettings: audio)
             controller.onAudio = { [weak r] sample in r?.appendAudio(sample) }
             recorder = r
+            clearRecordingRefusals()
+            thermal.recording = true
             renderer.videoSink = r.sink
             recordingSeconds = 0
-            UIApplication.shared.isIdleTimerDisabled = true
+            updateIdleTimer()
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
             recordingTask = Task { [weak self, weak r] in
                 let start = Date()
+                var guardRules = RecordingGuard()
+                // Free space and battery are read every few seconds, not every tick.
+                var nextGuardCheck = Self.guardInterval
                 while !Task.isCancelled {
                     try? await Task.sleep(nanoseconds: 250_000_000)
                     guard let self, let r, self.recorder === r else { return }
                     let elapsed = Date().timeIntervalSince(start)
-                    self.recordingSeconds = Int(elapsed)
+                    // Polled four times a second, shown once: a repeated value would still redraw the whole screen.
+                    if self.recordingSeconds != Int(elapsed) { self.recordingSeconds = Int(elapsed) }
                     // A writer that failed stops the recording at once and keeps what was written; one that got no
                     // frame at all (no params yet, a stalled camera) says so instead of timing on.
                     if let why = r.failure {
@@ -1558,11 +2838,33 @@ final class CameraViewModel: ObservableObject {
                         self.stopRecording(failure: tr("Recording stopped: no picture from the camera"))
                         return
                     }
+                    if elapsed >= nextGuardCheck {
+                        nextGuardCheck = elapsed + Self.guardInterval
+                        // The file-system read stays off the main thread; the battery is read here (UIKit).
+                        let free = await Task.detached(priority: .utility) { UnsavedStore.freeBytes() }.value
+                        guard self.recorder === r, !Task.isCancelled else { return }
+                        switch guardRules.evaluate(freeBytes: free, battery: UIDevice.current.batteryLevel, charging: Self.isCharging) {
+                        case .none: break
+                        case .warn(let limit):
+                            // A state that lasts: a warning until the recording ends (stopRecording clears it).
+                            if limit == .storage {
+                                self.warn(tr("Storage is almost full: the recording will stop soon"), about: .storage)
+                            } else {
+                                self.warn(tr("The battery is low: the recording will stop soon"), about: .battery)
+                            }
+                        case .stop(let limit):
+                            self.stopRecording(failure: limit == .storage ? tr("Recording stopped: not enough free space")
+                                : tr("Recording stopped: the battery is low"))
+                            return
+                        }
+                    }
                 }
             }
+            // Last: it can stop the recording at once, which must find everything wired.
+            thermal.update()
         } catch {
             Self.log.error("recording did not start: \(error.localizedDescription)")
-            message = tr("Could not start recording: %s", error.localizedDescription)
+            fail(tr("Could not start recording: %s", error.localizedDescription))
         }
     }
 
@@ -1570,47 +2872,77 @@ final class CameraViewModel: ObservableObject {
      * Ends the recording and saves the file to Photos. [failure]: why it stopped on its own, shown with the usual
      * message. The file is finished in the background even when the app has left the screen.
      */
-    func stopRecording(failure: String? = nil) {
+    /** `about`: the state that stopped it (heat), whose icon the failure notice repeats. */
+    func stopRecording(failure: String? = nil, about state: NoticeState? = nil) {
         guard let r = recorder else { return }
         recorder = nil
+        thermal.recording = false
         recordingTask?.cancel()
         recordingTask = nil
         let gpuDropped = renderer.videoGpuDropped
         let meanGpuMs = renderer.meanVideoGpuMs
         renderer.videoSink = nil
         controller.onAudio = nil
+        // A stabilization switch flipped during the recording waited for its end.
+        if videoMode { controller.setVideoStabilization(settings.videoStabilization) }
         recordingSeconds = nil
-        UIApplication.shared.isIdleTimerDisabled = false
+        clearNotice(.storage)
+        clearNotice(.battery)
+        updateIdleTimer()
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         pending += 1
+        finishingRecordings += 1
         var task = UIBackgroundTaskIdentifier.invalid
+        // Ended once: when time runs out, or when the save is done, whichever comes first (ending it twice logs a warning).
         task = UIApplication.shared.beginBackgroundTask(withName: "RawBoy video") {
-            UIApplication.shared.endBackgroundTask(task)
+            if task != .invalid {
+                UIApplication.shared.endBackgroundTask(task)
+                task = .invalid
+            }
         }
         Task {
             var saved = false
-            if let url = await r.stop(gpuDropped: gpuDropped, meanGpuMs: meanGpuMs) {
+            var refused = false
+            let finished = await r.stop(gpuDropped: gpuDropped, meanGpuMs: meanGpuMs)
+            finishingRecordings -= 1
+            if let url = finished {
                 let videoName = url.lastPathComponent
-                let videoExt = url.pathExtension.lowercased()
                 let thumb = await Self.videoThumbnail(for: url)
-                do {
-                    let savedId = try await PhotoLibraryOutput.save(url, naming: Self.jpegNaming, video: true)
+                // A file Photos refuses stays on the phone (Retry) instead of being deleted with the temporary folder.
+                if let error = await saver.saveVideo(url, thumbnail: thumb) {
+                    Self.log.error("video save \(videoName, privacy: .public): \(error.localizedDescription)")
+                    refused = true
+                    fail(tr("Could not save the video: %s. It is kept: tap Retry.", error.localizedDescription), about: .unsaved,
+                         action: NoticeAction(tr("Retry")) { [weak self] in self?.retryUnsaved() })
+                } else {
                     saved = true
-                    if let thumb { lastShot = thumb }
-                    gallery.recordSaved(id: savedId, displayName: videoName, preview: thumb, isRaw: false, isVideo: true, fileExtension: videoExt.isEmpty ? "mov" : videoExt)
-                } catch {
-                    Self.log.error("video save: \(error.localizedDescription)")
-                    message = tr("Could not save the video: %s", error.localizedDescription)
+                    if let thumb { setLastShotFromSave(thumb) }
                 }
             }
             pending -= 1
-            if task != .invalid { UIApplication.shared.endBackgroundTask(task) }
+            if task != .invalid {
+                UIApplication.shared.endBackgroundTask(task)
+                task = .invalid
+            }
             if saved {
-                message = failure.map { tr("%s. Video saved to Photos › %s", $0, Edition.album) } ?? tr("Video saved to Photos › %s", Edition.album)
-            } else if message == nil {
-                message = failure ?? tr("Nothing was recorded")
+                if let failure {
+                    failRecordingStopped(tr("%s. Video saved to Photos › %s", failure, Edition.album), about: state)
+                } else {
+                    message = tr("Video saved to Photos › %s", Edition.album)
+                }
+            } else if !refused {
+                if let failure { failRecordingStopped(failure, about: state) } else { message = tr("Nothing was recorded") }
             }
         }
+    }
+
+    /**
+     * Why a recording stopped on its own: red, until dismissed, with `state`'s icon (heat) but under the key of its own
+     * (`recordingStopped`), so a heat warning can't replace it and cooling down can't take it away.
+     */
+    private func failRecordingStopped(_ text: String, about state: NoticeState?) {
+        notices.post(Notice(text, level: .critical, icon: state?.icon ?? NoticeState.recordingStopped.icon,
+                            key: NoticeState.recordingStopped.rawValue))
     }
 
     /** Extracts a 160 px first-frame thumbnail from a recorded video before it is moved into Photos. */
@@ -1657,7 +2989,8 @@ final class CameraViewModel: ObservableObject {
             }.value
         } catch {
             Self.log.error("tuning data: \(error.localizedDescription, privacy: .public)")
-            message = tr("Could not make the tuning data file")
+            // Shown under the Settings sheet: red, so it is still there (until dismissed) when the sheet closes.
+            fail(tr("Could not make the tuning data file"))
             return nil
         }
     }
@@ -1672,11 +3005,35 @@ final class CameraViewModel: ObservableObject {
         guard !switchingLens else { return }
         if videoMode {
             // The shutter, the volume buttons and the Camera Control record in video mode.
-            if recorder != nil { stopRecording() } else { startRecording() }
+            if recorder != nil {
+                stopRecording()
+                return
+            }
+            // Pressed again before the delayed start: that press takes it back.
+            if pendingVideoStart != nil {
+                cancelPendingVideoStart()
+                return
+            }
+            // Just woken from a slowed viewfinder: the recording starts with the camera back at its full rate.
+            let wait = 0.3 - (ProcessInfo.processInfo.systemUptime - fullRateSince)
+            if wait > 0 {
+                pendingVideoStart = Task {
+                    try? await Task.sleep(for: .seconds(wait))
+                    guard !Task.isCancelled else { return }
+                    pendingVideoStart = nil
+                    if videoMode, recorder == nil { startRecording() }
+                }
+            } else {
+                startRecording()
+            }
             return
         }
         guard status == .ready else { return }
-        // A lens without RAW (Settings › Cameras without RAW): the phone's JPEG; there is no raw to keep, so a JPEG is
+        if let refusal = saver.refusal() {
+            if let state = refusal.state { warn(refusal.text, about: state) } else { message = refusal.text }
+            return
+        }
+        // A lens without RAW (Settings › Show cameras without RAW): the phone's JPEG; there is no raw to keep, so a JPEG is
         // always saved, and it doesn't calibrate the viewfinder (it is the phone's render, not a raw).
         let jpegLens = controller.shootsJpeg
         let s: CameraSettings = {
@@ -1687,7 +3044,13 @@ final class CameraViewModel: ObservableObject {
         let flash = info?.hasFlash == true ? s.flash : .off
         // A flash shot's raw is lit by the flash, the viewfinder wasn't: no calibration from it. Nor from a shot exposed
         // by hand (Exposure != 0): its raw isn't at the viewfinder's metering.
-        let viewfinderKey = flash == .off && s.exposureEv == 0 && !jpegLens ? live?.stats.key : nil
+        let manual = manualExposure
+        let viewfinderKey = flash == .off && s.exposureEv == 0 && manual == nil && !jpegLens ? live?.stats.key : nil
+        // ProRAW through a manual exposure (Exposure != 0, ISO and shutter by hand, AE LOCK) is taken at .speed: its raw
+        // isn't at the balanced captures' brightness previewScale knows, so it is matched to the viewfinder per shot.
+        let matchKey: Float? = recording == .proRaw && flash == .off && !jpegLens
+            && (s.exposureEv != 0 || manual != nil || exposureHeld)
+            ? live.map { $0.stats.key * exp2f(-$0.captureEv) } ?? heldMatchKey : nil
         let mayHaveFace = !controller.frames.faces.isEmpty
         // The photo is level with the horizon; the tap was on the (portrait) viewfinder.
         let degrees = currentDeviceDegrees()
@@ -1695,10 +3058,12 @@ final class CameraViewModel: ObservableObject {
         let meter = meterArea.turned(degrees).zoomed(by: shotZoom)
         let spotMetered = focusPoint != nil && !(tracking && subjectHidden)
         let frameNumber = CameraSettingsStore.nextFrameNumber()
-        let name = "IMG_" + Self.timestamp()
+        // Timestamps are to the second and shots overlap: a repeated name would overwrite the file of the shot before.
+        let name = UnsavedStore.uniqueName("IMG_" + Self.timestamp())
         let gps = s.geotag ? location.current.map(LocationTracker.gpsMetadata) : nil
-        let lockedEv = (exposureLocked && flash == .off) ? lockedExposureEv : nil
+        let lockedEv = (exposureHeld && flash == .off) ? lockedExposureEv : nil
         let rawFormat = recording
+        let setKelvin = manualWhite?.kelvin
         // Automatic 48 MP ProRAW sensor crop when digitally zoomed on a 48 MP sensor (>= 1.4x).
         let useHiRes = s.zoomMode == .zoom && rawFormat == .proRaw && !jpegLens
             && (info?.maxPhotoPixels ?? 0) >= ZoomPolicy.hiResMinPixels
@@ -1714,6 +3079,7 @@ final class CameraViewModel: ObservableObject {
             tuning = TuningData.state()
         }
         pending += 1
+        saver.reserve()
         Task {
             do {
                 let result = try await controller.captureDng(flash: flash, shutterSound: s.shutterSound,
@@ -1721,16 +3087,27 @@ final class CameraViewModel: ObservableObject {
                                                              exposureEv: s.exposureEv, hiRes: useHiRes) { [weak self] in
                     Task { @MainActor in self?.shutterCount += 1 }
                 }
-                shots.append(Shot(dng: result.dng, name: name, settings: s, viewfinderKey: viewfinderKey,
-                                  iso: result.iso, exposureSeconds: result.exposureSeconds, compensationEv: result.compensationEv, mayHaveFace: mayHaveFace, viewfinder: live?.base, viewfinderExposure: live?.auto.exposure ?? 0, meter: meter, date: Date(), frameNumber: frameNumber, spotMetered: spotMetered, lockedExposureEv: lockedEv,
-                                  rawFormat: rawFormat, tuning: tuningNumber, tuningNote: tuningNote, digitalZoom: shotZoom))
-                developNext()
+                // On disk at once (off the main thread: 25-100 MB): from here on a kill, a crash or a long queue
+                // can't take the shot, and the queue holds a file name instead of the raw's bytes.
+                let data = result.dng
+                let file = try await Task.detached(priority: .userInitiated) { try UnsavedStore.store(data, name: name) }.value
+                saver.release()
+                saver.enqueue(CapturedShot(file: file, name: name, settings: s, viewfinderKey: viewfinderKey,
+                                           iso: result.iso, exposureSeconds: result.exposureSeconds, compensationEv: result.compensationEv, mayHaveFace: mayHaveFace, viewfinder: live?.base, viewfinderExposure: live?.auto.exposure ?? 0, meter: meter, date: Date(), frameNumber: frameNumber, spotMetered: spotMetered, lockedExposureEv: manual?.lockedEv(compensationEv: result.compensationEv) ?? lockedEv,
+                                           rawFormat: rawFormat, tuning: tuningNumber, tuningNote: tuningNote, digitalZoom: shotZoom,
+                                           setKelvin: setKelvin, byHand: manual != nil, matchKey: matchKey))
             } catch {
+                saver.release()
                 Self.log.error("capture: \(error.localizedDescription)")
-                message = tr("Capture failed: %s", error.localizedDescription)
+                fail(tr("Capture failed: %s", error.localizedDescription))
                 pending -= 1
             }
         }
+    }
+
+    private func cancelPendingVideoStart() {
+        pendingVideoStart?.cancel()
+        pendingVideoStart = nil
     }
 
     private static func timestamp() -> String {
@@ -1740,60 +3117,26 @@ final class CameraViewModel: ObservableObject {
         return f.string(from: Date())
     }
 
-    /** Develops queued shots one at a time. */
-    private func developNext() {
-        guard !developing, !shots.isEmpty else { return }
-        developing = true
-        let shot = shots.removeFirst()
-        Task {
-            do {
-                try await develop(shot)
-            } catch {
-                Self.log.error("develop \(shot.name): \(error.localizedDescription)")
-                message = tr("Could not save %s: %s", shot.name, error.localizedDescription)
-            }
-            pending -= 1
-            developing = false
-            developNext()
-        }
-    }
-
-    /** Raw -> auto develop + look -> JPEG / DNG with embedded preview, or Pure RAW directly to Photos. */
-    private func develop(_ shot: Shot) async throws {
+    /**
+     * Raw -> auto develop + look -> a JPEG file and, with Keep RAW, the DNG with the developed preview embedded.
+     * Everything heavy runs on the develop queue, reading the raw from its file; PhotoSaver does the rest (thumbnails,
+     * Photos, what to do when this throws).
+     */
+    private func developShot(_ shot: CapturedShot) async throws -> ShotOutcome {
         let s = shot.settings
-        let started = Date()
-        var bgTask = UIBackgroundTaskIdentifier.invalid
-        bgTask = UIApplication.shared.beginBackgroundTask(withName: "RawBoy photo") {
-            UIApplication.shared.endBackgroundTask(bgTask)
-        }
-        defer { if bgTask != .invalid { UIApplication.shared.endBackgroundTask(bgTask) } }
-
-        let tempDir = FileManager.default.temporaryDirectory
-        let dngURL = tempDir.appendingPathComponent(shot.name + ".dng")
-        defer { try? FileManager.default.removeItem(at: dngURL) }
-
-        if s.pureRaw {
-            // Pure RAW: no standalone JPEG and no embedded preview -> bypass decode, analysis and GPU develop.
-            let previewThumb = shot.viewfinder.flatMap { Self.viewfinderThumbnail($0, exposureEv: shot.viewfinderExposure) }
-            if let previewThumb { lastShot = previewThumb }
-            try shot.dng.write(to: dngURL)
-            let savedId = try await PhotoLibraryOutput.save(dngURL, naming: Self.rawNaming)
-            gallery.recordSaved(id: savedId, displayName: dngURL.lastPathComponent, preview: previewThumb, isRaw: true, isVideo: false, fileExtension: "dng")
-            Self.log.notice("saved pure RAW \(shot.name) in \(Int(Date().timeIntervalSince(started) * 1000)) ms")
-            return
-        }
-
         let look = s.look
         // LUT first, on the main actor (it's cached there).
         let preliminary = LookApplier.apply(DevelopParams(), look: look, strength: s.strength, adjust: .none, hasFace: false)
         let lut = try await preliminary.lut.asyncMap { try await loadLut($0) }
         let film = try await preliminary.film.asyncMap { try await loadFilm($0) }
         let gpu = exportGpu
-        let outcome = try await withCheckedThrowingContinuation { (c: CheckedContinuation<(jpeg: URL?, preview: Data?, dng: Data?, rawKey: Float, orientation: Int), Error>) in
+        let outcome = try await withCheckedThrowingContinuation { (c: CheckedContinuation<(jpeg: URL?, preview: Data?, dng: URL?, rawKey: Float, orientation: Int), Error>) in
             developQueue.async {
                 do {
                     let decodeStart = Date()
-                    let img = try RawImage.open(data: shot.dng)
+                    // Read from the shot's file on disk, mapped: a 48 MP ProRAW is ~75 MB and the decoder copies what it needs.
+                    let raw = try Data(contentsOf: shot.file, options: .mappedIfSafe)
+                    let img = try RawImage.open(data: raw)
                     defer { img.close() }
                     let decodeMs = Int(Date().timeIntervalSince(decodeStart) * 1000)
                     let proRaw = shot.rawFormat == .proRaw
@@ -1809,15 +3152,35 @@ final class CameraViewModel: ObservableObject {
                     // the phone's camera. Flash shots too: unlike the Pixel's manual flash, the iPhone's flash is
                     // exposed by its own AE.
                     let analysisStart = Date()
-                    let a = AutoAnalysis.analyze(img, label: shot.name, noiseIsoScale: lumaScale, fallbackIso: shot.iso,
+                    var captureEv = shot.compensationEv
+                    var a = AutoAnalysis.analyze(img, label: shot.name, noiseIsoScale: lumaScale, fallbackIso: shot.iso,
                                                  detectSkin: shot.mayHaveFace, meter: shot.meter, phoneAe: true,
-                                                 captureEv: shot.compensationEv, splitLuma: false)
+                                                 captureEv: captureEv, splitLuma: false)
+                    // ProRAW at .speed (a manual exposure): the raw's brightness over AE's metering isn't what previewScale
+                    // learned from balanced captures (iPhone 15 Pro Max, ISO 3200 1/15 s: raw key 0.015 against the
+                    // viewfinder's 0.040, -1.4 EV). The difference is read as extra compensation, so the photo develops as
+                    // the viewfinder showed it.
+                    if let m = shot.matchKey, m > 0, a.stats.key > 0 {
+                        let offset = min(max(log2f(m * exp2f(shot.compensationEv) / a.stats.key), -3), 3)
+                        Self.log.notice("\(shot.name, privacy: .public): matched to the viewfinder by \(offset) EV")
+                        if abs(offset) > 0.05 {
+                            captureEv -= offset
+                            a = AutoAnalysis.analyze(img, label: shot.name, noiseIsoScale: lumaScale, fallbackIso: shot.iso,
+                                                     detectSkin: shot.mayHaveFace, meter: shot.meter, phoneAe: true,
+                                                     captureEv: captureEv, splitLuma: false)
+                        }
+                    }
                     let analysisMs = Int(Date().timeIntervalSince(analysisStart) * 1000)
+                    // The develop stays at the raw's as-shot white; with WB set by hand the two must agree (the DNG
+                    // carries the locked gains).
+                    if let set = shot.setKelvin {
+                        Self.log.notice("\(shot.name, privacy: .public): WB set \(Int(set)) K, raw as shot \(Int(a.defaults.temperature)) K")
+                    }
                     let exifExp = img.shotInfo.exposureTime
                     let exposureSeconds: Float = shot.exposureSeconds > 0
                         ? shot.exposureSeconds
                         : (exifExp.isFinite && exifExp > 0 ? Float(exifExp) : 0)
-                    let sceneLight = SceneLight(exposureSeconds: exposureSeconds, postRawBoost: 1, captureEv: shot.compensationEv)
+                    let sceneLight = SceneLight(exposureSeconds: exposureSeconds, postRawBoost: 1, captureEv: captureEv)
                     // A lens without RAW: the phone's JPEG taken back to light, already exposed, toned, denoised and
                     // sharpened by the phone (as Android's ShotDevelop.lookedDisplaySource).
                     let displaySource = img.displayReferred
@@ -1827,7 +3190,7 @@ final class CameraViewModel: ObservableObject {
                     } else if let lockedEv = shot.lockedExposureEv {
                         var fixed = a.autoBase
                         // The held exposure is for the metered raw; a manual exposure (Exposure) put more or less light in.
-                        fixed.exposure = lockedEv - shot.compensationEv
+                        fixed.exposure = lockedEv - captureEv
                         autoBase = fixed
                     } else {
                         autoBase = SceneRecognition.apply(a.autoBase, stats: a.stats, light: sceneLight)
@@ -1864,7 +3227,8 @@ final class CameraViewModel: ObservableObject {
                     let noiseLine = "noise luma \(noise.luma) chroma \(noise.chroma) iso \(a.stats.iso) scale \(noiseScale) luma scale \(lumaScale) -> "
                         + "\(learned.map { "\($0.scale) (\($0.shots) shots)" } ?? "unchanged"), denoise \(params.denoise) colour \(params.colorDenoise ?? -1)"
                     Self.log.notice("\(shot.name, privacy: .public) \(noiseKey, privacy: .public): \(noiseLine, privacy: .public)")
-                    if !displaySource { params.shadows = max(params.shadows, Self.backlightShadows(a.stats)) }
+                    // Not for ISO and shutter by hand: a frame made dark on purpose stays dark.
+                    if !displaySource && !shot.byHand { params.shadows = max(params.shadows, Self.backlightShadows(a.stats)) }
                     // Apply digital zoom crop to the developed JPEG/preview while keeping the saved DNG full-sensor.
                     if shot.digitalZoom > 1.001 {
                         let crop = ZoomPolicy.cropRect(digitalZoom: shot.digitalZoom)
@@ -1956,47 +3320,32 @@ final class CameraViewModel: ObservableObject {
                         ].joined(separator: "\n") + "\n")
                     }
 
-                    var dngData: Data?
-                    if s.keepDng {
-                        if let previewData {
-                            let embedStart = Date()
-                            do {
-                                dngData = try DngPreview.embed(previewData, in: shot.dng) ?? shot.dng
-                                Self.log.notice("\(shot.name): embedded DNG preview (\(previewData.count / 1024) KB) in \(Int(Date().timeIntervalSince(embedStart) * 1000)) ms")
-                            } catch {
-                                Self.log.error("\(shot.name): DNG preview embed failed: \(error.localizedDescription)")
-                                dngData = shot.dng
+                    // The DNG with the developed preview embedded, beside the folder Photos saves from (PhotoSaver moves it
+                    // in: written straight into `ready`, Retry could save and delete it before the shot's own save).
+                    // Without one (no preview, or the embed failed) the original raw goes in as it was captured.
+                    var dngFile: URL?
+                    if s.keepDng, let previewData {
+                        let embedStart = Date()
+                        do {
+                            if let embedded = try DngPreview.embed(previewData, in: raw) {
+                                let target = UnsavedStore.developedURL(name: shot.name, ext: "dng")
+                                try embedded.write(to: target, options: .atomic)
+                                dngFile = target
+                                Self.log.notice("\(shot.name, privacy: .public): embedded DNG preview (\(previewData.count / 1024) KB) in \(Int(Date().timeIntervalSince(embedStart) * 1000)) ms")
                             }
-                        } else {
-                            dngData = shot.dng
+                        } catch {
+                            Self.log.error("\(shot.name, privacy: .public): DNG preview embed failed: \(error.localizedDescription, privacy: .public)")
                         }
                     }
-                    c.resume(returning: (jpegURL, previewData, dngData, a.stats.key, dngOrientation))
+                    #if DEBUG
+                    if let jpegURL { DebugSnapshots.save(shot.name, jpeg: jpegURL, viewfinder: shot.viewfinder, dng: (try? Data(contentsOf: dngFile ?? shot.file, options: .mappedIfSafe)) ?? raw) }
+                    #endif
+                    c.resume(returning: (jpegURL, previewData, dngFile, a.stats.key, dngOrientation))
                 } catch {
                     c.resume(throwing: error)
                 }
             }
         }
-        if let jpeg = outcome.jpeg {
-            let fullPreview = UIImage(contentsOfFile: jpeg.path)
-            lastShot = fullPreview?.preparingThumbnail(of: CGSize(width: 160, height: 160))
-            #if DEBUG
-            DebugSnapshots.save(shot.name, jpeg: jpeg, viewfinder: shot.viewfinder, dng: outcome.dng ?? shot.dng)
-            #endif
-            let jpegName = jpeg.lastPathComponent
-            let jpegExt = jpeg.pathExtension.lowercased()
-            let savedId = try await PhotoLibraryOutput.save(jpeg, naming: Self.jpegNaming)
-            gallery.recordSaved(id: savedId, displayName: jpegName, preview: fullPreview ?? lastShot, isRaw: false, isVideo: false, fileExtension: jpegExt.isEmpty ? "jpg" : jpegExt)
-        } else if let preview = outcome.preview {
-            lastShot = Self.orientedThumbnail(preview, exifOrientation: outcome.orientation)
-        }
-        if let dngData = outcome.dng {
-            try dngData.write(to: dngURL)
-            let dngName = dngURL.lastPathComponent
-            let rawId = try await PhotoLibraryOutput.save(dngURL, naming: Self.rawNaming)
-            gallery.recordSaved(id: rawId, displayName: dngName, preview: lastShot, isRaw: true, isVideo: false, fileExtension: "dng")
-        }
-        Self.log.notice("saved \(shot.name, privacy: .public) in \(Int(Date().timeIntervalSince(started) * 1000)) ms")
         if shot.tuning != nil {
             // Reading the log takes seconds (10-20 s on an iPhone 11 Pro): in the background, never holding up the next
             // shot's develop or the shutter.
@@ -2004,6 +3353,7 @@ final class CameraViewModel: ObservableObject {
             tuning = TuningData.state()
         }
         if let key = shot.viewfinderKey { calibrate(rawKey: outcome.rawKey, viewfinderKey: key, lens: s.lensKey, scaleAtShutter: s.previewScale) }
+        return ShotOutcome(jpeg: outcome.jpeg, dng: outcome.dng, preview: outcome.preview, orientation: outcome.orientation)
     }
 
     /**
@@ -2037,56 +3387,21 @@ final class CameraViewModel: ObservableObject {
         return CGImageDestinationFinalize(dest) ? out as Data : nil
     }
 
-    private nonisolated static func orientedThumbnail(_ preview: Data, exifOrientation: Int) -> UIImage? {
-        guard let raw = UIImage(data: preview), let cg = raw.cgImage else { return nil }
-        let uiOrient: UIImage.Orientation
-        switch exifOrientation {
-        case 2: uiOrient = .upMirrored
-        case 3: uiOrient = .down
-        case 4: uiOrient = .downMirrored
-        case 5: uiOrient = .leftMirrored
-        case 6: uiOrient = .right
-        case 7: uiOrient = .rightMirrored
-        case 8: uiOrient = .left
-        default: uiOrient = .up
-        }
-        return UIImage(cgImage: cg, scale: 1, orientation: uiOrient).preparingThumbnail(of: CGSize(width: 160, height: 160))
-    }
-
     /**
-     * Builds a tiny (~160 px) sRGB thumbnail from the live 512 px linear Rec.2020 viewfinder frame in <1 ms,
-     * so Pure RAW shots still update the shutter thumbnail without decoding the DNG.
+     * The cast white set by hand bakes into the viewfinder frames (Frame.cast): the locked gains over the ones the
+     * automatic white balance would pick (gray world), luminance 1. (1, 1, 1) under automatic or locked white, so those
+     * frames are linearised exactly as before. iPhone 15 Pro Max (2026-12-12, ProRAW and Bayer): without it the
+     * saturation undo (frameSaturation) pulled the cast towards grey; viewfinder against photo, relative to AUTO, at
+     * 7000 K R -9% / B +18% before, R +10% / B -4% after; 3000 K B -9% before, -7% after. A Bradford cast from the
+     * gray-world white was tried too: B overshot (-15% at 7000 K).
      */
-    private nonisolated static func viewfinderThumbnail(_ preview: PreviewImage, exposureEv: Float) -> UIImage? {
-        let srcW = preview.width
-        let srcH = preview.height
-        guard srcW > 0, srcH > 0, preview.pixels.count >= srcW * srcH * 3 else { return nil }
-        let step = max(1, max(srcW, srcH) / 160)
-        let dstW = (srcW + step - 1) / step
-        let dstH = (srcH + step - 1) / step
-        let gain = powf(2, exposureEv)
-        var rgba = [UInt8](repeating: 255, count: dstW * dstH * 4)
-        var out = 0
-        for y in 0..<dstH {
-            let sy = min(y * step, srcH - 1)
-            for x in 0..<dstW {
-                let sx = min(x * step, srcW - 1)
-                let off = (sy * srcW + sx) * 3
-                let r2020 = Float(Float16(bitPattern: preview.pixels[off])) * gain
-                let g2020 = Float(Float16(bitPattern: preview.pixels[off + 1])) * gain
-                let b2020 = Float(Float16(bitPattern: preview.pixels[off + 2])) * gain
-                // Linear Rec.2020 -> sRGB, soft Reinhard roll-off, sRGB gamma.
-                let r = max(0, 1.6605 * r2020 - 0.5876 * g2020 - 0.0728 * b2020)
-                let g = max(0, -0.1246 * r2020 + 1.1329 * g2020 - 0.0083 * b2020)
-                let b = max(0, -0.0182 * r2020 - 0.1006 * g2020 + 1.1187 * b2020)
-                rgba[out] = UInt8(min(max((255 * powf(r / (1 + r), 1 / 2.2)).rounded(), 0), 255))
-                rgba[out + 1] = UInt8(min(max((255 * powf(g / (1 + g), 1 / 2.2)).rounded(), 0), 255))
-                rgba[out + 2] = UInt8(min(max((255 * powf(b / (1 + b), 1 / 2.2)).rounded(), 0), 255))
-                out += 4
-            }
-        }
-        guard let cg = try? ThumbnailRenderer.cgImage(rgba, dstW, dstH) else { return nil }
-        return UIImage(cgImage: cg)
+    nonisolated static func frameCast(manual: ManualWhite?, state: CameraController.FrameState) -> SIMD3<Float> {
+        guard manual != nil, let g = state.gainCast, g.count == 3 else { return SIMD3(1, 1, 1) }
+        var c = SIMD3<Float>(g[0], g[1], g[2])
+        let y = c.x * 0.2627 + c.y * 0.6780 + c.z * 0.0593
+        guard y > 0, y.isFinite, c.min() > 0 else { return SIMD3(1, 1, 1) }
+        c /= y
+        return c
     }
 
     /**
@@ -2183,5 +3498,39 @@ final class CameraViewModel: ObservableObject {
             }
         }
         return SkinMask(width: w, height: h, data: data, sigmaPx: 3, hasSkin: diameter > 0, faceDiameterPx: diameter)
+    }
+}
+
+/**
+ A state a notice is about: a newer notice about it replaces the older one, and its end takes the notice away. Its
+ icon shows on the notice, and on the indicator where the state has one (the thermometer on the shutter's badge).
+ */
+enum NoticeState: String {
+    case thermal, unsaved, interrupted, storage, battery, microphone, location, lensSmudge
+    /**
+     * A recording stopped on its own: a key of its own, so that the heat (or space, battery) warnings and their end
+     * neither replace nor take away the red card, which stays until dismissed.
+     */
+    case recordingStopped
+    /** A recording refused at the start (heat, space, battery); see `failRecordingStart`. */
+    case recordRefused
+    /** The camera didn't start, or died. */
+    case camera
+
+    /** The state's SF Symbol. */
+    var icon: String {
+        switch self {
+        case .thermal: return "thermometer.medium"
+        case .unsaved: return "arrow.clockwise"
+        case .interrupted: return "video.slash.fill"
+        case .storage: return "externaldrive.fill"
+        case .battery: return "battery.25percent"
+        case .microphone: return "mic.slash.fill"
+        case .location: return "location.slash.fill"
+        case .lensSmudge: return "sparkles"
+        case .recordingStopped: return "video.slash.fill"
+        case .recordRefused: return "video.slash.fill"
+        case .camera: return "video.slash.fill"
+        }
     }
 }

@@ -33,6 +33,11 @@ final class CameraController: NSObject, @unchecked Sendable {
     struct FrameState {
         /** As-shot white (CIE xy) from the camera's white balance gains. */
         var whiteXY: [Double]?
+        /**
+         * The device's white balance gains over the ones its automatic white balance would pick now (gray world, also
+         * while the gains are locked), per camera channel: the cast white set by hand puts on the frames, 1 under AWB.
+         */
+        var gainCast: [Float]?
         var iso: Float = 0
         /** Current exposure duration in seconds (0 = unknown), for scene recognition. */
         var exposureSeconds: Float = 0
@@ -72,6 +77,19 @@ final class CameraController: NSObject, @unchecked Sendable {
      * still use the manual exposure (back-to-back shots share it). The camera queue's own; nil = AE runs.
      */
     private var manual: (meteredNs: Int64, meteredIso: Float, captures: Int)?
+    /**
+     * Bumped each time `manual` is dropped by a lens switch (configure): the fallback timer of a manual exposure that
+     * started before it must not then write its stale compensation. The camera queue's own.
+     */
+    private var manualEpoch = 0
+
+    /** White balance set by hand (CIE xy of the chosen kelvin), locked as device gains; nil = AE/WB LOCK or auto. The queue's own. */
+    private var manualWhite: [Double]?
+
+    /** ISO and shutter speed set by hand (photo mode); nil = AE (or AE LOCK). The camera queue's own. */
+    private var hand: ManualExposure?
+    /** Counts setManualExposure calls: a drag only applies its latest value. Guarded by stateLock. */
+    private var handRequest = 0
 
     /**
      * The Exposure setting for a lens without RAW (shootsJpeg): AE's target bias, so the phone exposes and tones its
@@ -207,6 +225,94 @@ final class CameraController: NSObject, @unchecked Sendable {
                                        expMax: st.exposureRangeNs.upperBound, maxStillNs: ExposureProgram.maxStillNs)
     }
 
+    /** Whether this lens takes ISO and shutter speed by hand. */
+    var canSetExposure: Bool {
+        stateLock.withLock { frameContext.device }?.isExposureModeSupported(.custom) ?? false
+    }
+
+    /** The lens's ISO and time ranges for ISO and shutter by hand; nil before the camera is open. */
+    var exposureRanges: (iso: ClosedRange<Float>, ns: ClosedRange<Int64>)? {
+        guard let format = activeDevice?.activeFormat else { return nil }
+        let low = Int64((format.minExposureDuration.seconds * 1e9).rounded(.up))
+        let high = Int64((format.maxExposureDuration.seconds * 1e9).rounded(.down))
+        guard format.minISO <= format.maxISO, low > 0, low <= high else { return nil }
+        return (format.minISO...format.maxISO, low...high)
+    }
+
+    /** Whether this lens's gains can't reach `white` (CIE xy): the lock then holds the nearest. */
+    func clampsWhite(_ white: [Double]) -> Bool {
+        guard let device = activeDevice, device.isLockingWhiteBalanceWithCustomDeviceGainsSupported,
+              let xy = ManualWhite.chromaticity(white) else { return false }
+        let gains = device.deviceWhiteBalanceGains(for: AVCaptureDevice.WhiteBalanceChromaticityValues(x: xy.x, y: xy.y))
+        return ManualWhite.isOutOfRange(red: gains.redGain, green: gains.greenGain, blue: gains.blueGain,
+                                        maxGain: device.maxWhiteBalanceGain)
+    }
+
+    /**
+     * Holds ISO and shutter speed at `value`, in the viewfinder and for stills, until nil gives the exposure back to
+     * AE. A still being exposed keeps its own values: endManualExposure applies this one after it.
+     */
+    func setManualExposure(_ value: ManualExposure?) {
+        let request = stateLock.withLock { handRequest += 1; return handRequest }
+        queue.async {
+            guard self.stateLock.withLock({ self.handRequest }) == request else { return }
+            let held = self.hand != nil
+            self.hand = value
+            if held || value != nil { self.applyManualExposure() }
+        }
+    }
+
+    /**
+     * Brings the device to `hand`, or back to AE / AE LOCK when it has just been let go. FrameState.compensationEv
+     * follows once the frames are at the new values, so the live develop takes out exactly what they carry. Call on the
+     * queue.
+     */
+    private func applyManualExposure() {
+        guard manual == nil, let device = input?.device else { return }
+        do {
+            try device.lockForConfiguration()
+        } catch {
+            Self.log.error("ISO/shutter: \(error.localizedDescription)")
+            return
+        }
+        defer { device.unlockForConfiguration() }
+        guard let hand, device.isExposureModeSupported(.custom) else {
+            stateLock.withLock { state.compensationEv = 0 }
+            let mode: AVCaptureDevice.ExposureMode = exposureLocked ? .locked : .continuousAutoExposure
+            if device.isExposureModeSupported(mode) { device.exposureMode = mode }
+            // A long shutter lengthened the frame duration, which the camera doesn't shorten again by itself.
+            device.activeVideoMaxFrameDuration = .invalid
+            return
+        }
+        // Back to the format's own before each value: a shorter shutter after a long one gets its frame rate back.
+        device.activeVideoMaxFrameDuration = .invalid
+        setCustomExposure(device, ns: hand.exposureNs, iso: hand.iso) { [weak self] in
+            guard let self, self.hand == hand, self.manual == nil, let device = self.input?.device else { return }
+            let applied = Self.capturedEv(device, meteredGain: hand.meteredGain)
+            self.stateLock.withLock { self.state.compensationEv = applied }
+            Self.log.notice("ISO/shutter by hand applied: asked ISO \(hand.iso, privacy: .public) \(hand.exposureNs, privacy: .public) ns (\(hand.capturedEv, privacy: .public) EV), device ISO \(device.iso, privacy: .public) \(device.exposureDuration.seconds, privacy: .public) s (\(applied, privacy: .public) EV), mode \(device.exposureMode.rawValue, privacy: .public)")
+        }
+    }
+
+    /**
+     * Custom exposure within the active format's limits (AVFoundation raises outside them); [applied] runs on the queue
+     * once the frames are at it. Call with the device locked for configuration.
+     */
+    private func setCustomExposure(_ device: AVCaptureDevice, ns: Int64, iso: Float, applied: @escaping () -> Void) {
+        let format = device.activeFormat
+        var duration = CMTime(value: ns, timescale: 1_000_000_000)
+        duration = CMTimeMaximum(format.minExposureDuration, CMTimeMinimum(format.maxExposureDuration, duration))
+        device.setExposureModeCustom(duration: duration, iso: min(max(iso, format.minISO), format.maxISO)) { [weak self] _ in
+            self?.queue.async { applied() }
+        }
+    }
+
+    /** EV the device's exposure as it is now carries over `meteredGain` (s x ISO). */
+    private static func capturedEv(_ device: AVCaptureDevice, meteredGain: Double) -> Float {
+        ExposureProgram.capturedEv(exposureNs: Int64((device.exposureDuration.seconds * 1e9).rounded()), iso: device.iso,
+                                   meteredGain: meteredGain)
+    }
+
     /**
      * Sets the manual exposure for a still at [ev] over AE's metering (kept from an earlier manual shot still in
      * flight), then calls [ready] on the queue with the EV the camera applied; [ready] gets nil where the device can't
@@ -214,16 +320,28 @@ final class CameraController: NSObject, @unchecked Sendable {
      */
     private func beginManualExposure(ev: Float, ready: @escaping (Float?) -> Void) {
         guard let device = input?.device, device.isExposureModeSupported(.custom) else { ready(nil); return }
-        let format = device.activeFormat
-        let metered = manual.map { ($0.meteredNs, $0.meteredIso) }
-            ?? (Int64((device.exposureDuration.seconds * 1e9).rounded()), device.iso)
-        guard metered.0 > 0, metered.1 > 0 else { ready(nil); return }
-        let expMin = Int64((format.minExposureDuration.seconds * 1e9).rounded(.up))
-        let expMax = Int64((format.maxExposureDuration.seconds * 1e9).rounded(.down))
-        let program = ExposureProgram.compute(
-            ev: ev, t0Ns: metered.0, iso0: metered.1, isoMin: Int(format.minISO.rounded(.up)), isoMax: Int(format.maxISO),
-            expMin: expMin, expMax: expMax, maxStillNs: ExposureProgram.maxStillNs)
-        let iso = min(max(Float(program.iso), format.minISO), format.maxISO)
+        // With ISO and shutter set by hand, the still takes exactly those, counted from the metering they took over.
+        let metered: (Int64, Float)
+        let meteredGain: Double
+        let target: (ns: Int64, iso: Float)
+        if let hand {
+            // Kept as AE's metering (not the hand's values): a later EV still, or AE LOCK, starts from it.
+            metered = (hand.exposureNs, Float(hand.meteredGain * 1e9 / Double(hand.exposureNs)))
+            meteredGain = hand.meteredGain
+            target = (hand.exposureNs, hand.iso)
+        } else {
+            let format = device.activeFormat
+            metered = manual.map { ($0.meteredNs, $0.meteredIso) }
+                ?? (Int64((device.exposureDuration.seconds * 1e9).rounded()), device.iso)
+            guard metered.0 > 0, metered.1 > 0 else { ready(nil); return }
+            meteredGain = Double(metered.0) / 1e9 * Double(metered.1)
+            let program = ExposureProgram.compute(
+                ev: ev, t0Ns: metered.0, iso0: metered.1, isoMin: Int(format.minISO.rounded(.up)), isoMax: Int(format.maxISO),
+                expMin: Int64((format.minExposureDuration.seconds * 1e9).rounded(.up)),
+                expMax: Int64((format.maxExposureDuration.seconds * 1e9).rounded(.down)),
+                maxStillNs: ExposureProgram.maxStillNs)
+            target = (program.exposureNs, Float(program.iso))
+        }
         do {
             try device.lockForConfiguration()
         } catch {
@@ -232,43 +350,49 @@ final class CameraController: NSObject, @unchecked Sendable {
             return
         }
         manual = (metered.0, metered.1, (manual?.captures ?? 0) + 1)
-        let meteredGain = Double(metered.0) / 1e9 * Double(metered.1)
+        stateLock.withLock { stillMeteredGain = meteredGain }
+        let epoch = manualEpoch
         // Once: the frames at the new exposure have arrived, or (no completion, e.g. the session was interrupted) a
         // second has passed and the shot goes ahead at what the camera reports.
         let once = Once()
         let proceed = { [weak self] in
             guard let self, once.first() else { return }
+            // The lens was switched meanwhile: this exposure belonged to the old one, the shot goes at AE's own.
+            guard epoch == self.manualEpoch else { ready(nil); return }
             // What the camera applied (it may round the time or ISO), measured against the same metering.
-            let applied = ExposureProgram.capturedEv(
-                exposureNs: Int64((device.exposureDuration.seconds * 1e9).rounded()), iso: device.iso, meteredGain: meteredGain)
+            let applied = Self.capturedEv(device, meteredGain: meteredGain)
             self.stateLock.withLock { self.state.compensationEv = applied }
-            Self.log.notice("exposure \(ev) EV: metered \(metered.0) ns ISO \(metered.1) -> \(program.exposureNs) ns ISO \(program.iso), raw \(applied) EV")
+            Self.log.notice("exposure \(ev) EV: \(target.ns) ns ISO \(target.iso), raw \(applied) EV")
             ready(applied)
         }
-        device.setExposureModeCustom(duration: CMTime(value: program.exposureNs, timescale: 1_000_000_000), iso: iso) { [weak self] _ in
-            self?.queue.async { proceed() }
-        }
+        setCustomExposure(device, ns: target.ns, iso: target.iso) { proceed() }
         device.unlockForConfiguration()
         queue.asyncAfter(deadline: .now() + 1) { proceed() }
     }
 
     /** One manual still is done: AE takes over once none is left (or the lock holds AE's exposure). Call on the queue. */
     private func endManualExposure() {
-        guard var m = manual else { return }
+        guard var m = manual else {
+            if hand == nil { stateLock.withLock { state.compensationEv = 0 } }
+            return
+        }
         m.captures -= 1
         if m.captures > 0 { manual = m; return }
         manual = nil
+        stateLock.withLock { stillMeteredGain = nil }
+        // ISO and shutter by hand (possibly moved while the still was exposed) stay on.
+        if hand != nil { applyManualExposure(); return }
         stateLock.withLock { state.compensationEv = 0 }
         guard let device = input?.device else { return }
         do {
             try device.lockForConfiguration()
             if exposureLocked {
                 // Back to the exposure the lock held.
-                device.setExposureModeCustom(duration: CMTime(value: m.meteredNs, timescale: 1_000_000_000),
-                                             iso: min(max(m.meteredIso, device.activeFormat.minISO), device.activeFormat.maxISO),
-                                             completionHandler: nil)
+                setCustomExposure(device, ns: m.meteredNs, iso: m.meteredIso) {}
             } else if device.isExposureModeSupported(.continuousAutoExposure) {
                 device.exposureMode = .continuousAutoExposure
+                // ISO and shutter by hand let go during this still: give the frame rate back too.
+                device.activeVideoMaxFrameDuration = .invalid
             }
             device.unlockForConfiguration()
         } catch {
@@ -309,6 +433,18 @@ final class CameraController: NSObject, @unchecked Sendable {
     private static let log = Logger(subsystem: "app.rawboy", category: "RawBoyCamera")
 
     let session = AVCaptureSession()
+
+    /** observeSession's notification tokens, removed with the controller. */
+    private var sessionObservers: [NSObjectProtocol] = []
+
+    deinit {
+        sessionObservers.forEach(NotificationCenter.default.removeObserver)
+    }
+
+    override init() {
+        super.init()
+        observeSession()
+    }
     let queue = DispatchQueue(label: "RawBoy-camera")
     private let frameQueue = DispatchQueue(label: "RawBoy-frames", qos: .userInteractive)
     private let videoOutput = AVCaptureVideoDataOutput()
@@ -317,9 +453,21 @@ final class CameraController: NSObject, @unchecked Sendable {
     private let audioOutput = AVCaptureAudioDataOutput()
     private let audioQueue = DispatchQueue(label: "RawBoy-audio", qos: .userInitiated)
     private var audioInput: AVCaptureDeviceInput?
+    /**
+     * The microphone should be in the session while the camera runs in video format: set by `setVideoMode`, applied by
+     * `configure` inside its own begin/commit when the mode switch is deferred to the restart (the camera queue's own).
+     */
+    private var micWanted = false
+    /**
+     * What `audioSettings()` hands the main thread, so it never waits for the camera queue: whether the microphone is
+     * in the session and the writer settings recommended for it (nil until known). Under `stateLock`; refreshed on the
+     * queue by `refreshAudioSettings` once a (re)configuration is committed.
+     */
+    private var audioState: (micIn: Bool, settings: [String: Any]?) = (false, nil)
     /** Video mode's state, applied after each (re)configuration; the camera queue's own. */
     private var videoStabilizationOn = false
     private var exposureLocked = false
+    private var whiteBalanceLocked = false
     /**
      * Video mode runs the camera on its 1080p video format instead of the photo format: the photo format (4032 px) offers
      * no standard video stabilization, the video formats do. No raw stills then (video mode takes none); the camera
@@ -329,7 +477,9 @@ final class CameraController: NSObject, @unchecked Sendable {
     private var videoFps: Int = VideoFrameRate.fps30.rawValue
     private var videoTierPreference: VideoTierPreference = .auto
     private var photoOutputAttached = false
-    private var input: AVCaptureDeviceInput?
+    private var input: AVCaptureDeviceInput? {
+        didSet { stateLock.withLock { frameContext.device = input?.device } }
+    }
     /**
      * `AVCaptureConnection.videoRotationAngle` that makes the active lens upright in portrait (90° on back lenses and
      * iPhone ≤ 16 front; 0° on iPhone 17/Pro/Air front). Read from the fresh video connection's default angle in
@@ -343,31 +493,134 @@ final class CameraController: NSObject, @unchecked Sendable {
      * The shutter sound can't be turned off: before iOS 18, or where the law requires it (Japan, Korea…), which
      * AVFoundation reports as no shutter sound suppression. Set by start.
      */
-    private(set) var shutterSoundRequired = true
-    private var current: Info?
+    private(set) var shutterSoundRequired: Bool {
+        get { stateLock.withLock { shutterSoundRequiredValue } }
+        set { stateLock.withLock { shutterSoundRequiredValue = newValue } }
+    }
+    private var shutterSoundRequiredValue = true
+    private var current: Info? {
+        didSet { stateLock.withLock { frameContext.front = current?.isFront == true } }
+    }
+    /**
+     * What the frame and metadata queues need of the camera queue's `input` and `current`, kept under `stateLock`: they
+     * read it on every frame while a lens switch changes it.
+     */
+    private struct FrameContext {
+        var device: AVCaptureDevice?
+        var front = false
+    }
+    private var frameContext = FrameContext()
+    /** The device of the lens in use (its system pressure is watched for heat), or nil before the camera is open. */
+    var activeDevice: AVCaptureDevice? { stateLock.withLock { frameContext.device } }
     private var captures: [Int64: PhotoDelegate] = [:]
+    /** The owner wants the session running (set by start, cleared by stop; on the queue). A media services reset restarts it only then. */
+    private var wantRunning = false
+    /** Idle power saving (queue). */
+    private var idleFps: Int?
+    private var idleQuiet = false
+    /** Between pause and resume (queue): the lens smudge timer waits. */
+    private var asleep = false
+    private var held: Held?
     private let stateLock = NSLock()
     private var state = FrameState()
     private var configured = false
-    /** Log the next frame's size (after each start), to check its orientation. */
-    private var logNextFrame = true
+    /** Log the next frame's size (after each start), to check its orientation. Set on the camera queue, cleared on the frame queue. */
+    private var logNextFrame: Bool {
+        get { stateLock.withLock { logNextFrameFlag } }
+        set { stateLock.withLock { logNextFrameFlag = newValue } }
+    }
+    private var logNextFrameFlag = true
+    /** The callbacks below are set from the main thread and called from the frame, audio and notification queues. */
+    private let callbackLock = NSLock()
+    private var frameCallback: ((CVPixelBuffer, CMTime) -> Void)?
+    private var audioCallback: ((CMSampleBuffer) -> Void)?
+    private var qrCallback: ((String) -> Void)?
+    private var lensSmudgeCallback: ((String, LensSmudgeReading) -> Void)?
+    private var interruptedCallback: ((AVCaptureSession.InterruptionReason?) -> Void)?
+    private var interruptionEndedCallback: (() -> Void)?
+    private var runtimeErrorCallback: ((AVError?) -> Void)?
 
     /** Each viewfinder frame with its presentation time (frame queue). */
-    var onFrame: ((CVPixelBuffer, CMTime) -> Void)?
+    var onFrame: ((CVPixelBuffer, CMTime) -> Void)? {
+        get { callbackLock.withLock { frameCallback } }
+        set { callbackLock.withLock { frameCallback = newValue } }
+    }
 
     /** A microphone buffer while video mode's microphone is on (audio queue). */
-    var onAudio: ((CMSampleBuffer) -> Void)?
+    var onAudio: ((CMSampleBuffer) -> Void)? {
+        get { callbackLock.withLock { audioCallback } }
+        set { callbackLock.withLock { audioCallback = newValue } }
+    }
 
     /** The text of a QR code the camera sees (frame queue), while setScanQr is on. */
-    var onQr: ((String) -> Void)?
+    var onQr: ((String) -> Void)? {
+        get { callbackLock.withLock { qrCallback } }
+        set { callbackLock.withLock { qrCallback = newValue } }
+    }
+
+    /** The lens smudge detection's latest result for the device with this unique ID (camera queue), every `smudgePollSeconds`. */
+    var onLensSmudge: ((String, LensSmudgeReading) -> Void)? {
+        get { callbackLock.withLock { lensSmudgeCallback } }
+        set { callbackLock.withLock { lensSmudgeCallback = newValue } }
+    }
+
+    /** The session stopped on its own (a call, Siri, another app using the camera, heat): the picture is frozen until it ends. */
+    var onInterrupted: ((AVCaptureSession.InterruptionReason?) -> Void)? {
+        get { callbackLock.withLock { interruptedCallback } }
+        set { callbackLock.withLock { interruptedCallback = newValue } }
+    }
+    var onInterruptionEnded: (() -> Void)? {
+        get { callbackLock.withLock { interruptionEndedCallback } }
+        set { callbackLock.withLock { interruptionEndedCallback = newValue } }
+    }
+    /** The session failed at run time (after the media services were reset it was started again here). */
+    var onRuntimeError: ((AVError?) -> Void)? {
+        get { callbackLock.withLock { runtimeErrorCallback } }
+        set { callbackLock.withLock { runtimeErrorCallback = newValue } }
+    }
     /** Guarded by queue. */
     private var scanQr = false
+    /** The model wants lens smudge detection (setting on, not hot, photo mode); guarded by queue. */
+    private var smudgeWanted = false
+    /** Reads the detection's status while it runs; guarded by queue. */
+    private var smudgeTimer: DispatchSourceTimer?
+    /**
+     * The camera's detection runs once per 10 s; the status is read every 15 s, so each reading is a fresh run. The
+     * detection costs power, which is why it is only on while the warning can show (`setLensSmudgeDetection`).
+     */
+    private static let smudgeDetectionSeconds = 10.0
+    private static let smudgePollSeconds = 15.0
 
     /** The camera's latest frame metadata. */
     var frames: FrameState { stateLock.withLock { state } }
 
+    /**
+     * The metadata of the frame presented at `time` (its own ISO and exposure time, the compensation it carries), or the
+     * latest when that frame has left the history: the live develop analyses a copy made a few frames back.
+     */
+    func frame(at time: CMTime) -> FrameState {
+        stateLock.withLock {
+            if let hit = history.value(at: time) { return hit }
+            Self.log.notice("frame history miss at \(time.seconds, privacy: .public) s: the latest frame's state stands in")
+            return state
+        }
+    }
+
+    /** The last frames' metadata by presentation time (guarded by stateLock). */
+    private var history = FrameHistory<FrameState>(capacity: 60)
+    /**
+     * AE's metered exposure (s x ISO) a still's manual exposure is counted from while one is set, else nil (guarded by
+     * stateLock): each frame's compensation is then its own ISO and time over it, from the first frame at the new
+     * exposure, where the completion handler's value arrives a few frames late.
+     */
+    private var stillMeteredGain: Double?
+
     /** The raw stills' full upright size for the current lens (sizes grain like the final), set by [start]. */
-    private(set) var rawSize = CGSize(width: 3024, height: 4032)
+    private(set) var rawSize: CGSize {
+        get { stateLock.withLock { rawSizeValue } }
+        set { stateLock.withLock { rawSizeValue = newValue } }
+    }
+    private var rawSizeValue = CGSize(width: 3024, height: 4032)
     /** Default (~12 MP) and optional high-res (~48 MP, ProRAW) photo dimensions for the active lens; guarded by queue. */
     private var defaultPhotoDimensions = CMVideoDimensions(width: 4032, height: 3024)
     private var hiResPhotoDimensions: CMVideoDimensions?
@@ -491,6 +744,10 @@ final class CameraController: NSObject, @unchecked Sendable {
                nonRaw: Bool = false) async throws -> RawFormat {
         try await withCheckedThrowingContinuation { (c: CheckedContinuation<RawFormat, Error>) in
             queue.async {
+                // Also when configure throws half way (the microphone may already be in): and after startRunning, when
+                // the output's recommended writer settings are known.
+                defer { self.refreshAudioSettings() }
+                self.asleep = false
                 do {
                     self.videoFormat = video
                     self.videoFps = videoFps
@@ -513,6 +770,7 @@ final class CameraController: NSObject, @unchecked Sendable {
                     self.orientConnection(front: lens.isFront)
                     self.applyFrameRate()
                     // Only once the configuration is committed: startRunning inside it throws.
+                    self.wantRunning = true
                     if !self.session.isRunning { self.session.startRunning() }
                     c.resume(returning: used)
                 } catch {
@@ -590,18 +848,37 @@ final class CameraController: NSObject, @unchecked Sendable {
         // makes the session re-pick the device's active format; with a video mode's 10-bit Apple Log / HLG format and
         // colour space still on an attached device, that raised inside `setSessionPreset` and aborted the app
         // (TestFlight 1.26.2 (24), iPhone 17 Pro Max, switching between video and photo).
+        let oldInput = input
         if let input {
             session.removeInput(input)
             resetToPhotoState(of: input.device)
+            // A tapped focus point stays on the device otherwise, and is there again when the lens returns.
+            releaseFocusArea(of: input.device)
             self.input = nil
+        }
+        // The old input goes first (above), so a new one that can't be made or added would leave the session without any:
+        // put the old one back then, and the viewfinder keeps showing the previous lens.
+        func restoreOldInput() {
+            guard let oldInput, session.canAddInput(oldInput) else { return }
+            session.addInput(oldInput)
+            input = oldInput
         }
         // Video mode picks an explicit 10-bit Apple Log / HLG / SDR activeFormat via `.inputPriority`.
         let preset: AVCaptureSession.Preset = videoFormat ? .inputPriority : .photo
         if session.canSetSessionPreset(preset) { session.sessionPreset = preset }
         // Explicit colour space control (sRGB/P3 for photos; Apple Log / HLG / P3 for video).
         session.automaticallyConfiguresCaptureDeviceForWideColor = false
-        let newInput = try AVCaptureDeviceInput(device: device)
-        guard session.canAddInput(newInput) else { throw Failure(message: "cannot use this camera") }
+        let newInput: AVCaptureDeviceInput
+        do {
+            newInput = try AVCaptureDeviceInput(device: device)
+        } catch {
+            restoreOldInput()
+            throw error
+        }
+        guard session.canAddInput(newInput) else {
+            restoreOldInput()
+            throw Failure(message: "cannot use this camera")
+        }
         // Logged first: if the abort recurs, the last line shows which device state the session choked on.
         Self.log.notice("adding input \(lens.label, privacy: .public): preset \(preset.rawValue, privacy: .public), format \(String(describing: device.activeFormat), privacy: .public), colorSpace \(device.activeColorSpace.rawValue), minDuration \(device.activeVideoMinFrameDuration.seconds)")
         // The session picks the preset's format to suit the outputs too: with video mode's 10-bit x420 still asked of
@@ -642,11 +919,20 @@ final class CameraController: NSObject, @unchecked Sendable {
             photoOutputAttached = true
         }
         updateMetadataTypes()
+        // The microphone joins (video format) or leaves (photo) in this same configuration, so a mode switch needs no
+        // configuration of its own before the restart.
+        if !setMicrophone(videoFormat && micWanted, inConfiguration: true) {
+            Self.log.error("microphone could not join the session: video will be silent")
+        }
 
-        // A new lens meters afresh: a manual exposure in flight belonged to the old one.
+        // A new lens meters afresh: a manual exposure in flight belonged to the old one, and so do ISO and shutter by hand.
         manual = nil
+        manualEpoch += 1
+        hand = nil
         stateLock.withLock {
             state.compensationEv = 0
+            stillMeteredGain = nil
+            history.removeAll()
             jpegOnly = false
         }
 
@@ -697,6 +983,7 @@ final class CameraController: NSObject, @unchecked Sendable {
             applyExposureLock(device)
             applyVideoBias()
 
+            applyLensSmudgeDetection(device)
             rawType = nil
             rawSize = CGSize(width: 1080, height: 1920)
             current = lens
@@ -762,6 +1049,7 @@ final class CameraController: NSObject, @unchecked Sendable {
         if #available(iOS 18.0, *) {
             shutterSoundRequired = !photoOutput.isShutterSoundSuppressionSupported
         }
+        applyLensSmudgeDetection(device)
         current = lens
         logNextFrame = true
         Self.log.notice("camera \(lens.label, privacy: .public) (\(device.localizedName, privacy: .public)): \(self.rawType == nil ? "JPEG" : used.rawValue, privacy: .public), raw \(Int(self.rawSize.width))x\(Int(self.rawSize.height))")
@@ -822,19 +1110,213 @@ final class CameraController: NSObject, @unchecked Sendable {
         }
     }
 
-    /** Faces (always, they steer exposure) and QR codes (scanQr), as far as the current camera offers them. */
+    /**
+     * Lens smudge detection (iOS 26) for the "wipe the lens" warning: on while [on], in photo mode, where the lens'
+     * active format supports it. Turning it on or off reconfigures the capture pipeline, so a running session gets it
+     * inside its own begin/commit; `configure` applies it for each new lens or format.
+     */
+    func setLensSmudgeDetection(_ on: Bool) {
+        queue.async {
+            guard self.smudgeWanted != on else { return }
+            self.smudgeWanted = on
+            // Video has no detection: nothing to change now, and reconfiguring would drop frames of a recording.
+            guard self.configured, !self.videoFormat, let device = self.input?.device else { return }
+            self.session.beginConfiguration()
+            self.applyLensSmudgeDetection(device)
+            self.session.commitConfiguration()
+        }
+    }
+
+    /** On the camera queue, inside a configuration, with [device]'s final format set. */
+    private func applyLensSmudgeDetection(_ device: AVCaptureDevice) {
+        smudgeTimer?.cancel()
+        smudgeTimer = nil
+        guard #available(iOS 26.0, *) else { return }
+        // The setter raises for a format without support; a format change had already put the device's flag back to off.
+        let on = smudgeWanted && !videoFormat && device.activeFormat.isCameraLensSmudgeDetectionSupported
+        if on != device.isCameraLensSmudgeDetectionEnabled {
+            do {
+                try device.lockForConfiguration()
+                device.setCameraLensSmudgeDetectionEnabled(on, detectionInterval: CMTime(seconds: Self.smudgeDetectionSeconds, preferredTimescale: 1))
+                device.unlockForConfiguration()
+            } catch {
+                Self.log.error("lens smudge detection: \(error.localizedDescription, privacy: .public)")
+                return
+            }
+        }
+        guard on, !asleep else { return }
+        let id = device.uniqueID
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now() + Self.smudgePollSeconds, repeating: Self.smudgePollSeconds, leeway: .seconds(2))
+        timer.setEventHandler { [weak self, weak device] in
+            guard let self, let device else { return }
+            let reading: LensSmudgeReading
+            switch device.cameraLensSmudgeDetectionStatus {
+            case .smudged: reading = .smudged
+            case .smudgeNotDetected: reading = .clean
+            default: reading = .unknown
+            }
+            Self.log.notice("lens smudge: \(String(describing: reading), privacy: .public)")
+            self.onLensSmudge?(id, reading)
+        }
+        smudgeTimer = timer
+        timer.resume()
+    }
+
+    /**
+     * Faces (in photo mode: they steer the live and the shot's exposure; video mode uses neither, so the face detector
+     * stays off there) and QR codes (scanQr), as far as the current camera offers them.
+     */
     private func updateMetadataTypes() {
         let available = metadataOutput.availableMetadataObjectTypes
-        let wanted: [AVMetadataObject.ObjectType] = scanQr ? [.face, .qr] : [.face]
+        var wanted: [AVMetadataObject.ObjectType] = videoFormat || idleQuiet ? [] : [.face]
+        if scanQr && !idleQuiet { wanted.append(.qr) }
         metadataOutput.metadataObjectTypes = wanted.filter { available.contains($0) }
+        // No stale boxes to come back to when photo mode resumes.
+        if videoFormat || idleQuiet { stateLock.withLock { state.faces = [] } }
     }
 
     /** Clockwise quarter turns from a sensor-oriented buffer to the portrait UI: the 90° AVFoundation uses. */
     static let viewfinderRotation = 1
 
+    /**
+     * A call, Siri or another app using the camera stops the session without any call of ours, and a media services
+     * reset kills it: both are reported so the screen doesn't sit on a frozen picture saying "ready" (and a recording
+     * ends cleanly), and after a reset the session is started again.
+     */
+    private func observeSession() {
+        let center = NotificationCenter.default
+        sessionObservers.append(center.addObserver(forName: AVCaptureSession.wasInterruptedNotification, object: session, queue: nil) { [weak self] note in
+            let raw = note.userInfo?[AVCaptureSessionInterruptionReasonKey] as? Int
+            let reason = raw.flatMap(AVCaptureSession.InterruptionReason.init(rawValue:))
+            Self.log.notice("session interrupted: \(reason.map { "\($0.rawValue)" } ?? "unknown", privacy: .public)")
+            self?.onInterrupted?(reason)
+        })
+        sessionObservers.append(center.addObserver(forName: AVCaptureSession.interruptionEndedNotification, object: session, queue: nil) { [weak self] _ in
+            Self.log.notice("session interruption ended")
+            self?.onInterruptionEnded?()
+        })
+        sessionObservers.append(center.addObserver(forName: AVCaptureSession.runtimeErrorNotification, object: session, queue: nil) { [weak self] note in
+            guard let self else { return }
+            let error = note.userInfo?[AVCaptureSessionErrorKey] as? AVError
+            Self.log.error("session runtime error: \(error?.localizedDescription ?? "unknown", privacy: .public)")
+            // The media services were reset: the session is stopped for good until it is started again.
+            // Only while the owner wants it running: after stop() (backgrounded) a restart would light the camera again.
+            if error?.code == .mediaServicesWereReset {
+                queue.async { if self.wantRunning, !self.session.isRunning { self.session.startRunning() } }
+            }
+            onRuntimeError?(error)
+        })
+    }
+
+    // MARK: - Idle
+
+    /**
+     * Nobody is using the camera: it delivers at most [fps] frames a second (nil: as usual). On top of the video's
+     * pinned rate, which comes back with nil.
+     */
+    func setIdleFps(_ fps: Int?) {
+        queue.async {
+            guard self.idleFps != fps else { return }
+            self.idleFps = fps
+            if self.configured { self.applyFrameRate() }
+        }
+    }
+
+    /** No face or QR detection while the screen is dimmed. */
+    func setIdleQuiet(_ quiet: Bool) {
+        queue.async {
+            guard self.idleQuiet != quiet else { return }
+            self.idleQuiet = quiet
+            if self.configured { self.updateMetadataTypes() }
+        }
+    }
+
+    /** What the person held when the camera went to sleep: put back if the restart lost it. */
+    private struct Held {
+        var exposureMode: AVCaptureDevice.ExposureMode
+        var duration: CMTime
+        var iso: Float
+        var whiteBalanceMode: AVCaptureDevice.WhiteBalanceMode
+        var gains: AVCaptureDevice.WhiteBalanceGains
+        var focusMode: AVCaptureDevice.FocusMode
+        var lensPosition: Float
+    }
+
+    /**
+     Sleep: the viewfinder gets no frames; everything configured (lens, format, zoom, locks) stays for [resume]. The
+     session keeps running: the volume buttons and Camera Control reach the app only while it does, and they wake it.
+     */
+    func pause() {
+        queue.async {
+            self.wantRunning = false
+            self.asleep = true
+            self.smudgeTimer?.cancel()
+            self.smudgeTimer = nil
+            if let d = self.input?.device {
+                self.held = Held(exposureMode: d.exposureMode, duration: d.exposureDuration, iso: d.iso,
+                                 whiteBalanceMode: d.whiteBalanceMode, gains: d.deviceWhiteBalanceGains,
+                                 focusMode: d.focusMode, lensPosition: d.lensPosition)
+            }
+            self.videoOutput.connection(with: .video)?.isEnabled = false
+        }
+    }
+
+    /** Awake again after [pause]. */
+    func resume() {
+        queue.async {
+            guard self.configured else { return }
+            self.wantRunning = true
+            self.asleep = false
+            self.videoOutput.connection(with: .video)?.isEnabled = true
+            if self.smudgeWanted, let device = self.input?.device {
+                self.session.beginConfiguration()
+                self.applyLensSmudgeDetection(device)
+                self.session.commitConfiguration()
+            }
+            if !self.session.isRunning { self.session.startRunning() }
+            guard let held = self.held, let device = self.input?.device else { return }
+            self.held = nil
+            do {
+                try device.lockForConfiguration()
+                defer { device.unlockForConfiguration() }
+                // ISO and shutter by hand, or AE LOCK.
+                // AVFoundation raises on a value outside the lens's range, and what the device reported isn't always in it.
+                if held.exposureMode == .custom || held.exposureMode == .locked, device.exposureMode != held.exposureMode,
+                   device.isExposureModeSupported(.custom), held.duration.isNumeric, held.iso.isFinite {
+                    let format = device.activeFormat
+                    let duration = CMTimeClampToRange(held.duration, range: CMTimeRange(
+                        start: format.minExposureDuration, end: format.maxExposureDuration))
+                    device.setExposureModeCustom(duration: duration, iso: min(max(held.iso, format.minISO), format.maxISO),
+                                                 completionHandler: nil)
+                }
+                if held.whiteBalanceMode == .locked, device.whiteBalanceMode != .locked,
+                   device.isLockingWhiteBalanceWithCustomDeviceGainsSupported {
+                    let safe = ManualWhite.lockable(red: held.gains.redGain, green: held.gains.greenGain,
+                                                    blue: held.gains.blueGain, maxGain: device.maxWhiteBalanceGain)
+                    device.setWhiteBalanceModeLocked(with: AVCaptureDevice.WhiteBalanceGains(
+                        redGain: safe.red, greenGain: safe.green, blueGain: safe.blue), completionHandler: nil)
+                }
+                if held.focusMode == .locked, device.focusMode != .locked,
+                   device.isLockingFocusWithCustomLensPositionSupported, held.lensPosition.isFinite {
+                    device.setFocusModeLocked(lensPosition: min(max(held.lensPosition, 0), 1), completionHandler: nil)
+                }
+            } catch {
+                Self.log.error("restore after sleep: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+    }
+
     func stop() {
         queue.async {
+            self.wantRunning = false
+            self.held = nil
+            self.smudgeTimer?.cancel()
+            self.smudgeTimer = nil
             self.exposureLocked = false
+            self.whiteBalanceLocked = false
+            self.asleep = false
+            if let device = self.input?.device { self.releaseFocusArea(of: device) }
             if self.session.isRunning { self.session.stopRunning() }
         }
     }
@@ -845,14 +1327,28 @@ final class CameraController: NSObject, @unchecked Sendable {
      * Video mode on or off: the microphone joins the session (when [audio]) so recordings carry sound, and the camera's
      * own video stabilization is applied to the viewfinder's frames (which are the video). Photos are never
      * stabilized: it crops the picture a little and delays it. Returns whether the microphone is in.
+     *
+     * [deferToRestart]: the caller restarts the session through `start` right after (the video format needs it), so
+     * nothing is reconfigured here: the wanted state (microphone, stabilization) is stored and `start`'s `configure`
+     * applies it inside its own configuration. Then the result is whether the microphone *will* be in (audio asked
+     * for, authorized, and a microphone exists). Without that restart the microphone would stay as it was.
      */
-    func setVideoMode(_ on: Bool, audio: Bool, stabilization: Bool) async -> Bool {
+    func setVideoMode(_ on: Bool, audio: Bool, stabilization: Bool, deferToRestart: Bool = false) async -> Bool {
         await withCheckedContinuation { (c: CheckedContinuation<Bool, Never>) in
             queue.async {
                 self.videoStabilizationOn = on && stabilization
+                if deferToRestart {
+                    let willHaveMic = on && audio && AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
+                        && AVCaptureDevice.default(for: .audio) != nil
+                    self.micWanted = willHaveMic
+                    c.resume(returning: willHaveMic)
+                    return
+                }
                 let hasMic = on && audio && self.setMicrophone(true)
                 if !on || !hasMic { _ = self.setMicrophone(false) }
+                self.micWanted = hasMic
                 self.applyVideoStabilization()
+                self.refreshAudioSettings()
                 c.resume(returning: hasMic)
             }
         }
@@ -866,15 +1362,18 @@ final class CameraController: NSObject, @unchecked Sendable {
         }
     }
 
-    /** The microphone's input and output in or out of the session; on the queue. False when it can't be added. */
-    private func setMicrophone(_ on: Bool) -> Bool {
+    /**
+     * The microphone's input and output in or out of the session; on the queue. False when it can't be added.
+     * [inConfiguration]: the caller already holds a begin/commit pair (`configure`), so this one opens none.
+     */
+    private func setMicrophone(_ on: Bool, inConfiguration: Bool = false) -> Bool {
         if on {
             if audioInput != nil { return true }
             guard let mic = AVCaptureDevice.default(for: .audio), let input = try? AVCaptureDeviceInput(device: mic) else {
                 return false
             }
-            session.beginConfiguration()
-            defer { session.commitConfiguration() }
+            if !inConfiguration { session.beginConfiguration() }
+            defer { if !inConfiguration { session.commitConfiguration() } }
             guard session.canAddInput(input), session.canAddOutput(audioOutput) else { return false }
             session.addInput(input)
             session.addOutput(audioOutput)
@@ -883,19 +1382,42 @@ final class CameraController: NSObject, @unchecked Sendable {
             // Both microphones, as the system camera's stereo video, where the device offers it.
             if #available(iOS 18.0, *), input.isMultichannelAudioModeSupported(.stereo) { input.multichannelAudioMode = .stereo }
         } else if let input = audioInput {
-            session.beginConfiguration()
+            if !inConfiguration { session.beginConfiguration() }
             audioOutput.setSampleBufferDelegate(nil, queue: nil)
             session.removeOutput(audioOutput)
             session.removeInput(input)
-            session.commitConfiguration()
+            if !inConfiguration { session.commitConfiguration() }
             audioInput = nil
         }
         return true
     }
 
-    /** The recommended AAC settings for an MP4 from the microphone output; nil without the microphone. */
+    /**
+     * Caches what `audioSettings()` returns; on the queue, after a configuration is committed (the output's recommended
+     * settings come from its connection, which exists only once the session has taken the output).
+     */
+    private func refreshAudioSettings() {
+        let micIn = audioInput != nil
+        let settings = micIn ? audioOutput.recommendedAudioSettingsForAssetWriter(writingTo: .mp4) as? [String: Any] : nil
+        stateLock.withLock { audioState = (micIn, settings) }
+    }
+
+    /** Used when the microphone is in but the output hasn't reported recommended settings: plain stereo AAC. */
+    private static let fallbackAudioSettings: [String: Any] = [
+        AVFormatIDKey: kAudioFormatMPEG4AAC,
+        AVSampleRateKey: 48_000,
+        AVNumberOfChannelsKey: 2,
+        AVEncoderBitRateKey: 160_000,
+    ]
+
+    /**
+     * The recommended AAC settings for an MP4 from the microphone output; nil without the microphone. Reads the cache
+     * (`refreshAudioSettings`), never the camera queue: it is called from the main thread when a recording starts.
+     */
     func audioSettings() -> [String: Any]? {
-        queue.sync { audioInput == nil ? nil : audioOutput.recommendedAudioSettingsForAssetWriter(writingTo: .mp4) as? [String: Any] }
+        let state = stateLock.withLock { audioState }
+        guard state.micIn else { return nil }
+        return state.settings ?? Self.fallbackAudioSettings
     }
 
     /**
@@ -907,12 +1429,25 @@ final class CameraController: NSObject, @unchecked Sendable {
         guard let device = input?.device else { return }
         let fps = max(1, videoFps)
         let target = CMTime(value: 1, timescale: CMTimeScale(fps))
+        // A hair of tolerance for float noise only: a range topping out at 29.97 must not "fit" 30 fps (pinning a
+        // frame duration outside the format's range raises an exception).
         let fits = device.activeFormat.videoSupportedFrameRateRanges.contains {
-            $0.minFrameRate <= Double(fps) + 0.1 && Double(fps) <= $0.maxFrameRate + 0.1
+            $0.minFrameRate <= Double(fps) + 0.01 && Double(fps) <= $0.maxFrameRate + 0.01
+        }
+        let idle = idleFps.flatMap { rate -> CMTime? in
+            device.activeFormat.videoSupportedFrameRateRanges.contains {
+                $0.minFrameRate <= Double(rate) && Double(rate) <= $0.maxFrameRate
+            } ? CMTime(value: 1, timescale: CMTimeScale(rate)) : nil
         }
         do {
             try device.lockForConfiguration()
-            if videoFormat && fits {
+            if let idle {
+                // From the default range each time: a minimum longer than a pinned maximum raises.
+                device.activeVideoMinFrameDuration = .invalid
+                device.activeVideoMaxFrameDuration = .invalid
+                device.activeVideoMaxFrameDuration = idle
+                device.activeVideoMinFrameDuration = idle
+            } else if videoFormat && fits {
                 device.activeVideoMinFrameDuration = target
                 device.activeVideoMaxFrameDuration = target
             } else {
@@ -943,8 +1478,9 @@ final class CameraController: NSObject, @unchecked Sendable {
                 default: break
                 }
             }
+            // As applyFrameRate: 29.97 fps formats don't count for 30.
             let supportsFps = fmt.videoSupportedFrameRateRanges.contains {
-                $0.minFrameRate <= fps + 0.1 && fps <= $0.maxFrameRate + 0.1
+                $0.minFrameRate <= fps + 0.01 && fps <= $0.maxFrameRate + 0.01
             }
             let supportsStab = fmt.isVideoStabilizationModeSupported(.standard)
                 || fmt.isVideoStabilizationModeSupported(.auto)
@@ -978,27 +1514,50 @@ final class CameraController: NSObject, @unchecked Sendable {
         Self.log.notice("video stabilization: format supports \(modes) on \(Int(CMVideoFormatDescriptionGetDimensions(device.activeFormat.formatDescription).width))px, asked \(self.videoStabilizationOn), preferred \(want.rawValue), active \(c.activeVideoStabilizationMode.rawValue)")
     }
 
-    /** Exposure and white balance lock (AE/WB LOCK): exposure and white balance stay where they are until released. */
-    func setExposureLock(_ locked: Bool) {
+    /** Whether this lens can lock its white balance at a chosen kelvin (the WB scale). */
+    var canSetWhiteBalance: Bool {
+        guard let device = stateLock.withLock({ frameContext.device }) else { return false }
+        return device.isLockingWhiteBalanceWithCustomDeviceGainsSupported && device.isWhiteBalanceModeSupported(.locked)
+    }
+
+    /**
+     * Exposure (AE LOCK) and white balance stay where they are until released; with `white` (CIE xy) the white balance
+     * is locked at that white instead of where the automatic one was.
+     */
+    func setLocks(exposure: Bool, whiteBalance: Bool, white: [Double]? = nil) {
         queue.async {
-            self.exposureLocked = locked
+            self.exposureLocked = exposure
+            self.whiteBalanceLocked = whiteBalance
+            self.manualWhite = whiteBalance ? white : nil
             if let device = self.input?.device {
                 self.applyExposureLock(device)
-                if !locked && self.videoFormat { self.applyVideoBias() }
+                if !exposure && self.videoFormat { self.applyVideoBias() }
             }
         }
     }
 
     private func applyExposureLock(_ device: AVCaptureDevice) {
         let expMode: AVCaptureDevice.ExposureMode = exposureLocked ? .locked : .continuousAutoExposure
-        let wbMode: AVCaptureDevice.WhiteBalanceMode = exposureLocked ? .locked : .continuousAutoWhiteBalance
-        let setExp = device.exposureMode != expMode && device.isExposureModeSupported(expMode)
-        let setWb = device.whiteBalanceMode != wbMode && device.isWhiteBalanceModeSupported(wbMode)
-        guard setExp || setWb else { return }
+        let wbMode: AVCaptureDevice.WhiteBalanceMode = whiteBalanceLocked ? .locked : .continuousAutoWhiteBalance
+        // ISO and shutter by hand keep their custom exposure.
+        let setExp = hand == nil && device.exposureMode != expMode && device.isExposureModeSupported(expMode)
+        var gains: AVCaptureDevice.WhiteBalanceGains?
+        if whiteBalanceLocked, let white = manualWhite.flatMap(ManualWhite.chromaticity),
+           device.isLockingWhiteBalanceWithCustomDeviceGainsSupported,
+           device.isWhiteBalanceModeSupported(.locked) {
+            let asked = device.deviceWhiteBalanceGains(for: AVCaptureDevice.WhiteBalanceChromaticityValues(
+                x: white.x, y: white.y))
+            let safe = ManualWhite.lockable(red: asked.redGain, green: asked.greenGain, blue: asked.blueGain,
+                                            maxGain: device.maxWhiteBalanceGain)
+            gains = AVCaptureDevice.WhiteBalanceGains(redGain: safe.red, greenGain: safe.green, blueGain: safe.blue)
+        }
+        let setWb = gains == nil && device.whiteBalanceMode != wbMode && device.isWhiteBalanceModeSupported(wbMode)
+        guard setExp || setWb || gains != nil else { return }
         do {
             try device.lockForConfiguration()
             if setExp { device.exposureMode = expMode }
             if setWb { device.whiteBalanceMode = wbMode }
+            if let gains { device.setWhiteBalanceModeLocked(with: gains, completionHandler: nil) }
             device.unlockForConfiguration()
         } catch {
             Self.log.error("exposure/WB lock: \(error.localizedDescription)")
@@ -1051,7 +1610,10 @@ final class CameraController: NSObject, @unchecked Sendable {
                 if device.isFocusModeSupported(mode) { device.focusMode = mode }
                 if device.isExposurePointOfInterestSupported, device.isExposureModeSupported(.continuousAutoExposure), !self.exposureLocked {
                     device.exposurePointOfInterest = meter ? point : CGPoint(x: 0.5, y: 0.5)
-                    device.exposureMode = .continuousAutoExposure
+                    // A manual still (Exposure off 0) is being captured: its custom exposure must hold until the frame
+                    // is taken (tracking calls this ~15 times a second). endManualExposure brings AE back afterwards.
+                    // ISO and shutter by hand stay too.
+                    if self.manual == nil && self.hand == nil { device.exposureMode = .continuousAutoExposure }
                 }
                 device.unlockForConfiguration()
                 self.stateLock.withLock { self.state.focusBox = box }
@@ -1093,16 +1655,32 @@ final class CameraController: NSObject, @unchecked Sendable {
     func releaseFocus() {
         queue.async {
             guard let device = self.input?.device else { return }
-            do {
-                try device.lockForConfiguration()
-                let centre = CGPoint(x: 0.5, y: 0.5)
-                // Also resets a focus rectangle to the default one around the centre.
-                if device.isFocusPointOfInterestSupported { device.focusPointOfInterest = centre }
-                if Self.canFocus(device) { device.automaticallyAdjustsFaceDrivenAutoFocusEnabled = true }
-                if device.isExposurePointOfInterestSupported, !self.exposureLocked { device.exposurePointOfInterest = centre }
-                if device.isFocusModeSupported(.continuousAutoFocus) { device.focusMode = .continuousAutoFocus }
-                device.unlockForConfiguration()
-            } catch {}
+            self.releaseFocusArea(of: device)
+        }
+    }
+
+    /**
+     * [device] back to continuous focus and metering on the centre, with faces leading focus again; on the queue. A
+     * locked exposure keeps its point, and a manual one (a still's, or set by hand) its mode.
+     */
+    private func releaseFocusArea(of device: AVCaptureDevice) {
+        do {
+            try device.lockForConfiguration()
+            let centre = CGPoint(x: 0.5, y: 0.5)
+            // Also resets a focus rectangle to the default one around the centre.
+            if device.isFocusPointOfInterestSupported { device.focusPointOfInterest = centre }
+            if Self.canFocus(device) { device.automaticallyAdjustsFaceDrivenAutoFocusEnabled = true }
+            if device.isExposurePointOfInterestSupported, !exposureLocked {
+                device.exposurePointOfInterest = centre
+                // The point is only taken up when the mode is set again.
+                if manual == nil, hand == nil, device.isExposureModeSupported(.continuousAutoExposure) {
+                    device.exposureMode = .continuousAutoExposure
+                }
+            }
+            if device.isFocusModeSupported(.continuousAutoFocus) { device.focusMode = .continuousAutoFocus }
+            device.unlockForConfiguration()
+        } catch {
+            Self.log.error("focus release: \(error.localizedDescription)")
         }
     }
 
@@ -1126,7 +1704,7 @@ final class CameraController: NSObject, @unchecked Sendable {
                 }
                 // A shot in flight still holds a manual exposure: this one goes through it too (at its own EV). A JPEG
                 // lens keeps AE, biased by the Exposure (applyJpegBias).
-                if (exposureEv != 0 || self.manual != nil) && flash == .off && !jpeg {
+                if (exposureEv != 0 || self.manual != nil || self.hand != nil) && flash == .off && !jpeg {
                     self.beginManualExposure(ev: exposureEv) { applied in
                         self.shoot(flash: flash, shutterSound: shutterSound, deviceDegrees: deviceDegrees, gps: gps,
                                    manualEv: applied, hiRes: hiRes, onShutter: onShutter, c)
@@ -1140,15 +1718,55 @@ final class CameraController: NSObject, @unchecked Sendable {
     }
 
     /**
+     * Returns once no still is in flight (every shot has been delivered or has failed, a manual exposure still waiting
+     * to fire counts too), or after [timeout] seconds, whichever comes first. The view model awaits it before a lens
+     * switch or a photo/video switch: `configure` takes the input (and in video mode the photo output) out of the
+     * session, which would fail a shot that is still being processed. Never blocks the camera queue: it polls on it.
+     */
+    func waitForCaptures(timeout: TimeInterval = 2) async {
+        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+            queue.async {
+                self.pollCaptures(until: DispatchTime.now() + timeout) { c.resume() }
+            }
+        }
+    }
+
+    /** On the queue: calls [done] once nothing is in flight, or at [deadline]. */
+    private func pollCaptures(until deadline: DispatchTime, _ done: @escaping () -> Void) {
+        if (captures.isEmpty && (manual?.captures ?? 0) == 0) || DispatchTime.now() >= deadline {
+            done()
+            return
+        }
+        queue.asyncAfter(deadline: .now() + 0.05) { self.pollCaptures(until: deadline, done) }
+    }
+
+    /**
      * Takes the still now, on the queue. [manualEv]: the EV a manual exposure (beginManualExposure) gave the raw, nil
      * at AE's own exposure; a manual shot ends it when done.
      */
     private func shoot(flash: FlashMode, shutterSound: Bool, deviceDegrees: Int, gps: [String: Any]?, manualEv: Float?,
                        hiRes: Bool, onShutter: @escaping @Sendable () -> Void, _ c: CheckedContinuation<CaptureResult, Error>) {
         let jpeg = self.shootsJpeg
+        // The shutter can land between an interruption starting and the status reaching the screen, or after a switch
+        // to video took the photo output's connection away: capturePhoto on an inactive connection raises.
+        guard self.session.isRunning, self.photoOutput.connection(with: .video)?.isActive == true else {
+            Self.log.notice("shoot: session not running or photo connection inactive")
+            if manualEv != nil { self.endManualExposure() }
+            c.resume(throwing: Failure(message: "camera not ready"))
+            return
+        }
+        let epoch = self.manualEpoch
         let settings: AVCapturePhotoSettings
         if let rawType = self.rawType {
             settings = AVCapturePhotoSettings(rawPixelFormatType: rawType)
+            // ProRAW at its default (balanced) prioritisation merges frames of its own choosing in low light: an ISO
+            // 2500 1/125 s shot by hand came out of the DNG as ISO 800 1/44 s with BaselineExposure +1. A manual
+            // exposure (ISO and shutter by hand, or Exposure != 0) asks for speed, so the raw is the exposure set.
+            // AE LOCK too, at Exposure 0 as well: a merged capture would override the held exposure, and the shot is
+            // matched to the viewfinder as a manual one.
+            if manualEv != nil || (self.exposureLocked && flash == .off), AVCapturePhotoOutput.isAppleProRAWPixelFormat(rawType) {
+                settings.photoQualityPrioritization = .speed
+            }
         } else if jpeg {
             // A lens without RAW: the phone's own processed photo, as HEIF where offered (less compression damage
             // than its JPEG at the same size; decoded through ImageIO, colour managed, so P3 stays P3), else JPEG
@@ -1189,7 +1807,9 @@ final class CameraController: NSObject, @unchecked Sendable {
         let delegate = PhotoDelegate(gps: gps, processed: jpeg, onShutter: onShutter) { [weak self] result in
             self?.queue.async {
                 self?.captures[settings.uniqueID] = nil
-                if manualEv != nil { self?.endManualExposure() }
+                // A lens switch since this shot began reset the manual exposure (and counted it out): the next shot's
+                // may be in force now, and this one must not end it.
+                if manualEv != nil, let self, self.manualEpoch == epoch { self.endManualExposure() }
             }
             switch result {
             case let .success(data):
@@ -1239,9 +1859,18 @@ final class CameraController: NSObject, @unchecked Sendable {
             onShutter()
         }
 
+        /**
+         * AVFoundation calls this on its own callback queue, not the camera queue (`capturePhoto` is only started there),
+         * so the DNG encode in fileDataRepresentation never holds up focus, exposure or session configuration; only its
+         * time is logged (Console, category RawBoyCamera), to see the 48 MP cost.
+         */
         func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {
             if photo.isRawPhoto || processed {
+                let start = CFAbsoluteTimeGetCurrent()
                 data = gps == nil ? photo.fileDataRepresentation() : photo.fileDataRepresentation(with: self)
+                let ms = Int((CFAbsoluteTimeGetCurrent() - start) * 1000)
+                let size = data?.count ?? 0
+                CameraController.log.notice("fileDataRepresentation: \(ms) ms, \(size / 1_000_000) MB, raw \(photo.isRawPhoto), geotag \(self.gps != nil)")
             }
         }
 
@@ -1266,7 +1895,8 @@ extension CameraController: AVCaptureVideoDataOutputSampleBufferDelegate, AVCapt
             return
         }
         guard let buffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
-        if let device = input?.device {
+        let context = stateLock.withLock { frameContext }
+        if let device = context.device {
             // As-shot white for the live develop, from the camera's current white balance.
             let gains = device.deviceWhiteBalanceGains
             let max = device.maxWhiteBalanceGain
@@ -1274,6 +1904,8 @@ extension CameraController: AVCaptureVideoDataOutputSampleBufferDelegate, AVCapt
                 redGain: min(Swift.max(gains.redGain, 1), max), greenGain: min(Swift.max(gains.greenGain, 1), max),
                 blueGain: min(Swift.max(gains.blueGain, 1), max))
             let xy = device.chromaticityValues(for: clamped)
+            let gray = device.grayWorldDeviceWhiteBalanceGains
+            let grayLow = Swift.min(gray.redGain, gray.greenGain, gray.blueGain)
             let iso = device.iso
             let rawDur = device.exposureDuration.seconds
             let exposureSeconds: Float = rawDur.isFinite && rawDur > 0 ? Float(rawDur) : 0
@@ -1286,9 +1918,22 @@ extension CameraController: AVCaptureVideoDataOutputSampleBufferDelegate, AVCapt
                 state.isoRange = isoRange
                 state.exposureRangeNs = expMin...expMax
                 state.whiteXY = [Double(xy.x), Double(xy.y)]
+                state.gainCast = grayLow > 0 && grayLow.isFinite
+                    ? [gains.redGain / gray.redGain, gains.greenGain / gray.greenGain, gains.blueGain / gray.blueGain] : nil
                 state.iso = iso
                 state.exposureSeconds = exposureSeconds
                 state.focusing = focusing
+                // This frame's own metadata, by its presentation time: the device reports the ISO and time of the
+                // frame being delivered (checked against the frames' EXIF while ISO was stepped by hand, iPhone 15 Pro
+                // Max), while the live develop analyses a copy of a frame a few frames back.
+                var snapshot = state
+                // A still's manual exposure: the compensation this frame itself carries (0 until the camera is there).
+                if let metered = stillMeteredGain, snapshot.exposureSeconds > 0, snapshot.iso > 0 {
+                    snapshot.compensationEv = ExposureProgram.capturedEv(
+                        exposureNs: Int64((Double(snapshot.exposureSeconds) * 1e9).rounded()), iso: snapshot.iso,
+                        meteredGain: metered)
+                }
+                history.append(CMSampleBufferGetPresentationTimeStamp(sampleBuffer), snapshot)
             }
         }
         if logNextFrame {
@@ -1296,11 +1941,20 @@ extension CameraController: AVCaptureVideoDataOutputSampleBufferDelegate, AVCapt
             let w = CVPixelBufferGetWidth(buffer)
             let h = CVPixelBufferGetHeight(buffer)
             let fourcc = DeviceReport.fourcc(CVPixelBufferGetPixelFormatType(buffer))
-            Self.log.notice("first frame \(w)x\(h) \(fourcc, privacy: .public)")
+            // The buffer against the active format: if the buffer is the format's full size, the video output is not
+            // delivering preview-sized buffers (deliversPreviewSizedOutputBuffers), and photo mode develops far more
+            // pixels per frame than the viewfinder shows.
+            var formatSize = "?"
+            if let format = context.device?.activeFormat {
+                let dims = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+                formatSize = "\(dims.width)x\(dims.height)"
+            }
+            let previewSized = videoOutput.deliversPreviewSizedOutputBuffers
+            Self.log.notice("first frame \(w)x\(h) \(fourcc, privacy: .public), active format \(formatSize, privacy: .public), deliversPreviewSizedOutputBuffers \(previewSized)")
             if h > w {
                 // Defensive safeguard: if the sensor delivers an upright portrait buffer at rotation 0 (iPhone 17
                 // front) even if a connection was reused with angle 0, ensure portraitCaptureAngle stays 0.
-                let deviceId = input?.device.uniqueID
+                let deviceId = context.device?.uniqueID
                 queue.async {
                     guard self.current?.deviceId == deviceId, self.portraitCaptureAngle % 180 != 0 else { return }
                     self.portraitCaptureAngle = 0
@@ -1313,7 +1967,7 @@ extension CameraController: AVCaptureVideoDataOutputSampleBufferDelegate, AVCapt
 
     func metadataOutput(_ output: AVCaptureMetadataOutput, didOutput objects: [AVMetadataObject],
                         from connection: AVCaptureConnection) {
-        let front = current?.isFront == true
+        let front = stateLock.withLock { frameContext.front }
         if let qr = objects.lazy.compactMap({ ($0 as? AVMetadataMachineReadableCodeObject)?.stringValue }).first {
             onQr?(qr)
         }

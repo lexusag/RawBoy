@@ -469,7 +469,8 @@ struct EditorScreen: View {
                                 }
                             },
                             onPan: { dx, dy in if session.zoomCenter != nil { vm.pan(dx, dy) } },
-                            onZoom: pinchZoom),
+                            onZoom: pinchZoom,
+                            onCancel: vm.cancelHeal),
                         panning: { commands.spaceHeld })
                 }
                 if let shader, mode == .geometry, session.zoomCenter == nil, session.preview != nil {

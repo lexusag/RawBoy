@@ -8,6 +8,8 @@ struct RawBoyProApp: App {
     init() {
         // The open controls tab lasts for the session: a fresh start opens Light.
         UserDefaults.standard.removeObject(forKey: "pro.tab")
+        // Raws the last run left in Imports (killed by the system) are not held by anything now. Before `onOpenURL` copies one in.
+        Imports.purgeStale()
     }
 
     var body: some Scene {
@@ -34,7 +36,7 @@ struct ProRoot: View {
     var body: some View {
         EditorScreen(vm: vm, session: vm.session, openFromPhotos: { pickingPhotos = true },
                      openFromFiles: { pickingFiles = true })
-            .toast($vm.message)
+            .notices($vm.notices)
             .sheet(isPresented: $pickingPhotos) {
                 PhotoPicker(selectionLimit: 1) { results in
                     Task {

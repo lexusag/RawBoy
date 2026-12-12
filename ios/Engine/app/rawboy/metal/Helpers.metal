@@ -36,6 +36,7 @@ struct Linearize {
     float saturation;      // power of each channel over luminance (1 = unchanged)
     float displayInverse;  // 1: DisplayInverse (Tier 3 SDR video -> scene-linear Rec.2020), 0: off
     float zoom;            // digital zoom: the centre 1/zoom of the frame (>= 1)
+    float3 cast;           // Rec.2020 colour of a neutral object in the frames, luminance 1 (1, 1, 1: none)
 };
 
 struct LinearizeYuv10 {
@@ -137,7 +138,9 @@ fragment float4 linearizeFragment(PassOut in [[stage_in]], texture2d<float> came
     }
     float y = dot(rec, float3(0.2627, 0.6780, 0.0593));
     float yOut = p.toneCurve > 0.5 ? cameraCurve(y) : y;
-    rec = yOut * pow(rec / y, float3(p.saturation));
+    // The saturation undo is about the frames' neutral, which carries the cast of white set by hand (1 under auto,
+    // which leaves this exactly as rec = yOut * pow(rec / y, saturation)). The cast comes with luminance 1.
+    rec = yOut * p.cast * pow(rec / (y * p.cast), float3(p.saturation));
     return float4(rec * p.scale, 1.0);
 }
 
@@ -185,10 +188,23 @@ fragment float4 blitFitFragment(PassOut in [[stage_in]], texture2d<float> source
     return float4(clamp(source.sample(s, in.uv).rgb, 0.0, 1.0), 1.0);
 }
 
-/** Rotates an upright developed frame clockwise by [turns] quarter turns (video recorded sideways or upside down). */
+/**
+ * Interleaved gradient noise (Jimenez), [-0.5, 0.5) per target pixel. Fixed in place, so a still scene gives the
+ * video encoder nothing new to code frame to frame.
+ */
+static float ditherNoise(float2 pixel) {
+    return fract(52.9829189 * fract(dot(pixel, float2(0.06711056, 0.00583715)))) - 0.5;
+}
+
+/**
+ * Rotates an upright developed frame clockwise by [turns] quarter turns (video recorded sideways or upside down).
+ * Its target is the 8-bit sink buffer, so the half-float frame is dithered by +-0.5 of an 8-bit step before the
+ * target rounds it: smooth skies and walls no longer band.
+ */
 fragment float4 turnFragment(PassOut in [[stage_in]], texture2d<float> source [[texture(0)]],
                              sampler s [[sampler(0)]], constant int& turns [[buffer(0)]]) {
-    float3 rgb = clamp(source.sample(s, rotateUv(in.uv, turns)).rgb, 0.0, 1.0);
+    float3 rgb = source.sample(s, rotateUv(in.uv, turns)).rgb;
+    rgb = clamp(rgb + ditherNoise(in.position.xy) * (1.0 / 255.0), 0.0, 1.0);
     return float4(rgb, 1.0);
 }
 

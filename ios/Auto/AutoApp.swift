@@ -6,6 +6,12 @@ import UniformTypeIdentifiers
 struct RawBoyAutoApp: App {
     @StateObject private var vm = AutoViewModel()
 
+    init() {
+        // The batch isn't kept across launches: copies the last run left in Imports (killed by the system) are only disk
+        // use. Before `onOpenURL` copies one in.
+        Imports.purgeStale()
+    }
+
     var body: some Scene {
         WindowGroup {
             AutoRoot(vm: vm)
@@ -51,7 +57,7 @@ struct AutoRoot: View {
                            })
             }
         }
-        .toast($vm.message)
+        .notices($vm.notices)
         .sheet(isPresented: $pickingPhotos) {
             PhotoPicker { results in
                 Task {

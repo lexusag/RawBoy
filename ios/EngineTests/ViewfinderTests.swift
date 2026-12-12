@@ -50,17 +50,22 @@ final class ViewfinderTests: XCTestCase {
         renderer.frame = ViewfinderRenderer.Frame(fullWidth: 4032, fullHeight: 3024, scale: scale)
         let got = expectation(description: "base")
         var base: PreviewImage?
-        renderer.onBase = { b in
+        var baseTime = CMTime.invalid
+        renderer.onBase = { b, t in
             base = b
+            baseTime = t
             got.fulfill()
         }
         let view = MTKView(frame: CGRect(x: 0, y: 0, width: 100, height: 100))
         renderer.attach(view)
         view.isPaused = true
-        renderer.enqueue(pb)
+        // The copy comes back with its frame's presentation time: the camera's per-frame ISO and time are looked up by it.
+        let frameTime = CMTime(value: 123_456, timescale: 1_000_000)
+        renderer.enqueue(pb, time: frameTime)
         renderer.draw(in: view)
         wait(for: [got], timeout: 10)
 
+        XCTAssertEqual(CMTimeCompare(baseTime, frameTime), 0)
         let b = try XCTUnwrap(base)
         XCTAssertEqual(max(b.width, b.height), 512)
         var mean = 0.0
@@ -85,7 +90,7 @@ final class ViewfinderTests: XCTestCase {
         let renderer = ViewfinderRenderer()
         renderer.frame = ViewfinderRenderer.Frame(fullWidth: 4032, fullHeight: 3024, scale: 1)
         var baseCalls = 0
-        renderer.onBase = { _ in baseCalls += 1 }
+        renderer.onBase = { _, _ in baseCalls += 1 }
 
         let view = MTKView(frame: CGRect(x: 0, y: 0, width: 100, height: 100))
         renderer.attach(view)
@@ -166,11 +171,13 @@ final class ViewfinderTests: XCTestCase {
         let gotBase = expectation(description: "appleLog base")
         let gotVideo = expectation(description: "x420 video")
         var base: PreviewImage?
+        var baseTime = CMTime.invalid
         var outTime = CMTime.invalid
         var outFormat: OSType = 0
 
-        renderer.onBase = { b in
+        renderer.onBase = { b, t in
             base = b
+            baseTime = t
             gotBase.fulfill()
         }
         let sink = VideoSink(width: w, height: h, turns: 0, tenBit: true)
@@ -196,6 +203,7 @@ final class ViewfinderTests: XCTestCase {
         XCTAssertEqual(g, expectedRaw, accuracy: 0.005)
         XCTAssertEqual(bl, expectedRaw, accuracy: 0.005)
         XCTAssertEqual(outTime, pts)
+        XCTAssertEqual(baseTime, pts)  // the copy carries its frame's time (per-frame ISO and shutter lookup)
         XCTAssertEqual(outFormat, kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange)
         XCTAssertEqual(sink.framesSent, 1)
         XCTAssertEqual(sink.framesDropped, 0)

@@ -1,5 +1,6 @@
 import AVKit
 import Photos
+import RawBoyEngine
 import SwiftUI
 import UIKit
 
@@ -23,11 +24,30 @@ struct GalleryView: View {
     @State private var selectedIds: Set<String> = []
     @State private var sharePayload: GallerySharePayload?
     @State private var exifItem: GalleryItemGroup?
-    @State private var errorMessage: String?
+    /// Messages at the top, as the camera's: errors are critical cards (✕), the "session only" note a warning.
+    @State private var notices: [Notice] = []
     @State private var busy = false
+    /// False until the user pages or opens a photo from the grid: until then the newest photo stays the one shown,
+    /// also when the first scan after opening brings a newer one than the list the gallery opened on.
+    @State private var userBrowsed = false
+
+    /// Remembers the last filtered list: `visibleItems` is read many times per body, the filter must run once per change.
+    private final class VisibleMemo {
+        var items: [GalleryItemGroup]?
+        var filter: GalleryFilter?
+        var result: [GalleryItemGroup] = []
+    }
+
+    @State private var visibleMemo = VisibleMemo()
 
     private var visibleItems: [GalleryItemGroup] {
-        GalleryPairing.filter(store.items, by: filter)
+        let items = store.items
+        if visibleMemo.filter != filter || visibleMemo.items != items {
+            visibleMemo.result = GalleryPairing.filter(items, by: filter)
+            visibleMemo.items = items
+            visibleMemo.filter = filter
+        }
+        return visibleMemo.result
     }
 
     private var currentItem: GalleryItemGroup? {
@@ -60,12 +80,24 @@ struct GalleryView: View {
                     .padding(18)
                     .background(.black.opacity(0.7), in: RoundedRectangle(cornerRadius: 12))
             }
+
+            // The one notice zone, under the top bar (the pager's and the grid's are about 60 pt tall).
+            NoticeStack(notices: $notices, maxWidth: 328, dismissLabel: tr("Dismiss"))
+                .padding(.top, 64)
+                .padding(.horizontal, 16)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
         .preferredColorScheme(.dark)
         .onAppear {
+            store.isVisible = true
             store.refresh()
+            // The list may be a stale one from before the last shots (the camera screen only marks it stale while the
+            // gallery is closed): start on its newest and move to the new newest when the scan lands (below).
             if selectedId == nil { selectedId = store.items.first?.id }
+            syncAccessNotice()
         }
+        .onDisappear { store.isVisible = false }
+        .onChange(of: store.hasLibraryReadAccess) { _, _ in syncAccessNotice() }
         .onChange(of: store.items) { _, newItems in
             if newItems.isEmpty {
                 selectedId = nil
@@ -75,7 +107,7 @@ struct GalleryView: View {
             }
             if let current = selectedId, !newItems.contains(where: { $0.id == current }) {
                 selectedId = newItems.first?.id
-            } else if selectedId == nil {
+            } else if selectedId == nil || !userBrowsed {
                 selectedId = newItems.first?.id
             }
             let validIds = Set(newItems.map(\.id))
@@ -88,11 +120,25 @@ struct GalleryView: View {
             GalleryExifSheet(store: store, item: item)
                 .presentationDetents([.medium, .large])
         }
-        .alert(tr("Gallery"), isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
-            Button(tr("OK"), role: .cancel) {}
-        } message: {
-            Text(errorMessage ?? "")
+    }
+
+    /// Without read access the list is this session's shots only: a warning that stays while that is so.
+    private func syncAccessNotice() {
+        if store.hasLibraryReadAccess {
+            notices.clear(key: "photosAccess")
+        } else {
+            let settings = NoticeAction(tr("Settings")) {
+                if let url = URL(string: UIApplication.openSettingsURLString) {
+                    UIApplication.shared.open(url)
+                }
+            }
+            notices.post(Notice(tr("Showing photos from this session. Allow Photos access in Settings for earlier shots."),
+                                level: .warning, icon: "photo.on.rectangle", key: "photosAccess", action: settings))
         }
+    }
+
+    private func fail(_ text: String) {
+        notices.post(Notice(text, level: .critical))
     }
 
     // MARK: - Pager
@@ -104,7 +150,10 @@ struct GalleryView: View {
             } else {
                 TabView(selection: Binding(
                     get: { selectedId ?? visibleItems.first?.id ?? "" },
-                    set: { selectedId = $0 }
+                    set: {
+                        if $0 != selectedId { userBrowsed = true }
+                        selectedId = $0
+                    }
                 )) {
                     ForEach(visibleItems) { item in
                         GalleryPageView(
@@ -162,7 +211,7 @@ struct GalleryView: View {
 
             if let item = currentItem {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(Self.dateFormatter.string(from: Date(timeIntervalSince1970: item.dateAddedSeconds)))
+                    Text(Self.dateText(Date(timeIntervalSince1970: item.dateAddedSeconds)))
                         .font(.subheadline.weight(.medium))
                         .foregroundColor(.white)
                         .lineLimit(1)
@@ -258,25 +307,6 @@ struct GalleryView: View {
         VStack(spacing: 0) {
             gridTopBar
 
-            if !store.hasLibraryReadAccess {
-                HStack(spacing: 8) {
-                    Text(tr("Showing photos from this session. Allow Photos access in Settings for earlier shots."))
-                        .font(.caption)
-                        .foregroundColor(.white.opacity(0.8))
-                    Spacer()
-                    Button(tr("Settings")) {
-                        if let url = URL(string: UIApplication.openSettingsURLString) {
-                            UIApplication.shared.open(url)
-                        }
-                    }
-                    .font(.caption.weight(.semibold))
-                    .foregroundColor(.accentColor)
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-                .background(Color(white: 0.14))
-            }
-
             if showFilterBar {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
@@ -333,6 +363,7 @@ struct GalleryView: View {
                                     }
                                 } else {
                                     selectedId = item.id
+                                    userBrowsed = true
                                     showChrome = true
                                     withAnimation(.easeInOut(duration: 0.18)) { showGrid = false }
                                 }
@@ -409,6 +440,8 @@ struct GalleryView: View {
                 .background(Color(white: 0.11))
             }
         }
+        // Only what the filter shows stays selected: Share and Delete act on that.
+        .onChange(of: filter) { _, _ in selectedIds.formIntersection(visibleItems.map(\.id)) }
         .offset(y: gridPullY * 0.45)
     }
 
@@ -492,7 +525,7 @@ struct GalleryView: View {
             let urls = await store.exportShareURLs(for: targets, preferRaw: preferRaw)
             busy = false
             if urls.isEmpty {
-                errorMessage = tr("Could not prepare the file for sharing.")
+                fail(tr("Could not prepare the file for sharing."))
             } else {
                 sharePayload = GallerySharePayload(urls: urls)
             }
@@ -511,7 +544,7 @@ struct GalleryView: View {
                 // User cancelling Apple's system delete prompt throws PHPhotosError.userCancelled (3072).
                 let ns = error as NSError
                 if !(ns.domain == PHPhotosErrorDomain && ns.code == PHPhotosError.userCancelled.rawValue) {
-                    errorMessage = error.localizedDescription
+                    fail(error.localizedDescription)
                 }
             }
             busy = false
@@ -524,6 +557,12 @@ struct GalleryView: View {
         f.timeStyle = .short
         return f
     }()
+
+    /// A date in the app's language (Settings › Language), not the phone's.
+    private static func dateText(_ date: Date) -> String {
+        dateFormatter.locale = Locale(identifier: Strings.effective())
+        return dateFormatter.string(from: date)
+    }
 }
 
 // MARK: - Single-item page
@@ -540,6 +579,12 @@ private struct GalleryPageView: View {
 
     @State private var image: UIImage?
     @State private var requestId: PHImageRequestID = PHInvalidImageRequestID
+    /// Larger bitmap, requested once when the user zooms past `zoomLoadThreshold`; dropped with the page.
+    @State private var zoomImage: UIImage?
+    @State private var zoomRequestId: PHImageRequestID = PHInvalidImageRequestID
+    @State private var zoomRequested = false
+
+    private let zoomLoadThreshold: CGFloat = 1.5
 
     var body: some View {
         Group {
@@ -556,9 +601,12 @@ private struct GalleryPageView: View {
                 )
             } else {
                 ZStack {
-                    if let image {
+                    if let shown = zoomImage ?? image {
                         ZoomablePhotoView(
-                            image: image,
+                            image: shown,
+                            onZoomChanged: { scale in
+                                if scale > zoomLoadThreshold { loadZoomed() }
+                            },
                             onSingleTap: onSingleTap,
                             onVerticalDrag: onVerticalDrag,
                             onVerticalDragCancel: onVerticalDragCancel,
@@ -573,16 +621,32 @@ private struct GalleryPageView: View {
                 .onDisappear {
                     store.cancelImageRequest(requestId)
                     requestId = PHInvalidImageRequestID
+                    store.cancelImageRequest(zoomRequestId)
+                    zoomRequestId = PHInvalidImageRequestID
+                    zoomImage = nil
+                    zoomRequested = false
                 }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
+    private func loadZoomed() {
+        guard !zoomRequested else { return }
+        zoomRequested = true
+        let scale = UIScreen.main.scale
+        let bounds = UIScreen.main.bounds
+        let target = CGSize(width: bounds.width * scale * 3, height: bounds.height * scale * 3)
+        zoomRequestId = store.requestFullImage(for: item, targetSize: target) { img in
+            if let img { self.zoomImage = img }
+        }
+    }
+
     private func load() {
         let scale = UIScreen.main.scale
         let bounds = UIScreen.main.bounds
-        let target = CGSize(width: bounds.width * scale * 2, height: bounds.height * scale * 2)
+        // 1x the screen: the 2x request decoded a ~4x larger bitmap per page while the camera pipeline is resident.
+        let target = CGSize(width: bounds.width * scale, height: bounds.height * scale)
         requestId = store.requestFullImage(for: item, targetSize: target) { img in
             if let img { self.image = img }
         }
@@ -600,6 +664,8 @@ private struct GalleryVideoPageView: View {
     let onSwipeUp: () -> Void
 
     @State private var player: AVPlayer?
+    /// `isCurrent` as it is now, for the task that outlives the render it started in.
+    @State private var current = false
 
     var body: some View {
         ZStack {
@@ -631,12 +697,16 @@ private struct GalleryVideoPageView: View {
         )
         .task(id: item.id) {
             if let playerItem = await store.loadPlayerItem(for: item) {
+                // The page may have been left while the (iCloud) video loaded: a player made now would play, with
+                // sound, from a page nobody sees. `current` is read live (a copy of `isCurrent` is from when the task began).
+                guard !Task.isCancelled else { return }
                 let p = AVPlayer(playerItem: playerItem)
                 self.player = p
-                if isCurrent { p.play() }
+                if current { p.play() }
             }
         }
-        .onChange(of: isCurrent) { _, active in
+        .onChange(of: isCurrent, initial: true) { _, active in
+            current = active
             if !active { player?.pause() }
         }
         .onDisappear {
@@ -650,6 +720,7 @@ private struct GalleryVideoPageView: View {
 
 private struct ZoomablePhotoView: UIViewRepresentable {
     let image: UIImage
+    var onZoomChanged: (CGFloat) -> Void = { _ in }
     let onSingleTap: () -> Void
     let onVerticalDrag: (CGFloat) -> Void
     let onVerticalDragCancel: () -> Void
@@ -658,6 +729,7 @@ private struct ZoomablePhotoView: UIViewRepresentable {
 
     func makeCoordinator() -> Coordinator {
         Coordinator(
+            onZoomChanged: onZoomChanged,
             onSingleTap: onSingleTap,
             onVerticalDrag: onVerticalDrag,
             onVerticalDragCancel: onVerticalDragCancel,
@@ -711,6 +783,7 @@ private struct ZoomablePhotoView: UIViewRepresentable {
     }
 
     func updateUIView(_ scroll: UIScrollView, context: Context) {
+        context.coordinator.onZoomChanged = onZoomChanged
         context.coordinator.onSingleTap = onSingleTap
         context.coordinator.onVerticalDrag = onVerticalDrag
         context.coordinator.onVerticalDragCancel = onVerticalDragCancel
@@ -725,6 +798,7 @@ private struct ZoomablePhotoView: UIViewRepresentable {
         weak var imageView: UIImageView?
         weak var scrollView: UIScrollView?
         weak var verticalPan: UIPanGestureRecognizer?
+        var onZoomChanged: (CGFloat) -> Void
         var onSingleTap: () -> Void
         var onVerticalDrag: (CGFloat) -> Void
         var onVerticalDragCancel: () -> Void
@@ -732,12 +806,14 @@ private struct ZoomablePhotoView: UIViewRepresentable {
         var onSwipeUp: () -> Void
 
         init(
+            onZoomChanged: @escaping (CGFloat) -> Void,
             onSingleTap: @escaping () -> Void,
             onVerticalDrag: @escaping (CGFloat) -> Void,
             onVerticalDragCancel: @escaping () -> Void,
             onSwipeDown: @escaping () -> Void,
             onSwipeUp: @escaping () -> Void
         ) {
+            self.onZoomChanged = onZoomChanged
             self.onSingleTap = onSingleTap
             self.onVerticalDrag = onVerticalDrag
             self.onVerticalDragCancel = onVerticalDragCancel
@@ -746,6 +822,8 @@ private struct ZoomablePhotoView: UIViewRepresentable {
         }
 
         func viewForZooming(in scrollView: UIScrollView) -> UIView? { imageView }
+
+        func scrollViewDidZoom(_ scrollView: UIScrollView) { onZoomChanged(scrollView.zoomScale) }
 
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
             guard gestureRecognizer === verticalPan, let pan = verticalPan, let scroll = scrollView else { return true }
@@ -884,7 +962,7 @@ private struct GalleryExifSheet: View {
                     row("File", exif.fileName)
                     row("Format", exif.formatBadge)
                     if let date = exif.capturedAt {
-                        row("Date", Self.fullDate.string(from: date))
+                        row("Date", Self.dateText(date))
                     }
                     if let dims = exif.dimensions { row("Dimensions", dims) }
                     if let size = exif.fileSize { row("Size", size) }
@@ -923,6 +1001,12 @@ private struct GalleryExifSheet: View {
         f.timeStyle = .medium
         return f
     }()
+
+    /// A date in the app's language (Settings › Language), not the phone's.
+    private static func dateText(_ date: Date) -> String {
+        fullDate.locale = Locale(identifier: Strings.effective())
+        return fullDate.string(from: date)
+    }
 }
 
 // MARK: - Share sheet wrapper

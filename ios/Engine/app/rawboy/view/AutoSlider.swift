@@ -1,6 +1,25 @@
 import SwiftUI
 
 /**
+ * What VoiceOver says about a slider's reset: the action's name, the hint on the value, and the value's label (given
+ * the slider's label and its value text). English by default; an app that translates passes its own.
+ */
+public struct SliderResetText {
+    public var actionName: String
+    public var hint: (String) -> String
+    public var label: (String, String) -> String
+
+    public init(actionName: String = "Reset", hint: @escaping (String) -> String = { "Resets \($0)" },
+                label: @escaping (String, String) -> String = { "Reset \($0), now \($1)" }) {
+        self.actionName = actionName
+        self.hint = hint
+        self.label = label
+    }
+
+    public static let english = SliderResetText()
+}
+
+/**
  * A labelled slider with its value; double-tap the slider or tap the value to reset to [defaultValue]
  * (Android's AutoSlider / ParamSlider with SliderTapTracker). `stacked` puts the label and value above the slider,
  * so two can share a row and still have a usable track (`stackedRowHeight`).
@@ -13,11 +32,21 @@ public struct ValueSlider: View {
     var format: (Float) -> String
     let stacked: Bool
     let onChange: (Float) -> Void
+    /** A control between the label and the track (Camera's lock buttons); one-row layout only. */
+    let accessory: AnyView?
+    /** VoiceOver's words for the reset (an app that translates passes its own). */
+    let resetText: SliderResetText
+    /** false = VoiceOver skips the value's tap-to-reset: the row has a reset button of its own. */
+    let valueAccessible: Bool
+    /** The one-row layout's height (Camera's rows are 44 pt, a whole hit target). */
+    let height: CGFloat
     /** The value when the current drag on a signed slider began. */
     @State private var dragStart: Float?
 
     public init(_ label: String, value: Float, range: ClosedRange<Float>, defaultValue: Float,
-                format: ((Float) -> String)? = nil, stacked: Bool = false, onChange: @escaping (Float) -> Void) {
+                format: ((Float) -> String)? = nil, stacked: Bool = false, accessory: AnyView? = nil,
+                resetText: SliderResetText = .english, valueAccessible: Bool = true, height: CGFloat = ValueSlider.rowHeight,
+                onChange: @escaping (Float) -> Void) {
         self.label = label
         self.value = value
         self.range = range
@@ -27,6 +56,10 @@ public struct ValueSlider: View {
             return range.lowerBound < 0 && shown > 0 ? "+\(Int(shown))" : "\(Int(shown))"
         }
         self.stacked = stacked
+        self.accessory = accessory
+        self.resetText = resetText
+        self.valueAccessible = valueAccessible
+        self.height = height
         self.onChange = onChange
     }
 
@@ -45,10 +78,11 @@ public struct ValueSlider: View {
             // One row per control (label | slider | value), so the photo or viewfinder keeps most of the screen.
             HStack(spacing: 8) {
                 Text(label).font(.subheadline).lineLimit(1).frame(width: 88, alignment: .leading)
+                if let accessory { accessory }
                 slider
                 valueText.frame(width: 40, alignment: .trailing)
             }
-            .frame(height: ValueSlider.rowHeight)
+            .frame(height: height)
         }
     }
 
@@ -56,8 +90,9 @@ public struct ValueSlider: View {
         Text(format(value))
             .font(.caption.monospacedDigit())
             .foregroundStyle(value == defaultValue ? Color.secondary : changedValueColor)
-            .tapButton(hint: "Resets \(label)") { onChange(defaultValue) }
-            .accessibilityLabel("Reset \(label), now \(format(value))")
+            .tapButton(hint: resetText.hint(label)) { onChange(defaultValue) }
+            .accessibilityLabel(resetText.label(label, format(value)))
+            .accessibilityHidden(!valueAccessible)
     }
 
     @ViewBuilder private var slider: some View {
@@ -70,7 +105,7 @@ public struct ValueSlider: View {
             .accessibilityLabel(label)
             .accessibilityValue(format(value))
             .accessibilityHint("Double-click the slider or use Reset to go back to \(format(defaultValue))")
-            .accessibilityAction(named: "Reset") { onChange(defaultValue) }
+            .accessibilityAction(named: resetText.actionName) { onChange(defaultValue) }
         #else
         Group {
             if range.lowerBound < 0 && range.upperBound > 0 {
@@ -83,7 +118,7 @@ public struct ValueSlider: View {
         }
         .accessibilityLabel(label)
         .accessibilityValue(format(value))
-        .accessibilityAction(named: "Reset") { onChange(defaultValue) }
+        .accessibilityAction(named: resetText.actionName) { onChange(defaultValue) }
         #endif
     }
 
@@ -183,31 +218,3 @@ public struct OverlayLabel: View {
     }
 }
 
-/** A message shown briefly at the bottom (Android's Snackbar). */
-public struct Toast: ViewModifier {
-    @Binding var message: String?
-
-    public func body(content: Content) -> some View {
-        content.overlay(alignment: .bottom) {
-            if let message {
-                Text(message)
-                    .font(.footnote)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 10)
-                    .background(Color(white: 0.2), in: RoundedRectangle(cornerRadius: 8))
-                    .padding(.bottom, 24)
-                    .padding(.horizontal, 16)
-                    .transition(.opacity)
-                    .task(id: message) {
-                        AccessibilityNotification.Announcement(message).post()  // VoiceOver reads it as it appears
-                        try? await Task.sleep(nanoseconds: 3_500_000_000)
-                        Motion.animate { self.message = nil }
-                    }
-            }
-        }
-    }
-}
-
-public extension View {
-    func toast(_ message: Binding<String?>) -> some View { modifier(Toast(message: message)) }
-}

@@ -285,6 +285,13 @@ public enum Looks {
         return next == cur ? nil : looks[next]
     }
 
+    /** Which way `to` lies from `from` in `looks`: 1 further on, -1 back, 0 the same one or one not listed. */
+    public static func direction(_ looks: [Look], from: String, to: String) -> Int {
+        guard let a = looks.firstIndex(where: { $0.id == from }), let b = looks.firstIndex(where: { $0.id == to })
+        else { return 0 }
+        return (b - a).signum()
+    }
+
     /** Immediate next and previous looks around `currentId` (wrapped) for background preloading. */
     public static func neighbors(_ looks: [Look], currentId: String) -> [Look] {
         guard looks.count >= 2 else { return [] }

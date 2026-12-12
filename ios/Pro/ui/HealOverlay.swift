@@ -24,6 +24,8 @@ struct HealOverlayActions {
     let onPan: (Float, Float) -> Void
     /** A pinch: zoom by factor around (x, y), view pixels. */
     var onZoom: (Float, Float, Float) -> Void = { _, _, _ in }
+    /** A second finger landed while a stroke was painted (iOS, whenever it lands): drop the stroke, the two fingers pan and pinch. */
+    var onCancel: (String) -> Void = { _ in }
 }
 
 /**
@@ -56,7 +58,11 @@ struct HealOverlay: View {
     @State private var drag: Drag?
     @State private var last = CGPoint.zero
     @State private var panLast = CGSize.zero
+    #if !canImport(UIKit)
     @State private var pinchLast: CGFloat?
+    /** True while the button is down; resets by itself when the system cancels the drag (onEnded isn't called then). */
+    @GestureState private var touching = false
+    #endif
 
     private static let grab: CGFloat = 14
 
@@ -91,7 +97,27 @@ struct HealOverlay: View {
         GeometryReader { geo in
             Canvas { ctx, size in draw(ctx, geometry(size)) }
                 .contentShape(Rectangle())
-                .gesture(DragGesture(minimumDistance: 0).onChanged { v in changed(v, geo.size) }.onEnded { _ in ended() })
+                #if canImport(UIKit)
+                // Fingers are counted in UIKit (as the masks' touch layer does): a SwiftUI drag + pinch only learns of the
+                // second finger once it has moved, which left a stroke whenever the pinch started slowly.
+                .overlay(HealTouchLayer(
+                    onDown: { p in changed(at: p, translation: .zero, geo.size) },
+                    onMove: { p, t in changed(at: p, translation: t, geo.size) },
+                    onUp: { ended() },
+                    onSecondFinger: {
+                        // The stroke in progress was the start of a pinch: drop it (history step and all). A mark being
+                        // dragged just stops: two fingers never move it.
+                        if case let .paint(id) = drag { actions.onCancel(id) }
+                        drag = nil
+                    },
+                    onPan: { dx, dy in actions.onPan(Float(dx * scale), Float(dy * scale)) },
+                    onZoom: { x, y, f in actions.onZoom(Float(x * scale), Float(y * scale), Float(f)) }))
+                #else
+                .gesture(DragGesture(minimumDistance: 0)
+                    .updating($touching) { _, state, _ in state = true }
+                    .onChanged { v in changed(at: v.location, translation: v.translation, geo.size) }
+                    .onEnded { _ in ended() })
+                .onChange(of: touching) { _, down in if !down { ended() } }
                 .simultaneousGesture(MagnifyGesture()
                     .onChanged { v in
                         let factor = v.magnification / (pinchLast ?? 1)
@@ -99,6 +125,7 @@ struct HealOverlay: View {
                         actions.onZoom(Float(v.startLocation.x * scale), Float(v.startLocation.y * scale), Float(factor))
                     }
                     .onEnded { _ in pinchLast = nil })
+                #endif
                 .onContinuousHover { phase in
                     switch phase {
                     case let .active(p): hover = p
@@ -220,10 +247,11 @@ struct HealOverlay: View {
         return best
     }
 
-    private func changed(_ v: DragGesture.Value, _ size: CGSize) {
+    /** The pointer (view points) and how far it moved since it went down. */
+    private func changed(at location: CGPoint, translation: CGSize, _ size: CGSize) {
         let g = geometry(size)
-        let at = CGPoint(x: v.location.x * scale, y: v.location.y * scale)
-        hover = v.location
+        let at = CGPoint(x: location.x * scale, y: location.y * scale)
+        hover = location
         if drag == nil {
             panLast = .zero
             if panning() {
@@ -253,8 +281,8 @@ struct HealOverlay: View {
         }
         switch drag {
         case .pan:
-            let d = CGSize(width: v.translation.width - panLast.width, height: v.translation.height - panLast.height)
-            panLast = v.translation
+            let d = CGSize(width: translation.width - panLast.width, height: translation.height - panLast.height)
+            panLast = translation
             actions.onPan(Float(d.width * scale), Float(d.height * scale))
         case let .source(id):
             let (x, y) = fraction(g, g.toImage(at))
@@ -281,5 +309,129 @@ struct HealOverlay: View {
     private func ended() {
         if case .paint = drag { actions.onEnd() }
         drag = nil
+        #if canImport(UIKit)
+        // No pointer stays after a finger lifts: the reticle goes with it.
+        hover = nil
+        #endif
     }
 }
+
+#if canImport(UIKit)
+/**
+ * The heal tool's touches (iOS). One finger reports down / move / up in view points; the moment a second finger lands, at
+ * any time, [onSecondFinger] fires once and from then on, until every finger is lifted, the fingers only pan and pinch
+ * (as the masks' touch layer does): never a stroke, a drag of a mark or a source. A system cancel counts as all lifted.
+ */
+private struct HealTouchLayer: UIViewRepresentable {
+    let onDown: (CGPoint) -> Void
+    let onMove: (CGPoint, CGSize) -> Void
+    let onUp: () -> Void
+    let onSecondFinger: () -> Void
+    /** Pan in view points. */
+    let onPan: (CGFloat, CGFloat) -> Void
+    /** Pinch: view point and factor. */
+    let onZoom: (CGFloat, CGFloat, CGFloat) -> Void
+
+    func makeUIView(context: Context) -> HealTouchView {
+        let v = HealTouchView()
+        v.isMultipleTouchEnabled = true
+        v.backgroundColor = .clear
+        return v
+    }
+
+    func updateUIView(_ view: HealTouchView, context: Context) {
+        view.onDown = onDown
+        view.onMove = onMove
+        view.onUp = onUp
+        view.onSecondFinger = onSecondFinger
+        view.onPan = onPan
+        view.onZoom = onZoom
+    }
+}
+
+private final class HealTouchView: UIView {
+    var onDown: (CGPoint) -> Void = { _ in }
+    var onMove: (CGPoint, CGSize) -> Void = { _, _ in }
+    var onUp: () -> Void = {}
+    var onSecondFinger: () -> Void = {}
+    var onPan: (CGFloat, CGFloat) -> Void = { _, _ in }
+    var onZoom: (CGFloat, CGFloat, CGFloat) -> Void = { _, _, _ in }
+
+    /** A one-finger gesture was reported (onDown) and not yet ended or turned into a pan. */
+    private var single = false
+    /** Two fingers have been down since the last time none were: only pan and pinch until all lift. */
+    private var panning = false
+    private var start = CGPoint.zero
+    private var lastCentroid: CGPoint?
+    /** The fingers' mean distance from their centroid at the last move, for a pinch. */
+    private var lastSpread: CGFloat?
+
+    private func live(_ touches: Set<UITouch>, _ event: UIEvent?) -> Set<UITouch> {
+        event?.touches(for: self)?.filter { $0.phase != .ended && $0.phase != .cancelled } ?? touches
+    }
+
+    private func centroid(_ touches: Set<UITouch>) -> CGPoint {
+        let pts = touches.map { $0.location(in: self) }
+        return CGPoint(x: pts.map(\.x).reduce(0, +) / CGFloat(pts.count), y: pts.map(\.y).reduce(0, +) / CGFloat(pts.count))
+    }
+
+    private func spread(_ touches: Set<UITouch>, _ c: CGPoint) -> CGFloat {
+        let pts = touches.map { $0.location(in: self) }
+        return pts.map { hypot($0.x - c.x, $0.y - c.y) }.reduce(0, +) / CGFloat(pts.count)
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        let all = live(touches, event)
+        if all.count >= 2 || panning {
+            if single {
+                single = false
+                onSecondFinger()
+            }
+            panning = true
+            lastCentroid = centroid(all)
+            lastSpread = all.count >= 2 ? spread(all, lastCentroid!) : nil
+            return
+        }
+        guard let t = touches.first else { return }
+        start = t.location(in: self)
+        single = true
+        onDown(start)
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if panning {
+            let active = live(touches, event)
+            guard !active.isEmpty else { return }
+            let c = centroid(active)
+            let d = active.count >= 2 ? spread(active, c) : nil
+            if active.count >= 2, let prev = lastCentroid {
+                // Pinch around where the fingers were, then follow them.
+                if let d, let before = lastSpread, before > 0, d > 0, abs(d / before - 1) > 0.001 {
+                    onZoom(prev.x, prev.y, d / before)
+                }
+                onPan(c.x - prev.x, c.y - prev.y)
+            }
+            lastCentroid = c
+            lastSpread = d
+            return
+        }
+        guard single, let t = touches.first else { return }
+        let p = t.location(in: self)
+        onMove(p, CGSize(width: p.x - start.x, height: p.y - start.y))
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if live(touches, event).isEmpty { finish() }
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) { finish() }
+
+    private func finish() {
+        single = false
+        panning = false
+        lastCentroid = nil
+        lastSpread = nil
+        onUp()
+    }
+}
+#endif

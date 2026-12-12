@@ -328,7 +328,16 @@ final class AutoViewModel: ObservableObject {
 
     @Published private(set) var photos: [AutoPhoto] = []
     @Published private(set) var export: BatchExport?
-    @Published var message: String?
+    /** Messages under the top bar (levels: `NoticeLevel`). */
+    @Published var notices: [Notice] = []
+    /** The newest message; setting one posts it as info, which goes by itself. */
+    var message: String? {
+        get { notices.message }
+        set { notices.message = newValue }
+    }
+
+    /** A red message with a haptic that stays until dismissed: something failed (an export, saving lens presets). */
+    func fail(_ text: String) { notices.post(Notice(text, level: .critical)) }
     /** Crop & rotate is open on the selected photo: it shows whole with a crop frame. */
     @Published var cropping = false
     /** Crop & rotate's shape: Original until changed, then the last one chosen, for this run of the app (not saved). */
@@ -434,7 +443,8 @@ final class AutoViewModel: ObservableObject {
     #if canImport(UIKit)
     var saveExported: (URL, URL) async throws -> String = { file, _ in
         let name = file.lastPathComponent
-        try await PhotoLibraryOutput.save(file, naming: AutoViewModel.naming)
+        // Photos refusing a file (no access, disk full) keeps it in Files instead of deleting a finished export.
+        try await PhotoLibraryOutput.saveKeepingFile(file, naming: AutoViewModel.naming)
         return name
     }
     var destinationLabel = "Photos › \(AutoViewModel.naming.folder)"
@@ -523,7 +533,10 @@ final class AutoViewModel: ObservableObject {
      */
     func add(_ urls: [URL], as how: ImportMode? = nil, sidecarOnly: Bool = false) {
         let known = Set(photos.map(\.id))
-        let wanted = urls.filter { !known.contains($0.path) }
+        // A folder picked together with a folder inside it (or a file from it) lists the same path twice: the second copy
+        // would stay "waiting" for ever (`updatePhoto` finds the first), and the analysis lane would decode it again and again.
+        var seen = Set<String>()
+        let wanted = urls.filter { !known.contains($0.path) && seen.insert($0.path).inserted }
         if wanted.isEmpty { return }
         let importMode: ImportMode = sidecarOnly ? .plain : how ?? self.importMode
         let (preset, lensChoice): (Preset?, String?) = sidecarOnly ? (nil, Presets.noLensPreset) : (self.preset, self.lensChoice)
@@ -531,7 +544,6 @@ final class AutoViewModel: ObservableObject {
         Task {
             let read = await Task.detached(priority: .userInitiated) { wanted.map { (CaptureDate.read($0), CaptureDate.camera($0)) } }.value
             let dates = read.map(\.0)
-            let now = Set(photos.map(\.id))
             let persistence = persistence
             let restored = await Task.detached(priority: .userInitiated) {
                 wanted.map { url in
@@ -539,6 +551,8 @@ final class AutoViewModel: ObservableObject {
                     return (saved, saved == nil && sidecarOnly ? persistence?.sidecarEdits(url) : nil)
                 }
             }.value
+            // Taken after the last await: a second `add` may have listed the same paths while this one was reading.
+            let now = Set(photos.map(\.id))
             let fresh: [AutoPhoto] = zip(zip(wanted, dates), restored).filter { !now.contains($0.0.0.path) }.map { pair, sidecar in
                 let (saved, develop) = sidecar
                 var p = AutoPhoto(url: pair.0, name: Imports.displayName(pair.0), date: pair.1, mode: mode, preset: preset, lensChoice: lensChoice)
@@ -745,7 +759,7 @@ final class AutoViewModel: ObservableObject {
     }
 
     private func setLensPresets(_ list: [Preset]) {
-        if !LensPresetStore.save(list) { message = "Could not save lens presets" }
+        if !LensPresetStore.save(list) { fail("Could not save lens presets") }
         useLensPresets(list)
     }
 
@@ -1721,7 +1735,7 @@ final class AutoViewModel: ObservableObject {
                 cachedPreview = nil
                 prefetchNext(id)
             } catch {
-                message = error.localizedDescription
+                fail(error.localizedDescription)
                 selected = nil
             }
         }
@@ -1787,6 +1801,7 @@ final class AutoViewModel: ObservableObject {
         Task {
             updatePhoto(id) { $0.status = .exporting }
             var ok = false
+            var kept = false
             do {
                 let file = try await decodeLock.run {
                     try await session.export(params, defaults: a.defaults, sourceName: p.name, settings: settings,
@@ -1796,9 +1811,11 @@ final class AutoViewModel: ObservableObject {
                 message = "Saved \(name) to \(destinationLabel)"
                 ok = true
             } catch {
-                message = "Export failed: \(error.localizedDescription)"
+                // A file Photos refused is kept in Files: the photo is exported, the message says where it went.
+                kept = Self.isRescued(error)
+                fail(kept ? error.localizedDescription : "Export failed: \(error.localizedDescription)")
             }
-            updatePhoto(id) { $0.status = ok ? .exported : .ready }
+            updatePhoto(id) { $0.status = ok || kept ? .exported : .ready }
             export = nil
             keepAwake(false)
         }
@@ -1823,6 +1840,7 @@ final class AutoViewModel: ObservableObject {
         keepAwake(true)
         Task {
             var failed = 0
+            var rescued = 0
             var attempted = 0
             var stopped = false
             for (index, item) in todo.enumerated() {
@@ -1839,8 +1857,14 @@ final class AutoViewModel: ObservableObject {
                     _ = try await saveExported(try named(file, p, index: index + 1), p.url)
                     ok = true
                 } catch {
-                    failed += 1
-                    updatePhoto(p.id) { $0.error = error.localizedDescription }
+                    if Self.isRescued(error) {
+                        // Kept in Files instead of Photos: counted once, as kept, and the photo is exported (not failed).
+                        rescued += 1
+                        ok = true
+                    } else {
+                        failed += 1
+                        updatePhoto(p.id) { $0.error = error.localizedDescription }
+                    }
                 }
                 updatePhoto(p.id) { $0.status = ok ? .exported : .failed }
                 export?.waiting.remove(p.id)
@@ -1848,13 +1872,34 @@ final class AutoViewModel: ObservableObject {
                 export?.failed = failed
                 export?.current = 0
             }
-            let saved = attempted - failed
+            let saved = attempted - failed - rescued
             // Photos finished before Stop are already in Photos and stay there.
-            message = (stopped ? "Stopped · " : "") + "Saved \(saved) \(saved == 1 ? "photo" : "photos") to \(destinationLabel)"
+            let summary = (stopped ? "Stopped · " : "") + "Saved \(saved) \(saved == 1 ? "photo" : "photos") to \(destinationLabel)"
                 + (failed > 0 ? " · \(failed) failed" : "")
+                + (rescued > 0 ? " · \(rescued) kept in Files › \(Self.rescueFolderLabel) instead of Photos" : "")
+            // A failure or a rescue stays until dismissed.
+            if failed > 0 || rescued > 0 { fail(summary) } else { message = summary }
             export = nil
             keepAwake(false)
         }
+    }
+
+    /** Photos refused the file and it was moved to the app's "Not saved to Photos" folder (iOS; always false on the Mac). */
+    private static func isRescued(_ error: Error) -> Bool {
+        #if canImport(UIKit)
+        return error is PhotoLibraryOutput.Rescued
+        #else
+        return false
+        #endif
+    }
+
+    private static var rescueFolderLabel: String {
+        #if canImport(UIKit)
+        let app = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "RawBoy Auto"
+        return "On My \(UIDevice.current.model) › \(app) › \(PhotoLibraryOutput.rescueFolderName)"
+        #else
+        return ""
+        #endif
     }
 
     /// Stops "Export all" after the photo being exported; photos already saved stay.

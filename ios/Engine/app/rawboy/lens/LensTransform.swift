@@ -287,15 +287,21 @@ public final class LensTransform: @unchecked Sendable {
                 let ys = Double(out.y) + t * Double(out.height)
                 for (px, py) in [(xs, Double(out.y)), (xs, Double(out.bottom)), (Double(out.x), ys), (Double(out.right), ys)] {
                     let s = source(px, py, plane: plane)
+                    // A strong perspective can send a point to infinity (or NaN); Int() of it would trap below.
+                    guard s[0].isFinite, s[1].isFinite else { continue }
                     minX = min(minX, s[0]); maxX = max(maxX, s[0])
                     minY = min(minY, s[1]); maxY = max(maxY, s[1])
                 }
             }
         }
-        let x0 = (Int(floor(minX)) - margin).clamped(0, width - 1)
-        let y0 = (Int(floor(minY)) - margin).clamped(0, height - 1)
-        let x1 = (Int(ceil(maxX)) + margin).clamped(x0 + 1, width)
-        let y1 = (Int(ceil(maxY)) + margin).clamped(y0 + 1, height)
+        // No finite point at all: the whole image.
+        if minX > maxX || minY > maxY { return PixelRect(x: 0, y: 0, width: width, height: height) }
+        // Huge finite values are clamped before Int() too (they end up clamped to the image anyway).
+        let limit = 1e12
+        let x0 = (Int(floor(minX.clamped(-limit, limit))) - margin).clamped(0, width - 1)
+        let y0 = (Int(floor(minY.clamped(-limit, limit))) - margin).clamped(0, height - 1)
+        let x1 = (Int(ceil(maxX.clamped(-limit, limit))) + margin).clamped(x0 + 1, width)
+        let y1 = (Int(ceil(maxY.clamped(-limit, limit))) + margin).clamped(y0 + 1, height)
         return PixelRect(x: x0, y: y0, width: x1 - x0, height: y1 - y0)
     }
 

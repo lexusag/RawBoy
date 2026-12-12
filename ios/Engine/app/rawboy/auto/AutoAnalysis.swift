@@ -71,7 +71,8 @@ public enum AutoAnalysis {
             cache?.put(key, AnalysisSnapshot(base: copies.0, halo: copies.1.halo, tail: copies.1.tail, lens: info.lens, iso: info.iso,
                                              focalLength: info.focalLength, temperature: info.defaults.temperature, tint: info.defaults.tint,
                                              displaySource: white.0, clipLevel: white.1, cameraMetered: info.cameraMetered,
-                                             noise: info.noise, skin: skin, skinDone: true))
+                                             noise: info.noise, skin: skin, skinDone: true,
+                                             depthFocus: info.defaults.depthFocus))
         }
         return finish(copies.0, copies.1, info, url.lastPathComponent, skin)
     }
@@ -83,6 +84,8 @@ public enum AutoAnalysis {
         defaults.tint = s.tint
         defaults.displaySource = s.displaySource
         defaults.clipLevel = s.clipLevel
+        // As asShotDefaults sets it from the depth map: Portrait blur focuses the same after a restore.
+        defaults.depthFocus = s.depthFocus
         let info = Info(lens: s.lens, iso: s.iso, defaults: defaults, focalLength: s.focalLength,
                         cameraMetered: s.cameraMetered, noise: s.noise)
         return finish(s.base, BloomSources(halo: s.halo, tail: s.tail), info, label, s.skin)

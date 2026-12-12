@@ -209,13 +209,30 @@ targets:
         NSPhotoLibraryAddUsageDescription: RawBoy Camera saves photos to your library.
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: app.rawboy.camera
+        # RB_ID_SUFFIX=.dev on the xcodebuild line installs a second copy beside the real app (CameraUITests/README.md).
+        PRODUCT_BUNDLE_IDENTIFIER: app.rawboy.camera$(RB_ID_SUFFIX)
         PRODUCT_NAME: RawBoyCamera
         MARKETING_VERSION: "1.0"
         CURRENT_PROJECT_VERSION: "1"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         # Color.accentColor (used across the UI) follows this, not .tint: without it, it is system blue.
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+  # Smoke tests of the viewfinder's gestures, on a real iPhone only: CameraUITests/README.md.
+  CameraUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: CameraUITests
+        excludes:
+          - README.md
+    dependencies:
+      - target: RawBoyCamera
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.rawboy.camera$(RB_ID_SUFFIX).uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: RawBoyCamera
+        SWIFT_OBJC_BRIDGING_HEADER: CameraUITests/Pinch.h
   RawBoyEngineTests:
     type: bundle.unit-test
     platform: iOS
@@ -227,10 +244,28 @@ targets:
           - FilmstripSelectionTests.swift  # Desktop's filmstrip pick, macOS only
       # Camera's orientation tracker and rotation math (pure Foundation).
       - path: Camera/capture/CameraOrientation.swift
+      # Camera's picture and column rects (pure, CoreGraphics).
+      - path: Camera/capture/CameraGeometry.swift
       # Camera's Exposure program line (pure Foundation).
       - path: Camera/capture/ExposureProgram.swift
+      # Camera's exposure-only lock (pure Foundation).
+      - path: Camera/capture/AeLock.swift
+      # Camera's info readout and lock chip rules (pure).
+      - path: Camera/capture/InfoReadout.swift
+      - path: Camera/capture/ManualWhite.swift
+      - path: Camera/capture/ManualExposure.swift
+      - path: Camera/capture/DialMath.swift
+      # Camera's per-frame metadata by presentation time (pure).
+      - path: Camera/capture/FrameHistory.swift
       # Camera's self-tuned noise scale for untested iPhones (pure, on the engine's AutoTone).
       - path: Camera/capture/NoiseSelfTuning.swift
+      # Camera's on-disk home for shots not yet in Photos (pure Foundation).
+      - path: Camera/capture/UnsavedStore.swift
+      - path: Camera/capture/ThermalPolicy.swift
+      - path: Camera/capture/IdlePolicy.swift
+      - path: Camera/capture/RecordingGuard.swift
+      # Camera's "lens looks smudged" warning rules (pure Foundation).
+      - path: Camera/capture/LensSmudgePolicy.swift
       # Camera's tiered video format selector, transfer math, and video develop policy.
       - path: Camera/capture/VideoFormatSelection.swift
       # Camera's internal gallery RAW+JPEG pairing and formatting (pure Foundation).
@@ -416,10 +451,28 @@ targets:
       - path: Desktop/FilmstripSelection.swift
       # Camera's orientation tracker and rotation math (pure Foundation).
       - path: Camera/capture/CameraOrientation.swift
+      # Camera's picture and column rects (pure, CoreGraphics).
+      - path: Camera/capture/CameraGeometry.swift
       # Camera's Exposure program line (pure Foundation).
       - path: Camera/capture/ExposureProgram.swift
+      # Camera's exposure-only lock (pure Foundation).
+      - path: Camera/capture/AeLock.swift
+      # Camera's info readout and lock chip rules (pure).
+      - path: Camera/capture/InfoReadout.swift
+      - path: Camera/capture/ManualWhite.swift
+      - path: Camera/capture/ManualExposure.swift
+      - path: Camera/capture/DialMath.swift
+      # Camera's per-frame metadata by presentation time (pure).
+      - path: Camera/capture/FrameHistory.swift
       # Camera's self-tuned noise scale for untested iPhones (pure, on the engine's AutoTone).
       - path: Camera/capture/NoiseSelfTuning.swift
+      # Camera's on-disk home for shots not yet in Photos (pure Foundation).
+      - path: Camera/capture/UnsavedStore.swift
+      - path: Camera/capture/ThermalPolicy.swift
+      - path: Camera/capture/IdlePolicy.swift
+      - path: Camera/capture/RecordingGuard.swift
+      # Camera's "lens looks smudged" warning rules (pure Foundation).
+      - path: Camera/capture/LensSmudgePolicy.swift
       # Camera's tiered video format selector, transfer math, and video develop policy.
       - path: Camera/capture/VideoFormatSelection.swift
       # Camera's internal gallery RAW+JPEG pairing and formatting (pure Foundation).
@@ -454,6 +507,16 @@ schemes:
         RawBoyCamera: all
     run:
       config: Debug
+  CameraUITests:
+    build:
+      targets:
+        RawBoyCamera: all
+        CameraUITests: [test]
+    test:
+      # No screen recording of the run: the camera counts a captured screen as being watched and never winds down.
+      preferredScreenCaptureFormat: screenshots
+      targets:
+        - CameraUITests
   RawBoyPro:
     build:
       targets:
