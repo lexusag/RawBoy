@@ -380,6 +380,18 @@ let ukrainian: [String: String] = [
         "Лише допомога у видошукачі; на знімок не впливає",
     "Grid":
         "Сітка",
+    "Tripod":
+        "Штатив",
+    "No dimming or sleep, until you leave the camera":
+        "Без затемнення й сну, до виходу з камери",
+    "No power saving on the charger":
+        "Без економії на зарядці",
+    "The camera doesn't sleep while charging":
+        "Поки заряджається, камера не засинає",
+    "Tap to continue":
+        "Торкніться, щоб продовжити",
+    "Left alone, the camera dims, then sleeps to save power. Touch to go on, or turn on Tripod in Settings.":
+        "Коли камеру не чіпають, екран темніє, а потім вона засинає, щоб берегти заряд. Торкніться, щоб продовжити, або увімкніть «Штатив» у налаштуваннях.",
     "Keep screen on":
         "Не вимикати екран",
     "The phone doesn't lock by itself while the camera is open":

@@ -26,6 +26,7 @@ private var helpTopics: [HelpTopic] {
             tr("Pinch, or tap a number such as 1 or 2, to zoom."),
             tr("The camera button by the shutter switches to selfie."),
             tr("The small picture at the bottom opens your photos and videos."),
+            tr("Left alone, the camera dims, then sleeps to save power. Touch to go on, or turn on Tripod in Settings."),
         ]),
         HelpTopic(tr("Focus and brightness"), tr("Tap and hold the picture"), [
             tr("Tap the picture to lock focus there; brightness follows that spot."),

@@ -243,6 +243,7 @@ targets:
       # Camera's on-disk home for shots not yet in Photos (pure Foundation).
       - path: Camera/capture/UnsavedStore.swift
       - path: Camera/capture/ThermalPolicy.swift
+      - path: Camera/capture/IdlePolicy.swift
       - path: Camera/capture/RecordingGuard.swift
       # Camera's "lens looks smudged" warning rules (pure Foundation).
       - path: Camera/capture/LensSmudgePolicy.swift
@@ -447,6 +448,7 @@ targets:
       # Camera's on-disk home for shots not yet in Photos (pure Foundation).
       - path: Camera/capture/UnsavedStore.swift
       - path: Camera/capture/ThermalPolicy.swift
+      - path: Camera/capture/IdlePolicy.swift
       - path: Camera/capture/RecordingGuard.swift
       # Camera's "lens looks smudged" warning rules (pure Foundation).
       - path: Camera/capture/LensSmudgePolicy.swift

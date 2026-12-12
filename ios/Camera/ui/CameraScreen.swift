@@ -294,6 +294,7 @@ struct CameraScreen: View {
                         topBar(narrow: narrow, width: geo.size.width)
                     }
                 }
+                .opacity(1 - vm.idleStage.dim)
                 viewfinder(turns: turns, landscape: landscape, narrow: narrow)
                 Group {
                     if landscape {
@@ -302,6 +303,7 @@ struct CameraScreen: View {
                         stockName().frame(maxHeight: .infinity)
                     }
                 }
+                .opacity(1 - vm.idleStage.dim)
                 Group {
                     if landscape {
                         // The switch above, the shutter at the middle of the edge, the last photo below.
@@ -319,6 +321,7 @@ struct CameraScreen: View {
                         bottomControls
                     }
                 }
+                .opacity(1 - vm.idleStage.dim)
             }
             // Landscape has no room for the film's name beside the picture: it shows above the lenses for a moment.
             .onChange(of: landscape) { _, turned in
@@ -337,10 +340,20 @@ struct CameraScreen: View {
         .foregroundStyle(.white)
         // Messages (heat, errors, saving) show in the viewfinder's bottom stack, above the lenses, never over the controls.
         .sheet(isPresented: $showSettings) { SettingsSheet(vm: vm) }
+        .onChange(of: showSettings) { _, open in vm.setSettingsOpen(open) }
+        .background(TouchWatcher(onTouch: vm.touch).allowsHitTesting(false))
+        // Dimmed or asleep, the first touch only wakes: nothing under it hears of it.
+        .overlay {
+            if vm.idleStage >= .dimmed {
+                Color.clear.contentShape(Rectangle()).ignoresSafeArea()
+                    .gesture(DragGesture(minimumDistance: 0).onEnded { _ in vm.userActivity() })
+            }
+        }
         .fullScreenCover(isPresented: $showGallery, onDismiss: { vm.syncLastShotFromGallery() }) {
             GalleryView(store: vm.gallery, onDismiss: { showGallery = false })
         }
-        .modifier(HardwareShutter(enabled: !showSettings && !showGallery, action: vm.shutter))
+        .modifier(HardwareShutter(enabled: !showSettings && !showGallery, down: vm.hardwareButtonDown,
+                                  action: vm.hardwareShutter))
         .onChange(of: vm.recordingSeconds != nil) { _, recording in
             if recording { stockTrayOpen = false }
         }
@@ -704,6 +717,8 @@ struct CameraScreen: View {
             Spacer(minLength: 0)
             NoticeStack(notices: $vm.notices, maxWidth: Self.noticeMaxWidth, dismissLabel: tr("Dismiss"))
                 .padding(.horizontal, 16)
+            // Notices stay bright over the dimmed screen; what follows dims with it.
+            Group {
             if stockTrayOpen {
                 if vm.recordingSeconds == nil {
                     stockTray.transition(.move(edge: .bottom).combined(with: .opacity))
@@ -756,6 +771,8 @@ struct CameraScreen: View {
                     }
                 }
             }
+            }
+            .opacity(1 - vm.idleStage.dim)
         }
     }
 
@@ -790,7 +807,9 @@ struct CameraScreen: View {
                 // The picture, taps, focus ring and loupe in the upright picture's coordinates, turned with it.
                 Turned(turns: turns) {
                     ZStack {
-                        Viewfinder(renderer: vm.renderer, paused: showSettings || showGallery || vm.interrupted)
+                        // Asleep, the last frame stays.
+                        Viewfinder(renderer: vm.renderer,
+                                   paused: showSettings || showGallery || vm.interrupted || vm.idleStage == .asleep)
                         GeometryReader { geo in
                             Color.clear.contentShape(Rectangle())
                                 // Press and hold: AE LOCK. A tap dismisses the stock tray if open, else locks focus there.
@@ -895,10 +914,32 @@ struct CameraScreen: View {
                         .accessibilityAction { vm.setCompare(!vm.compare) }
                         .padding([.top, .leading], 8)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    if vm.tripod {
+                        Text(tr("Tripod"))
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(NoticeColors.lock)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
+                            .frame(width: 68, height: 24)
+                            .background(Color.black.opacity(0.65), in: Capsule())
+                            .padding(.top, 56)
+                            .padding(.leading, 8)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                            .allowsHitTesting(false)
+                    }
                 }
                 infoWidget(landscape: landscape, narrow: narrow)
                 topStack(landscape: landscape, narrow: narrow)
                 rulerLayer(landscape: landscape)
+                // Over the picture and what lies on it; the notices and the controls of the bottom stack come after.
+                Color.black.opacity(vm.idleStage.dim).allowsHitTesting(false)
+                if vm.idleStage == .asleep {
+                    Text(tr("Tap to continue"))
+                        .font(.system(size: 17, weight: .semibold))
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 16)
+                        .allowsHitTesting(false)
+                }
                 bottomStack(landscape: landscape)
                 Color.black.opacity(blink).allowsHitTesting(false)
             }
@@ -1647,11 +1688,13 @@ private struct StockTray: View {
  */
 private struct HardwareShutter: ViewModifier {
     let enabled: Bool
+    let down: () -> Void
     let action: () -> Void
 
     func body(content: Content) -> some View {
         if #available(iOS 18.0, *) {
             content.onCameraCaptureEvent(isEnabled: enabled) { event in
+                if event.phase == .began { down() }
                 if event.phase == .ended { action() }
             }
         } else {

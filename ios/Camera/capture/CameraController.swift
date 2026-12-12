@@ -499,6 +499,10 @@ final class CameraController: NSObject, @unchecked Sendable {
     private var captures: [Int64: PhotoDelegate] = [:]
     /** The owner wants the session running (set by start, cleared by stop; on the queue). A media services reset restarts it only then. */
     private var wantRunning = false
+    /** Idle power saving (queue). */
+    private var idleFps: Int?
+    private var idleQuiet = false
+    private var held: Held?
     private let stateLock = NSLock()
     private var state = FrameState()
     private var configured = false
@@ -1144,11 +1148,11 @@ final class CameraController: NSObject, @unchecked Sendable {
      */
     private func updateMetadataTypes() {
         let available = metadataOutput.availableMetadataObjectTypes
-        var wanted: [AVMetadataObject.ObjectType] = videoFormat ? [] : [.face]
-        if scanQr { wanted.append(.qr) }
+        var wanted: [AVMetadataObject.ObjectType] = videoFormat || idleQuiet ? [] : [.face]
+        if scanQr && !idleQuiet { wanted.append(.qr) }
         metadataOutput.metadataObjectTypes = wanted.filter { available.contains($0) }
         // No stale boxes to come back to when photo mode resumes.
-        if videoFormat { stateLock.withLock { state.faces = [] } }
+        if videoFormat || idleQuiet { stateLock.withLock { state.faces = [] } }
     }
 
     /** Clockwise quarter turns from a sensor-oriented buffer to the portrait UI: the 90° AVFoundation uses. */
@@ -1184,9 +1188,91 @@ final class CameraController: NSObject, @unchecked Sendable {
         })
     }
 
+    // MARK: - Idle
+
+    /**
+     * Nobody is using the camera: it delivers at most [fps] frames a second (nil: as usual). On top of the video's
+     * pinned rate, which comes back with nil.
+     */
+    func setIdleFps(_ fps: Int?) {
+        queue.async {
+            guard self.idleFps != fps else { return }
+            self.idleFps = fps
+            if self.configured { self.applyFrameRate() }
+        }
+    }
+
+    /** No face or QR detection while the screen is dimmed. */
+    func setIdleQuiet(_ quiet: Bool) {
+        queue.async {
+            guard self.idleQuiet != quiet else { return }
+            self.idleQuiet = quiet
+            if self.configured { self.updateMetadataTypes() }
+        }
+    }
+
+    /** What the person held when the camera went to sleep: put back if the restart lost it. */
+    private struct Held {
+        var exposureMode: AVCaptureDevice.ExposureMode
+        var duration: CMTime
+        var iso: Float
+        var whiteBalanceMode: AVCaptureDevice.WhiteBalanceMode
+        var gains: AVCaptureDevice.WhiteBalanceGains
+        var focusMode: AVCaptureDevice.FocusMode
+        var lensPosition: Float
+    }
+
+    /** Sleep: the session stops, everything configured (lens, format, zoom, locks) stays for [resume]. */
+    func pause() {
+        queue.async {
+            self.wantRunning = false
+            if let d = self.input?.device {
+                self.held = Held(exposureMode: d.exposureMode, duration: d.exposureDuration, iso: d.iso,
+                                 whiteBalanceMode: d.whiteBalanceMode, gains: d.deviceWhiteBalanceGains,
+                                 focusMode: d.focusMode, lensPosition: d.lensPosition)
+            }
+            if self.session.isRunning { self.session.stopRunning() }
+        }
+    }
+
+    /** Awake again after [pause]. */
+    func resume() {
+        queue.async {
+            guard self.configured else { return }
+            self.wantRunning = true
+            if !self.session.isRunning { self.session.startRunning() }
+            guard let held = self.held, let device = self.input?.device else { return }
+            self.held = nil
+            do {
+                try device.lockForConfiguration()
+                defer { device.unlockForConfiguration() }
+                // ISO and shutter by hand, or AE LOCK.
+                if held.exposureMode == .custom || held.exposureMode == .locked, device.exposureMode != held.exposureMode,
+                   device.isExposureModeSupported(.custom) {
+                    let format = device.activeFormat
+                    let duration = CMTimeClampToRange(held.duration, range: CMTimeRange(
+                        start: format.minExposureDuration, end: format.maxExposureDuration))
+                    device.setExposureModeCustom(duration: duration, iso: min(max(held.iso, format.minISO), format.maxISO),
+                                                 completionHandler: nil)
+                }
+                if held.whiteBalanceMode == .locked, device.whiteBalanceMode != .locked,
+                   device.isLockingWhiteBalanceWithCustomDeviceGainsSupported {
+                    device.setWhiteBalanceModeLocked(with: held.gains, completionHandler: nil)
+                }
+                if held.focusMode == .locked, device.focusMode != .locked,
+                   device.isLockingFocusWithCustomLensPositionSupported {
+                    device.setFocusModeLocked(lensPosition: held.lensPosition, completionHandler: nil)
+                }
+            } catch {
+                Self.log.error("restore after sleep: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+    }
+
     func stop() {
         queue.async {
             self.wantRunning = false
+            self.held = nil
             self.smudgeTimer?.cancel()
             self.smudgeTimer = nil
             self.exposureLocked = false
@@ -1308,9 +1394,20 @@ final class CameraController: NSObject, @unchecked Sendable {
         let fits = device.activeFormat.videoSupportedFrameRateRanges.contains {
             $0.minFrameRate <= Double(fps) + 0.01 && Double(fps) <= $0.maxFrameRate + 0.01
         }
+        let idle = idleFps.flatMap { rate -> CMTime? in
+            device.activeFormat.videoSupportedFrameRateRanges.contains {
+                $0.minFrameRate <= Double(rate) && Double(rate) <= $0.maxFrameRate
+            } ? CMTime(value: 1, timescale: CMTimeScale(rate)) : nil
+        }
         do {
             try device.lockForConfiguration()
-            if videoFormat && fits {
+            if let idle {
+                // From the default range each time: a minimum longer than a pinned maximum raises.
+                device.activeVideoMinFrameDuration = .invalid
+                device.activeVideoMaxFrameDuration = .invalid
+                device.activeVideoMaxFrameDuration = idle
+                device.activeVideoMinFrameDuration = idle
+            } else if videoFormat && fits {
                 device.activeVideoMinFrameDuration = target
                 device.activeVideoMaxFrameDuration = target
             } else {

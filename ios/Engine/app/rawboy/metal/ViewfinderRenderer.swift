@@ -416,7 +416,7 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
         view.framebufferOnly = true
         let video = lock.withLock { frameValue?.videoPipeline == true }
         // The camera delivers 24/30 fps in video mode too, so a faster display beat only wakes the main thread.
-        view.preferredFramesPerSecond = thermalLimited ? 24 : 30
+        view.preferredFramesPerSecond = displayFps
         view.clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
         view.enableSetNeedsDisplay = false
         view.delegate = self
@@ -444,10 +444,29 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
     }
     private var thermalLimitedValue = false
 
+    /** Nobody is using the camera: the screen draws at this rate (never above the heat's); nil = as usual. */
+    public var idleFps: Int? {
+        get { lock.withLock { idleFpsValue } }
+        set {
+            let (changed, video) = lock.withLock { () -> (Bool, Bool) in
+                let changed = idleFpsValue != newValue
+                idleFpsValue = newValue
+                needsDrawValue = true
+                return (changed, frameValue?.videoPipeline == true)
+            }
+            if changed { updateViewFrameRate(video: video) }
+        }
+    }
+    private var idleFpsValue: Int?
+
+    private var displayFps: Int {
+        lock.withLock { min(thermalLimitedValue ? 24 : 30, idleFpsValue ?? 30) }
+    }
+
     private func updateViewFrameRate(video: Bool) {
         let apply = { [weak self] in
             guard let self, let view = self.lock.withLock({ self.attachedView }) else { return }
-            let fps = self.thermalLimited ? 24 : 30
+            let fps = self.displayFps
             if view.preferredFramesPerSecond != fps { view.preferredFramesPerSecond = fps }
             if video {
                 // Video blits an already-developed 1080p texture: always show at full display sharpness.

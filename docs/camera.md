@@ -523,6 +523,31 @@ the battery: 25 min on screen, 43 min in the background, with raw viewfinder, ZS
   `DNG rewrite ... onScreen=... in N ms`, `lossy DNG waits for the charger`, `DNG compress job: N compressed`, `preview
   held (covered)`, `idle: ...`; `RawBoyViewfinder`: `raw viewfinder: ... copied N, shared N, dropped N`.
 
+## Idle power saving (iOS, 2026-12-12)
+
+A camera nobody is using winds down (`capture/IdlePolicy.swift`). The time counts from the last touch, key press, move of
+the phone (tilt changing by 3°), charger plug or unplug, or new QR code.
+
+| Without use | Warm phone or Low Power Mode | What happens |
+|---|---|---|
+| 30 s | 15 s | The viewfinder (in photo mode the camera too) slows to 15 fps |
+| 60 s | 30 s | 10 fps, the screen dimmed, no face or QR detection, the histogram stands still |
+| 90 s | 45 s | The camera, geotagging and most of the motion sensor stop; the last frame stays, darker, with **Tap to continue** |
+
+- **Waking:** touch the screen, press a volume button or the Camera Control, move the phone, or plug the charger in or
+  out. A touch or press on the dimmed or sleeping camera only wakes it. ISO, shutter, white balance, the locks, the lens,
+  the zoom and the mode are as you left them.
+- **Never** while recording or finishing a video, saving a photo, opening the camera or switching lenses, tracking a
+  subject, with a finger on the screen, in Settings or the gallery, collecting tuning data, or mirroring the screen.
+  With VoiceOver or Switch Control the viewfinder only slows: no dimming, no sleep.
+- **Tripod** (Settings › Viewfinder, off by default): no dimming or sleep, until you leave the camera. A yellow
+  **Tripod** pill under the eye button shows it is on.
+- **On the charger** (power bank too) nothing winds down while **No power saving on the charger** (Settings › General, on
+  by default) is on. If the phone gets warm while it sits idle there, the heat warning appears and the stages run from
+  that moment.
+- **Auto-Lock:** the phone doesn't lock while recording or saving, on the charger with that switch, or with **Keep screen
+  on**. Otherwise, and in the gallery after 90 s, the phone's own Auto-Lock applies, even if it is shorter.
+
 ## Never lose a shot (iOS, 2026-12-11)
 
 How RawBoy Camera on iPhone keeps a photo it has already taken.
@@ -604,9 +629,9 @@ letterboxes inside. Only the grid, level, focus ring and loupe follow the pictur
 |---|---|
 | **Photo** | Look strength, Grain, Random light leak (with Frequency and Short-side sprockets while on), Frames; Instant capture |
 | **Video** | Frame rate, Video quality, Video stabilization the active format, such as `1080p · 30 fps · HEVC 10-bit` (Debug builds: capture tier, camera format, fake heat) |
-| **Viewfinder** | Grid, Level, Histogram, Smudged lens warning (iOS 26); Zoom mode, Track subject after tap, QR codes |
+| **Viewfinder** | Grid, Level, Histogram, Smudged lens warning (iOS 26); Zoom mode, Track subject after tap, QR codes; Tripod |
 | **Saving** | Save as HEIC, JPEG or HEIC quality, Smaller photos; Keep raw (DNG), Raw format, Also save JPEG and Embedded preview (with Keep raw on); Geotag |
-| **General** | Interface language, Shutter sound, Keep screen on, Remember camera & settings, Cameras without RAW, Reset settings |
+| **General** | Interface language, Shutter sound, Keep screen on, No power saving on the charger, Remember camera & settings, Cameras without RAW, Reset settings |
 | **Help** | The help topics |
 | **About** | Credits, Open-source licences, Tuning (collect and share tuning data) |
 

@@ -45,6 +45,22 @@ private final class MotionFeed: @unchecked Sendable {
     /** The tilt the screen shows now, to tell a change from a repeat. */
     private var shown: Double?
 
+    /** Gravity when the phone last counted as moved. */
+    private var rest: (x: Double, y: Double, z: Double)?
+
+    /** True when the phone has turned since it last did (idle power saving). */
+    func moved(x: Double, y: Double, z: Double) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let from = rest else {
+            rest = (x, y, z)
+            return false
+        }
+        guard IdlePolicy.moved(from: from, to: (x, y, z)) else { return false }
+        rest = (x, y, z)
+        return true
+    }
+
     func withTracker<T>(_ body: (inout DeviceOrientationTracker) -> T) -> T {
         lock.lock()
         defer { lock.unlock() }
@@ -286,6 +302,23 @@ final class CameraViewModel: ObservableObject {
     private var switchTask: Task<Void, Never>?
     /** The full-screen gallery is up (CameraScreen: galleryOpened / galleryClosed). */
     private var galleryOpen = false
+    private var galleryOpenedAt: TimeInterval = 0
+
+    /** Idle power saving (IdlePolicy): the stage the screen shows. */
+    @Published private(set) var idleStage = IdleStage.awake
+    /** The Tripod switch: no stages until it is off or the camera is left. */
+    @Published private(set) var tripod = false
+    private var idle = IdlePolicy(now: 0)
+    private var idleTask: Task<Void, Never>?
+    private var batteryObserver: NSObjectProtocol?
+    private var wasCharging = false
+    private var cameraAsleep = false
+    private var fingersDown = false
+    private var settingsOpen = false
+    private var wokenByButton = false
+    /** When the viewfinder last went back to its full rate (a recording waits a moment after it). */
+    private var fullRateSince: TimeInterval = 0
+    private var idleQr: QrPayload?
     /** Waits out the gallery's first seconds, then stops the camera under it. */
     private var gallerySuspendTask: Task<Void, Never>?
     /** The camera is stopped because the gallery covers it: closing the gallery starts it again. */
@@ -506,6 +539,7 @@ final class CameraViewModel: ObservableObject {
     /** Asks for camera access (once) and starts the camera. */
     func activate() {
         active = true
+        startIdleWatch()
         updateIdleTimer()
         // Back in front: develops wait for the GPU, which is ours again, and files Photos refused are offered once more.
         saver.setForeground(true)
@@ -540,6 +574,7 @@ final class CameraViewModel: ObservableObject {
         saver.setForeground(false)
         thermal.stop()
         active = false
+        stopIdleWatch()
         updateIdleTimer()
         stopOrientationTracking()
         updateLocation()
@@ -656,6 +691,11 @@ final class CameraViewModel: ObservableObject {
             // The interruption may have left the device on auto exposure.
             if let manualExposure { controller.setManualExposure(manualExposure) }
             syncLocks()
+        }
+        // The session restarted by itself under a sleeping screen: back to sleep.
+        if idleStage == .asleep {
+            cameraAsleep = true
+            controller.pause()
         }
     }
 
@@ -1438,7 +1478,8 @@ final class CameraViewModel: ObservableObject {
             if histogramState.histogram != nil { histogramState.histogram = nil }
             return
         }
-        if histogramBusy { return }
+        // Dimmed, the histogram stands still.
+        if histogramBusy || idleStage >= .dimmed { return }
         histogramBusy = true
         Task {
             let image = try? await histogramRenderer.render(shader, preview: base, maxDimension: 128)
@@ -1663,12 +1704,198 @@ final class CameraViewModel: ObservableObject {
         updateIdleTimer()
     }
 
+    func setNoSavingOnCharger(_ on: Bool) {
+        change { $0.noSavingOnCharger = on }
+        userActivity()
+        updateIdleTimer()
+    }
+
     /**
-     The phone doesn't lock by itself while recording, or while the camera is on screen with Keep screen on. iOS honours
-     the flag only while the app is in front, so leaving the app gives the phone its own auto-lock back.
+     The phone doesn't lock by itself while recording or saving, or while the viewfinder is on screen with Keep screen on
+     or on the charger. iOS honours the flag only while the app is in front, so leaving the app gives the phone its own
+     auto-lock back.
      */
     func updateIdleTimer() {
-        UIApplication.shared.isIdleTimerDisabled = recorder != nil || (active && settings.keepScreenOn)
+        let galleryLeft = galleryOpen && ProcessInfo.processInfo.systemUptime - galleryOpenedAt >= IdlePolicy.steps[2]
+        let on = IdlePolicy.keepsScreenOn(
+            recording: recorder != nil || finishingRecordings > 0,
+            // Shots held back by heat don't count: the phone may lock and cool.
+            saving: pending > 0 && !thermal.policy.actions.pauseDevelop,
+            active: active, viewfinder: !galleryLeft && status != .needsPermission, charging: charging,
+            noSavingOnCharger: settings.noSavingOnCharger, keepScreenOn: settings.keepScreenOn)
+        if UIApplication.shared.isIdleTimerDisabled != on { UIApplication.shared.isIdleTimerDisabled = on }
+    }
+
+    // MARK: - Idle power saving
+
+    /** The camera's clock for the idle rules; debug builds can run it faster (RAWBOY_IDLE_SPEED=10). */
+    private var idleNow: TimeInterval {
+        #if DEBUG
+        let speed = ProcessInfo.processInfo.environment["RAWBOY_IDLE_SPEED"].flatMap(Double.init) ?? 1
+        return ProcessInfo.processInfo.systemUptime * speed
+        #else
+        return ProcessInfo.processInfo.systemUptime
+        #endif
+    }
+
+    /** On the charger (or full on it): a power bank too. */
+    private var charging: Bool {
+        #if DEBUG
+        // "1": as if on the charger; "0": as if not (a phone on a cable).
+        if let fake = ProcessInfo.processInfo.environment["RAWBOY_FAKE_CHARGING"] { return fake == "1" }
+        #endif
+        return Self.isCharging
+    }
+
+    private func startIdleWatch() {
+        // Charger detection, and the recording's battery guard.
+        UIDevice.current.isBatteryMonitoringEnabled = true
+        userActivity()
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["RAWBOY_TRIPOD"] == "1" { tripod = true }
+        #endif
+        guard idleTask == nil else { return }
+        wasCharging = charging
+        batteryObserver = NotificationCenter.default.addObserver(
+            forName: UIDevice.batteryStateDidChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.chargerChanged() }
+        }
+        idleTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard let self, !Task.isCancelled else { return }
+                self.idleTick()
+            }
+        }
+    }
+
+    private func stopIdleWatch() {
+        idleTask?.cancel()
+        idleTask = nil
+        if let batteryObserver { NotificationCenter.default.removeObserver(batteryObserver) }
+        batteryObserver = nil
+        // The camera is stopped next: nothing to resume.
+        cameraAsleep = false
+        userActivity()
+        tripod = false
+        fingersDown = false
+        wokenByButton = false
+        // The recording's file may still be finishing: it reads the battery no more.
+        UIDevice.current.isBatteryMonitoringEnabled = false
+    }
+
+    private func chargerChanged() {
+        let now = charging
+        guard now != wasCharging else { return }
+        wasCharging = now
+        userActivity()
+        updateIdleTimer()
+    }
+
+    private func idleTick() {
+        // Control Center, a system question: the clock waits (coming back resets it).
+        guard active, UIApplication.shared.applicationState == .active else { return }
+        let scene = UIApplication.shared.connectedScenes.first { $0 is UIWindowScene } as? UIWindowScene
+        var inputs = IdleInputs()
+        inputs.busy = (status != .ready && !interrupted) || switchingLens || recorder != nil || finishingRecordings > 0
+            || (pending > 0 && !thermal.policy.actions.pauseDevelop) || tracking || fingersDown || dragPoint != nil
+            || galleryOpen || settingsOpen || tuning.remaining > 0
+            // Screen mirroring, AirPlay, a screen recording: somebody is watching.
+            || scene?.screen.isCaptured == true
+        inputs.tripod = tripod
+        inputs.charging = charging
+        inputs.noSavingOnCharger = settings.noSavingOnCharger
+        inputs.thermal = thermal.policy.level
+        inputs.lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+        inputs.assistive = UIAccessibility.isVoiceOverRunning || UIAccessibility.isSwitchControlRunning
+        #if DEBUG
+        debugWake()
+        #endif
+        let result = idle.evaluate(now: idleNow, inputs)
+        if result.warnHeat { warn(tr("The phone is getting hot: the viewfinder is simplified"), about: .thermal) }
+        setIdleStage(result.stage)
+        updateIdleTimer()
+    }
+
+    #if DEBUG
+    private var asleepTicks = 0
+    /** RAWBOY_IDLE_CYCLE=1 wakes a sleeping camera after 5 s, to try the wake on a phone nobody is holding. */
+    private func debugWake() {
+        guard ProcessInfo.processInfo.environment["RAWBOY_IDLE_CYCLE"] == "1", idleStage == .asleep else {
+            asleepTicks = 0
+            return
+        }
+        asleepTicks += 1
+        if asleepTicks >= 5 { userActivity() }
+    }
+    #endif
+
+    /** A touch, a key, a move, a new QR code: the camera is in use. */
+    func userActivity() {
+        idle.activity(now: idleNow)
+        setIdleStage(.awake)
+    }
+
+    private func setIdleStage(_ stage: IdleStage) {
+        guard stage != idleStage else { return }
+        Self.log.notice("idle stage \(String(describing: stage), privacy: .public)")
+        idleStage = stage
+        renderer.idleFps = stage.fps
+        // ISO and shutter by hand keep their frames: a long exposure wouldn't fit a pinned one.
+        controller.setIdleFps(manualExposure == nil ? stage.fps : nil)
+        controller.setIdleQuiet(stage >= .dimmed)
+        if stage == .asleep {
+            // An interrupted session is stopped already, and restarts by itself.
+            if !interrupted {
+                cameraAsleep = true
+                controller.pause()
+            }
+        } else if cameraAsleep {
+            cameraAsleep = false
+            controller.resume()
+        }
+        updateLocation()
+        updateMotionInterval()
+        if stage == .awake {
+            fullRateSince = ProcessInfo.processInfo.systemUptime
+            // The warning the idle heat raised goes; a hotter phone's own stays.
+            if thermal.policy.level < .serious { clearNotice(.thermal) }
+        }
+    }
+
+    /** A finger on the screen or off it (every window touch, sheets too). */
+    func touch(down: Bool) {
+        // Dimmed or asleep, the screen's cover takes the tap and wakes when it lifts.
+        guard idleStage < .dimmed else { return }
+        fingersDown = down
+        userActivity()
+    }
+
+    /** A volume button or the Camera Control went down: dimmed or asleep, the press only wakes. */
+    func hardwareButtonDown() {
+        wokenByButton = idleStage >= .dimmed
+        userActivity()
+    }
+
+    func hardwareShutter() {
+        if wokenByButton {
+            wokenByButton = false
+            return
+        }
+        userActivity()
+        shutter()
+    }
+
+    func setTripod(_ on: Bool) {
+        tripod = on
+        userActivity()
+    }
+
+    /** The Settings sheet is up (or gone): no stages under it. */
+    func setSettingsOpen(_ open: Bool) {
+        settingsOpen = open
+        userActivity()
     }
     func setLanguage(_ language: AppLanguage) { change { $0.language = language } }
     func setShowLevel(_ on: Bool) {
@@ -1713,7 +1940,10 @@ final class CameraViewModel: ObservableObject {
         }
     }
 
-    private var motionInterval: TimeInterval { settings.showLevel ? 1.0 / 20 : 1.0 / 15 }
+    private var motionInterval: TimeInterval {
+        // Asleep it only has to notice the phone being picked up.
+        idleStage == .asleep ? 1.0 / 5 : settings.showLevel ? 1.0 / 20 : 1.0 / 15
+    }
 
     private func updateMotionInterval() {
         if motion.isDeviceMotionActive {
@@ -1744,7 +1974,7 @@ final class CameraViewModel: ObservableObject {
                 DispatchQueue.main.async { MainActor.assumeIsolated { self.deviceMotionFailed(error) } }
             }
             motion.startDeviceMotionUpdates(to: motionQueue, withHandler: Self.deviceMotionHandler(
-                feed: motionFeed, onTilt: tiltSink(), onError: onError))
+                feed: motionFeed, onTilt: tiltSink(), onMove: moveSink(), onError: onError))
         } else {
             startAccelerometer()
         }
@@ -1762,17 +1992,18 @@ final class CameraViewModel: ObservableObject {
             DispatchQueue.main.async { MainActor.assumeIsolated { self.accelerometerFailed(error) } }
         }
         motion.startAccelerometerUpdates(to: motionQueue, withHandler: Self.accelerometerHandler(
-            feed: motionFeed, onTilt: tiltSink(), onError: onError))
+            feed: motionFeed, onTilt: tiltSink(), onMove: moveSink(), onError: onError))
     }
 
     /** The handlers are built outside the main actor: they run on `motionQueue`. */
     private nonisolated static func deviceMotionHandler(
         feed: MotionFeed, onTilt: @escaping @Sendable (MotionFeed.TiltChange) -> Void,
-        onError: @escaping @Sendable (Error) -> Void
+        onMove: @escaping @Sendable () -> Void, onError: @escaping @Sendable (Error) -> Void
     ) -> CMDeviceMotionHandler {
         { data, error in
             if let error { onError(error); return }
             guard let g = data?.gravity else { return }
+            if feed.moved(x: g.x, y: g.y, z: g.z) { onMove() }
             let change = feed.gravity(x: g.x, y: g.y, z: g.z)
             if change != .none { onTilt(change) }
         }
@@ -1780,13 +2011,22 @@ final class CameraViewModel: ObservableObject {
 
     private nonisolated static func accelerometerHandler(
         feed: MotionFeed, onTilt: @escaping @Sendable (MotionFeed.TiltChange) -> Void,
-        onError: @escaping @Sendable (Error) -> Void
+        onMove: @escaping @Sendable () -> Void, onError: @escaping @Sendable (Error) -> Void
     ) -> CMAccelerometerHandler {
         { data, error in
             if let error { onError(error); return }
             guard let a = data?.acceleration else { return }
+            if feed.moved(x: a.x, y: a.y, z: a.z) { onMove() }
             let change = feed.gravity(x: a.x, y: a.y, z: a.z)
             if change != .none { onTilt(change) }
+        }
+    }
+
+    /** The phone was moved (from `motionQueue` to the main thread). */
+    private func moveSink() -> @Sendable () -> Void {
+        { [weak self] in
+            guard let self else { return }
+            DispatchQueue.main.async { MainActor.assumeIsolated { self.userActivity() } }
         }
     }
 
@@ -1895,7 +2135,7 @@ final class CameraViewModel: ObservableObject {
 
     /** Listens for the position only while it is used: geotagging on and the app in front. */
     private func updateLocation() {
-        if settings.geotag && active && !suspendedForGallery { location.start() } else { location.stop() }
+        if settings.geotag && active && !suspendedForGallery && idleStage != .asleep { location.start() } else { location.stop() }
     }
 
     // MARK: - Gallery
@@ -1907,12 +2147,16 @@ final class CameraViewModel: ObservableObject {
      */
     func galleryOpened() {
         galleryOpen = true
+        galleryOpenedAt = ProcessInfo.processInfo.systemUptime
+        userActivity()
         scheduleGallerySuspend()
     }
 
     /** The gallery was closed: the camera it stopped starts again (a lens restart, like a switch: `switchTo`). */
     func galleryClosed() {
         galleryOpen = false
+        userActivity()
+        updateIdleTimer()
         gallerySuspendTask?.cancel()
         gallerySuspendTask = nil
         guard suspendedForGallery else { return }
@@ -2087,6 +2331,11 @@ final class CameraViewModel: ObservableObject {
     private func qrSeen(_ text: String?) {
         guard settings.scanQr, status == .ready else { return }
         if qrTracker.update(text, now: ProcessInfo.processInfo.systemUptime) { qrCode = qrTracker.shown }
+        // A new code counts as the camera in use, once.
+        if let code = qrCode, code != idleQr {
+            idleQr = code
+            userActivity()
+        }
     }
 
     /** The bar's ✕: hides the code until it has left the view. */
@@ -2368,11 +2617,8 @@ final class CameraViewModel: ObservableObject {
             failRecordingStart(tr("The phone is too hot to record"), because: .thermal)
             return
         }
-        // The battery level is only read while a recording runs (monitoring is switched off again when it ends).
-        UIDevice.current.isBatteryMonitoringEnabled = true
         if let limit = RecordingGuard.refusal(freeBytes: UnsavedStore.freeBytes(), battery: UIDevice.current.batteryLevel,
                                               charging: Self.isCharging) {
-            UIDevice.current.isBatteryMonitoringEnabled = false
             if limit == .storage {
                 failRecordingStart(tr("Not enough free space to record"), because: .storage)
             } else {
@@ -2445,7 +2691,6 @@ final class CameraViewModel: ObservableObject {
             // Last: it can stop the recording at once, which must find everything wired.
             thermal.update()
         } catch {
-            UIDevice.current.isBatteryMonitoringEnabled = false
             Self.log.error("recording did not start: \(error.localizedDescription)")
             fail(tr("Could not start recording: %s", error.localizedDescription))
         }
@@ -2460,7 +2705,6 @@ final class CameraViewModel: ObservableObject {
         guard let r = recorder else { return }
         recorder = nil
         thermal.recording = false
-        UIDevice.current.isBatteryMonitoringEnabled = false
         recordingTask?.cancel()
         recordingTask = nil
         let gpuDropped = renderer.videoGpuDropped
@@ -2587,7 +2831,20 @@ final class CameraViewModel: ObservableObject {
         guard !switchingLens else { return }
         if videoMode {
             // The shutter, the volume buttons and the Camera Control record in video mode.
-            if recorder != nil { stopRecording() } else { startRecording() }
+            if recorder != nil {
+                stopRecording()
+                return
+            }
+            // Just woken from a slowed viewfinder: the recording starts with the camera back at its full rate.
+            let wait = 0.3 - (ProcessInfo.processInfo.systemUptime - fullRateSince)
+            if wait > 0 {
+                Task {
+                    try? await Task.sleep(for: .seconds(wait))
+                    if videoMode, recorder == nil { startRecording() }
+                }
+            } else {
+                startRecording()
+            }
             return
         }
         guard status == .ready else { return }

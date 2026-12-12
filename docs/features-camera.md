@@ -64,6 +64,7 @@ lenses, burst merge), iOS drives AVFoundation (**ProRAW at 12 MP by default**, o
 | **Instant capture** (Settings › Photo, on by default): the shutter never waits for the previous photo (iOS 17 responsive capture + fast-capture prioritisation where the iPhone reports support) | unreleased | — | ✓ | iOS counterpart of Street mode's instant capture; zero shutter lag isn't offered for RAW on iOS, so there is no frame ring. Rest of Street mode (launch, Snap focus, min shutter) not ported yet |
 | Lock-screen camera, double-press power button (opens `W` by default, or **Last opened** / any selected lens via Settings › Power double-press camera) | 1.5.5; 1.5.6; camera choice unreleased | ✓ | — | iOS: not done (needs LockedCameraCapture) |
 | **Keep screen on** (Settings, on by default): the phone doesn't lock while the camera is shown | unreleased | — | ✓ | `updateIdleTimer` |
+| **Idle power saving**: a slower viewfinder after 30 s without use, dimmed after 60 s, the camera asleep after 90 s (half that when warm or in Low Power Mode); **Tripod** switch turns it off until you leave | unreleased | — | ✓ | `capture/IdlePolicy.swift`; Android has its own stages (ZSL ring, dim, stream stop), without the Tripod and charger switches |
 | **Tiered notices**: info goes by itself, a warning stays while its state lasts, a critical card until ✕ or Retry | unreleased | — | ✓ | `view/Notices.swift` (Pro and Auto use the same cards) |
 | Opens fast and saves while locking right after a shot | 1.5.7 | ✓ foreground service + wake lock | n/a | |
 | Saves back off when memory is low | 1.10.9 | ✓ | ? | |
@@ -129,7 +130,7 @@ In order of how much it changes the photo: **burst merge** (iOS is single-frame 
 screen flash**, **self-timer and long exposure**, **lossy JXL DNG**, **full-resolution (remosaic) raw** (iOS follows the
 system 48 MP option, unchecked), **phone profiles and a separate Share device report** (iOS self-tunes instead, and its tuning zip holds the device report),
 **Pixel workarounds** (YUV matrix, tone curve, extra black, manual flash exposure: iOS uses the camera's own flash AE),
-**battery savings** (idle stages, stream stopped under Settings; iOS stops it only after 20 s in the gallery).
+**the stream stopped under Settings** (iOS stops it when idle for 90 s or 20 s in the gallery).
 **Easy mode** (Android prototype, 2026-11-22).
 **Street mode & fast start** (Android, 2026-11-26: power-button double-press launch, cached camera open, GL shader binary cache, frame-0 preview, Snap Focus, min shutter floor, 3-frame single-shot ZSL ring; iOS parity planned next).
 Random light leak and video recording are no longer on this list (ported 2026-11-22).
@@ -140,6 +141,7 @@ Random light leak and video recording are no longer on this list (ported 2026-11
 - iOS-only in Camera: ProRAW as the default raw, Camera Control click, and 10-bit Apple Log capture tier (Android uses 10-bit HLG10 BT.2020 → 10-bit HEVC Main10 at 24/30 fps).
 - Android has no Lensfun port (Pro on web, Desktop and iOS have it) and no `healStroke` JNI binding (healing brush on web and Desktop).
 - Android's Pro light leak overlay has no outline dots (web, iOS and Desktop do). Camera's random leaks are not shown in the viewfinder on either platform.
+- Android's idle stages (10 s ZSL ring, 60 s dim, 90 s stream stop) have no **Tripod** or **No power saving on the charger** switch and no heat rule (iOS, 2026-12-12).
 - There is no web or Desktop camera (see top).
 
 ## Known open items (from the code and `CLAUDE.md`)

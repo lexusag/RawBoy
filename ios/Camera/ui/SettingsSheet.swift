@@ -200,6 +200,10 @@ private struct ViewfinderSettingsPage: View {
                 row("QR codes", "Tap to open a link or copy the text or Wi-Fi password",
                     Binding(get: { vm.settings.scanQr }, set: vm.setScanQr))
             }
+            Section {
+                row("Tripod", "No dimming or sleep, until you leave the camera",
+                    Binding(get: { vm.tripod }, set: vm.setTripod))
+            }
         }
         .settingsPage(tr("Viewfinder"))
     }
@@ -266,6 +270,8 @@ private struct GeneralSettingsPage: View {
                     .disabled(vm.shutterSoundRequired)
                 row("Keep screen on", "The phone doesn't lock by itself while the camera is open",
                     Binding(get: { vm.settings.keepScreenOn }, set: vm.setKeepScreenOn))
+                row("No power saving on the charger", "The camera doesn't sleep while charging",
+                    Binding(get: { vm.settings.noSavingOnCharger }, set: vm.setNoSavingOnCharger))
                 row("Remember camera & settings", "Off: each start uses W, Yellow Portrait 400, default sliders",
                     Binding(get: { vm.settings.rememberLast }, set: vm.setRememberLast))
                 row("Cameras without RAW",
