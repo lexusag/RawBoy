@@ -197,7 +197,7 @@ final class VideoRecorder: @unchecked Sendable {
 
     /**
      * Ends the file. Returns its URL, or nil when nothing was recorded (the file is deleted). A recording the writer
-     * lost part of through a failure is still finished, and kept when it has frames.
+     * lost part of through a failure is still finished, and kept when it plays.
      */
     func stop(gpuDropped: Int = 0, meanGpuMs: Double = 0) async -> URL? {
         let wrote: Bool = lock.withLock {
@@ -217,10 +217,7 @@ final class VideoRecorder: @unchecked Sendable {
         guard writer.status == .writing else {
             Self.log.error("video writer \(self.writer.status.rawValue) before stop: \(self.writer.error?.localizedDescription ?? "unknown", privacy: .public)")
             // No cancelWriting here: it deletes the output file.
-            let size = ((try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? Int) ?? 0
-            if size > 0 { return url }
-            try? FileManager.default.removeItem(at: url)
-            return nil
+            return await playableOrDeleted()
         }
         lock.withLock {
             videoInput.markAsFinished()
@@ -230,9 +227,13 @@ final class VideoRecorder: @unchecked Sendable {
         if writer.status == .completed { return url }
         Self.log.error("video not finished: \(self.writer.error?.localizedDescription ?? "unknown", privacy: .public)")
         // Finishing itself failed (often the disk filling up on the last fragment): the fragmented MP4 still plays up to
-        // its last fragment, so a non-empty file is handed on (Photos, or Retry) instead of being deleted.
-        let size = ((try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? Int) ?? 0
-        if size > 0 { return url }
+        // its last fragment, so a playable file is handed on (Photos, or Retry) instead of being deleted.
+        return await playableOrDeleted()
+    }
+
+    /** The file of a writer that failed, when it plays; one that doesn't would never get into Photos, so it goes. */
+    private func playableOrDeleted() async -> URL? {
+        if await UnsavedStore.isPlayable(url) { return url }
         try? FileManager.default.removeItem(at: url)
         return nil
     }

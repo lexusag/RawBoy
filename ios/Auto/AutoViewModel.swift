@@ -1874,9 +1874,11 @@ final class AutoViewModel: ObservableObject {
             }
             let saved = attempted - failed - rescued
             // Photos finished before Stop are already in Photos and stay there.
-            message = (stopped ? "Stopped · " : "") + "Saved \(saved) \(saved == 1 ? "photo" : "photos") to \(destinationLabel)"
+            let summary = (stopped ? "Stopped · " : "") + "Saved \(saved) \(saved == 1 ? "photo" : "photos") to \(destinationLabel)"
                 + (failed > 0 ? " · \(failed) failed" : "")
                 + (rescued > 0 ? " · \(rescued) kept in Files › \(Self.rescueFolderLabel) instead of Photos" : "")
+            // A failure or a rescue stays until dismissed.
+            if failed > 0 || rescued > 0 { fail(summary) } else { message = summary }
             export = nil
             keepAwake(false)
         }
@@ -1894,7 +1896,7 @@ final class AutoViewModel: ObservableObject {
     private static var rescueFolderLabel: String {
         #if canImport(UIKit)
         let app = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "RawBoy Auto"
-        return "On My iPhone › \(app) › \(PhotoLibraryOutput.rescueFolderName)"
+        return "On My \(UIDevice.current.model) › \(app) › \(PhotoLibraryOutput.rescueFolderName)"
         #else
         return ""
         #endif

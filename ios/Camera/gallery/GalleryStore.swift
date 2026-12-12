@@ -58,6 +58,7 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
 
     override init() {
         super.init()
+        try? FileManager.default.removeItem(at: Self.shareDirectory)
         updateAccessAndRegister()
     }
 
@@ -183,6 +184,13 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
             return [group.primary]
         } + [entry]
         sessionItems = GalleryPairing.pair(rawList, jpegSuffix: Edition.jpegSuffix)
+        // A RAW+JPEG pair shows its primary: the second picture of the same shot would halve what is kept.
+        for group in sessionItems {
+            if let raw = group.raw, raw.id != group.primary.id, sessionImages[group.primary.id] != nil {
+                sessionImages[raw.id] = nil
+                sessionImageOrder.removeAll { $0 == raw.id }
+            }
+        }
         items = sessionItems
     }
 
@@ -266,10 +274,12 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
      * Passing `preferRaw: true` exports the paired DNG when available (so RawBoy Pro appears in Open In / Share).
      */
     func exportShareURLs(for targetItems: [GalleryItemGroup], preferRaw: Bool = false) async -> [URL] {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("gallery-share", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        // The last share's files go first. A folder per item, so two files of one name don't overwrite each other.
+        try? FileManager.default.removeItem(at: Self.shareDirectory)
         var urls: [URL] = []
-        for item in targetItems {
+        for (index, item) in targetItems.enumerated() {
+            let dir = Self.shareDirectory.appendingPathComponent("\(index)", isDirectory: true)
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             let entry = (preferRaw ? item.raw : nil) ?? item.primary
             if let asset = assetsById[entry.id], let url = await Self.exportAsset(asset, fallbackName: entry.displayName, into: dir) {
                 urls.append(url)
@@ -284,12 +294,19 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         return urls
     }
 
+    /** Where files for the share sheet are written; emptied at launch and before each share. */
+    private static var shareDirectory: URL {
+        FileManager.default.temporaryDirectory.appendingPathComponent("gallery-share", isDirectory: true)
+    }
+
     /** Deletes one or more items (both JPEG and DNG when paired). iOS shows its native confirmation dialog. */
     func delete(items targetItems: [GalleryItemGroup]) async throws {
         if !hasLibraryReadAccess {
             let dropIds = Set(targetItems.map(\.id))
             sessionItems.removeAll { dropIds.contains($0.id) }
-            for id in dropIds { sessionImages.removeValue(forKey: id) }
+            let dropImages = Set(targetItems.flatMap(\.allIds))
+            for id in dropImages { sessionImages.removeValue(forKey: id) }
+            sessionImageOrder.removeAll { dropImages.contains($0) }
             items = sessionItems
             return
         }
@@ -421,6 +438,8 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
             let opts = PHAssetResourceRequestOptions()
             opts.isNetworkAccessAllowed = true
             PHAssetResourceManager.default().writeData(for: resource, toFile: target, options: opts) { error in
+                // What was written before the failure is not the photo.
+                if error != nil { try? FileManager.default.removeItem(at: target) }
                 continuation.resume(returning: error == nil ? target : nil)
             }
         }

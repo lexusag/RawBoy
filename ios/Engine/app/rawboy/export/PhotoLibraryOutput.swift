@@ -1,5 +1,6 @@
 import Foundation
 import Photos
+import UIKit
 
 /**
  * Adds exported files to the Photos library, in an album named after OutputNaming.folder ("RawBoy"), keeping the
@@ -70,7 +71,9 @@ public enum PhotoLibraryOutput {
         } catch {
             guard let kept = rescue(file) else { throw error }
             let app = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "RawBoy"
-            throw Rescued(message: "Photos did not take it (\(error.localizedDescription)). Kept in Files › On My iPhone › \(app) › \(rescueFolderName)",
+            // "iPhone" or "iPad", as Files names the device's own storage.
+            let device = await MainActor.run { UIDevice.current.model }
+            throw Rescued(message: "Photos did not take it (\(error.localizedDescription)). Kept in Files › On My \(device) › \(app) › \(rescueFolderName)",
                           rescuedURL: kept)
         }
     }

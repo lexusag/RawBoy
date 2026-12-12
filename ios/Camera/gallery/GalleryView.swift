@@ -435,6 +435,8 @@ struct GalleryView: View {
                 .background(Color(white: 0.11))
             }
         }
+        // Only what the filter shows stays selected: Share and Delete act on that.
+        .onChange(of: filter) { _, _ in selectedIds.formIntersection(visibleItems.map(\.id)) }
         .offset(y: gridPullY * 0.45)
     }
 

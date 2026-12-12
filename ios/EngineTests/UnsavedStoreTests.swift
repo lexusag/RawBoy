@@ -1,3 +1,4 @@
+import Photos
 import XCTest
 
 /** Camera's on-disk home for shots not yet in Photos (`Camera/capture/UnsavedStore.swift`). */
@@ -28,6 +29,34 @@ final class UnsavedStoreTests: XCTestCase {
         let url = try UnsavedStore.store(Data([0xFF, 0xD8, 1, 2]), name: "IMG_1")
         XCTAssertEqual(url.lastPathComponent, "IMG_1.jpg")
         XCTAssertEqual(try Data(contentsOf: url), Data([0xFF, 0xD8, 1, 2]))
+    }
+
+    func testShotsStillBeingCapturedCountAgainstTheQueue() {
+        var slots = ShotSlots()
+        XCTAssertFalse(slots.isFull(queued: 6, max: 8))
+        slots.reserve()
+        slots.reserve()
+        XCTAssertTrue(slots.isFull(queued: 6, max: 8))
+        slots.release()
+        XCTAssertFalse(slots.isFull(queued: 6, max: 8))
+        slots.release()
+        slots.release()
+        XCTAssertEqual(slots.reserved, 0)
+    }
+
+    func testRetryStopsOnlyOnErrorsEveryFileWouldMeet() {
+        func photos(_ code: PHPhotosError.Code) -> Error { NSError(domain: PHPhotosErrorDomain, code: code.rawValue) }
+        XCTAssertTrue(UnsavedStore.stopsRetry(photos(.accessUserDenied)))
+        XCTAssertTrue(UnsavedStore.stopsRetry(photos(.notEnoughSpace)))
+        XCTAssertFalse(UnsavedStore.stopsRetry(photos(.invalidResource)))
+        XCTAssertFalse(UnsavedStore.stopsRetry(NSError(domain: "other", code: 1)))
+    }
+
+    func testAVideoThatDoesNotPlayIsNotPlayable() async throws {
+        let url = UnsavedStore.recording.appendingPathComponent("MOV_broken.mp4")
+        try Data([0, 1, 2, 3, 4, 5, 6, 7]).write(to: url)
+        let playable = await UnsavedStore.isPlayable(url)
+        XCTAssertFalse(playable)
     }
 
     func testKindByExtension() {

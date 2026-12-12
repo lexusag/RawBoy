@@ -105,6 +105,8 @@ final class PhotoSaver {
     var onUnsavedChanged: ((Int) -> Void)?
 
     private var queue: [CapturedShot] = []
+    /** Shots being captured, not queued yet (see ShotSlots). */
+    private var slots = ShotSlots()
     private var running = false
     private var foreground = true
     /** The phone is too hot (ThermalPolicy.pauseDevelop): shots wait on disk, nothing is developed. */
@@ -150,9 +152,7 @@ final class PhotoSaver {
     private nonisolated static func playable(_ files: [URL]) async -> [URL] {
         var kept: [URL] = []
         for file in files {
-            let asset = AVURLAsset(url: file)
-            let ok = (try? await asset.load(.isPlayable, .duration)).map { $0.0 && $0.1.seconds > 0 } ?? false
-            if ok { kept.append(file) } else { try? FileManager.default.removeItem(at: file) }
+            if await UnsavedStore.isPlayable(file) { kept.append(file) } else { try? FileManager.default.removeItem(at: file) }
         }
         return kept
     }
@@ -172,13 +172,17 @@ final class PhotoSaver {
 
     /** Why the next shutter press must wait (the queue is full, or the phone is out of space), nil when it can go ahead. */
     func refusal() -> (text: String, state: NoticeState?)? {
-        if queue.count >= Self.maxQueued {
+        if slots.isFull(queued: queue.count, max: Self.maxQueued) {
             return thermalHold ? (tr("The phone is too hot: photos wait to be developed"), .thermal)
                                : (tr("Still saving photos, wait a moment"), nil)
         }
         if UnsavedStore.freeBytes() < Self.minFreeBytes { return (tr("Not enough free space for another photo"), .storage) }
         return nil
     }
+
+    /** Takes a place in the queue at the shutter; `release` gives it back once the shot is queued or has failed. */
+    func reserve() { slots.reserve() }
+    func release() { slots.release() }
 
     func enqueue(_ shot: CapturedShot) {
         queue.append(shot)
@@ -216,6 +220,8 @@ final class PhotoSaver {
 
     private func drain() async {
         while foreground, !thermalHold, !queue.isEmpty {
+            // Again per shot: a task that expired mid-run is taken up again once the app is back.
+            beginBackgroundTask()
             await process(queue.removeFirst())
         }
         running = false
@@ -307,6 +313,9 @@ final class PhotoSaver {
         if let jpeg = outcome.jpeg {
             jpegFile = stage(jpeg)
             if let jpegFile {
+                // JPEG only: the JPEG in `ready` is what the shot keeps. The captured raw goes now, so a kill during the
+                // save can't rescue it on the next start as a RAW nobody asked for.
+                if !s.keepDng { try? FileManager.default.removeItem(at: shot.file) }
                 let thumbs = await Task.detached(priority: .userInitiated) { Self.thumbnails(of: jpegFile) }.value
                 small = thumbs?.small
                 forGallery = thumbs?.gallery
@@ -410,7 +419,9 @@ final class PhotoSaver {
             for file in files {
                 if let e = await savePhotos(file, preview: nil) {
                     failure = e
-                    break  // Photos refuses one, it refuses the rest
+                    // No access or no space: the rest meet it too. A file Photos rejects doesn't hold the others back.
+                    if e is PhotoLibraryOutput.Failure || UnsavedStore.stopsRetry(e) { break }
+                    continue
                 }
                 saved += 1
             }

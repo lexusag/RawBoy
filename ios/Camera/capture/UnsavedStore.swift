@@ -1,4 +1,18 @@
+import AVFoundation
 import Foundation
+import Photos
+
+/**
+ * The shutter presses whose shot isn't in the develop queue yet (the camera is still capturing it): they count against
+ * the queue's limit, so rapid taps can't all pass it and hold their raws in memory at once.
+ */
+struct ShotSlots {
+    private(set) var reserved = 0
+
+    func isFull(queued: Int, max: Int) -> Bool { queued + reserved >= max }
+    mutating func reserve() { reserved += 1 }
+    mutating func release() { reserved = Swift.max(0, reserved - 1) }
+}
 
 /**
  * Where a shot lives from the shutter until Photos has it, so that no step in between can lose it (the app killed
@@ -11,7 +25,7 @@ import Foundation
  *  - `ready`: a finished file waiting for Photos (the JPEG, the DNG with its preview, a rescued raw, a video). A file
  *    leaves it only once Photos has it; the ones left are what "Retry" saves.
  *
- * Pure Foundation, so the engine tests compile it.
+ * No UIKit, so the engine tests compile it.
  */
 enum UnsavedStore {
     enum Kind { case raw, photo, video }
@@ -122,6 +136,30 @@ enum UnsavedStore {
         case "mov", "mp4", "m4v": .video
         default: .photo
         }
+    }
+
+    /** Whether a video file plays: a fragmented MP4 cut short does up to its last fragment, an empty shell doesn't. */
+    static func isPlayable(_ file: URL) async -> Bool {
+        let asset = AVURLAsset(url: file)
+        return (try? await asset.load(.isPlayable, .duration)).map { $0.0 && $0.1.seconds > 0 } ?? false
+    }
+
+    /**
+     * Whether Photos' `error` would meet every other file too (no access, no space, no library), so Retry stops at it.
+     * Anything else is about that one file, and the files after it are still offered.
+     */
+    static func stopsRetry(_ error: Error) -> Bool {
+        let e = error as NSError
+        if e.domain == PHPhotosErrorDomain, let code = PHPhotosError.Code(rawValue: e.code) {
+            switch code {
+            case .accessUserDenied, .accessRestricted, .notEnoughSpace, .libraryVolumeOffline,
+                 .relinquishingLibraryBundleToWriter, .switchingSystemPhotoLibrary:
+                return true
+            default:
+                return false
+            }
+        }
+        return e.domain == NSCocoaErrorDomain && e.code == NSFileWriteOutOfSpaceError
     }
 
     static func files(in folder: URL) -> [URL] {
