@@ -123,7 +123,7 @@ Kotlin lack only `filmLeaks` web-only prototype fields). So most gaps here are *
 | `D` frame colour | 1.14.0 | ✓ | ✓ 1.17.0 | — | — | tap outside the photo on the phones |
 | `X` Censor (P paint, E erase, I pick colour, `[` `]`) | unreleased | ✓ | — | n/a | n/a | |
 | `C` Crop & rotate, `⇧C` Copy previous, Enter finishes heal | 1.15.10 | ✓ | ✓ | n/a | n/a | |
-| `=` / `-` / `0` exposure keys (1/3 EV; ⇧ 1 EV, ⌥ 1/10 EV; Auto: Brightness of the photo or grid selection) | unreleased | n/a | ✓ unreleased | n/a | n/a | Pro and Auto on Desktop |
+| `=` / `-` / `0` exposure keys (1/10 EV; ⇧ 1/3 EV, ⌥ 1/30 EV; Auto: Brightness of the photo or grid selection) | unreleased | n/a | ✓ unreleased | n/a | n/a | Pro and Auto on Desktop |
 | Help sheet, version, licences, Ko-fi link | ≤1.1.1; 1.12.2 | ✓ | ✓ 1.17.0; version 1.17.6 | ✓ | ✓ | |
 | Crash report (saved on the phone, offered after a crash, Share in the help sheet) | unreleased | — | — | — | ✓ unreleased | Android Pro and Auto; includes Android's record of native crashes and out-of-memory kills |
 | Zoom hint at the foot of the photo | ≤1.1.1 | ✓ | ? | ? | ✓ | |

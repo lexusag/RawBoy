@@ -46,16 +46,16 @@ final class KeyboardShortcuts {
 
 
     /**
-     * Exposure keys, the same in Pro and Auto: `=` brighter, `-` darker, by 1/3 EV; ⇧ 1 EV, ⌥ 1/10 EV. Returns the step
+     * Exposure keys, the same in Pro and Auto: `=` brighter, `-` darker, by 1/10 EV; ⇧ 1/3 EV, ⌥ 1/30 EV. Returns the step
      * in EV, or nil when [key] is not one of them (or the modifiers are not none, ⇧ or ⌥ alone).
      */
     private func exposureStep(_ key: Key, _ flags: NSEvent.ModifierFlags) -> Float? {
         guard key == .equal || key == .minus else { return nil }
         let size: Float
         switch flags {
-        case []: size = 1.0 / 3
-        case [.shift]: size = 1
-        case [.option]: size = 0.1
+        case []: size = 0.1
+        case [.shift]: size = 1.0 / 3
+        case [.option]: size = 1.0 / 30
         default: return nil
         }
         return key == .equal ? size : -size
