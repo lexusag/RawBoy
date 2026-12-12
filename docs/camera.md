@@ -288,11 +288,10 @@ picture, Film and B&W buttons beside the Look menu, a Frames and a help button i
 - **Stock tray:** the Film and B&W buttons, the family filters and Done, the stocks, and under them **Warmth** (with a
   reset arrow) or, in B&W, the **Filter**. It closes while a video records.
 - **Manual controls:** **ISO**, **SHUTTER**, **WB** and **EV** over the bottom of the picture, above them the lens
-  buttons; the button closes them again. Tap a value (there or in the info readout) to work on it: it turns white.
-  Gray with a small **A** is automatic, yellow is set by hand or locked. Under the values stand a row of usual values
-  with the lock and **AUTO** at its right, and under that the **dial**.
-- **Dial:** a full-width row of ticks under a pointer that stays at the middle (yellow while the value is held, white
-  while automatic). Drag it: the ticks follow the finger, with a click for every step, and fade away towards both ends.
+  buttons; the button closes them again. Tap a value (there or in the info readout) to work on it: its name and number turn yellow.
+  Of the others, white is set by hand or locked and gray with a small **A** is automatic. Under the values lies the **dial**, and under it
+  a row of usual values with the lock and **AUTO** at its right.
+- **Dial:** a full-width row of ticks under a yellow pointer that stays at the middle with the value in a yellow bubble on it. Drag it: the ticks follow the finger, with a click for every step, and fade away towards both ends.
   A double tap gives the value back to the camera. Usual values, a tap jumps to one: ISO 100-3200, shutter
   1/1000-1/30, white balance 3200-6500 K, EV −2 to +2 (only those the lens reaches; the one that holds is on a plate).
   **EV** is the Exposure described above (−3 to +3 in thirds). The **lock** button beside **AUTO** holds the exposure
@@ -306,7 +305,7 @@ picture, Film and B&W buttons beside the Look menu, a Frames and a help button i
   towards grey, so it shows the photo's cast more closely. The camera locks the gains
   for it, so the viewfinder, the video and the raw carry the chosen white and the develop needs no correction.
 - **ISO and shutter by hand** (photo mode): the first drag takes over both values as the panel shows them, the other one
-  stays where it was, both turn yellow (in the panel and in the info readout) and **EV** is off (it goes back to 0). Nothing
+  stays where it was, both show as set by hand (white or, selected, yellow in the panel; yellow in the info readout) and **EV** is off (it goes back to 0). Nothing
   meters from then on: the develop keeps the exposure it had at that moment, so a picture made darker or brighter by hand
   stays so, in the viewfinder and in the photo (no backlight shadow lift and no scene recognition either, as with AE
   LOCK), and the shot doesn't calibrate the viewfinder. The viewfinder changes only as the camera applies the new ISO
@@ -324,7 +323,7 @@ picture, Film and B&W buttons beside the Look menu, a Frames and a help button i
   speeds slow the viewfinder down.
 - **Held sideways:** Flash, RAW and Settings in a column at the left; at the right the shutter in the middle of the edge
   (selfie switch above it, last photo below), and beside it the film button (the stock name shows for 2 seconds above the lens buttons after a change or a turn of the phone), the manual controls
-  button, and between them the manual panel's values in a column. Its row of usual values and its dial lie along the
+  button, and between them the manual panel's values in a column. Its dial and its row of usual values lie along the
   bottom of the picture.
 
 ## Black and white

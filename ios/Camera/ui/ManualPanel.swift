@@ -6,10 +6,10 @@ enum ManualControl: CaseIterable { case iso, shutter, wb, ev }
 
 /**
  * The manual panel (the adjust button, design page 09): ISO, shutter speed, white balance and exposure compensation;
- * under them a row of the selected one's usual values with its lock and AUTO, and under that its dial. Upright they are
+ * under them the selected one's dial, and under that a row of its usual values with its lock and AUTO. Upright they are
  * one stack at the viewfinder's bottom (`stacked`); sideways the values stand in the controls column (`column`) and the
- * row and the dial stay on the viewfinder (`dial`). A value in yellow is held by hand or locked; a gray one with a
- * small "A" is automatic. The selected one is white.
+ * dial and its row stay on the viewfinder (`dial`). The selected value's name and number are yellow;
+ * the others are white while held by hand or locked, and gray with a small "A" while automatic.
  *
  * The dial's pointer stands still and the ticks move under it with the finger. Every dial is dragged; white balance also
  * locks where it is (LOCK), and so does the exposure (the lock under EV). Dragging ISO or shutter speed takes both over
@@ -56,19 +56,21 @@ struct ManualPanel: View {
         }
     }
 
-    /** The row of usual values with the lock and AUTO at its right, and the dial under it. */
+    /** The dial, and under it the row of usual values with the lock and AUTO at its right. */
     private func dial(_ readout: CameraViewModel.ManualReadout) -> some View {
         // Read once for the dial and its presets.
         let scale = scale(readout)
         return VStack(spacing: 0) {
+            // A dial of its own for each value, so a drag never carries over to the next one.
+            dialView(scale, readout).id(current)
             HStack(spacing: 0) {
                 presetRow(scale)
                 actions
             }
-            .frame(height: 44)
+            .frame(height: 28)
             .padding(.horizontal, 8)
-            // A dial of its own for each value, so a drag never carries over to the next one.
-            dialView(scale, readout).id(current)
+            // Room under the 28 pt row for the lower half of its 44 pt hit areas.
+            .padding(.bottom, 8)
         }
     }
 
@@ -140,13 +142,13 @@ struct ManualPanel: View {
             VStack(spacing: 2) {
                 Text(name(control))
                     .font(.caption2.weight(.semibold))
-                    .foregroundStyle(isSelected ? Color.white : .white.opacity(0.6))
+                    .foregroundStyle(isSelected ? NoticeColors.lock : .white.opacity(0.6))
                 HStack(alignment: .top, spacing: 1) {
                     Text(text).font(.body.weight(isSelected ? .semibold : .regular).monospacedDigit())
                     if !manual && !off { Text(verbatim: "A").font(.system(size: 9, weight: .semibold)) }
                 }
-                .foregroundStyle(!known ? Color(white: 0.65)
-                                 : manual ? NoticeColors.lock : (isSelected ? Color.white : Color(white: 0.65)))
+                .foregroundStyle(isSelected ? NoticeColors.lock
+                                 : known && manual ? Color.white : Color(white: 0.65))
             }
             .lineLimit(1)
             .minimumScaleFactor(0.7)
@@ -255,9 +257,7 @@ struct ManualPanel: View {
     private func dialView(_ scale: Scale, _ readout: CameraViewModel.ManualReadout) -> some View {
         let text = text(current, readout)
         let off = isOff(current)
-        // Yellow only for a value that is there and held.
-        let held = isManual(current) && text != Self.none
-        return DialScale(position: scale.position, steps: scale.steps, major: scale.major, held: held,
+        return DialScale(position: scale.position, steps: scale.steps, major: scale.major, text: text,
                          label: scale.label, onMove: scale.set, onReset: scale.reset)
             .opacity(off ? 0.35 : 1)
             .accessibilityElement()
@@ -289,8 +289,8 @@ struct ManualPanel: View {
                         .padding(.horizontal, 2)
                         .frame(maxWidth: .infinity, minHeight: 28)
                         .background(Capsule().fill(preset.step == now ? Color.white.opacity(0.18) : .clear))
-                        .frame(minHeight: 44)
-                        .contentShape(Rectangle())
+                        // 44 pt to the finger, 28 pt to the eye.
+                        .contentShape(Rectangle().inset(by: -8))
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("\(spokenName(current)) \(preset.title)")
@@ -403,15 +403,16 @@ private struct LockToggleButton: View {
 }
 
 /**
- * The dial: a pointer that stands at the middle (yellow while the value is held, else white) and ticks (a number under
- * every `major`th) that move under it with the finger, fading to nothing towards both ends. With `onMove` a drag turns
+ * The dial: a yellow pointer that stands at the middle with the value in a yellow bubble on it, and ticks (a number
+ * under every `major`th) that move under it with the finger, fading to nothing towards both ends. With `onMove` a drag turns
  * it (a double tap resets); without it the dial only shows.
  */
 private struct DialScale: View {
     let position: Double
     let steps: ClosedRange<Int>
     let major: Int
-    let held: Bool
+    /** The value as the bubble writes it. */
+    let text: String
     let label: (Int) -> String
     var onMove: ((Int) -> Void)?
     var onReset: (() -> Void)?
@@ -421,10 +422,12 @@ private struct DialScale: View {
     /** Resets itself when a drag ends or is cancelled (a system gesture), which `onEnded` doesn't hear of. */
     @GestureState private var dragging = false
 
-    private static let height: CGFloat = 56
+    private static let bubble = CGSize(width: 64, height: 22)
+    /** The ticks' and numbers' 56 pt under the bubble. */
+    private static let height: CGFloat = bubble.height + 56
     private static let spacing: CGFloat = 16
     /** The ticks' middle line, from the top. */
-    private static let line: CGFloat = 16
+    private static let line: CGFloat = bubble.height + 16
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -436,12 +439,12 @@ private struct DialScale: View {
                 for i in shown {
                     let x = middle + CGFloat(DialMath.offset(of: i, position: at, spacing: Self.spacing))
                     let isMajor = i % major == 0
-                    let length: CGFloat = isMajor ? 18 : 10
+                    let length: CGFloat = isMajor ? 16 : 8
                     let tick = CGRect(x: x - 0.75, y: Self.line - length / 2, width: 1.5, height: length)
                     context.fill(Path(tick), with: .color(.white.opacity(isMajor ? 0.9 : 0.55)))
                     if isMajor {
                         context.draw(Text(label(i)).font(.caption2.monospacedDigit()).foregroundColor(.white),
-                                     at: CGPoint(x: x, y: Self.line + 24))
+                                     at: CGPoint(x: x, y: Self.line + 19))
                     }
                 }
             }
@@ -449,11 +452,21 @@ private struct DialScale: View {
             .mask(LinearGradient(colors: [.clear, .black, .clear], startPoint: .leading, endPoint: .trailing))
             .shadow(color: .black.opacity(0.9), radius: 1)
             .shadow(color: .black.opacity(0.6), radius: 3)
-            Rectangle().fill(held ? NoticeColors.lock : .white)
-                .frame(width: 2.5, height: 28)
-                .padding(.top, Self.line - 14)
-                .shadow(color: .black.opacity(0.6), radius: 2)
-                .allowsHitTesting(false)
+            // The bubble and the pointer under it, down to the ticks' foot.
+            VStack(spacing: 0) {
+                Text(text)
+                    .font(.footnote.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(.black)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .padding(.horizontal, 4)
+                    .frame(width: Self.bubble.width, height: Self.bubble.height)
+                    .background(Capsule().fill(NoticeColors.lock))
+                Rectangle().fill(NoticeColors.lock)
+                    .frame(width: 2.5, height: Self.line + 12 - Self.bubble.height)
+            }
+            .shadow(color: .black.opacity(0.6), radius: 2)
+            .allowsHitTesting(false)
         }
         .frame(maxWidth: .infinity)
         .frame(height: Self.height)

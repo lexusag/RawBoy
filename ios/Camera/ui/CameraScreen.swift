@@ -963,8 +963,8 @@ struct CameraScreen: View {
     private static let rulerTopSideways: CGFloat = 156
     private static let rulerTopBeside: CGFloat = 8
     private static let rulerBesideInset = rowInset + histogramWidth + 8
-    private static let rulerBottomOverPanel: CGFloat = 164
-    private static let rulerBottomOverDial: CGFloat = 108
+    private static let rulerBottomOverPanel: CGFloat = 176
+    private static let rulerBottomOverDial: CGFloat = 122
     private static let rulerMinHeight: CGFloat = 120
 
     /** Look | shutter | adjust, and under them last photo | PHOTO VIDEO | camera flip. */
