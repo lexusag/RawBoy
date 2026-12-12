@@ -5,7 +5,7 @@ let cameraHelp = [
     HelpSection("Shooting", [
         HelpItem("Shutter, volume buttons or Camera Control", "Take a photo. It is saved as a JPEG developed with the look (and the DNG, if RAW is on)."),
         HelpItem("Tap the viewfinder", "Lock focus and exposure at that point. AF LOCK ✕ or a tap elsewhere releases it."),
-        HelpItem("WB lock (next to Warmth)", "Holds the current white balance in both photo and video modes, independently of the exposure and focus locks. Tap it again, tap WB LOCK ✕ at the top, or switch lenses to release it."),
+        HelpItem("Lock buttons (next to Exposure and Warmth)", "The lock next to Exposure holds the exposure where it is (AE LOCK, as a press and hold); the one next to Warmth holds the white balance (WB LOCK), in photo and video modes. Each is separate from the other locks. Tap it again or its pill at the top to release it; switching lenses releases the white balance too."),
         HelpItem("Drag the focus ring", "Moves the focus point, with a magnified loupe; it focuses there when you let go."),
         HelpItem("Track subject after tap", "In Settings: the focus ring follows what you tapped (TRACKING ✕); back to autofocus once it's lost."),
         HelpItem("Press and hold", "Locks the exposure where it is, without changing Exposure; white balance stays automatic. AE LOCK ✕ at the top of the viewfinder releases it."),

@@ -2,8 +2,8 @@ import Foundation
 
 /**
  * The exposure-only lock (AE LOCK): auto exposure holds, white balance stays automatic. The Exposure slider off 0 and a
- * long press on the viewfinder turn it on; the slider back at 0, the AE LOCK badge, the AE/WB LOCK button (which takes
- * over) and the camera stopping turn it off. Only the state lives here; CameraViewModel applies it to the camera.
+ * long press on the viewfinder or the lock button beside Exposure turn it on; the slider back at 0, the AE LOCK pill, the
+ * lock button and the camera stopping turn it off. Only the state lives here; CameraViewModel applies it to the camera.
  */
 struct AeLock {
     /** Shortest wait after a camera (re)start before locking, so AE has converged on the scene (s). */

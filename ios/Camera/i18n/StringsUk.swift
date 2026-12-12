@@ -58,10 +58,12 @@ let ukrainian: [String: String] = [
         "Зафіксувати баланс білого",
     "Unlock white balance":
         "Розблокувати баланс білого",
-    "WB lock (next to Warmth)":
-        "Фіксація WB (біля «Теплота»)",
-    "Holds the current white balance in both photo and video modes, independently of the exposure and focus locks. Tap it again, tap WB LOCK ✕ at the top, or switch lenses to release it.":
-        "Утримує поточний баланс білого у фото- і відеорежимі, незалежно від фіксації експозиції та фокусу. Торкніться її ще раз, торкніться WB ФІКС. ✕ угорі або змініть об'єктив, щоб зняти фіксацію.",
+    "Lock exposure":
+        "Зафіксувати експозицію",
+    "Lock buttons (next to Exposure and Warmth)":
+        "Кнопки фіксації (біля «Експозиція» і «Теплота»)",
+    "The lock next to Exposure holds the exposure where it is (AE LOCK, as a press and hold); the one next to Warmth holds the white balance (WB LOCK), in photo and video modes. Each is separate from the other locks. Tap it again or its pill at the top to release it; switching lenses releases the white balance too.":
+        "Замочок біля «Експозиція» утримує експозицію такою, як є (AE ФІКС., як довге натискання); біля «Теплота» утримує баланс білого (WB ФІКС.), у фото- і відеорежимі. Кожна фіксація окрема від інших. Торкніться кнопки ще раз або її плашки вгорі, щоб зняти фіксацію; зміна об'єктива теж знімає фіксацію балансу білого.",
     "Unlock exposure":
         "Розблокувати експозицію",
     "Without look":

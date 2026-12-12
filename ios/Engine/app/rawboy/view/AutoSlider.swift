@@ -13,11 +13,14 @@ public struct ValueSlider: View {
     var format: (Float) -> String
     let stacked: Bool
     let onChange: (Float) -> Void
+    /** A control between the label and the track (Camera's lock buttons); one-row layout only. */
+    let accessory: AnyView?
     /** The value when the current drag on a signed slider began. */
     @State private var dragStart: Float?
 
     public init(_ label: String, value: Float, range: ClosedRange<Float>, defaultValue: Float,
-                format: ((Float) -> String)? = nil, stacked: Bool = false, onChange: @escaping (Float) -> Void) {
+                format: ((Float) -> String)? = nil, stacked: Bool = false, accessory: AnyView? = nil,
+                onChange: @escaping (Float) -> Void) {
         self.label = label
         self.value = value
         self.range = range
@@ -27,6 +30,7 @@ public struct ValueSlider: View {
             return range.lowerBound < 0 && shown > 0 ? "+\(Int(shown))" : "\(Int(shown))"
         }
         self.stacked = stacked
+        self.accessory = accessory
         self.onChange = onChange
     }
 
@@ -45,6 +49,7 @@ public struct ValueSlider: View {
             // One row per control (label | slider | value), so the photo or viewfinder keeps most of the screen.
             HStack(spacing: 8) {
                 Text(label).font(.subheadline).lineLimit(1).frame(width: 88, alignment: .leading)
+                if let accessory { accessory }
                 slider
                 valueText.frame(width: 40, alignment: .trailing)
             }

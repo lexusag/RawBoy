@@ -9,7 +9,7 @@
 - Each card shows its state's icon; the shutter's heat badge uses the same thermometer, orange then red.
 - Camera: AF LOCK, AE LOCK and WB LOCK are yellow pills at the top centre of the viewfinder, as in Apple's Camera; a
   tap releases each.
-- Camera: the AE/WB LOCK button is gone from the picture. Exposure locks with the Exposure slider or a press and hold;
-  white balance with the new round lock button next to Warmth.
+- Camera: the AE/WB LOCK button is gone from the picture. Exposure locks with the Exposure slider, a press and hold or a new
+  round lock button next to Exposure; white balance with the same kind of button next to Warmth.
 - Camera: new setting Keep screen on (Settings › Viewfinder, on by default): the phone doesn't lock by itself while
   the camera is open.

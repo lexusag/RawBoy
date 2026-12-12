@@ -162,7 +162,10 @@ final class CameraViewModel: ObservableObject {
      * The camera session is interrupted (a call, Siri, another app): see sessionInterrupted. The screen pauses the
      * viewfinder meanwhile (`Viewfinder(paused:)`), so the GPU doesn't develop the frozen last frame four times a second.
      */
-    @Published private(set) var interrupted = false
+    @Published private(set) var interrupted = false {
+        // However the interruption ends (resumed, restarted, left the app), its warning goes with it.
+        didSet { if !interrupted && oldValue { clearNotice(.interrupted) } }
+    }
     /** Automatic restarts after a session runtime error in a row (sessionFailed), and when the last one began. */
     private var sessionRestarts = 0
     private var lastSessionRestart: TimeInterval = 0
@@ -452,7 +455,6 @@ final class CameraViewModel: ObservableObject {
         thermal.stop()
         active = false
         updateIdleTimer()
-        clearNotice(.interrupted)
         stopOrientationTracking()
         updateLocation()
         if saveTask != nil {
@@ -541,7 +543,6 @@ final class CameraViewModel: ObservableObject {
     private func sessionResumed() {
         guard interrupted else { return }
         interrupted = false
-        clearNotice(.interrupted)
         if active, hasOpenedCamera, status == .opening { status = .ready }
     }
 

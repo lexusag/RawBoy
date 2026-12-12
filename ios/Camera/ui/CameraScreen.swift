@@ -82,15 +82,17 @@ struct CameraScreen: View {
                             ValueSlider(tr("Exposure"), value: vm.settings.exposureEv * Self.exposureThirds,
                                         range: -Self.exposureRangeThirds...Self.exposureRangeThirds, defaultValue: 0,
                                         format: { Self.formatExposure($0 / Self.exposureThirds) + " EV" },
+                                        accessory: AnyView(exposureLockButton),
                                         onChange: { vm.setExposure($0 / Self.exposureThirds) })
                             if vm.settings.monoMode {
                                 FilterRow(selected: vm.settings.filter, onSelect: vm.setFilter)
                             } else {
-                                HStack(spacing: 8) {
-                                    ValueSlider(tr("Warmth"), value: vm.settings.warmth, range: -100...100, defaultValue: 0,
-                                                onChange: vm.setWarmth)
-                                    WhiteBalanceLockButton(locked: vm.whiteBalanceLocked, onToggle: vm.setWhiteBalanceLock)
-                                }
+                                ValueSlider(tr("Warmth"), value: vm.settings.warmth, range: -100...100, defaultValue: 0,
+                                            accessory: AnyView(LockToggleButton(locked: vm.whiteBalanceLocked,
+                                                                                lockLabel: tr("Lock white balance"),
+                                                                                unlockLabel: tr("Unlock white balance"),
+                                                                                onToggle: vm.setWhiteBalanceLock)),
+                                            onChange: vm.setWarmth)
                             }
                         }
                         .padding(.horizontal, 16)
@@ -303,6 +305,12 @@ struct CameraScreen: View {
             .padding(.horizontal, 16)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+    }
+
+    /** The exposure lock beside Exposure: on = AE LOCK at the exposure as it is (as a press and hold), off = released. */
+    private var exposureLockButton: some View {
+        LockToggleButton(locked: vm.aeLock.isOn, lockLabel: tr("Lock exposure"), unlockLabel: tr("Unlock exposure"),
+                         onToggle: { on in if on { vm.lockExposure() } else { vm.releaseExposure() } })
     }
 
     /** Widest notice card in the viewfinder. */
@@ -689,13 +697,15 @@ struct CameraScreen: View {
                 VStack(spacing: 12) {
                     AdjustChip(letter: "E", name: tr("Exposure"), value: Self.formatExposure(s.exposureEv), selected: adjust == .exposure,
                                onSelect: { adjust = .exposure }, onReset: { vm.setExposure(0) })
+                    exposureLockButton
                     if s.monoMode {
                         AdjustChip(letter: "F", name: tr("Filter"), value: tr(s.filter.label), selected: adjust == .warmth,
                                    onSelect: { adjust = .warmth }, onReset: { vm.setFilter(.off) })
                     } else {
                         AdjustChip(letter: "W", name: tr("Warmth"), value: Self.signed(s.warmth), selected: adjust == .warmth,
                                    onSelect: { adjust = .warmth }, onReset: { vm.setWarmth(0) })
-                        WhiteBalanceLockButton(locked: vm.whiteBalanceLocked, onToggle: vm.setWhiteBalanceLock)
+                        LockToggleButton(locked: vm.whiteBalanceLocked, lockLabel: tr("Lock white balance"),
+                                         unlockLabel: tr("Unlock white balance"), onToggle: vm.setWhiteBalanceLock)
                     }
                 }
                 .frame(maxWidth: .infinity)
@@ -1862,25 +1872,29 @@ private struct LockPill: View {
 }
 
 /**
- The white balance lock, next to Warmth (the setting it belongs to): holds the camera's white balance where it is, in
- photo and video modes, separate from the exposure and focus locks. Lit while locked; WB LOCK ✕ at the top shows it too.
+ A lock beside the slider it belongs to (Exposure, Warmth): lit yellow while locked, and the lock's pill shows at the
+ top of the viewfinder too (AE LOCK, WB LOCK). Its own 44 pt hit area next to the slider, so it never takes a drag.
  */
-private struct WhiteBalanceLockButton: View {
+private struct LockToggleButton: View {
     let locked: Bool
+    let lockLabel: String
+    let unlockLabel: String
     let onToggle: (Bool) -> Void
 
     var body: some View {
         Button { onToggle(!locked) } label: {
-            // A 28 pt round button in a 44 pt hit area of its own, beside the slider, so it never takes a slider drag.
+            // A 28 pt round button in a 44 × 36 pt hit area of its own (one slider row), between the label and the track, so
+            // it never takes a slider drag.
             Image(systemName: locked ? "lock.fill" : "lock.open.fill")
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(locked ? Color.black : .white)
                 .frame(width: 28, height: 28)
-                .background(Circle().fill(locked ? Color(red: 1, green: 0.84, blue: 0.31) : Color.white.opacity(0.14)))
-                .frame(width: 44, height: 44)
+                .background(Circle().fill(locked ? Color(red: 1, green: 0.84, blue: 0.31)
+                                                 : Color(red: 0x2C / 255, green: 0x2C / 255, blue: 0x2E / 255)))
+                .frame(width: 44, height: ValueSlider.rowHeight)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(locked ? tr("Unlock white balance") : tr("Lock white balance"))
+        .accessibilityLabel(locked ? unlockLabel : lockLabel)
     }
 }
