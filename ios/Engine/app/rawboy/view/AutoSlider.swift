@@ -1,6 +1,25 @@
 import SwiftUI
 
 /**
+ * What VoiceOver says about a slider's reset: the action's name, the hint on the value, and the value's label (given
+ * the slider's label and its value text). English by default; an app that translates passes its own.
+ */
+public struct SliderResetText {
+    public var actionName: String
+    public var hint: (String) -> String
+    public var label: (String, String) -> String
+
+    public init(actionName: String = "Reset", hint: @escaping (String) -> String = { "Resets \($0)" },
+                label: @escaping (String, String) -> String = { "Reset \($0), now \($1)" }) {
+        self.actionName = actionName
+        self.hint = hint
+        self.label = label
+    }
+
+    public static let english = SliderResetText()
+}
+
+/**
  * A labelled slider with its value; double-tap the slider or tap the value to reset to [defaultValue]
  * (Android's AutoSlider / ParamSlider with SliderTapTracker). `stacked` puts the label and value above the slider,
  * so two can share a row and still have a usable track (`stackedRowHeight`).
@@ -15,12 +34,14 @@ public struct ValueSlider: View {
     let onChange: (Float) -> Void
     /** A control between the label and the track (Camera's lock buttons); one-row layout only. */
     let accessory: AnyView?
+    /** VoiceOver's words for the reset (an app that translates passes its own). */
+    let resetText: SliderResetText
     /** The value when the current drag on a signed slider began. */
     @State private var dragStart: Float?
 
     public init(_ label: String, value: Float, range: ClosedRange<Float>, defaultValue: Float,
                 format: ((Float) -> String)? = nil, stacked: Bool = false, accessory: AnyView? = nil,
-                onChange: @escaping (Float) -> Void) {
+                resetText: SliderResetText = .english, onChange: @escaping (Float) -> Void) {
         self.label = label
         self.value = value
         self.range = range
@@ -31,6 +52,7 @@ public struct ValueSlider: View {
         }
         self.stacked = stacked
         self.accessory = accessory
+        self.resetText = resetText
         self.onChange = onChange
     }
 
@@ -61,8 +83,8 @@ public struct ValueSlider: View {
         Text(format(value))
             .font(.caption.monospacedDigit())
             .foregroundStyle(value == defaultValue ? Color.secondary : changedValueColor)
-            .tapButton(hint: "Resets \(label)") { onChange(defaultValue) }
-            .accessibilityLabel("Reset \(label), now \(format(value))")
+            .tapButton(hint: resetText.hint(label)) { onChange(defaultValue) }
+            .accessibilityLabel(resetText.label(label, format(value)))
     }
 
     @ViewBuilder private var slider: some View {
@@ -75,7 +97,7 @@ public struct ValueSlider: View {
             .accessibilityLabel(label)
             .accessibilityValue(format(value))
             .accessibilityHint("Double-click the slider or use Reset to go back to \(format(defaultValue))")
-            .accessibilityAction(named: "Reset") { onChange(defaultValue) }
+            .accessibilityAction(named: resetText.actionName) { onChange(defaultValue) }
         #else
         Group {
             if range.lowerBound < 0 && range.upperBound > 0 {
@@ -88,7 +110,7 @@ public struct ValueSlider: View {
         }
         .accessibilityLabel(label)
         .accessibilityValue(format(value))
-        .accessibilityAction(named: "Reset") { onChange(defaultValue) }
+        .accessibilityAction(named: resetText.actionName) { onChange(defaultValue) }
         #endif
     }
 

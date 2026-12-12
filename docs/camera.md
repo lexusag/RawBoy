@@ -52,6 +52,14 @@ correctly); **Settings › Mirror selfies** (Android, off by default) saves them
   unlock first. Shooting isn't affected: Android reads a 1280 px greyscale copy of the viewfinder about three times
   a second with ZXing on a background thread (skipped while a burst merges); the iPhone uses AVFoundation's own QR
   detector next to its face detection. On by default; **Settings → QR codes** turns it off.
+- **Smudged lens warning** (iOS 26 and later): when the phone thinks the active lens is smudged, an orange notice at
+  the top of the viewfinder says *The lens looks smudged: wipe it*; it goes by itself once the lens reads clean. It
+  uses AVFoundation's own lens smudge detection (one run every 10 s, read every 15 s), and needs two smudged readings
+  in a row before it shows. It stays up for at most a minute, and the same lens gets no new one for five minutes
+  after it went away, unless it read clean twice in a row in between; a lens switch takes it away. The detection is
+  switched off (it costs power) while the phone is at *serious* heat or hotter and in video mode, and the notice goes
+  with it. On by default; **Settings → Viewfinder → Smudged lens warning** turns it off (the row is hidden before
+  iOS 26, and on cameras whose format has no detection nothing shows). Android has no equivalent.
 - **Subject tracking** (Track subject after tap, off by default): a 320 px greyscale copy of each viewfinder frame
   (Android: drawn on the GPU and read back asynchronously; iPhone: made from the video frame on the CPU, about 15 a
   second) is searched for the tapped patch by normalised cross-correlation (`PatternTracker`, shared engine code:

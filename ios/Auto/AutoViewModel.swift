@@ -531,7 +531,10 @@ final class AutoViewModel: ObservableObject {
      */
     func add(_ urls: [URL], as how: ImportMode? = nil, sidecarOnly: Bool = false) {
         let known = Set(photos.map(\.id))
-        let wanted = urls.filter { !known.contains($0.path) }
+        // A folder picked together with a folder inside it (or a file from it) lists the same path twice: the second copy
+        // would stay "waiting" for ever (`updatePhoto` finds the first), and the analysis lane would decode it again and again.
+        var seen = Set<String>()
+        let wanted = urls.filter { !known.contains($0.path) && seen.insert($0.path).inserted }
         if wanted.isEmpty { return }
         let importMode: ImportMode = sidecarOnly ? .plain : how ?? self.importMode
         let (preset, lensChoice): (Preset?, String?) = sidecarOnly ? (nil, Presets.noLensPreset) : (self.preset, self.lensChoice)
@@ -539,7 +542,6 @@ final class AutoViewModel: ObservableObject {
         Task {
             let read = await Task.detached(priority: .userInitiated) { wanted.map { (CaptureDate.read($0), CaptureDate.camera($0)) } }.value
             let dates = read.map(\.0)
-            let now = Set(photos.map(\.id))
             let persistence = persistence
             let restored = await Task.detached(priority: .userInitiated) {
                 wanted.map { url in
@@ -547,6 +549,8 @@ final class AutoViewModel: ObservableObject {
                     return (saved, saved == nil && sidecarOnly ? persistence?.sidecarEdits(url) : nil)
                 }
             }.value
+            // Taken after the last await: a second `add` may have listed the same paths while this one was reading.
+            let now = Set(photos.map(\.id))
             let fresh: [AutoPhoto] = zip(zip(wanted, dates), restored).filter { !now.contains($0.0.0.path) }.map { pair, sidecar in
                 let (saved, develop) = sidecar
                 var p = AutoPhoto(url: pair.0, name: Imports.displayName(pair.0), date: pair.1, mode: mode, preset: preset, lensChoice: lensChoice)
@@ -1758,6 +1762,7 @@ final class AutoViewModel: ObservableObject {
         Task {
             updatePhoto(id) { $0.status = .exporting }
             var ok = false
+            var kept = false
             do {
                 let file = try await decodeLock.run {
                     try await session.export(params, defaults: a.defaults, sourceName: p.name, settings: settings,
@@ -1767,9 +1772,11 @@ final class AutoViewModel: ObservableObject {
                 message = "Saved \(name) to \(destinationLabel)"
                 ok = true
             } catch {
-                fail(Self.isRescued(error) ? error.localizedDescription : "Export failed: \(error.localizedDescription)")
+                // A file Photos refused is kept in Files: the photo is exported, the message says where it went.
+                kept = Self.isRescued(error)
+                fail(kept ? error.localizedDescription : "Export failed: \(error.localizedDescription)")
             }
-            updatePhoto(id) { $0.status = ok ? .exported : .ready }
+            updatePhoto(id) { $0.status = ok || kept ? .exported : .ready }
             export = nil
             keepAwake(false)
         }
@@ -1811,9 +1818,14 @@ final class AutoViewModel: ObservableObject {
                     _ = try await saveExported(try named(file, p, index: index + 1), p.url)
                     ok = true
                 } catch {
-                    failed += 1
-                    if Self.isRescued(error) { rescued += 1 }
-                    updatePhoto(p.id) { $0.error = error.localizedDescription }
+                    if Self.isRescued(error) {
+                        // Kept in Files instead of Photos: counted once, as kept, and the photo is exported (not failed).
+                        rescued += 1
+                        ok = true
+                    } else {
+                        failed += 1
+                        updatePhoto(p.id) { $0.error = error.localizedDescription }
+                    }
                 }
                 updatePhoto(p.id) { $0.status = ok ? .exported : .failed }
                 export?.waiting.remove(p.id)
@@ -1821,7 +1833,7 @@ final class AutoViewModel: ObservableObject {
                 export?.failed = failed
                 export?.current = 0
             }
-            let saved = attempted - failed
+            let saved = attempted - failed - rescued
             // Photos finished before Stop are already in Photos and stay there.
             message = (stopped ? "Stopped · " : "") + "Saved \(saved) \(saved == 1 ? "photo" : "photos") to \(destinationLabel)"
                 + (failed > 0 ? " · \(failed) failed" : "")

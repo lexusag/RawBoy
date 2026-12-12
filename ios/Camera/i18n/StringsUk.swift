@@ -66,6 +66,18 @@ let ukrainian: [String: String] = [
         "Замочок біля «Експозиція» утримує експозицію такою, як є (AE ФІКС., як довге натискання); біля «Теплота» утримує баланс білого (WB ФІКС.), у фото- і відеорежимі. Кожна фіксація окрема від інших. Торкніться кнопки ще раз або її плашки вгорі, щоб зняти фіксацію; зміна об'єктива теж знімає фіксацію балансу білого.",
     "Unlock exposure":
         "Розблокувати експозицію",
+    "Still finishing the last video, wait a moment":
+        "Ще зберігається попереднє відео, зачекайте хвилину",
+    "Unlock focus":
+        "Розблокувати фокус",
+    "Stop tracking":
+        "Зупинити стеження",
+    "Dismiss":
+        "Закрити",
+    "Resets %s":
+        "Скидає «%s»",
+    "Reset %s, now %s":
+        "Скинути «%s», зараз %s",
     "Without look":
         "Без обробки",
     "Exposure":
@@ -364,6 +376,12 @@ let ukrainian: [String: String] = [
         "Не вимикати екран",
     "The phone doesn't lock by itself while the camera is open":
         "Телефон не блокується сам, поки відкрита камера",
+    "Smudged lens warning":
+        "Попередження про брудний об'єктив",
+    "Tells you when the phone thinks the lens needs wiping":
+        "Повідомляє, коли телефон вважає, що об'єктив треба протерти",
+    "The lens looks smudged: wipe it":
+        "Об'єктив виглядає забрудненим: протріть його",
     "Retry":
         "Повторити",
     "Level":
@@ -572,8 +590,8 @@ let ukrainian: [String: String] = [
         "Зробити фото. Воно зберігається як JPEG зі стилем (і як DNG, якщо RAW увімкнено).",
     "Tap the viewfinder":
         "Торкніться видошукача",
-    "Lock focus and exposure at that point. AF LOCK ✕ or a tap elsewhere releases it.":
-        "Зафіксувати фокус і експозицію в цій точці. Щоб зняти, торкніться AF ФІКС. ✕ або іншого місця.",
+    "Lock focus and exposure at that point. A tap elsewhere moves the lock there; AF LOCK ✕ at the top releases it.":
+        "Зафіксувати фокус і експозицію в цій точці. Дотик деінде переносить фіксацію туди; щоб зняти, торкніться AF ФІКС. ✕ угорі.",
     "Drag the focus ring":
         "Перетягніть кільце фокуса",
     "Moves the focus point, with a magnified loupe; it focuses there when you let go.":
@@ -1004,6 +1022,10 @@ let ukrainian: [String: String] = [
         "Пароль скопійовано: виберіть %s у Налаштування › Wi-Fi",
     "Point the camera at one: a bar above the lenses shows what it holds. Tap it to open the link or copy the text (for Wi-Fi, the password); ✕ hides it. Settings › QR codes turns it off.":
         "Наведіть камеру на код: панель над об’єктивами покаже його вміст. Торкніться її, щоб відкрити посилання або скопіювати текст (для Wi-Fi — пароль); ✕ ховає її. У Налаштування › QR-коди це вимикається.",
+    "Smudged lens":
+        "Брудний об'єктив",
+    "On iOS 26, the camera tells you when the phone thinks the lens is smudged: wipe it and the notice goes. It checks every few seconds, shows at most once in a while for each lens, and not while the phone is hot or in video mode. Settings › Smudged lens warning turns it off.":
+        "В iOS 26 камера повідомляє, коли телефон вважає об'єктив забрудненим: протріть його, і повідомлення зникне. Перевірка йде кожні кілька секунд, для кожного об'єктива повідомлення з'являється не частіше, ніж раз на кілька хвилин, і не з'являється, поки телефон гарячий або ввімкнено відео. Вимкнути можна в Налаштування › Попередження про брудний об'єктив.",
     "ProRAW: cleaner in low light":
         "ProRAW: чистіше при слабкому світлі",
     "Pure RAW (off)":
@@ -1018,8 +1040,8 @@ let ukrainian: [String: String] = [
         "Запис, %s с",
     "Recording stopped: no picture from the camera":
         "Запис зупинено: камера не дає зображення",
-    "Save as HEIC (about half a JPEG's size), JPEG quality, Look strength, Smaller photos, Frames (Off by default, Date stamp in DD MM 'YY / 'YY MM DD / MM DD 'YY, or Pentax 645 film rebate with today's frame #, mode, shutter speed, aperture, EV, metering and focal length; both render in black and white in B&W mode), Geotag (saves where each photo was taken; asks for location access when turned on), Shutter sound (a click on each shot, off by default; always on where the law requires it), Grain (on by default), QR codes (on by default), Grid (a 3 x 3 grid over the viewfinder, off by default), Level (a line that turns yellow when the phone is straight, off by default), Histogram (live red, green and blue levels in a corner of the viewfinder), Remember camera & settings, Reset settings to defaults (keeps learned camera calibration), Collect tuning data (keeps a small copy of the viewfinder and of the photo for the next 10 shots, with the camera's log and timings; Share tuning data sends them with a report on the phone's cameras as one file, Delete removes them) and the licences. On an older iPhone whose graphics can't keep up, the viewfinder leaves out its colour noise reduction, then draws at a lower resolution, by itself; photos are unchanged.":
-        "Зберігати як HEIC (приблизно вдвічі менше за JPEG), якість JPEG, Сила стилю, Менші фото, Рамки (типово вимкнено; штамп дати у форматі ДД ММ 'РР / 'РР ММ ДД / ММ ДД 'РР або плівкова облямівка Pentax 645 із сьогоднішнім номером кадру, режимом, витримкою, діафрагмою, EV, замірюванням і фокусною відстанню; у режимі B&W обидві чорно-білі), Геотег (зберігає, де зроблено кожне фото; просить доступ до геопозиції при вмиканні), Звук затвора (клацання на кожному кадрі, типово вимкнено; завжди ввімкнено там, де цього вимагає закон), Зерно (типово ввімкнено), QR-коди (типово ввімкнено), Сітка (сітка 3 × 3 над видошукачем, типово вимкнено), Рівень (лінія, що стає жовтою, коли телефон рівний, типово вимкнено), Гістограма (червоні, зелені та сині рівні наживо в куті видошукача), Пам’ятати камеру та налаштування, Скинути налаштування (зберігає навчене калібрування камер), Зібрати дані для налаштування (зберігає невелику копію видошукача й фото для наступних 10 кадрів разом із журналом і таймінгами камери; Надіслати дані для налаштування відправляє їх зі звітом про камери телефона одним файлом, Видалити їх прибирає) і ліцензії. На старішому iPhone, чия графіка не встигає, видошукач сам прибирає шумозаглушення кольору, потім малює в нижчій роздільності; фото не змінюються.",
+    "Save as HEIC (about half a JPEG's size), JPEG quality, Look strength, Smaller photos, Frames (Off by default, Date stamp in DD MM 'YY / 'YY MM DD / MM DD 'YY, or Pentax 645 film rebate with today's frame #, mode, shutter speed, aperture, EV, metering and focal length; both render in black and white in B&W mode), Geotag (saves where each photo was taken; asks for location access when turned on), Shutter sound (a click on each shot, off by default; always on where the law requires it), Grain (on by default), QR codes (on by default), Grid (a 3 x 3 grid over the viewfinder, off by default), Level (a line that lights up when the phone is straight, off by default), Histogram (live red, green and blue levels in a corner of the viewfinder), Remember camera & settings, Reset settings to defaults (keeps learned camera calibration), Collect tuning data (keeps a small copy of the viewfinder and of the photo for the next 10 shots, with the camera's log and timings; Share tuning data sends them with a report on the phone's cameras as one file, Delete removes them) and the licences. On an older iPhone whose graphics can't keep up, the viewfinder leaves out its colour noise reduction, then draws at a lower resolution, by itself; photos are unchanged.":
+        "Зберігати як HEIC (приблизно вдвічі менше за JPEG), якість JPEG, Сила стилю, Менші фото, Рамки (типово вимкнено; штамп дати у форматі ДД ММ 'РР / 'РР ММ ДД / ММ ДД 'РР або плівкова облямівка Pentax 645 із сьогоднішнім номером кадру, режимом, витримкою, діафрагмою, EV, замірюванням і фокусною відстанню; у режимі B&W обидві чорно-білі), Геотег (зберігає, де зроблено кожне фото; просить доступ до геопозиції при вмиканні), Звук затвора (клацання на кожному кадрі, типово вимкнено; завжди ввімкнено там, де цього вимагає закон), Зерно (типово ввімкнено), QR-коди (типово ввімкнено), Сітка (сітка 3 × 3 над видошукачем, типово вимкнено), Рівень (лінія, що підсвічується, коли телефон рівний, типово вимкнено), Гістограма (червоні, зелені та сині рівні наживо в куті видошукача), Пам’ятати камеру та налаштування, Скинути налаштування (зберігає навчене калібрування камер), Зібрати дані для налаштування (зберігає невелику копію видошукача й фото для наступних 10 кадрів разом із журналом і таймінгами камери; Надіслати дані для налаштування відправляє їх зі звітом про камери телефона одним файлом, Видалити їх прибирає) і ліцензії. На старішому iPhone, чия графіка не встигає, видошукач сам прибирає шумозаглушення кольору, потім малює в нижчій роздільності; фото не змінюються.",
     "Settings › Cameras without RAW (off by default) also lists the cameras that give no RAW, often the ultra-wide or the selfie camera. They save the phone's own photo (HEIF in Display P3 where offered, else JPEG), developed with the look like a JPEG in Auto: lower quality than RAW, with less room in highlights and shadows, and the phone's noise reduction and sharpening baked in. Exposure is set in the camera (AE bias), so the phone keeps the highlights; the look's grain is halved. No DNG is kept for them.":
         "Налаштування › Камери без RAW (типово вимкнено) додає до списку камери, що не дають RAW, часто надширококутну або для селфі. Вони зберігають власне фото телефона (HEIF у Display P3, де доступно, інакше JPEG), оброблене стилем, як JPEG в Auto: нижча якість за RAW, менше запасу у світлах і тінях, а шумозаглушення й різкість телефона вже вбудовані. Експозиція задається в камері (зміщення AE), тож телефон зберігає світлі ділянки; зерно стилю зменшено вдвічі. DNG для них не зберігається.",
     "Shoot info (drag to reorder)":

@@ -18,6 +18,24 @@ public enum NoticeLevel: Int, Comparable {
     public static func < (a: NoticeLevel, b: NoticeLevel) -> Bool { a.rawValue < b.rawValue }
 }
 
+/**
+ The notices' colours (the design system's "07 Notifications"), for the screens that draw next to the cards and must
+ match them: a state indicator (the heat badge on the shutter), a recording's red, a lock chip. Yellow is only the
+ lock chips': a chip is not a notice.
+ */
+public enum NoticeColors {
+    /** The card's dark background. */
+    public static let card = Color(red: 0x1C / 255, green: 0x1C / 255, blue: 0x1C / 255)
+    /** The warning bar's orange. */
+    public static let warning = Color(red: 1, green: 0x95 / 255, blue: 0)
+    /** The critical bar's red (also a recording's). */
+    public static let critical = Color(red: 0xE5 / 255, green: 0x39 / 255, blue: 0x35 / 255)
+    /** A lock chip's yellow (AF, AE, WB LOCK), the only yellow. */
+    public static let lock = Color(red: 1, green: 0.84, blue: 0.31)
+    /** A lock button's idle (unlocked) fill. */
+    public static let lockIdle = Color(red: 0x2C / 255, green: 0x2C / 255, blue: 0x2E / 255)
+}
+
 /** A button on a notice: what to do about it (Retry). */
 public struct NoticeAction {
     public let title: String
@@ -99,20 +117,25 @@ public extension Array where Element == Notice {
     }
 }
 
-/** A screen's notices as cards, at most `Notice.maxShown`, `maxWidth` wide at most and centred. */
+/**
+ A screen's notices as cards, at most `Notice.maxShown`, `maxWidth` wide at most and centred. `dismissLabel` is what
+ VoiceOver calls a critical card's ✕ (the app passes its own translation).
+ */
 public struct NoticeStack: View {
     @Binding var notices: [Notice]
     let maxWidth: CGFloat
+    let dismissLabel: String
 
-    public init(notices: Binding<[Notice]>, maxWidth: CGFloat) {
+    public init(notices: Binding<[Notice]>, maxWidth: CGFloat, dismissLabel: String = "Dismiss") {
         _notices = notices
         self.maxWidth = maxWidth
+        self.dismissLabel = dismissLabel
     }
 
     public var body: some View {
         VStack(spacing: 6) {
             ForEach(notices.shown) { notice in
-                NoticeCard(notice: notice, dismiss: { dismiss(notice) })
+                NoticeCard(notice: notice, dismiss: { dismiss(notice) }, dismissLabel: dismissLabel)
                     .frame(maxWidth: maxWidth)
                     .transition(.opacity)
             }
@@ -132,10 +155,11 @@ public struct NoticeStack: View {
 struct NoticeCard: View {
     let notice: Notice
     let dismiss: () -> Void
+    var dismissLabel = "Dismiss"
 
-    static let cardColor = Color(red: 0x1C / 255, green: 0x1C / 255, blue: 0x1C / 255)
-    static let warningColor = Color(red: 1, green: 0x95 / 255, blue: 0)
-    static let criticalColor = Color(red: 0xE5 / 255, green: 0x39 / 255, blue: 0x35 / 255)
+    static let cardColor = NoticeColors.card
+    static let warningColor = NoticeColors.warning
+    static let criticalColor = NoticeColors.critical
 
     var body: some View {
         HStack(spacing: 10) {
@@ -181,7 +205,7 @@ struct NoticeCard: View {
                     .buttonStyle(.plain)
                     .padding(.vertical, -11)
                     .padding(.trailing, -12)
-                    .accessibilityLabel("Dismiss")
+                    .accessibilityLabel(dismissLabel)
                 }
             }
         }
@@ -214,10 +238,11 @@ public struct Notices: ViewModifier {
     @Binding var notices: [Notice]
     /** Points from the top of the safe area: room for the screen's top bar. */
     var topInset: CGFloat
+    var dismissLabel = "Dismiss"
 
     public func body(content: Content) -> some View {
         content.overlay(alignment: .top) {
-            NoticeStack(notices: $notices, maxWidth: 360)
+            NoticeStack(notices: $notices, maxWidth: 360, dismissLabel: dismissLabel)
                 .padding(.top, topInset)
                 .padding(.horizontal, 16)
         }
@@ -225,8 +250,8 @@ public struct Notices: ViewModifier {
 }
 
 public extension View {
-    /** `topInset`: room for the screen's top bar, from the top of the safe area. */
-    func notices(_ notices: Binding<[Notice]>, topInset: CGFloat = 52) -> some View {
-        modifier(Notices(notices: notices, topInset: topInset))
+    /** `topInset`: room for the screen's top bar, from the top of the safe area. `dismissLabel`: VoiceOver's name for ✕. */
+    func notices(_ notices: Binding<[Notice]>, topInset: CGFloat = 52, dismissLabel: String = "Dismiss") -> some View {
+        modifier(Notices(notices: notices, topInset: topInset, dismissLabel: dismissLabel))
     }
 }

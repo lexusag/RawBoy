@@ -229,6 +229,10 @@ final class VideoRecorder: @unchecked Sendable {
         await writer.finishWriting()
         if writer.status == .completed { return url }
         Self.log.error("video not finished: \(self.writer.error?.localizedDescription ?? "unknown", privacy: .public)")
+        // Finishing itself failed (often the disk filling up on the last fragment): the fragmented MP4 still plays up to
+        // its last fragment, so a non-empty file is handed on (Photos, or Retry) instead of being deleted.
+        let size = ((try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? Int) ?? 0
+        if size > 0 { return url }
         try? FileManager.default.removeItem(at: url)
         return nil
     }

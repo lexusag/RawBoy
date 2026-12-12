@@ -47,6 +47,27 @@ final class AeLockTests: XCTestCase {
         XCTAssertFalse(lock.isWaiting)
     }
 
+    /** A lens switch, the gallery or leaving the app releases a lock that holds (CameraViewModel), then starts again. */
+    func testALockReleasedForARestartWaitsForAutoExposureAgain() {
+        lock.sliderChanged(-1, buttonLocked: false, ready: true, now: 0)
+        XCTAssertTrue(lock.isOn)
+        lock.release()
+        lock.cameraStarted(-1, now: 20)
+        XCTAssertFalse(lock.isOn)
+        XCTAssertTrue(lock.isWaiting)
+        lock.frame(adjusting: true, now: 20.5)
+        XCTAssertFalse(lock.isOn)
+        lock.frame(adjusting: false, now: 21.2)
+        XCTAssertTrue(lock.isOn)
+    }
+
+    /** Without the release, a lock held over a restart stays as it was: it never waits for the new metering. */
+    func testALockHeldOverARestartDoesNotWait() {
+        lock.sliderChanged(-1, buttonLocked: false, ready: true, now: 0)
+        lock.cameraStarted(-1, now: 20)
+        XCTAssertFalse(lock.isWaiting)
+    }
+
     func testAnUnsettledSceneLocksAfterTheLongestWait() {
         lock.cameraStarted(1, now: 0)
         lock.frame(adjusting: true, now: AeLock.maxSettle)

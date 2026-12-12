@@ -274,7 +274,9 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
             if let asset = assetsById[entry.id], let url = await Self.exportAsset(asset, fallbackName: entry.displayName, into: dir) {
                 urls.append(url)
             } else if let img = sessionImages[item.primary.id], let data = img.jpegData(compressionQuality: 0.95) {
-                let url = dir.appendingPathComponent(item.primary.displayName.isEmpty ? "photo.jpg" : item.primary.displayName)
+                // The in-session picture is a JPEG whatever the entry is (add-only access: a raw's entry has a .dng name).
+                let stem = (item.primary.displayName as NSString).deletingPathExtension
+                let url = dir.appendingPathComponent((stem.isEmpty ? "photo" : stem) + ".jpg")
                 try? FileManager.default.removeItem(at: url)
                 if (try? data.write(to: url)) != nil { urls.append(url) }
             }

@@ -54,7 +54,11 @@ final class BokehTexture {
     private let gatherPipeline: MTLRenderPipelineState
     private let mipSampler: MTLSamplerState
     private var source: MTLTexture?
-    private var uploaded: UnsafePointer<UInt16>?
+    /**
+     * The pixels [source] holds, kept alive (as DevelopTextures.uploadedBase): a bare address could be reused by the
+     * next photo's array of the same size, which then skipped the upload and blurred the previous photo.
+     */
+    private var uploaded: [UInt16]?
     private var radii: MTLTexture?
     /** The result, sampled by the develop shader; 1x1 transparent until the first blur. */
     private(set) var output: MTLTexture
@@ -62,6 +66,8 @@ final class BokehTexture {
     private var height = 0
     /** What [output] holds, so unchanged masks aren't blurred again on every slider move. */
     private var key = ""
+    /** The brush rasters and depth map [key] names by ObjectIdentifier, kept alive so their identifiers stay unique. */
+    private var keyObjects: [AnyObject] = []
 
     init() {
         let ctx = MetalContext.shared
@@ -94,7 +100,7 @@ final class BokehTexture {
 
     private func upload(_ src: PreviewImage) -> Bool {
         let base = src.pixels.withUnsafeBufferPointer { $0.baseAddress }
-        if let u = uploaded, u == base, let t = source, t.width == src.width, t.height == src.height { return false }
+        if let u = uploaded, u.withUnsafeBufferPointer({ $0.baseAddress }) == base, let t = source, t.width == src.width, t.height == src.height { return false }
         let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: src.width, height: src.height,
                                                          mipmapped: true)
         d.usage = .shaderRead
@@ -114,7 +120,7 @@ final class BokehTexture {
         t.replace(region: MTLRegionMake2D(0, 0, src.width, src.height), mipmapLevel: 0, withBytes: rgba,
                   bytesPerRow: src.width * 8)
         source = t
-        uploaded = base
+        uploaded = src.pixels
         key = ""
         return true
     }
@@ -195,5 +201,8 @@ final class BokehTexture {
         commands.commit()
         commands.waitUntilCompleted()
         key = newKey
+        var objects: [AnyObject] = l.brush.compactMap { $0 }
+        if let d = p.depthMap { objects.append(d) }
+        keyObjects = objects
     }
 }

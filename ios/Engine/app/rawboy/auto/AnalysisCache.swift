@@ -22,6 +22,8 @@ public struct AnalysisSnapshot: @unchecked Sendable {
     /** nil: no skin detected (or the segmenter isn't available); [skinDone] is then still true. */
     public var skin: SkinMask?
     public var skinDone: Bool
+    /** The as-shot Portrait blur focus (DevelopParams.depthFocus, from the DNG's depth map); the default without one. */
+    public var depthFocus: Float = DevelopParams().depthFocus
 }
 
 /**
@@ -34,8 +36,9 @@ public final class AnalysisCache: @unchecked Sendable {
     /**
      * 3: JPEG/HEIC bloom copies cap their light at kDisplayScatterWhite (image_ops.cpp).
      * 4: Vision skin masks snap to colour edges (3-channel guided filter, Filters.guidedFilterColor).
+     * 5: snapshots keep the as-shot depthFocus (a restored analysis used the default, not the depth map's focus).
      */
-    public static let version = 4
+    public static let version = 5
     /** About 300 photos (each is 2-5 MB). */
     public static let maxBytes = 1_000_000_000
 
@@ -173,6 +176,7 @@ public final class AnalysisCache: @unchecked Sendable {
         let noiseLuma: Float, noiseChroma: Float
         let skin: Skin?
         let skinDone: Bool
+        let depthFocus: Float?
 
         init(key: String, _ s: AnalysisSnapshot) {
             self.key = key
@@ -190,6 +194,7 @@ public final class AnalysisCache: @unchecked Sendable {
                      faces: $0.faces)
             }
             skinDone = s.skinDone
+            depthFocus = s.depthFocus
         }
 
         var snapshot: AnalysisSnapshot? {
@@ -207,7 +212,8 @@ public final class AnalysisCache: @unchecked Sendable {
             }
             return AnalysisSnapshot(base: b, halo: h, tail: t, lens: l, iso: iso, focalLength: focalLength, temperature: temperature,
                                     tint: tint, displaySource: displaySource, clipLevel: clipLevel, cameraMetered: cameraMetered,
-                                    noise: NoiseLevel(luma: noiseLuma, chroma: noiseChroma), skin: mask, skinDone: skinDone)
+                                    noise: NoiseLevel(luma: noiseLuma, chroma: noiseChroma), skin: mask, skinDone: skinDone,
+                                    depthFocus: depthFocus ?? DevelopParams().depthFocus)
         }
     }
 }

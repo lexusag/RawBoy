@@ -30,7 +30,8 @@ public enum PhotoLibraryOutput {
             if addOnly == .notDetermined { addOnly = await PHPhotoLibrary.requestAuthorization(for: .addOnly) }
             guard addOnly == .authorized else { throw Failure(message: "RawBoy may not add photos (Settings › Privacy › Photos)") }
         }
-        let album = fullAccess ? try await albumNamed(naming.folder) : nil
+        // The album is a nicety: a failure to make it doesn't cost the photo, which still lands in the library.
+        let album = fullAccess ? await albumNamed(naming.folder) : nil
         var createdId: String?
         try await PHPhotoLibrary.shared().performChanges {
             let options = PHAssetResourceCreationOptions()
@@ -97,16 +98,42 @@ public enum PhotoLibraryOutput {
         }
     }
 
-    /** The album called [name], created on first use. */
-    private static func albumNamed(_ name: String) async throws -> PHAssetCollection? {
+    /** The album called [name], created on first use; nil when it can't be made. */
+    private static func albumNamed(_ name: String) async -> PHAssetCollection? {
         if let found = find(name) { return found }
-        var id: String?
-        try await PHPhotoLibrary.shared().performChanges {
-            id = PHAssetCollectionChangeRequest.creationRequestForAssetCollection(withTitle: name)
-                .placeholderForCreatedAssetCollection.localIdentifier
-        }
-        guard let id else { return nil }
+        guard let id = await albums.create(name) else { return nil }
         return PHAssetCollection.fetchAssetCollections(withLocalIdentifiers: [id], options: nil).firstObject
+    }
+
+    private static let albums = AlbumMaker()
+
+    /**
+     * Makes albums one at a time: two first saves at once both found no "RawBoy" album and each created one. A save
+     * arriving while the album is being made waits for that one (by local identifier).
+     */
+    private actor AlbumMaker {
+        private var pending: [String: Task<String?, Never>] = [:]
+
+        func create(_ name: String) async -> String? {
+            if let task = pending[name] { return await task.value }
+            let task = Task<String?, Never> {
+                if let found = PhotoLibraryOutput.find(name) { return found.localIdentifier }
+                var id: String?
+                do {
+                    try await PHPhotoLibrary.shared().performChanges {
+                        id = PHAssetCollectionChangeRequest.creationRequestForAssetCollection(withTitle: name)
+                            .placeholderForCreatedAssetCollection.localIdentifier
+                    }
+                } catch {
+                    return nil
+                }
+                return id
+            }
+            pending[name] = task
+            let id = await task.value
+            pending[name] = nil
+            return id
+        }
     }
 
     private static func find(_ name: String) -> PHAssetCollection? {

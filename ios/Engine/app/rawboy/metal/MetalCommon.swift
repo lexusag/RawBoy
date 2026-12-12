@@ -543,6 +543,14 @@ final class DevelopTextures {
     private var brushSlotRaster = [BrushRaster?](repeating: nil, count: 4)
     private var brushSlotVersion = [Int](repeating: 0, count: 4)
 
+    /**
+     * The last command buffer drawn with these textures (the preview sets it after each commit). A brush upload waits
+     * for it first: the atlas is refilled in place while painting (a new atlas per dab would copy it each time), and
+     * replacing bytes a frame in flight still reads drew a mixed frame. Painting draws one frame per step, so the wait
+     * is usually over already.
+     */
+    var inFlight: MTLCommandBuffer?
+
     init() {
         let empty = { (f: MTLPixelFormat) in MetalContext.shared.makeTexture(f, 1, 1)! }
         let d = MTLTextureDescriptor()
@@ -654,8 +662,10 @@ final class DevelopTextures {
             return tex
         }
         uploaded = image.pixels
+        // A new texture, not [tex] refilled: a frame still in flight samples the old one, and replacing its bytes
+        // under it drew one frame mixing two photos (or before/after a heal). Uploads are rare (photo change, heal).
         return image.pixels.withUnsafeBufferPointer {
-            Self.halfRgbTexture(image.width, image.height, $0.baseAddress!, reuse: tex)
+            Self.halfRgbTexture(image.width, image.height, $0.baseAddress!)
         }
     }
 
@@ -745,6 +755,8 @@ final class DevelopTextures {
             let slotW = brushSlotW
             let slotH = brushSlotH
             brushSlotVersion[i] = r.upload(brushSlotVersion[i], fresh: brushSlotRaster[i] !== r) { pixels, rect in
+                self.inFlight?.waitUntilCompleted()
+                self.inFlight = nil
                 let src = pixels.advanced(by: (rect.y * r.width + rect.x) * 2)
                 tex.replace(region: MTLRegionMake2D((i % 2) * slotW + rect.x, (i / 2) * slotH + rect.y,
                                                     rect.width, rect.height),

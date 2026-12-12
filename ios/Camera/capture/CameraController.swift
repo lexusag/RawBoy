@@ -409,6 +409,7 @@ final class CameraController: NSObject, @unchecked Sendable {
     private var frameCallback: ((CVPixelBuffer, CMTime) -> Void)?
     private var audioCallback: ((CMSampleBuffer) -> Void)?
     private var qrCallback: ((String) -> Void)?
+    private var lensSmudgeCallback: ((String, LensSmudgeReading) -> Void)?
     private var interruptedCallback: ((AVCaptureSession.InterruptionReason?) -> Void)?
     private var interruptionEndedCallback: (() -> Void)?
     private var runtimeErrorCallback: ((AVError?) -> Void)?
@@ -431,6 +432,12 @@ final class CameraController: NSObject, @unchecked Sendable {
         set { callbackLock.withLock { qrCallback = newValue } }
     }
 
+    /** The lens smudge detection's latest result for the device with this unique ID (camera queue), every `smudgePollSeconds`. */
+    var onLensSmudge: ((String, LensSmudgeReading) -> Void)? {
+        get { callbackLock.withLock { lensSmudgeCallback } }
+        set { callbackLock.withLock { lensSmudgeCallback = newValue } }
+    }
+
     /** The session stopped on its own (a call, Siri, another app using the camera, heat): the picture is frozen until it ends. */
     var onInterrupted: ((AVCaptureSession.InterruptionReason?) -> Void)? {
         get { callbackLock.withLock { interruptedCallback } }
@@ -447,6 +454,16 @@ final class CameraController: NSObject, @unchecked Sendable {
     }
     /** Guarded by queue. */
     private var scanQr = false
+    /** The model wants lens smudge detection (setting on, not hot, photo mode); guarded by queue. */
+    private var smudgeWanted = false
+    /** Reads the detection's status while it runs; guarded by queue. */
+    private var smudgeTimer: DispatchSourceTimer?
+    /**
+     * The camera's detection runs once per 10 s; the status is read every 15 s, so each reading is a fresh run. The
+     * detection costs power, which is why it is only on while the warning can show (`setLensSmudgeDetection`).
+     */
+    private static let smudgeDetectionSeconds = 10.0
+    private static let smudgePollSeconds = 15.0
 
     /** The camera's latest frame metadata. */
     var frames: FrameState { stateLock.withLock { state } }
@@ -813,6 +830,7 @@ final class CameraController: NSObject, @unchecked Sendable {
             applyExposureLock(device)
             applyVideoBias()
 
+            applyLensSmudgeDetection(device)
             rawType = nil
             rawSize = CGSize(width: 1080, height: 1920)
             current = lens
@@ -878,6 +896,7 @@ final class CameraController: NSObject, @unchecked Sendable {
         if #available(iOS 18.0, *) {
             shutterSoundRequired = !photoOutput.isShutterSoundSuppressionSupported
         }
+        applyLensSmudgeDetection(device)
         current = lens
         logNextFrame = true
         Self.log.notice("camera \(lens.label, privacy: .public) (\(device.localizedName, privacy: .public)): \(self.rawType == nil ? "JPEG" : used.rawValue, privacy: .public), raw \(Int(self.rawSize.width))x\(Int(self.rawSize.height))")
@@ -939,6 +958,58 @@ final class CameraController: NSObject, @unchecked Sendable {
     }
 
     /**
+     * Lens smudge detection (iOS 26) for the "wipe the lens" warning: on while [on], in photo mode, where the lens'
+     * active format supports it. Turning it on or off reconfigures the capture pipeline, so a running session gets it
+     * inside its own begin/commit; `configure` applies it for each new lens or format.
+     */
+    func setLensSmudgeDetection(_ on: Bool) {
+        queue.async {
+            guard self.smudgeWanted != on else { return }
+            self.smudgeWanted = on
+            guard self.configured, let device = self.input?.device else { return }
+            self.session.beginConfiguration()
+            self.applyLensSmudgeDetection(device)
+            self.session.commitConfiguration()
+        }
+    }
+
+    /** On the camera queue, inside a configuration, with [device]'s final format set. */
+    private func applyLensSmudgeDetection(_ device: AVCaptureDevice) {
+        smudgeTimer?.cancel()
+        smudgeTimer = nil
+        guard #available(iOS 26.0, *) else { return }
+        // The setter raises for a format without support; a format change had already put the device's flag back to off.
+        let on = smudgeWanted && !videoFormat && device.activeFormat.isCameraLensSmudgeDetectionSupported
+        if on != device.isCameraLensSmudgeDetectionEnabled {
+            do {
+                try device.lockForConfiguration()
+                device.setCameraLensSmudgeDetectionEnabled(on, detectionInterval: CMTime(seconds: Self.smudgeDetectionSeconds, preferredTimescale: 1))
+                device.unlockForConfiguration()
+            } catch {
+                Self.log.error("lens smudge detection: \(error.localizedDescription, privacy: .public)")
+                return
+            }
+        }
+        guard on else { return }
+        let id = device.uniqueID
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now() + Self.smudgePollSeconds, repeating: Self.smudgePollSeconds, leeway: .seconds(2))
+        timer.setEventHandler { [weak self, weak device] in
+            guard let self, let device else { return }
+            let reading: LensSmudgeReading
+            switch device.cameraLensSmudgeDetectionStatus {
+            case .smudged: reading = .smudged
+            case .smudgeNotDetected: reading = .clean
+            default: reading = .unknown
+            }
+            Self.log.notice("lens smudge: \(String(describing: reading), privacy: .public)")
+            self.onLensSmudge?(id, reading)
+        }
+        smudgeTimer = timer
+        timer.resume()
+    }
+
+    /**
      * Faces (in photo mode: they steer the live and the shot's exposure; video mode uses neither, so the face detector
      * stays off there) and QR codes (scanQr), as far as the current camera offers them.
      */
@@ -987,6 +1058,8 @@ final class CameraController: NSObject, @unchecked Sendable {
     func stop() {
         queue.async {
             self.wantRunning = false
+            self.smudgeTimer?.cancel()
+            self.smudgeTimer = nil
             self.exposureLocked = false
             self.whiteBalanceLocked = false
             if self.session.isRunning { self.session.stopRunning() }
@@ -1101,8 +1174,10 @@ final class CameraController: NSObject, @unchecked Sendable {
         guard let device = input?.device else { return }
         let fps = max(1, videoFps)
         let target = CMTime(value: 1, timescale: CMTimeScale(fps))
+        // A hair of tolerance for float noise only: a range topping out at 29.97 must not "fit" 30 fps (pinning a
+        // frame duration outside the format's range raises an exception).
         let fits = device.activeFormat.videoSupportedFrameRateRanges.contains {
-            $0.minFrameRate <= Double(fps) + 0.1 && Double(fps) <= $0.maxFrameRate + 0.1
+            $0.minFrameRate <= Double(fps) + 0.01 && Double(fps) <= $0.maxFrameRate + 0.01
         }
         do {
             try device.lockForConfiguration()
@@ -1137,8 +1212,9 @@ final class CameraController: NSObject, @unchecked Sendable {
                 default: break
                 }
             }
+            // As applyFrameRate: 29.97 fps formats don't count for 30.
             let supportsFps = fmt.videoSupportedFrameRateRanges.contains {
-                $0.minFrameRate <= fps + 0.1 && fps <= $0.maxFrameRate + 0.1
+                $0.minFrameRate <= fps + 0.01 && fps <= $0.maxFrameRate + 0.01
             }
             let supportsStab = fmt.isVideoStabilizationModeSupported(.standard)
                 || fmt.isVideoStabilizationModeSupported(.auto)
@@ -1246,7 +1322,9 @@ final class CameraController: NSObject, @unchecked Sendable {
                 if device.isFocusModeSupported(mode) { device.focusMode = mode }
                 if device.isExposurePointOfInterestSupported, device.isExposureModeSupported(.continuousAutoExposure), !self.exposureLocked {
                     device.exposurePointOfInterest = meter ? point : CGPoint(x: 0.5, y: 0.5)
-                    device.exposureMode = .continuousAutoExposure
+                    // A manual still (Exposure off 0) is being captured: its custom exposure must hold until the frame
+                    // is taken (tracking calls this ~15 times a second). endManualExposure brings AE back afterwards.
+                    if self.manual == nil { device.exposureMode = .continuousAutoExposure }
                 }
                 device.unlockForConfiguration()
                 self.stateLock.withLock { self.state.focusBox = box }

@@ -24,9 +24,15 @@ final class ThermalMonitor {
     private var thermal = ThermalLevel.nominal
     private var pressure = ThermalLevel.nominal
     private var lastActions = ThermalActions()
+    /**
+     * Between `start()` and `stop()`. A KVO reading queued onto the main actor just before `stop()` arrives after it:
+     * without this, its `update()` would start the ticker again and report levels nobody is watching.
+     */
+    private var running = false
 
     func start() {
         guard thermalObserver == nil else { return }
+        running = true
         thermalObserver = NotificationCenter.default.addObserver(
             forName: ProcessInfo.thermalStateDidChangeNotification, object: nil, queue: .main
         ) { [weak self] _ in
@@ -43,6 +49,7 @@ final class ThermalMonitor {
      * so the owner still hears about the change if the phone has cooled down meanwhile.
      */
     func stop() {
+        running = false
         if let thermalObserver { NotificationCenter.default.removeObserver(thermalObserver) }
         thermalObserver = nil
         pressureObservation = nil
@@ -60,7 +67,11 @@ final class ThermalMonitor {
         device = newDevice
         pressureObservation = newDevice?.observe(\.systemPressureState, options: [.initial, .new]) { [weak self] d, _ in
             let level = Self.level(of: d.systemPressureState.level)
-            Task { @MainActor [weak self] in self?.feed(pressure: level) }
+            Task { @MainActor [weak self] in
+                // Queued before a stop: dropped, so the reading `stop()` reset doesn't come back stale.
+                guard let self, self.running else { return }
+                self.feed(pressure: level)
+            }
         }
         if newDevice == nil { feed(pressure: .nominal) }
     }
@@ -95,6 +106,8 @@ final class ThermalMonitor {
 
     /** Re-evaluates now, e.g. after `recording` changed. */
     func update() {
+        // Stopped: readings still arriving (KVO hops, the debug fake level) are kept for the next start, not acted on.
+        guard running else { return }
         var thermal = self.thermal
         #if DEBUG
         if let fakeLevel { thermal = max(thermal, fakeLevel) }

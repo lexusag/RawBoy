@@ -1,4 +1,5 @@
 import AVFoundation
+import Combine
 import CoreImage
 import CoreMotion
 import Foundation
@@ -133,8 +134,13 @@ final class CameraViewModel: ObservableObject {
         set { notices.message = newValue }
     }
 
-    /** A yellow notice that stays while `about`'s state lasts (cleared by `clearNotice`) or until tapped away. */
+    /**
+     * A yellow notice that stays while `about`'s state lasts (cleared by `clearNotice`) or until tapped away. It never
+     * replaces a red notice about the same state: that one is worse news and stays until dismissed (or until its owner
+     * clears it when the state is over).
+     */
     func warn(_ text: String, about state: NoticeState) {
+        if notices.contains(where: { $0.key == state.rawValue && $0.level == .critical }) { return }
         notices.post(Notice(text, level: .warning, icon: state.icon, key: state.rawValue))
     }
 
@@ -145,6 +151,22 @@ final class CameraViewModel: ObservableObject {
 
     /** `state` is over: its notice goes. */
     func clearNotice(_ state: NoticeState) { notices.clear(key: state.rawValue) }
+
+    /**
+     * A recording could not start because of [limit] (heat, space, battery): red, with the limit's icon, under a key of
+     * its own per limit, so the limit's warnings don't replace it and it goes when a recording does start (or, for heat,
+     * when the phone cools down).
+     */
+    private func failRecordingStart(_ text: String, because limit: NoticeState) {
+        notices.post(Notice(text, level: .critical, icon: limit.icon, key: Self.refusalKey(limit)))
+    }
+
+    private static func refusalKey(_ limit: NoticeState) -> String { NoticeState.recordRefused.rawValue + "." + limit.rawValue }
+
+    /** A recording started after all: the refusals before it no longer hold. */
+    private func clearRecordingRefusals() {
+        for limit in [NoticeState.thermal, .storage, .battery] { notices.clear(key: Self.refusalKey(limit)) }
+    }
     /** The lens without RAW whose "lower quality" note was shown last (Settings › Cameras without RAW). */
     private var notedJpegLens: String?
     /** Press and hold: show the auto develop without the look. */
@@ -256,6 +278,8 @@ final class CameraViewModel: ObservableObject {
     /** The QR code in the viewfinder (settings.scanQr), or nil. */
     @Published private(set) var qrCode: QrPayload?
     private var qrTracker = QrTracker()
+    /** When the "the lens looks smudged" warning shows and goes (iOS 26's smudge detection, see CameraController). */
+    private var lensSmudge = LensSmudgePolicy()
 
     private var info: CameraController.Info?
     private var startTask: Task<Void, Never>?
@@ -275,6 +299,8 @@ final class CameraViewModel: ObservableObject {
     private static let gallerySuspendDelayNs: UInt64 = 20_000_000_000
     private var recorder: VideoRecorder?
     private var recordingTask: Task<Void, Never>?
+    /** Recordings stopped whose file is still being finished (`VideoRecorder.stop`): a new one waits for them. */
+    private var finishingRecordings = 0
     private var audioGranted = false
     /** The microphone is in the capture session (video mode with access). */
     private var microphoneIn = false
@@ -344,7 +370,7 @@ final class CameraViewModel: ObservableObject {
             return try await self.developShot(shot)
         }
         saver.onFinished = { [weak self] in self?.pending -= 1 }
-        saver.onThumbnail = { [weak self] in self?.lastShot = $0 }
+        saver.onThumbnail = { [weak self] in self?.setLastShotFromSave($0) }
         saver.onMessage = { [weak self] in self?.message = $0 }
         saver.onFailure = { [weak self] text in self?.fail(text) }
         saver.onUnsavedFailure = { [weak self] text in
@@ -382,6 +408,9 @@ final class CameraViewModel: ObservableObject {
         controller.onQr = { [weak self] text in
             Task { @MainActor in self?.qrSeen(text) }
         }
+        controller.onLensSmudge = { [weak self] lens, reading in
+            Task { @MainActor in self?.lensSmudgeSeen(lens, reading) }
+        }
         controller.onInterrupted = { [weak self] reason in
             Task { @MainActor in self?.sessionInterrupted(reason) }
         }
@@ -393,6 +422,7 @@ final class CameraViewModel: ObservableObject {
         }
         controller.setScanQr(settings.scanQr)
         controller.setInstantCapture(settings.instantCapture)
+        updateLensSmudge()
         Task { [weak self] in
             guard let self, self.lastShot == nil else { return }
             if let thumb = await self.gallery.loadStartupThumbnail() {
@@ -404,14 +434,71 @@ final class CameraViewModel: ObservableObject {
     /** The status line's Retry: saves again the files Photos refused. */
     func retryUnsaved() { saver.retryUnsaved() }
 
-    /** Refreshes the shutter thumbnail after the user closes the internal gallery (e.g. after deleting the latest shot). */
+    /** When a save last set `lastShot` (seconds since 1970, as the gallery's dates), 0 = never in this run. */
+    private var lastShotSavedAt: Double = 0
+    /** Waits for the gallery's next list before syncing the thumbnail (see syncLastShotFromGallery). */
+    private var gallerySyncTask: Task<Void, Never>?
+    /** How long syncLastShotFromGallery waits for a scan still running before it trusts the list it has. */
+    private static let gallerySyncWaitNs: UInt64 = 3_000_000_000
+
+    /** A save made a thumbnail: it is the newest shot, whatever list the gallery holds. */
+    private func setLastShotFromSave(_ image: UIImage) {
+        lastShot = image
+        lastShotSavedAt = Date().timeIntervalSince1970
+        gallerySyncTask?.cancel()
+        gallerySyncTask = nil
+    }
+
+    /**
+     * Refreshes the shutter thumbnail after the user closes the internal gallery (e.g. after deleting the latest shot).
+     * The gallery's list can be older than the last save (a scan still running when it closed, or a save while it was
+     * hidden): a newest item older than that save is only trusted once the next list arrives, or none did for a moment
+     * (then the shot was deleted). A save meanwhile wins.
+     */
     func syncLastShotFromGallery() {
-        guard let newest = gallery.items.first else {
+        gallerySyncTask?.cancel()
+        gallerySyncTask = nil
+        let savedAt = lastShotSavedAt
+        // A couple of seconds of slack: Photos dates the file a moment after the thumbnail was made.
+        if let newest = gallery.items.first, newest.dateAddedSeconds + 2 >= savedAt {
+            applyGalleryThumbnail(newest, savedAt: savedAt)
+            return
+        }
+        if gallery.items.isEmpty && savedAt == 0 {
             lastShot = nil
             return
         }
-        gallery.requestThumbnail(for: newest, targetSize: CGSize(width: 160, height: 160)) { [weak self] img in
-            if let img { self?.lastShot = img }
+        gallerySyncTask = Task { [weak self] in
+            guard let gallery = self?.gallery else { return }
+            let wait = Self.gallerySyncWaitNs
+            let fresh: [GalleryItemGroup]? = await withTaskGroup(of: [GalleryItemGroup]?.self) { group in
+                group.addTask { @MainActor in
+                    for await items in gallery.$items.dropFirst().values { return items }
+                    return nil
+                }
+                group.addTask {
+                    try? await Task.sleep(nanoseconds: wait)
+                    return nil
+                }
+                let first = await group.next() ?? nil
+                group.cancelAll()
+                return first
+            }
+            guard let self, !Task.isCancelled, self.lastShotSavedAt == savedAt else { return }
+            self.gallerySyncTask = nil
+            guard let newest = (fresh ?? self.gallery.items).first else {
+                self.lastShot = nil
+                return
+            }
+            self.applyGalleryThumbnail(newest, savedAt: savedAt)
+        }
+    }
+
+    private func applyGalleryThumbnail(_ item: GalleryItemGroup, savedAt: Double) {
+        gallery.requestThumbnail(for: item, targetSize: CGSize(width: 160, height: 160)) { [weak self] img in
+            // A save after the sync asked for this thumbnail is newer: keep it.
+            guard let self, let img, self.lastShotSavedAt == savedAt else { return }
+            self.lastShot = img
         }
     }
 
@@ -428,7 +515,7 @@ final class CameraViewModel: ObservableObject {
         // Location access taken away in the Settings app: geotagging can't work, so it shows as off.
         if settings.geotag && !location.authorized && !location.undetermined {
             change { $0.geotag = false }
-            message = tr("Geotagging turned off: no location access")
+            warn(tr("Geotagging turned off: no location access"), about: .location)
         }
         updateLocation()
         sessionRestarts = 0
@@ -475,11 +562,14 @@ final class CameraViewModel: ObservableObject {
         hasOpenedCamera = false
         if interrupted { interrupted = false }
         controller.stop()
+        // Back in front the scene may be another: the slider's AE LOCK locks again once AE has settled.
+        aeLock.release()
         setWhiteBalanceLock(false)
         focusPoint = nil
         stopTracking()
         endDrag()
         clearQr()
+        resetLensSmudge()
         if status == .ready { status = .opening }
     }
 
@@ -514,6 +604,7 @@ final class CameraViewModel: ObservableObject {
      */
     private func thermalChanged(_ actions: ThermalActions, _ events: [ThermalEvent]) {
         thermalHot = actions.indicator
+        updateLensSmudge()
         thermalCritical = actions.pauseDevelop
         renderer.thermalLimited = actions.previewFps24
         saver.setThermalHold(actions.pauseDevelop)
@@ -526,8 +617,20 @@ final class CameraViewModel: ObservableObject {
             case .raised(.serious): warn(tr("The phone is getting hot: the viewfinder is simplified"), about: .thermal)
             case .raised(.critical): fail(tr("The phone is very hot: photos are not developed until it cools down"), about: .thermal)
             case .raised(.shutdown): fail(tr("The phone is too hot: the camera is about to stop"), about: .thermal)
-            case .cooled(.nominal), .cooled(.fair):
+            case .cooled(.serious):
+                // Down from critical (or worse): photos are developed again, so the red card goes; still warm enough
+                // for the simpler viewfinder, which the warning says.
                 clearNotice(.thermal)
+                notices.clear(key: Self.refusalKey(.thermal))
+                warn(tr("The phone is getting hot: the viewfinder is simplified"), about: .thermal)
+            case .cooled(.critical):
+                // Down from "about to stop": still too hot to develop.
+                notices.clear(key: Self.refusalKey(.thermal))
+                fail(tr("The phone is very hot: photos are not developed until it cools down"), about: .thermal)
+            case .cooled(.nominal), .cooled(.fair):
+                // A "Recording stopped" card has a key of its own and stays until dismissed.
+                clearNotice(.thermal)
+                notices.clear(key: Self.refusalKey(.thermal))
                 message = tr("The phone has cooled down")
             case .stopRecording(let shutdown):
                 if recorder != nil {
@@ -543,7 +646,11 @@ final class CameraViewModel: ObservableObject {
     private func sessionResumed() {
         guard interrupted else { return }
         interrupted = false
-        if active, hasOpenedCamera, status == .opening { status = .ready }
+        if active, hasOpenedCamera, status == .opening {
+            status = .ready
+            // A slider moved during the interruption (not ready then) locks once AE has settled, as after a start.
+            aeLock.cameraStarted(settings.exposureEv, now: ProcessInfo.processInfo.systemUptime)
+        }
     }
 
     /** The session failed at run time. A media services reset was already restarted by the controller. */
@@ -567,6 +674,9 @@ final class CameraViewModel: ObservableObject {
             startTask?.cancel()
             startTask = nil
             hasOpenedCamera = false
+            // The restarted session meters afresh: the slider's AE LOCK waits for it (aeLock.cameraStarted).
+            aeLock.release()
+            syncLocks()
             startIfReady()
             return
         }
@@ -1044,6 +1154,9 @@ final class CameraViewModel: ObservableObject {
     private func switchTo(_ lens: CameraController.Info) {
         info = lens
         switchingLens = true
+        // A new lens or format meters afresh: the old exposure lock (and its held EV, metered on another lens or scene)
+        // goes, and a slider off 0 locks again once AE has settled (aeLock.cameraStarted).
+        aeLock.release()
         setWhiteBalanceLock(false)  // a new lens or format must converge AWB fresh
         focusPoint = nil  // the restart ends any focus lock
         stopTracking()
@@ -1053,6 +1166,7 @@ final class CameraViewModel: ObservableObject {
         live = nil
         videoBase = nil
         clearQr()
+        resetLensSmudge()
         startTask?.cancel()
         startTask = nil
         // The restart takes the input (and in video mode the photo output) out of the session: a shot still being
@@ -1108,7 +1222,8 @@ final class CameraViewModel: ObservableObject {
             return
         }
 
-        guard !analysing else { return }
+        // While a lens switch reconfigures the session the copies are still the old lens's: they must not fill `live`.
+        guard !analysing, !switchingLens else { return }
         // Photo mode: the frame's scale follows the lens's calibration.
         let scale = settings.previewScale
         if var f = renderer.frame, f.scale != scale {
@@ -1124,6 +1239,7 @@ final class CameraViewModel: ObservableObject {
         let photoTau = Self.photoWhiteTau
         let nowUptime = ProcessInfo.processInfo.systemUptime
         whiteEasedAt = nowUptime
+        let generation = frameGeneration
         Task.detached(priority: .userInitiated) { [weak self] in
             var defaults = DevelopParams()
             if let xy = state.whiteXY {
@@ -1148,6 +1264,9 @@ final class CameraViewModel: ObservableObject {
                 self.analysing = false
                 // Photo mode ended while analysis was in flight: ignore stale result.
                 guard !self.videoMode else { return }
+                // A lens switch started or finished meanwhile: this was the old lens's frame. Filling `live` with it
+                // would calibrate the new lens's first shot against another camera's picture (previewScale, up to x16).
+                guard !self.switchingLens, self.frameGeneration == generation else { return }
                 // A new metering area (a tap, a release, a tracked subject hiding) can move the exposure by a stop at
                 // once; the viewfinder eases there over a few updates instead of snapping. A manual exposure's EV isn't
                 // eased (see easedExposure). While the exposure is locked, hold it without re-metering.
@@ -1626,6 +1745,7 @@ final class CameraViewModel: ObservableObject {
             guard let self else { return }
             if granted {
                 change { $0.geotag = true }
+                clearNotice(.location)
             } else {
                 warn(tr("No location access: allow it for RawBoy Camera in the Settings app"), about: .location)
             }
@@ -1667,8 +1787,10 @@ final class CameraViewModel: ObservableObject {
         gallerySuspendTask?.cancel()
         gallerySuspendTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: Self.gallerySuspendDelayNs)
-            // Not while the camera is still opening, a lens is switching or a video is recording: look again a few times.
-            for _ in 0..<10 {
+            // Not while the camera is still opening, a lens is switching or a video is recording: look again every second
+            // until it stops (or the gallery closes): giving up after a few tries left the camera running under the
+            // gallery for good when it wasn't ready in time.
+            while true {
                 guard let self, !Task.isCancelled, self.galleryOpen, self.active, !self.suspendedForGallery else { return }
                 if self.recorder == nil, self.status == .ready, !self.switchingLens {
                     // A shot still being captured needs the session (waitForCaptures: 2 s at most).
@@ -1693,7 +1815,8 @@ final class CameraViewModel: ObservableObject {
         pendingSwitchZoom = nil
         controller.stop()
         // The session's own locks are gone with it; the sliders' AE LOCK locks again once the camera is back
-        // (aeLock.cameraStarted).
+        // (aeLock.cameraStarted). The held exposure goes too: it was metered before the gallery, maybe on another scene.
+        aeLock.release()
         setWhiteBalanceLock(false)
         focusPoint = nil
         stopTracking()
@@ -1734,6 +1857,11 @@ final class CameraViewModel: ObservableObject {
         if !on { clearQr() }
     }
 
+    func setLensSmudgeWarning(_ on: Bool) {
+        change { $0.lensSmudgeWarning = on }
+        updateLensSmudge()
+    }
+
     /** Resets all user-configurable settings to defaults while keeping learned camera calibration. */
     func resetSettings() {
         let prev = settings
@@ -1772,6 +1900,44 @@ final class CameraViewModel: ObservableObject {
         if prev.scanQr != next.scanQr {
             controller.setScanQr(next.scanQr)
             if !next.scanQr { clearQr() }
+        }
+        if prev.lensSmudgeWarning != next.lensSmudgeWarning { updateLensSmudge() }
+    }
+
+    // MARK: - Smudged lens
+
+    /** The warning can show: the setting is on and neither heat (serious or worse) nor video mode stops the check. */
+    private var lensSmudgeEnabled: Bool { settings.lensSmudgeWarning && !thermalHot && !videoMode && recorder == nil }
+
+    /**
+     * The check runs (the camera's detection costs power) only while the warning can show; anything that stops it
+     * (setting off, heat, video) also takes the warning away.
+     */
+    private func updateLensSmudge() {
+        // Video mode is left to the controller: its restart for the mode switch turns the detection off anyway, and a
+        // separate reconfiguration of the running photo session just before it would be wasted.
+        controller.setLensSmudgeDetection(settings.lensSmudgeWarning && !thermalHot)
+        if !lensSmudgeEnabled { resetLensSmudge() }
+    }
+
+    /** The lens changed, the camera restarted or the check stopped: the warning goes and the readings start again. */
+    private func resetLensSmudge() {
+        lensSmudgeAction(lensSmudge.reset(now: ProcessInfo.processInfo.systemUptime))
+    }
+
+    /** A reading of [lensId]'s smudge detection (readings of a lens we already left are dropped). */
+    private func lensSmudgeSeen(_ lensId: String, _ reading: LensSmudgeReading) {
+        guard active, lensId == info?.deviceId else { return }
+        // Not ready (interrupted, restarting): no news, but a warning that has been up long enough still goes.
+        lensSmudgeAction(lensSmudge.update(status == .ready ? reading : .unknown, lens: lensId,
+                                           now: ProcessInfo.processInfo.systemUptime, enabled: lensSmudgeEnabled))
+    }
+
+    private func lensSmudgeAction(_ action: LensSmudgeAction) {
+        switch action {
+        case .none: break
+        case .show: warn(tr("The lens looks smudged: wipe it"), about: .lensSmudge)
+        case .hide: clearNotice(.lensSmudge)
         }
     }
 
@@ -1986,8 +2152,14 @@ final class CameraViewModel: ObservableObject {
 
     private func startRecording() {
         guard status == .ready, !switchingLens, recorder == nil else { return }
+        // The last recording's file is still being finished: a new writer started now would compete with it for the
+        // disk and the encoder (and, before names were unique, took over its very file). It takes a moment.
+        if finishingRecordings > 0 {
+            message = tr("Still finishing the last video, wait a moment")
+            return
+        }
         if thermal.policy.actions.blocksRecording {
-            warn(tr("The phone is too hot to record"), about: .thermal)
+            failRecordingStart(tr("The phone is too hot to record"), because: .thermal)
             return
         }
         // The battery level is only read while a recording runs (monitoring is switched off again when it ends).
@@ -1996,16 +2168,17 @@ final class CameraViewModel: ObservableObject {
                                               charging: Self.isCharging) {
             UIDevice.current.isBatteryMonitoringEnabled = false
             if limit == .storage {
-                warn(tr("Not enough free space to record"), about: .storage)
+                failRecordingStart(tr("Not enough free space to record"), because: .storage)
             } else {
-                warn(tr("The battery is too low to record"), about: .battery)
+                failRecordingStart(tr("The battery is too low to record"), because: .battery)
             }
             return
         }
         let s = settings
         // As photos do: how the phone is held, so a phone held sideways records a landscape file.
         let degrees = currentDeviceDegrees()
-        let name = "VID_" + Self.timestamp() + "-" + Edition.jpegSuffix
+        // Unique as the photos' names are: timestamps are to the second, and the writer deletes a file of its name.
+        let name = UnsavedStore.uniqueName("VID_" + Self.timestamp() + "-" + Edition.jpegSuffix)
         let audio = microphoneIn ? controller.audioSettings() : nil
         let fps = controller.activeVideoFps
         do {
@@ -2014,6 +2187,7 @@ final class CameraViewModel: ObservableObject {
                                       degrees: degrees, preferTenBit: true, audioSettings: audio)
             controller.onAudio = { [weak r] sample in r?.appendAudio(sample) }
             recorder = r
+            clearRecordingRefusals()
             thermal.recording = true
             thermal.update()
             renderer.videoSink = r.sink
@@ -2049,8 +2223,12 @@ final class CameraViewModel: ObservableObject {
                         switch guardRules.evaluate(freeBytes: free, battery: UIDevice.current.batteryLevel, charging: Self.isCharging) {
                         case .none: break
                         case .warn(let limit):
-                            self.message = limit == .storage ? tr("Storage is almost full: the recording will stop soon")
-                                : tr("The battery is low: the recording will stop soon")
+                            // A state that lasts: a warning until the recording ends (stopRecording clears it).
+                            if limit == .storage {
+                                self.warn(tr("Storage is almost full: the recording will stop soon"), about: .storage)
+                            } else {
+                                self.warn(tr("The battery is low: the recording will stop soon"), about: .battery)
+                            }
                         case .stop(let limit):
                             self.stopRecording(failure: limit == .storage ? tr("Recording stopped: not enough free space")
                                 : tr("Recording stopped: the battery is low"))
@@ -2088,6 +2266,7 @@ final class CameraViewModel: ObservableObject {
         updateIdleTimer()
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         pending += 1
+        finishingRecordings += 1
         var task = UIBackgroundTaskIdentifier.invalid
         // Ended once: when time runs out, or when the save is done, whichever comes first (ending it twice logs a warning).
         task = UIApplication.shared.beginBackgroundTask(withName: "RawBoy video") {
@@ -2099,7 +2278,9 @@ final class CameraViewModel: ObservableObject {
         Task {
             var saved = false
             var refused = false
-            if let url = await r.stop(gpuDropped: gpuDropped, meanGpuMs: meanGpuMs) {
+            let finished = await r.stop(gpuDropped: gpuDropped, meanGpuMs: meanGpuMs)
+            finishingRecordings -= 1
+            if let url = finished {
                 let videoName = url.lastPathComponent
                 let thumb = await Self.videoThumbnail(for: url)
                 // A file Photos refuses stays on the phone (Retry) instead of being deleted with the temporary folder.
@@ -2110,7 +2291,7 @@ final class CameraViewModel: ObservableObject {
                          action: NoticeAction(tr("Retry")) { [weak self] in self?.retryUnsaved() })
                 } else {
                     saved = true
-                    if let thumb { lastShot = thumb }
+                    if let thumb { setLastShotFromSave(thumb) }
                 }
             }
             pending -= 1
@@ -2120,14 +2301,23 @@ final class CameraViewModel: ObservableObject {
             }
             if saved {
                 if let failure {
-                    fail(tr("%s. Video saved to Photos › %s", failure, Edition.album), about: state)
+                    failRecordingStopped(tr("%s. Video saved to Photos › %s", failure, Edition.album), about: state)
                 } else {
                     message = tr("Video saved to Photos › %s", Edition.album)
                 }
             } else if !refused {
-                if let failure { fail(failure, about: state) } else { message = tr("Nothing was recorded") }
+                if let failure { failRecordingStopped(failure, about: state) } else { message = tr("Nothing was recorded") }
             }
         }
+    }
+
+    /**
+     * Why a recording stopped on its own: red, until dismissed, with `state`'s icon (heat) but under the key of its own
+     * (`recordingStopped`), so a heat warning can't replace it and cooling down can't take it away.
+     */
+    private func failRecordingStopped(_ text: String, about state: NoticeState?) {
+        notices.post(Notice(text, level: .critical, icon: state?.icon ?? NoticeState.recordingStopped.icon,
+                            key: NoticeState.recordingStopped.rawValue))
     }
 
     /** Extracts a 160 px first-frame thumbnail from a recorded video before it is moved into Photos. */
@@ -2174,7 +2364,8 @@ final class CameraViewModel: ObservableObject {
             }.value
         } catch {
             Self.log.error("tuning data: \(error.localizedDescription, privacy: .public)")
-            message = tr("Could not make the tuning data file")
+            // Shown under the Settings sheet: red, so it is still there (until dismissed) when the sheet closes.
+            fail(tr("Could not make the tuning data file"))
             return nil
         }
     }
@@ -2447,14 +2638,15 @@ final class CameraViewModel: ObservableObject {
                         ].joined(separator: "\n") + "\n")
                     }
 
-                    // The DNG with the developed preview embedded, in the folder Photos saves from. Without one (no preview, or
-                    // the embed failed) the original raw goes in as it was captured.
+                    // The DNG with the developed preview embedded, beside the folder Photos saves from (PhotoSaver moves it
+                    // in: written straight into `ready`, Retry could save and delete it before the shot's own save).
+                    // Without one (no preview, or the embed failed) the original raw goes in as it was captured.
                     var dngFile: URL?
                     if s.keepDng, let previewData {
                         let embedStart = Date()
                         do {
                             if let embedded = try DngPreview.embed(previewData, in: raw) {
-                                let target = UnsavedStore.readyURL(name: shot.name, ext: "dng")
+                                let target = UnsavedStore.developedURL(name: shot.name, ext: "dng")
                                 try embedded.write(to: target, options: .atomic)
                                 dngFile = target
                                 Self.log.notice("\(shot.name, privacy: .public): embedded DNG preview (\(previewData.count / 1024) KB) in \(Int(Date().timeIntervalSince(embedStart) * 1000)) ms")
@@ -2615,7 +2807,14 @@ final class CameraViewModel: ObservableObject {
  icon shows on the notice, and on the indicator where the state has one (the thermometer on the shutter's badge).
  */
 enum NoticeState: String {
-    case thermal, unsaved, interrupted, storage, battery, microphone, location
+    case thermal, unsaved, interrupted, storage, battery, microphone, location, lensSmudge
+    /**
+     * A recording stopped on its own: a key of its own, so that the heat (or space, battery) warnings and their end
+     * neither replace nor take away the red card, which stays until dismissed.
+     */
+    case recordingStopped
+    /** A recording refused at the start (heat, space, battery); see `failRecordingStart`. */
+    case recordRefused
 
     /** The state's SF Symbol. */
     var icon: String {
@@ -2627,6 +2826,9 @@ enum NoticeState: String {
         case .battery: return "battery.25percent"
         case .microphone: return "mic.slash.fill"
         case .location: return "location.slash.fill"
+        case .lensSmudge: return "sparkles"
+        case .recordingStopped: return "video.slash.fill"
+        case .recordRefused: return "video.slash.fill"
         }
     }
 }

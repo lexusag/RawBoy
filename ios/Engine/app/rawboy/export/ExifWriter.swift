@@ -62,16 +62,24 @@ enum ExifWriter {
         Entry(tag: tag, type: srational, count: 1, bytes: le32(UInt32(bitPattern: n)) + le32(UInt32(bitPattern: d)))
     }
 
-    /** A positive number as a rational with [den] as denominator (rounded), clamped to 32 bits. */
+    /**
+     * A positive number as a rational with [den] as denominator (rounded), clamped to 32 bits. Negative and NaN
+     * values (a damaged source's EXIF or GPS) give 0: UInt32 of them would trap.
+     */
     private static func rationalOf(_ x: Double, _ den: UInt32) -> (UInt32, UInt32) {
-        (UInt32(min(Double(UInt32.max), (x * Double(den)).rounded())), den)
+        let v = (x * Double(den)).rounded()
+        guard !v.isNaN else { return (0, den) }
+        return (UInt32(max(0, min(Double(UInt32.max), v))), den)
     }
 
     /** Exposure time as photographers write it: 1/250 exactly, longer times in tenths of a second. */
     private static func exposureRational(_ t: Double) -> (UInt32, UInt32) {
         if t < 1 {
             let inv = 1 / t
-            if abs(inv - inv.rounded()) < 0.01 * inv { return (1, UInt32(inv.rounded())) }
+            // Times under ~2.3e-10 s have no 1/n with n in 32 bits (UInt32 would trap): they take the plain rational.
+            if abs(inv - inv.rounded()) < 0.01 * inv, inv.rounded() <= Double(UInt32.max) {
+                return (1, UInt32(inv.rounded()))
+            }
             return rationalOf(t, 1_000_000)
         }
         return rationalOf(t, 10)
@@ -99,7 +107,8 @@ enum ExifWriter {
     }
 
     private static func dms(_ v: [Double]) -> [(UInt32, UInt32)] {
-        [rationalOf(v[0], 1), rationalOf(v[1], 1), rationalOf(v[2], 10000)]
+        guard v.count >= 3 else { return [(0, 1), (0, 1), (0, 10000)] }
+        return [rationalOf(v[0], 1), rationalOf(v[1], 1), rationalOf(v[2], 10000)]
     }
 
     private static func ifds(_ m: PhotoMetadata) -> (ifd0: [Entry], exif: [Entry], gps: [Entry]) {
@@ -114,7 +123,8 @@ enum ExifWriter {
         var exif: [Entry] = []
         if known(m.exposureTime) { exif.append(rationals(T.exposureTime, [exposureRational(m.exposureTime)])) }
         if known(m.fNumber) { exif.append(rationals(T.fNumber, [rationalOf(m.fNumber, 10)])) }
-        if m.iso > 0 { exif.append(shortEntry(T.iso, min(65535, Int(m.iso.rounded())))) }
+        // Numbers are clamped before Int()/Int32(), which trap on huge values from a damaged source's EXIF.
+        if m.iso > 0 { exif.append(shortEntry(T.iso, Int(min(65535, m.iso).rounded()))) }
         exif.append(undefinedEntry(T.exifVersion, [0x30, 0x32, 0x33, 0x32]))  // "0232"
         if matches(m.dateTimeOriginal, #"^\d{4}:\d\d:\d\d \d\d:\d\d:\d\d$"#) {
             exif.append(asciiEntry(T.dateTimeOriginal, m.dateTimeOriginal))
@@ -123,13 +133,13 @@ enum ExifWriter {
             exif.append(asciiEntry(T.offsetTimeOriginal, m.offsetTimeOriginal))
         }
         if m.exposureBias.isFinite {
-            exif.append(srationalEntry(T.exposureBias, Int32((m.exposureBias * 100).rounded()), 100))
+            exif.append(srationalEntry(T.exposureBias, Int32((m.exposureBias * 100).rounded().clamped(-1e9, 1e9)), 100))
         }
         if known(m.focalLength) { exif.append(rationals(T.focalLength, [rationalOf(m.focalLength, 100)])) }
         if matches(m.subSecTimeOriginal, #"^\d+$"#) { exif.append(asciiEntry(T.subSecTimeOriginal, m.subSecTimeOriginal)) }
         exif.append(shortEntry(T.colorSpace, 1))  // sRGB
         if known(m.focalLength35mm) {
-            exif.append(shortEntry(T.focalLength35mm, min(65535, Int(m.focalLength35mm.rounded()))))
+            exif.append(shortEntry(T.focalLength35mm, Int(min(65535, m.focalLength35mm).rounded())))
         }
         if !text(m.lensMake).isEmpty { exif.append(asciiEntry(T.lensMake, text(m.lensMake))) }
         if !text(m.lensModel).isEmpty { exif.append(asciiEntry(T.lensModel, text(m.lensModel))) }

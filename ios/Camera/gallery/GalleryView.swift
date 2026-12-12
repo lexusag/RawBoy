@@ -1,5 +1,6 @@
 import AVKit
 import Photos
+import RawBoyEngine
 import SwiftUI
 import UIKit
 
@@ -23,8 +24,12 @@ struct GalleryView: View {
     @State private var selectedIds: Set<String> = []
     @State private var sharePayload: GallerySharePayload?
     @State private var exifItem: GalleryItemGroup?
-    @State private var errorMessage: String?
+    /// Messages at the top, as the camera's: errors are critical cards (✕), the "session only" note a warning.
+    @State private var notices: [Notice] = []
     @State private var busy = false
+    /// False until the user pages or opens a photo from the grid: until then the newest photo stays the one shown,
+    /// also when the first scan after opening brings a newer one than the list the gallery opened on.
+    @State private var userBrowsed = false
 
     /// Remembers the last filtered list: `visibleItems` is read many times per body, the filter must run once per change.
     private final class VisibleMemo {
@@ -75,14 +80,24 @@ struct GalleryView: View {
                     .padding(18)
                     .background(.black.opacity(0.7), in: RoundedRectangle(cornerRadius: 12))
             }
+
+            // The one notice zone, under the top bar (the pager's and the grid's are about 60 pt tall).
+            NoticeStack(notices: $notices, maxWidth: 328, dismissLabel: tr("Dismiss"))
+                .padding(.top, 64)
+                .padding(.horizontal, 16)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
         .preferredColorScheme(.dark)
         .onAppear {
             store.isVisible = true
             store.refresh()
+            // The list may be a stale one from before the last shots (the camera screen only marks it stale while the
+            // gallery is closed): start on its newest and move to the new newest when the scan lands (below).
             if selectedId == nil { selectedId = store.items.first?.id }
+            syncAccessNotice()
         }
         .onDisappear { store.isVisible = false }
+        .onChange(of: store.hasLibraryReadAccess) { _, _ in syncAccessNotice() }
         .onChange(of: store.items) { _, newItems in
             if newItems.isEmpty {
                 selectedId = nil
@@ -92,7 +107,7 @@ struct GalleryView: View {
             }
             if let current = selectedId, !newItems.contains(where: { $0.id == current }) {
                 selectedId = newItems.first?.id
-            } else if selectedId == nil {
+            } else if selectedId == nil || !userBrowsed {
                 selectedId = newItems.first?.id
             }
             let validIds = Set(newItems.map(\.id))
@@ -105,11 +120,20 @@ struct GalleryView: View {
             GalleryExifSheet(store: store, item: item)
                 .presentationDetents([.medium, .large])
         }
-        .alert(tr("Gallery"), isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
-            Button(tr("OK"), role: .cancel) {}
-        } message: {
-            Text(errorMessage ?? "")
+    }
+
+    /// Without read access the list is this session's shots only: a warning that stays while that is so.
+    private func syncAccessNotice() {
+        if store.hasLibraryReadAccess {
+            notices.clear(key: "photosAccess")
+        } else {
+            notices.post(Notice(tr("Showing photos from this session. Allow Photos access in Settings for earlier shots."),
+                                level: .warning, icon: "photo.on.rectangle", key: "photosAccess"))
         }
+    }
+
+    private func fail(_ text: String) {
+        notices.post(Notice(text, level: .critical))
     }
 
     // MARK: - Pager
@@ -121,7 +145,10 @@ struct GalleryView: View {
             } else {
                 TabView(selection: Binding(
                     get: { selectedId ?? visibleItems.first?.id ?? "" },
-                    set: { selectedId = $0 }
+                    set: {
+                        if $0 != selectedId { userBrowsed = true }
+                        selectedId = $0
+                    }
                 )) {
                     ForEach(visibleItems) { item in
                         GalleryPageView(
@@ -179,7 +206,7 @@ struct GalleryView: View {
 
             if let item = currentItem {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(Self.dateFormatter.string(from: Date(timeIntervalSince1970: item.dateAddedSeconds)))
+                    Text(Self.dateText(Date(timeIntervalSince1970: item.dateAddedSeconds)))
                         .font(.subheadline.weight(.medium))
                         .foregroundColor(.white)
                         .lineLimit(1)
@@ -275,25 +302,6 @@ struct GalleryView: View {
         VStack(spacing: 0) {
             gridTopBar
 
-            if !store.hasLibraryReadAccess {
-                HStack(spacing: 8) {
-                    Text(tr("Showing photos from this session. Allow Photos access in Settings for earlier shots."))
-                        .font(.caption)
-                        .foregroundColor(.white.opacity(0.8))
-                    Spacer()
-                    Button(tr("Settings")) {
-                        if let url = URL(string: UIApplication.openSettingsURLString) {
-                            UIApplication.shared.open(url)
-                        }
-                    }
-                    .font(.caption.weight(.semibold))
-                    .foregroundColor(.accentColor)
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-                .background(Color(white: 0.14))
-            }
-
             if showFilterBar {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
@@ -350,6 +358,7 @@ struct GalleryView: View {
                                     }
                                 } else {
                                     selectedId = item.id
+                                    userBrowsed = true
                                     showChrome = true
                                     withAnimation(.easeInOut(duration: 0.18)) { showGrid = false }
                                 }
@@ -509,7 +518,7 @@ struct GalleryView: View {
             let urls = await store.exportShareURLs(for: targets, preferRaw: preferRaw)
             busy = false
             if urls.isEmpty {
-                errorMessage = tr("Could not prepare the file for sharing.")
+                fail(tr("Could not prepare the file for sharing."))
             } else {
                 sharePayload = GallerySharePayload(urls: urls)
             }
@@ -528,7 +537,7 @@ struct GalleryView: View {
                 // User cancelling Apple's system delete prompt throws PHPhotosError.userCancelled (3072).
                 let ns = error as NSError
                 if !(ns.domain == PHPhotosErrorDomain && ns.code == PHPhotosError.userCancelled.rawValue) {
-                    errorMessage = error.localizedDescription
+                    fail(error.localizedDescription)
                 }
             }
             busy = false
@@ -541,6 +550,12 @@ struct GalleryView: View {
         f.timeStyle = .short
         return f
     }()
+
+    /// A date in the app's language (Settings › Language), not the phone's.
+    private static func dateText(_ date: Date) -> String {
+        dateFormatter.locale = Locale(identifier: Strings.effective())
+        return dateFormatter.string(from: date)
+    }
 }
 
 // MARK: - Single-item page
@@ -642,6 +657,8 @@ private struct GalleryVideoPageView: View {
     let onSwipeUp: () -> Void
 
     @State private var player: AVPlayer?
+    /// `isCurrent` as it is now, for the task that outlives the render it started in.
+    @State private var current = false
 
     var body: some View {
         ZStack {
@@ -673,12 +690,16 @@ private struct GalleryVideoPageView: View {
         )
         .task(id: item.id) {
             if let playerItem = await store.loadPlayerItem(for: item) {
+                // The page may have been left while the (iCloud) video loaded: a player made now would play, with
+                // sound, from a page nobody sees. `current` is read live (a copy of `isCurrent` is from when the task began).
+                guard !Task.isCancelled else { return }
                 let p = AVPlayer(playerItem: playerItem)
                 self.player = p
-                if isCurrent { p.play() }
+                if current { p.play() }
             }
         }
-        .onChange(of: isCurrent) { _, active in
+        .onChange(of: isCurrent, initial: true) { _, active in
+            current = active
             if !active { player?.pause() }
         }
         .onDisappear {
@@ -934,7 +955,7 @@ private struct GalleryExifSheet: View {
                     row("File", exif.fileName)
                     row("Format", exif.formatBadge)
                     if let date = exif.capturedAt {
-                        row("Date", Self.fullDate.string(from: date))
+                        row("Date", Self.dateText(date))
                     }
                     if let dims = exif.dimensions { row("Dimensions", dims) }
                     if let size = exif.fileSize { row("Size", size) }
@@ -973,6 +994,12 @@ private struct GalleryExifSheet: View {
         f.timeStyle = .medium
         return f
     }()
+
+    /// A date in the app's language (Settings › Language), not the phone's.
+    private static func dateText(_ date: Date) -> String {
+        fullDate.locale = Locale(identifier: Strings.effective())
+        return fullDate.string(from: date)
+    }
 }
 
 // MARK: - Share sheet wrapper

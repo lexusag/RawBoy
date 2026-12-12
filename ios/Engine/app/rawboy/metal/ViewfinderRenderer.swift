@@ -150,6 +150,11 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
     private var tail: MTLTexture?
     private var videoDeveloped: MTLTexture?
     private var latestVideoTexture: MTLTexture?
+    /**
+     * Bumped (under `lock`) whenever `latestVideoTexture` is cleared for a pipeline or format change: a video frame
+     * completing after that must not put its texture back.
+     */
+    private var videoTextureEpoch = 0
     private var readbackTex: MTLTexture?
     /** Built develop uniforms of the photo screen pass (main thread) and of the video develop (`videoQueue`). */
     private let screenUniforms = FragmentUniformCache()
@@ -261,7 +266,7 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
                     || frameValue?.transfer != newValue?.transfer
                 frameValue = newValue
                 needsDrawValue = true
-                if changed { latestVideoTexture = nil }
+                if changed { latestVideoTexture = nil; videoTextureEpoch &+= 1 }
                 return newValue?.videoPipeline == true
             }
             updateViewFrameRate(video: video)
@@ -308,7 +313,7 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
             pendingBuffer = nil
             pendingTime = .invalid
             lastBase = .distantPast
-            if changed { latestVideoTexture = nil }
+            if changed { latestVideoTexture = nil; videoTextureEpoch &+= 1 }
             return newFrame.videoPipeline
         }
         updateViewFrameRate(video: video)
@@ -604,10 +609,10 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
         var committed = false
         defer { if !committed { videoInFlight.signal() } }
 
-        let (f, p, sink, animate, idx): (Frame?, ShaderParams?, VideoSink?, Bool, UInt32) = lock.withLock {
-            if pausedValue && videoSinkValue == nil { return (nil, nil, nil, false, 0) }
+        let (f, p, sink, animate, idx, epoch): (Frame?, ShaderParams?, VideoSink?, Bool, UInt32, Int) = lock.withLock {
+            if pausedValue && videoSinkValue == nil { return (nil, nil, nil, false, 0, 0) }
             frameIndex &+= 1
-            return (frameValue, paramsValue, videoSinkValue, animateGrainValue, frameIndex)
+            return (frameValue, paramsValue, videoSinkValue, animateGrainValue, frameIndex, videoTextureEpoch)
         }
         guard let f, f.videoPipeline else { return }
         guard let input = cameraInput(buffer) else { return }
@@ -619,6 +624,7 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
         linearizeFrame(commands, input, f, allowReadback: true, bloomCopies: Self.needsBloomCopies(p))
 
         var encodedFrame: (sink: VideoSink, buffer: CVPixelBuffer, keepA: CVMetalTexture, keepB: CVMetalTexture?)?
+        var developedFrame: MTLTexture?
         if let p, let set = textureSet() {
             let (linear, small, halo, tail) = set
             let pw = max(1, f.fullWidth)
@@ -663,7 +669,9 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
                 }
                 e.endEncoding()
             }
-            lock.withLock { latestVideoTexture = developed; needsDrawValue = true; frameSinceDraw = true }
+            // Shown once this buffer has completed (see the completion handler): set before `commit()`, the screen
+            // could blit the target before this frame was in it.
+            developedFrame = developed
 
             if let sink, time.isValid, let outBuffer = sink.makeBuffer() {
                 var turns = Int32(((sink.turns % 4) + 4) % 4)
@@ -676,18 +684,24 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
                             encoder.setFragmentBytes(&turns, length: MemoryLayout<Int32>.stride, index: 0)
                         }
                         encodedFrame = (sink, outBuffer, keepY, keepCbCr)
+                    } else {
+                        // No textures over the encoder's buffer: the frame is missing from the file, so count it.
+                        lock.withLock { videoGpuDroppedValue += 1 }
                     }
                 } else if let (bgraTex, keepBgra) = makeBgraOutputTexture(outBuffer, width: sink.width, height: sink.height) {
                     draw(commands, turnPipeline, into: bgraTex, from: developed) { encoder in
                         encoder.setFragmentBytes(&turns, length: MemoryLayout<Int32>.stride, index: 0)
                     }
                     encodedFrame = (sink, outBuffer, keepBgra, nil)
+                } else {
+                    lock.withLock { videoGpuDroppedValue += 1 }
                 }
             }
         }
 
         let sem = videoInFlight
         let delivered = encodedFrame
+        let shown = developedFrame
         commands.addCompletedHandler { [weak self] cb in
             sem.signal()
             // Keep input camera buffer & CVMetalTexture wrappers alive until the GPU has finished reading them.
@@ -695,6 +709,14 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
             // A buffer that never ran (the app went to the background, a GPU error) holds garbage or an old frame:
             // it must not reach the file. It counts as a GPU-dropped frame.
             let completed = cb.status == .completed
+            if completed, let shown, let self {
+                self.lock.withLock {
+                    guard self.videoTextureEpoch == epoch else { return }
+                    self.latestVideoTexture = shown
+                    self.needsDrawValue = true
+                    self.frameSinceDraw = true
+                }
+            }
             if let encoded = delivered {
                 withExtendedLifetime((encoded.keepA, encoded.keepB)) {
                     if completed {
@@ -777,7 +799,8 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
         // Nothing matched to draw (no params yet, or no photo frame since the last mode switch): leave the layer's
         // last image on the screen instead of presenting a cleared drawable.
         guard let p = latestParams, let f = drawnFrame, let set = textureSet() else { return }
-        let grainFrame: Float = (animate || sink != nil) ? Float(frameIndex & 0xFFFF) : 0
+        let index = lock.withLock { frameIndex }  // `processVideoFrame` writes it on `videoQueue`
+        let grainFrame: Float = (animate || sink != nil) ? Float(index & 0xFFFF) : 0
         guard let commands = ctx.queue.makeCommandBuffer(),
               let pass = view.currentRenderPassDescriptor, let drawable = view.currentDrawable else {
             // No drawable this tick: keep the request, and don't let this frame's fixed GPU time carry into the next.
@@ -1079,6 +1102,9 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
             }
             if shouldRead {
                 let full = (f.fullWidth, f.fullHeight)
+                // The lens or session this frame belongs to: a copy that completes after a switch would meter the new
+                // lens by the old one's frame, so it is dropped then.
+                let generation = f.generation
                 // Read a copy made inside this command buffer: `small` is already the target of the next frame's
                 // passes when this buffer completes, which mixed two frames into one base (AE flicker).
                 let snapshot = readbackTexture(sw, sh)
@@ -1090,7 +1116,8 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
                     // A buffer that never ran (backgrounded, GPU error) leaves the snapshot empty: AutoTone would read black.
                     // The in-flight flag clears either way, or no readback would ever start again.
                     defer { self?.lock.withLock { self?.readbackInFlight = false } }
-                    guard cb.status == .completed else { return }
+                    guard cb.status == .completed, let self,
+                          self.lock.withLock({ self.frameValue?.generation }) == generation else { return }
                     var rgba = [UInt16](repeating: 0, count: sw * sh * 4)
                     snapshot.getBytes(&rgba, bytesPerRow: sw * 8, from: MTLRegionMake2D(0, 0, sw, sh), mipmapLevel: 0)
                     var rgb = [UInt16](repeating: 0, count: sw * sh * 3)

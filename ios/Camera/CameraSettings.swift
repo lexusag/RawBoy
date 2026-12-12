@@ -190,6 +190,8 @@ struct CameraSettings: Equatable {
     }
     /** Look for QR codes in the viewfinder and offer to open them, as the system camera does. */
     var scanQr = true
+    /** Warn when the phone thinks the lens is smudged (iOS 26's lens smudge detection; no effect before it). */
+    var lensSmudgeWarning = true
     /** The shutter never waits for the previous photo: responsive capture where the iPhone supports it. */
     var instantCapture = true
     /** Film grain on the viewfinder and the saved photos; off = a clean picture (no look's grain, Film's included). */
@@ -365,6 +367,7 @@ enum CameraSettingsStore {
         s.frameColorMatch = d.object(forKey: "camera.frameColorMatch") as? Bool ?? def.frameColorMatch
         s.shutterSound = d.object(forKey: "camera.shutterSound") as? Bool ?? def.shutterSound
         s.scanQr = d.object(forKey: "camera.scanQr") as? Bool ?? def.scanQr
+        s.lensSmudgeWarning = d.object(forKey: "camera.lensSmudgeWarning") as? Bool ?? def.lensSmudgeWarning
         s.instantCapture = d.object(forKey: "camera.instantCapture") as? Bool ?? def.instantCapture
         s.videoQuality = d.string(forKey: "camera.videoQuality").flatMap(VideoQuality.init(rawValue:)) ?? def.videoQuality
         if let fps = d.object(forKey: "camera.videoFrameRate") as? Int, let rate = VideoFrameRate(rawValue: fps) {
@@ -451,6 +454,7 @@ enum CameraSettingsStore {
         d.set(s.frameColorMatch, forKey: "camera.frameColorMatch")
         d.set(s.shutterSound, forKey: "camera.shutterSound")
         d.set(s.scanQr, forKey: "camera.scanQr")
+        d.set(s.lensSmudgeWarning, forKey: "camera.lensSmudgeWarning")
         d.set(s.instantCapture, forKey: "camera.instantCapture")
         d.set(s.videoQuality.rawValue, forKey: "camera.videoQuality")
         d.set(s.videoFrameRate.rawValue, forKey: "camera.videoFrameRate")

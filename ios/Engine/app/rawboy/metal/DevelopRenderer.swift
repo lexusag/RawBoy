@@ -92,8 +92,10 @@ public final class DevelopRenderer: NSObject, MTKViewDelegate {
     public func draw(in view: MTKView) {
         drawCount += 1
         if let img = image, uploadedImage.map({ !Self.same($0, img.pixels) }) ?? true {
+            // A new texture, not the old one refilled: the previous frame may still be sampling it (photo change,
+            // heal patch; both rare).
             previewTexture = img.pixels.withUnsafeBufferPointer {
-                DevelopTextures.halfRgbTexture(img.width, img.height, $0.baseAddress!, reuse: previewTexture)
+                DevelopTextures.halfRgbTexture(img.width, img.height, $0.baseAddress!)
             }
             uploadedImage = img.pixels
             previewVersion += 1
@@ -134,6 +136,7 @@ public final class DevelopRenderer: NSObject, MTKViewDelegate {
         encoder.endEncoding()
         commands.present(drawable)
         commands.commit()
+        textures.inFlight = commands
     }
 
     private func drawFit(_ encoder: MTLRenderCommandEncoder, _ p: ShaderParams, _ img: PreviewImage,

@@ -28,6 +28,13 @@ enum UnsavedStore {
      * `ready` through `stage` like any other file.
      */
     static var recording: URL { directory("recording") }
+    /**
+     * Files the develop makes for a shot (the DNG with its preview embedded) while it runs. Not `ready`: Retry saves
+     * everything there that isn't busy, and a file the develop is still writing would be picked up (saved and deleted)
+     * before the shot's own save. `PhotoSaver` moves it into `ready` through `stage`, which marks it busy in the same
+     * step.
+     */
+    static var developed: URL { directory("developed") }
 
     private static func directory(_ name: String) -> URL {
         var dir = root.appendingPathComponent(name, isDirectory: true)
@@ -61,15 +68,17 @@ enum UnsavedStore {
     nonisolated(unsafe) private static var handedOut: Set<String> = []
 
     /**
-     * A name for a new shot that no file in `queued` or `ready` uses (any extension) and that was not handed out
-     * before: [base], else `base_2`, `base_3`... Names are timestamps to the second, so two shots in one second collide;
-     * and two captures can be in flight before either file exists, so every name returned is remembered for the
-     * session (plus [taken], for callers that know of others).
+     * A name for a new shot or video that no file in `queued`, `ready` or `recording` uses (any extension) and that was
+     * not handed out before: [base], else `base_2`, `base_3`... Names are timestamps to the second, so two shots in one
+     * second collide; and two captures can be in flight before either file exists, so every name returned is remembered
+     * for the session (plus [taken], for callers that know of others). `recording` counts too: a new recording must
+     * never reuse the path of one that is still being finished (its writer would delete that file).
      */
     static func uniqueName(_ base: String, taken: Set<String> = []) -> String {
         handedOutLock.lock()
         defer { handedOutLock.unlock() }
-        let used = Set((files(in: queued) + files(in: ready)).map { $0.deletingPathExtension().lastPathComponent })
+        let used = Set((files(in: queued) + files(in: ready) + files(in: recording))
+            .map { $0.deletingPathExtension().lastPathComponent })
         var name = base
         var n = 2
         while used.contains(name) || taken.contains(name) || handedOut.contains(name) {
@@ -104,6 +113,9 @@ enum UnsavedStore {
     /** A free name in `ready` for a file the develop writes itself. */
     static func readyURL(name: String, ext: String) -> URL { ready.appendingPathComponent(name + "." + ext) }
 
+    /** Where the develop writes a file for a shot (see `developed`). */
+    static func developedURL(name: String, ext: String) -> URL { developed.appendingPathComponent(name + "." + ext) }
+
     static func kind(of url: URL) -> Kind {
         switch url.pathExtension.lowercased() {
         case "dng": .raw
@@ -119,12 +131,34 @@ enum UnsavedStore {
 
     /**
      * After a crash or a kill: whatever is still in `queued` was captured but never developed. Moves it to `ready`
-     * (it is saved as it is) and returns how many files that was.
+     * (it is saved as it is) and returns how many files that was. Two cases are not a raw to rescue:
+     *  - `ready` already holds a file of the same name: the shot's DNG got there (its own move, or the developed DNG
+     *    with the preview) and the app went before the raw was deleted; staging the raw would replace that file, or save
+     *    the shot twice. The raw is dropped.
+     *  - the develop finished the DNG with the preview in `developed` but the app went before it moved: that DNG goes to
+     *    `ready` in place of the plain raw.
+     * Whatever else is left in `developed` belongs to no shot any more and is deleted.
      */
     @discardableResult
     static func recoverQueued() -> Int {
         var n = 0
-        for file in files(in: queued) where (try? stage(file)) != nil { n += 1 }
+        let inReady = Set(files(in: ready).map(\.lastPathComponent))
+        var developedByName: [String: URL] = [:]
+        for file in files(in: developed) { developedByName[file.lastPathComponent] = file }
+        for file in files(in: queued) {
+            let name = file.lastPathComponent
+            if inReady.contains(name) {
+                try? FileManager.default.removeItem(at: file)
+                continue
+            }
+            if let dng = developedByName[name], (try? stage(dng)) != nil {
+                try? FileManager.default.removeItem(at: file)
+                n += 1
+                continue
+            }
+            if (try? stage(file)) != nil { n += 1 }
+        }
+        for leftover in files(in: developed) { try? FileManager.default.removeItem(at: leftover) }
         return n
     }
 

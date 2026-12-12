@@ -136,19 +136,27 @@ public final class RawImage: @unchecked Sendable {
         return PreviewImage(width: w, height: h, pixels: pixels, fullWidth: width, fullHeight: height)
     }
 
-    public func createTile(_ rect: PixelRect) -> DetailTile {
+    /** Nil when the image was closed meanwhile (a background tile racing a photo change): the caller drops it. */
+    public func createTile(_ rect: PixelRect) -> DetailTile? {
         var pixels = [UInt16](repeating: 0, count: rect.width * rect.height * 3)
-        copyTile(x: rect.x, y: rect.y, w: rect.width, h: rect.height, out: &pixels)
+        guard copyTile(x: rect.x, y: rect.y, w: rect.width, h: rect.height, out: &pixels) else { return nil }
         let texture = pixels.withUnsafeBufferPointer {
             DevelopTextures.halfRgbTexture(rect.width, rect.height, $0.baseAddress!)
         }
         return DetailTile(rect: rect, pixels: pixels, texture: texture)
     }
 
-    /** Copies a full-resolution region as tightly packed RGB half floats. */
-    public func copyTile(x: Int, y: Int, w: Int, h: Int, out: UnsafeMutablePointer<UInt16>) {
-        let ok = withHandle { rb_copy_tile($0, Int32(x), Int32(y), Int32(w), Int32(h), out) }
+    /**
+     * Copies a full-resolution region as tightly packed RGB half floats. False (and [out] untouched) when the image
+     * was closed meanwhile: a background task that outlived a photo change must not trap.
+     */
+    @discardableResult
+    public func copyTile(x: Int, y: Int, w: Int, h: Int, out: UnsafeMutablePointer<UInt16>) -> Bool {
+        guard let ok = withOpenHandle({ rb_copy_tile($0, Int32(x), Int32(y), Int32(w), Int32(h), out) }) else {
+            return false
+        }
         precondition(ok, "invalid tile")
+        return true
     }
 
     /** Measures the photo's noise on the full-resolution pixels (~30 ms); NoiseLevel.none for JPEG/HEIC. */
@@ -328,6 +336,9 @@ public final class RawImage: @unchecked Sendable {
         data.prefix(8).elementsEqual([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
     }
 
+    /** Largest HEIC/PNG opened through ImageIO: 250 MP, far above any camera's. */
+    static let maxImageIOPixels = 250_000_000
+
     /**
      * HEIC and PNG through ImageIO (no HEVC decoder of our own), drawn into half-float extended linear sRGB (colour
      * managed). SDR only: with iOS 18's kCGImageSourceDecodeToHDR, an iPhone 16 HEIC with a gain map drew as all black
@@ -343,6 +354,10 @@ public final class RawImage: @unchecked Sendable {
         let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
         let orientation = (properties?[kCGImagePropertyOrientation] as? NSNumber)?.int32Value ?? 1
         let w = image.width, h = image.height
+        // Half-float RGBA is 8 bytes a pixel: a hostile or broken file claiming a huge size would ask for gigabytes.
+        guard w > 0, h > 0, w * h <= maxImageIOPixels else {
+            throw RawImageError(message: "Cannot decode file: the image is too large (\(w)×\(h))")
+        }
         let rowBytes = w * 8
         var pixels = [UInt16](repeating: 0, count: w * h * 4)
         let drawn = pixels.withUnsafeMutableBytes { buffer -> Bool in

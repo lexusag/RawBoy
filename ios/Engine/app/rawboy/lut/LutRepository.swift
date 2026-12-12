@@ -125,7 +125,10 @@ public enum LutRepository {
             guard let base = resourceBundle.resourceURL else { throw LutError(message: "No bundled LUTs") }
             url = base.appendingPathComponent(String(RetiredLooks.lut(id).dropFirst(assetPrefix.count)))
         } else if id.hasPrefix(filePrefix) {
-            url = userFolder.appendingPathComponent(String(id.dropFirst(filePrefix.count)))
+            guard let file = userFile(String(id.dropFirst(filePrefix.count)), in: userFolder) else {
+                throw LutError(message: "Cannot open LUT")
+            }
+            url = file
         } else {
             throw LutError(message: "Unknown LUT \(id)")
         }
@@ -134,6 +137,23 @@ public enum LutRepository {
         } catch {
             throw LutError(message: "Cannot open LUT")
         }
+    }
+
+    /**
+     * The user LUT [name] (a `file:` id's rest) inside [folder], or nil when it isn't a plain file there. Ids come from
+     * presets, sidecars and links, so `file:../../…` must not read files outside the folder.
+     */
+    static func userFile(_ name: String, in folder: URL) -> URL? {
+        // One path component only (the folder is scanned flat), so the name can't climb out of it.
+        guard !name.isEmpty, !name.contains("/"), name != ".", name != ".." else { return nil }
+        let dir = folder.standardizedFileURL
+        let url = dir.appendingPathComponent(name).standardizedFileURL
+        // A file (a link to one still counts, as before), not a folder.
+        var isDir: ObjCBool = false
+        guard url.deletingLastPathComponent().path == dir.path,
+              FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), !isDir.boolValue
+        else { return nil }
+        return url
     }
 
     private static func bundled() -> [LutEntry] {

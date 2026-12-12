@@ -101,8 +101,11 @@ final class PhotoSaver {
     private var thermalHold = false
     private var retrying = false
     private var tries: [String: Int] = [:]
-    /** Files being saved right now, which Retry must not pick up. */
-    private var inFlight: Set<String> = []
+    /**
+     * Files being saved right now (path -> how many saves hold it), which Retry must not pick up. A count, not a set: two
+     * saves can hold one file (a Retry and the shot's own save), and the first to end must not free it for the other.
+     */
+    private var inFlight: [String: Int] = [:]
     private var backgroundTask = UIBackgroundTaskIdentifier.invalid
     /** Files left in `queued` by an earlier run, found at start (see recoverQueued). */
     let recovered: Int
@@ -148,7 +151,14 @@ final class PhotoSaver {
         UnsavedStore.files(in: UnsavedStore.ready).filter { !busy.contains($0.path) }.count
     }
 
-    private func refreshUnsaved() { unsaved = Self.waiting(excluding: inFlight) }
+    private func refreshUnsaved() { unsaved = Self.waiting(excluding: Set(inFlight.keys)) }
+
+    private func markBusy(_ path: String) { inFlight[path, default: 0] += 1 }
+
+    private func unmarkBusy(_ path: String) {
+        let n = (inFlight[path] ?? 1) - 1
+        inFlight[path] = n > 0 ? n : nil
+    }
 
     /** Why the next shutter press must wait (the queue is full, or the phone is out of space), nil when it can go ahead. */
     func refusal() -> (text: String, state: NoticeState?)? {
@@ -211,8 +221,10 @@ final class PhotoSaver {
                 shot.viewfinder.flatMap { Self.viewfinderThumbnail($0, exposureEv: shot.viewfinderExposure) }
             }.value
             if let thumb { onThumbnail?(thumb) }
-            if let raw = stage(shot.file), let error = await savePhotos(raw, preview: thumb) { failed(shot.name, error) }
-            finish(shot)
+            // Staging moves the raw itself; when it can't, the raw stays in `queued` (recovered on the next start).
+            let raw = stage(shot.file)
+            if let raw, let error = await savePhotos(raw, preview: thumb, staged: true) { failed(shot.name, error) }
+            finish(shot, deleteFile: raw != nil)
             Self.log.notice("saved pure RAW \(shot.name, privacy: .public) in \(Int(Date().timeIntervalSince(started) * 1000)) ms")
             return
         }
@@ -233,8 +245,8 @@ final class PhotoSaver {
             await rescue(shot, error)
             return
         }
-        await save(shot, outcome)
-        finish(shot)
+        let staged = await save(shot, outcome)
+        finish(shot, deleteFile: staged)
         Self.log.notice("saved \(shot.name, privacy: .public) in \(Int(Date().timeIntervalSince(started) * 1000)) ms")
     }
 
@@ -244,8 +256,9 @@ final class PhotoSaver {
      */
     private func rescue(_ shot: CapturedShot, _ error: Error) async {
         var rescued = false
-        if let raw = stage(shot.file) {
-            let saveError = await savePhotos(raw, preview: nil)
+        let raw = stage(shot.file)
+        if let raw {
+            let saveError = await savePhotos(raw, preview: nil, staged: true)
             if saveError == nil {
                 rescued = true
             } else if let saveError {
@@ -255,12 +268,16 @@ final class PhotoSaver {
         if rescued {
             onFailure?(tr("Could not develop %s: %s. The RAW was saved instead.", shot.name, error.localizedDescription))
         }
-        finish(shot)
+        finish(shot, deleteFile: raw != nil)
     }
 
-    /** A shot is done with: its captured file is no longer needed (what is left to save is in `ready`). */
-    private func finish(_ shot: CapturedShot) {
-        try? FileManager.default.removeItem(at: shot.file)
+    /**
+     * A shot is done with. [deleteFile]: what had to be kept of it is in `ready`, so the captured file is no longer
+     * needed. False when a move into `ready` failed: then the captured file may be the only copy, and it stays in
+     * `queued`, where the next start rescues it (`UnsavedStore.recoverQueued`).
+     */
+    private func finish(_ shot: CapturedShot, deleteFile: Bool = true) {
+        if deleteFile { try? FileManager.default.removeItem(at: shot.file) }
         tries[shot.name] = nil
         onFinished?()
     }
@@ -269,9 +286,10 @@ final class PhotoSaver {
 
     /**
      * Saves a developed shot: the DNG first (the RAW is the part that can't be made again), then the JPEG. Each file
-     * is its own try: one refused by Photos stays in `ready` and the other still goes in.
+     * is its own try: one refused by Photos stays in `ready` and the other still goes in. Returns whether the files the
+     * shot keeps (the DNG when it keeps one, else the JPEG) reached `ready`, so the captured raw may go.
      */
-    private func save(_ shot: CapturedShot, _ outcome: ShotOutcome) async {
+    private func save(_ shot: CapturedShot, _ outcome: ShotOutcome) async -> Bool {
         let s = shot.settings
         var small: UIImage?
         var forGallery: UIImage?
@@ -289,19 +307,32 @@ final class PhotoSaver {
         }
         if let small { onThumbnail?(small) }
         var errors: [Error] = []
+        // What the shot keeps is in `ready`: the DNG when it keeps one, else the JPEG.
+        var kept = !s.keepDng && jpegFile != nil
         if s.keepDng {
             // The DNG with the developed preview, else the original as it was captured.
-            if let raw = stage(outcome.dng ?? shot.file), let e = await savePhotos(raw, preview: forGallery ?? small) { errors.append(e) }
+            let raw = stage(outcome.dng ?? shot.file)
+            if raw != nil {
+                kept = true
+                // The developed DNG (same name) is in `ready` now: the captured raw goes before the save to Photos, so a
+                // kill in between can't rescue it on the next start as a second copy of the shot.
+                if outcome.dng != nil { try? FileManager.default.removeItem(at: shot.file) }
+            }
+            if let raw, let e = await savePhotos(raw, preview: forGallery ?? small, staged: true) { errors.append(e) }
         }
-        if let jpegFile, let e = await savePhotos(jpegFile, preview: forGallery ?? small) { errors.append(e) }
+        if let jpegFile, let e = await savePhotos(jpegFile, preview: forGallery ?? small, staged: true) { errors.append(e) }
         if let first = errors.first { failed(shot.name, first) }
+        return kept
     }
 
-    /** Moves [file] into `ready` and marks it busy. Nil (with a message) when it can't be moved. */
+    /**
+     * Moves [file] into `ready` and marks it busy, in one step on the main actor (so Retry can't pick it up between the
+     * two); the mark passes to the `savePhotos(staged: true)` that follows. Nil (with a message) when it can't be moved.
+     */
     private func stage(_ file: URL) -> URL? {
         do {
             let staged = try UnsavedStore.stage(file)
-            inFlight.insert(staged.path)
+            markBusy(staged.path)
             return staged
         } catch {
             Self.log.error("stage \(file.lastPathComponent, privacy: .public): \(error.localizedDescription, privacy: .public)")
@@ -310,14 +341,17 @@ final class PhotoSaver {
         }
     }
 
-    /** Puts a staged file into Photos; on failure it stays in `ready`. Returns the error, nil when Photos has it. */
-    private func savePhotos(_ file: URL, preview: UIImage?) async -> Error? {
+    /**
+     * Puts a staged file into Photos; on failure it stays in `ready`. Returns the error, nil when Photos has it.
+     * [staged]: the file comes from `stage`, whose busy mark this save takes over (and ends).
+     */
+    private func savePhotos(_ file: URL, preview: UIImage?, staged: Bool = false) async -> Error? {
         let kind = UnsavedStore.kind(of: file)
         let name = file.lastPathComponent
         let ext = file.pathExtension.lowercased()
-        inFlight.insert(file.path)
+        if !staged { markBusy(file.path) }
         defer {
-            inFlight.remove(file.path)
+            unmarkBusy(file.path)
             refreshUnsaved()
         }
         do {
@@ -339,7 +373,7 @@ final class PhotoSaver {
     /** A recorded video, kept on the phone if Photos refuses it. Nil when Photos has it, else why not. */
     func saveVideo(_ file: URL, thumbnail: UIImage?) async -> Error? {
         guard let staged = stage(file) else { return CameraController.Failure(message: "could not keep the video") }
-        return await savePhotos(staged, preview: thumbnail)
+        return await savePhotos(staged, preview: thumbnail, staged: true)
     }
 
     /**
@@ -348,7 +382,7 @@ final class PhotoSaver {
      */
     func retryUnsaved(quiet: Bool = false) {
         guard !retrying else { return }
-        let files = UnsavedStore.files(in: UnsavedStore.ready).filter { !inFlight.contains($0.path) }
+        let files = UnsavedStore.files(in: UnsavedStore.ready).filter { inFlight[$0.path] == nil }
         guard !files.isEmpty else {
             refreshUnsaved()
             return

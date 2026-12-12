@@ -171,7 +171,14 @@ final class EditorViewModel: ObservableObject {
 
     /** [initial]: the edits to start from (RawBoy Desktop's Edit in Pro: Auto's develop), in place of the sidecar's. */
     func open(_ url: URL, initial: DevelopParams? = nil) {
-        if state.busy { return }
+        if state.busy {
+            // The caller's fresh copy in Imports would stay for ever (a no-op for files outside it).
+            if url != source { Imports.delete(url) }
+            #if !os(macOS)
+            message = "Busy: open it again when the current photo is done"
+            #endif
+            return
+        }
         persistence?.flush()  // the photo that is leaving
         state.loading = true
         Task {
@@ -196,7 +203,8 @@ final class EditorViewModel: ObservableObject {
                 history.clear()
                 state.canUndo = false
                 state.canRedo = false
-                session.selectLut(opened.params.lut) { [weak self] in self?.message = $0 }
+                // A LUT from a sidecar (another Mac, a deleted file) that won't load is cleared, not kept for every export.
+                loadSelectedLut(opened.params.lut)
                 // The Film tone mapper, carried over from the previous photo.
                 loadSelectedFilm(opened.params.film)
                 lensfun.photoOpened(session.metadata)
@@ -611,6 +619,12 @@ final class EditorViewModel: ObservableObject {
         show(p)
     }
 
+    /** A heal stroke that turned into a pinch or a two-finger pan: gone, with no Redo (like [cancelStroke]). */
+    func cancelHeal(_ id: String) {
+        guard state.params.healSpots.contains(where: { $0.id == id }) else { return }
+        if let p = history.drop() { show(p) }
+    }
+
     func removeHeal(_ id: String) {
         edit(force: true) { $0.healSpots.removeAll { $0.id == id } }
     }
@@ -707,7 +721,13 @@ final class EditorViewModel: ObservableObject {
     private func loadSelectedLut(_ id: String?) {
         session.selectLut(id) { [weak self] error in
             guard let self else { return }
-            if self.state.params.lut == id { self.state.params.lut = nil }
+            // Through `show`, not a bare state change: the session still holds the LUT in its params (every export failed
+            // with "Could not load LUT" while the preview looked fine) and the sidecar would bring it back.
+            if self.state.params.lut == id {
+                var p = self.state.params
+                p.lut = nil
+                self.show(p)
+            }
             self.message = error
         }
     }

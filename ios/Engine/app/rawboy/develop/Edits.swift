@@ -129,7 +129,9 @@ public enum Edits {
         let bottom = f("cropBottom", 0, 1) ?? p.cropBottom
         let cropOk = right > left && bottom > top
         if let n = number("rotation"), n.doubleValue.isFinite {
-            p.rotation = ((Int(n.doubleValue.rounded()) % 4) + 4) % 4
+            // The remainder is taken in Double (exact, same sign rule as Int's %): Int(1e300) would trap on a
+            // damaged or hand-edited sidecar.
+            p.rotation = ((Int(n.doubleValue.rounded().truncatingRemainder(dividingBy: 4)) % 4) + 4) % 4
         }
         p.flipHorizontal = v["flipHorizontal"] as? Bool ?? p.flipHorizontal
         p.flipVertical = v["flipVertical"] as? Bool ?? p.flipVertical

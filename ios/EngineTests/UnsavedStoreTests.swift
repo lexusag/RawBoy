@@ -92,6 +92,39 @@ final class UnsavedStoreTests: XCTestCase {
         XCTAssertEqual(UnsavedStore.recoverQueued(), 0)
     }
 
+    /** A video still being finished in `recording` keeps its name: the next recording's writer would delete that file. */
+    func testUniqueNameAvoidsRecordingFiles() throws {
+        UnsavedStore.resetHandedOutNames()
+        try Data([0, 0, 0, 24]).write(to: UnsavedStore.recording.appendingPathComponent("VID_9-camera.mp4"))
+        XCTAssertEqual(UnsavedStore.uniqueName("VID_9-camera"), "VID_9-camera_2")
+    }
+
+    func testTwoVideosInOneSecondGetTwoNames() {
+        UnsavedStore.resetHandedOutNames()
+        XCTAssertNotEqual(UnsavedStore.uniqueName("VID_10-camera"), UnsavedStore.uniqueName("VID_10-camera"))
+    }
+
+    func testRecoverQueuedDropsARawWhoseDngIsAlreadyInReady() throws {
+        _ = try UnsavedStore.store(Data([1]), name: "IMG_11")
+        try Data([7, 7]).write(to: UnsavedStore.readyURL(name: "IMG_11", ext: "dng"))
+        XCTAssertEqual(UnsavedStore.recoverQueued(), 0)
+        XCTAssertTrue(UnsavedStore.files(in: UnsavedStore.queued).isEmpty)
+        // The DNG already in `ready` (the developed one) is kept, not replaced by the plain raw.
+        XCTAssertEqual(try Data(contentsOf: UnsavedStore.readyURL(name: "IMG_11", ext: "dng")), Data([7, 7]))
+    }
+
+    func testRecoverQueuedPrefersTheDevelopedDng() throws {
+        _ = try UnsavedStore.store(Data([1]), name: "IMG_12")
+        try Data([8, 8]).write(to: UnsavedStore.developedURL(name: "IMG_12", ext: "dng"))
+        try Data([9]).write(to: UnsavedStore.developedURL(name: "IMG_13", ext: "dng"))
+        XCTAssertEqual(UnsavedStore.recoverQueued(), 1)
+        XCTAssertTrue(UnsavedStore.files(in: UnsavedStore.queued).isEmpty)
+        XCTAssertEqual(UnsavedStore.files(in: UnsavedStore.ready).map(\.lastPathComponent), ["IMG_12.dng"])
+        XCTAssertEqual(try Data(contentsOf: UnsavedStore.readyURL(name: "IMG_12", ext: "dng")), Data([8, 8]))
+        // A developed file with no shot left is dropped.
+        XCTAssertTrue(UnsavedStore.files(in: UnsavedStore.developed).isEmpty)
+    }
+
     func testRecordingFolderFeedsReadyThroughStage() throws {
         let file = UnsavedStore.recording.appendingPathComponent("VID_1.mp4")
         try Data([0, 0, 0, 24]).write(to: file)

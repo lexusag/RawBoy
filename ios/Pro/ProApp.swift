@@ -8,6 +8,8 @@ struct RawBoyProApp: App {
     init() {
         // The open controls tab lasts for the session: a fresh start opens Light.
         UserDefaults.standard.removeObject(forKey: "pro.tab")
+        // Raws the last run left in Imports (killed by the system) are not held by anything now. Before `onOpenURL` copies one in.
+        Imports.purgeStale()
     }
 
     var body: some Scene {

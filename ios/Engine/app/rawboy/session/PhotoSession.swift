@@ -393,11 +393,12 @@ public final class PhotoSession: ObservableObject {
         let b = WhitePicker.box(Float(src[0]), Float(src[1]), img.width, img.height)
         let kelvin = defaults.temperature
         let tint = defaults.tint
-        return await Task.detached(priority: .userInitiated) {
+        return await Task.detached(priority: .userInitiated) { () -> WhitePicker.Pick? in
             let bw = b.x1 - b.x0
             let bh = b.y1 - b.y0
             var halves = [UInt16](repeating: 0, count: bw * bh * 3)
-            img.copyTile(x: b.x0, y: b.y0, w: bw, h: bh, out: &halves)
+            // Closed meanwhile (the photo changed): no pick rather than one from blank pixels.
+            guard img.copyTile(x: b.x0, y: b.y0, w: bw, h: bh, out: &halves) else { return nil }
             let rgb = halves.map { Float(Float16(bitPattern: $0)) }
             return WhitePicker.pick(rgb, asShotKelvin: kelvin, asShotTint: tint)
         }.value
@@ -500,7 +501,7 @@ public final class PhotoSession: ObservableObject {
         tileTask = Task {
             let tile = await Task.detached(priority: .userInitiated) { img.createTile(rect) }.value
             tileTask = nil
-            guard !Task.isCancelled, image === img, zoomCenter != nil else { return }
+            guard !Task.isCancelled, image === img, zoomCenter != nil, let tile else { return }
             detail = tile
             // The user may have panned past this tile while it loaded.
             if let c = zoomCenter { ensureDetail(img, c) }
@@ -622,7 +623,8 @@ public final class PhotoSession: ObservableObject {
                 let nextBloom = (!small || hasBloom) ? Self.bloomSourcesOf(img) : curBloom
                 var nextDetail = curDetail
                 if let d = curDetail, Self.rectsOverlap(d.rect, dirty) {
-                    nextDetail = img.createTile(d.rect)
+                    // Nil only when the image was closed meanwhile; the result is dropped below then.
+                    if let t = img.createTile(d.rect) { nextDetail = t }
                 }
                 return (dirty: true, preview: Optional(nextPreview), base: Optional(nextBase), bloom: nextBloom,
                         rebuiltBloom: !small || hasBloom, detail: nextDetail, resolved: res.resolvedSources)

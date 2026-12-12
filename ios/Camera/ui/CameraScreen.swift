@@ -17,6 +17,9 @@ struct CameraScreen: View {
     @State private var dragStart: CGPoint?
     /** Unified zoom factor at the start of a two-finger pinch gesture, nil when not pinching. */
     @State private var pinchBaseZoom: Float?
+    /** When a pinch last moved or ended: the swipe that two fingers leaving the glass can end must not step the stock. */
+    @State private var lastPinch = Date.distantPast
+    private static let pinchSwipeGap: TimeInterval = 0.4
     /** Landscape: what the tall slider changes; Exposure first. */
     @State private var adjust: Adjust = .exposure
     @StateObject private var orientation = InterfaceOrientation()
@@ -61,8 +64,9 @@ struct CameraScreen: View {
             CameraLayout(landscape: landscape, controlsWidth: Self.landscapeControlsWidth) {
                 Group {
                     if landscape {
+                        // The status (recording timer, Retry, Saving…) belongs to the bar, here its column.
                         VStack(spacing: 0) {
-                            if vm.recordingSeconds != nil { statusLabel }
+                            statusLabel(compact: true)
                             barButtons.frame(maxHeight: .infinity)
                         }
                             .frame(width: 52)
@@ -82,7 +86,7 @@ struct CameraScreen: View {
                             ValueSlider(tr("Exposure"), value: vm.settings.exposureEv * Self.exposureThirds,
                                         range: -Self.exposureRangeThirds...Self.exposureRangeThirds, defaultValue: 0,
                                         format: { Self.formatExposure($0 / Self.exposureThirds) + " EV" },
-                                        accessory: AnyView(exposureLockButton),
+                                        accessory: AnyView(exposureLockButton), resetText: Self.resetText,
                                         onChange: { vm.setExposure($0 / Self.exposureThirds) })
                             if vm.settings.monoMode {
                                 FilterRow(selected: vm.settings.filter, onSelect: vm.setFilter)
@@ -92,7 +96,7 @@ struct CameraScreen: View {
                                                                                 lockLabel: tr("Lock white balance"),
                                                                                 unlockLabel: tr("Unlock white balance"),
                                                                                 onToggle: vm.setWhiteBalanceLock)),
-                                            onChange: vm.setWarmth)
+                                            resetText: Self.resetText, onChange: vm.setWarmth)
                             }
                         }
                         .padding(.horizontal, 16)
@@ -146,7 +150,7 @@ struct CameraScreen: View {
 
     private var topBar: some View {
         HStack(spacing: 18) {
-            statusLabel
+            statusLabel()
             Spacer()
             barButtons
         }
@@ -157,21 +161,38 @@ struct CameraScreen: View {
 
     private var statusText: String { vm.pending > 0 ? tr("Saving %s…", vm.pending) : "" }
 
-    /** The recording's timer (red dot, m:ss) while recording, else the saving count. */
-    @ViewBuilder private var statusLabel: some View {
+    /**
+     The recording's timer (red dot, m:ss) while recording, else the unsaved photos' Retry, else the saving count: the
+     top bar's status. `compact` is the landscape column's (52 pt wide): the Retry button is its icon over the count.
+     */
+    @ViewBuilder private func statusLabel(compact: Bool = false) -> some View {
         if let seconds = vm.recordingSeconds {
             Text("● " + String(format: "%d:%02d", seconds / 60, seconds % 60))
-                .font(.caption.monospacedDigit().weight(.semibold)).foregroundStyle(Self.recordRed)
+                .font(.caption.monospacedDigit().weight(.semibold)).foregroundStyle(NoticeColors.critical)
                 .accessibilityLabel(tr("Recording %s seconds", seconds))
         } else if vm.pending == 0 && vm.unsaved > 0 {
             // Photos refused some files (no access, no space): they are kept on the phone, one tap saves them again.
             Button(action: vm.retryUnsaved) {
-                Label(tr("%s unsaved · Retry", vm.unsaved), systemImage: "arrow.clockwise")
-                    .font(.caption.weight(.semibold)).foregroundStyle(Self.recordRed)
+                if compact {
+                    VStack(spacing: 0) {
+                        Image(systemName: "arrow.clockwise")
+                        Text("\(vm.unsaved)").font(.caption2.monospacedDigit())
+                    }
+                    .font(.caption.weight(.semibold)).foregroundStyle(NoticeColors.critical)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+                } else {
+                    Label(tr("%s unsaved · Retry", vm.unsaved), systemImage: "arrow.clockwise")
+                        .font(.caption.weight(.semibold)).foregroundStyle(NoticeColors.critical)
+                }
             }
+            .accessibilityLabel(tr("%s unsaved · Retry", vm.unsaved))
             .accessibilityHint(tr("Saves the kept photos to Photos again"))
         } else {
-            Text(statusText).font(.caption).foregroundStyle(Color.cameraAccent)
+            Text(statusText).font(compact ? .caption2 : .caption).foregroundStyle(Color.cameraAccent)
+                .multilineTextAlignment(.center)
+                .lineLimit(compact ? 2 : 1)
+                .minimumScaleFactor(compact ? 0.7 : 1)
         }
     }
 
@@ -188,7 +209,8 @@ struct CameraScreen: View {
         }
     }
 
-    private static let recordRed = Color(red: 0xE5 / 255, green: 0x39 / 255, blue: 0x35 / 255)
+    /** A recording's red is the critical notices' red (the design system's one red). */
+    private static let recordRed = NoticeColors.critical
 
     /** RAW, flash, help and Settings: a row on top in portrait, a column at the left in landscape. */
     @ViewBuilder private var barButtons: some View {
@@ -272,14 +294,16 @@ struct CameraScreen: View {
      The viewfinder's top centre, under the top bar (in landscape the top of the screen): first the locks (AF, AE, WB),
      each a yellow pill that a tap releases; under them the notices (critical, warning, info; at most two cards, 328 pt
      wide at most), started below the eye button and the top-right readouts so they cover neither; then the stock
-     name while swiping. Nothing here covers the shutter, the lens buttons or the sliders.
+     name while swiping. Nothing here covers the shutter, the lens buttons or the sliders. The pills are one line each
+     (they shrink a little before they wrap, three of them fit between the 56 pt margins).
      */
     @ViewBuilder private var topStack: some View {
         ZStack(alignment: .top) {
             if !stockTrayOpen && (vm.focusPoint != nil || vm.aeLock.isOn || vm.whiteBalanceLocked) {
-                HStack(spacing: 8) {
+                HStack(spacing: 6) {
                     if vm.focusPoint != nil {
                         LockPill(vm.tracking ? tr("TRACKING  ✕") : tr("AF LOCK  ✕"), action: vm.releaseFocus)
+                            .accessibilityLabel(vm.tracking ? tr("Stop tracking") : tr("Unlock focus"))
                     }
                     if vm.aeLock.isOn {
                         LockPill(tr("AE LOCK  ✕"), action: vm.releaseExposure)
@@ -294,7 +318,7 @@ struct CameraScreen: View {
                 .padding(.horizontal, 56)
             }
             VStack(spacing: 6) {
-                NoticeStack(notices: $vm.notices, maxWidth: Self.noticeMaxWidth)
+                NoticeStack(notices: $vm.notices, maxWidth: Self.noticeMaxWidth, dismissLabel: tr("Dismiss"))
                 if stockHudVisible && !stockTrayOpen && !vm.compare {
                     StockSwitchHud(look: vm.settings.look)
                         .allowsHitTesting(false)
@@ -316,9 +340,12 @@ struct CameraScreen: View {
     /** Widest notice card in the viewfinder. */
     private static let noticeMaxWidth: CGFloat = 328
 
+    /** Where the top-right column (histogram, shutter and ISO, raw format) starts: under the lock pills' row. */
+    private static let topColumnTop: CGFloat = 52
+
     /**
      Where the notices start: under the lock pills' row and the eye button (52 pt), and under the top-right column
-     (histogram, shutter and ISO, raw format) when it reaches lower.
+     when it is there.
      */
     private var noticesTop: CGFloat {
         var column: CGFloat = 0
@@ -327,7 +354,7 @@ struct CameraScreen: View {
         if vm.stillExposure != nil { column += 22; items += 1 }
         if vm.recording != vm.settings.rawFormat { column += 22; items += 1 }
         if items == 0 { return 52 }
-        return max(52, 10 + column + CGFloat(items - 1) * 6 + 6)
+        return Self.topColumnTop + column + CGFloat(items - 1) * 6 + 6
     }
 
     private func viewfinder(turns: Int) -> some View {
@@ -361,7 +388,8 @@ struct CameraScreen: View {
                                 .simultaneousGesture(
                                     DragGesture(minimumDistance: 16)
                                         .onEnded { drag in
-                                            guard pinchBaseZoom == nil, vm.recordingSeconds == nil, vm.dragPoint == nil, !vm.compare else { return }
+                                            guard pinchBaseZoom == nil, Date().timeIntervalSince(lastPinch) > Self.pinchSwipeGap,
+                                                  vm.recordingSeconds == nil, vm.dragPoint == nil, !vm.compare else { return }
                                             let delta = CameraOrientation.swipeStockDelta(
                                                 dx: drag.translation.width,
                                                 dy: drag.translation.height,
@@ -375,6 +403,7 @@ struct CameraScreen: View {
                                 .simultaneousGesture(
                                     MagnifyGesture()
                                         .onChanged { value in
+                                            lastPinch = Date()
                                             guard vm.settings.zoomMode == .zoom, !stockTrayOpen else { return }
                                             if vm.compare { vm.setCompare(false) }
                                             let base = pinchBaseZoom ?? vm.displayZoom
@@ -382,6 +411,7 @@ struct CameraScreen: View {
                                             vm.setZoom(base * Float(value.magnification), commitLensSwitch: false)
                                         }
                                         .onEnded { value in
+                                            lastPinch = Date()
                                             guard vm.settings.zoomMode == .zoom, let base = pinchBaseZoom else {
                                                 pinchBaseZoom = nil
                                                 return
@@ -422,7 +452,8 @@ struct CameraScreen: View {
                 case .opening:
                     ProgressView()
                 case .failed:
-                    Text(tr("Camera unavailable")).foregroundStyle(.red)
+                    // The critical card at the top says why; red here would be a second error style.
+                    Text(tr("Camera unavailable")).foregroundStyle(.white.opacity(0.7))
                 case .ready:
                     EmptyView()
                 }
@@ -492,7 +523,8 @@ struct CameraScreen: View {
                             .background(Color.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 6))
                     }
                 }
-                .padding([.top, .trailing], 10)
+                .padding(.top, Self.topColumnTop)
+                .padding(.trailing, 10)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
                 topStack
                 // Non-blocking bottom-docked stock tray: keeps the upper viewfinder live while auditioning stocks.
@@ -586,8 +618,7 @@ struct CameraScreen: View {
                     .font(.system(size: 14, weight: .bold))
                     .foregroundStyle(.white)
                     .padding(5)
-                    .background(Circle().fill(vm.thermalCritical ? Color(red: 0xE5 / 255, green: 0x39 / 255, blue: 0x35 / 255)
-                                                                 : Color(red: 1, green: 0x95 / 255, blue: 0)))
+                    .background(Circle().fill(vm.thermalCritical ? NoticeColors.critical : NoticeColors.warning))
                     .offset(x: 6, y: -6)
                     .accessibilityLabel(tr("The phone is hot"))
             }
@@ -684,14 +715,13 @@ struct CameraScreen: View {
     }
 
     /**
-     * Landscape controls, all within the right thumb's reach: the status line and the look row on top; below, round
+     * Landscape controls, all within the right thumb's reach: the look row on top; below, round
      * E / W chips (F, the filter, in B&W mode) pick what the tall slider beside the shutter changes. With F picked
      * the filters stand there instead of the slider. A double tap on a chip or the slider resets that setting.
      */
     private var landscapeControls: some View {
         let s = vm.settings
         return VStack(alignment: .leading, spacing: 0) {
-            Text(statusText).font(.caption).foregroundStyle(Color.cameraAccent).frame(height: 16)
             lookPicker
             HStack(spacing: 8) {
                 VStack(spacing: 12) {
@@ -716,6 +746,7 @@ struct CameraScreen: View {
                     case .exposure:
                         VerticalSlider(label: tr("Exposure"), value: s.exposureEv * Self.exposureThirds,
                                        range: -Self.exposureRangeThirds...Self.exposureRangeThirds, defaultValue: 0,
+                                       spoken: { Self.formatExposure($0 / Self.exposureThirds) + " EV" }, step: 1,
                                        onChange: { vm.setExposure($0 / Self.exposureThirds) })
                     case .warmth:
                         VerticalSlider(label: tr("Warmth"), value: s.warmth, range: -100...100, defaultValue: 0, onChange: vm.setWarmth)
@@ -727,6 +758,11 @@ struct CameraScreen: View {
         }
         .padding(.leading, 4)
         .padding(.vertical, 8)
+    }
+
+    /** What VoiceOver says of a slider's reset, in the language in force (the engine's sliders speak English by default). */
+    private static var resetText: SliderResetText {
+        SliderResetText(actionName: tr("Reset"), hint: { tr("Resets %s", $0) }, label: { tr("Reset %s, now %s", $0, $1) })
     }
 
     /** Whole numbers, + on positive values (Android's formatSliderValue). */
@@ -810,8 +846,8 @@ private struct LensSelector: View {
                     .foregroundStyle(isSelected ? .black : .white)
                     .frame(width: 44, height: 44)
                     .background(Circle().fill(isSelected ? Color(white: 0.82) : .clear))
-                    .contentShape(Circle())
-                    .onTapGesture { onSelect(label) }
+                    .tapButton(selected: isSelected) { onSelect(label) }
+                    .accessibilityLabel(label)
             }
         }
         .padding(4)
@@ -838,8 +874,8 @@ private struct ZoomSelector: View {
                     .foregroundStyle(isSelected ? .black : .white)
                     .frame(width: 44, height: 44)
                     .background(Circle().fill(isSelected ? Color(white: 0.82) : .clear))
-                    .contentShape(Circle())
-                    .onTapGesture { onSelect(preset) }
+                    .tapButton(selected: isSelected) { onSelect(preset) }
+                    .accessibilityLabel(tr("Zoom %s times", isSelected ? ZoomPolicy.formatFactor(displayZoom) : preset.label))
             }
         }
         .padding(4)
@@ -866,7 +902,9 @@ private struct FocusRing: View {
             }
         }
         .opacity(scanning && pulse ? 0.4 : 1)
-        .onAppear { withAnimation(.easeInOut(duration: 0.35).repeatForever()) { pulse = true } }
+        // Pulses only while the camera is focusing: a locked ring that animated for ever kept the screen redrawing.
+        .animation(scanning ? .easeInOut(duration: 0.35).repeatForever() : .default, value: pulse)
+        .onChange(of: scanning, initial: true) { _, scanning in pulse = scanning }
         .allowsHitTesting(false)
     }
 }
@@ -1324,6 +1362,10 @@ private struct SettingsSheet: View {
                     row("Grid", nil, Binding(get: { vm.settings.showGrid }, set: vm.setShowGrid))
                     row("Keep screen on", "The phone doesn't lock by itself while the camera is open",
                         Binding(get: { vm.settings.keepScreenOn }, set: vm.setKeepScreenOn))
+                    if #available(iOS 26.0, *) {
+                        row("Smudged lens warning", "Tells you when the phone thinks the lens needs wiping",
+                            Binding(get: { vm.settings.lensSmudgeWarning }, set: vm.setLensSmudgeWarning))
+                    }
                     row("Level", nil, Binding(get: { vm.settings.showLevel }, set: vm.setShowLevel))
                     row("Histogram", nil, Binding(get: { vm.settings.showHistogram }, set: vm.setShowHistogram))
                     row("Shutter speed and ISO", "What the next photo will be shot at",
@@ -1622,6 +1664,10 @@ private struct VerticalSlider: View {
     let value: Float
     let range: ClosedRange<Float>
     let defaultValue: Float
+    /** What VoiceOver says for a value (Exposure speaks EV, not thirds). */
+    var spoken: (Float) -> String = { "\(Int($0.rounded()))" }
+    /** One VoiceOver increment or decrement, in the slider's own units. */
+    var step: Float = 5
     let onChange: (Float) -> Void
     @State private var dragFrom: Float?
 
@@ -1668,11 +1714,11 @@ private struct VerticalSlider: View {
         .frame(width: 48)
         .accessibilityElement()
         .accessibilityLabel(label)
-        .accessibilityValue("\(Int(value.rounded()))")
+        .accessibilityValue(spoken(value))
         .accessibilityAction(named: tr("Reset")) { onChange(defaultValue) }
         .accessibilityAdjustableAction { direction in
-            let step: Float = direction == .increment ? 5 : -5
-            onChange(min(max(value + step, range.lowerBound), range.upperBound))
+            let delta: Float = direction == .increment ? step : -step
+            onChange(min(max(value + delta, range.lowerBound), range.upperBound))
         }
     }
 }
@@ -1806,7 +1852,7 @@ private struct HistogramLayer: View {
 }
 
 /// A horizon line through the middle of the viewfinder, turned against the phone's tilt (continuous degrees clockwise
-/// from upright portrait). Yellow within one degree of the nearest 90° upright, with a short fixed mark each side
+/// from upright portrait). Accent-coloured within one degree of the nearest 90° upright, with a short fixed mark each side
 /// along that axis to compare it with.
 private struct LevelOverlay: View {
     let tilt: Double
@@ -1814,7 +1860,8 @@ private struct LevelOverlay: View {
     @State private var level = false
 
     var body: some View {
-        let colour: Color = level ? Color(red: 1, green: 0.84, blue: 0.31) : .white.opacity(0.7)
+        // Yellow is the lock chips' alone: a straight phone lights the line in the app's accent.
+        let colour: Color = level ? .cameraAccent : .white.opacity(0.7)
         let nearest = (tilt / 90).rounded() * 90
         // The line is a view turned with rotationEffect (a Canvas redraws without interpolating), so the spring can animate it.
         GeometryReader { geo in
@@ -1858,12 +1905,15 @@ private struct LockPill: View {
 
     var body: some View {
         Button(action: action) {
+            // One line always: with three pills (AF, AE, WB) the row is tight, so the text shrinks before it wraps.
             Text(text)
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.black)
-                .padding(.horizontal, 12)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .padding(.horizontal, 10)
                 .padding(.vertical, 6)
-                .background(Capsule().fill(Color(red: 1, green: 0.84, blue: 0.31)))
+                .background(Capsule().fill(NoticeColors.lock))
                 .frame(minHeight: 44)
                 .contentShape(Rectangle())
         }
@@ -1889,8 +1939,7 @@ private struct LockToggleButton: View {
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(locked ? Color.black : .white)
                 .frame(width: 28, height: 28)
-                .background(Circle().fill(locked ? Color(red: 1, green: 0.84, blue: 0.31)
-                                                 : Color(red: 0x2C / 255, green: 0x2C / 255, blue: 0x2E / 255)))
+                .background(Circle().fill(locked ? NoticeColors.lock : NoticeColors.lockIdle))
                 .frame(width: 44, height: ValueSlider.rowHeight)
                 .contentShape(Rectangle())
         }
