@@ -47,6 +47,56 @@ public enum PhotoLibraryOutput {
         return createdId
     }
 
+    /** Photos refused an export, and the file was moved to [folder] (in the app's Documents, shown in Files) instead. */
+    public struct Rescued: LocalizedError {
+        public let message: String
+        public let rescuedURL: URL
+        public var errorDescription: String? { message }
+    }
+
+    /** Folder in the app's Documents where files Photos refused are kept (visible in Files: both apps share Documents). */
+    public static let rescueFolderName = "Not saved to Photos"
+
+    /**
+     * Like [save], for exports (Pro, Auto) where the file is minutes of work: when Photos refuses it (no access, disk full)
+     * the file is moved into Documents/"Not saved to Photos" instead of being deleted, and [Rescued] is thrown with a
+     * message saying where it is. If even the move fails, the original error is thrown and the file stays where it was.
+     */
+    @discardableResult
+    public static func saveKeepingFile(_ file: URL, naming: OutputNaming = OutputNaming()) async throws -> String? {
+        do {
+            return try await save(file, naming: naming, keepOnFailure: true)
+        } catch {
+            guard let kept = rescue(file) else { throw error }
+            let app = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "RawBoy"
+            throw Rescued(message: "Photos did not take it (\(error.localizedDescription)). Kept in Files › On My iPhone › \(app) › \(rescueFolderName)",
+                          rescuedURL: kept)
+        }
+    }
+
+    /** Moves [file] into Documents/[rescueFolderName] (a taken name gets -001, -002...); nil when that fails. */
+    private static func rescue(_ file: URL) -> URL? {
+        let fm = FileManager.default
+        guard let documents = fm.urls(for: .documentDirectory, in: .userDomainMask).first else { return nil }
+        let folder = documents.appendingPathComponent(rescueFolderName, isDirectory: true)
+        do {
+            try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+            let stem = file.deletingPathExtension().lastPathComponent
+            let ext = file.pathExtension
+            var target = folder.appendingPathComponent(file.lastPathComponent)
+            var n = 0
+            while fm.fileExists(atPath: target.path) {
+                n += 1
+                target = folder.appendingPathComponent(String(format: "%@-%03d", stem, n)).appendingPathExtension(ext)
+            }
+            // The temporary folder and Documents are on one volume, so this is a rename, not a copy.
+            try fm.moveItem(at: file, to: target)
+            return target
+        } catch {
+            return nil
+        }
+    }
+
     /** The album called [name], created on first use. */
     private static func albumNamed(_ name: String) async throws -> PHAssetCollection? {
         if let found = find(name) { return found }

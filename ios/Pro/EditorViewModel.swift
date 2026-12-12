@@ -839,12 +839,20 @@ final class EditorViewModel: ObservableObject {
                     message = "Saved \(file.lastPathComponent) to \(directory.lastPathComponent)"
                 } else {
                     #if canImport(UIKit)
-                    try await PhotoLibraryOutput.save(file)
+                    try await PhotoLibraryOutput.saveKeepingFile(file)
                     message = "Saved \(file.lastPathComponent) to Photos › RawBoy"
                     #endif
                 }
             } catch {
+                #if canImport(UIKit)
+                if let rescued = error as? PhotoLibraryOutput.Rescued {
+                    message = rescued.message
+                } else {
+                    message = "Export failed: \(error.localizedDescription)"
+                }
+                #else
                 message = "Export failed: \(error.localizedDescription)"
+                #endif
             }
             state.exporting = false
             #if canImport(UIKit)

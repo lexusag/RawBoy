@@ -476,3 +476,16 @@ How RawBoy Camera on iPhone keeps a photo it has already taken.
 - **Video survives a crash:** the recording is a fragmented MP4 (an index every 2 s) in `Unsaved/recording`; if the app is killed or the battery dies mid-recording, the next start saves what plays ("Recovered a video from last time") and drops what doesn't. Not yet checked on a phone with 10-bit HEVC.
 - **Heat (iOS):** at *serious* (camera system pressure or the phone's thermal state) the screen draws at 24 fps, the photo viewfinder drops grain, halation and bloom and a thermometer shows by the shutter; at *critical* a warning shows and shots wait on disk undeveloped until it cools down (a recording that stays critical for 20 s is finished and saved); at *shutdown* a recording is finished and saved at once and a new one won't start. Photos and recordings keep full quality. Levels come up at once and go down after 10 s.
 - Not yet checked on a phone: the background and interruption behaviour, a denied Photos permission, 48 MP ProRAW memory and disk use, the viewfinder cadence in low light and in video.
+- **Second round (2026-12-12):**
+  - Shots taken within the same second get distinct names (`IMG_…_2`).
+  - A recording whose writer failed (disk full, encoder error) keeps what was written instead of being deleted.
+  - Frames the GPU failed to render are not written to the video or used for metering.
+  - A lens or mode switch waits up to 2 s for a shot still being captured.
+  - After a session error the camera restarts by itself (twice at most).
+- **Battery (iOS, 2026-12-12):**
+  - The gallery open for more than 20 s stops the camera, motion and location. Closing it starts them again, which takes a moment. AE/WB LOCK, a long-press AE LOCK and the focus point are released.
+  - The viewfinder no longer redraws a still picture while no frames arrive, and pauses during an interruption.
+  - Video mode draws at 30 fps.
+  - Geotagging uses ~10 m accuracy.
+  - The gallery scans Photos only while it is open.
+  - The gallery decodes pages at screen size, so zoomed in they are a little softer.

@@ -35,6 +35,13 @@ final class ThermalMonitor {
         readThermal()
     }
 
+    /**
+     * Stops watching and ticking, and emits nothing. It must not call `update()`: the faked nominal readings would only
+     * start the cool-down, whose ticker then runs on after the stop and reports a "cooled" nobody measured (and the next
+     * `start()` raises the level again). The policy starts over, since its cool-down and recording-grace timers mean
+     * nothing across a background period; the next `start()` reads the real state and reports it. `lastActions` stays,
+     * so the owner still hears about the change if the phone has cooled down meanwhile.
+     */
     func stop() {
         if let thermalObserver { NotificationCenter.default.removeObserver(thermalObserver) }
         thermalObserver = nil
@@ -44,7 +51,7 @@ final class ThermalMonitor {
         ticker = nil
         thermal = .nominal
         pressure = .nominal
-        update()
+        policy = ThermalPolicy()
     }
 
     /** Watches [device]'s system pressure (nil: none). Called again when a lens switch changes the device. */

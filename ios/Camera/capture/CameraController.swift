@@ -333,6 +333,17 @@ final class CameraController: NSObject, @unchecked Sendable {
     private let audioOutput = AVCaptureAudioDataOutput()
     private let audioQueue = DispatchQueue(label: "RawBoy-audio", qos: .userInitiated)
     private var audioInput: AVCaptureDeviceInput?
+    /**
+     * The microphone should be in the session while the camera runs in video format: set by `setVideoMode`, applied by
+     * `configure` inside its own begin/commit when the mode switch is deferred to the restart (the camera queue's own).
+     */
+    private var micWanted = false
+    /**
+     * What `audioSettings()` hands the main thread, so it never waits for the camera queue: whether the microphone is
+     * in the session and the writer settings recommended for it (nil until known). Under `stateLock`; refreshed on the
+     * queue by `refreshAudioSettings` once a (re)configuration is committed.
+     */
+    private var audioState: (micIn: Bool, settings: [String: Any]?) = (false, nil)
     /** Video mode's state, applied after each (re)configuration; the camera queue's own. */
     private var videoStabilizationOn = false
     private var exposureLocked = false
@@ -382,6 +393,8 @@ final class CameraController: NSObject, @unchecked Sendable {
     /** The device of the lens in use (its system pressure is watched for heat), or nil before the camera is open. */
     var activeDevice: AVCaptureDevice? { stateLock.withLock { frameContext.device } }
     private var captures: [Int64: PhotoDelegate] = [:]
+    /** The owner wants the session running (set by start, cleared by stop; on the queue). A media services reset restarts it only then. */
+    private var wantRunning = false
     private let stateLock = NSLock()
     private var state = FrameState()
     private var configured = false
@@ -567,6 +580,9 @@ final class CameraController: NSObject, @unchecked Sendable {
                nonRaw: Bool = false) async throws -> RawFormat {
         try await withCheckedThrowingContinuation { (c: CheckedContinuation<RawFormat, Error>) in
             queue.async {
+                // Also when configure throws half way (the microphone may already be in): and after startRunning, when
+                // the output's recommended writer settings are known.
+                defer { self.refreshAudioSettings() }
                 do {
                     self.videoFormat = video
                     self.videoFps = videoFps
@@ -589,6 +605,7 @@ final class CameraController: NSObject, @unchecked Sendable {
                     self.orientConnection(front: lens.isFront)
                     self.applyFrameRate()
                     // Only once the configuration is committed: startRunning inside it throws.
+                    self.wantRunning = true
                     if !self.session.isRunning { self.session.startRunning() }
                     c.resume(returning: used)
                 } catch {
@@ -666,18 +683,35 @@ final class CameraController: NSObject, @unchecked Sendable {
         // makes the session re-pick the device's active format; with a video mode's 10-bit Apple Log / HLG format and
         // colour space still on an attached device, that raised inside `setSessionPreset` and aborted the app
         // (TestFlight 1.26.2 (24), iPhone 17 Pro Max, switching between video and photo).
+        let oldInput = input
         if let input {
             session.removeInput(input)
             resetToPhotoState(of: input.device)
             self.input = nil
+        }
+        // The old input goes first (above), so a new one that can't be made or added would leave the session without any:
+        // put the old one back then, and the viewfinder keeps showing the previous lens.
+        func restoreOldInput() {
+            guard let oldInput, session.canAddInput(oldInput) else { return }
+            session.addInput(oldInput)
+            input = oldInput
         }
         // Video mode picks an explicit 10-bit Apple Log / HLG / SDR activeFormat via `.inputPriority`.
         let preset: AVCaptureSession.Preset = videoFormat ? .inputPriority : .photo
         if session.canSetSessionPreset(preset) { session.sessionPreset = preset }
         // Explicit colour space control (sRGB/P3 for photos; Apple Log / HLG / P3 for video).
         session.automaticallyConfiguresCaptureDeviceForWideColor = false
-        let newInput = try AVCaptureDeviceInput(device: device)
-        guard session.canAddInput(newInput) else { throw Failure(message: "cannot use this camera") }
+        let newInput: AVCaptureDeviceInput
+        do {
+            newInput = try AVCaptureDeviceInput(device: device)
+        } catch {
+            restoreOldInput()
+            throw error
+        }
+        guard session.canAddInput(newInput) else {
+            restoreOldInput()
+            throw Failure(message: "cannot use this camera")
+        }
         // Logged first: if the abort recurs, the last line shows which device state the session choked on.
         Self.log.notice("adding input \(lens.label, privacy: .public): preset \(preset.rawValue, privacy: .public), format \(String(describing: device.activeFormat), privacy: .public), colorSpace \(device.activeColorSpace.rawValue), minDuration \(device.activeVideoMinFrameDuration.seconds)")
         // The session picks the preset's format to suit the outputs too: with video mode's 10-bit x420 still asked of
@@ -718,6 +752,11 @@ final class CameraController: NSObject, @unchecked Sendable {
             photoOutputAttached = true
         }
         updateMetadataTypes()
+        // The microphone joins (video format) or leaves (photo) in this same configuration, so a mode switch needs no
+        // configuration of its own before the restart.
+        if !setMicrophone(videoFormat && micWanted, inConfiguration: true) {
+            Self.log.error("microphone could not join the session: video will be silent")
+        }
 
         // A new lens meters afresh: a manual exposure in flight belonged to the old one.
         manual = nil
@@ -899,11 +938,17 @@ final class CameraController: NSObject, @unchecked Sendable {
         }
     }
 
-    /** Faces (always, they steer exposure) and QR codes (scanQr), as far as the current camera offers them. */
+    /**
+     * Faces (in photo mode: they steer the live and the shot's exposure; video mode uses neither, so the face detector
+     * stays off there) and QR codes (scanQr), as far as the current camera offers them.
+     */
     private func updateMetadataTypes() {
         let available = metadataOutput.availableMetadataObjectTypes
-        let wanted: [AVMetadataObject.ObjectType] = scanQr ? [.face, .qr] : [.face]
+        var wanted: [AVMetadataObject.ObjectType] = videoFormat ? [] : [.face]
+        if scanQr { wanted.append(.qr) }
         metadataOutput.metadataObjectTypes = wanted.filter { available.contains($0) }
+        // No stale boxes to come back to when photo mode resumes.
+        if videoFormat { stateLock.withLock { state.faces = [] } }
     }
 
     /** Clockwise quarter turns from a sensor-oriented buffer to the portrait UI: the 90° AVFoundation uses. */
@@ -931,8 +976,9 @@ final class CameraController: NSObject, @unchecked Sendable {
             let error = note.userInfo?[AVCaptureSessionErrorKey] as? AVError
             Self.log.error("session runtime error: \(error?.localizedDescription ?? "unknown", privacy: .public)")
             // The media services were reset: the session is stopped for good until it is started again.
+            // Only while the owner wants it running: after stop() (backgrounded) a restart would light the camera again.
             if error?.code == .mediaServicesWereReset {
-                queue.async { if !self.session.isRunning { self.session.startRunning() } }
+                queue.async { if self.wantRunning, !self.session.isRunning { self.session.startRunning() } }
             }
             onRuntimeError?(error)
         }
@@ -940,6 +986,7 @@ final class CameraController: NSObject, @unchecked Sendable {
 
     func stop() {
         queue.async {
+            self.wantRunning = false
             self.exposureLocked = false
             self.whiteBalanceLocked = false
             if self.session.isRunning { self.session.stopRunning() }
@@ -952,14 +999,28 @@ final class CameraController: NSObject, @unchecked Sendable {
      * Video mode on or off: the microphone joins the session (when [audio]) so recordings carry sound, and the camera's
      * own video stabilization is applied to the viewfinder's frames (which are the video). Photos are never
      * stabilized: it crops the picture a little and delays it. Returns whether the microphone is in.
+     *
+     * [deferToRestart]: the caller restarts the session through `start` right after (the video format needs it), so
+     * nothing is reconfigured here: the wanted state (microphone, stabilization) is stored and `start`'s `configure`
+     * applies it inside its own configuration. Then the result is whether the microphone *will* be in (audio asked
+     * for, authorized, and a microphone exists). Without that restart the microphone would stay as it was.
      */
-    func setVideoMode(_ on: Bool, audio: Bool, stabilization: Bool) async -> Bool {
+    func setVideoMode(_ on: Bool, audio: Bool, stabilization: Bool, deferToRestart: Bool = false) async -> Bool {
         await withCheckedContinuation { (c: CheckedContinuation<Bool, Never>) in
             queue.async {
                 self.videoStabilizationOn = on && stabilization
+                if deferToRestart {
+                    let willHaveMic = on && audio && AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
+                        && AVCaptureDevice.default(for: .audio) != nil
+                    self.micWanted = willHaveMic
+                    c.resume(returning: willHaveMic)
+                    return
+                }
                 let hasMic = on && audio && self.setMicrophone(true)
                 if !on || !hasMic { _ = self.setMicrophone(false) }
+                self.micWanted = hasMic
                 self.applyVideoStabilization()
+                self.refreshAudioSettings()
                 c.resume(returning: hasMic)
             }
         }
@@ -973,15 +1034,18 @@ final class CameraController: NSObject, @unchecked Sendable {
         }
     }
 
-    /** The microphone's input and output in or out of the session; on the queue. False when it can't be added. */
-    private func setMicrophone(_ on: Bool) -> Bool {
+    /**
+     * The microphone's input and output in or out of the session; on the queue. False when it can't be added.
+     * [inConfiguration]: the caller already holds a begin/commit pair (`configure`), so this one opens none.
+     */
+    private func setMicrophone(_ on: Bool, inConfiguration: Bool = false) -> Bool {
         if on {
             if audioInput != nil { return true }
             guard let mic = AVCaptureDevice.default(for: .audio), let input = try? AVCaptureDeviceInput(device: mic) else {
                 return false
             }
-            session.beginConfiguration()
-            defer { session.commitConfiguration() }
+            if !inConfiguration { session.beginConfiguration() }
+            defer { if !inConfiguration { session.commitConfiguration() } }
             guard session.canAddInput(input), session.canAddOutput(audioOutput) else { return false }
             session.addInput(input)
             session.addOutput(audioOutput)
@@ -990,19 +1054,42 @@ final class CameraController: NSObject, @unchecked Sendable {
             // Both microphones, as the system camera's stereo video, where the device offers it.
             if #available(iOS 18.0, *), input.isMultichannelAudioModeSupported(.stereo) { input.multichannelAudioMode = .stereo }
         } else if let input = audioInput {
-            session.beginConfiguration()
+            if !inConfiguration { session.beginConfiguration() }
             audioOutput.setSampleBufferDelegate(nil, queue: nil)
             session.removeOutput(audioOutput)
             session.removeInput(input)
-            session.commitConfiguration()
+            if !inConfiguration { session.commitConfiguration() }
             audioInput = nil
         }
         return true
     }
 
-    /** The recommended AAC settings for an MP4 from the microphone output; nil without the microphone. */
+    /**
+     * Caches what `audioSettings()` returns; on the queue, after a configuration is committed (the output's recommended
+     * settings come from its connection, which exists only once the session has taken the output).
+     */
+    private func refreshAudioSettings() {
+        let micIn = audioInput != nil
+        let settings = micIn ? audioOutput.recommendedAudioSettingsForAssetWriter(writingTo: .mp4) as? [String: Any] : nil
+        stateLock.withLock { audioState = (micIn, settings) }
+    }
+
+    /** Used when the microphone is in but the output hasn't reported recommended settings: plain stereo AAC. */
+    private static let fallbackAudioSettings: [String: Any] = [
+        AVFormatIDKey: kAudioFormatMPEG4AAC,
+        AVSampleRateKey: 48_000,
+        AVNumberOfChannelsKey: 2,
+        AVEncoderBitRateKey: 160_000,
+    ]
+
+    /**
+     * The recommended AAC settings for an MP4 from the microphone output; nil without the microphone. Reads the cache
+     * (`refreshAudioSettings`), never the camera queue: it is called from the main thread when a recording starts.
+     */
     func audioSettings() -> [String: Any]? {
-        queue.sync { audioInput == nil ? nil : audioOutput.recommendedAudioSettingsForAssetWriter(writingTo: .mp4) as? [String: Any] }
+        let state = stateLock.withLock { audioState }
+        guard state.micIn else { return nil }
+        return state.settings ?? Self.fallbackAudioSettings
     }
 
     /**
@@ -1248,12 +1335,44 @@ final class CameraController: NSObject, @unchecked Sendable {
     }
 
     /**
+     * Returns once no still is in flight (every shot has been delivered or has failed, a manual exposure still waiting
+     * to fire counts too), or after [timeout] seconds, whichever comes first. The view model awaits it before a lens
+     * switch or a photo/video switch: `configure` takes the input (and in video mode the photo output) out of the
+     * session, which would fail a shot that is still being processed. Never blocks the camera queue: it polls on it.
+     */
+    func waitForCaptures(timeout: TimeInterval = 2) async {
+        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+            queue.async {
+                self.pollCaptures(until: DispatchTime.now() + timeout) { c.resume() }
+            }
+        }
+    }
+
+    /** On the queue: calls [done] once nothing is in flight, or at [deadline]. */
+    private func pollCaptures(until deadline: DispatchTime, _ done: @escaping () -> Void) {
+        if (captures.isEmpty && (manual?.captures ?? 0) == 0) || DispatchTime.now() >= deadline {
+            done()
+            return
+        }
+        queue.asyncAfter(deadline: .now() + 0.05) { self.pollCaptures(until: deadline, done) }
+    }
+
+    /**
      * Takes the still now, on the queue. [manualEv]: the EV a manual exposure (beginManualExposure) gave the raw, nil
      * at AE's own exposure; a manual shot ends it when done.
      */
     private func shoot(flash: FlashMode, shutterSound: Bool, deviceDegrees: Int, gps: [String: Any]?, manualEv: Float?,
                        hiRes: Bool, onShutter: @escaping @Sendable () -> Void, _ c: CheckedContinuation<CaptureResult, Error>) {
         let jpeg = self.shootsJpeg
+        // The shutter can land between an interruption starting and the status reaching the screen, or after a switch
+        // to video took the photo output's connection away: capturePhoto on an inactive connection raises.
+        guard self.session.isRunning, self.photoOutput.connection(with: .video)?.isActive == true else {
+            Self.log.notice("shoot: session not running or photo connection inactive")
+            if manualEv != nil { self.endManualExposure() }
+            c.resume(throwing: Failure(message: "camera not ready"))
+            return
+        }
+        let epoch = self.manualEpoch
         let settings: AVCapturePhotoSettings
         if let rawType = self.rawType {
             settings = AVCapturePhotoSettings(rawPixelFormatType: rawType)
@@ -1297,7 +1416,9 @@ final class CameraController: NSObject, @unchecked Sendable {
         let delegate = PhotoDelegate(gps: gps, processed: jpeg, onShutter: onShutter) { [weak self] result in
             self?.queue.async {
                 self?.captures[settings.uniqueID] = nil
-                if manualEv != nil { self?.endManualExposure() }
+                // A lens switch since this shot began reset the manual exposure (and counted it out): the next shot's
+                // may be in force now, and this one must not end it.
+                if manualEv != nil, let self, self.manualEpoch == epoch { self.endManualExposure() }
             }
             switch result {
             case let .success(data):
@@ -1347,9 +1468,18 @@ final class CameraController: NSObject, @unchecked Sendable {
             onShutter()
         }
 
+        /**
+         * AVFoundation calls this on its own callback queue, not the camera queue (`capturePhoto` is only started there),
+         * so the DNG encode in fileDataRepresentation never holds up focus, exposure or session configuration; only its
+         * time is logged (Console, category RawBoyCamera), to see the 48 MP cost.
+         */
         func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {
             if photo.isRawPhoto || processed {
+                let start = CFAbsoluteTimeGetCurrent()
                 data = gps == nil ? photo.fileDataRepresentation() : photo.fileDataRepresentation(with: self)
+                let ms = Int((CFAbsoluteTimeGetCurrent() - start) * 1000)
+                let size = data?.count ?? 0
+                CameraController.log.notice("fileDataRepresentation: \(ms) ms, \(size / 1_000_000) MB, raw \(photo.isRawPhoto), geotag \(self.gps != nil)")
             }
         }
 
@@ -1405,7 +1535,16 @@ extension CameraController: AVCaptureVideoDataOutputSampleBufferDelegate, AVCapt
             let w = CVPixelBufferGetWidth(buffer)
             let h = CVPixelBufferGetHeight(buffer)
             let fourcc = DeviceReport.fourcc(CVPixelBufferGetPixelFormatType(buffer))
-            Self.log.notice("first frame \(w)x\(h) \(fourcc, privacy: .public)")
+            // The buffer against the active format: if the buffer is the format's full size, the video output is not
+            // delivering preview-sized buffers (deliversPreviewSizedOutputBuffers), and photo mode develops far more
+            // pixels per frame than the viewfinder shows.
+            var formatSize = "?"
+            if let format = context.device?.activeFormat {
+                let dims = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+                formatSize = "\(dims.width)x\(dims.height)"
+            }
+            let previewSized = videoOutput.deliversPreviewSizedOutputBuffers
+            Self.log.notice("first frame \(w)x\(h) \(fourcc, privacy: .public), active format \(formatSize, privacy: .public), deliversPreviewSizedOutputBuffers \(previewSized)")
             if h > w {
                 // Defensive safeguard: if the sensor delivers an upright portrait buffer at rotation 0 (iPhone 17
                 // front) even if a connection was reused with angle 0, ensure portraitCaptureAngle stays 0.

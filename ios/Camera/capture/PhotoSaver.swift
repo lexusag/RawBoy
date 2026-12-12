@@ -348,7 +348,12 @@ final class PhotoSaver {
             return
         }
         retrying = true
-        let task = UIApplication.shared.beginBackgroundTask(withName: "RawBoy retry") {}
+        // Ends the task once: by the expiration handler (iOS is about to suspend the app) or after the loop, whichever
+        // comes first. An empty handler lets iOS kill the app when the time runs out.
+        let task = RetryBackgroundTask()
+        task.id = UIApplication.shared.beginBackgroundTask(withName: "RawBoy retry") {
+            MainActor.assumeIsolated { task.end() }
+        }
         Task {
             var saved = 0
             var failure: Error?
@@ -360,12 +365,24 @@ final class PhotoSaver {
                 saved += 1
             }
             retrying = false
-            if task != .invalid { UIApplication.shared.endBackgroundTask(task) }
+            task.end()
             if let failure {
                 if !quiet { onMessage?(tr("Still can't save to Photos: %s", failure.localizedDescription)) }
             } else if saved > 0 {
                 onMessage?(tr("Saved %s kept files to Photos", saved))
             }
+        }
+    }
+
+    /** The retry's background task, ended at most once (the handler and the loop's end both call `end`). */
+    @MainActor
+    private final class RetryBackgroundTask {
+        var id: UIBackgroundTaskIdentifier = .invalid
+
+        func end() {
+            guard id != .invalid else { return }
+            UIApplication.shared.endBackgroundTask(id)
+            id = .invalid
         }
     }
 

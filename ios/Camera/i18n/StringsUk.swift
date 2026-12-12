@@ -332,6 +332,16 @@ let ukrainian: [String: String] = [
         "Видошукач",
     "Zoom buttons":
         "Кнопки масштабу",
+    "Zoom":
+        "Масштаб",
+    "Zoom mode":
+        "Режим масштабу",
+    "Zoom: pinch across lenses":
+        "Масштаб: щипок між об'єктивами",
+    "Lens switch":
+        "Перемикання об'єктивів",
+    "Lens switch: discrete lenses":
+        "Перемикання об'єктивів: окремі об'єктиви",
     "Viewfinder helper only; does not affect the picture":
         "Лише допомога у видошукачі; на знімок не впливає",
     "Grid":
@@ -558,6 +568,10 @@ let ukrainian: [String: String] = [
         "UW · W · T",
     "Switch between the ultrawide, wide and telephoto lenses. The button next to the shutter switches to the selfie camera.":
         "Перемикання між надширококутним, широким і телеоб’єктивом. Кнопка біля затвора вмикає камеру для селфі.",
+    "Pinch zoom & lenses":
+        "Щипок і об'єктиви",
+    "Pinch the viewfinder or tap the zoom pills (0.5, 1, 2, 5…) to zoom across lenses. Uses the larger main sensor up to telephoto (with 48 MP ProRAW sensor crop on 48 MP sensors) and sticks to the wider-aperture lens in low light; saved DNGs stay full-sensor. Settings › Zoom mode switches between Zoom (default) and classic discrete Lens switch (UW · W · T). The button next to the shutter switches to the selfie camera.":
+        "Зведіть пальці на видошукачі або торкніться кнопок масштабу (0,5, 1, 2, 5…), щоб плавно змінювати масштаб між об'єктивами. До телеоб'єктива використовується більший основний сенсор (на 48-мегапіксельних сенсорах — із кадруванням сенсора 48 MP ProRAW), а за слабкого світла лишається світліший об'єктив; збережені DNG завжди повнокадрові. У Налаштування › Режим масштабу можна обрати Масштаб (типово) або класичне перемикання об'єктивів (UW · W · T). Кнопка поруч із затвором перемикає на селфі-камеру.",
     "Zoom 1-10×":
         "Масштаб 1–10×",
     "For seeing something far away: pinch the viewfinder, or switch on Settings › Zoom buttons for + and − in the bottom right corner (hold to keep zooming). Tap the number between them to jump 1×, 2×, 5×, 10× and back to 1×. It zooms the viewfinder only: photos are still taken of the whole frame.":
@@ -1062,6 +1076,18 @@ let ukrainian: [String: String] = [
         "Запис зупинено: телефон надто гарячий",
     "The phone is too hot to record":
         "Телефон надто гарячий для запису",
+    "Not enough free space to record":
+        "Замало вільного місця для запису",
+    "The battery is too low to record":
+        "Заряд занадто низький для запису",
+    "Storage is almost full: the recording will stop soon":
+        "Пам'ять майже заповнена: запис невдовзі зупиниться",
+    "The battery is low: the recording will stop soon":
+        "Заряд низький: запис невдовзі зупиниться",
+    "Recording stopped: not enough free space":
+        "Запис зупинено: замало вільного місця",
+    "Recording stopped: the battery is low":
+        "Запис зупинено: низький заряд",
     "The phone is hot":
         "Телефон гарячий",
     "The phone is too hot: photos wait to be developed":

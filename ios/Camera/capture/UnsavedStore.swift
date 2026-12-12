@@ -47,15 +47,54 @@ enum UnsavedStore {
         return "dng"
     }
 
-    /** Writes a captured file into `queued` (atomically: a half-written file must not look like a shot). */
+    /**
+     * Writes a captured file into `queued` (atomically: a half-written file must not look like a shot). Replaces a
+     * file of the same name, so shot names must come from `uniqueName`.
+     */
     static func store(_ data: Data, name: String) throws -> URL {
         let url = queued.appendingPathComponent(name + "." + fileExtension(of: data))
         try data.write(to: url, options: .atomic)
         return url
     }
 
+    private static let handedOutLock = NSLock()
+    nonisolated(unsafe) private static var handedOut: Set<String> = []
+
+    /**
+     * A name for a new shot that no file in `queued` or `ready` uses (any extension) and that was not handed out
+     * before: [base], else `base_2`, `base_3`... Names are timestamps to the second, so two shots in one second collide;
+     * and two captures can be in flight before either file exists, so every name returned is remembered for the
+     * session (plus [taken], for callers that know of others).
+     */
+    static func uniqueName(_ base: String, taken: Set<String> = []) -> String {
+        handedOutLock.lock()
+        defer { handedOutLock.unlock() }
+        let used = Set((files(in: queued) + files(in: ready)).map { $0.deletingPathExtension().lastPathComponent })
+        var name = base
+        var n = 2
+        while used.contains(name) || taken.contains(name) || handedOut.contains(name) {
+            name = "\(base)_\(n)"
+            n += 1
+        }
+        handedOut.insert(name)
+        return name
+    }
+
+    /** Forgets what `uniqueName` handed out (tests only: they reuse names under a fresh root). */
+    static func resetHandedOutNames() {
+        handedOutLock.lock()
+        handedOut.removeAll()
+        handedOutLock.unlock()
+    }
+
     /** Moves [file] into `ready`, the folder Retry saves from. Returns its new place. */
     static func stage(_ file: URL) throws -> URL {
+        // The develop writes some files straight into `ready`: removing the "older" file of that name would delete
+        // the file itself.
+        if file.standardizedFileURL.deletingLastPathComponent().resolvingSymlinksInPath().path
+            == ready.standardizedFileURL.resolvingSymlinksInPath().path {
+            return file
+        }
         let target = ready.appendingPathComponent(file.lastPathComponent)
         try? FileManager.default.removeItem(at: target)
         try FileManager.default.moveItem(at: file, to: target)
@@ -89,7 +128,10 @@ enum UnsavedStore {
         return n
     }
 
-    /** Free space for new shots, in bytes (the system's own "important usage" figure where it has one). */
+    /**
+     * Free space for new shots, in bytes (the system's own "important usage" figure where it has one). A file-system
+     * call that touches no shared state: safe to run off the main thread (the recording's guard does).
+     */
     static func freeBytes() -> Int64 {
         let values = try? root.deletingLastPathComponent().resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
         return values?.volumeAvailableCapacityForImportantUsage ?? Int64.max

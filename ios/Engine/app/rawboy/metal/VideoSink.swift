@@ -20,7 +20,11 @@ public final class VideoSink: @unchecked Sendable {
         tenBit ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange : kCVPixelFormatType_32BGRA
     }
     /** A developed frame, from a Metal completion thread: append it and let go quickly. */
-    public var onFrame: ((CVPixelBuffer, CMTime) -> Void)?
+    public var onFrame: ((CVPixelBuffer, CMTime) -> Void)? {
+        get { lock.withLock { onFrameValue } }
+        set { lock.withLock { onFrameValue = newValue } }
+    }
+    private var onFrameValue: ((CVPixelBuffer, CMTime) -> Void)?
     private var pool: CVPixelBufferPool?
     private let lock = NSLock()
     private var sentValue = 0
@@ -65,7 +69,11 @@ public final class VideoSink: @unchecked Sendable {
     }
 
     func deliver(_ buffer: CVPixelBuffer, _ time: CMTime) {
-        lock.withLock { sentValue += 1 }
-        onFrame?(buffer, time)
+        // Read under the lock (the recorder sets and clears it from another thread), call outside it.
+        let handler = lock.withLock { () -> ((CVPixelBuffer, CMTime) -> Void)? in
+            sentValue += 1
+            return onFrameValue
+        }
+        handler?(buffer, time)
     }
 }

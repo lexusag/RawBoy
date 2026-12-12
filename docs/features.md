@@ -174,7 +174,7 @@ Kotlin lack only `filmLeaks` web-only prototype fields). So most gaps here are *
 | **Export file name template** (`{name}`, `{date}`, `{look}`, `#`…) | 1.14.3 | ✓ | ✓ unreleased | — | — | `NameTemplate.swift`, a port of `NameTemplate.ts` with its tests. Desktop never overwrites now (`-001`, `-002`), as the web; it used to replace `NAME-auto.jpg`. iOS keeps `<name>-auto` (no field in its sheet) |
 | **Export progress: elapsed and time left** | 1.15.1 | ✓ | ✓ unreleased | ✓ unreleased | — | `BatchTime.swift`, the web's estimate |
 | Stop a batch export | 1.1.4 | ✓ | ✓ 1.17.2 | ✓ | ✓ | |
-| Export to a folder / Google Drive / ZIP / Photos | ≤1.1.1; 1.5.0 | ✓ | ✓ folder only | ✓ Photos | ✓ | Drive and ZIP n/a on Desktop |
+| Export to a folder / Google Drive / ZIP / Photos | ≤1.1.1; 1.5.0 | ✓ | ✓ folder only | ✓ Photos | ✓ | Drive and ZIP n/a on Desktop. iOS Pro/Auto: a file Photos refuses is kept in Files › Not saved to Photos (2026-12-12) |
 | Click a waiting photo to analyse it next | 1.1.2 | ✓ | ✓ 1.17.2 | ✓ | ? | |
 | Cached preview while a photo decodes | ≤1.1.1 | ✓ | ✓ 1.17.2 | ✓ | ✓ | |
 | **Neighbour photos decoded ahead** | 1.15.9 | ✓ | ✓ unreleased | — | — | Next photo decoded at full resolution, cached previews of the next 3 / previous 2 read ahead (`PhotoSession.prepare` / `adopt`), when Auto analyses in more than one lane (Macs; the web's rule too). iOS decodes only the shown photo |

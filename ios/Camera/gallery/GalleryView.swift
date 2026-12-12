@@ -26,8 +26,23 @@ struct GalleryView: View {
     @State private var errorMessage: String?
     @State private var busy = false
 
+    /// Remembers the last filtered list: `visibleItems` is read many times per body, the filter must run once per change.
+    private final class VisibleMemo {
+        var items: [GalleryItemGroup]?
+        var filter: GalleryFilter?
+        var result: [GalleryItemGroup] = []
+    }
+
+    @State private var visibleMemo = VisibleMemo()
+
     private var visibleItems: [GalleryItemGroup] {
-        GalleryPairing.filter(store.items, by: filter)
+        let items = store.items
+        if visibleMemo.filter != filter || visibleMemo.items != items {
+            visibleMemo.result = GalleryPairing.filter(items, by: filter)
+            visibleMemo.items = items
+            visibleMemo.filter = filter
+        }
+        return visibleMemo.result
     }
 
     private var currentItem: GalleryItemGroup? {
@@ -63,9 +78,11 @@ struct GalleryView: View {
         }
         .preferredColorScheme(.dark)
         .onAppear {
+            store.isVisible = true
             store.refresh()
             if selectedId == nil { selectedId = store.items.first?.id }
         }
+        .onDisappear { store.isVisible = false }
         .onChange(of: store.items) { _, newItems in
             if newItems.isEmpty {
                 selectedId = nil
@@ -540,6 +557,12 @@ private struct GalleryPageView: View {
 
     @State private var image: UIImage?
     @State private var requestId: PHImageRequestID = PHInvalidImageRequestID
+    /// Larger bitmap, requested once when the user zooms past `zoomLoadThreshold`; dropped with the page.
+    @State private var zoomImage: UIImage?
+    @State private var zoomRequestId: PHImageRequestID = PHInvalidImageRequestID
+    @State private var zoomRequested = false
+
+    private let zoomLoadThreshold: CGFloat = 1.5
 
     var body: some View {
         Group {
@@ -556,9 +579,12 @@ private struct GalleryPageView: View {
                 )
             } else {
                 ZStack {
-                    if let image {
+                    if let shown = zoomImage ?? image {
                         ZoomablePhotoView(
-                            image: image,
+                            image: shown,
+                            onZoomChanged: { scale in
+                                if scale > zoomLoadThreshold { loadZoomed() }
+                            },
                             onSingleTap: onSingleTap,
                             onVerticalDrag: onVerticalDrag,
                             onVerticalDragCancel: onVerticalDragCancel,
@@ -573,16 +599,32 @@ private struct GalleryPageView: View {
                 .onDisappear {
                     store.cancelImageRequest(requestId)
                     requestId = PHInvalidImageRequestID
+                    store.cancelImageRequest(zoomRequestId)
+                    zoomRequestId = PHInvalidImageRequestID
+                    zoomImage = nil
+                    zoomRequested = false
                 }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
+    private func loadZoomed() {
+        guard !zoomRequested else { return }
+        zoomRequested = true
+        let scale = UIScreen.main.scale
+        let bounds = UIScreen.main.bounds
+        let target = CGSize(width: bounds.width * scale * 3, height: bounds.height * scale * 3)
+        zoomRequestId = store.requestFullImage(for: item, targetSize: target) { img in
+            if let img { self.zoomImage = img }
+        }
+    }
+
     private func load() {
         let scale = UIScreen.main.scale
         let bounds = UIScreen.main.bounds
-        let target = CGSize(width: bounds.width * scale * 2, height: bounds.height * scale * 2)
+        // 1x the screen: the 2x request decoded a ~4x larger bitmap per page while the camera pipeline is resident.
+        let target = CGSize(width: bounds.width * scale, height: bounds.height * scale)
         requestId = store.requestFullImage(for: item, targetSize: target) { img in
             if let img { self.image = img }
         }
@@ -650,6 +692,7 @@ private struct GalleryVideoPageView: View {
 
 private struct ZoomablePhotoView: UIViewRepresentable {
     let image: UIImage
+    var onZoomChanged: (CGFloat) -> Void = { _ in }
     let onSingleTap: () -> Void
     let onVerticalDrag: (CGFloat) -> Void
     let onVerticalDragCancel: () -> Void
@@ -658,6 +701,7 @@ private struct ZoomablePhotoView: UIViewRepresentable {
 
     func makeCoordinator() -> Coordinator {
         Coordinator(
+            onZoomChanged: onZoomChanged,
             onSingleTap: onSingleTap,
             onVerticalDrag: onVerticalDrag,
             onVerticalDragCancel: onVerticalDragCancel,
@@ -711,6 +755,7 @@ private struct ZoomablePhotoView: UIViewRepresentable {
     }
 
     func updateUIView(_ scroll: UIScrollView, context: Context) {
+        context.coordinator.onZoomChanged = onZoomChanged
         context.coordinator.onSingleTap = onSingleTap
         context.coordinator.onVerticalDrag = onVerticalDrag
         context.coordinator.onVerticalDragCancel = onVerticalDragCancel
@@ -725,6 +770,7 @@ private struct ZoomablePhotoView: UIViewRepresentable {
         weak var imageView: UIImageView?
         weak var scrollView: UIScrollView?
         weak var verticalPan: UIPanGestureRecognizer?
+        var onZoomChanged: (CGFloat) -> Void
         var onSingleTap: () -> Void
         var onVerticalDrag: (CGFloat) -> Void
         var onVerticalDragCancel: () -> Void
@@ -732,12 +778,14 @@ private struct ZoomablePhotoView: UIViewRepresentable {
         var onSwipeUp: () -> Void
 
         init(
+            onZoomChanged: @escaping (CGFloat) -> Void,
             onSingleTap: @escaping () -> Void,
             onVerticalDrag: @escaping (CGFloat) -> Void,
             onVerticalDragCancel: @escaping () -> Void,
             onSwipeDown: @escaping () -> Void,
             onSwipeUp: @escaping () -> Void
         ) {
+            self.onZoomChanged = onZoomChanged
             self.onSingleTap = onSingleTap
             self.onVerticalDrag = onVerticalDrag
             self.onVerticalDragCancel = onVerticalDragCancel
@@ -746,6 +794,8 @@ private struct ZoomablePhotoView: UIViewRepresentable {
         }
 
         func viewForZooming(in scrollView: UIScrollView) -> UIView? { imageView }
+
+        func scrollViewDidZoom(_ scrollView: UIScrollView) { onZoomChanged(scrollView.zoomScale) }
 
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
             guard gestureRecognizer === verticalPan, let pan = verticalPan, let scroll = scrollView else { return true }

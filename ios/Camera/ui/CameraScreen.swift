@@ -125,6 +125,10 @@ struct CameraScreen: View {
         .onChange(of: vm.recordingSeconds != nil) { _, recording in
             if recording { stockTrayOpen = false }
         }
+        // The camera behind a gallery that stays open is stopped (battery) and started again when it closes.
+        .onChange(of: showGallery) { _, open in
+            if open { vm.galleryOpened() } else { vm.galleryClosed() }
+        }
         .onChange(of: vm.shutterCount) { _, _ in
             // Shutter feedback: the viewfinder blinks dark, the shutter button dips, and a haptic tick.
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
@@ -166,6 +170,19 @@ struct CameraScreen: View {
         }
     }
 
+    /** `cameraHelp` run through `tr`, kept per language in force: body runs often, the text only changes with the language. Main thread. */
+    private enum TranslatedHelp {
+        private static var cache: [String: [HelpSection]] = [:]
+
+        static func sections() -> [HelpSection] {
+            let code = Strings.effective()
+            if let hit = cache[code] { return hit }
+            let built = cameraHelp.map { HelpSection(tr($0.title), $0.items.map { HelpItem(tr($0.how), tr($0.text)) }) }
+            cache[code] = built
+            return built
+        }
+    }
+
     private static let recordRed = Color(red: 0xE5 / 255, green: 0x39 / 255, blue: 0x35 / 255)
 
     /** RAW, flash, help and Settings: a row on top in portrait, a column at the left in landscape. */
@@ -192,7 +209,7 @@ struct CameraScreen: View {
             }
             }
             HelpButton(Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "RawBoy Camera",
-                       sections: cameraHelp.map { HelpSection(tr($0.title), $0.items.map { HelpItem(tr($0.how), tr($0.text)) }) }, isPresented: $showHelp)
+                       sections: TranslatedHelp.sections(), isPresented: $showHelp)
             Button { showSettings = true } label: { Image(systemName: "gearshape") }.accessibilityLabel(tr("Settings"))
         }
         .font(.title3)
@@ -254,7 +271,7 @@ struct CameraScreen: View {
                 // The picture, taps, focus ring and loupe in the upright picture's coordinates, turned with it.
                 Turned(turns: turns) {
                     ZStack {
-                        Viewfinder(renderer: vm.renderer, paused: showSettings || showGallery)
+                        Viewfinder(renderer: vm.renderer, paused: showSettings || showGallery || vm.interrupted)
                         GeometryReader { geo in
                             Color.clear.contentShape(Rectangle())
                                 // Press and hold: AE LOCK. A tap dismisses the stock tray if open, else locks focus there.
@@ -308,22 +325,28 @@ struct CameraScreen: View {
                                 )
                             // While the ring is dragged it shows there, with a loupe; it focuses on release.
                             if let p = vm.dragPoint ?? vm.focusPoint {
-                                let state = vm.controller.frames
-                                FocusRing(scanning: vm.dragPoint == nil && state.focusing,
-                                          box: CGFloat(state.focusBox) * min(geo.size.width, geo.size.height))
-                                    .position(x: p.x * geo.size.width, y: p.y * geo.size.height)
-                                if !stockTrayOpen { focusHandle(p, geo.size) }
-                                if vm.dragPoint != nil, let l = Self.loupe(at: p, in: geo.size) {
-                                    let side = CGFloat(l.size) * geo.size.width
-                                    LoupeFrame(box: CGFloat(state.focusBox) * min(geo.size.width, geo.size.height) * CGFloat(l.zoom))
-                                        .frame(width: side, height: side)
-                                        .position(x: CGFloat(l.centerX) * geo.size.width, y: CGFloat(l.centerY) * geo.size.height)
+                                // The controller's focus state isn't published: the ring looks at it ten times a second
+                                // while a point is set, instead of riding on the view model's other updates.
+                                TimelineView(.periodic(from: .now, by: 0.1)) { _ in
+                                    let state = vm.controller.frames
+                                    ZStack {
+                                        FocusRing(scanning: vm.dragPoint == nil && state.focusing,
+                                                  box: CGFloat(state.focusBox) * min(geo.size.width, geo.size.height))
+                                            .position(x: p.x * geo.size.width, y: p.y * geo.size.height)
+                                        if vm.dragPoint != nil, let l = Self.loupe(at: p, in: geo.size) {
+                                            let side = CGFloat(l.size) * geo.size.width
+                                            LoupeFrame(box: CGFloat(state.focusBox) * min(geo.size.width, geo.size.height) * CGFloat(l.zoom))
+                                                .frame(width: side, height: side)
+                                                .position(x: CGFloat(l.centerX) * geo.size.width, y: CGFloat(l.centerY) * geo.size.height)
+                                        }
+                                    }
                                 }
+                                if !stockTrayOpen { focusHandle(p, geo.size) }
                             }
                         }
                         .coordinateSpace(.named(Self.viewfinderSpace))
                         if vm.videoMode { VideoFrameMask() }
-                        if vm.settings.showLevel, let tilt = vm.tilt { LevelOverlay(tilt: tilt) }
+                        if vm.settings.showLevel { LevelLayer(state: vm.levelState) }
                     }
                 }
                 switch vm.status {
@@ -431,7 +454,7 @@ struct CameraScreen: View {
                 // format when it isn't the chosen one.
                 VStack(alignment: .trailing, spacing: 6) {
                     if vm.settings.showHistogram {
-                        HistogramView(histogram: vm.histogram)
+                        HistogramLayer(state: vm.histogramState)
                             .frame(width: 120, height: 48)
                             .allowsHitTesting(false)
                     }
@@ -1735,6 +1758,24 @@ private struct GridOverlay: View {
             context.stroke(path, with: .color(.white.opacity(0.45)), lineWidth: 1)
         }
         .allowsHitTesting(false)
+    }
+}
+
+/// The level overlay, observing the tilt alone: it changes up to 20 times a second, and the screen needn't redraw with it.
+private struct LevelLayer: View {
+    @ObservedObject var state: LevelState
+
+    var body: some View {
+        if let tilt = state.tilt { LevelOverlay(tilt: tilt) }
+    }
+}
+
+/// The histogram, observing the levels alone (about three updates a second).
+private struct HistogramLayer: View {
+    @ObservedObject var state: HistogramState
+
+    var body: some View {
+        HistogramView(histogram: state.histogram)
     }
 }
 

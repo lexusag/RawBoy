@@ -432,7 +432,8 @@ final class AutoViewModel: ObservableObject {
     #if canImport(UIKit)
     var saveExported: (URL, URL) async throws -> String = { file, _ in
         let name = file.lastPathComponent
-        try await PhotoLibraryOutput.save(file, naming: AutoViewModel.naming)
+        // Photos refusing a file (no access, disk full) keeps it in Files instead of deleting a finished export.
+        try await PhotoLibraryOutput.saveKeepingFile(file, naming: AutoViewModel.naming)
         return name
     }
     var destinationLabel = "Photos › \(AutoViewModel.naming.folder)"
@@ -1757,7 +1758,7 @@ final class AutoViewModel: ObservableObject {
                 message = "Saved \(name) to \(destinationLabel)"
                 ok = true
             } catch {
-                message = "Export failed: \(error.localizedDescription)"
+                message = Self.isRescued(error) ? error.localizedDescription : "Export failed: \(error.localizedDescription)"
             }
             updatePhoto(id) { $0.status = ok ? .exported : .ready }
             export = nil
@@ -1784,6 +1785,7 @@ final class AutoViewModel: ObservableObject {
         keepAwake(true)
         Task {
             var failed = 0
+            var rescued = 0
             var attempted = 0
             var stopped = false
             for (index, item) in todo.enumerated() {
@@ -1801,6 +1803,7 @@ final class AutoViewModel: ObservableObject {
                     ok = true
                 } catch {
                     failed += 1
+                    if Self.isRescued(error) { rescued += 1 }
                     updatePhoto(p.id) { $0.error = error.localizedDescription }
                 }
                 updatePhoto(p.id) { $0.status = ok ? .exported : .failed }
@@ -1813,9 +1816,28 @@ final class AutoViewModel: ObservableObject {
             // Photos finished before Stop are already in Photos and stay there.
             message = (stopped ? "Stopped · " : "") + "Saved \(saved) \(saved == 1 ? "photo" : "photos") to \(destinationLabel)"
                 + (failed > 0 ? " · \(failed) failed" : "")
+                + (rescued > 0 ? " · \(rescued) kept in Files › \(Self.rescueFolderLabel) instead of Photos" : "")
             export = nil
             keepAwake(false)
         }
+    }
+
+    /** Photos refused the file and it was moved to the app's "Not saved to Photos" folder (iOS; always false on the Mac). */
+    private static func isRescued(_ error: Error) -> Bool {
+        #if canImport(UIKit)
+        return error is PhotoLibraryOutput.Rescued
+        #else
+        return false
+        #endif
+    }
+
+    private static var rescueFolderLabel: String {
+        #if canImport(UIKit)
+        let app = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "RawBoy Auto"
+        return "On My iPhone › \(app) › \(PhotoLibraryOutput.rescueFolderName)"
+        #else
+        return ""
+        #endif
     }
 
     /// Stops "Export all" after the photo being exported; photos already saved stay.

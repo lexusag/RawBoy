@@ -47,6 +47,8 @@ struct SampleGeometry {
     var grainSize: Float { max(minGrainPx, Float(max(imageWidth, imageHeight)) / 3200) }
 }
 
+extension SampleGeometry: Equatable {}
+
 public struct MetalError: LocalizedError {
     public let message: String
     public var errorDescription: String? { message }
@@ -198,6 +200,32 @@ struct UniformBlock {
     }
 }
 
+/**
+ * A built fragment uniform block kept from one draw to the next (opt-in, `DevelopProgram.draw(cache:)`): the viewfinder
+ * draws the same params and geometry every frame, and rebuilding ~150 named uniforms each time ran on the main thread.
+ * `ShaderParams` is an immutable class, so its identity stands for its whole contents (weak: a freed object never
+ * matches a new one at the same address); the geometry is compared by value, and `key` carries whatever else the
+ * caller's `configure` closure reads. Params with painted masks (rasters that can change under the same object)
+ * are never cached. Not thread-safe: one cache per draw site and thread.
+ */
+final class FragmentUniformCache {
+    private weak var params: ShaderParams?
+    private var geometry: SampleGeometry?
+    private var key: [Int] = []
+    private var block: UniformBlock?
+
+    func block(_ p: ShaderParams, _ g: SampleGeometry, key: [Int], build: () -> UniformBlock) -> UniformBlock {
+        if p.layers.brush.contains(where: { $0 != nil }) { return build() }
+        if let block, params === p, geometry == g, self.key == key { return block }
+        let built = build()
+        params = p
+        geometry = g
+        self.key = key
+        block = built
+        return built
+    }
+}
+
 /** The develop shader's uniforms for one draw: Android's DevelopProgram.bind, into two uniform blocks. */
 struct DevelopProgram {
     private static let fullUvRect: [Float] = [0, 0, 1, 1]
@@ -205,19 +233,28 @@ struct DevelopProgram {
     /**
      * Encodes uniforms and the input [image] texture, plus every whole-image texture in [inputs], and draws the quad.
      * [flipY]: true puts output row 0 at the top of the render target (Metal's row 0); see OffscreenDeveloper.
+     * [cache] (the viewfinder): the block `configure` finished is kept while [p], [g] and [cacheKey] stay the same, so
+     * `configure` may read only those; whatever changes per draw goes in [perFrame], which runs after it every time.
+     * Without a cache the block is built and configured on every call, as before.
      */
     static func draw(_ encoder: MTLRenderCommandEncoder, pipeline: MTLRenderPipelineState, params p: ShaderParams,
                      geometry g: SampleGeometry, image: MTLTexture, inputs: DevelopTextures, scaleX: Float = 1,
                      scaleY: Float = 1, flipY: Bool, uvRect: [Float] = fullUvRect,
-                     overrides: [String: MTLTexture] = [:],
-                     configure: ((inout UniformBlock) -> Void)? = nil) {
+                     overrides: [String: MTLTexture] = [:], cache: FragmentUniformCache? = nil,
+                     cacheKey: [Int] = [], configure: ((inout UniformBlock) -> Void)? = nil,
+                     perFrame: ((inout UniformBlock) -> Void)? = nil) {
         let ctx = MetalContext.shared
         var v = UniformBlock(size: DevelopLayout.vertexBlockSize, layout: DevelopLayout.vertexUniforms)
         v.vec2("uScale", scaleX, scaleY)
         v.float("uFlipY", flipY ? 1 : 0)
         v.vec4("uUvRect", uvRect[0], uvRect[1], uvRect[2], uvRect[3])
-        var f = fragmentUniforms(p, g)
-        configure?(&f)
+        let build = { () -> UniformBlock in
+            var built = fragmentUniforms(p, g)
+            configure?(&built)
+            return built
+        }
+        var f = cache?.block(p, g, key: cacheKey, build: build) ?? build()
+        perFrame?(&f)
 
         encoder.setRenderPipelineState(pipeline)
         encoder.setVertexBuffer(ctx.quad, offset: 0, index: MetalContext.quadBufferIndex)
@@ -531,16 +568,23 @@ final class DevelopTextures {
         fx = empty(.rgba32Float)
     }
 
-    func bind(_ p: ShaderParams) {
+    /**
+     * [liveCopies]: the caller draws with its own base, bloom halo and tail textures (`DevelopProgram.draw`'s overrides,
+     * as the viewfinder's per-frame copies), so the params' readback copies aren't uploaded: the 512 px base arrives about
+     * three times a second and nothing would sample the texture.
+     */
+    func bind(_ p: ShaderParams, liveCopies: Bool = false) {
         bindLut(p.lut)
         if let f = p.film {
             if f.film !== uploadedFilm, let t = Self.lutTexture(f.film) { filmLut = t; uploadedFilm = f.film }
             if f.print !== uploadedPrint, let t = Self.lutTexture(f.print) { printLut = t; uploadedPrint = f.print }
         }
         bindShading(p.lens.info.shading)
-        if let b = p.base { base = upload(b, into: base, uploaded: &uploadedBase) }
-        if let b = p.bloomHalo { bloomHalo = upload(b, into: bloomHalo, uploaded: &uploadedHalo) }
-        if let b = p.bloomTail { bloomTail = upload(b, into: bloomTail, uploaded: &uploadedTail) }
+        if !liveCopies {
+            if let b = p.base { base = upload(b, into: base, uploaded: &uploadedBase) }
+            if let b = p.bloomHalo { bloomHalo = upload(b, into: bloomHalo, uploaded: &uploadedHalo) }
+            if let b = p.bloomTail { bloomTail = upload(b, into: bloomTail, uploaded: &uploadedTail) }
+        }
         if let b = p.flareSource { flare = upload(b, into: flare, uploaded: &uploadedFlare) }
         // With a Portrait retouch map in use it takes the skin mask's place (RGBA16F: the mask, then the gains).
         let fixing = p.retouchMap != nil && (p.skinFix != 0 || p.layers.retouch.contains { $0 > 0 })

@@ -43,6 +43,10 @@ final class VideoRecorder: @unchecked Sendable {
     private var framesWritten = 0
     private var notReady = 0
     private var outOfOrder = 0
+    /** Microphone buffers not written: before the first video frame (or older than it), and while the audio input was busy. */
+    private var audioEarly = 0
+    private var audioBusy = 0
+    private var audioWritten = 0
     private var stopped = false
     private var failureValue: String?
 
@@ -175,13 +179,20 @@ final class VideoRecorder: @unchecked Sendable {
         }
     }
 
-    /** A microphone buffer (audio queue). Dropped before the first video frame and while the writer is busy. */
+    /**
+     * A microphone buffer (audio queue). Dropped before the first video frame and while the writer is busy; both are
+     * counted and end up in the "recording ended" log line (a busy drop is an audible gap).
+     */
     func appendAudio(_ sample: CMSampleBuffer) {
         lock.lock()
         defer { lock.unlock() }
-        guard let audioInput, !stopped, sessionStarted, writer.status == .writing else { return }
-        guard CMSampleBufferGetPresentationTimeStamp(sample) >= firstTime else { return }
-        if audioInput.isReadyForMoreMediaData { audioInput.append(sample) }
+        guard let audioInput, !stopped, writer.status == .writing else { return }
+        guard sessionStarted, CMSampleBufferGetPresentationTimeStamp(sample) >= firstTime else { audioEarly += 1; return }
+        if audioInput.isReadyForMoreMediaData {
+            if audioInput.append(sample) { audioWritten += 1 }
+        } else {
+            audioBusy += 1
+        }
     }
 
     /**
@@ -193,11 +204,21 @@ final class VideoRecorder: @unchecked Sendable {
             stopped = true
             sink.onFrame = nil
             let gpuLine = String(format: "%.1f ms/frame, %d GPU dropped", meanGpuMs, gpuDropped)
-            Self.log.notice("recording ended (\(self.codecLabel, privacy: .public)): \(self.framesWritten) written, \(self.sink.framesSent) sent, \(self.sink.framesDropped) pool dropped, \(self.notReady) encoder busy, \(self.outOfOrder) out of order, GPU \(gpuLine, privacy: .public)")
+            Self.log.notice("recording ended (\(self.codecLabel, privacy: .public)): \(self.framesWritten) written, \(self.sink.framesSent) sent, \(self.sink.framesDropped) pool dropped, \(self.notReady) encoder busy, \(self.outOfOrder) out of order, audio \(self.audioWritten) written / \(self.audioBusy + self.audioEarly) dropped (\(self.audioBusy) input busy, \(self.audioEarly) before first frame), GPU \(gpuLine, privacy: .public)")
             return sessionStarted && framesWritten > 0
         }
         guard wrote else {
             writer.cancelWriting()
+            try? FileManager.default.removeItem(at: url)
+            return nil
+        }
+        // A writer that already failed (disk full, encoder error) raises an Objective-C exception on markAsFinished /
+        // finishWriting. The fragmented MP4 keeps what was written, so hand that file on instead of deleting it.
+        guard writer.status == .writing else {
+            Self.log.error("video writer \(self.writer.status.rawValue) before stop: \(self.writer.error?.localizedDescription ?? "unknown", privacy: .public)")
+            // No cancelWriting here: it deletes the output file.
+            let size = ((try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? Int) ?? 0
+            if size > 0 { return url }
             try? FileManager.default.removeItem(at: url)
             return nil
         }

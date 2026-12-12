@@ -40,6 +40,21 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     private let imageManager = PHCachingImageManager()
     private var observerRegistered = false
     private var refreshTask: Task<Void, Never>?
+    private var debounceTask: Task<Void, Never>?
+    /** Bumped by every refresh and startup load, so an older scan never overwrites newer results. */
+    private var scanGeneration = 0
+    /** True while the library changed (or a shot was saved) with nobody looking: refresh on becoming visible. */
+    private var stale = false
+    /** Original file name per asset: `PHAssetResource.assetResources` is slow, and names never change. */
+    private var filenameCache: [String: String] = [:]
+
+    /** Set by the gallery screen. While false, saves and library changes only mark the list stale. */
+    var isVisible = false {
+        didSet {
+            guard isVisible, !oldValue else { return }
+            if stale { refresh() }
+        }
+    }
 
     override init() {
         super.init()
@@ -69,18 +84,40 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
             return
         }
         refreshTask?.cancel()
+        debounceTask?.cancel()
+        stale = false
+        scanGeneration += 1
+        let generation = scanGeneration
         loading = items.isEmpty
         let albumName = Edition.album
         let rawAlbumName = Edition.rawAlbum
         let suffix = Edition.jpegSuffix
+        let names = filenameCache
         refreshTask = Task {
-            let fetched = await Task.detached(priority: .userInitiated) {
-                Self.fetchAlbumItems(albumName: albumName, rawAlbumName: rawAlbumName, jpegSuffix: suffix)
-            }.value
-            if Task.isCancelled { return }
+            // The detached scan doesn't inherit cancellation: forward it so a superseded scan stops early.
+            let scan = Task.detached(priority: .userInitiated) {
+                Self.fetchAlbumItems(albumName: albumName, rawAlbumName: rawAlbumName, jpegSuffix: suffix, knownNames: names)
+            }
+            let fetched = await withTaskCancellationHandler { await scan.value } onCancel: { scan.cancel() }
+            if Task.isCancelled || generation != self.scanGeneration { return }
+            self.filenameCache.merge(fetched.names) { _, new in new }
             self.assetsById = fetched.assets
             self.items = fetched.groups
             self.loading = false
+        }
+    }
+
+    /** Coalesces bursts of library changes (a shot saves a JPEG and a DNG) into one refresh. */
+    private func scheduleRefresh() {
+        guard isVisible else {
+            stale = true
+            return
+        }
+        debounceTask?.cancel()
+        debounceTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            if Task.isCancelled { return }
+            self?.refresh()
         }
     }
 
@@ -91,11 +128,17 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         let albumName = Edition.album
         let rawAlbumName = Edition.rawAlbum
         let suffix = Edition.jpegSuffix
+        let generation = scanGeneration
+        let names = filenameCache
         let fetched = await Task.detached(priority: .utility) {
-            Self.fetchAlbumItems(albumName: albumName, rawAlbumName: rawAlbumName, jpegSuffix: suffix)
+            Self.fetchAlbumItems(albumName: albumName, rawAlbumName: rawAlbumName, jpegSuffix: suffix, knownNames: names)
         }.value
-        self.assetsById = fetched.assets
-        self.items = fetched.groups
+        filenameCache.merge(fetched.names) { _, new in new }
+        // A refresh that started meanwhile is newer: keep its results.
+        if generation == scanGeneration {
+            self.assetsById = fetched.assets
+            self.items = fetched.groups
+        }
         guard let newest = fetched.groups.first, let asset = fetched.assets[newest.primary.id] else { return nil }
         return await Self.requestSingleThumbnail(for: asset, targetSize: CGSize(width: 160, height: 160))
     }
@@ -114,7 +157,7 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     ) {
         updateAccessAndRegister()
         if hasLibraryReadAccess {
-            refresh()
+            scheduleRefresh()
             return
         }
         let key = id ?? UUID().uuidString
@@ -281,7 +324,7 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
 
     nonisolated func photoLibraryDidChange(_ changeInstance: PHChange) {
         Task { @MainActor [weak self] in
-            self?.refresh()
+            self?.scheduleRefresh()
         }
     }
 
@@ -290,10 +333,12 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     private nonisolated static func fetchAlbumItems(
         albumName: String,
         rawAlbumName: String,
-        jpegSuffix: String
-    ) -> (groups: [GalleryItemGroup], assets: [String: PHAsset]) {
+        jpegSuffix: String,
+        knownNames: [String: String]
+    ) -> (groups: [GalleryItemGroup], assets: [String: PHAsset], names: [String: String]) {
         var entries: [GalleryRawEntry] = []
         var assets: [String: PHAsset] = [:]
+        var names: [String: String] = [:]
 
         func collect(from title: String, assumeRaw: Bool) {
             let albumOpts = PHFetchOptions()
@@ -304,12 +349,19 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
             let fetchOpts = PHFetchOptions()
             fetchOpts.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
             let result = PHAsset.fetchAssets(in: collection, options: fetchOpts)
-            result.enumerateObjects { asset, _, _ in
+            result.enumerateObjects { asset, _, stop in
+                if Task.isCancelled { stop.pointee = true; return }
                 if assets[asset.localIdentifier] != nil { return }
                 assets[asset.localIdentifier] = asset
-                let resources = PHAssetResource.assetResources(for: asset)
-                let preferredResource = resources.first(where: { $0.type == .photo || $0.type == .video || $0.type == .alternatePhoto }) ?? resources.first
-                let filename = preferredResource?.originalFilename ?? asset.localIdentifier
+                let filename: String
+                if let known = knownNames[asset.localIdentifier] {
+                    filename = known
+                } else {
+                    let resources = PHAssetResource.assetResources(for: asset)
+                    let preferredResource = resources.first(where: { $0.type == .photo || $0.type == .video || $0.type == .alternatePhoto }) ?? resources.first
+                    filename = preferredResource?.originalFilename ?? asset.localIdentifier
+                }
+                names[asset.localIdentifier] = filename
                 let ext = (filename as NSString).pathExtension.lowercased()
                 let isVideo = asset.mediaType == .video
                 let isRaw = !isVideo && (assumeRaw || ext == "dng")
@@ -329,7 +381,7 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         collect(from: albumName, assumeRaw: false)
         collect(from: rawAlbumName, assumeRaw: true)
         let groups = GalleryPairing.pair(entries, jpegSuffix: jpegSuffix)
-        return (groups, assets)
+        return (groups, assets, names)
     }
 
     private nonisolated static func requestSingleThumbnail(for asset: PHAsset, targetSize: CGSize) async -> UIImage? {

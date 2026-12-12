@@ -51,6 +51,38 @@ final class UnsavedStoreTests: XCTestCase {
         XCTAssertEqual(UnsavedStore.files(in: UnsavedStore.ready).count, 1)
     }
 
+    func testStageLeavesAFileAlreadyInReadyAlone() throws {
+        let file = UnsavedStore.readyURL(name: "IMG_5", ext: "dng")
+        try Data([4, 5, 6]).write(to: file)
+        let staged = try UnsavedStore.stage(file)
+        XCTAssertEqual(staged.standardizedFileURL.path, file.standardizedFileURL.path)
+        XCTAssertEqual(try Data(contentsOf: staged), Data([4, 5, 6]))
+        XCTAssertEqual(UnsavedStore.files(in: UnsavedStore.ready).count, 1)
+    }
+
+    func testUniqueNameAvoidsQueuedFiles() throws {
+        UnsavedStore.resetHandedOutNames()
+        _ = try UnsavedStore.store(Data([1]), name: "IMG_6")
+        XCTAssertEqual(UnsavedStore.uniqueName("IMG_6"), "IMG_6_2")
+    }
+
+    func testUniqueNameAvoidsReadyFilesOfAnyExtension() throws {
+        UnsavedStore.resetHandedOutNames()
+        try Data([1]).write(to: UnsavedStore.readyURL(name: "IMG_7", ext: "jpg"))
+        try Data([1]).write(to: UnsavedStore.readyURL(name: "IMG_7_2", ext: "dng"))
+        XCTAssertEqual(UnsavedStore.uniqueName("IMG_7"), "IMG_7_3")
+    }
+
+    func testUniqueNameTwiceInARowWithoutFiles() {
+        UnsavedStore.resetHandedOutNames()
+        let a = UnsavedStore.uniqueName("IMG_8")
+        let b = UnsavedStore.uniqueName("IMG_8")
+        let c = UnsavedStore.uniqueName("IMG_8", taken: ["IMG_8_3"])
+        XCTAssertEqual(a, "IMG_8")
+        XCTAssertEqual(b, "IMG_8_2")
+        XCTAssertEqual(c, "IMG_8_4")
+    }
+
     func testRecoverQueuedMovesWhatACrashLeftToReady() throws {
         _ = try UnsavedStore.store(Data([1]), name: "IMG_3")
         _ = try UnsavedStore.store(Data([0xFF, 0xD8]), name: "IMG_4")
