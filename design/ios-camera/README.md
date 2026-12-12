@@ -21,5 +21,6 @@ Pages:
 | 17 Swipes | approved: vertical swipe (EV; shutter in full manual), film swipe with the animated name |
 | 18 Fixed zones | the controls keep their places whatever the frame is (photo 4:3, video 16:9) |
 | 19 Idle | idle power saving: the Tripod mark, dimmed and sleeping viewfinder (its switches are on page 16) |
+| 20 Landscape & video | landscape: picture at full height, two narrow columns; portrait video: 9:16 under the controls |
 
 Not committed: local backup copies of the file and `ref/` (reference screenshots from a phone).
