@@ -1035,9 +1035,10 @@ struct CameraScreen: View {
 
     /** The ruler's height in the zone. Over the manual panel it stops above the panel. */
     private func rulerSpan(zone: CGFloat, bottomInset: CGFloat) -> CGFloat {
-        let bottom = panelShown ? Self.rulerBottomOverPanel + bottomInset : 0
-        // Never past the zone, even where the minimum height doesn't fit.
-        return min(max(Self.rulerMinHeight, zone - Self.rulerTop - bottom), zone - Self.rulerTop)
+        // Above the home indicator sideways (`bottomInset`), and never past the zone, even where the minimum doesn't fit.
+        let room = zone - Self.rulerTop - bottomInset
+        let panel = panelShown ? Self.rulerBottomOverPanel : 0
+        return min(max(Self.rulerMinHeight, room - panel), room)
     }
 
     /** The whole stop written beside a long tick. */
