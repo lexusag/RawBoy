@@ -9,18 +9,17 @@ Pages:
 | Page | Content |
 |---|---|
 | 00 Design System | colours, type, components |
-| 01 Viewfinder | photo, stock tray, video recording, manual panel |
-| 02 Settings (зараз у коді) | the old one-list Settings, until page 16 is coded |
-| 03 Screens | frames, licences, help, gallery, info |
+| 01 Viewfinder | photo, film list, video recording, manual controls |
+| 03 Screens | frames, licences, gallery, info |
 | 04 Flow | flow between screens |
 | 07 Notifications | message levels and placement |
 | 08 UX principles | layout and interaction rules |
-| 09 Manual row | manual panel states |
-| 14 Help | proposal: Help sheet split into six topics |
-| 15 Info panel | readout, histogram and lock pill: rules, sizes, worst case |
+| 09 Manual row | manual controls: the dial, its values, auto and locks |
+| 14 Help | Help split into six topics, the texts as in the app (Ukrainian and English) |
+| 15 Info panel | readout, histogram and lock chip: rules, sizes, worst case |
 | 16 Settings | approved: short root list with subpages; row names and hints come from the code |
 | 17 Swipes | approved: vertical swipe (EV; shutter in full manual), film swipe with the animated name |
 | 18 Fixed zones | the controls keep their places whatever the frame is (photo 4:3, video 16:9) |
-| 19 Idle | idle power saving: dimmed and sleeping viewfinder, the Tripod mark, two new switches |
+| 19 Idle | idle power saving: the Tripod mark, dimmed and sleeping viewfinder (its switches are on page 16) |
 
 Not committed: local backup copies of the file and `ref/` (reference screenshots from a phone).
