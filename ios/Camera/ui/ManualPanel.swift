@@ -98,7 +98,7 @@ struct ManualPanel: View {
     private func isManual(_ control: ManualControl) -> Bool {
         switch control {
         case .iso, .shutter: return vm.manualExposure != nil || vm.aeLock.isOn || vm.settings.exposureEv != 0
-        case .wb: return vm.whiteBalanceLocked
+        case .wb: return vm.whiteBalanceShownLocked
         case .ev: return vm.settings.exposureEv != 0 || vm.aeLock.isOn
         }
     }
@@ -156,7 +156,9 @@ struct ManualPanel: View {
         .accessibilityValue("\(text), \(state(control))")
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
         .accessibilityHint(isSelected ? tr("Goes back to auto") : tr("Selects it"))
-        .accessibilityAction(named: tr("Automatic %s", spokenName(control))) { returnToAuto(control) }
+        .accessibilityActions {
+            if !off { Button(tr("Automatic %s", spokenName(control))) { returnToAuto(control) } }
+        }
     }
 
     /** `control` back to auto: the AUTO button and a second tap on its name. ISO and shutter go together, with EV. */
@@ -229,7 +231,7 @@ struct ManualPanel: View {
             let range = Int(ManualWhite.minKelvin) / step...Int(ManualWhite.maxKelvin) / step
             return Scale(position: (readout.kelvin ?? 5000) / Double(step), steps: range, major: 5,
                          label: { "\($0 * step)" },
-                         set: readout.kelvin == nil ? nil : { setKelvin(Double($0 * step)) },
+                         set: readout.kelvin == nil || !vm.canSetWhiteBalance ? nil : { setKelvin(Double($0 * step)) },
                          reset: { vm.setWhiteBalanceLock(false) },
                          presets: DialMath.presets(DialMath.kelvinPresets, range: range) { $0 / step }
                              .map { ($0, "\($0 * step)K") })
@@ -267,17 +269,16 @@ struct ManualPanel: View {
         let text = text(current, readout)
         let off = isOff(current)
         return DialScale(position: scale.position, steps: scale.steps, major: scale.major, text: text,
-                         label: scale.label, onMove: scale.set, onReset: scale.reset)
+                         label: scale.label, onMove: scale.set, onReset: scale.set == nil ? nil : scale.reset)
             .opacity(off ? 0.35 : 1)
             .accessibilityElement()
             .accessibilityLabel(spokenName(current))
             .accessibilityValue(off ? state(.ev) : current == .ev
                                 ? CameraScreen.formatExposure(vm.settings.exposureEv) + " EV" : "\(text), \(state(current))")
-            .accessibilityAdjustableAction { direction in
-                let by = direction == .increment ? 1 : -1
-                scale.set?(DialMath.snap(scale.position, range: scale.steps) + by)
-            }
-            .accessibilityAction(named: tr("Reset")) { scale.reset() }
+            // A dial that only shows offers VoiceOver nothing to do.
+            .modifier(DialActions(move: scale.set.map { set in
+                { by in set(DialMath.snap(scale.position, range: scale.steps) + by) }
+            }, reset: scale.reset))
     }
 
     /** The usual values: a tap jumps to one; the one that holds is on a plate, yellow when held. */
@@ -328,10 +329,12 @@ struct ManualPanel: View {
     @ViewBuilder private var actions: some View {
         if current == .wb {
             // A second tap releases, as the lock button under EV does.
-            action("LOCK", on: vm.whiteBalanceLocked, color: NoticeColors.lock,
-                   label: vm.whiteBalanceLocked ? tr("Unlock white balance") : tr("Lock white balance")) {
-                vm.setWhiteBalanceLock(!vm.whiteBalanceLocked)
+            action("LOCK", on: vm.whiteBalanceShownLocked, color: NoticeColors.lock,
+                   label: vm.whiteBalanceShownLocked ? tr("Unlock white balance") : tr("Lock white balance")) {
+                vm.setWhiteBalanceLock(!vm.whiteBalanceShownLocked)
             }
+            .disabled(!vm.canSetWhiteBalance)
+            .opacity(vm.canSetWhiteBalance ? 1 : 0.35)
         }
         // AE LOCK at the exposure as it is, as a press and hold does; off with ISO and shutter by hand, as EV is.
         if current == .ev {
@@ -489,6 +492,22 @@ private struct DialScale: View {
             guard !on else { return }
             dragFrom = nil
             dragTo = nil
+        }
+    }
+}
+
+/** VoiceOver's swipes and Reset on a dial; neither where it can't be set (`move` nil). */
+private struct DialActions: ViewModifier {
+    let move: ((Int) -> Void)?
+    let reset: () -> Void
+
+    func body(content: Content) -> some View {
+        if let move {
+            content
+                .accessibilityAdjustableAction { move($0 == .increment ? 1 : -1) }
+                .accessibilityAction(named: tr("Reset")) { reset() }
+        } else {
+            content
         }
     }
 }

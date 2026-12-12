@@ -283,7 +283,7 @@ correctly); **Settings › Mirror selfies** (Android, off by default) saves them
 picture, Film and B&W buttons beside the Look menu, a Frames and a help button in the top bar).
 
 - **Top bar:** Flash at the left, RAW and Settings at the right, and the status, saving and recording messages between
-  them. Help is the first row of Settings (a list of six topics, each on its own page); Frames are switched in Settings only.
+  them. Help is a row of Settings, below the Photo, Video, Viewfinder, Saving and General rows (a list of six topics, each on its own page); Frames are switched in Settings only.
 - **Under the picture:** the stock name (tap it for the stock tray); a film button (also the tray), the shutter and the
   **manual controls** button; then the last photo, **PHOTO / VIDEO** (the chosen one on a capsule) and the selfie switch.
 - **Stock tray:** the Film and B&W buttons, the family filters and Done, the stocks, and under them **Warmth** (with a
@@ -548,7 +548,7 @@ the phone (tilt changing by 3°), charger plug or unplug, or new QR code.
 
 | Without use | Warm phone or Low Power Mode | What happens |
 |---|---|---|
-| 30 s | 15 s | The viewfinder (in photo mode the camera too) slows to 15 fps |
+| 30 s | 15 s | The viewfinder and the camera (not with ISO and shutter by hand) slow to 15 fps |
 | 60 s | 30 s | 10 fps, the screen dimmed, no face or QR detection, the histogram stands still |
 | 90 s | 45 s | The camera, geotagging and most of the motion sensor stop; the last frame stays, darker, with **Tap to continue** |
 
@@ -645,7 +645,7 @@ focus ring and loupe follow the picture.
 | Page | Settings |
 |---|---|
 | **Photo** | Look strength, Grain, Random light leak (with Frequency and Short-side sprockets while on), Frames; Instant capture |
-| **Video** | Frame rate, Video quality, Video stabilization the active format, such as `1080p · 30 fps · HEVC 10-bit` (Debug builds: capture tier, camera format, fake heat) |
+| **Video** | Frame rate, Video quality, Video stabilization; the active format, such as `1080p · 30 fps · HEVC 10-bit` (Debug builds: capture tier, camera format, fake heat) |
 | **Viewfinder** | Grid, Level, Histogram, Smudged lens warning (iOS 26); Zoom mode, Track subject after tap, QR codes; Tripod |
 | **Saving** | Save as HEIC, JPEG or HEIC quality, Smaller photos; Keep raw (DNG), Raw format, Also save JPEG and Embedded preview (with Keep raw on); Geotag |
 | **General** | Interface language, Shutter sound, Keep screen on, No power saving on the charger, Remember camera & settings, Cameras without RAW, Reset settings |

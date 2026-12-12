@@ -1279,8 +1279,9 @@ final class CameraController: NSObject, @unchecked Sendable {
                 try device.lockForConfiguration()
                 defer { device.unlockForConfiguration() }
                 // ISO and shutter by hand, or AE LOCK.
+                // AVFoundation raises on a value outside the lens's range, and what the device reported isn't always in it.
                 if held.exposureMode == .custom || held.exposureMode == .locked, device.exposureMode != held.exposureMode,
-                   device.isExposureModeSupported(.custom) {
+                   device.isExposureModeSupported(.custom), held.duration.isNumeric, held.iso.isFinite {
                     let format = device.activeFormat
                     let duration = CMTimeClampToRange(held.duration, range: CMTimeRange(
                         start: format.minExposureDuration, end: format.maxExposureDuration))
@@ -1289,11 +1290,14 @@ final class CameraController: NSObject, @unchecked Sendable {
                 }
                 if held.whiteBalanceMode == .locked, device.whiteBalanceMode != .locked,
                    device.isLockingWhiteBalanceWithCustomDeviceGainsSupported {
-                    device.setWhiteBalanceModeLocked(with: held.gains, completionHandler: nil)
+                    let safe = ManualWhite.lockable(red: held.gains.redGain, green: held.gains.greenGain,
+                                                    blue: held.gains.blueGain, maxGain: device.maxWhiteBalanceGain)
+                    device.setWhiteBalanceModeLocked(with: AVCaptureDevice.WhiteBalanceGains(
+                        redGain: safe.red, greenGain: safe.green, blueGain: safe.blue), completionHandler: nil)
                 }
                 if held.focusMode == .locked, device.focusMode != .locked,
-                   device.isLockingFocusWithCustomLensPositionSupported {
-                    device.setFocusModeLocked(lensPosition: held.lensPosition, completionHandler: nil)
+                   device.isLockingFocusWithCustomLensPositionSupported, held.lensPosition.isFinite {
+                    device.setFocusModeLocked(lensPosition: min(max(held.lensPosition, 0), 1), completionHandler: nil)
                 }
             } catch {
                 Self.log.error("restore after sleep: \(error.localizedDescription, privacy: .public)")
@@ -1756,7 +1760,9 @@ final class CameraController: NSObject, @unchecked Sendable {
             // ProRAW at its default (balanced) prioritisation merges frames of its own choosing in low light: an ISO
             // 2500 1/125 s shot by hand came out of the DNG as ISO 800 1/44 s with BaselineExposure +1. A manual
             // exposure (ISO and shutter by hand, or Exposure != 0) asks for speed, so the raw is the exposure set.
-            if manualEv != nil, AVCapturePhotoOutput.isAppleProRAWPixelFormat(rawType) {
+            // AE LOCK too, at Exposure 0 as well: a merged capture would override the held exposure, and the shot is
+            // matched to the viewfinder as a manual one.
+            if manualEv != nil || (self.exposureLocked && flash == .off), AVCapturePhotoOutput.isAppleProRAWPixelFormat(rawType) {
                 settings.photoQualityPrioritization = .speed
             }
         } else if jpeg {

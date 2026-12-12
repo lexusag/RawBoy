@@ -6,7 +6,7 @@ enum IdleStage: Int, Comparable {
 
     static func < (a: IdleStage, b: IdleStage) -> Bool { a.rawValue < b.rawValue }
 
-    /** The viewfinder's (and, in photo mode, the camera's) frame rate; nil = as usual, or stopped (asleep). */
+    /** The viewfinder's and the camera's frame rate (the camera keeps its own with ISO and shutter by hand); nil = as usual, or stopped (asleep). */
     var fps: Int? {
         switch self {
         case .slow: 15

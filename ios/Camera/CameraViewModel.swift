@@ -246,6 +246,10 @@ final class CameraViewModel: ObservableObject {
     @Published private(set) var recordingSeconds: Int?
     /** White balance lock (the lock by Warmth, WB LOCK at the top), photo and video modes, separate from the other locks. */
     @Published private(set) var whiteBalanceLocked = false
+    /** The lens in use can't hold a locked white balance ([carryManualValues]). */
+    @Published private var whiteBalanceUnsupported = false
+    /** What the screen shows as locked. */
+    var whiteBalanceShownLocked: Bool { whiteBalanceLocked && !whiteBalanceUnsupported }
     /** White balance set by hand on the WB scale (whiteBalanceLocked is then true too); nil = auto or WB LOCK. */
     @Published private(set) var manualWhite: ManualWhite?
     /** ISO and shutter speed set by hand (photo mode); nil = auto exposure (or AE LOCK). */
@@ -624,6 +628,7 @@ final class CameraViewModel: ObservableObject {
         resetLensSmudge()
         // After the locks are released: nothing of the frame is kept.
         dropLive()
+        heldMatchKey = nil  // another scene by the time we are back
         if status == .ready { status = .opening }
     }
 
@@ -1720,6 +1725,8 @@ final class CameraViewModel: ObservableObject {
      */
     private func carryManualValues() {
         syncLocks()
+        // The value is kept for the next lens; this one must not claim to hold it.
+        whiteBalanceUnsupported = !controller.canSetWhiteBalance
         if !whiteBalanceLocked { lockedWhite = nil }
         if let white = manualWhite?.xy ?? lockedWhite {
             if !controller.canSetWhiteBalance {
@@ -2018,6 +2025,8 @@ final class CameraViewModel: ObservableObject {
 
     /** The Settings sheet is up (or gone): no stages under it. */
     func setSettingsOpen(_ open: Bool) {
+        // No recording starting behind the sheet.
+        if open { cancelPendingVideoStart() }
         settingsOpen = open
         userActivity()
     }
@@ -2270,6 +2279,7 @@ final class CameraViewModel: ObservableObject {
      * `gallerySuspendDelayNs` it is stopped, and `galleryClosed` starts it again.
      */
     func galleryOpened() {
+        cancelPendingVideoStart()
         galleryOpen = true
         galleryOpenedAt = ProcessInfo.processInfo.systemUptime
         userActivity()
@@ -2334,6 +2344,7 @@ final class CameraViewModel: ObservableObject {
         clearQr()
         resetLensSmudge()
         dropLive()
+        heldMatchKey = nil
         stopOrientationTracking()
         updateLocation()
         // The shutter waits for the camera: closing the gallery starts it again.
@@ -2380,6 +2391,12 @@ final class CameraViewModel: ObservableObject {
         let prev = settings
         let next = prev.resetToDefaults()
         change { $0 = next }
+        // What was set by hand on the viewfinder goes back to auto with the rest.
+        setTripod(false)
+        releaseManualExposure()
+        parkedExposure = nil  // one set aside in video
+        aeLock.release()
+        setWhiteBalanceLock(false)
         if prev.instantCapture != next.instantCapture { controller.setInstantCapture(next.instantCapture) }
         // Before any restart below, which configures with it. Photo mode hands it over with the mode switch.
         if videoMode, prev.videoStabilization != next.videoStabilization {

@@ -65,6 +65,8 @@ struct SwipeRuler: View {
                 }
             }
             .frame(width: Self.width)
+            // The column is fixed: larger type would clip "1/8000".
+            .dynamicTypeSize(...DynamicTypeSize.xLarge)
             // Over the whole height: full only at the middle.
             .mask(LinearGradient(colors: [.clear, .black, .clear], startPoint: .top, endPoint: .bottom))
             .shadow(color: .black.opacity(0.9), radius: 1)

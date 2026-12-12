@@ -31,6 +31,8 @@ function keysOfSources() {
       for (const x of m[2].matchAll(new RegExp(`\\+\\s*${lit}`, 'g'))) k += x[1]
       keys.add(unescape(k))
     }
+    // ManualPanel's text buttons: action("TITLE", …) translates inside the helper.
+    for (const m of src.matchAll(new RegExp(`\\baction\\(\\s*${lit}`, 'g'))) keys.add(unescape(m[1]))
     // Settings rows: row("Title", "hint", …) and slider("Title", …) translate their text inside the helper.
     for (const m of src.matchAll(/\b(?:row|slider)\(([^{]*?)(?:Binding\(|value:|\{)/gs)) {
       for (const x of m[1].matchAll(new RegExp(lit, 'g'))) if (/[A-Za-z]{2}/.test(x[1]) && !x[1].includes('\\(')) keys.add(unescape(x[1]))

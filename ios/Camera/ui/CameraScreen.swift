@@ -403,7 +403,7 @@ struct CameraScreen: View {
     private var infoState: InfoReadout {
         InfoReadout(
             focusLocked: vm.focusPoint != nil, tracking: vm.tracking, aeLocked: vm.aeLock.isOn,
-            manualExposure: vm.manualExposure != nil, whiteBalanceHeld: vm.whiteBalanceLocked,
+            manualExposure: vm.manualExposure != nil, whiteBalanceHeld: vm.whiteBalanceShownLocked,
             exposureEv: vm.settings.exposureEv)
     }
 
