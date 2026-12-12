@@ -9,10 +9,10 @@ struct TouchWatcher: UIViewRepresentable {
     let onTouch: (_ down: Bool) -> Void
 
     func makeUIView(context: Context) -> Host { Host(onTouch: onTouch) }
-    func updateUIView(_ view: Host, context: Context) {}
+    func updateUIView(_ view: Host, context: Context) { view.setOnTouch(onTouch) }
 
     final class Host: UIView {
-        private let recognizer: UIGestureRecognizer
+        private let recognizer: Recognizer
 
         init(onTouch: @escaping (Bool) -> Void) {
             recognizer = Recognizer(onTouch: onTouch)
@@ -23,6 +23,8 @@ struct TouchWatcher: UIViewRepresentable {
         @available(*, unavailable)
         required init?(coder: NSCoder) { fatalError("not used") }
 
+        func setOnTouch(_ onTouch: @escaping (Bool) -> Void) { recognizer.onTouch = onTouch }
+
         override func didMoveToWindow() {
             super.didMoveToWindow()
             recognizer.view?.removeGestureRecognizer(recognizer)
@@ -31,8 +33,8 @@ struct TouchWatcher: UIViewRepresentable {
     }
 
     /** Never recognizes: it watches the touches and fails when the last one lifts. */
-    private final class Recognizer: UIGestureRecognizer {
-        private let onTouch: (Bool) -> Void
+    fileprivate final class Recognizer: UIGestureRecognizer {
+        var onTouch: (Bool) -> Void
         private var down = Set<UITouch>()
 
         init(onTouch: @escaping (Bool) -> Void) {

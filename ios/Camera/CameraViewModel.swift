@@ -2395,8 +2395,8 @@ final class CameraViewModel: ObservableObject {
         setTripod(false)
         releaseManualExposure()
         parkedExposure = nil  // one set aside in video
-        aeLock.release()
         setWhiteBalanceLock(false)
+        releaseExposure()
         if prev.instantCapture != next.instantCapture { controller.setInstantCapture(next.instantCapture) }
         // Before any restart below, which configures with it. Photo mode hands it over with the mode switch.
         if videoMode, prev.videoStabilization != next.videoStabilization {
@@ -2653,6 +2653,7 @@ final class CameraViewModel: ObservableObject {
      * hand: AUTO, a lens switch, leaving the app.
      */
     func setWhiteBalanceLock(_ locked: Bool) {
+        whiteBalanceUnsupported = false
         manualWhite = nil
         lockedWhite = nil
         whiteBalanceLocked = locked
@@ -2674,6 +2675,7 @@ final class CameraViewModel: ObservableObject {
         guard white != manualWhite else { return }
         manualWhite = white
         lockedWhite = nil
+        whiteBalanceUnsupported = false
         whiteBalanceLocked = true
         syncLocks()
     }
