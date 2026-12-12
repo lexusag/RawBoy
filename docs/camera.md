@@ -294,7 +294,7 @@ picture, Film and B&W buttons beside the Look menu, a Frames and a help button i
   AUTO holds the exposure where it is (**AE LOCK**, yellow while on; tap again to release it); it is off while ISO and
   shutter are set by hand. Drag the **ISO** or **SHUTTER** scale (thirds of
   a stop) to expose by hand: see below. **WB** shows the white balance in kelvin: drag its scale to set it
-  (2000 to 10000 K in steps of 100), **LOCK** holds it where it is, **AUTO** or a double tap releases it. A set or locked
+  (2000 to 10000 K in steps of 100), **LOCK** holds it where it is, and **LOCK** again, **AUTO** or a double tap releases it. A set or locked
   white balance shows **WB LOCK ✕** at the top and ends with a lens switch, a photo/video switch or leaving the app.
   The kelvin is RawBoy's, as in Pro; the tint stays as the automatic white balance had it. With a white set by hand the
   viewfinder keeps the colour cast it gives (the locked gains over the automatic white balance's) instead of pulling it
@@ -527,7 +527,7 @@ How RawBoy Camera on iPhone keeps a photo it has already taken.
 - **Interruptions:** a call, Siri, another app using the camera or a media-services reset stops a recording, shows "Opening camera…" while interrupted and restarts the session when it ends; other runtime errors show the failed state.
 - **Smoother viewfinder, less work:** the screen pass runs only when a camera frame, setting, loupe, zoom or size changed (and at least four times a second), the 512 px base readback reads a copy made in the same GPU pass (no more mixed frames and AE flicker), the gallery keeps only the last 24 session pictures in memory, and the subject tracker's grey copy is made off the camera queue.
 - **Video survives a crash:** the recording is a fragmented MP4 (an index every 2 s) in `Unsaved/recording`; if the app is killed or the battery dies mid-recording, the next start saves what plays ("Recovered a video from last time") and drops what doesn't. Not yet checked on a phone with 10-bit HEVC.
-- **Heat (iOS):** at *serious* (camera system pressure or the phone's thermal state) the screen draws at 24 fps, the photo viewfinder drops grain, halation and bloom and a thermometer shows by the shutter; at *critical* a warning shows and shots wait on disk undeveloped until it cools down (a recording that stays critical for 20 s is finished and saved); at *shutdown* a recording is finished and saved at once and a new one won't start. Photos and recordings keep full quality. Levels come up at once and go down after 10 s.
+- **Heat (iOS):** at *serious* (camera system pressure or the phone's thermal state) the screen draws at 24 fps, the photo viewfinder drops grain, halation and bloom and a thermometer shows by the shutter; at *critical* a warning shows and shots wait on disk undeveloped until it cools down (a recording that runs 20 s while critical is finished and saved); at *shutdown* a recording is finished and saved at once and a new one won't start. Photos and recordings keep full quality. Levels come up at once and go down after 10 s.
 - Not yet checked on a phone: the background and interruption behaviour, a denied Photos permission, 48 MP ProRAW memory and disk use, the viewfinder cadence in low light and in video.
 - **Second round (2026-12-12):**
   - Shots taken within the same second get distinct names (`IMG_…_2`).
