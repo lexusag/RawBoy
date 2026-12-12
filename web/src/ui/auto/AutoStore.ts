@@ -4,7 +4,7 @@ import { isFullCrop, rotateCrop, type CropRect } from '../../engine/develop/Crop
 import { DEFAULT_STRENGTH, NO_ADJUSTMENTS, applyEditsDevelop, developAuto, sameAdjustments, whiteBalanceAdjust, type Adjustments } from '../../engine/auto/looks/LookApplier';
 import { ALL_FILM_LOOKS, FilmLooks } from '../../engine/auto/looks/FilmLooks';
 import { suggestFilm, suggestLook } from '../../engine/auto/looks/LookSuggester';
-import { NO_NOISE, autoDevelop } from '../../engine/auto/analysis/AutoTone';
+import { NO_NOISE, autoDenoise, autoDevelop } from '../../engine/auto/analysis/AutoTone';
 import type { DevelopParams } from '../../engine/develop/DevelopParams';
 import { decodeEdits } from '../../engine/develop/Edits';
 import { randomFilmRoll, type FilmLeak } from '../../engine/develop/FilmLeaks';
@@ -276,6 +276,20 @@ const DENOISE_FIELDS = PRESET_GROUPS.find((g) => g.key === 'denoise')!.fields;
 export function autoNoiseOf(a: Analysis, plain: boolean): Pick<DevelopParams, 'denoise' | 'colorDenoise' | 'sharpening'> {
   const auto = plain ? autoDevelop(a.stats, a.defaults, 1, a.cameraMetered, a.noise) : a.autoBase;
   return { denoise: auto.denoise, colorDenoise: auto.colorDenoise, sharpening: auto.sharpening };
+}
+
+/**
+ * Denoise, Color denoise and sharpening "Auto denoise all" gives RawBoy edits: the measured noise at the edits' own
+ * exposure and Shadows (as Android's withAutoNoise), sharpening from the auto develop.
+ */
+function editsNoiseOf(a: Analysis, plain: boolean, edits: DevelopParams): Pick<DevelopParams, 'denoise' | 'colorDenoise' | 'sharpening'> {
+  const auto = autoNoiseOf(a, plain);
+  const noise = a.noise ?? NO_NOISE;
+  const iso = a.stats.iso ?? 0;
+  // Nothing to work from (no measurement, no ISO): the auto develop's values, as LookApplier's denoiseBase keeps them.
+  if (noise.luma <= 0 && iso <= 0) return auto;
+  const [denoise, colorDenoise] = autoDenoise(noise, iso, edits.exposure, edits.shadows, a.defaults.displaySource);
+  return { denoise, colorDenoise, sharpening: auto.sharpening };
 }
 
 /** [preset] without its Denoise & sharpening group (null when nothing else is left); [preset] itself when it has none. */
@@ -1298,7 +1312,7 @@ export class AutoStore {
     let count = 0;
     for (const p of this._state.photos) {
       if (ids && !ids.has(p.id)) continue;
-      const noise = p.edits && p.analysis ? autoNoiseOf(p.analysis, p.plain) : null;
+      const noise = p.edits && p.analysis ? editsNoiseOf(p.analysis, p.plain, p.edits) : null;
       const edits = p.edits && noise && DENOISE_FIELDS.some((f) => p.edits![f] !== noise[f as keyof typeof noise]) ? { ...p.edits, ...noise } : p.edits;
       const preset = strip(p.preset);
       // "As is" skipped the auto develop: the photo keeps the ISO table's denoise from now on (autoBaseOf).

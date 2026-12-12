@@ -18,6 +18,8 @@ struct EditorState: Equatable {
     var defaults = DevelopParams()
     var canUndo = false
     var canRedo = false
+    /** Exposure- and shadows-aware auto denoise is active (turns off when denoise is adjusted by hand). */
+    var autoDenoise = false
 
     var hasImage: Bool { fileName != nil && !loading }
     var busy: Bool { loading || exporting || autoRunning }

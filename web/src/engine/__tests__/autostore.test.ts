@@ -423,6 +423,25 @@ describe('Auto denoise all', () => {
   });
 });
 
+describe('Auto denoise all on RawBoy edits', () => {
+  it("works out the measured denoise at the edits' own exposure and Shadows", async () => {
+    vi.stubGlobal('window', { setTimeout: () => 0 });
+    const { developParams } = await import('../develop/DevelopParams');
+    const { autoDenoise } = await import('../auto/analysis/AutoTone');
+    const store = new AutoStore();
+    store.add([new File(['a'], 'a.CR2')]);
+    const noise = { luma: 0.008, chroma: 0.01 };
+    const analysis = { defaults: developParams(), autoBase: developParams({ denoise: 5, colorDenoise: 9, sharpening: 12 }), stats: { hasFace: false, iso: 800 }, noise };
+    const edits = developParams({ exposure: 1.5, shadows: 60, denoise: 80, colorDenoise: 80 });
+    const s = store as unknown as { _state: { photos: object[] } };
+    s._state.photos = s._state.photos.map((p) => ({ ...p, analysis, edits }));
+    store.autoDenoiseAll();
+    const [denoise, colorDenoise] = autoDenoise(noise, 800, 1.5, 60);
+    expect(store.state.photos[0].edits).toMatchObject({ exposure: 1.5, denoise, colorDenoise, sharpening: 12 });
+    expect(colorDenoise).toBeGreaterThan(9);
+  });
+});
+
 describe('Auto denoise on a selection', () => {
   it('changes only the selected photos and leaves the batch preset as it is', async () => {
     vi.stubGlobal('window', { setTimeout: () => 0 });

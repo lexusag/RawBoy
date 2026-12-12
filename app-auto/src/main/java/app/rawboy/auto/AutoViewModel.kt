@@ -142,7 +142,9 @@ data class AutoPhoto(
 private fun AutoPhoto.withAutoNoise(): AutoPhoto {
     val e = edits ?: return this
     val a = analysis ?: return this
-    val (luma, color) = app.rawboy.auto.analysis.AutoTone.autoDenoise(a.noise, a.stats.iso, e.exposure, e.shadows, a.defaults.displaySource)
+    // Nothing to work from (no measurement, no ISO): the auto develop's values, as LookApplier keeps them (web's editsNoiseOf).
+    val (luma, color) = if (!a.noise.measured && a.stats.iso <= 0f) a.autoBase.denoise to a.autoBase.colorDenoise
+        else app.rawboy.auto.analysis.AutoTone.autoDenoise(a.noise, a.stats.iso, e.exposure, e.shadows, a.defaults.displaySource)
     val noise = e.copy(denoise = luma, colorDenoise = color, sharpening = a.autoBase.sharpening)
     return if (noise == e) this else copy(edits = noise)
 }
