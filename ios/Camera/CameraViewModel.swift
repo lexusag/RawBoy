@@ -1235,6 +1235,7 @@ final class CameraViewModel: ObservableObject {
     }
 
     private func switchTo(_ lens: CameraController.Info) {
+        let sameSide = info?.isFront == lens.isFront
         info = lens
         switchingLens = true
         // What the user set or locked stays over the restart: ISO and shutter and the white by hand are applied to the
@@ -1248,8 +1249,9 @@ final class CameraViewModel: ObservableObject {
         endDrag()
         // Keep the last graded ShaderParams on screen while the new lens opens so the viewfinder never flashes black;
         // clearing [live] makes the first frame's base readback publish fresh AutoTone params immediately.
-        // The scene's light is kept: the shutter opens before the new lens's first frame.
-        heldMatchKey = live.map { $0.stats.key * exp2f(-$0.captureEv) } ?? heldMatchKey
+        // The scene's light is kept: the shutter opens before the new lens's first frame. Not over a flip between front
+        // and back, which look at different scenes.
+        heldMatchKey = sameSide ? live.map { $0.stats.key * exp2f(-$0.captureEv) } ?? heldMatchKey : nil
         live = nil
         heldTone = nil
         videoBase = nil
@@ -2025,13 +2027,13 @@ final class CameraViewModel: ObservableObject {
         userActivity()
     }
 
-    /** The Settings sheet is up (or gone): no stages under it. */
     /** The manual panel is on screen: its values are being watched, so no winding down. */
     func setPanelOpen(_ open: Bool) {
         panelOpen = open
         userActivity()
     }
 
+    /** The Settings sheet is up (or gone): no stages under it. */
     func setSettingsOpen(_ open: Bool) {
         // No recording starting behind the sheet.
         if open { cancelPendingVideoStart() }
