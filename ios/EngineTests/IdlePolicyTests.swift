@@ -75,6 +75,29 @@ final class IdlePolicyTests: XCTestCase {
         XCTAssertTrue(policy.evaluate(now: 15, warm).warnHeat)
     }
 
+    func testATouchDoesNotBringTheHeatWarningBack() {
+        var policy = IdlePolicy(now: 0)
+        let warm = inputs { $0.charging = true; $0.thermal = .fair }
+        XCTAssertTrue(policy.evaluate(now: 15, warm).warnHeat)
+        policy.activity(now: 16)
+        // No second warning, but the stages still step down.
+        let after = [31.0, 46, 61, 76].map { policy.evaluate(now: $0, warm) }
+        XCTAssertEqual(after.map(\.warnHeat), [false, false, false, false])
+        XCTAssertEqual(after.map(\.stage), [.awake, .slow, .dimmed, .asleep])
+    }
+
+    func testANewWarmSpellOnTheChargerWarnsAgain() {
+        let warm = inputs { $0.charging = true; $0.thermal = .fair }
+        for over in [inputs { $0.charging = true }, inputs { $0.thermal = .fair },
+                     inputs { $0.charging = true; $0.thermal = .fair; $0.noSavingOnCharger = false }] {
+            var policy = IdlePolicy(now: 0)
+            XCTAssertTrue(policy.evaluate(now: 15, warm).warnHeat)
+            _ = policy.evaluate(now: 16, over)
+            policy.activity(now: 17)
+            XCTAssertTrue(policy.evaluate(now: 32, warm).warnHeat)
+        }
+    }
+
     func testCoolingDownDoesNotWake() {
         var policy = IdlePolicy(now: 0)
         XCTAssertEqual(policy.evaluate(now: 30, inputs { $0.thermal = .fair }).stage, .dimmed)

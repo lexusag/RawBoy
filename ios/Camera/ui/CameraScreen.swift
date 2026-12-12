@@ -33,6 +33,8 @@ struct CameraScreen: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /** The viewfinder drag in progress, and the ruler its vertical direction shows (until a second after). */
     @State private var swipe: SwipeDrag?
+    /** The shutter time as the drag found it, for a cancelled one: a time taken over from AE needn't be a stop. */
+    @State private var swipeStartShutterNs: Int64?
     @State private var ruler: SwipeValue?
     @State private var rulerTask: Task<Void, Never>?
     /** True while a finger drags the viewfinder: it falls back to false even when the system cancels the drag. */
@@ -41,6 +43,9 @@ struct CameraScreen: View {
     @State private var shutterScale = 1.0
     /** The focus point when the ring's drag began. */
     @State private var dragStart: CGPoint?
+    /** The finger on the focus ring, nil when none is; `ringHeld` falls back also when the system cancels it. */
+    @State private var ringTouch: RingTouch?
+    @GestureState private var ringHeld = false
     /** Unified zoom factor at the start of a two-finger pinch gesture, nil when not pinching. */
     @State private var pinchBaseZoom: Float?
     /** When a pinch last moved or ended: the swipe that two fingers leaving the glass can end must not step the stock. */
@@ -54,6 +59,10 @@ struct CameraScreen: View {
     private static let viewfinderSpace = "viewfinder"
     /** Grab area around the focus ring (the ring is 72 pt). */
     private static let focusHandleSize: CGFloat = 96
+    /** A finger that rested this long on the ring drags it (well under AE LOCK's 0.5 s); one that left sooner swipes. */
+    private static let ringHoldSeconds: TimeInterval = 0.25
+    /** Travel at which the ring decides which of the two it is: past a resting finger's jitter, short of a swipe's lock. */
+    private static let ringMoveDistance: CGFloat = 10
     /** Focus loupe: its side, its distance from the point (clear of the finger) and its magnification. */
     private static let loupeSize: CGFloat = 128
     private static let loupeGap: CGFloat = 64
@@ -152,6 +161,7 @@ struct CameraScreen: View {
             guard let axis = ViewfinderSwipe.axis(dx: t.dx, dy: t.dy) else { return }
             let value = axis == .vertical ? swipeValue() : nil
             swipe = SwipeDrag(axis: axis, value: value, travelAtLock: t.dy, startIndex: value?.index ?? 0)
+            swipeStartShutterNs = vm.manualExposure?.exposureNs
             if let value { showRuler(value) }
         }
         guard let drag = swipe, drag.axis == .vertical, var value = drag.value else { return }
@@ -197,11 +207,20 @@ struct CameraScreen: View {
 
     /** Gives the drag up, putting back what it changed: a second finger made it a pinch, or a recording started. */
     private func cancelSwipe() {
-        if let drag = swipe, let value = drag.value, value.index != drag.startIndex, apply(value.kind, drag.startIndex) {
+        if let drag = swipe, let value = drag.value, putBack(value, from: drag) {
             ruler?.index = drag.startIndex
             ruler?.position = nil
         }
         swipe = SwipeDrag()
+    }
+
+    /** Sets the value from before the drag again; false where nothing changed. */
+    private func putBack(_ value: SwipeValue, from drag: SwipeDrag) -> Bool {
+        guard value.kind == .shutter else { return value.index != drag.startIndex && apply(value.kind, drag.startIndex) }
+        // The time itself, not its nearest stop.
+        guard let before = vm.manualExposure, let ns = swipeStartShutterNs else { return false }
+        vm.setManualShutter(ns)
+        return vm.manualExposure != before
     }
 
     /**
@@ -548,19 +567,24 @@ struct CameraScreen: View {
     /** A recording's red is the critical notices' red (the design system's one red). */
     private static let recordRed = NoticeColors.critical
 
+    /** The camera records another format than the chosen one. Before it is up, `recording` says nothing yet. */
+    private var rawMismatch: Bool { vm.status == .ready && vm.recording != vm.settings.rawFormat }
+
     /** RAW on = white, off = struck through and dim. Not in video mode: its place stays, so Settings doesn't move. */
     @ViewBuilder private var rawButton: some View {
         if !vm.videoMode {
             Button { vm.setKeepDng(!vm.settings.keepDng) } label: {
-                // The format being recorded, where it isn't the chosen one (the lens has no ProRAW, or no Bayer RAW).
-                Text(vm.recording != vm.settings.rawFormat && vm.recording == .proRaw ? "ProRAW" : "RAW")
+                // Orange where the format being recorded isn't the chosen one (the lens has no ProRAW, or no Bayer RAW),
+                // whichever way round.
+                Text(rawMismatch && vm.recording == .proRaw ? "ProRAW" : "RAW")
                     .font(.caption.bold()).strikethrough(!vm.settings.keepDng)
-                    .foregroundStyle(vm.settings.keepDng ? Color.white : .white.opacity(0.45))
+                    .lineLimit(1).minimumScaleFactor(0.75)
+                    .foregroundStyle((rawMismatch ? NoticeColors.warning : Color.white).opacity(vm.settings.keepDng ? 1 : 0.45))
                     .barHitArea()
             }
             .accessibilityLabel(tr("Keep RAW (DNG)"))
             .accessibilityValue((vm.settings.keepDng ? tr("On") : tr("Off"))
-                + (vm.recording != vm.settings.rawFormat ? ", " + (vm.recording == .proRaw ? "ProRAW" : "RAW") : ""))
+                + (rawMismatch ? ", " + (vm.recording == .proRaw ? "ProRAW" : "RAW") : ""))
         } else {
             Color.clear.frame(width: cameraHitSize, height: cameraHitSize)
         }
@@ -584,11 +608,12 @@ struct CameraScreen: View {
     }
 
     /**
-     * Where the focus ring at `p` can be grabbed: a drag moves the point (with a loupe) and focuses there on release, a
-     * tap focuses at the tap as anywhere else. It sits above the viewfinder's own gestures, so a drag here doesn't also
-     * reach the long press for AE LOCK.
+     * Where the focus ring at `p` can be grabbed: a finger held for a moment and then moved drags the point (with a
+     * loupe) and focuses there on release; one that moves at once is the viewfinder's own drag (exposure, film), so a
+     * swipe may start on the ring; a tap focuses at the tap as anywhere else. It sits above the viewfinder's own
+     * gestures, which get nothing from a touch here, so the drag is passed on by hand.
      */
-    private func focusHandle(_ p: CGPoint, _ size: CGSize) -> some View {
+    private func focusHandle(_ p: CGPoint, _ size: CGSize, turns: Int) -> some View {
         Color.clear
             .frame(width: Self.focusHandleSize, height: Self.focusHandleSize)
             .contentShape(Circle())
@@ -596,21 +621,46 @@ struct CameraScreen: View {
                 vm.focusAt(tap.location.x / size.width, tap.location.y / size.height)
             })
             .simultaneousGesture(
-                DragGesture(minimumDistance: 4, coordinateSpace: .named(Self.viewfinderSpace))
+                // From the touch itself: `time` of the first change is when the finger landed.
+                DragGesture(minimumDistance: 0, coordinateSpace: .named(Self.viewfinderSpace))
+                    .updating($ringHeld) { _, active, _ in active = true }
                     .onChanged { drag in
-                        // From where the point was, not where the finger landed on the ring.
-                        guard let start = dragStart ?? vm.focusPoint else { return }
-                        if dragStart == nil { dragStart = start }
-                        let point = CGPoint(x: start.x + drag.translation.width / size.width,
-                                            y: start.y + drag.translation.height / size.height)
-                        vm.dragFocus(point.x, point.y, loupe: Self.loupe(at: point, in: size))
+                        var touch = ringTouch ?? RingTouch(start: drag.time)
+                        if touch.focuses == nil, hypot(drag.translation.width, drag.translation.height) >= Self.ringMoveDistance {
+                            touch.focuses = drag.time.timeIntervalSince(touch.start) >= Self.ringHoldSeconds
+                        }
+                        if ringTouch?.focuses != touch.focuses || ringTouch == nil { ringTouch = touch }
+                        switch touch.focuses {
+                        case true?:
+                            // From where the point was, not where the finger landed on the ring.
+                            guard let start = dragStart ?? vm.focusPoint else { return }
+                            if dragStart == nil { dragStart = start }
+                            let point = CGPoint(x: start.x + drag.translation.width / size.width,
+                                                y: start.y + drag.translation.height / size.height)
+                            vm.dragFocus(point.x, point.y, loupe: Self.loupe(at: point, in: size))
+                        case false?:
+                            swipeChanged(drag.translation, turns: turns)
+                        case nil:
+                            break
+                        }
                     }
-                    .onEnded { _ in
-                        dragStart = nil
-                        vm.endDragFocus()
+                    .onEnded { drag in
+                        if ringTouch?.focuses == false {
+                            swipeEnded(drag.translation, turns: turns)
+                        } else {
+                            dragStart = nil
+                            vm.endDragFocus()
+                        }
+                        ringTouch = nil
                     }
             )
             .position(x: p.x * size.width, y: p.y * size.height)
+    }
+
+    /** A touch on the focus ring: when it landed, and what it turned out to be (nil until it moves). */
+    private struct RingTouch {
+        let start: Date
+        var focuses: Bool?
     }
 
     /**
@@ -833,8 +883,9 @@ struct CameraScreen: View {
                                 .simultaneousGesture(
                                     DragGesture(minimumDistance: ViewfinderSwipe.lockDistance)
                                         .updating($dragging) { _, active, _ in active = true }
-                                        .onChanged { swipeChanged($0.translation, turns: turns) }
-                                        .onEnded { swipeEnded($0.translation, turns: turns) }
+                                        // A second finger stays out of a swipe that started on the focus ring.
+                                        .onChanged { if ringTouch?.focuses != false { swipeChanged($0.translation, turns: turns) } }
+                                        .onEnded { if ringTouch?.focuses != false { swipeEnded($0.translation, turns: turns) } }
                                 )
                                 // Two-finger pinch: continuous multi-lens zoom when Zoom mode is active.
                                 .simultaneousGesture(
@@ -876,7 +927,7 @@ struct CameraScreen: View {
                                         }
                                     }
                                 }
-                                if !stockTrayOpen { focusHandle(p, geo.size) }
+                                if !stockTrayOpen { focusHandle(p, geo.size, turns: turns) }
                             }
                         }
                         .coordinateSpace(.named(Self.viewfinderSpace))
@@ -945,7 +996,16 @@ struct CameraScreen: View {
             }
         }
         .onChange(of: dragging) { _, active in
-            if !active { finishSwipe() }
+            if !active && ringTouch?.focuses != false { finishSwipe() }
+        }
+        .onChange(of: ringHeld) { _, active in
+            if !active {
+                // Cancelled by the system (a normal end has already cleared `ringTouch`): the drag must not stay up.
+                if ringTouch?.focuses == true { vm.endDragFocus() }
+                ringTouch = nil
+                dragStart = nil
+                finishSwipe()
+            }
         }
     }
 

@@ -313,6 +313,8 @@ final class CameraViewModel: ObservableObject {
     private var batteryObserver: NSObjectProtocol?
     private var wasCharging = false
     private var cameraAsleep = false
+    /** The idle rules' "warm, saving power" warning is up: the next activity takes it away. */
+    private var idleHeatWarning = false
     private var fingersDown = false
     private var settingsOpen = false
     private var wokenByButton = false
@@ -331,6 +333,8 @@ final class CameraViewModel: ObservableObject {
     private static let gallerySuspendDelayNs: UInt64 = 20_000_000_000
     private var recorder: VideoRecorder?
     private var recordingTask: Task<Void, Never>?
+    /** The record button's start waiting for the camera's full frame rate (see shutter). */
+    private var pendingVideoStart: Task<Void, Never>?
     /** Recordings stopped whose file is still being finished (`VideoRecorder.stop`): a new one waits for them. */
     private var finishingRecordings = 0
     private var audioGranted = false
@@ -350,6 +354,13 @@ final class CameraViewModel: ObservableObject {
         var captureEv: Float = 0
     }
     private var live: Live?
+    /** The held exposure's develop from before `dropLive`: the next frame takes its tone over. */
+    private var heldTone: DevelopParams?
+    /**
+     The last analysed scene's key from before `dropLive`, for a shot taken before the next frame is analysed: a ProRAW
+     through a manual exposure is matched to it, else it comes out darker. Never used to calibrate.
+     */
+    private var heldMatchKey: Float?
     /** Smoothed as-shot white balance and latest 512 px copy (for optional histogram) in video mode. */
     private var videoDefaults = DevelopParams()
     private var videoBase: PreviewImage?
@@ -569,6 +580,7 @@ final class CameraViewModel: ObservableObject {
 
     func deactivate() {
         // A recording never carries on in the background: the file is finished and kept.
+        cancelPendingVideoStart()
         stopRecording()
         // No GPU in the background: the queue waits on disk until the app is back (a shot already developing may finish).
         saver.setForeground(false)
@@ -605,6 +617,8 @@ final class CameraViewModel: ObservableObject {
         endDrag()
         clearQr()
         resetLensSmudge()
+        // After the locks are released: nothing of the frame is kept.
+        dropLive()
         if status == .ready { status = .opening }
     }
 
@@ -629,6 +643,7 @@ final class CameraViewModel: ObservableObject {
         }
         // The frozen picture must not read as ready: the spinner shows and the shutter waits.
         if status == .ready { status = .opening }
+        dropLive()
     }
 
     // MARK: - Heat
@@ -711,6 +726,7 @@ final class CameraViewModel: ObservableObject {
             // The device is new: the WB lock (or kelvin) and AE LOCK are gone with the old one, and the screen says so.
             aeLock.release()
             setWhiteBalanceLock(false)
+            releaseFocus()
             aeLock.cameraStarted(settings.exposureEv, now: ProcessInfo.processInfo.systemUptime)
             message = tr("The camera restarted")
             return
@@ -730,6 +746,7 @@ final class CameraViewModel: ObservableObject {
             // The restarted session meters afresh: the slider's AE LOCK waits for it (aeLock.cameraStarted).
             aeLock.release()
             syncLocks()
+            releaseFocus()
             startIfReady()
             return
         }
@@ -1219,6 +1236,8 @@ final class CameraViewModel: ObservableObject {
         // Keep the last graded ShaderParams on screen while the new lens opens so the viewfinder never flashes black;
         // clearing [live] makes the first frame's base readback publish fresh AutoTone params immediately.
         live = nil
+        heldTone = nil
+        heldMatchKey = nil
         videoBase = nil
         clearQr()
         resetLensSmudge()
@@ -1362,7 +1381,7 @@ final class CameraViewModel: ObservableObject {
                 }
                 // A held exposure holds the tone with it: darkening by hand (or under AE LOCK) must not be answered
                 // by lifted shadows and relaxed highlights.
-                if self.manualExposure != nil || self.exposureHeld, let last = self.live?.auto {
+                if self.manualExposure != nil || self.exposureHeld, let last = self.live?.auto ?? self.heldTone {
                     eased.shadows = last.shadows
                     eased.highlights = last.highlights
                     eased.contrast = last.contrast
@@ -1370,6 +1389,22 @@ final class CameraViewModel: ObservableObject {
                 self.live = Live(base: base, stats: stats, defaults: defaults, auto: eased, captureEv: captureEv)
                 self.publish()
             }
+        }
+    }
+
+    /**
+     * The analysed frame is from before the camera stopped: nothing may meter, calibrate or take over from it. Frames
+     * and analyses still on their way are dropped too (a new frame generation).
+     */
+    private func dropLive() {
+        heldTone = manualExposure != nil || exposureHeld ? live?.auto ?? heldTone : nil
+        heldMatchKey = live.map { $0.stats.key * exp2f(-$0.captureEv) } ?? heldMatchKey
+        live = nil
+        videoBase = nil
+        frameGeneration &+= 1
+        if var f = renderer.frame {
+            f.generation = frameGeneration
+            renderer.setFrame(f, zoom: renderer.zoom)
         }
     }
 
@@ -1815,7 +1850,12 @@ final class CameraViewModel: ObservableObject {
         let result = idle.evaluate(now: idleNow, inputs)
         // Only warm: the viewfinder is still full, so the text doesn't say otherwise. From serious on the thermal
         // monitor's own notice stands, and this one mustn't replace it (the critical card above all).
-        if result.warnHeat, thermal.policy.level < .serious { warn(tr("The phone is warm: saving power"), about: .thermal) }
+        // Cooled down or off the charger: what the warning said is over.
+        if inputs.thermal < .fair || !inputs.charging || !inputs.noSavingOnCharger { clearIdleHeatWarning() }
+        if result.warnHeat, thermal.policy.level < .serious {
+            warn(tr("The phone is warm: saving power"), about: .thermal)
+            idleHeatWarning = true
+        }
         setIdleStage(result.stage)
         updateIdleTimer()
     }
@@ -1836,12 +1876,24 @@ final class CameraViewModel: ObservableObject {
     /** A touch, a key, a move, a new QR code: the camera is in use. */
     func userActivity() {
         idle.activity(now: idleNow)
+        // Posted while still at full rate, so no change of stage may follow to take it away.
+        clearIdleHeatWarning()
         setIdleStage(.awake)
+    }
+
+    private func clearIdleHeatWarning() {
+        guard idleHeatWarning else { return }
+        idleHeatWarning = false
+        // From serious on the notice under this key is the thermal monitor's.
+        if thermal.policy.level < .serious { clearNotice(.thermal) }
     }
 
     private func setIdleStage(_ stage: IdleStage) {
         guard stage != idleStage else { return }
         Self.log.notice("idle stage \(String(describing: stage), privacy: .public)")
+        // Waking: the last analysed frame is from before the sleep.
+        if idleStage == .asleep { dropLive() }
+        if stage != .awake { cancelPendingVideoStart() }
         idleStage = stage
         renderer.idleFps = stage.fps
         // ISO and shutter by hand keep their frames: a long exposure wouldn't fit a pinned one.
@@ -2210,8 +2262,7 @@ final class CameraViewModel: ObservableObject {
         endDrag()
         clearQr()
         resetLensSmudge()
-        live = nil
-        videoBase = nil
+        dropLive()
         stopOrientationTracking()
         updateLocation()
         // The shutter waits for the camera: closing the gallery starts it again.
@@ -2252,9 +2303,17 @@ final class CameraViewModel: ObservableObject {
 
     /** Resets all user-configurable settings to defaults while keeping learned camera calibration. */
     func resetSettings() {
+        // A reset can restart the session (lens, format, frame rate): not under a recording.
+        guard recorder == nil else { return }
+        cancelPendingVideoStart()
         let prev = settings
         let next = prev.resetToDefaults()
         change { $0 = next }
+        if prev.instantCapture != next.instantCapture { controller.setInstantCapture(next.instantCapture) }
+        // Before any restart below, which configures with it. Photo mode hands it over with the mode switch.
+        if videoMode, prev.videoStabilization != next.videoStabilization {
+            controller.setVideoStabilization(next.videoStabilization)
+        }
         if prev.front != next.front {
             let all = CameraController.lenses(front: next.front, nonRaw: next.nonRawLenses)
             if let target = all.first(where: { $0.label == next.lens }) ?? all.first {
@@ -2458,6 +2517,7 @@ final class CameraViewModel: ObservableObject {
 
     func setVideoMode(_ on: Bool) {
         guard on != videoMode, recorder == nil, status == .ready, !switchingLens else { return }
+        cancelPendingVideoStart()
         releaseManualExposure()
         videoMode = on
         // Set before anything is awaited: until the session has restarted, the shutter and the recording start must
@@ -2540,8 +2600,9 @@ final class CameraViewModel: ObservableObject {
         switch chip {
         case .tracking, .afLock: releaseFocus()
         case .aeAfLock:
-            releaseFocus()
+            // Exposure first: releasing focus leaves a locked exposure's point where it is.
             releaseExposure()
+            releaseFocus()
         case .aeWbLock:
             releaseManualExposure()
             releaseExposure()
@@ -2713,6 +2774,8 @@ final class CameraViewModel: ObservableObject {
         let meanGpuMs = renderer.meanVideoGpuMs
         renderer.videoSink = nil
         controller.onAudio = nil
+        // A stabilization switch flipped during the recording waited for its end.
+        if videoMode { controller.setVideoStabilization(settings.videoStabilization) }
         recordingSeconds = nil
         clearNotice(.storage)
         clearNotice(.battery)
@@ -2837,11 +2900,18 @@ final class CameraViewModel: ObservableObject {
                 stopRecording()
                 return
             }
+            // Pressed again before the delayed start: that press takes it back.
+            if pendingVideoStart != nil {
+                cancelPendingVideoStart()
+                return
+            }
             // Just woken from a slowed viewfinder: the recording starts with the camera back at its full rate.
             let wait = 0.3 - (ProcessInfo.processInfo.systemUptime - fullRateSince)
             if wait > 0 {
-                Task {
+                pendingVideoStart = Task {
                     try? await Task.sleep(for: .seconds(wait))
+                    guard !Task.isCancelled else { return }
+                    pendingVideoStart = nil
                     if videoMode, recorder == nil { startRecording() }
                 }
             } else {
@@ -2871,7 +2941,7 @@ final class CameraViewModel: ObservableObject {
         // isn't at the balanced captures' brightness previewScale knows, so it is matched to the viewfinder per shot.
         let matchKey: Float? = recording == .proRaw && flash == .off && !jpegLens
             && (s.exposureEv != 0 || manual != nil || exposureHeld)
-            ? live.map { $0.stats.key * exp2f(-$0.captureEv) } : nil
+            ? live.map { $0.stats.key * exp2f(-$0.captureEv) } ?? heldMatchKey : nil
         let mayHaveFace = !controller.frames.faces.isEmpty
         // The photo is level with the horizon; the tap was on the (portrait) viewfinder.
         let degrees = currentDeviceDegrees()
@@ -2924,6 +2994,11 @@ final class CameraViewModel: ObservableObject {
                 pending -= 1
             }
         }
+    }
+
+    private func cancelPendingVideoStart() {
+        pendingVideoStart?.cancel()
+        pendingVideoStart = nil
     }
 
     private static func timestamp() -> String {

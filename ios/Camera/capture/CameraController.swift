@@ -502,6 +502,8 @@ final class CameraController: NSObject, @unchecked Sendable {
     /** Idle power saving (queue). */
     private var idleFps: Int?
     private var idleQuiet = false
+    /** Between pause and resume (queue): the lens smudge timer waits. */
+    private var asleep = false
     private var held: Held?
     private let stateLock = NSLock()
     private var state = FrameState()
@@ -729,6 +731,7 @@ final class CameraController: NSObject, @unchecked Sendable {
                 // Also when configure throws half way (the microphone may already be in): and after startRunning, when
                 // the output's recommended writer settings are known.
                 defer { self.refreshAudioSettings() }
+                self.asleep = false
                 do {
                     self.videoFormat = video
                     self.videoFps = videoFps
@@ -833,6 +836,8 @@ final class CameraController: NSObject, @unchecked Sendable {
         if let input {
             session.removeInput(input)
             resetToPhotoState(of: input.device)
+            // A tapped focus point stays on the device otherwise, and is there again when the lens returns.
+            releaseFocusArea(of: input.device)
             self.input = nil
         }
         // The old input goes first (above), so a new one that can't be made or added would leave the session without any:
@@ -1123,7 +1128,7 @@ final class CameraController: NSObject, @unchecked Sendable {
                 return
             }
         }
-        guard on else { return }
+        guard on, !asleep else { return }
         let id = device.uniqueID
         let timer = DispatchSource.makeTimerSource(queue: queue)
         timer.schedule(deadline: .now() + Self.smudgePollSeconds, repeating: Self.smudgePollSeconds, leeway: .seconds(2))
@@ -1226,6 +1231,9 @@ final class CameraController: NSObject, @unchecked Sendable {
     func pause() {
         queue.async {
             self.wantRunning = false
+            self.asleep = true
+            self.smudgeTimer?.cancel()
+            self.smudgeTimer = nil
             if let d = self.input?.device {
                 self.held = Held(exposureMode: d.exposureMode, duration: d.exposureDuration, iso: d.iso,
                                  whiteBalanceMode: d.whiteBalanceMode, gains: d.deviceWhiteBalanceGains,
@@ -1240,6 +1248,12 @@ final class CameraController: NSObject, @unchecked Sendable {
         queue.async {
             guard self.configured else { return }
             self.wantRunning = true
+            self.asleep = false
+            if self.smudgeWanted, let device = self.input?.device {
+                self.session.beginConfiguration()
+                self.applyLensSmudgeDetection(device)
+                self.session.commitConfiguration()
+            }
             if !self.session.isRunning { self.session.startRunning() }
             guard let held = self.held, let device = self.input?.device else { return }
             self.held = nil
@@ -1277,6 +1291,8 @@ final class CameraController: NSObject, @unchecked Sendable {
             self.smudgeTimer = nil
             self.exposureLocked = false
             self.whiteBalanceLocked = false
+            self.asleep = false
+            if let device = self.input?.device { self.releaseFocusArea(of: device) }
             if self.session.isRunning { self.session.stopRunning() }
         }
     }
@@ -1615,16 +1631,32 @@ final class CameraController: NSObject, @unchecked Sendable {
     func releaseFocus() {
         queue.async {
             guard let device = self.input?.device else { return }
-            do {
-                try device.lockForConfiguration()
-                let centre = CGPoint(x: 0.5, y: 0.5)
-                // Also resets a focus rectangle to the default one around the centre.
-                if device.isFocusPointOfInterestSupported { device.focusPointOfInterest = centre }
-                if Self.canFocus(device) { device.automaticallyAdjustsFaceDrivenAutoFocusEnabled = true }
-                if device.isExposurePointOfInterestSupported, !self.exposureLocked { device.exposurePointOfInterest = centre }
-                if device.isFocusModeSupported(.continuousAutoFocus) { device.focusMode = .continuousAutoFocus }
-                device.unlockForConfiguration()
-            } catch {}
+            self.releaseFocusArea(of: device)
+        }
+    }
+
+    /**
+     * [device] back to continuous focus and metering on the centre, with faces leading focus again; on the queue. A
+     * locked exposure keeps its point, and a manual one (a still's, or set by hand) its mode.
+     */
+    private func releaseFocusArea(of device: AVCaptureDevice) {
+        do {
+            try device.lockForConfiguration()
+            let centre = CGPoint(x: 0.5, y: 0.5)
+            // Also resets a focus rectangle to the default one around the centre.
+            if device.isFocusPointOfInterestSupported { device.focusPointOfInterest = centre }
+            if Self.canFocus(device) { device.automaticallyAdjustsFaceDrivenAutoFocusEnabled = true }
+            if device.isExposurePointOfInterestSupported, !exposureLocked {
+                device.exposurePointOfInterest = centre
+                // The point is only taken up when the mode is set again.
+                if manual == nil, hand == nil, device.isExposureModeSupported(.continuousAutoExposure) {
+                    device.exposureMode = .continuousAutoExposure
+                }
+            }
+            if device.isFocusModeSupported(.continuousAutoFocus) { device.focusMode = .continuousAutoFocus }
+            device.unlockForConfiguration()
+        } catch {
+            Self.log.error("focus release: \(error.localizedDescription)")
         }
     }
 

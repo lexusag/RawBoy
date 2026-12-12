@@ -282,6 +282,7 @@ private struct GeneralSettingsPage: View {
             }
             Section {
                 Button(tr("Reset settings to defaults"), role: .destructive) { confirmReset = true }
+                    .disabled(vm.recordingSeconds != nil)
                     .confirmationDialog(tr("Reset settings to defaults?"), isPresented: $confirmReset, titleVisibility: .visible) {
                         Button(tr("Reset"), role: .destructive) { vm.resetSettings() }
                         Button(tr("Cancel"), role: .cancel) {}

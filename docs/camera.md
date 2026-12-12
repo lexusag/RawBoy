@@ -11,7 +11,8 @@ uses the small square inside it (5% of the frame's short side), so a thin subjec
 gets the focus. If the square finds nothing to focus on (a plain wall), the Android app tries again with the ring's
 area before turning red; on the iPhone the square needs iOS 26 (before that the iPhone picks its own area around the
 point, shown as a dot), and faces in the frame no longer pull focus away from the point. **Drag the ring** to move the
-point precisely: a 3× loupe shows what's under it, clear of your finger, and it focuses there when you let go. With
+point precisely (on the iPhone hold the ring for a moment first: a swipe that starts on it and moves at once
+changes the exposure or the film as anywhere else): a 3× loupe shows what's under it, clear of your finger, and it focuses there when you let go. With
 **Settings → Track subject after tap** on, the ring then follows what you tapped as it (or the phone) moves, the badge
 reads **TRACKING ✕**, and focus keeps adjusting on it (continuous autofocus on the moving square, metering moving
 with it); a subject covered for a moment is held, and once it has been out of sight for about half a second the lock

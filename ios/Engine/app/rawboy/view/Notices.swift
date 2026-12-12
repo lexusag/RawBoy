@@ -160,7 +160,8 @@ public struct NoticeStack: View {
 
 /**
  One notice as a card: an opaque dark card hugging its content, a bar in the level's colour (none for info), the state's
- icon, up to four lines of text, and for a critical notice its button (Retry) or ✕.
+ icon, up to four lines of text, its button (Retry, Settings) when it has one, and for a critical notice without a
+ button a ✕.
  */
 struct NoticeCard: View {
     let notice: Notice
@@ -170,6 +171,9 @@ struct NoticeCard: View {
     static let cardColor = NoticeColors.card
     static let warningColor = NoticeColors.warning
     static let criticalColor = NoticeColors.critical
+
+    /** The card has a control of its own: a button, or a critical notice's ✕. */
+    private var ownControl: Bool { notice.level == .critical || notice.action != nil }
 
     var body: some View {
         HStack(spacing: 10) {
@@ -189,7 +193,7 @@ struct NoticeCard: View {
                 .font(.footnote)
                 .multilineTextAlignment(.leading)
                 .lineLimit(4)  // the longest messages (location access, a failed video save) need three or four
-            if notice.level == .critical {
+            if ownControl {
                 if let action = notice.action {
                     Button {
                         dismiss()
@@ -198,7 +202,9 @@ struct NoticeCard: View {
                         Text(action.title)
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.black)
-                            .frame(width: 64, height: 28)
+                            .fixedSize()  // a longer title ("Налаштування") widens the capsule, not truncates
+                            .padding(.horizontal, 10)
+                            .frame(minWidth: 64, minHeight: 28)
                             .background(Capsule().fill(Color.white))
                             .frame(height: 44)
                             .contentShape(Rectangle())
@@ -226,9 +232,9 @@ struct NoticeCard: View {
         .contentShape(Rectangle())
         // A tap takes away an info or a warning; a critical one needs its ✕ or button (a stray tap mustn't hide it).
         .onTapGesture { if notice.level != .critical { dismiss() } }
-        // A critical card keeps its button or ✕ as an element of its own; the others are one button that dismisses.
-        .accessibilityElement(children: notice.level == .critical ? .contain : .combine)
-        .accessibilityAddTraits(notice.level == .critical ? [] : .isButton)
+        // A card with a button or ✕ keeps it as an element of its own; the others are one button that dismisses.
+        .accessibilityElement(children: ownControl ? .contain : .combine)
+        .accessibilityAddTraits(ownControl ? [] : .isButton)
         .accessibilityAction { if notice.level != .critical { dismiss() } }
         .task(id: notice.id) {
             AccessibilityNotification.Announcement(notice.text).post()  // VoiceOver reads it as it appears

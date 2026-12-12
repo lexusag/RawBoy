@@ -127,8 +127,13 @@ struct GalleryView: View {
         if store.hasLibraryReadAccess {
             notices.clear(key: "photosAccess")
         } else {
+            let settings = NoticeAction(tr("Settings")) {
+                if let url = URL(string: UIApplication.openSettingsURLString) {
+                    UIApplication.shared.open(url)
+                }
+            }
             notices.post(Notice(tr("Showing photos from this session. Allow Photos access in Settings for earlier shots."),
-                                level: .warning, icon: "photo.on.rectangle", key: "photosAccess"))
+                                level: .warning, icon: "photo.on.rectangle", key: "photosAccess", action: settings))
         }
     }
 
