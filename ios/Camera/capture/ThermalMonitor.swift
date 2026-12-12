@@ -72,8 +72,33 @@ final class ThermalMonitor {
         update()
     }
 
+    #if DEBUG
+    /**
+     * Debug builds only: a heat level forced on top of the real readings (the hotter one wins), so the reactions can be
+     * tried without heating the phone. Set from Settings › Debug or at launch with the environment variable
+     * `RAWBOY_FAKE_THERMAL=fair|serious|critical|shutdown`. It goes through the same policy as a real reading.
+     */
+    var fakeLevel: ThermalLevel? = ThermalMonitor.launchFakeLevel {
+        didSet { update() }
+    }
+
+    static let launchFakeLevel: ThermalLevel? = {
+        switch ProcessInfo.processInfo.environment["RAWBOY_FAKE_THERMAL"]?.lowercased() {
+        case "fair": .fair
+        case "serious": .serious
+        case "critical": .critical
+        case "shutdown": .shutdown
+        default: nil
+        }
+    }()
+    #endif
+
     /** Re-evaluates now, e.g. after `recording` changed. */
     func update() {
+        var thermal = self.thermal
+        #if DEBUG
+        if let fakeLevel { thermal = max(thermal, fakeLevel) }
+        #endif
         policy.set(thermal: thermal, pressure: pressure)
         let events = policy.evaluate(now: clock(), recording: recording)
         let actions = policy.actions

@@ -1294,6 +1294,16 @@ private struct SettingsSheet: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
+                    // Debug builds only: try the heat reactions without heating the phone (ThermalMonitor.fakeLevel).
+                    Picker(selection: Binding(get: { vm.fakeThermal }, set: vm.setFakeThermal)) {
+                        Text(verbatim: "Real").tag(ThermalLevel?.none)
+                        Text(verbatim: "Fair").tag(ThermalLevel?.some(.fair))
+                        Text(verbatim: "Serious").tag(ThermalLevel?.some(.serious))
+                        Text(verbatim: "Critical").tag(ThermalLevel?.some(.critical))
+                        Text(verbatim: "Shutdown").tag(ThermalLevel?.some(.shutdown))
+                    } label: {
+                        Text(verbatim: "Fake heat (Debug)")
+                    }
                     #endif
                 }
                 Section(tr("Viewfinder")) {

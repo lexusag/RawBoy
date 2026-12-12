@@ -95,7 +95,9 @@ final class UnsavedStoreTests: XCTestCase {
     func testRecordingFolderFeedsReadyThroughStage() throws {
         let file = UnsavedStore.recording.appendingPathComponent("VID_1.mp4")
         try Data([0, 0, 0, 24]).write(to: file)
-        XCTAssertEqual(UnsavedStore.files(in: UnsavedStore.recording), [file])
+        // Resolved paths: on macOS the temporary folder lists as /private/var/... while it was built as /var/...
+        XCTAssertEqual(UnsavedStore.files(in: UnsavedStore.recording).map { $0.resolvingSymlinksInPath().path },
+                       [file.resolvingSymlinksInPath().path])
         XCTAssertEqual(UnsavedStore.kind(of: file), .video)
         let ready = try UnsavedStore.stage(file)
         XCTAssertEqual(ready.deletingLastPathComponent().lastPathComponent, "ready")

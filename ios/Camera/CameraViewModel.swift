@@ -153,6 +153,14 @@ final class CameraViewModel: ObservableObject {
     private let thermal = ThermalMonitor()
     /** The thermometer next to the shutter: the phone is hot enough (serious or worse) for the camera to hold back. */
     @Published private(set) var thermalHot = false
+    #if DEBUG
+    /** Debug builds only: the heat level forced by Settings › Debug (see ThermalMonitor.fakeLevel); nil = real readings. */
+    @Published private(set) var fakeThermal: ThermalLevel? = ThermalMonitor.launchFakeLevel
+    func setFakeThermal(_ level: ThermalLevel?) {
+        fakeThermal = level
+        thermal.fakeLevel = level
+    }
+    #endif
     /** The photo viewfinder leaves out grain, halation and bloom while the phone is hot (video keeps what it records). */
     private var thermalLight = false
     private var frameGeneration = 0
