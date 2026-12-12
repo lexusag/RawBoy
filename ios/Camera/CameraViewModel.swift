@@ -232,6 +232,8 @@ final class CameraViewModel: ObservableObject {
     @Published private(set) var whiteBalanceLocked = false
     /** White balance set by hand on the WB scale (whiteBalanceLocked is then true too); nil = auto or WB LOCK. */
     @Published private(set) var manualWhite: ManualWhite?
+    /** ISO and shutter speed set by hand (photo mode); nil = auto exposure (or AE LOCK). */
+    @Published private(set) var manualExposure: ManualExposure?
     /** The exposure-only lock (AE LOCK: the Exposure slider off 0, a long press); white balance stays automatic. */
     @Published private(set) var aeLock = AeLock()
     /** Either lock holds the exposure. */
@@ -565,6 +567,7 @@ final class CameraViewModel: ObservableObject {
         if interrupted { interrupted = false }
         controller.stop()
         // Back in front the scene may be another: the slider's AE LOCK locks again once AE has settled.
+        releaseManualExposure()
         aeLock.release()
         setWhiteBalanceLock(false)
         focusPoint = nil
@@ -652,6 +655,8 @@ final class CameraViewModel: ObservableObject {
             status = .ready
             // A slider moved during the interruption (not ready then) locks once AE has settled, as after a start.
             aeLock.cameraStarted(settings.exposureEv, now: ProcessInfo.processInfo.systemUptime)
+            // The interruption may have left the device on auto exposure.
+            if let manualExposure { controller.setManualExposure(manualExposure) }
         }
     }
 
@@ -660,6 +665,8 @@ final class CameraViewModel: ObservableObject {
         // Stopped under the gallery by us: whatever the stopping raised, the restart on closing starts afresh.
         guard active, !suspendedForGallery else { return }
         if recorder != nil { stopRecording(failure: tr("Recording stopped: the camera stopped")) }
+        // A restarted session is back on auto exposure.
+        releaseManualExposure()
         if error?.code == .mediaServicesWereReset {
             message = tr("The camera restarted")
             return
@@ -1158,6 +1165,7 @@ final class CameraViewModel: ObservableObject {
         switchingLens = true
         // A new lens or format meters afresh: the old exposure lock (and its held EV, metered on another lens or scene)
         // goes, and a slider off 0 locks again once AE has settled (aeLock.cameraStarted).
+        releaseManualExposure()
         aeLock.release()
         setWhiteBalanceLock(false)  // a new lens or format must converge AWB fresh
         focusPoint = nil  // the restart ends any focus lock
@@ -1274,7 +1282,10 @@ final class CameraViewModel: ObservableObject {
                 // once; the viewfinder eases there over a few updates instead of snapping. A manual exposure's EV isn't
                 // eased (see easedExposure). While the exposure is locked, hold it without re-metering.
                 var eased = auto
-                if self.exposureHeld {
+                if let manual = self.manualExposure {
+                    // ISO and shutter by hand: no metering, the exposure the develop had when they were taken over.
+                    eased.exposure = manual.liveEv(frameEv: captureEv)
+                } else if self.exposureHeld {
                     // Held as if uncompensated: a manual still or a bias moved under the lock changes the frames' light.
                     let held = self.lockedExposureEv ?? (auto.exposure + captureEv)
                     if self.lockedExposureEv == nil { self.lockedExposureEv = held }
@@ -1466,7 +1477,8 @@ final class CameraViewModel: ObservableObject {
      */
     func setExposure(_ ev: Float) {
         let snapped = ExposureProgram.snap(ev)
-        guard snapped != settings.exposureEv else { return }
+        // EV is off while ISO and shutter are set by hand.
+        guard manualExposure == nil, snapped != settings.exposureEv else { return }
         change { $0.exposureEv = snapped }
         updateStillExposure()
     }
@@ -1481,8 +1493,7 @@ final class CameraViewModel: ObservableObject {
             if stillExposure != nil { stillExposure = nil }
             return
         }
-        let flash = info?.hasFlash == true && settings.flash != .off
-        let e = controller.stillExposure(ev: flash ? 0 : settings.exposureEv)
+        let e = manualExposure.map(Self.shown) ?? controller.stillExposure(ev: flashFires ? 0 : settings.exposureEv)
         if e != stillExposure { stillExposure = e }
     }
     /** What the manual panel reads: the next photo's shutter speed and ISO (video: auto exposure's) and the white. */
@@ -1490,14 +1501,84 @@ final class CameraViewModel: ObservableObject {
         let exposure: ExposureProgram.Exposure?
         /** The camera's white balance as a colour temperature (K); nil before the first frame. */
         let kelvin: Double?
+        /** The sensor's ISO and exposure time range (0...0 before the first frame). */
+        let isoRange: ClosedRange<Float>
+        let exposureRangeNs: ClosedRange<Int64>
     }
 
     /** Read a few times a second while the panel is open (nothing here is published). */
     func manualReadout() -> ManualReadout {
-        let flash = info?.hasFlash == true && settings.flash != .off
-        let kelvin = manualWhite?.kelvin ?? controller.frames.whiteXY.map { WhiteBalance.tempTintFromXY($0[0], $0[1])[0] }
-        return ManualReadout(exposure: controller.stillExposure(ev: videoMode || flash ? 0 : settings.exposureEv),
-                             kelvin: kelvin)
+        let frames = controller.frames
+        let kelvin = manualWhite?.kelvin ?? frames.whiteXY.map { WhiteBalance.tempTintFromXY($0[0], $0[1])[0] }
+        let exposure = manualExposure.map(Self.shown)
+            ?? controller.stillExposure(ev: videoMode || flashFires ? 0 : settings.exposureEv)
+        return ManualReadout(exposure: exposure, kelvin: kelvin, isoRange: frames.isoRange,
+                             exposureRangeNs: frames.exposureRangeNs)
+    }
+
+    private static func shown(_ m: ManualExposure) -> ExposureProgram.Exposure {
+        ExposureProgram.Exposure(exposureNs: m.exposureNs, iso: Int(m.iso.rounded()))
+    }
+
+    // MARK: - ISO and shutter by hand
+
+    /** The flash is set to fire on this lens. */
+    private var flashFires: Bool { info?.hasFlash == true && settings.flash != .off }
+
+    /** Whether the ISO and shutter scales can be dragged now: photo mode, a RAW lens, the flash off. */
+    var canSetExposure: Bool {
+        status == .ready && !switchingLens && !videoMode && live != nil && !flashFires && !controller.shootsJpeg
+            && controller.canSetExposure
+    }
+
+    func setManualIso(_ iso: Int) { setByHand { $0.setIso(Float(iso)) } }
+    func setManualShutter(_ ns: Int64) { setByHand { $0.setShutter(ns) } }
+
+    /**
+     * Either scale moved. The first move takes over both values as the readout shows them: the other one stays there, the
+     * Exposure setting goes to 0 and AE LOCK ends; from then on nothing meters.
+     */
+    private func setByHand(_ edit: (inout ManualExposure) -> Void) {
+        guard canSetExposure, let live else { return }
+        if var m = manualExposure {
+            edit(&m)
+            if m != manualExposure { hold(m) }
+            return
+        }
+        let frames = controller.frames
+        let meteredGain = Double(frames.exposureSeconds) * Double(frames.iso) / pow(2, Double(frames.compensationEv))
+        guard let shown = controller.stillExposure(ev: settings.exposureEv),
+              var m = ManualExposure(shown: shown, meteredGain: meteredGain, autoEv: live.auto.exposure + live.captureEv,
+                                     exposureEv: settings.exposureEv, isoRange: frames.isoRange,
+                                     exposureRangeNs: frames.exposureRangeNs)
+        else { return }
+        edit(&m)
+        hold(m)
+        aeLock.release()
+        syncLocks()
+        change { $0.exposureEv = 0 }
+    }
+
+    private func hold(_ m: ManualExposure) {
+        manualExposure = m
+        controller.setManualExposure(m)
+        // The viewfinder's develop at once; the next analysed frame confirms it.
+        if let l = live {
+            var auto = l.auto
+            auto.exposure = m.liveEv(frameEv: l.captureEv)
+            live = Live(base: l.base, stats: l.stats, defaults: l.defaults, auto: auto, captureEv: l.captureEv)
+        }
+        updateStillExposure()
+        publish()
+    }
+
+    /** ISO and shutter back to auto exposure: AUTO, the MANUAL pill, a lens or mode switch, the flash, leaving. */
+    func releaseManualExposure() {
+        guard manualExposure != nil else { return }
+        manualExposure = nil
+        controller.setManualExposure(nil)
+        updateStillExposure()
+        publish()
     }
     func setWarmth(_ v: Float) { change { $0.warmth = v } }
     func setJpegQuality(_ q: Int) { change { $0.jpegQuality = min(max(q, CameraSettings.minQuality), 100) } }
@@ -1833,6 +1914,7 @@ final class CameraViewModel: ObservableObject {
         controller.stop()
         // The session's own locks are gone with it; the sliders' AE LOCK locks again once the camera is back
         // (aeLock.cameraStarted). The held exposure goes too: it was metered before the gallery, maybe on another scene.
+        releaseManualExposure()
         aeLock.release()
         setWhiteBalanceLock(false)
         focusPoint = nil
@@ -2054,6 +2136,8 @@ final class CameraViewModel: ObservableObject {
         // The motion queue reads the level's switch off its own copy (MotionFeed).
         if s.showLevel != settings.showLevel { motionFeed.setShowLevel(s.showLevel) }
         settings = s
+        // The flash has its own exposure: ISO and shutter go back to auto with it.
+        if flashFires { releaseManualExposure() }
         Strings.choose(s.language)
         // A slider drag changes settings every frame: save once it rests.
         saveTask?.cancel()
@@ -2070,6 +2154,7 @@ final class CameraViewModel: ObservableObject {
 
     func setVideoMode(_ on: Bool) {
         guard on != videoMode, recorder == nil, status == .ready, !switchingLens else { return }
+        releaseManualExposure()
         videoMode = on
         // Set before anything is awaited: until the session has restarted, the shutter and the recording start must
         // not shoot or record on the old configuration (switchTo sets it again, and every start or failure clears it).
@@ -2132,6 +2217,8 @@ final class CameraViewModel: ObservableObject {
 
     /** A long press on the viewfinder: AE LOCK at the exposure as it is. */
     func lockExposure() {
+        // Nothing to lock while ISO and shutter are set by hand.
+        guard manualExposure == nil else { return }
         aeLock.longPress(buttonLocked: false, ready: status == .ready && !switchingLens)
         syncLocks()
     }
@@ -2438,7 +2525,8 @@ final class CameraViewModel: ObservableObject {
         let flash = info?.hasFlash == true ? s.flash : .off
         // A flash shot's raw is lit by the flash, the viewfinder wasn't: no calibration from it. Nor from a shot exposed
         // by hand (Exposure != 0): its raw isn't at the viewfinder's metering.
-        let viewfinderKey = flash == .off && s.exposureEv == 0 && !jpegLens ? live?.stats.key : nil
+        let manual = manualExposure
+        let viewfinderKey = flash == .off && s.exposureEv == 0 && manual == nil && !jpegLens ? live?.stats.key : nil
         let mayHaveFace = !controller.frames.faces.isEmpty
         // The photo is level with the horizon; the tap was on the (portrait) viewfinder.
         let degrees = currentDeviceDegrees()
@@ -2479,9 +2567,9 @@ final class CameraViewModel: ObservableObject {
                 let data = result.dng
                 let file = try await Task.detached(priority: .userInitiated) { try UnsavedStore.store(data, name: name) }.value
                 saver.enqueue(CapturedShot(file: file, name: name, settings: s, viewfinderKey: viewfinderKey,
-                                           iso: result.iso, exposureSeconds: result.exposureSeconds, compensationEv: result.compensationEv, mayHaveFace: mayHaveFace, viewfinder: live?.base, viewfinderExposure: live?.auto.exposure ?? 0, meter: meter, date: Date(), frameNumber: frameNumber, spotMetered: spotMetered, lockedExposureEv: lockedEv,
+                                           iso: result.iso, exposureSeconds: result.exposureSeconds, compensationEv: result.compensationEv, mayHaveFace: mayHaveFace, viewfinder: live?.base, viewfinderExposure: live?.auto.exposure ?? 0, meter: meter, date: Date(), frameNumber: frameNumber, spotMetered: spotMetered, lockedExposureEv: manual?.lockedEv(compensationEv: result.compensationEv) ?? lockedEv,
                                            rawFormat: rawFormat, tuning: tuningNumber, tuningNote: tuningNote, digitalZoom: shotZoom,
-                                           setKelvin: setKelvin))
+                                           setKelvin: setKelvin, byHand: manual != nil))
             } catch {
                 Self.log.error("capture: \(error.localizedDescription)")
                 fail(tr("Capture failed: %s", error.localizedDescription))
@@ -2592,7 +2680,8 @@ final class CameraViewModel: ObservableObject {
                     let noiseLine = "noise luma \(noise.luma) chroma \(noise.chroma) iso \(a.stats.iso) scale \(noiseScale) luma scale \(lumaScale) -> "
                         + "\(learned.map { "\($0.scale) (\($0.shots) shots)" } ?? "unchanged"), denoise \(params.denoise) colour \(params.colorDenoise ?? -1)"
                     Self.log.notice("\(shot.name, privacy: .public) \(noiseKey, privacy: .public): \(noiseLine, privacy: .public)")
-                    if !displaySource { params.shadows = max(params.shadows, Self.backlightShadows(a.stats)) }
+                    // Not for ISO and shutter by hand: a frame made dark on purpose stays dark.
+                    if !displaySource && !shot.byHand { params.shadows = max(params.shadows, Self.backlightShadows(a.stats)) }
                     // Apply digital zoom crop to the developed JPEG/preview while keeping the saved DNG full-sensor.
                     if shot.digitalZoom > 1.001 {
                         let crop = ZoomPolicy.cropRect(digitalZoom: shot.digitalZoom)

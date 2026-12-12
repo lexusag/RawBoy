@@ -9,13 +9,20 @@ enum ManualControl: CaseIterable { case iso, shutter, wb, ev }
  * tick scale for the selected value with AUTO. `vertical` is the landscape column: the values one under another and the
  * scale standing beside them. A value in yellow is held by hand or locked; a gray one with a small "A" is automatic.
  *
- * EV and white balance are dragged; white balance also locks where it is (LOCK). ISO and shutter speed are readouts of
- * the camera's auto exposure: their scales move by themselves.
+ * Every scale is dragged; white balance also locks where it is (LOCK). Dragging ISO or shutter speed takes both over
+ * from auto exposure (EV is off meanwhile). Video has no ISO and shutter. With the flash on, or on a lens without RAW,
+ * ISO and shutter only show: their scales move by themselves.
  */
 struct ManualPanel: View {
     @ObservedObject var vm: CameraViewModel
     @Binding var selected: ManualControl
     var vertical = false
+
+    private var controls: [ManualControl] { vm.videoMode ? [.wb, .ev] : ManualControl.allCases }
+    /** The selected value, or EV where the selected one isn't offered (ISO and shutter in video). */
+    private var current: ManualControl { controls.contains(selected) ? selected : .ev }
+    /** EV does nothing while ISO and shutter are set by hand. */
+    private func isOff(_ control: ManualControl) -> Bool { control == .ev && vm.manualExposure != nil }
 
     var body: some View {
         // The camera's exposure and white balance aren't published: the panel looks at them a few times a second, as
@@ -29,7 +36,7 @@ struct ManualPanel: View {
         if vertical {
             HStack(spacing: 4) {
                 VStack(spacing: 0) {
-                    ForEach(ManualControl.allCases, id: \.self) { value($0, readout) }
+                    ForEach(controls, id: \.self) { value($0, readout) }
                 }
                 .frame(width: 80)
                 VStack(spacing: 0) {
@@ -41,7 +48,7 @@ struct ManualPanel: View {
         } else {
             VStack(spacing: 0) {
                 HStack(spacing: 0) {
-                    ForEach(ManualControl.allCases, id: \.self) { value($0, readout) }
+                    ForEach(controls, id: \.self) { value($0, readout) }
                 }
                 HStack(spacing: 4) {
                     scale(readout)
@@ -88,25 +95,33 @@ struct ManualPanel: View {
     /** Held by hand or locked, against automatic. */
     private func isManual(_ control: ManualControl) -> Bool {
         switch control {
-        case .iso, .shutter: return vm.aeLock.isOn || vm.settings.exposureEv != 0
+        case .iso, .shutter: return vm.manualExposure != nil || vm.aeLock.isOn || vm.settings.exposureEv != 0
         case .wb: return vm.whiteBalanceLocked
         case .ev: return vm.settings.exposureEv != 0
         }
     }
 
     private func state(_ control: ManualControl) -> String {
+        if isOff(control) { return tr("Off while ISO and shutter are set by hand") }
         if !isManual(control) { return tr("Auto") }
-        return control == .ev || (control == .wb && vm.manualWhite != nil) ? tr("Set by hand") : tr("Locked")
+        let byHand: Bool
+        switch control {
+        case .iso, .shutter: byHand = vm.manualExposure != nil
+        case .wb: byHand = vm.manualWhite != nil
+        case .ev: byHand = true
+        }
+        return byHand ? tr("Set by hand") : tr("Locked")
     }
 
     private func value(_ control: ManualControl, _ readout: CameraViewModel.ManualReadout) -> some View {
         let manual = isManual(control)
-        let isSelected = control == selected
+        let isSelected = control == current
+        let off = isOff(control)
         let text = text(control, readout)
         // Nothing to show yet: gray, whatever holds it.
         let known = text != Self.none
         return Button {
-            guard selected != control else { return }
+            guard current != control else { return }
             UISelectionFeedbackGenerator().selectionChanged()
             selected = control
         } label: {
@@ -116,7 +131,7 @@ struct ManualPanel: View {
                     .foregroundStyle(isSelected ? Color.white : .white.opacity(0.6))
                 HStack(alignment: .top, spacing: 1) {
                     Text(text).font(.body.weight(isSelected ? .semibold : .regular).monospacedDigit())
-                    if !manual { Text(verbatim: "A").font(.system(size: 9, weight: .semibold)) }
+                    if !manual && !off { Text(verbatim: "A").font(.system(size: 9, weight: .semibold)) }
                 }
                 .foregroundStyle(!known ? Color(white: 0.65)
                                  : manual ? NoticeColors.lock : (isSelected ? Color.white : Color(white: 0.65)))
@@ -127,6 +142,8 @@ struct ManualPanel: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .disabled(off)
+        .opacity(off ? 0.35 : 1)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(spokenName(control))
         .accessibilityValue("\(text), \(state(control))")
@@ -141,24 +158,26 @@ struct ManualPanel: View {
 
     @ViewBuilder private func scale(_ readout: CameraViewModel.ManualReadout) -> some View {
         // Yellow cursor only for a value that is there.
-        let manual = isManual(selected) && text(selected, readout) != Self.none
-        let spoken = "\(text(selected, readout)), \(state(selected))"
-        switch selected {
+        let manual = isManual(current) && text(current, readout) != Self.none
+        let spoken = "\(text(current, readout)), \(state(current))"
+        switch current {
         case .iso:
-            // Thirds of a stop from ISO 100.
-            TickScale(position: readout.exposure.map { 3 * log2(Double(max($0.iso, 1)) / 100) } ?? 0,
-                      ticks: -9...24, major: 3, vertical: vertical, manual: manual,
-                      label: { "\(Int((100 * pow(2, Double($0) / 3)).rounded()))" })
-                .accessibilityElement()
-                .accessibilityLabel(spokenName(selected))
-                .accessibilityValue(spoken)
+            // Thirds of a stop; tick 0 is ISO 100.
+            let stops = ManualExposure.isoStops
+            let range = readout.isoRange.upperBound > 0
+                ? ManualExposure.indices(of: stops.map(Float.init), in: readout.isoRange) : 0...(stops.count - 1)
+            stopScale(position: readout.exposure.map { 3 * log2(Double(max($0.iso, 1)) / 100) } ?? 0,
+                      stops: range, zero: 6, label: { "\(stops[$0 + 6])" }, set: { vm.setManualIso(stops[$0]) },
+                      manual: manual, spoken: spoken)
         case .shutter:
-            TickScale(position: readout.exposure.map { 3 * log2(max(Double($0.exposureNs), 1) / 1e9) } ?? -18,
-                      ticks: -39...3, major: 3, vertical: vertical, manual: manual,
-                      label: { Self.shutterStops[min(max($0 / 3 + 13, 0), Self.shutterStops.count - 1)] })
-                .accessibilityElement()
-                .accessibilityLabel(spokenName(selected))
-                .accessibilityValue(spoken)
+            // Thirds of a stop; tick 0 is 1 s.
+            let stops = ManualExposure.shutterStopsNs
+            let range = readout.exposureRangeNs.upperBound > 0
+                ? ManualExposure.indices(of: stops, in: readout.exposureRangeNs) : 0...(stops.count - 1)
+            stopScale(position: readout.exposure.map { 3 * log2(max(Double($0.exposureNs), 1) / 1e9) } ?? -18,
+                      stops: range, zero: 39,
+                      label: { Self.shutterStops[min(max($0 / 3 + 13, 0), Self.shutterStops.count - 1)] },
+                      set: { vm.setManualShutter(stops[$0]) }, manual: manual, spoken: spoken)
         case .wb:
             // A tick every 100 K, a number every 500 K.
             let step = ManualWhite.step
@@ -169,7 +188,7 @@ struct ManualPanel: View {
                       onMove: readout.kelvin == nil ? nil : { setKelvin(Double($0) * step) },
                       onReset: { vm.setWhiteBalanceLock(false) })
                 .accessibilityElement()
-                .accessibilityLabel(spokenName(selected))
+                .accessibilityLabel(spokenName(current))
                 .accessibilityValue(spoken)
                 .accessibilityAdjustableAction { direction in
                     setKelvin(ManualWhite.snap(kelvin) + (direction == .increment ? step : -step))
@@ -178,14 +197,16 @@ struct ManualPanel: View {
         case .ev:
             let thirds = Int(ExposureProgram.stepsPerEv)
             let range = Int(ExposureProgram.rangeEv) * thirds
+            let off = isOff(.ev)
             TickScale(position: Double(vm.settings.exposureEv) * Double(thirds),
                       ticks: -range...range, major: thirds, vertical: vertical, manual: manual,
                       label: { $0 == 0 ? "0" : ($0 > 0 ? "+\($0 / thirds)" : "−\(-$0 / thirds)") },
-                      onMove: { setExposure(Float($0) / Float(thirds)) },
+                      onMove: off ? nil : { setExposure(Float($0) / Float(thirds)) },
                       onReset: { setExposure(0) })
+                .opacity(off ? 0.35 : 1)
                 .accessibilityElement()
-                .accessibilityLabel(spokenName(selected))
-                .accessibilityValue(CameraScreen.formatExposure(vm.settings.exposureEv) + " EV")
+                .accessibilityLabel(spokenName(current))
+                .accessibilityValue(off ? state(.ev) : CameraScreen.formatExposure(vm.settings.exposureEv) + " EV")
                 .accessibilityAdjustableAction { direction in
                     let third = 1 / ExposureProgram.stepsPerEv
                     let ev = vm.settings.exposureEv
@@ -193,6 +214,30 @@ struct ManualPanel: View {
                 }
                 .accessibilityAction(named: tr("Reset")) { setExposure(0) }
         }
+    }
+
+    /**
+     * The ISO or shutter ruler over third-stop values: `stops` are the indices the sensor reaches, `zero` the index at
+     * tick 0, `set` takes an index.
+     */
+    private func stopScale(position: Double, stops: ClosedRange<Int>, zero: Int, label: @escaping (Int) -> String,
+                           set: @escaping (Int) -> Void, manual: Bool, spoken: String) -> some View {
+        let ticks = (stops.lowerBound - zero)...(stops.upperBound - zero)
+        let move: (Int) -> Void = { tick in
+            let before = vm.manualExposure
+            set(min(max(tick, ticks.lowerBound), ticks.upperBound) + zero)
+            if vm.manualExposure != before { UISelectionFeedbackGenerator().selectionChanged() }
+        }
+        return TickScale(position: position, ticks: ticks, major: 3, vertical: vertical, manual: manual, label: label,
+                         onMove: vm.canSetExposure ? move : nil, onReset: { vm.releaseManualExposure() })
+            .accessibilityElement()
+            .accessibilityLabel(spokenName(current))
+            .accessibilityValue(spoken)
+            .accessibilityAdjustableAction { direction in
+                guard vm.canSetExposure else { return }
+                move(Int(position.rounded()) + (direction == .increment ? 1 : -1))
+            }
+            .accessibilityAction(named: tr("Reset")) { vm.releaseManualExposure() }
     }
 
     private func setExposure(_ ev: Float) {
@@ -210,19 +255,23 @@ struct ManualPanel: View {
     // MARK: - LOCK and AUTO
 
     @ViewBuilder private var actions: some View {
-        if selected == .wb {
+        if current == .wb {
             action("LOCK", on: vm.whiteBalanceLocked, color: NoticeColors.lock,
                    label: tr("Lock white balance")) { if vm.manualWhite == nil { vm.setWhiteBalanceLock(true) } }
         }
-        action("AUTO", on: !isManual(selected), color: .white, label: tr("Automatic %s", spokenName(selected))) {
-            switch selected {
+        action("AUTO", on: !isManual(current) && !isOff(current), color: .white,
+               label: tr("Automatic %s", spokenName(current))) {
+            switch current {
             case .iso, .shutter:
+                vm.releaseManualExposure()
                 vm.setExposure(0)
                 vm.releaseExposure()
             case .wb: vm.setWhiteBalanceLock(false)
             case .ev: vm.setExposure(0)
             }
         }
+        .disabled(isOff(current))
+        .opacity(isOff(current) ? 0.35 : 1)
     }
 
     /** A plain text button: `on` = that is what holds now. */

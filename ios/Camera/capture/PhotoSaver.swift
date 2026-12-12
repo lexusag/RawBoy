@@ -44,6 +44,8 @@ struct CapturedShot {
     let digitalZoom: Float
     /** White balance set by hand at the shutter (K), only logged against the raw's as-shot white; nil = auto or locked. */
     let setKelvin: Double?
+    /** ISO and shutter speed were set by hand: the develop adds no lift of its own. */
+    let byHand: Bool
 }
 
 /** What the develop made of a shot, as files (nothing big is held in memory). */

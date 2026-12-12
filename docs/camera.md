@@ -290,12 +290,20 @@ picture, Film and B&W buttons beside the Look menu, a Frames and a help button i
 - **Manual controls:** **ISO**, **SHUTTER**, **WB** and **EV** over the bottom of the picture, above them the lens
   buttons; the button closes them again. Tap a value to put its scale under them. Gray with a small **A** is automatic,
   yellow is set by hand or locked. **EV** is the Exposure described above: drag the scale (−3 to +3 in thirds), double
-  tap it or tap **AUTO** for 0. **ISO** and **SHUTTER** show what the camera meters and can't be set; **AUTO** beside
-  them sets EV to 0 and releases AE LOCK. **WB** shows the white balance in kelvin: drag its scale to set it
+  tap it or tap **AUTO** for 0. Drag the **ISO** or **SHUTTER** scale (thirds of
+  a stop) to expose by hand: see below. **WB** shows the white balance in kelvin: drag its scale to set it
   (2000 to 10000 K in steps of 100), **LOCK** holds it where it is, **AUTO** or a double tap releases it. A set or locked
   white balance shows **WB LOCK ✕** at the top and ends with a lens switch, a photo/video switch or leaving the app.
   The kelvin is RawBoy's, as in Pro; the tint stays as the automatic white balance had it. The camera locks the gains
   for it, so the viewfinder, the video and the raw carry the chosen white and the develop needs no correction.
+- **ISO and shutter by hand** (photo mode): the first drag takes over both values as the panel shows them, the other one
+  stays where it was, both turn yellow, **MANUAL ✕** shows at the top and **EV** is off (it goes back to 0). Nothing
+  meters from then on: the develop keeps the exposure it had at that moment, so a picture made darker or brighter by hand
+  stays so, in the viewfinder and in the photo (no backlight shadow lift either), and the shot doesn't calibrate the
+  viewfinder. **AUTO**, a double tap or the **MANUAL** pill releases both, and so do a lens switch, video mode, turning
+  the flash on, leaving the app and a camera restart. It also ends **AE LOCK**, and a press and hold does nothing meanwhile.
+  In video ISO and SHUTTER are hidden; with the flash on, or on a lens without RAW, they are readouts. Long shutter
+  speeds slow the viewfinder down.
 - **Held sideways:** Flash, RAW and Settings in a column at the left; at the right the shutter in the middle of the edge
   (selfie switch above it, last photo below), and beside it the film button with the stock name, the manual controls
   button, and between them the manual panel with the values in a column and an upright scale.

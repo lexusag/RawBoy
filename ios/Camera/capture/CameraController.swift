@@ -81,6 +81,11 @@ final class CameraController: NSObject, @unchecked Sendable {
     /** White balance set by hand (CIE xy of the chosen kelvin), locked as device gains; nil = AE/WB LOCK or auto. The queue's own. */
     private var manualWhite: [Double]?
 
+    /** ISO and shutter speed set by hand (photo mode); nil = AE (or AE LOCK). The camera queue's own. */
+    private var hand: ManualExposure?
+    /** Counts setManualExposure calls: a drag only applies its latest value. Guarded by stateLock. */
+    private var handRequest = 0
+
     /**
      * The Exposure setting for a lens without RAW (shootsJpeg): AE's target bias, so the phone exposes and tones its
      * photo (Smart HDR included) at that EV; adding the EV to its finished JPEG only pushed the highlights into the
@@ -215,6 +220,75 @@ final class CameraController: NSObject, @unchecked Sendable {
                                        expMax: st.exposureRangeNs.upperBound, maxStillNs: ExposureProgram.maxStillNs)
     }
 
+    /** Whether this lens takes ISO and shutter speed by hand. */
+    var canSetExposure: Bool {
+        stateLock.withLock { frameContext.device }?.isExposureModeSupported(.custom) ?? false
+    }
+
+    /**
+     * Holds ISO and shutter speed at `value`, in the viewfinder and for stills, until nil gives the exposure back to
+     * AE. A still being exposed keeps its own values: endManualExposure applies this one after it.
+     */
+    func setManualExposure(_ value: ManualExposure?) {
+        let request = stateLock.withLock { handRequest += 1; return handRequest }
+        queue.async {
+            guard self.stateLock.withLock({ self.handRequest }) == request else { return }
+            let held = self.hand != nil
+            self.hand = value
+            if held || value != nil { self.applyManualExposure() }
+        }
+    }
+
+    /**
+     * Brings the device to `hand`, or back to AE / AE LOCK when it has just been let go. FrameState.compensationEv
+     * follows once the frames are at the new values, so the live develop takes out exactly what they carry. Call on the
+     * queue.
+     */
+    private func applyManualExposure() {
+        guard manual == nil, let device = input?.device else { return }
+        do {
+            try device.lockForConfiguration()
+        } catch {
+            Self.log.error("ISO/shutter: \(error.localizedDescription)")
+            return
+        }
+        defer { device.unlockForConfiguration() }
+        guard let hand, device.isExposureModeSupported(.custom) else {
+            stateLock.withLock { state.compensationEv = 0 }
+            let mode: AVCaptureDevice.ExposureMode = exposureLocked ? .locked : .continuousAutoExposure
+            if device.isExposureModeSupported(mode) { device.exposureMode = mode }
+            // A long shutter lengthened the frame duration, which the camera doesn't shorten again by itself.
+            device.activeVideoMaxFrameDuration = .invalid
+            return
+        }
+        // Back to the format's own before each value: a shorter shutter after a long one gets its frame rate back.
+        device.activeVideoMaxFrameDuration = .invalid
+        setCustomExposure(device, ns: hand.exposureNs, iso: hand.iso) { [weak self] in
+            guard let self, self.hand == hand, self.manual == nil, let device = self.input?.device else { return }
+            let applied = Self.capturedEv(device, meteredGain: hand.meteredGain)
+            self.stateLock.withLock { self.state.compensationEv = applied }
+        }
+    }
+
+    /**
+     * Custom exposure within the active format's limits (AVFoundation raises outside them); [applied] runs on the queue
+     * once the frames are at it. Call with the device locked for configuration.
+     */
+    private func setCustomExposure(_ device: AVCaptureDevice, ns: Int64, iso: Float, applied: @escaping () -> Void) {
+        let format = device.activeFormat
+        var duration = CMTime(value: ns, timescale: 1_000_000_000)
+        duration = CMTimeMaximum(format.minExposureDuration, CMTimeMinimum(format.maxExposureDuration, duration))
+        device.setExposureModeCustom(duration: duration, iso: min(max(iso, format.minISO), format.maxISO)) { [weak self] _ in
+            self?.queue.async { applied() }
+        }
+    }
+
+    /** EV the device's exposure as it is now carries over `meteredGain` (s x ISO). */
+    private static func capturedEv(_ device: AVCaptureDevice, meteredGain: Double) -> Float {
+        ExposureProgram.capturedEv(exposureNs: Int64((device.exposureDuration.seconds * 1e9).rounded()), iso: device.iso,
+                                   meteredGain: meteredGain)
+    }
+
     /**
      * Sets the manual exposure for a still at [ev] over AE's metering (kept from an earlier manual shot still in
      * flight), then calls [ready] on the queue with the EV the camera applied; [ready] gets nil where the device can't
@@ -222,16 +296,28 @@ final class CameraController: NSObject, @unchecked Sendable {
      */
     private func beginManualExposure(ev: Float, ready: @escaping (Float?) -> Void) {
         guard let device = input?.device, device.isExposureModeSupported(.custom) else { ready(nil); return }
-        let format = device.activeFormat
-        let metered = manual.map { ($0.meteredNs, $0.meteredIso) }
-            ?? (Int64((device.exposureDuration.seconds * 1e9).rounded()), device.iso)
-        guard metered.0 > 0, metered.1 > 0 else { ready(nil); return }
-        let expMin = Int64((format.minExposureDuration.seconds * 1e9).rounded(.up))
-        let expMax = Int64((format.maxExposureDuration.seconds * 1e9).rounded(.down))
-        let program = ExposureProgram.compute(
-            ev: ev, t0Ns: metered.0, iso0: metered.1, isoMin: Int(format.minISO.rounded(.up)), isoMax: Int(format.maxISO),
-            expMin: expMin, expMax: expMax, maxStillNs: ExposureProgram.maxStillNs)
-        let iso = min(max(Float(program.iso), format.minISO), format.maxISO)
+        // With ISO and shutter set by hand, the still takes exactly those, counted from the metering they took over.
+        let metered: (Int64, Float)
+        let meteredGain: Double
+        let target: (ns: Int64, iso: Float)
+        if let hand {
+            // Kept as AE's metering (not the hand's values): a later EV still, or AE LOCK, starts from it.
+            metered = (hand.exposureNs, Float(hand.meteredGain * 1e9 / Double(hand.exposureNs)))
+            meteredGain = hand.meteredGain
+            target = (hand.exposureNs, hand.iso)
+        } else {
+            let format = device.activeFormat
+            metered = manual.map { ($0.meteredNs, $0.meteredIso) }
+                ?? (Int64((device.exposureDuration.seconds * 1e9).rounded()), device.iso)
+            guard metered.0 > 0, metered.1 > 0 else { ready(nil); return }
+            meteredGain = Double(metered.0) / 1e9 * Double(metered.1)
+            let program = ExposureProgram.compute(
+                ev: ev, t0Ns: metered.0, iso0: metered.1, isoMin: Int(format.minISO.rounded(.up)), isoMax: Int(format.maxISO),
+                expMin: Int64((format.minExposureDuration.seconds * 1e9).rounded(.up)),
+                expMax: Int64((format.maxExposureDuration.seconds * 1e9).rounded(.down)),
+                maxStillNs: ExposureProgram.maxStillNs)
+            target = (program.exposureNs, Float(program.iso))
+        }
         do {
             try device.lockForConfiguration()
         } catch {
@@ -241,7 +327,6 @@ final class CameraController: NSObject, @unchecked Sendable {
         }
         manual = (metered.0, metered.1, (manual?.captures ?? 0) + 1)
         let epoch = manualEpoch
-        let meteredGain = Double(metered.0) / 1e9 * Double(metered.1)
         // Once: the frames at the new exposure have arrived, or (no completion, e.g. the session was interrupted) a
         // second has passed and the shot goes ahead at what the camera reports.
         let once = Once()
@@ -250,15 +335,12 @@ final class CameraController: NSObject, @unchecked Sendable {
             // The lens was switched meanwhile: this exposure belonged to the old one, the shot goes at AE's own.
             guard epoch == self.manualEpoch else { ready(nil); return }
             // What the camera applied (it may round the time or ISO), measured against the same metering.
-            let applied = ExposureProgram.capturedEv(
-                exposureNs: Int64((device.exposureDuration.seconds * 1e9).rounded()), iso: device.iso, meteredGain: meteredGain)
+            let applied = Self.capturedEv(device, meteredGain: meteredGain)
             self.stateLock.withLock { self.state.compensationEv = applied }
-            Self.log.notice("exposure \(ev) EV: metered \(metered.0) ns ISO \(metered.1) -> \(program.exposureNs) ns ISO \(program.iso), raw \(applied) EV")
+            Self.log.notice("exposure \(ev) EV: \(target.ns) ns ISO \(target.iso), raw \(applied) EV")
             ready(applied)
         }
-        device.setExposureModeCustom(duration: CMTime(value: program.exposureNs, timescale: 1_000_000_000), iso: iso) { [weak self] _ in
-            self?.queue.async { proceed() }
-        }
+        setCustomExposure(device, ns: target.ns, iso: target.iso) { proceed() }
         device.unlockForConfiguration()
         queue.asyncAfter(deadline: .now() + 1) { proceed() }
     }
@@ -266,12 +348,14 @@ final class CameraController: NSObject, @unchecked Sendable {
     /** One manual still is done: AE takes over once none is left (or the lock holds AE's exposure). Call on the queue. */
     private func endManualExposure() {
         guard var m = manual else {
-            stateLock.withLock { state.compensationEv = 0 }
+            if hand == nil { stateLock.withLock { state.compensationEv = 0 } }
             return
         }
         m.captures -= 1
         if m.captures > 0 { manual = m; return }
         manual = nil
+        // ISO and shutter by hand (possibly moved while the still was exposed) stay on.
+        if hand != nil { applyManualExposure(); return }
         stateLock.withLock { state.compensationEv = 0 }
         guard let device = input?.device else { return }
         do {
@@ -283,6 +367,8 @@ final class CameraController: NSObject, @unchecked Sendable {
                                              completionHandler: nil)
             } else if device.isExposureModeSupported(.continuousAutoExposure) {
                 device.exposureMode = .continuousAutoExposure
+                // ISO and shutter by hand let go during this still: give the frame rate back too.
+                device.activeVideoMaxFrameDuration = .invalid
             }
             device.unlockForConfiguration()
         } catch {
@@ -778,9 +864,10 @@ final class CameraController: NSObject, @unchecked Sendable {
             Self.log.error("microphone could not join the session: video will be silent")
         }
 
-        // A new lens meters afresh: a manual exposure in flight belonged to the old one.
+        // A new lens meters afresh: a manual exposure in flight belonged to the old one, and so do ISO and shutter by hand.
         manual = nil
         manualEpoch += 1
+        hand = nil
         stateLock.withLock {
             state.compensationEv = 0
             jpegOnly = false
@@ -1276,7 +1363,8 @@ final class CameraController: NSObject, @unchecked Sendable {
     private func applyExposureLock(_ device: AVCaptureDevice) {
         let expMode: AVCaptureDevice.ExposureMode = exposureLocked ? .locked : .continuousAutoExposure
         let wbMode: AVCaptureDevice.WhiteBalanceMode = whiteBalanceLocked ? .locked : .continuousAutoWhiteBalance
-        let setExp = device.exposureMode != expMode && device.isExposureModeSupported(expMode)
+        // ISO and shutter by hand keep their custom exposure.
+        let setExp = hand == nil && device.exposureMode != expMode && device.isExposureModeSupported(expMode)
         var gains: AVCaptureDevice.WhiteBalanceGains?
         if whiteBalanceLocked, let white = manualWhite, device.isLockingWhiteBalanceWithCustomDeviceGainsSupported,
            device.isWhiteBalanceModeSupported(.locked) {
@@ -1347,7 +1435,8 @@ final class CameraController: NSObject, @unchecked Sendable {
                     device.exposurePointOfInterest = meter ? point : CGPoint(x: 0.5, y: 0.5)
                     // A manual still (Exposure off 0) is being captured: its custom exposure must hold until the frame
                     // is taken (tracking calls this ~15 times a second). endManualExposure brings AE back afterwards.
-                    if self.manual == nil { device.exposureMode = .continuousAutoExposure }
+                    // ISO and shutter by hand stay too.
+                    if self.manual == nil && self.hand == nil { device.exposureMode = .continuousAutoExposure }
                 }
                 device.unlockForConfiguration()
                 self.stateLock.withLock { self.state.focusBox = box }
@@ -1422,7 +1511,7 @@ final class CameraController: NSObject, @unchecked Sendable {
                 }
                 // A shot in flight still holds a manual exposure: this one goes through it too (at its own EV). A JPEG
                 // lens keeps AE, biased by the Exposure (applyJpegBias).
-                if (exposureEv != 0 || self.manual != nil) && flash == .off && !jpeg {
+                if (exposureEv != 0 || self.manual != nil || self.hand != nil) && flash == .off && !jpeg {
                     self.beginManualExposure(ev: exposureEv) { applied in
                         self.shoot(flash: flash, shutterSound: shutterSound, deviceDegrees: deviceDegrees, gps: gps,
                                    manualEv: applied, hiRes: hiRes, onShutter: onShutter, c)

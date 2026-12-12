@@ -284,7 +284,7 @@ struct CameraScreen: View {
      */
     @ViewBuilder private var topStack: some View {
         ZStack(alignment: .top) {
-            if !stockTrayOpen && (vm.focusPoint != nil || vm.aeLock.isOn || vm.whiteBalanceLocked) {
+            if !stockTrayOpen && (vm.focusPoint != nil || vm.aeLock.isOn || vm.manualExposure != nil || vm.whiteBalanceLocked) {
                 HStack(spacing: 6) {
                     if vm.focusPoint != nil {
                         LockPill(vm.tracking ? tr("TRACKING  ✕") : tr("AF LOCK  ✕"), action: vm.releaseFocus)
@@ -293,6 +293,11 @@ struct CameraScreen: View {
                     if vm.aeLock.isOn {
                         LockPill(tr("AE LOCK  ✕"), action: vm.releaseExposure)
                             .accessibilityLabel(tr("Unlock exposure"))
+                    }
+                    // ISO and shutter by hand stay on with the panel closed: say so (AE LOCK ends when they start).
+                    if vm.manualExposure != nil {
+                        LockPill(tr("MANUAL  ✕"), action: vm.releaseManualExposure)
+                            .accessibilityLabel(tr("Automatic ISO and shutter speed"))
                     }
                     if vm.whiteBalanceLocked {
                         LockPill(tr("WB LOCK  ✕"), action: { vm.setWhiteBalanceLock(false) })

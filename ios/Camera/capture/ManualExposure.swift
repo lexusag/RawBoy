@@ -1,0 +1,81 @@
+import Foundation
+
+/**
+ * ISO and shutter speed set by hand (photo mode): both are held once either is set, the other at the value it had.
+ *
+ * The develop holds the exposure it had when the hand took over (`developEv`) and never meters again, so a frame made
+ * darker or brighter by hand stays so, in the viewfinder and in the photo. It reaches the develop the way AE LOCK's
+ * does: as a value the frame's `compensationEv` (what the raw carries over AE's metering) is taken out of, so it is
+ * added here (`lockedEv`).
+ */
+struct ManualExposure: Equatable {
+    /** The scales' third stops; every third one (from the first) is a full stop. */
+    static let isoStops: [Int] = [25, 32, 40, 50, 64, 80, 100, 125, 160, 200, 250, 320, 400, 500, 640, 800, 1000, 1250,
+                                  1600, 2000, 2500, 3200, 4000, 5000, 6400, 8000, 10_000, 12_800, 16_000, 20_000, 25_600]
+    static let shutterStopsNs: [Int64] = shutterDivisors.map { Int64((1e9 / $0).rounded()) }
+    /** The stops as cameras name them: the time is 1 / divisor s. */
+    private static let shutterDivisors: [Double] = [8000, 6400, 5000, 4000, 3200, 2500, 2000, 1600, 1250, 1000, 800, 640, 500,
+                                          400, 320, 250, 200, 160, 125, 100, 80, 60, 50, 40, 30, 25, 20, 15, 13, 10, 8,
+                                          6, 5, 4, 3.3333333333, 2.5, 2, 1.6666666667, 1.25, 1, 0.7692307692, 0.625, 0.5]
+
+    private(set) var exposureNs: Int64
+    private(set) var iso: Float
+    /** AE's metered exposure when the hand took over (s x ISO): what the raw's EV is counted from. */
+    let meteredGain: Double
+    /** The develop's exposure (EV) from then on. */
+    let developEv: Float
+    let isoRange: ClosedRange<Float>
+    let exposureRangeNs: ClosedRange<Int64>
+
+    /**
+     * Takes over without changing the picture. `shown`: the ISO and time the readout shows (the next photo's, with the
+     * Exposure setting in them). `meteredGain`: AE's own exposure (s x ISO). `autoEv`: the auto develop's exposure for
+     * a frame at AE's exposure; `exposureEv`: the Exposure setting it showed on top, which ends here. nil before the
+     * camera has said what it meters.
+     */
+    init?(shown: ExposureProgram.Exposure, meteredGain: Double, autoEv: Float, exposureEv: Float,
+          isoRange: ClosedRange<Float>, exposureRangeNs: ClosedRange<Int64>) {
+        guard shown.exposureNs > 0, shown.iso > 0, meteredGain > 0, meteredGain.isFinite,
+              isoRange.upperBound > 0, exposureRangeNs.upperBound > 0 else { return nil }
+        self.isoRange = isoRange
+        self.exposureRangeNs = exposureRangeNs
+        self.meteredGain = meteredGain
+        exposureNs = min(max(shown.exposureNs, exposureRangeNs.lowerBound), exposureRangeNs.upperBound)
+        iso = min(max(Float(shown.iso), isoRange.lowerBound), isoRange.upperBound)
+        developEv = autoEv + exposureEv
+            - ExposureProgram.capturedEv(exposureNs: exposureNs, iso: iso, meteredGain: meteredGain)
+    }
+
+    /** The ISO scale moved: the shutter stays where it is. */
+    mutating func setIso(_ value: Float) {
+        guard value.isFinite else { return }
+        iso = min(max(value, isoRange.lowerBound), isoRange.upperBound)
+    }
+
+    /** The shutter scale moved: the ISO stays where it is. */
+    mutating func setShutter(_ ns: Int64) {
+        exposureNs = min(max(ns, exposureRangeNs.lowerBound), exposureRangeNs.upperBound)
+    }
+
+    /** EV the raw gets over the metered exposure at these values. */
+    var capturedEv: Float { ExposureProgram.capturedEv(exposureNs: exposureNs, iso: iso, meteredGain: meteredGain) }
+
+    /**
+     * The develop's held exposure for a raw carrying `compensationEv`, as AE LOCK holds its own (the develop takes the
+     * compensation out of it again): what is left is `developEv`, whatever the hand set.
+     */
+    func lockedEv(compensationEv: Float) -> Float { developEv + compensationEv }
+
+    /**
+     * The viewfinder's develop exposure for a frame carrying `frameEv`: `developEv` once the frames are at these
+     * values, and already showing their brightness while the camera still applies them.
+     */
+    func liveEv(frameEv: Float) -> Float { lockedEv(compensationEv: capturedEv) - frameEv }
+
+    /** The stops within `range` (the nearest one beyond each end, which `set` clamps), as indices into `stops`. */
+    static func indices<T: Comparable>(of stops: [T], in range: ClosedRange<T>) -> ClosedRange<Int> {
+        let low = stops.lastIndex { $0 <= range.lowerBound } ?? 0
+        let high = stops.firstIndex { $0 >= range.upperBound } ?? stops.count - 1
+        return low...max(low, high)
+    }
+}
