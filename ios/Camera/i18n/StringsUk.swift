@@ -46,24 +46,26 @@ let ukrainian: [String: String] = [
         "Проведіть по картинці вгору, щоб зробити світлішою, вниз — темнішою.",
     "With ISO and shutter set by hand, that swipe changes the shutter speed.":
         "Коли ISO й витримку задано вручну, цей жест змінює витримку.",
-    "EV %s  ✕":
-        "EV %s  ✕",
-    "Exposure back to zero":
-        "Повернути експозицію на нуль",
     "Active format: %s":
         "Формат запису: %s",
+    "Selects it":
+        "Вибирає",
+    "This camera can't hold your white balance":
+        "Ця камера не може тримати ваш баланс білого",
+    "Your white balance is out of this camera's range: using the nearest":
+        "Ваш баланс білого поза діапазоном цієї камери: взято найближчий",
+    "ISO and shutter are automatic in video; yours come back in photo":
+        "У відео ISO та витримка автоматичні; ваші повернуться у фото",
+    "ISO and shutter are automatic here; yours come back where they can be set":
+        "Тут ISO та витримка автоматичні; ваші повернуться там, де їх можна задати",
+    "Out of this camera's range: using %s":
+        "Поза діапазоном цієї камери: взято %s",
     "Goes back to auto":
         "Повертає авто",
-    "AE/WB LOCK  ✕":
-        "AE/WB ФІКС.  ✕",
     "AE/WB LOCK":
         "AE/WB ФІКС.",
     "Locks the exposure where it is, without changing Exposure; white balance stays automatic. AE LOCK ✕ (bottom right) releases it.":
         "Фіксує експозицію такою, як є, не змінюючи повзунок; баланс білого лишається автоматичним. AE ФІКС. ✕ (праворуч унизу) знімає фіксацію.",
-    "AE LOCK  ✕":
-        "AE ФІКС.  ✕",
-    "WB LOCK  ✕":
-        "WB ФІКС.  ✕",
     "Lock white balance":
         "Зафіксувати баланс білого",
     "Unlock white balance":
@@ -1008,8 +1010,6 @@ let ukrainian: [String: String] = [
         "Підлаштування під пристрій",
     "Turns the flash on or off.":
         "Вмикає або вимикає спалах.",
-    "Unlock exposure and white balance":
-        "Розблокувати експозицію та баланс білого",
     "Video saved to Photos › %s":
         "Відео збережено у Фото › %s",
     "About half a JPEG's size, 8-bit":
@@ -1160,8 +1160,10 @@ let ukrainian: [String: String] = [
         "EV робить фото світлішим (+) або темнішим (−).",
     "You set the white values, the camera picks the gray ones marked A. The yellow one is on the dial.":
         "Білі значення задаєте ви, сірі з позначкою A вибирає камера. Жовте зараз на шкалі.",
-    "AUTO gives a value back to the camera.":
-        "АВТО повертає вибране значення камері.",
+    "AUTO, or a second tap on the chosen name, gives a value back to the camera.":
+        "AUTO або повторний дотик до вибраної назви повертає значення камері.",
+    "Your values stay when you change the lens, camera or photo and video.":
+        "Ваші значення лишаються, коли ви міняєте об'єктив, камеру чи фото та відео.",
     "Film looks":
         "Плівки",
     "Pick a film, warmth, black and white":

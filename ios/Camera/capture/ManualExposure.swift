@@ -24,8 +24,12 @@ struct ManualExposure: Equatable {
     let meteredGain: Double
     /** The develop's exposure (EV) from then on. */
     let developEv: Float
-    let isoRange: ClosedRange<Float>
-    let exposureRangeNs: ClosedRange<Int64>
+    /** The current camera's ISO and time ranges (another lens: `moved`). */
+    private(set) var isoRange: ClosedRange<Float>
+    private(set) var exposureRangeNs: ClosedRange<Int64>
+    /** What the user set: kept while a camera with a narrower range holds the nearest it can. */
+    private(set) var wantedIso: Float
+    private(set) var wantedExposureNs: Int64
 
     /**
      * Takes over without changing the picture. `shown`: the ISO and time the readout shows (the next photo's, with the
@@ -42,6 +46,8 @@ struct ManualExposure: Equatable {
         self.meteredGain = meteredGain
         exposureNs = min(max(shown.exposureNs, exposureRangeNs.lowerBound), exposureRangeNs.upperBound)
         iso = min(max(Float(shown.iso), isoRange.lowerBound), isoRange.upperBound)
+        wantedIso = iso
+        wantedExposureNs = exposureNs
         developEv = autoEv + exposureEv
             - ExposureProgram.capturedEv(exposureNs: exposureNs, iso: iso, meteredGain: meteredGain)
     }
@@ -50,12 +56,31 @@ struct ManualExposure: Equatable {
     mutating func setIso(_ value: Float) {
         guard value.isFinite else { return }
         iso = min(max(value, isoRange.lowerBound), isoRange.upperBound)
+        wantedIso = iso
     }
 
     /** The shutter scale moved: the ISO stays where it is. */
     mutating func setShutter(_ ns: Int64) {
         exposureNs = min(max(ns, exposureRangeNs.lowerBound), exposureRangeNs.upperBound)
+        wantedExposureNs = exposureNs
     }
+
+    /**
+     * The same hand on another camera: the wanted ISO and time, each at the nearest that camera takes. The develop's
+     * held exposure stays, so the same values give the same development. nil where the ranges say nothing yet.
+     */
+    func moved(isoRange: ClosedRange<Float>, exposureRangeNs: ClosedRange<Int64>) -> ManualExposure? {
+        guard isoRange.upperBound > 0, exposureRangeNs.upperBound > 0 else { return nil }
+        var m = self
+        m.isoRange = isoRange
+        m.exposureRangeNs = exposureRangeNs
+        m.iso = min(max(wantedIso, isoRange.lowerBound), isoRange.upperBound)
+        m.exposureNs = min(max(wantedExposureNs, exposureRangeNs.lowerBound), exposureRangeNs.upperBound)
+        return m
+    }
+
+    /** This camera can't take what was set: it holds the nearest it can. */
+    var isClamped: Bool { iso != wantedIso || exposureNs != wantedExposureNs }
 
     /** EV the raw gets over the metered exposure at these values. */
     var capturedEv: Float { ExposureProgram.capturedEv(exposureNs: exposureNs, iso: iso, meteredGain: meteredGain) }

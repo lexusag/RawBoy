@@ -38,6 +38,13 @@ struct ManualWhite: Equatable {
         return (Float(min(max(white[0], 0), 1)), Float(min(max(white[1], 0), 1)))
     }
 
+    /** A white whose gains exceed the camera's largest: `lockable` can only give the nearest it has. */
+    static func isOutOfRange(red: Float, green: Float, blue: Float, maxGain: Float) -> Bool {
+        let low = min(red, green, blue)
+        guard low > 0, low.isFinite, maxGain >= 1 else { return false }
+        return max(red, green, blue) / low > maxGain * 1.001
+    }
+
     /**
      * The device's gains for a white, made safe to lock: the smallest at 1 and none above `maxGain`
      * (AVFoundation raises, and the app dies, on gains outside 1...maxWhiteBalanceGain).

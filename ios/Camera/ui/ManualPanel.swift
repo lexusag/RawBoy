@@ -1,15 +1,13 @@
 import RawBoyEngine
 import SwiftUI
 
-/** The values of the manual panel, in the order they stand in it. */
-enum ManualControl: CaseIterable { case iso, shutter, wb, ev }
-
 /**
  * The manual panel (the adjust button, design page 09): ISO, shutter speed, white balance and exposure compensation;
  * under them the selected one's dial, and under that a row of its usual values with its lock and AUTO. Upright they are
  * one stack at the viewfinder's bottom (`stacked`); sideways the values stand in the controls column (`column`) and the
  * dial and its row stay on the viewfinder (`dial`). The selected value's name and number are yellow;
- * the others are white while held by hand or locked, and gray with a small "A" while automatic.
+ * the others are white while held by hand or locked, and gray with a small "A" while automatic. A tap on a name selects
+ * it; a tap on the selected one's name puts it back to auto.
  *
  * The dial's pointer stands still and the ticks move under it with the finger. Every dial is dragged; white balance also
  * locks where it is (LOCK), and so does the exposure (the lock under EV). Dragging ISO or shutter speed takes both over
@@ -23,9 +21,9 @@ struct ManualPanel: View {
     @Binding var selected: ManualControl
     var part = Part.stacked
 
-    private var controls: [ManualControl] { vm.videoMode ? [.wb, .ev] : ManualControl.allCases }
+    private var controls: [ManualControl] { ManualControl.offered(video: vm.videoMode) }
     /** The selected value, or EV where the selected one isn't offered (ISO and shutter in video). */
-    private var current: ManualControl { controls.contains(selected) ? selected : .ev }
+    private var current: ManualControl { ManualControl.current(selected, video: vm.videoMode) }
     /** EV does nothing while ISO and shutter are set by hand. */
     private func isOff(_ control: ManualControl) -> Bool { control == .ev && vm.manualExposure != nil }
 
@@ -138,9 +136,12 @@ struct ManualPanel: View {
         // Nothing to show yet: gray, whatever holds it.
         let known = text != Self.none
         return Button {
-            guard current != control else { return }
             UISelectionFeedbackGenerator().selectionChanged()
-            selected = control
+            if ManualControl.tapReturnsToAuto(control, selected: selected, video: vm.videoMode) {
+                returnToAuto(control)
+            } else {
+                selected = control
+            }
         } label: {
             VStack(spacing: 2) {
                 Text(name(control))
@@ -167,6 +168,22 @@ struct ManualPanel: View {
         .accessibilityLabel(spokenName(control))
         .accessibilityValue("\(text), \(state(control))")
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+        .accessibilityHint(isSelected ? tr("Goes back to auto") : tr("Selects it"))
+        .accessibilityAction(named: tr("Automatic %s", spokenName(control))) { returnToAuto(control) }
+    }
+
+    /** `control` back to auto: the AUTO button and a second tap on its name. ISO and shutter go together, with EV. */
+    private func returnToAuto(_ control: ManualControl) {
+        switch control {
+        case .iso, .shutter:
+            vm.releaseManualExposure()
+            vm.setExposure(0)
+            vm.releaseExposure()
+        case .wb: vm.setWhiteBalanceLock(false)
+        case .ev:
+            vm.setExposure(0)
+            vm.releaseExposure()
+        }
     }
 
     // MARK: - Dial
@@ -338,18 +355,7 @@ struct ManualPanel: View {
         }
         // Filled while automatic holds (as ZoomSelector marks the active lens); yellow stays for held values.
         action("AUTO", on: !isManual(current) && !isOff(current), color: .black, filled: true,
-               label: tr("Automatic %s", spokenName(current))) {
-            switch current {
-            case .iso, .shutter:
-                vm.releaseManualExposure()
-                vm.setExposure(0)
-                vm.releaseExposure()
-            case .wb: vm.setWhiteBalanceLock(false)
-            case .ev:
-                vm.setExposure(0)
-                vm.releaseExposure()
-            }
-        }
+               label: tr("Automatic %s", spokenName(current))) { returnToAuto(current) }
         .disabled(isOff(current))
         .opacity(isOff(current) ? 0.35 : 1)
     }

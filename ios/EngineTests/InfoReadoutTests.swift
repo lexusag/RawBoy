@@ -8,16 +8,14 @@ final class InfoReadoutTests: XCTestCase {
         return s
     }
 
-    func testReadoutShowsWithNothingHeld() {
+    func testNothingHeldHasNoCrossAndNoChip() {
         let s = InfoReadout()
-        XCTAssertTrue(s.shows)
         XCTAssertFalse(s.held)
         XCTAssertNil(s.chip)
     }
 
     func testHeldValuesGetACrossAndNoChip() {
         for s in [state { $0.aeLocked = true }, state { $0.manualExposure = true }, state { $0.whiteBalanceHeld = true }] {
-            XCTAssertTrue(s.shows)
             XCTAssertTrue(s.held)
             XCTAssertNil(s.chip, "the yellow values say it, no chip")
         }
@@ -31,44 +29,16 @@ final class InfoReadoutTests: XCTestCase {
         XCTAssertEqual(state { $0.focusLocked = true; $0.manualExposure = true }.chip, .afLock)
     }
 
-    func testHiddenReadoutMovesTheLocksToTheChip() {
-        for hide in [{ (s: inout InfoReadout) in s.videoMode = true }, { s in s.placeTaken = true }] {
-            var ae = InfoReadout()
-            hide(&ae)
-            ae.aeLocked = true
-            XCTAssertFalse(ae.shows)
-            XCTAssertEqual(ae.chip, .aeLock)
-            var wb = InfoReadout()
-            hide(&wb)
-            wb.whiteBalanceHeld = true
-            XCTAssertEqual(wb.chip, .wbLock)
-            wb.manualExposure = true
-            XCTAssertEqual(wb.chip, .aeWbLock)
-        }
-    }
-
-    func testOpenManualPanelShowsTheValuesItself() {
-        let s = state { $0.aeLocked = true; $0.whiteBalanceHeld = true; $0.panelOpen = true }
-        XCTAssertFalse(s.shows)
-        XCTAssertNil(s.chip)
-        XCTAssertEqual(state { $0.panelOpen = true; $0.focusLocked = true }.chip, .afLock)
-    }
-
     func testKelvinRoundsToFifty() {
         XCTAssertEqual(InfoReadout.kelvinText(5224), "5200K")
         XCTAssertEqual(InfoReadout.kelvinText(5226), "5250K")
     }
 
-    func testExposureIsHeldAndHasItsOwnChip() {
+    func testExposureIsHeld() {
         let photo = state { $0.exposureEv = 2.0 / 3 }
         XCTAssertTrue(photo.held)
         XCTAssertFalse(photo.exposureHeld, "shutter and ISO stay white")
         XCTAssertNil(photo.chip, "the readout says it")
-        XCTAssertEqual(state { $0.exposureEv = -1; $0.videoMode = true }.chip, .exposure)
-        XCTAssertEqual(state { $0.exposureEv = -1; $0.videoMode = true; $0.aeLocked = true }.chip, .exposure,
-                       "EV off zero holds AE: the chip names EV")
-        XCTAssertEqual(state { $0.videoMode = true; $0.aeLocked = true }.chip, .aeLock)
-        XCTAssertEqual(state { $0.exposureEv = -1; $0.videoMode = true; $0.whiteBalanceHeld = true }.chip, .exposure)
     }
 
     func testEvTextIsInThirds() {

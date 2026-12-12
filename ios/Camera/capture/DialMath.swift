@@ -55,3 +55,21 @@ enum DialMath {
         values.compactMap(step).filter { range.contains($0) }
     }
 }
+
+/** The values of the manual panel, in the order they stand in it. */
+enum ManualControl: CaseIterable {
+    case iso, shutter, wb, ev
+
+    /** Video has no ISO and shutter. */
+    static func offered(video: Bool) -> [ManualControl] { video ? [.wb, .ev] : allCases }
+
+    /** The highlighted one: the selected value, or EV where it isn't offered. */
+    static func current(_ selected: ManualControl, video: Bool) -> ManualControl {
+        offered(video: video).contains(selected) ? selected : .ev
+    }
+
+    /** A tap on a name: on the highlighted one it goes back to auto (EV to 0); on another it only selects. */
+    static func tapReturnsToAuto(_ tapped: ManualControl, selected: ManualControl, video: Bool) -> Bool {
+        tapped == current(selected, video: video)
+    }
+}

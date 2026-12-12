@@ -230,6 +230,24 @@ final class CameraController: NSObject, @unchecked Sendable {
         stateLock.withLock { frameContext.device }?.isExposureModeSupported(.custom) ?? false
     }
 
+    /** The lens's ISO and time ranges for ISO and shutter by hand; nil before the camera is open. */
+    var exposureRanges: (iso: ClosedRange<Float>, ns: ClosedRange<Int64>)? {
+        guard let format = activeDevice?.activeFormat else { return nil }
+        let low = Int64((format.minExposureDuration.seconds * 1e9).rounded(.up))
+        let high = Int64((format.maxExposureDuration.seconds * 1e9).rounded(.down))
+        guard format.minISO <= format.maxISO, low > 0, low <= high else { return nil }
+        return (format.minISO...format.maxISO, low...high)
+    }
+
+    /** Whether this lens's gains can't reach `white` (CIE xy): the lock then holds the nearest. */
+    func clampsWhite(_ white: [Double]) -> Bool {
+        guard let device = activeDevice, device.isLockingWhiteBalanceWithCustomDeviceGainsSupported,
+              let xy = ManualWhite.chromaticity(white) else { return false }
+        let gains = device.deviceWhiteBalanceGains(for: AVCaptureDevice.WhiteBalanceChromaticityValues(x: xy.x, y: xy.y))
+        return ManualWhite.isOutOfRange(red: gains.redGain, green: gains.greenGain, blue: gains.blueGain,
+                                        maxGain: device.maxWhiteBalanceGain)
+    }
+
     /**
      * Holds ISO and shutter speed at `value`, in the viewfinder and for stills, until nil gives the exposure back to
      * AE. A still being exposed keeps its own values: endManualExposure applies this one after it.

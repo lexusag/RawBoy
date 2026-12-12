@@ -263,7 +263,7 @@ struct CameraScreen: View {
 
     #if DEBUG
     /**
-     * RAWBOY_PROBE=video,ev,manual,ruler,film,tray,panel,iso,shutter,wb: the Simulator's screenshots of states a camera
+     * RAWBOY_PROBE=video,ev,manual,ruler,film,tray,panel,iso,shutter,wb,rec,unsaved: the Simulator's screenshots of states a camera
      * would make. `panel` opens the manual panel, on the value named (EV without one).
      */
     private func probe() async {
@@ -390,25 +390,26 @@ struct CameraScreen: View {
         }
     }
 
-    /** Flash at the left, RAW and Settings at the right; the status, else the info readout, at the screen's centre. */
+    /** Flash, with the status next to it, at the left; RAW and Settings at the right; the info readout at the centre. */
     private func topBar(narrow: Bool, width: CGFloat) -> some View {
         ZStack {
             HStack(spacing: 0) {
                 flashButton
+                if statusShown {
+                    statusLabel(compact: true).frame(width: cameraHitSize)
+                }
                 Spacer(minLength: 0)
                 rawButton
                 settingsButton
             }
             .font(.title3)
-            Group {
-                let info = infoState(landscape: false, narrow: narrow)
-                if info.shows { readout(info, narrow: narrow, column: false) } else { statusLabel() }
-            }
             // The wider side's two buttons on both sides, so the text stays centred and clear of them. Held values add
-            // the ✕, which needs the room beside the flash button on all but the widest phones.
-            .padding(.leading, width < Self.centredHeldWidth && infoState(landscape: false, narrow: narrow).held
-                ? cameraHitSize : 2 * cameraHitSize)
-            .padding(.trailing, 2 * cameraHitSize)
+            // the ✕, which needs the room beside the flash button (when no status is there) on all but the widest phones.
+            readout(infoState, narrow: narrow, column: false,
+                    tight: width < Self.centredHeldWidth && (statusShown || infoState.evHeld))
+                .padding(.leading, width < Self.centredHeldWidth && infoState.held && !statusShown
+                    ? cameraHitSize : 2 * cameraHitSize)
+                .padding(.trailing, 2 * cameraHitSize)
         }
         // The buttons' 44 pt boxes already stand clear of the edges.
         .padding(.horizontal, 8)
@@ -416,24 +417,23 @@ struct CameraScreen: View {
     }
 
     /** The readout and chip rules for what is on screen now. */
-    private func infoState(landscape: Bool, narrow: Bool) -> InfoReadout {
-        // Sideways on an iPhone SE two cards above the lenses reach the widget: the readout makes room for them.
-        let cramped = landscape && narrow && vm.notices.shown.count + (stockHudVisible ? 1 : 0) > 1
-        return InfoReadout(
+    private var infoState: InfoReadout {
+        InfoReadout(
             focusLocked: vm.focusPoint != nil, tracking: vm.tracking, aeLocked: vm.aeLock.isOn,
             manualExposure: vm.manualExposure != nil, whiteBalanceHeld: vm.whiteBalanceLocked,
-            exposureEv: vm.settings.exposureEv, videoMode: vm.videoMode,
-            // Landscape's status is in the buttons' column, the readout in the viewfinder: they don't compete.
-            placeTaken: cramped || !landscape && (vm.recordingSeconds != nil || vm.pending > 0 || vm.unsaved > 0),
-            panelOpen: panelShown)
+            exposureEv: vm.settings.exposureEv)
     }
+
+    /** The bar has a status to show next to the flash: the recording timer, Retry or Saving. */
+    private var statusShown: Bool { vm.recordingSeconds != nil || vm.pending > 0 || vm.unsaved > 0 }
 
     /**
      * Shutter speed, ISO and white balance of the next photo: one line in the top bar, three under the histogram in
      * landscape (`column`). A tap on a value opens the manual panel at it (the column, too narrow for three targets, opens
-     * it as it was). Held values are yellow, with a ✕ that goes back to auto.
+     * it as it was). Held values are yellow, with a ✕ that goes back to auto. It is always on screen, photo and video.
+     * `tight`: a narrow bar with more than usual in it, so the targets give up their minimum width and the text shrinks.
      */
-    private func readout(_ info: InfoReadout, narrow: Bool, column: Bool) -> some View {
+    private func readout(_ info: InfoReadout, narrow: Bool, column: Bool, tight: Bool = false) -> some View {
         // The camera's exposure and white balance aren't published: read a few times a second, as the panel does.
         TimelineView(.periodic(from: .now, by: 0.25)) { _ in
             let values = vm.manualReadout()
@@ -467,16 +467,17 @@ struct CameraScreen: View {
                 }
                 .buttonStyle(.plain)
             } else {
+                let width = tight ? nil : Optional(cameraHitSize)
                 HStack(spacing: 0) {
                     if let ev {
-                        readoutValue(ev + " ·", NoticeColors.lock, font, "\(tr("Exposure")) \(ev)", tr("Set by hand")) {
+                        readoutValue(ev + " ·", NoticeColors.lock, font, "\(tr("Exposure")) \(ev)", tr("Set by hand"), width) {
                             openPanel(.ev)
                         }
                     }
-                    readoutValue(shutter + " ·", exposureColor, font, shutterSpoken, exposureState) { openPanel(.shutter) }
-                    readoutValue(iso + " ·", exposureColor, font, iso, exposureState) { openPanel(.iso) }
-                    readoutValue(kelvin, wbColor, font, "\(tr("White balance")) \(kelvin)", wbState) { openPanel(.wb) }
-                    if info.held { releaseButton(font) }
+                    readoutValue(shutter + " ·", exposureColor, font, shutterSpoken, exposureState, width) { openPanel(.shutter) }
+                    readoutValue(iso + " ·", exposureColor, font, iso, exposureState, width) { openPanel(.iso) }
+                    readoutValue(kelvin, wbColor, font, "\(tr("White balance")) \(kelvin)", wbState, width) { openPanel(.wb) }
+                    if info.held { releaseButton(font, width: tight ? 28 : cameraHitSize) }
                 }
                 .buttonStyle(.plain)
             }
@@ -488,7 +489,7 @@ struct CameraScreen: View {
 
     /** One value of the top bar's readout, in a 44 pt target. */
     private func readoutValue(_ text: String, _ color: Color, _ font: Font, _ spoken: String, _ state: String,
-                              open: @escaping () -> Void) -> some View {
+                              _ width: CGFloat?, open: @escaping () -> Void) -> some View {
         Button(action: open) {
             Text(text)
                 .font(font)
@@ -496,7 +497,7 @@ struct CameraScreen: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
                 .padding(.horizontal, 2)
-                .frame(minWidth: cameraHitSize, minHeight: cameraHitSize)
+                .frame(minWidth: width, minHeight: cameraHitSize)
                 .contentShape(Rectangle())
         }
         // Without the separator VoiceOver reads.
@@ -506,12 +507,12 @@ struct CameraScreen: View {
     }
 
     /** The readout's ✕: every held value back to auto. */
-    private func releaseButton(_ font: Font) -> some View {
+    private func releaseButton(_ font: Font, width: CGFloat = cameraHitSize) -> some View {
         Button(action: vm.releaseHeldValues) {
             Text(verbatim: "✕")
                 .font(font)
                 .foregroundStyle(NoticeColors.lock)
-                .frame(width: cameraHitSize, height: cameraHitSize)
+                .frame(width: width, height: cameraHitSize)
                 .contentShape(Rectangle())
         }
         .accessibilityLabel(tr("Goes back to auto"))
@@ -529,12 +530,14 @@ struct CameraScreen: View {
 
     /**
      The recording's timer (red dot, m:ss) while recording, else the unsaved photos' Retry, else the saving count: the
-     top bar's status. `compact` is the landscape column's (52 pt wide): the Retry button is its icon over the count.
+     top bar's status. `compact` (next to the flash, and the landscape column): the Retry button is its icon over the
+     count, and the text shrinks to the place.
      */
     @ViewBuilder private func statusLabel(compact: Bool = false) -> some View {
         if let seconds = vm.recordingSeconds {
             Text("● " + String(format: "%d:%02d", seconds / 60, seconds % 60))
                 .font(.caption.monospacedDigit().weight(.semibold)).foregroundStyle(NoticeColors.critical)
+                .lineLimit(1).minimumScaleFactor(0.7)
                 .accessibilityLabel(tr("Recording %s seconds", seconds))
         } else if vm.pending == 0 && vm.unsaved > 0 {
             // Photos refused some files (no access, no space): they are kept on the phone, one tap saves them again.
@@ -685,9 +688,9 @@ struct CameraScreen: View {
      chip (InfoReadout.chip), a yellow pill that a tap releases. Notices are not up here: they sit above the lens
      buttons (`bottomStack`).
      */
-    @ViewBuilder private func topStack(landscape: Bool, narrow: Bool) -> some View {
+    @ViewBuilder private func topStack() -> some View {
         ZStack(alignment: .top) {
-            if !stockTrayOpen, let chip = infoState(landscape: landscape, narrow: narrow).chip {
+            if !stockTrayOpen, let chip = infoState.chip {
                 lockPill(chip)
                     // The 44 pt box around the 26 pt pill.
                     .padding(.top, Self.rowCenter - cameraHitSize / 2)
@@ -705,32 +708,29 @@ struct CameraScreen: View {
         case .tracking: (text, label) = (tr("TRACKING  ✕"), tr("Stop tracking"))
         case .aeAfLock: (text, label) = (tr("AE/AF LOCK  ✕"), tr("Unlock focus and exposure"))
         case .afLock: (text, label) = (tr("AF LOCK  ✕"), tr("Unlock focus"))
-        case .aeWbLock: (text, label) = (tr("AE/WB LOCK  ✕"), tr("Unlock exposure and white balance"))
-        case .aeLock: (text, label) = (tr("AE LOCK  ✕"), tr("Unlock exposure"))
-        case .exposure:
-            let ev = Self.formatExposure(vm.settings.exposureEv)
-            (text, label) = (tr("EV %s  ✕", ev), tr("Exposure back to zero"))
-        case .wbLock: (text, label) = (tr("WB LOCK  ✕"), tr("Unlock white balance"))
         }
         return LockPill(text) { vm.release(chip) }.accessibilityLabel(label)
     }
 
     /** The histogram, and in landscape the readout under it, at the top right of the viewfinder. */
     @ViewBuilder private func infoWidget(landscape: Bool, narrow: Bool) -> some View {
-        let info = infoState(landscape: landscape, narrow: narrow)
-        let lines = landscape && info.shows
         let width = narrow ? Self.narrowHistogramWidth : Self.histogramWidth
-        if vm.settings.showHistogram || lines {
+        // Sideways on an iPhone SE, the cards, the film's name and the manual dial above the lenses reach the widget:
+        // the histogram makes room, the readout stays.
+        let cramped = landscape && narrow
+            && vm.notices.shown.count + (stockHudVisible ? 1 : 0) + (panelShown ? 1 : 0) > 1
+        let histogram = vm.settings.showHistogram && !cramped
+        if histogram || landscape {
             VStack(spacing: 0) {
-                if vm.settings.showHistogram {
+                if histogram {
                     HistogramLayer(state: vm.histogramState)
                         // The levels sit inside the widget's rounded corners.
                         .frame(width: width - 12, height: 28)
                         .frame(width: width, height: 36)
                         .allowsHitTesting(false)
                 }
-                if lines {
-                    readout(info, narrow: narrow, column: true).frame(width: width)
+                if landscape {
+                    readout(infoState, narrow: narrow, column: true).frame(width: width)
                 }
             }
             .background(Color.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 12))
@@ -980,7 +980,7 @@ struct CameraScreen: View {
                     }
                 }
                 infoWidget(landscape: landscape, narrow: narrow)
-                topStack(landscape: landscape, narrow: narrow)
+                topStack()
                 rulerLayer(landscape: landscape)
                 // Over the picture and what lies on it; the notices and the controls of the bottom stack come after.
                 Color.black.opacity(vm.idleStage.dim).allowsHitTesting(false)

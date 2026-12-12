@@ -15,6 +15,8 @@ struct AeLock {
     /** Since when a lock has been waiting for AE to settle; nil when none is. */
     private var waitingSince: TimeInterval?
     var isWaiting: Bool { waitingSince != nil }
+    /** The lock was on when the camera began to restart: `cameraStarted` puts it on again. */
+    private var relock = false
 
     /**
      * The Exposure moved to `ev`. `buttonLocked`: AE/WB LOCK holds exposure already. `ready`: the camera is running
@@ -40,8 +42,10 @@ struct AeLock {
 
     /** The camera (re)started (launch, lens or mode switch, back to the app): a slider off 0 locks once AE settles. */
     mutating func cameraStarted(_ ev: Float, now: TimeInterval) {
+        let again = relock
+        relock = false
         guard !isOn else { return }
-        waitingSince = ev == 0 ? nil : now
+        waitingSince = ev == 0 && !again ? nil : now
     }
 
     /** A viewfinder frame arrived while waiting; `adjusting`: auto exposure is still moving. */
@@ -56,5 +60,16 @@ struct AeLock {
     mutating func release() {
         isOn = false
         waitingSince = nil
+        relock = false
+    }
+
+    /**
+     * The camera restarts for another lens, format or mode: the lock comes off the old one and, if it was on (or about
+     * to be), goes on again once the new one has settled.
+     */
+    mutating func cameraRestarts() {
+        let keep = relock || isOn || isWaiting
+        release()
+        relock = keep
     }
 }
