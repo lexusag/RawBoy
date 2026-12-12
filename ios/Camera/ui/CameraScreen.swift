@@ -13,7 +13,6 @@ struct CameraScreen: View {
     @State private var stockHudTask: Task<Void, Never>?
     @State private var blink = 0.0
     @State private var shutterScale = 1.0
-    @State private var holding = false
     /** The focus point when the ring's drag began. */
     @State private var dragStart: CGPoint?
     /** Unified zoom factor at the start of a two-finger pinch gesture, nil when not pinching. */
@@ -203,7 +202,7 @@ struct CameraScreen: View {
     /**
      * Where the focus ring at `p` can be grabbed: a drag moves the point (with a loupe) and focuses there on release, a
      * tap focuses at the tap as anywhere else. It sits above the viewfinder's own gestures, so a drag here doesn't also
-     * start the press-and-hold comparison.
+     * reach the long press for AE LOCK.
      */
     private func focusHandle(_ p: CGPoint, _ size: CGSize) -> some View {
         Color.clear
@@ -258,37 +257,25 @@ struct CameraScreen: View {
                         Viewfinder(renderer: vm.renderer, paused: showSettings || showGallery)
                         GeometryReader { geo in
                             Color.clear.contentShape(Rectangle())
-                                // Tap: dismiss the stock tray if open, else focus lock at that point.
-                                .onTapGesture { p in
-                                    if stockTrayOpen {
-                                        withAnimation(.easeOut(duration: 0.16)) { stockTrayOpen = false }
-                                    } else {
-                                        vm.focusAt(p.x / geo.size.width, p.y / geo.size.height)
-                                    }
-                                }
-                                // Press and hold: the auto develop without the look.
-                                .onLongPressGesture(minimumDuration: 0.25, perform: {}, onPressingChanged: { pressing in
-                                    guard !stockTrayOpen else { return }
-                                    if pressing {
-                                        holding = true
-                                        Task {
-                                            try? await Task.sleep(nanoseconds: 250_000_000)
-                                            if holding { vm.setCompare(true) }
+                                // Press and hold: AE LOCK. A tap dismisses the stock tray if open, else locks focus there.
+                                .gesture(
+                                    LongPressGesture(minimumDuration: 0.5, maximumDistance: 12)
+                                        .onEnded { _ in
+                                            guard !stockTrayOpen, pinchBaseZoom == nil else { return }
+                                            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                                            vm.lockExposure()
                                         }
-                                    } else {
-                                        holding = false
-                                        if vm.compare { vm.setCompare(false) }
-                                    }
-                                })
+                                        .exclusively(before: SpatialTapGesture().onEnded { tap in
+                                            if stockTrayOpen {
+                                                withAnimation(.easeOut(duration: 0.16)) { stockTrayOpen = false }
+                                            } else {
+                                                vm.focusAt(tap.location.x / geo.size.width, tap.location.y / geo.size.height)
+                                            }
+                                        })
+                                )
                                 // Horizontal swipe: step through the active mode's stocks/looks (in screen coordinates).
                                 .simultaneousGesture(
                                     DragGesture(minimumDistance: 16)
-                                        .onChanged { drag in
-                                            if hypot(drag.translation.width, drag.translation.height) > 12 {
-                                                holding = false
-                                                if vm.compare { vm.setCompare(false) }
-                                            }
-                                        }
                                         .onEnded { drag in
                                             guard pinchBaseZoom == nil, vm.recordingSeconds == nil, vm.dragPoint == nil, !vm.compare else { return }
                                             let delta = CameraOrientation.swipeStockDelta(
@@ -305,7 +292,6 @@ struct CameraScreen: View {
                                     MagnifyGesture()
                                         .onChanged { value in
                                             guard vm.settings.zoomMode == .zoom, !stockTrayOpen else { return }
-                                            holding = false
                                             if vm.compare { vm.setCompare(false) }
                                             let base = pinchBaseZoom ?? vm.displayZoom
                                             if pinchBaseZoom == nil { pinchBaseZoom = base }
@@ -404,8 +390,42 @@ struct CameraScreen: View {
                     .padding(.bottom, vm.lenses.count > 1 ? 56 : 8)
                     .accessibilityLabel(vm.exposureLocked ? tr("Unlock exposure and white balance") : tr("Lock exposure and white balance"))
                 }
-                if vm.compare {
-                    OverlayLabel(tr("Without look")).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                // Above the Exposure slider: the exposure-only lock, tap to release.
+                if !stockTrayOpen && vm.aeLock.isOn {
+                    Button { vm.releaseExposure() } label: {
+                        Text(tr("AE LOCK  ✕"))
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.black)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(Capsule().fill(Color(red: 1, green: 0.84, blue: 0.31)))
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                    .padding(.trailing, 12)
+                    .padding(.bottom, vm.lenses.count > 1 ? 56 : 8)
+                    .accessibilityLabel(tr("Unlock exposure"))
+                }
+                // Top left: press and hold for the auto develop without the look.
+                if !stockTrayOpen {
+                    HStack(spacing: 8) {
+                        Image(systemName: "eye")
+                            .foregroundStyle(.white)
+                            .frame(width: 36, height: 36)
+                            .background(Circle().fill(Color.black.opacity(0.4)))
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                            .onLongPressGesture(minimumDuration: 3600, maximumDistance: 60, perform: {},
+                                                onPressingChanged: { vm.setCompare($0) })
+                            .accessibilityLabel(tr("Without look"))
+                            .accessibilityAddTraits(.isButton)
+                            .accessibilityAction { vm.setCompare(!vm.compare) }
+                        if vm.compare { OverlayLabel(tr("Without look")) }
+                    }
+                    .padding([.top, .leading], 8)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 }
                 // Top right: the histogram (Settings), the next photo's shutter speed and ISO (Settings), then the raw
                 // format when it isn't the chosen one.

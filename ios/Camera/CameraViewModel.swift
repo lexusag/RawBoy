@@ -80,7 +80,11 @@ final class CameraViewModel: ObservableObject {
     @Published private(set) var recordingSeconds: Int?
     /** Exposure and white balance lock (AE/WB LOCK), available in photo and video modes, separate from focus lock. */
     @Published private(set) var exposureLocked = false
-    /** Live auto-develop exposure (EV) held while AE/WB lock is active so recomposing does not re-meter it. */
+    /** The exposure-only lock (AE LOCK: the Exposure slider off 0, a long press); white balance stays automatic. */
+    @Published private(set) var aeLock = AeLock()
+    /** Either lock holds the exposure. */
+    private var exposureHeld: Bool { exposureLocked || aeLock.isOn }
+    /** Live auto-develop exposure (EV) held while the exposure is locked so recomposing does not re-meter it. */
     private var lockedExposureEv: Float?
     /** Where the focus ring is being dragged (upright normalised, as shown), or nil; it focuses there on release. */
     @Published private(set) var dragPoint: CGPoint?
@@ -489,6 +493,7 @@ final class CameraViewModel: ObservableObject {
                 }
                 hasOpenedCamera = true
                 status = .ready
+                aeLock.cameraStarted(settings.exposureEv, now: ProcessInfo.processInfo.systemUptime)
                 if lens.label != settings.lens { change { $0.lens = lens.label } }
                 if videoMode { publish() }
                 scheduleNeighborPreload()
@@ -863,6 +868,12 @@ final class CameraViewModel: ObservableObject {
         // The QR detector reports only codes it sees: these few frames a second let a code that left the view go.
         qrSeen(nil)
         guard status == .ready else { return }
+        // A slider left off 0 over a camera restart locks here, once the new exposure has been metered.
+        if aeLock.isWaiting, !switchingLens, videoMode ? videoBase != nil : live != nil {
+            aeLock.frame(adjusting: controller.activeDevice?.isAdjustingExposure ?? false,
+                         now: ProcessInfo.processInfo.systemUptime)
+            if aeLock.isOn { syncLocks() }
+        }
 
         if videoMode {
             // Video runs like a real camera: no per-frame AutoTone or SceneRecognition pumping. Keep as-shot white
@@ -931,12 +942,13 @@ final class CameraViewModel: ObservableObject {
                 guard !self.videoMode else { return }
                 // A new metering area (a tap, a release, a tracked subject hiding) can move the exposure by a stop at
                 // once; the viewfinder eases there over a few updates instead of snapping. A manual exposure's EV isn't
-                // eased (see easedExposure). While AE/WB lock is active, hold the locked exposure without re-metering.
+                // eased (see easedExposure). While the exposure is locked, hold it without re-metering.
                 var eased = auto
-                if self.exposureLocked {
-                    let held = self.lockedExposureEv ?? auto.exposure
+                if self.exposureHeld {
+                    // Held as if uncompensated: a manual still or a bias moved under the lock changes the frames' light.
+                    let held = self.lockedExposureEv ?? (auto.exposure + captureEv)
                     if self.lockedExposureEv == nil { self.lockedExposureEv = held }
-                    eased.exposure = held
+                    eased.exposure = held - captureEv
                 } else {
                     eased.exposure = Self.easedExposure(
                         last: self.live?.auto.exposure, lastCaptureEv: self.live?.captureEv ?? 0,
@@ -1531,9 +1543,16 @@ final class CameraViewModel: ObservableObject {
         var s = settings
         edit(&s)
         // A lens without RAW and video mode both take Exposure as hardware AE target bias.
-        if s.exposureEv != settings.exposureEv {
+        let exposureChanged = s.exposureEv != settings.exposureEv
+        if exposureChanged {
+            aeLock.sliderChanged(s.exposureEv, buttonLocked: exposureLocked, ready: status == .ready && !switchingLens,
+                                 now: ProcessInfo.processInfo.systemUptime)
+            // Lock before the new bias reaches the camera (video then takes the whole Exposure in the develop),
+            // release after it.
+            if aeLock.isOn { syncLocks() }
             controller.setJpegExposure(s.exposureEv)
             controller.setVideoExposure(s.exposureEv)
+            if !aeLock.isOn { syncLocks() }
         }
         settings = s
         Strings.choose(s.language)
@@ -1574,10 +1593,34 @@ final class CameraViewModel: ObservableObject {
         }
     }
 
+    /** The AE/WB LOCK button (it takes an AE LOCK over), and the release on a lens switch or leaving the app. */
     func setExposureLock(_ locked: Bool) {
         exposureLocked = locked
-        lockedExposureEv = locked ? live?.auto.exposure : nil
-        controller.setExposureLock(locked)
+        aeLock.release()
+        syncLocks()
+    }
+
+    /** A long press on the viewfinder: AE LOCK at the exposure as it is. */
+    func lockExposure() {
+        aeLock.longPress(buttonLocked: exposureLocked, ready: status == .ready && !switchingLens)
+        syncLocks()
+    }
+
+    /** The AE LOCK badge. */
+    func releaseExposure() {
+        aeLock.release()
+        syncLocks()
+        publish()
+    }
+
+    /** Brings the camera and the held develop exposure in line with the two locks. */
+    private func syncLocks() {
+        if !exposureHeld {
+            lockedExposureEv = nil
+        } else if lockedExposureEv == nil {
+            lockedExposureEv = live.map { $0.auto.exposure + $0.captureEv }
+        }
+        controller.setLocks(exposure: exposureHeld, whiteBalance: exposureLocked)
     }
 
     /** Not in the middle of a recording: the file's bitrate is fixed when it starts. */
@@ -1790,7 +1833,7 @@ final class CameraViewModel: ObservableObject {
         let frameNumber = CameraSettingsStore.nextFrameNumber()
         let name = "IMG_" + Self.timestamp()
         let gps = s.geotag ? location.current.map(LocationTracker.gpsMetadata) : nil
-        let lockedEv = (exposureLocked && flash == .off) ? lockedExposureEv : nil
+        let lockedEv = (exposureHeld && flash == .off) ? lockedExposureEv : nil
         let rawFormat = recording
         // Automatic 48 MP ProRAW sensor crop when digitally zoomed on a 48 MP sensor (>= 1.4x).
         let useHiRes = s.zoomMode == .zoom && rawFormat == .proRaw && !jpegLens

@@ -336,6 +336,7 @@ final class CameraController: NSObject, @unchecked Sendable {
     /** Video mode's state, applied after each (re)configuration; the camera queue's own. */
     private var videoStabilizationOn = false
     private var exposureLocked = false
+    private var whiteBalanceLocked = false
     /**
      * Video mode runs the camera on its 1080p video format instead of the photo format: the photo format (4032 px) offers
      * no standard video stabilization, the video formats do. No raw stills then (video mode takes none); the camera
@@ -940,6 +941,7 @@ final class CameraController: NSObject, @unchecked Sendable {
     func stop() {
         queue.async {
             self.exposureLocked = false
+            self.whiteBalanceLocked = false
             if self.session.isRunning { self.session.stopRunning() }
         }
     }
@@ -1083,20 +1085,21 @@ final class CameraController: NSObject, @unchecked Sendable {
         Self.log.notice("video stabilization: format supports \(modes) on \(Int(CMVideoFormatDescriptionGetDimensions(device.activeFormat.formatDescription).width))px, asked \(self.videoStabilizationOn), preferred \(want.rawValue), active \(c.activeVideoStabilizationMode.rawValue)")
     }
 
-    /** Exposure and white balance lock (AE/WB LOCK): exposure and white balance stay where they are until released. */
-    func setExposureLock(_ locked: Bool) {
+    /** Exposure (AE LOCK) and, with AE/WB LOCK, white balance stay where they are until released. */
+    func setLocks(exposure: Bool, whiteBalance: Bool) {
         queue.async {
-            self.exposureLocked = locked
+            self.exposureLocked = exposure
+            self.whiteBalanceLocked = whiteBalance
             if let device = self.input?.device {
                 self.applyExposureLock(device)
-                if !locked && self.videoFormat { self.applyVideoBias() }
+                if !exposure && self.videoFormat { self.applyVideoBias() }
             }
         }
     }
 
     private func applyExposureLock(_ device: AVCaptureDevice) {
         let expMode: AVCaptureDevice.ExposureMode = exposureLocked ? .locked : .continuousAutoExposure
-        let wbMode: AVCaptureDevice.WhiteBalanceMode = exposureLocked ? .locked : .continuousAutoWhiteBalance
+        let wbMode: AVCaptureDevice.WhiteBalanceMode = whiteBalanceLocked ? .locked : .continuousAutoWhiteBalance
         let setExp = device.exposureMode != expMode && device.isExposureModeSupported(expMode)
         let setWb = device.whiteBalanceMode != wbMode && device.isWhiteBalanceModeSupported(wbMode)
         guard setExp || setWb else { return }
