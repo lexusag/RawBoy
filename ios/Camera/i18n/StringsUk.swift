@@ -346,6 +346,12 @@ let ukrainian: [String: String] = [
         "Лише допомога у видошукачі; на знімок не впливає",
     "Grid":
         "Сітка",
+    "Keep screen on":
+        "Не вимикати екран",
+    "The phone doesn't lock by itself while the camera is open":
+        "Телефон не блокується сам, поки відкрита камера",
+    "Retry":
+        "Повторити",
     "Level":
         "Рівень",
     "Histogram":

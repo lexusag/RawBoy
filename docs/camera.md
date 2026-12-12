@@ -326,7 +326,7 @@ Video is always available: the **PHOTO / VIDEO** pill under the viewfinder, abov
 
 In both photo and video modes (outside Easy and Street modes on Android), **AE/WB LOCK** (bottom right of the viewfinder on Android, bottom left on iOS) holds the current exposure and white balance — both in the camera hardware (`CONTROL_AE_LOCK` + `CONTROL_AWB_LOCK` on Android; `.locked` exposure and white balance modes on iOS) and in the live/photo auto develop so recomposing does not re-meter it — and tapping the picture locks focus (**AF LOCK**); the two are independent. Switching lenses or pausing the camera releases the lock.
 
-*iOS:* **AE LOCK** locks only the exposure; white balance stays automatic. Moving **Exposure** off 0 turns it on, and so does a press and hold on the picture (at the exposure as it is, without touching focus). A yellow **AE LOCK ✕** badge shows it; a tap on the badge or Exposure back at 0 releases it. The AE/WB LOCK button takes over from it. After a lens or mode switch, or coming back to the app, a slider left off 0 meters the new scene for 1 to 4 seconds and locks again. In video the Exposure then only brightens or darkens the picture: the lock comes first, so the camera's own exposure stays where it was. Because press and hold now locks, the photo without the look is on the eye button (top left). Android still applies Exposure on top of running auto exposure.
+*iOS:* **AE LOCK** locks only the exposure; white balance stays automatic. Moving **Exposure** off 0 turns it on, and so does a press and hold on the picture (at the exposure as it is, without touching focus). A yellow **AE LOCK ✕** pill at the top centre of the viewfinder shows it (next to **AF LOCK ✕**, as in Apple's Camera); a tap on the pill or Exposure back at 0 releases it. The AE/WB LOCK button takes over from it. After a lens or mode switch, or coming back to the app, a slider left off 0 meters the new scene for 1 to 4 seconds and locks again. In video the Exposure then only brightens or darkens the picture: the lock comes first, so the camera's own exposure stays where it was. Because press and hold now locks, the photo without the look is on the eye button (top left). Android still applies Exposure on top of running auto exposure.
 
 **Settings › Flat video for grading** records without the look: an Apple Log picture in Rec.2020 colours (no grain, bloom or grading; 18, 34 or 50 Mbit/s at 1080p; 45, 75 or 110 Mbit/s at 4K). On 10-bit HLG10 it records at 0 EV (`…-flat.mp4`); on 8-bit SDR it raises exposure by +1.0 EV (`…-flat+1.0ev.mp4`; undo with −1 EV when grading). It plays washed out; grade it later on the web video page (Apple Log input).
 
@@ -489,3 +489,22 @@ How RawBoy Camera on iPhone keeps a photo it has already taken.
   - Geotagging uses ~10 m accuracy.
   - The gallery scans Photos only while it is open.
   - The gallery decodes pages at screen size, so zoomed in they are a little softer.
+
+## Messages (iOS)
+
+All messages show at the top of the viewfinder, under the lock pills, never over the shutter, the lens buttons or the
+sliders (in landscape, at the top of the screen). There are three levels:
+
+- **Info** (grey): "Copied", "Video saved", "Recovered a video". It goes by itself after 2.5 s; a tap hides it sooner.
+- **Warning** (yellow): the phone getting hot, the camera paused by another app or a call, little free space or a low
+  battery for recording, no microphone or location access. It stays while the state lasts (the heat warning goes when
+  the phone cools down) or until tapped away.
+- **Critical** (red, with a vibration): the phone very hot, a recording stopped, a photo or video not saved, a camera
+  error. It stays until its ✕; a photo or video Photos refused has **Retry** on it.
+
+A message about a state with its own indicator repeats that indicator's icon: the orange thermometer by the shutter,
+Retry's arrow. Up to three messages show at once; a newer one about the same state replaces the older.
+
+**Keep screen on** (Settings › Viewfinder, on by default): the phone doesn't lock by itself while the camera is on
+screen. Leaving the app gives the phone its own auto-lock back. While recording it never locks, whatever the setting.
+RawBoy (Pro) and RawBoy Auto show their messages the same way, under the top bar.

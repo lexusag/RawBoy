@@ -85,7 +85,12 @@ final class PhotoSaver {
     /** A queued shot has left the queue for good (saved or rescued): the view model's `pending` goes down. */
     var onFinished: (() -> Void)?
     var onThumbnail: ((UIImage) -> Void)?
+    /** Information (a recovered video, kept files saved): shown briefly. */
     var onMessage: ((String) -> Void)?
+    /** Something went wrong with a shot: shown until dismissed. */
+    var onFailure: ((String) -> Void)?
+    /** A shot couldn't reach Photos and waits in the waiting room: shown until dismissed, with Retry. */
+    var onUnsavedFailure: ((String) -> Void)?
     /** Files in Photos' waiting room (kept after a failed save). */
     var onUnsavedChanged: ((Int) -> Void)?
 
@@ -146,11 +151,12 @@ final class PhotoSaver {
     private func refreshUnsaved() { unsaved = Self.waiting(excluding: inFlight) }
 
     /** Why the next shutter press must wait (the queue is full, or the phone is out of space), nil when it can go ahead. */
-    func refusal() -> String? {
+    func refusal() -> (text: String, state: NoticeState?)? {
         if queue.count >= Self.maxQueued {
-            return thermalHold ? tr("The phone is too hot: photos wait to be developed") : tr("Still saving photos, wait a moment")
+            return thermalHold ? (tr("The phone is too hot: photos wait to be developed"), .thermal)
+                               : (tr("Still saving photos, wait a moment"), nil)
         }
-        if UnsavedStore.freeBytes() < Self.minFreeBytes { return tr("Not enough free space for another photo") }
+        if UnsavedStore.freeBytes() < Self.minFreeBytes { return (tr("Not enough free space for another photo"), .storage) }
         return nil
     }
 
@@ -247,7 +253,7 @@ final class PhotoSaver {
             }
         }
         if rescued {
-            onMessage?(tr("Could not develop %s: %s. The RAW was saved instead.", shot.name, error.localizedDescription))
+            onFailure?(tr("Could not develop %s: %s. The RAW was saved instead.", shot.name, error.localizedDescription))
         }
         finish(shot)
     }
@@ -299,7 +305,7 @@ final class PhotoSaver {
             return staged
         } catch {
             Self.log.error("stage \(file.lastPathComponent, privacy: .public): \(error.localizedDescription, privacy: .public)")
-            onMessage?(tr("Could not keep %s: %s", file.lastPathComponent, error.localizedDescription))
+            onFailure?(tr("Could not keep %s: %s", file.lastPathComponent, error.localizedDescription))
             return nil
         }
     }
@@ -327,7 +333,7 @@ final class PhotoSaver {
     }
 
     private func failed(_ name: String, _ error: Error) {
-        onMessage?(tr("Could not save %s to Photos: %s. It is kept: tap Retry.", name, error.localizedDescription))
+        onUnsavedFailure?(tr("Could not save %s to Photos: %s. It is kept: tap Retry.", name, error.localizedDescription))
     }
 
     /** A recorded video, kept on the phone if Photos refuses it. Nil when Photos has it, else why not. */
@@ -367,7 +373,7 @@ final class PhotoSaver {
             retrying = false
             task.end()
             if let failure {
-                if !quiet { onMessage?(tr("Still can't save to Photos: %s", failure.localizedDescription)) }
+                if !quiet { onUnsavedFailure?(tr("Still can't save to Photos: %s", failure.localizedDescription)) }
             } else if saved > 0 {
                 onMessage?(tr("Saved %s kept files to Photos", saved))
             }

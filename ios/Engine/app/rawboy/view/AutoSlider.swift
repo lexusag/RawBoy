@@ -183,31 +183,3 @@ public struct OverlayLabel: View {
     }
 }
 
-/** A message shown briefly at the bottom (Android's Snackbar). */
-public struct Toast: ViewModifier {
-    @Binding var message: String?
-
-    public func body(content: Content) -> some View {
-        content.overlay(alignment: .bottom) {
-            if let message {
-                Text(message)
-                    .font(.footnote)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 10)
-                    .background(Color(white: 0.2), in: RoundedRectangle(cornerRadius: 8))
-                    .padding(.bottom, 24)
-                    .padding(.horizontal, 16)
-                    .transition(.opacity)
-                    .task(id: message) {
-                        AccessibilityNotification.Announcement(message).post()  // VoiceOver reads it as it appears
-                        try? await Task.sleep(nanoseconds: 3_500_000_000)
-                        Motion.animate { self.message = nil }
-                    }
-            }
-        }
-    }
-}
-
-public extension View {
-    func toast(_ message: Binding<String?>) -> some View { modifier(Toast(message: message)) }
-}

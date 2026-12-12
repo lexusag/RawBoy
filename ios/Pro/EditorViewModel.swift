@@ -37,7 +37,16 @@ enum MaskKind { case linear, radial, stripe, brush }
 @MainActor
 final class EditorViewModel: ObservableObject {
     @Published private(set) var state = EditorState()
-    @Published var message: String?
+    /** Messages under the top bar (levels: `NoticeLevel`). */
+    @Published var notices: [Notice] = []
+    /** The newest message; setting one posts it as info, which goes by itself. */
+    var message: String? {
+        get { notices.message }
+        set { notices.message = newValue }
+    }
+
+    /** A red message with a haptic that stays until dismissed: something failed (an export, saving presets). */
+    func fail(_ text: String) { notices.post(Notice(text, level: .critical)) }
     @Published private(set) var exportSettings = ExportSettingsStore.load()
     @Published private(set) var presets: [Preset] = []
     @Published private(set) var luts = LutLibrary()
@@ -195,7 +204,7 @@ final class EditorViewModel: ObservableObject {
             } catch {
                 state.loading = false
                 Imports.delete(url)
-                message = error.localizedDescription
+                fail(error.localizedDescription)
             }
         }
     }
@@ -707,7 +716,7 @@ final class EditorViewModel: ObservableObject {
 
     private func setPresets(_ list: [Preset]) {
         presets = list
-        if !PresetStore.save(list) { message = "Could not save presets" }
+        if !PresetStore.save(list) { fail("Could not save presets") }
     }
 
     /** Saves the current edits of [groups] as a new preset. */
@@ -776,7 +785,7 @@ final class EditorViewModel: ObservableObject {
             try Presets.encode(list).write(to: url, atomically: true, encoding: .utf8)
             return url
         } catch {
-            message = "Could not export presets"
+            fail("Could not export presets")
             return nil
         }
     }
@@ -846,12 +855,12 @@ final class EditorViewModel: ObservableObject {
             } catch {
                 #if canImport(UIKit)
                 if let rescued = error as? PhotoLibraryOutput.Rescued {
-                    message = rescued.message
+                    fail(rescued.message)
                 } else {
-                    message = "Export failed: \(error.localizedDescription)"
+                    fail("Export failed: \(error.localizedDescription)")
                 }
                 #else
-                message = "Export failed: \(error.localizedDescription)"
+                fail("Export failed: \(error.localizedDescription)")
                 #endif
             }
             state.exporting = false

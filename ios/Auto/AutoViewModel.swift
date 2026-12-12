@@ -326,7 +326,16 @@ final class AutoViewModel: ObservableObject {
 
     @Published private(set) var photos: [AutoPhoto] = []
     @Published private(set) var export: BatchExport?
-    @Published var message: String?
+    /** Messages under the top bar (levels: `NoticeLevel`). */
+    @Published var notices: [Notice] = []
+    /** The newest message; setting one posts it as info, which goes by itself. */
+    var message: String? {
+        get { notices.message }
+        set { notices.message = newValue }
+    }
+
+    /** A red message with a haptic that stays until dismissed: something failed (an export, saving lens presets). */
+    func fail(_ text: String) { notices.post(Notice(text, level: .critical)) }
     /** Crop & rotate is open on the selected photo: it shows whole with a crop frame. */
     @Published var cropping = false
     /** Crop & rotate's shape: Original until changed, then the last one chosen, for this run of the app (not saved). */
@@ -744,7 +753,7 @@ final class AutoViewModel: ObservableObject {
     }
 
     private func setLensPresets(_ list: [Preset]) {
-        if !LensPresetStore.save(list) { message = "Could not save lens presets" }
+        if !LensPresetStore.save(list) { fail("Could not save lens presets") }
         useLensPresets(list)
     }
 
@@ -1683,7 +1692,7 @@ final class AutoViewModel: ObservableObject {
                 cachedPreview = nil
                 prefetchNext(id)
             } catch {
-                message = error.localizedDescription
+                fail(error.localizedDescription)
                 selected = nil
             }
         }
@@ -1758,7 +1767,7 @@ final class AutoViewModel: ObservableObject {
                 message = "Saved \(name) to \(destinationLabel)"
                 ok = true
             } catch {
-                message = Self.isRescued(error) ? error.localizedDescription : "Export failed: \(error.localizedDescription)"
+                fail(Self.isRescued(error) ? error.localizedDescription : "Export failed: \(error.localizedDescription)")
             }
             updatePhoto(id) { $0.status = ok ? .exported : .ready }
             export = nil

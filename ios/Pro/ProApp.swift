@@ -34,7 +34,7 @@ struct ProRoot: View {
     var body: some View {
         EditorScreen(vm: vm, session: vm.session, openFromPhotos: { pickingPhotos = true },
                      openFromFiles: { pickingFiles = true })
-            .toast($vm.message)
+            .notices($vm.notices)
             .sheet(isPresented: $pickingPhotos) {
                 PhotoPicker(selectionLimit: 1) { results in
                     Task {

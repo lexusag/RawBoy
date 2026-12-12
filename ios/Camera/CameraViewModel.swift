@@ -6,6 +6,7 @@ import ImageIO
 import os
 import Photos
 import RawBoyEngine
+import SwiftUI
 import UIKit
 
 enum CameraStatus { case needsPermission, opening, ready, failed }
@@ -124,7 +125,26 @@ final class CameraViewModel: ObservableObject {
     @Published private(set) var tuning = TuningData.state()
     /** The newest saved photo or video thumbnail, for the button next to the shutter. */
     @Published private(set) var lastShot: UIImage?
-    @Published var message: String?
+    /** The messages in the viewfinder's top stack (levels: `NoticeLevel`). */
+    @Published var notices: [Notice] = []
+    /** The newest message; setting one posts it as info, which goes by itself. */
+    var message: String? {
+        get { notices.message }
+        set { notices.message = newValue }
+    }
+
+    /** A yellow notice that stays while `about`'s state lasts (cleared by `clearNotice`) or until tapped away. */
+    func warn(_ text: String, about state: NoticeState) {
+        notices.post(Notice(text, level: .warning, icon: state.icon, key: state.rawValue))
+    }
+
+    /** A red notice with a haptic that stays until dismissed, with `action` when there is something to do. */
+    func fail(_ text: String, about state: NoticeState? = nil, action: NoticeAction? = nil) {
+        notices.post(Notice(text, level: .critical, icon: state?.icon, key: state?.rawValue, action: action))
+    }
+
+    /** `state` is over: its notice goes. */
+    func clearNotice(_ state: NoticeState) { notices.clear(key: state.rawValue) }
     /** The lens without RAW whose "lower quality" note was shown last (Settings › Cameras without RAW). */
     private var notedJpegLens: String?
     /** Press and hold: show the auto develop without the look. */
@@ -321,7 +341,14 @@ final class CameraViewModel: ObservableObject {
         saver.onFinished = { [weak self] in self?.pending -= 1 }
         saver.onThumbnail = { [weak self] in self?.lastShot = $0 }
         saver.onMessage = { [weak self] in self?.message = $0 }
-        saver.onUnsavedChanged = { [weak self] in self?.unsaved = $0 }
+        saver.onFailure = { [weak self] text in self?.fail(text) }
+        saver.onUnsavedFailure = { [weak self] text in
+            self?.fail(text, about: .unsaved, action: NoticeAction(tr("Retry")) { self?.retryUnsaved() })
+        }
+        saver.onUnsavedChanged = { [weak self] count in
+            self?.unsaved = count
+            if count == 0 { self?.clearNotice(.unsaved) }
+        }
         thermal.onChange = { [weak self] actions, events in self?.thermalChanged(actions, events) }
         unsaved = saver.unsaved
         Strings.choose(settings.language)
@@ -388,6 +415,7 @@ final class CameraViewModel: ObservableObject {
     /** Asks for camera access (once) and starts the camera. */
     func activate() {
         active = true
+        updateIdleTimer()
         // Back in front: develops wait for the GPU, which is ours again, and files Photos refused are offered once more.
         saver.setForeground(true)
         thermal.start()
@@ -421,6 +449,8 @@ final class CameraViewModel: ObservableObject {
         saver.setForeground(false)
         thermal.stop()
         active = false
+        updateIdleTimer()
+        clearNotice(.interrupted)
         stopOrientationTracking()
         updateLocation()
         if saveTask != nil {
@@ -466,7 +496,7 @@ final class CameraViewModel: ObservableObject {
         if recorder != nil {
             stopRecording(failure: tr("Recording stopped: %s", why))
         } else {
-            message = tr("Camera paused: %s", why)
+            warn(tr("Camera paused: %s", why), about: .interrupted)
         }
         // The frozen picture must not read as ready: the spinner shows and the shutter waits.
         if status == .ready { status = .opening }
@@ -488,14 +518,16 @@ final class CameraViewModel: ObservableObject {
         }
         for event in events {
             switch event {
-            case .raised(.serious): message = tr("The phone is getting hot: the viewfinder is simplified")
-            case .raised(.critical): message = tr("The phone is very hot: photos are not developed until it cools down")
-            case .raised(.shutdown): message = tr("The phone is too hot: the camera is about to stop")
-            case .cooled(.nominal), .cooled(.fair): if message == nil { message = tr("The phone has cooled down") }
+            case .raised(.serious): warn(tr("The phone is getting hot: the viewfinder is simplified"), about: .thermal)
+            case .raised(.critical): fail(tr("The phone is very hot: photos are not developed until it cools down"), about: .thermal)
+            case .raised(.shutdown): fail(tr("The phone is too hot: the camera is about to stop"), about: .thermal)
+            case .cooled(.nominal), .cooled(.fair):
+                clearNotice(.thermal)
+                message = tr("The phone has cooled down")
             case .stopRecording(let shutdown):
                 if recorder != nil {
                     stopRecording(failure: shutdown ? tr("Recording stopped: the phone is too hot, the camera is about to stop")
-                                                    : tr("Recording stopped: the phone is too hot"))
+                                                    : tr("Recording stopped: the phone is too hot"), about: .thermal)
                 }
             default: break
             }
@@ -506,6 +538,7 @@ final class CameraViewModel: ObservableObject {
     private func sessionResumed() {
         guard interrupted else { return }
         interrupted = false
+        clearNotice(.interrupted)
         if active, hasOpenedCamera, status == .opening { status = .ready }
     }
 
@@ -538,7 +571,7 @@ final class CameraViewModel: ObservableObject {
         switchingLens = false
         pendingSwitchZoom = nil
         status = .failed
-        message = tr("Camera error: %s", error?.localizedDescription ?? "")
+        fail(tr("Camera error: %s", error?.localizedDescription ?? ""))
     }
 
     func openSettingsApp() {
@@ -672,7 +705,7 @@ final class CameraViewModel: ObservableObject {
                 // Same: a cancelled start must not clear the state of the one that replaced it.
                 guard !Task.isCancelled else { return }
                 Self.log.error("camera start: \(error.localizedDescription, privacy: .public)")
-                message = tr("Camera: %s", error.localizedDescription)
+                fail(tr("Camera: %s", error.localizedDescription))
                 switchingLens = false
                 pendingSwitchZoom = nil
                 status = .failed
@@ -1362,6 +1395,18 @@ final class CameraViewModel: ObservableObject {
     func setRememberLast(_ on: Bool) { change { $0.rememberLast = on } }
     func setShutterSound(_ on: Bool) { change { $0.shutterSound = on } }
     func setShowGrid(_ on: Bool) { change { $0.showGrid = on } }
+    func setKeepScreenOn(_ on: Bool) {
+        change { $0.keepScreenOn = on }
+        updateIdleTimer()
+    }
+
+    /**
+     The phone doesn't lock by itself while recording, or while the camera is on screen with Keep screen on. iOS honours
+     the flag only while the app is in front, so leaving the app gives the phone its own auto-lock back.
+     */
+    func updateIdleTimer() {
+        UIApplication.shared.isIdleTimerDisabled = recorder != nil || (active && settings.keepScreenOn)
+    }
     func setLanguage(_ language: AppLanguage) { change { $0.language = language } }
     func setShowLevel(_ on: Bool) {
         change { $0.showLevel = on }
@@ -1578,7 +1623,7 @@ final class CameraViewModel: ObservableObject {
             if granted {
                 change { $0.geotag = true }
             } else {
-                message = tr("No location access: allow it for RawBoy Camera in the Settings app")
+                warn(tr("No location access: allow it for RawBoy Camera in the Settings app"), about: .location)
             }
             updateLocation()
         }
@@ -1854,7 +1899,7 @@ final class CameraViewModel: ObservableObject {
             // that one restart's configuration (the session is configured once per switch, not twice).
             let restarts = active && info != nil
             microphoneIn = await controller.setVideoMode(on, audio: audioGranted, stabilization: stabilization, deferToRestart: restarts)
-            if on && !microphoneIn { message = tr("No microphone access: videos will have no sound") }
+            if on && !microphoneIn { warn(tr("No microphone access: videos will have no sound"), about: .microphone) }
             // `switchingLens` stays set from the top of this function until the restart ends, so a second toggle (the
             // guard above), the shutter and a recording start can't interleave with it.
             if active, let info { switchTo(info) } else { switchingLens = false }
@@ -1939,7 +1984,7 @@ final class CameraViewModel: ObservableObject {
     private func startRecording() {
         guard status == .ready, !switchingLens, recorder == nil else { return }
         if thermal.policy.actions.blocksRecording {
-            message = tr("The phone is too hot to record")
+            warn(tr("The phone is too hot to record"), about: .thermal)
             return
         }
         // The battery level is only read while a recording runs (monitoring is switched off again when it ends).
@@ -1947,7 +1992,11 @@ final class CameraViewModel: ObservableObject {
         if let limit = RecordingGuard.refusal(freeBytes: UnsavedStore.freeBytes(), battery: UIDevice.current.batteryLevel,
                                               charging: Self.isCharging) {
             UIDevice.current.isBatteryMonitoringEnabled = false
-            message = limit == .storage ? tr("Not enough free space to record") : tr("The battery is too low to record")
+            if limit == .storage {
+                warn(tr("Not enough free space to record"), about: .storage)
+            } else {
+                warn(tr("The battery is too low to record"), about: .battery)
+            }
             return
         }
         let s = settings
@@ -1966,7 +2015,7 @@ final class CameraViewModel: ObservableObject {
             thermal.update()
             renderer.videoSink = r.sink
             recordingSeconds = 0
-            UIApplication.shared.isIdleTimerDisabled = true
+            updateIdleTimer()
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
             recordingTask = Task { [weak self, weak r] in
                 let start = Date()
@@ -2010,7 +2059,7 @@ final class CameraViewModel: ObservableObject {
         } catch {
             UIDevice.current.isBatteryMonitoringEnabled = false
             Self.log.error("recording did not start: \(error.localizedDescription)")
-            message = tr("Could not start recording: %s", error.localizedDescription)
+            fail(tr("Could not start recording: %s", error.localizedDescription))
         }
     }
 
@@ -2018,7 +2067,8 @@ final class CameraViewModel: ObservableObject {
      * Ends the recording and saves the file to Photos. [failure]: why it stopped on its own, shown with the usual
      * message. The file is finished in the background even when the app has left the screen.
      */
-    func stopRecording(failure: String? = nil) {
+    /** `about`: the state that stopped it (heat), whose icon the failure notice repeats. */
+    func stopRecording(failure: String? = nil, about state: NoticeState? = nil) {
         guard let r = recorder else { return }
         recorder = nil
         thermal.recording = false
@@ -2030,7 +2080,9 @@ final class CameraViewModel: ObservableObject {
         renderer.videoSink = nil
         controller.onAudio = nil
         recordingSeconds = nil
-        UIApplication.shared.isIdleTimerDisabled = false
+        clearNotice(.storage)
+        clearNotice(.battery)
+        updateIdleTimer()
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         pending += 1
         var task = UIBackgroundTaskIdentifier.invalid
@@ -2043,13 +2095,16 @@ final class CameraViewModel: ObservableObject {
         }
         Task {
             var saved = false
+            var refused = false
             if let url = await r.stop(gpuDropped: gpuDropped, meanGpuMs: meanGpuMs) {
                 let videoName = url.lastPathComponent
                 let thumb = await Self.videoThumbnail(for: url)
                 // A file Photos refuses stays on the phone (Retry) instead of being deleted with the temporary folder.
                 if let error = await saver.saveVideo(url, thumbnail: thumb) {
                     Self.log.error("video save \(videoName, privacy: .public): \(error.localizedDescription)")
-                    message = tr("Could not save the video: %s. It is kept: tap Retry.", error.localizedDescription)
+                    refused = true
+                    fail(tr("Could not save the video: %s. It is kept: tap Retry.", error.localizedDescription), about: .unsaved,
+                         action: NoticeAction(tr("Retry")) { [weak self] in self?.retryUnsaved() })
                 } else {
                     saved = true
                     if let thumb { lastShot = thumb }
@@ -2061,9 +2116,13 @@ final class CameraViewModel: ObservableObject {
                 task = .invalid
             }
             if saved {
-                message = failure.map { tr("%s. Video saved to Photos › %s", $0, Edition.album) } ?? tr("Video saved to Photos › %s", Edition.album)
-            } else if message == nil {
-                message = failure ?? tr("Nothing was recorded")
+                if let failure {
+                    fail(tr("%s. Video saved to Photos › %s", failure, Edition.album), about: state)
+                } else {
+                    message = tr("Video saved to Photos › %s", Edition.album)
+                }
+            } else if !refused {
+                if let failure { fail(failure, about: state) } else { message = tr("Nothing was recorded") }
             }
         }
     }
@@ -2131,8 +2190,8 @@ final class CameraViewModel: ObservableObject {
             return
         }
         guard status == .ready else { return }
-        if let why = saver.refusal() {
-            message = why
+        if let refusal = saver.refusal() {
+            if let state = refusal.state { warn(refusal.text, about: state) } else { message = refusal.text }
             return
         }
         // A lens without RAW (Settings › Cameras without RAW): the phone's JPEG; there is no raw to keep, so a JPEG is
@@ -2190,7 +2249,7 @@ final class CameraViewModel: ObservableObject {
                                            rawFormat: rawFormat, tuning: tuningNumber, tuningNote: tuningNote, digitalZoom: shotZoom))
             } catch {
                 Self.log.error("capture: \(error.localizedDescription)")
-                message = tr("Capture failed: %s", error.localizedDescription)
+                fail(tr("Capture failed: %s", error.localizedDescription))
                 pending -= 1
             }
         }
@@ -2545,5 +2604,21 @@ final class CameraViewModel: ObservableObject {
             }
         }
         return SkinMask(width: w, height: h, data: data, sigmaPx: 3, hasSkin: diameter > 0, faceDiameterPx: diameter)
+    }
+}
+
+/**
+ A state a notice is about: a newer notice about it replaces the older one, its end takes the notice away, and the
+ states with an indicator on screen (the thermometer by the shutter, the Retry in the top bar) show its icon.
+ */
+enum NoticeState: String {
+    case thermal, unsaved, interrupted, storage, battery, microphone, location
+
+    var icon: ToastIcon? {
+        switch self {
+        case .thermal: return ToastIcon(symbol: "thermometer.high", color: .orange)
+        case .unsaved: return ToastIcon(symbol: "arrow.clockwise", color: Color(red: 0xE5 / 255, green: 0x39 / 255, blue: 0x35 / 255))
+        default: return nil
+        }
     }
 }

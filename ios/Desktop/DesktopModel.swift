@@ -103,11 +103,11 @@ final class DesktopModel: ObservableObject {
         // Photos the viewer or the browser hand over open here, with no round trip through the system.
         ViewerHost.handOff = DesktopHandOff(model: self)
         vm.persistence = sidecars
-        sidecars.onError = { [weak vm] in vm?.message = $0 }
+        sidecars.onError = { [weak vm] in vm?.fail($0) }
         auto.persistence = autoSidecars
         // Each photo's analysis stays on disk (Caches), so a folder opened again isn't decoded again; RAWBOY_NO_ANALYSIS_CACHE=1 turns it off.
         if ProcessInfo.processInfo.environment["RAWBOY_NO_ANALYSIS_CACHE"] == nil { auto.analysisCache = AnalysisCache(dir: AnalysisCache.defaultDir) }
-        autoSidecars.onError = { [weak auto] message in Task { @MainActor in auto?.message = message } }
+        autoSidecars.onError = { [weak auto] message in Task { @MainActor in auto?.fail(message) } }
         auto.saveExported = { [weak self] file, source in try self?.saveAutoExport(file, source: source) ?? file.lastPathComponent }
         auto.destinationView = AnyView(ExportDestinationSection(commands: commands, model: self))
         auto.editInPro = { [weak self] photo in self?.editInPro(photo) }
@@ -241,7 +241,7 @@ final class DesktopModel: ObservableObject {
         do {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         } catch {
-            vm.message = "Couldn't make the folder \(dir.lastPathComponent): \(error.localizedDescription)"
+            vm.fail("Couldn't make the folder \(dir.lastPathComponent): \(error.localizedDescription)")
             return
         }
         vm.export(settings, to: dir)

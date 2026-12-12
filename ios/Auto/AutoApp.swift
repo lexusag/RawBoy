@@ -51,7 +51,7 @@ struct AutoRoot: View {
                            })
             }
         }
-        .toast($vm.message)
+        .notices($vm.notices)
         .sheet(isPresented: $pickingPhotos) {
             PhotoPicker { results in
                 Task {

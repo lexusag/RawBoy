@@ -116,7 +116,7 @@ struct CameraScreen: View {
         .onAppear { orientation.start() }
         .background(Color.black)
         .foregroundStyle(.white)
-        .toast($vm.message)
+        // Messages (heat, errors, saving) show in the viewfinder's top stack (`topStack`), never over the controls.
         .sheet(isPresented: $showSettings) { SettingsSheet(vm: vm) }
         .fullScreenCover(isPresented: $showGallery, onDismiss: { vm.syncLastShotFromGallery() }) {
             GalleryView(store: vm.gallery, onDismiss: { showGallery = false })
@@ -263,6 +263,37 @@ struct CameraScreen: View {
     }
 
     // Viewfinder, at the raw's aspect ratio, in whatever height the controls leave.
+    /**
+     The viewfinder's top centre, under the top bar (in landscape the top of the screen): first the locks (AF, AE),
+     each a yellow pill that a tap releases, then the latest message (heat, errors, saving; a tap dismisses it), then
+     the stock name while swiping. One stack, so they never overlap each other, and nothing here covers the shutter,
+     the lens buttons or the sliders. Kept clear of the eye button on the left.
+     */
+    @ViewBuilder private var topStack: some View {
+        VStack(spacing: 6) {
+            if !stockTrayOpen && (vm.focusPoint != nil || vm.aeLock.isOn) {
+                HStack(spacing: 8) {
+                    if vm.focusPoint != nil {
+                        LockPill(vm.tracking ? tr("TRACKING  ✕") : tr("AF LOCK  ✕"), action: vm.releaseFocus)
+                    }
+                    if vm.aeLock.isOn {
+                        LockPill(tr("AE LOCK  ✕"), action: vm.releaseExposure)
+                            .accessibilityLabel(tr("Unlock exposure"))
+                    }
+                }
+            }
+            NoticeStack(notices: $vm.notices)
+            if stockHudVisible && !stockTrayOpen && !vm.compare {
+                StockSwitchHud(look: vm.settings.look)
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+            }
+        }
+        .padding(.top, 4)
+        .padding(.horizontal, 56)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+    }
+
     private func viewfinder(turns: Int) -> some View {
         ZStack {
             Color.black
@@ -381,21 +412,6 @@ struct CameraScreen: View {
                         .padding(.horizontal, 16)
                         .padding(.bottom, vm.lenses.count > 1 ? 84 : 16)
                 }
-                if vm.focusPoint != nil {
-                    Button { vm.releaseFocus() } label: {
-                        Text(vm.tracking ? tr("TRACKING  ✕") : tr("AF LOCK  ✕"))
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.black)
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 8)
-                            .background(Capsule().fill(Color(red: 1, green: 0.84, blue: 0.31)))
-                            .frame(minWidth: 120, minHeight: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .frame(maxHeight: .infinity, alignment: .top)
-                    .padding(.top, 8)
-                }
                 if !stockTrayOpen {
                     Button { vm.setExposureLock(!vm.exposureLocked) } label: {
                         Text(vm.exposureLocked ? tr("AE/WB LOCK  ✕") : tr("AE/WB LOCK"))
@@ -412,24 +428,6 @@ struct CameraScreen: View {
                     .padding(.leading, 12)
                     .padding(.bottom, vm.lenses.count > 1 ? 56 : 8)
                     .accessibilityLabel(vm.exposureLocked ? tr("Unlock exposure and white balance") : tr("Lock exposure and white balance"))
-                }
-                // Above the Exposure slider: the exposure-only lock, tap to release.
-                if !stockTrayOpen && vm.aeLock.isOn {
-                    Button { vm.releaseExposure() } label: {
-                        Text(tr("AE LOCK  ✕"))
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.black)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                            .background(Capsule().fill(Color(red: 1, green: 0.84, blue: 0.31)))
-                            .frame(minHeight: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
-                    .padding(.trailing, 12)
-                    .padding(.bottom, vm.lenses.count > 1 ? 56 : 8)
-                    .accessibilityLabel(tr("Unlock exposure"))
                 }
                 // Top left: press and hold for the auto develop without the look.
                 if !stockTrayOpen {
@@ -477,15 +475,7 @@ struct CameraScreen: View {
                 }
                 .padding([.top, .trailing], 10)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-                // Transient HUD over the frame when swiping stocks or toggling Film/B&W.
-                if stockHudVisible && !stockTrayOpen && !vm.compare {
-                    StockSwitchHud(look: vm.settings.look)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                        .padding(.top, vm.focusPoint != nil ? 58 : 12)
-                        .padding(.horizontal, 24)
-                        .allowsHitTesting(false)
-                        .transition(.opacity)
-                }
+                topStack
                 // Non-blocking bottom-docked stock tray: keeps the upper viewfinder live while auditioning stocks.
                 if stockTrayOpen && vm.recordingSeconds == nil {
                     StockTray(
@@ -1308,6 +1298,8 @@ private struct SettingsSheet: View {
                 }
                 Section(tr("Viewfinder")) {
                     row("Grid", nil, Binding(get: { vm.settings.showGrid }, set: vm.setShowGrid))
+                    row("Keep screen on", "The phone doesn't lock by itself while the camera is open",
+                        Binding(get: { vm.settings.keepScreenOn }, set: vm.setKeepScreenOn))
                     row("Level", nil, Binding(get: { vm.settings.showLevel }, set: vm.setShowLevel))
                     row("Histogram", nil, Binding(get: { vm.settings.showHistogram }, set: vm.setShowHistogram))
                     row("Shutter speed and ISO", "What the next photo will be shot at",
@@ -1827,5 +1819,30 @@ private struct LevelOverlay: View {
             level = abs(t - nearest) <= (level ? 1.5 : 1)
         }
         .allowsHitTesting(false)
+    }
+}
+
+/** A lock in force (AF, AE): a yellow pill at the viewfinder's top centre, as in Apple's Camera; a tap releases it. */
+private struct LockPill: View {
+    let text: String
+    let action: () -> Void
+
+    init(_ text: String, action: @escaping () -> Void) {
+        self.text = text
+        self.action = action
+    }
+
+    var body: some View {
+        Button(action: action) {
+            Text(text)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.black)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(Capsule().fill(Color(red: 1, green: 0.84, blue: 0.31)))
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }
