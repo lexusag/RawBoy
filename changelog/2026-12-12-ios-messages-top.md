@@ -1,7 +1,7 @@
 **Messages out of the way of the controls (iOS Camera, Pro, Auto, Desktop, 2026-12-12)**
 
-- Messages show at the top: in RawBoy Camera at the top of the viewfinder, under the lock pills; in Pro and Auto under
-  the top bar. They no longer cover the shutter, the record button, the lens buttons or the sliders.
+- Messages show out of the way of the controls: in RawBoy Camera inside the viewfinder above the lens buttons (see
+  "Messages above the lens buttons"); in Pro and Auto at the top, under the top bar.
 - Messages are dark cards in three levels: info (no bar, goes by itself after 2.5 s), warning (orange bar, stays while
   its state lasts: heat, the camera paused, little space or battery for recording) and critical (red bar, with a
   vibration, stays until ✕: the phone very hot, a recording stopped, a photo, video or export not saved). A photo or

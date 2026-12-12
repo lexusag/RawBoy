@@ -500,8 +500,8 @@ How RawBoy Camera on iPhone keeps a photo it has already taken.
 
 ## Messages (iOS)
 
-All messages show at the top of the viewfinder, under the lock pills, never over the shutter, the lens buttons or the
-sliders (in landscape, at the top of the screen). There are three levels:
+All messages show at the bottom of the viewfinder, above the lens buttons (above the film tray or the QR bar when one
+is open), never over the shutter or the sliders. The top is left to the lock pills and readouts. There are three levels:
 
 Each message is a dark card; its level shows as a thin bar on the left, and its state as an icon.
 

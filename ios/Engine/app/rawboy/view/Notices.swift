@@ -48,8 +48,8 @@ public struct NoticeAction {
 }
 
 /**
- One message in a screen's notices (`NoticeStack`). Shown at the top, under the top bar (in RawBoy Camera at the top of
- the viewfinder, under the lock pills), never over the controls. `key` names the state a warning is about, so a newer
+ One message in a screen's notices (`NoticeStack`). Shown at the top, under the top bar (in RawBoy Camera above the
+ lens buttons, at the viewfinder's bottom), never over the controls. `key` names the state a warning is about, so a newer
  notice about it replaces the older one and the owner can clear it when the state ends. `icon`: an SF Symbol.
  */
 public struct Notice: Identifiable, Equatable {
@@ -150,7 +150,7 @@ public struct NoticeStack: View {
 
 /**
  One notice as a card: an opaque dark card hugging its content, a bar in the level's colour (none for info), the state's
- icon, up to two lines of text, and for a critical notice its button (Retry) or ✕.
+ icon, up to four lines of text, and for a critical notice its button (Retry) or ✕.
  */
 struct NoticeCard: View {
     let notice: Notice
@@ -178,7 +178,7 @@ struct NoticeCard: View {
             Text(notice.text)
                 .font(.footnote)
                 .multilineTextAlignment(.leading)
-                .lineLimit(2)
+                .lineLimit(4)  // the longest messages (location access, a failed video save) need three or four
             if notice.level == .critical {
                 if let action = notice.action {
                     Button {
@@ -232,7 +232,7 @@ struct NoticeCard: View {
 /**
  The notices at the top, under the screen's top bar, so they never cover the controls the user is working with
  (shutter, sliders, panels: messages used to sit at the bottom, over them). RawBoy Camera places a `NoticeStack` in its
- viewfinder's own top area instead, under the lock pills.
+ viewfinder instead, above the lens buttons.
  */
 public struct Notices: ViewModifier {
     @Binding var notices: [Notice]

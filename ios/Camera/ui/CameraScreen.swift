@@ -291,11 +291,10 @@ struct CameraScreen: View {
 
     // Viewfinder, at the raw's aspect ratio, in whatever height the controls leave.
     /**
-     The viewfinder's top centre, under the top bar (in landscape the top of the screen): first the locks (AF, AE, WB),
-     each a yellow pill that a tap releases; under them the notices (critical, warning, info; at most two cards, 328 pt
-     wide at most), started below the eye button and the top-right readouts so they cover neither; then the stock
-     name while swiping. Nothing here covers the shutter, the lens buttons or the sliders. The pills are one line each
-     (they shrink a little before they wrap, three of them fit between the 56 pt margins).
+     The viewfinder's top centre, under the top bar (in landscape the top of the screen): the locks (AF, AE, WB), each a
+     yellow pill that a tap releases, then the stock name while swiping. Notices are not up here: they sit above the lens
+     buttons (`bottomStack`), so the top is left to the locks and the readouts. The pills are one line each (they shrink
+     a little before they wrap, three of them fit between the 56 pt margins).
      */
     @ViewBuilder private var topStack: some View {
         ZStack(alignment: .top) {
@@ -317,16 +316,13 @@ struct CameraScreen: View {
                 .padding(.top, 4)
                 .padding(.horizontal, 56)
             }
-            VStack(spacing: 6) {
-                NoticeStack(notices: $vm.notices, maxWidth: Self.noticeMaxWidth, dismissLabel: tr("Dismiss"))
-                if stockHudVisible && !stockTrayOpen && !vm.compare {
-                    StockSwitchHud(look: vm.settings.look)
-                        .allowsHitTesting(false)
-                        .transition(.opacity)
-                }
+            if stockHudVisible && !stockTrayOpen && !vm.compare {
+                StockSwitchHud(look: vm.settings.look)
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+                    .padding(.top, hudTop)
+                    .padding(.horizontal, 16)
             }
-            .padding(.top, noticesTop)
-            .padding(.horizontal, 16)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
@@ -344,10 +340,10 @@ struct CameraScreen: View {
     private static let topColumnTop: CGFloat = 52
 
     /**
-     Where the notices start: under the lock pills' row and the eye button (52 pt), and under the top-right column
+     Where the stock name starts: under the lock pills' row and the eye button (52 pt), and under the top-right column
      when it is there.
      */
-    private var noticesTop: CGFloat {
+    private var hudTop: CGFloat {
         var column: CGFloat = 0
         var items = 0
         if vm.settings.showHistogram { column += 48; items += 1 }
@@ -355,6 +351,54 @@ struct CameraScreen: View {
         if vm.recording != vm.settings.rawFormat { column += 22; items += 1 }
         if items == 0 { return 52 }
         return Self.topColumnTop + column + CGFloat(items - 1) * 6 + 6
+    }
+
+    /**
+     The viewfinder's bottom, bottom up: the zoom or lens buttons (or the stock tray while it is open), the QR code's
+     bar, and the notices (critical, warning, info; at most two cards, `noticeMaxWidth` wide at most). Stacked, so a
+     card never covers the buttons and rises when something below it grows.
+     */
+    private var bottomStack: some View {
+        VStack(spacing: 8) {
+            Spacer(minLength: 0)
+            NoticeStack(notices: $vm.notices, maxWidth: Self.noticeMaxWidth, dismissLabel: tr("Dismiss"))
+                .padding(.horizontal, 16)
+            if stockTrayOpen {
+                if vm.recordingSeconds == nil {
+                    // Non-blocking: keeps the upper viewfinder live while auditioning stocks.
+                    StockTray(
+                        looks: vm.settings.activeLooks,
+                        selected: vm.settings.look,
+                        onSelect: { look in
+                            vm.setLook(look.id)
+                            UISelectionFeedbackGenerator().selectionChanged()
+                        },
+                        onClose: {
+                            withAnimation(.easeOut(duration: 0.16)) { stockTrayOpen = false }
+                        }
+                    )
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+            } else {
+                if let code = vm.qrCode {
+                    QrBar(code: code, onOpen: { vm.openQr(code) }, onDismiss: vm.dismissQr)
+                        .padding(.horizontal, 16)
+                }
+                if vm.settings.zoomMode == .zoom && (vm.zoomPresets.count > 1 || vm.displayZoom > 1.05) {
+                    ZoomSelector(presets: vm.zoomPresets, displayZoom: vm.displayZoom, onSelect: { preset in
+                        UISelectionFeedbackGenerator().selectionChanged()
+                        vm.selectZoomPreset(preset)
+                    })
+                    .padding(.bottom, 16)
+                } else if vm.settings.zoomMode == .lensSwitch && vm.lenses.count > 1 {
+                    LensSelector(labels: vm.lenses.map(\.label), selected: vm.settings.lens, onSelect: vm.selectLens)
+                        .disabled(vm.recordingSeconds != nil)
+                        .padding(.bottom, 16)
+                } else {
+                    Color.clear.frame(height: 8)
+                }
+            }
+        }
     }
 
     private func viewfinder(turns: Int) -> some View {
@@ -457,28 +501,6 @@ struct CameraScreen: View {
                 case .ready:
                     EmptyView()
                 }
-                if !stockTrayOpen {
-                    if vm.settings.zoomMode == .zoom && (vm.zoomPresets.count > 1 || vm.displayZoom > 1.05) {
-                        ZoomSelector(presets: vm.zoomPresets, displayZoom: vm.displayZoom, onSelect: { preset in
-                            UISelectionFeedbackGenerator().selectionChanged()
-                            vm.selectZoomPreset(preset)
-                        })
-                        .frame(maxHeight: .infinity, alignment: .bottom)
-                        .padding(.bottom, 16)
-                    } else if vm.settings.zoomMode == .lensSwitch && vm.lenses.count > 1 {
-                        LensSelector(labels: vm.lenses.map(\.label), selected: vm.settings.lens, onSelect: vm.selectLens)
-                            .disabled(vm.recordingSeconds != nil)
-                            .frame(maxHeight: .infinity, alignment: .bottom)
-                            .padding(.bottom, 16)
-                    }
-                }
-                // Above the lens selector, out of the way of the focus ring and the top badges.
-                if !stockTrayOpen, let code = vm.qrCode {
-                    QrBar(code: code, onOpen: { vm.openQr(code) }, onDismiss: vm.dismissQr)
-                        .frame(maxHeight: .infinity, alignment: .bottom)
-                        .padding(.horizontal, 16)
-                        .padding(.bottom, vm.lenses.count > 1 ? 84 : 16)
-                }
                 // Top left: press and hold for the auto develop without the look.
                 if !stockTrayOpen {
                     HStack(spacing: 8) {
@@ -527,23 +549,8 @@ struct CameraScreen: View {
                 .padding(.trailing, 10)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
                 topStack
-                // Non-blocking bottom-docked stock tray: keeps the upper viewfinder live while auditioning stocks.
-                if stockTrayOpen && vm.recordingSeconds == nil {
-                    StockTray(
-                        looks: vm.settings.activeLooks,
-                        selected: vm.settings.look,
-                        onSelect: { look in
-                            vm.setLook(look.id)
-                            UISelectionFeedbackGenerator().selectionChanged()
-                        },
-                        onClose: {
-                            withAnimation(.easeOut(duration: 0.16)) { stockTrayOpen = false }
-                        }
-                    )
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-                }
                 if vm.settings.showGrid { GridOverlay() }
+                bottomStack
                 Color.black.opacity(blink).allowsHitTesting(false)
             }
             .aspectRatio(turns % 2 == 1 ? 1 / vm.aspect : vm.aspect, contentMode: .fit)
