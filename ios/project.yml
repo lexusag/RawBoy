@@ -231,6 +231,8 @@ targets:
       - path: Camera/capture/ExposureProgram.swift
       # Camera's exposure-only lock (pure Foundation).
       - path: Camera/capture/AeLock.swift
+      # Camera's info readout and lock chip rules (pure).
+      - path: Camera/capture/InfoReadout.swift
       - path: Camera/capture/ManualWhite.swift
       - path: Camera/capture/ManualExposure.swift
       # Camera's per-frame metadata by presentation time (pure).
@@ -432,6 +434,8 @@ targets:
       - path: Camera/capture/ExposureProgram.swift
       # Camera's exposure-only lock (pure Foundation).
       - path: Camera/capture/AeLock.swift
+      # Camera's info readout and lock chip rules (pure).
+      - path: Camera/capture/InfoReadout.swift
       - path: Camera/capture/ManualWhite.swift
       - path: Camera/capture/ManualExposure.swift
       # Camera's per-frame metadata by presentation time (pure).

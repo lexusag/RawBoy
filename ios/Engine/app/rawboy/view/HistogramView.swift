@@ -12,15 +12,21 @@ public struct HistogramView: View {
     let histogram: Histogram?
     let active: Bool
     let onTap: (() -> Void)?
+    let cornerRadius: CGFloat
+    /** The black behind the levels; 0 = none and no border, for a caller with its own card. */
+    let background: Double
 
-    public init(histogram: Histogram?, active: Bool = false, onTap: (() -> Void)? = nil) {
+    public init(histogram: Histogram?, active: Bool = false, cornerRadius: CGFloat = 6, background: Double = 0.45,
+                onTap: (() -> Void)? = nil) {
+        self.cornerRadius = cornerRadius
+        self.background = background
         self.histogram = histogram
         self.active = active
         self.onTap = onTap
     }
 
     public var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 6)
+        let shape = RoundedRectangle(cornerRadius: cornerRadius)
         ZStack {
             Canvas { ctx, size in
                 guard let h = histogram else { return }
@@ -46,8 +52,9 @@ public struct HistogramView: View {
             .frame(maxHeight: .infinity, alignment: .top)
             .padding(4)
         }
-        .background(Color.black.opacity(0.45), in: shape)
-        .overlay(shape.stroke(active ? Color.accentColor : Color.white.opacity(0.15), lineWidth: active ? 1.5 : 1))
+        .background(Color.black.opacity(background), in: shape)
+        .overlay(shape.stroke(active ? Color.accentColor : Color.white.opacity(background > 0 ? 0.15 : 0),
+                              lineWidth: active ? 1.5 : 1))
         .clipShape(shape)
         .contentShape(shape)
         .onTapGesture { onTap?() }

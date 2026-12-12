@@ -260,11 +260,6 @@ final class CameraViewModel: ObservableObject {
     /** RGB levels of the live develop (settings.showHistogram): nil when off or before the first one. Observed by the histogram view alone. */
     let histogramState = HistogramState()
     /**
-     * Shutter speed and ISO the next photo would get (settings.showExposureInfo, photo mode), from the live metering
-     * and Exposure; nil when off or not known yet.
-     */
-    @Published private(set) var stillExposure: ExposureProgram.Exposure?
-    /**
      * How far the phone is turned clockwise from upright portrait (continuous degrees, unwrapped across 360°), for the
      * level line; nil while the level is off or the phone lies flat. Observed by the level overlay alone.
      */
@@ -1333,7 +1328,6 @@ final class CameraViewModel: ObservableObject {
                     eased.contrast = last.contrast
                 }
                 self.live = Live(base: base, stats: stats, defaults: defaults, auto: eased, captureEv: captureEv)
-                self.updateStillExposure()
                 self.publish()
             }
         }
@@ -1516,23 +1510,10 @@ final class CameraViewModel: ObservableObject {
         // EV is off while ISO and shutter are set by hand.
         guard manualExposure == nil, snapped != settings.exposureEv else { return }
         change { $0.exposureEv = snapped }
-        updateStillExposure()
     }
-    func setShowExposureInfo(_ on: Bool) {
-        change { $0.showExposureInfo = on }
-        updateStillExposure()
-    }
+    func setShowExposureInfo(_ on: Bool) { change { $0.showExposureInfo = on } }
 
     /** The readout's shutter speed and ISO: a flash shot keeps the iPhone's own (flash) exposure, so it shows AE's. */
-    private func updateStillExposure() {
-        guard settings.showExposureInfo, !videoMode else {
-            if stillExposure != nil { stillExposure = nil }
-            return
-        }
-        let e = manualExposure.map(Self.shown) ?? controller.stillExposure(ev: flashFires ? 0 : settings.exposureEv)
-        if e != stillExposure { stillExposure = e }
-    }
-    /** What the manual panel reads: the next photo's shutter speed and ISO (video: auto exposure's) and the white. */
     struct ManualReadout {
         let exposure: ExposureProgram.Exposure?
         /** The camera's white balance as a colour temperature (K); nil before the first frame. */
@@ -1542,7 +1523,7 @@ final class CameraViewModel: ObservableObject {
         let exposureRangeNs: ClosedRange<Int64>
     }
 
-    /** Read a few times a second while the panel is open (nothing here is published). */
+    /** Read a few times a second by the manual panel and the info readout (nothing here is published). */
     func manualReadout() -> ManualReadout {
         let frames = controller.frames
         let kelvin = manualWhite?.kelvin ?? frames.whiteXY.map { WhiteBalance.tempTintFromXY($0[0], $0[1])[0] }
@@ -1604,16 +1585,14 @@ final class CameraViewModel: ObservableObject {
             auto.exposure = m.liveEv
             live = Live(base: l.base, stats: l.stats, defaults: l.defaults, auto: auto, captureEv: l.captureEv)
         }
-        updateStillExposure()
         publish()
     }
 
-    /** ISO and shutter back to auto exposure: AUTO, the MANUAL pill, a lens or mode switch, the flash, leaving. */
+    /** ISO and shutter back to auto exposure: AUTO, the readout's yellow values, a lens or mode switch, the flash, leaving. */
     func releaseManualExposure() {
         guard manualExposure != nil else { return }
         manualExposure = nil
         controller.setManualExposure(nil)
-        updateStillExposure()
         publish()
     }
     func setWarmth(_ v: Float) { change { $0.warmth = v } }
@@ -2235,7 +2214,7 @@ final class CameraViewModel: ObservableObject {
     }
 
     /**
-     * The white balance lock (LOCK under WB and its WB LOCK pill), and the release, which also ends a kelvin set by
+     * The white balance lock (LOCK under WB), and the release, which also ends a kelvin set by
      * hand: AUTO, a lens switch, leaving the app.
      */
     func setWhiteBalanceLock(_ locked: Bool) {
@@ -2270,7 +2249,33 @@ final class CameraViewModel: ObservableObject {
         syncLocks()
     }
 
-    /** The AE LOCK badge. */
+    /** A tap on the readout's yellow values: ISO, shutter, EV and white balance back to auto. Focus is the chip's. */
+    func releaseHeldValues() {
+        releaseManualExposure()
+        setExposure(0)
+        releaseExposure()
+        setWhiteBalanceLock(false)
+    }
+
+    /** A tap on the lock chip: what it names, and no more. */
+    func release(_ chip: InfoReadout.Chip) {
+        switch chip {
+        case .tracking, .afLock: releaseFocus()
+        case .aeAfLock:
+            releaseFocus()
+            releaseExposure()
+        case .aeWbLock:
+            releaseManualExposure()
+            releaseExposure()
+            setWhiteBalanceLock(false)
+        case .aeLock:
+            releaseManualExposure()
+            releaseExposure()
+        case .wbLock: setWhiteBalanceLock(false)
+        }
+    }
+
+    /** AE LOCK off. */
     func releaseExposure() {
         aeLock.release()
         syncLocks()

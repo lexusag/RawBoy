@@ -84,7 +84,7 @@ struct ManualPanel: View {
         switch control {
         case .iso: return readout.exposure.map { "\($0.iso)" } ?? Self.none
         case .shutter: return readout.exposure.map { CameraScreen.formatShutter($0.exposureNs) } ?? Self.none
-        case .wb: return readout.kelvin.map { "\(Int(($0 / 50).rounded()) * 50)K" } ?? Self.none
+        case .wb: return readout.kelvin.map(InfoReadout.kelvinText) ?? Self.none
         case .ev: return CameraScreen.formatExposure(vm.settings.exposureEv)
         }
     }

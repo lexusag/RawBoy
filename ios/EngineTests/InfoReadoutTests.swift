@@ -1,0 +1,67 @@
+import XCTest
+
+/** The info readout's and the lock chip's rules (design pages 15 and 07). */
+final class InfoReadoutTests: XCTestCase {
+    private func state(_ edit: (inout InfoReadout) -> Void) -> InfoReadout {
+        var s = InfoReadout()
+        edit(&s)
+        return s
+    }
+
+    func testNothingHeldAndSettingOffShowsNothing() {
+        let s = InfoReadout()
+        XCTAssertFalse(s.shows)
+        XCTAssertNil(s.chip)
+    }
+
+    func testSettingOnShowsReadoutWithoutHeldValues() {
+        let s = state { $0.showExposureInfo = true }
+        XCTAssertTrue(s.shows)
+        XCTAssertFalse(s.held)
+        XCTAssertNil(s.chip)
+    }
+
+    func testHeldValuesShowReadoutWithSettingOff() {
+        for s in [state { $0.aeLocked = true }, state { $0.manualExposure = true }, state { $0.whiteBalanceHeld = true }] {
+            XCTAssertTrue(s.shows)
+            XCTAssertTrue(s.held)
+            XCTAssertNil(s.chip, "the yellow values say it, no chip")
+        }
+    }
+
+    func testFocusChips() {
+        XCTAssertEqual(state { $0.focusLocked = true }.chip, .afLock)
+        XCTAssertEqual(state { $0.focusLocked = true; $0.aeLocked = true }.chip, .aeAfLock)
+        XCTAssertEqual(state { $0.focusLocked = true; $0.tracking = true; $0.aeLocked = true }.chip, .tracking)
+        // ISO and shutter by hand are not AE LOCK: the chip clears focus alone.
+        XCTAssertEqual(state { $0.focusLocked = true; $0.manualExposure = true }.chip, .afLock)
+    }
+
+    func testHiddenReadoutMovesTheLocksToTheChip() {
+        for hide in [{ (s: inout InfoReadout) in s.videoMode = true }, { s in s.placeTaken = true }] {
+            var ae = InfoReadout()
+            hide(&ae)
+            ae.aeLocked = true
+            XCTAssertFalse(ae.shows)
+            XCTAssertEqual(ae.chip, .aeLock)
+            var wb = InfoReadout()
+            hide(&wb)
+            wb.whiteBalanceHeld = true
+            XCTAssertEqual(wb.chip, .wbLock)
+            wb.manualExposure = true
+            XCTAssertEqual(wb.chip, .aeWbLock)
+        }
+    }
+
+    func testOpenManualPanelShowsTheValuesItself() {
+        let s = state { $0.showExposureInfo = true; $0.aeLocked = true; $0.whiteBalanceHeld = true; $0.panelOpen = true }
+        XCTAssertFalse(s.shows)
+        XCTAssertNil(s.chip)
+        XCTAssertEqual(state { $0.panelOpen = true; $0.focusLocked = true }.chip, .afLock)
+    }
+
+    func testKelvinRoundsToFifty() {
+        XCTAssertEqual(InfoReadout.kelvinText(5224), "5200K")
+        XCTAssertEqual(InfoReadout.kelvinText(5226), "5250K")
+    }
+}

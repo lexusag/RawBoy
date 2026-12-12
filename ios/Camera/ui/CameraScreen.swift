@@ -46,12 +46,14 @@ struct CameraScreen: View {
     private static let loupeZoom: Float = 3
     private static let stockSwipeThreshold: Double = 44
     private static let stockHudDurationNs: UInt64 = 1_350_000_000
+    /** Landscape's film name above the lenses stays a little longer. */
+    private static let filmNameDurationNs: UInt64 = 2_000_000_000
 
-    private func flashStockHud() {
+    private func flashStockHud(for duration: UInt64 = stockHudDurationNs) {
         stockHudTask?.cancel()
         withAnimation(.easeOut(duration: 0.12)) { stockHudVisible = true }
         stockHudTask = Task {
-            try? await Task.sleep(nanoseconds: Self.stockHudDurationNs)
+            try? await Task.sleep(nanoseconds: duration)
             guard !Task.isCancelled else { return }
             withAnimation(.easeOut(duration: 0.25)) { stockHudVisible = false }
         }
@@ -71,6 +73,8 @@ struct CameraScreen: View {
         GeometryReader { geo in
             let landscape = geo.size.width > geo.size.height
             let turns = viewfinderTurns(orientation.value)
+            // iPhone SE: a smaller readout and histogram.
+            let narrow = !landscape && geo.size.width < Self.narrowWidth
             CameraLayout(landscape: landscape, controlsWidth: Self.landscapeControlsWidth, aspect: vm.aspect) {
                 Group {
                     if landscape {
@@ -88,10 +92,10 @@ struct CameraScreen: View {
                         .frame(width: 52)
                         .padding(.vertical, 8)
                     } else {
-                        topBar
+                        topBar(narrow: narrow)
                     }
                 }
-                viewfinder(turns: turns, landscape: landscape)
+                viewfinder(turns: turns, landscape: landscape, narrow: narrow)
                 Group {
                     if landscape {
                         landscapeControls
@@ -116,6 +120,13 @@ struct CameraScreen: View {
                         bottomControls
                     }
                 }
+            }
+            // Landscape has no room for the film's name beside the picture: it shows above the lenses for a moment.
+            .onChange(of: landscape) { _, turned in
+                if turned { flashStockHud(for: Self.filmNameDurationNs) }
+            }
+            .onChange(of: vm.settings.look.id) { _, _ in
+                if landscape && !stockTrayOpen { flashStockHud(for: Self.filmNameDurationNs) }
             }
         }
         .onAppear { orientation.start() }
@@ -144,18 +155,75 @@ struct CameraScreen: View {
         }
     }
 
-    /** Flash at the left, RAW and Settings at the right, the status between them. */
-    private var topBar: some View {
-        HStack(spacing: 4) {
-            flashButton
-            statusLabel().frame(maxWidth: .infinity)
-            rawButton
-            settingsButton
+    /** Flash at the left, RAW and Settings at the right; the status, else the info readout, at the screen's centre. */
+    private func topBar(narrow: Bool) -> some View {
+        ZStack {
+            HStack(spacing: 4) {
+                flashButton
+                Spacer(minLength: 0)
+                rawButton
+                settingsButton
+            }
+            .font(.title3)
+            Group {
+                let info = infoState(landscape: false)
+                if info.shows { readout(info, narrow: narrow, column: false) } else { statusLabel() }
+            }
+            // The wider side's two buttons on both sides, so the text stays centred and clear of them.
+            .padding(.horizontal, 2 * cameraHitSize + 4)
         }
-        .font(.title3)
         // The buttons' 44 pt boxes already stand clear of the edges.
         .padding(.horizontal, 8)
         .frame(height: 44)
+    }
+
+    /** The readout and chip rules for what is on screen now. */
+    private func infoState(landscape: Bool) -> InfoReadout {
+        InfoReadout(
+            focusLocked: vm.focusPoint != nil, tracking: vm.tracking, aeLocked: vm.aeLock.isOn,
+            manualExposure: vm.manualExposure != nil, whiteBalanceHeld: vm.whiteBalanceLocked,
+            showExposureInfo: vm.settings.showExposureInfo, videoMode: vm.videoMode,
+            // Landscape's status is in the buttons' column, the readout in the viewfinder: they don't compete.
+            placeTaken: !landscape && (vm.recordingSeconds != nil || vm.pending > 0 || vm.unsaved > 0),
+            panelOpen: panelShown)
+    }
+
+    /**
+     * Shutter speed, ISO and white balance of the next photo: one line in the top bar, three under the histogram in
+     * landscape (`column`). Held values are yellow with a ✕, and a tap goes back to auto.
+     */
+    private func readout(_ info: InfoReadout, narrow: Bool, column: Bool) -> some View {
+        // The camera's exposure and white balance aren't published: read a few times a second, as the panel does.
+        TimelineView(.periodic(from: .now, by: 0.25)) { _ in
+            let values = vm.manualReadout()
+            let shutter = values.exposure.map { Self.formatShutter($0.exposureNs) } ?? "—"
+            let iso = values.exposure.map { "ISO \($0.iso)" } ?? "ISO —"
+            let kelvin = values.kelvin.map(InfoReadout.kelvinText) ?? "—"
+            let exposureColor = info.exposureHeld ? NoticeColors.lock : Color.white
+            let wbColor = info.whiteBalanceHeld ? NoticeColors.lock : Color.white
+            let close = Text(info.held ? " ✕" : "").foregroundColor(NoticeColors.lock)
+            let text: Text = column
+                ? Text("\(shutter)\n\(iso)\n").foregroundColor(exposureColor) + Text(kelvin).foregroundColor(wbColor) + close
+                : Text("\(shutter) · \(iso)").foregroundColor(exposureColor)
+                    + Text(" · ").foregroundColor(info.exposureHeld && info.whiteBalanceHeld ? NoticeColors.lock : .white)
+                    + Text(kelvin).foregroundColor(wbColor) + close
+            let spoken = tr("Next photo: %s seconds, ISO %s", shutter, values.exposure?.iso ?? 0) + ", " + kelvin
+            Button(action: vm.releaseHeldValues) {
+                text
+                    .font(.system(size: column || narrow ? 11 : 12).monospacedDigit())
+                    .multilineTextAlignment(.center)
+                    .lineLimit(column ? 3 : 1)
+                    .minimumScaleFactor(0.7)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .allowsHitTesting(info.held)
+            .accessibilityLabel(spoken)
+            .accessibilityValue(info.held ? tr("Locked") : "")
+            .accessibilityHint(info.held ? tr("Goes back to auto") : "")
+            .accessibilityRemoveTraits(info.held ? [] : .isButton)
+        }
     }
 
     private var statusText: String { vm.pending > 0 ? tr("Saving %s…", vm.pending) : "" }
@@ -204,12 +272,15 @@ struct CameraScreen: View {
     @ViewBuilder private var rawButton: some View {
         if !vm.videoMode {
             Button { vm.setKeepDng(!vm.settings.keepDng) } label: {
-                Text("RAW").font(.caption.bold()).strikethrough(!vm.settings.keepDng)
+                // The format being recorded, where it isn't the chosen one (the lens has no ProRAW, or no Bayer RAW).
+                Text(vm.recording != vm.settings.rawFormat && vm.recording == .proRaw ? "ProRAW" : "RAW")
+                    .font(.caption.bold()).strikethrough(!vm.settings.keepDng)
                     .foregroundStyle(vm.settings.keepDng ? Color.white : .white.opacity(0.45))
                     .barHitArea()
             }
             .accessibilityLabel(tr("Keep RAW (DNG)"))
-            .accessibilityValue(vm.settings.keepDng ? tr("On") : tr("Off"))
+            .accessibilityValue((vm.settings.keepDng ? tr("On") : tr("Off"))
+                + (vm.recording != vm.settings.rawFormat ? ", " + (vm.recording == .proRaw ? "ProRAW" : "RAW") : ""))
         }
     }
 
@@ -278,66 +349,77 @@ struct CameraScreen: View {
 
     // Viewfinder, at the raw's aspect ratio, in whatever height the controls leave.
     /**
-     The viewfinder's top centre, under the top bar (in landscape the top of the screen): the locks (AF, AE, WB), each a
-     yellow pill that a tap releases, then the stock name while swiping. Notices are not up here: they sit above the lens
-     buttons (`bottomStack`), so the top is left to the locks and the readouts. The pills are one line each (they shrink
-     a little before they wrap, three of them fit between the 56 pt margins).
+     The viewfinder's top centre, on one row with the eye and the histogram (centres 30 pt under its top): the one lock
+     chip (InfoReadout.chip), a yellow pill that a tap releases. Under the row, in portrait, the stock name while
+     swiping. Notices are not up here: they sit above the lens buttons (`bottomStack`).
      */
-    @ViewBuilder private var topStack: some View {
+    @ViewBuilder private func topStack(landscape: Bool) -> some View {
         ZStack(alignment: .top) {
-            if !stockTrayOpen && (vm.focusPoint != nil || vm.aeLock.isOn || vm.manualExposure != nil || vm.whiteBalanceLocked) {
-                HStack(spacing: 6) {
-                    if vm.focusPoint != nil {
-                        LockPill(vm.tracking ? tr("TRACKING  ✕") : tr("AF LOCK  ✕"), action: vm.releaseFocus)
-                            .accessibilityLabel(vm.tracking ? tr("Stop tracking") : tr("Unlock focus"))
-                    }
-                    if vm.aeLock.isOn {
-                        LockPill(tr("AE LOCK  ✕"), action: vm.releaseExposure)
-                            .accessibilityLabel(tr("Unlock exposure"))
-                    }
-                    // ISO and shutter by hand stay on with the panel closed: say so (AE LOCK ends when they start).
-                    if vm.manualExposure != nil {
-                        LockPill(tr("MANUAL  ✕"), action: vm.releaseManualExposure)
-                            .accessibilityLabel(tr("Automatic ISO and shutter speed"))
-                    }
-                    if vm.whiteBalanceLocked {
-                        LockPill(tr("WB LOCK  ✕"), action: { vm.setWhiteBalanceLock(false) })
-                            .accessibilityLabel(tr("Unlock white balance"))
-                    }
-                }
-                .padding(.top, 4)
-                .padding(.horizontal, 56)
+            if !stockTrayOpen, let chip = infoState(landscape: landscape).chip {
+                lockPill(chip)
+                    // The 44 pt box around the 26 pt pill.
+                    .padding(.top, Self.rowCenter - cameraHitSize / 2)
+                    // Clear of the histogram's side, and as much on the eye's so it stays centred.
+                    .padding(.horizontal, Self.histogramWidth + Self.rowInset + 4)
             }
-            if stockHudVisible && !stockTrayOpen && !vm.compare {
+            if stockHudVisible && !landscape && !stockTrayOpen && !vm.compare {
                 StockSwitchHud(look: vm.settings.look)
                     .allowsHitTesting(false)
                     .transition(.opacity)
-                    .padding(.top, hudTop)
+                    .padding(.top, Self.rowCenter + cameraHitSize / 2)
                     .padding(.horizontal, 16)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
 
+    private func lockPill(_ chip: InfoReadout.Chip) -> some View {
+        let text: String
+        let label: String
+        switch chip {
+        case .tracking: (text, label) = (tr("TRACKING  ✕"), tr("Stop tracking"))
+        case .aeAfLock: (text, label) = (tr("AE/AF LOCK  ✕"), tr("Unlock focus and exposure"))
+        case .afLock: (text, label) = (tr("AF LOCK  ✕"), tr("Unlock focus"))
+        case .aeWbLock: (text, label) = (tr("AE/WB LOCK  ✕"), tr("Unlock exposure and white balance"))
+        case .aeLock: (text, label) = (tr("AE LOCK  ✕"), tr("Unlock exposure"))
+        case .wbLock: (text, label) = (tr("WB LOCK  ✕"), tr("Unlock white balance"))
+        }
+        return LockPill(text) { vm.release(chip) }.accessibilityLabel(label)
+    }
+
+    /** The histogram, and in landscape the readout under it, at the top right of the viewfinder. */
+    @ViewBuilder private func infoWidget(landscape: Bool, narrow: Bool) -> some View {
+        let info = infoState(landscape: landscape)
+        let lines = landscape && info.shows
+        let width = narrow ? Self.narrowHistogramWidth : Self.histogramWidth
+        if vm.settings.showHistogram || lines {
+            VStack(spacing: 0) {
+                if vm.settings.showHistogram {
+                    HistogramLayer(state: vm.histogramState)
+                        .frame(width: width, height: 36)
+                        .allowsHitTesting(false)
+                }
+                if lines {
+                    readout(info, narrow: narrow, column: true).frame(width: width, height: 48)
+                }
+            }
+            .background(Color.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 12))
+            .padding(.top, Self.rowCenter - 18)
+            .padding(.trailing, Self.rowInset)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+        }
+    }
+
     /** Widest notice card in the viewfinder. */
     private static let noticeMaxWidth: CGFloat = 328
 
-    /** Where the top-right column (histogram, shutter and ISO, raw format) starts: under the lock pills' row. */
-    private static let topColumnTop: CGFloat = 52
-
-    /**
-     Where the stock name starts: under the lock pills' row and the eye button (52 pt), and under the top-right column
-     when it is there.
-     */
-    private var hudTop: CGFloat {
-        var column: CGFloat = 0
-        var items = 0
-        if vm.settings.showHistogram { column += 48; items += 1 }
-        if vm.stillExposure != nil { column += 22; items += 1 }
-        if vm.recording != vm.settings.rawFormat { column += 22; items += 1 }
-        if items == 0 { return 52 }
-        return Self.topColumnTop + column + CGFloat(items - 1) * 6 + 6
-    }
+    /** The top row on the viewfinder (eye, chip, histogram): its centre under the top, and the sides' inset. */
+    private static let rowCenter: CGFloat = 30
+    private static let rowInset: CGFloat = 12
+    private static let histogramWidth: CGFloat = 80
+    private static let narrowHistogramWidth: CGFloat = 72
+    /** Portrait screens under this width (iPhone SE) get the narrow histogram and the smaller readout. */
+    private static let narrowWidth: CGFloat = 390
 
     /** The manual panel is on screen: opened, and the stock tray isn't over its place. */
     private var panelShown: Bool { panelOpen && !stockTrayOpen }
@@ -363,6 +445,16 @@ struct CameraScreen: View {
                 }
                 let panel = panelOpen && !landscape
                 VStack(spacing: 8) {
+                    if landscape && stockHudVisible && !vm.compare {
+                        Text(vm.settings.look.name)
+                            .font(.subheadline)
+                            .lineLimit(1)
+                            .padding(.horizontal, 16)
+                            .frame(height: 32)
+                            .background(Color.black.opacity(0.65), in: Capsule())
+                            .allowsHitTesting(false)
+                            .transition(.opacity)
+                    }
                     if vm.settings.zoomMode == .zoom && (vm.zoomPresets.count > 1 || vm.displayZoom > 1.05) {
                         ZoomSelector(presets: vm.zoomPresets, displayZoom: vm.displayZoom, onSelect: { preset in
                             UISelectionFeedbackGenerator().selectionChanged()
@@ -422,7 +514,7 @@ struct CameraScreen: View {
         )
     }
 
-    private func viewfinder(turns: Int, landscape: Bool) -> some View {
+    private func viewfinder(turns: Int, landscape: Bool, narrow: Bool) -> some View {
         ZStack {
             Color.black
             ZStack {
@@ -538,35 +630,8 @@ struct CameraScreen: View {
                         .padding([.top, .leading], 8)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 }
-                // Top right: the histogram (Settings), the next photo's shutter speed and ISO (Settings), then the raw
-                // format when it isn't the chosen one.
-                VStack(alignment: .trailing, spacing: 6) {
-                    if vm.settings.showHistogram {
-                        HistogramLayer(state: vm.histogramState)
-                            .frame(width: 120, height: 48)
-                            .allowsHitTesting(false)
-                    }
-                    if let e = vm.stillExposure {
-                        Text("\(Self.formatShutter(e.exposureNs))  ISO \(e.iso)")
-                            .font(.caption.monospacedDigit())
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(Color.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 6))
-                            .allowsHitTesting(false)
-                            .accessibilityLabel(tr("Next photo: %s seconds, ISO %s", Self.formatShutter(e.exposureNs), e.iso))
-                    }
-                    if vm.recording != vm.settings.rawFormat {
-                        Text(vm.recording == .proRaw ? "ProRAW" : "RAW")
-                            .font(.caption)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(Color.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 6))
-                    }
-                }
-                .padding(.top, Self.topColumnTop)
-                .padding(.trailing, 10)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-                topStack
+                infoWidget(landscape: landscape, narrow: narrow)
+                topStack(landscape: landscape)
                 if vm.settings.showGrid { GridOverlay() }
                 bottomStack(landscape: landscape)
                 Color.black.opacity(blink).allowsHitTesting(false)
@@ -609,15 +674,15 @@ struct CameraScreen: View {
     }
 
     /** The loaded stock or look: a tap opens the tray; VoiceOver steps it up and down. */
-    private func stockName(lines: Int = 1, padding: CGFloat = 16) -> some View {
+    private func stockName() -> some View {
         Button(action: toggleStockTray) {
             Text(vm.settings.look.name)
                 .font(.subheadline)
                 .foregroundStyle(.white.opacity(0.65))
-                .lineLimit(lines)
+                .lineLimit(1)
                 .minimumScaleFactor(0.8)
                 .multilineTextAlignment(.center)
-                .padding(.horizontal, padding)
+                .padding(.horizontal, 16)
                 .frame(maxWidth: .infinity, minHeight: cameraHitSize)
                 .contentShape(Rectangle())
         }
@@ -645,6 +710,14 @@ struct CameraScreen: View {
         .opacity(vm.recordingSeconds != nil ? 0.4 : 1)
         .accessibilityLabel(tr("Look"))
         .accessibilityValue(vm.settings.look.name)
+        // Landscape has no stock name button: VoiceOver steps the stocks here.
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment: stepStock(1)
+            case .decrement: stepStock(-1)
+            @unknown default: break
+            }
+        }
     }
 
     /** Opens and closes the manual panel (yellow while it is open); over the stock tray it swaps the tray for it. */
@@ -791,14 +864,10 @@ struct CameraScreen: View {
         .frame(width: 56, height: 56)
     }
 
-    /** Landscape: the look button and stock name on top, the manual panel when open, the adjust button below. */
+    /** Landscape: the look button on top, the manual panel when open, the adjust button below. */
     private var landscapeControls: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 0) {
-                lookButton
-                // The column is narrow: the name takes two lines before it is cut.
-                stockName(lines: 2, padding: 4)
-            }
+            lookButton
             if panelShown {
                 ManualPanel(vm: vm, selected: $manual, vertical: true).frame(maxHeight: .infinity)
             } else {
@@ -1755,7 +1824,8 @@ private struct HistogramLayer: View {
     @ObservedObject var state: HistogramState
 
     var body: some View {
-        HistogramView(histogram: state.histogram)
+        // The widget's own background (with the readout in landscape) is behind it.
+        HistogramView(histogram: state.histogram, cornerRadius: 12, background: 0)
     }
 }
 
@@ -1813,14 +1883,14 @@ private struct LockPill: View {
 
     var body: some View {
         Button(action: action) {
-            // One line always: with three pills (AF, AE, WB) the row is tight, so the text shrinks before it wraps.
+            // One line always: it shrinks before it wraps.
             Text(text)
-                .font(.caption.weight(.semibold))
+                .font(.footnote.weight(.semibold))
                 .foregroundStyle(.black)
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
                 .padding(.horizontal, 10)
-                .padding(.vertical, 6)
+                .frame(height: 26)
                 .background(Capsule().fill(NoticeColors.lock))
                 .frame(minHeight: 44)
                 .contentShape(Rectangle())

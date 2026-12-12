@@ -38,6 +38,12 @@ let ukrainian: [String: String] = [
         "СТЕЖЕННЯ  ✕",
     "AF LOCK  ✕":
         "AF ФІКС.  ✕",
+    "AE/AF LOCK  ✕":
+        "AE/AF ФІКС.  ✕",
+    "Unlock focus and exposure":
+        "Розблокувати фокус та експозицію",
+    "Goes back to auto":
+        "Повертає авто",
     "AE/WB LOCK  ✕":
         "AE/WB ФІКС.  ✕",
     "AE/WB LOCK":
@@ -1094,10 +1100,6 @@ let ukrainian: [String: String] = [
         "Задано вручну",
     "Off while ISO and shutter are set by hand":
         "Вимкнено, поки ISO та витримку задано вручну",
-    "MANUAL  ✕":
-        "РУЧНА  ✕",
-    "Automatic ISO and shutter speed":
-        "Автоматичні ISO та витримка",
     "Locked":
         "Зафіксовано",
     "Automatic %s":
@@ -1128,8 +1130,8 @@ let ukrainian: [String: String] = [
         "Торкніться кадру, щоб зафіксувати тут фокус; яскравість підлаштується під це місце.",
     "Press and hold the picture to lock only the brightness.":
         "Утримуйте палець на кадрі, щоб зафіксувати лише яскравість.",
-    "Tap AF LOCK ✕ or AE LOCK ✕ at the top to unlock.":
-        "Щоб зняти фіксацію, торкніться AF ФІКС. ✕ або AE ФІКС. ✕ угорі.",
+    "Tap AF LOCK ✕ or AE/AF LOCK ✕ at the top to unlock. Tap the yellow values to go back to auto.":
+        "Щоб зняти фіксацію, торкніться AF ФІКС. ✕ або AE/AF ФІКС. ✕ угорі. Щоб повернути авто, торкніться жовтих значень.",
     "EV, ISO, shutter, white balance":
         "EV, ISO, витримка, баланс білого",
     "The sliders button by the shutter opens EV, ISO, shutter speed and white balance.":
