@@ -209,13 +209,30 @@ targets:
         NSPhotoLibraryAddUsageDescription: RawBoy Camera saves photos to your library.
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: app.rawboy.camera
+        # RB_ID_SUFFIX=.dev on the xcodebuild line installs a second copy beside the real app (CameraUITests/README.md).
+        PRODUCT_BUNDLE_IDENTIFIER: app.rawboy.camera$(RB_ID_SUFFIX)
         PRODUCT_NAME: RawBoyCamera
         MARKETING_VERSION: "1.0"
         CURRENT_PROJECT_VERSION: "1"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         # Color.accentColor (used across the UI) follows this, not .tint: without it, it is system blue.
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+  # Smoke tests of the viewfinder's gestures, on a real iPhone only: CameraUITests/README.md.
+  CameraUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: CameraUITests
+        excludes:
+          - README.md
+    dependencies:
+      - target: RawBoyCamera
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.rawboy.camera$(RB_ID_SUFFIX).uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: RawBoyCamera
+        SWIFT_OBJC_BRIDGING_HEADER: CameraUITests/Pinch.h
   RawBoyEngineTests:
     type: bundle.unit-test
     platform: iOS
@@ -490,6 +507,16 @@ schemes:
         RawBoyCamera: all
     run:
       config: Debug
+  CameraUITests:
+    build:
+      targets:
+        RawBoyCamera: all
+        CameraUITests: [test]
+    test:
+      # No screen recording of the run: the camera counts a captured screen as being watched and never winds down.
+      preferredScreenCaptureFormat: screenshots
+      targets:
+        - CameraUITests
   RawBoyPro:
     build:
       targets:

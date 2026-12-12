@@ -676,7 +676,7 @@ struct CameraScreen: View {
         case .aeAfLock: (text, label) = (tr("AE/AF LOCK  ✕"), tr("Unlock focus and exposure"))
         case .afLock: (text, label) = (tr("AF LOCK  ✕"), tr("Unlock focus"))
         }
-        return LockPill(text) { vm.release(chip) }.accessibilityLabel(label)
+        return LockPill(text) { vm.release(chip) }.accessibilityLabel(label).accessibilityIdentifier("cam.lockchip")
     }
 
     /** The histogram at the top right of the viewfinder. */
@@ -1017,6 +1017,7 @@ struct CameraScreen: View {
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 16)
                     .allowsHitTesting(false)
+                    .accessibilityIdentifier("cam.tapToContinue")
             }
             bottomStack(landscape: landscape, bottomInset: bottomInset)
         }
@@ -1143,6 +1144,7 @@ struct CameraScreen: View {
         .disabled(vm.recordingSeconds != nil)
         .accessibilityLabel(tr("Film stock"))
         .accessibilityValue(vm.settings.look.name)
+        .accessibilityIdentifier("cam.stock")
         .accessibilityAdjustableAction { direction in
             switch direction {
             case .increment: stepStock(1)
@@ -1206,6 +1208,7 @@ struct CameraScreen: View {
         .buttonStyle(.plain)
         .accessibilityLabel(tr("Manual controls"))
         .accessibilityValue(panelShown ? tr("On") : tr("Off"))
+        .accessibilityIdentifier("cam.manual")
     }
 
     private var lastPhoto: some View {
@@ -1266,6 +1269,7 @@ struct CameraScreen: View {
         .disabled(!ready)
         .scaleEffect(shutterScale)
         .accessibilityLabel(vm.videoMode ? (vm.recordingSeconds != nil ? tr("Stop recording") : tr("Record")) : tr("Shutter"))
+        .accessibilityIdentifier("cam.shutter")
     }
 
     /** PHOTO / VIDEO by the shutter: the active side sits in a capsule. Not while recording. */
@@ -1461,6 +1465,7 @@ private struct ZoomSelector: View {
                     .background(Circle().fill(isSelected ? Color(white: 0.82) : .clear))
                     .tapButton(selected: isSelected) { onSelect(preset) }
                     .accessibilityLabel(tr("Zoom %s times", isSelected ? ZoomPolicy.formatFactor(displayZoom) : preset.label))
+                    .accessibilityIdentifier("cam.zoom.\(preset.label)")
             }
         }
         .padding(4)

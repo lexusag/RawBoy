@@ -154,6 +154,7 @@ struct ManualPanel: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(spokenName(control))
         .accessibilityValue("\(text), \(state(control))")
+        .accessibilityIdentifier("cam.value.\(control)")
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
         .accessibilityHint(isSelected ? tr("Goes back to auto") : tr("Selects it"))
         .accessibilityActions {
