@@ -348,6 +348,7 @@ struct CameraScreen: View {
         // Messages (heat, errors, saving) show in the viewfinder's bottom stack, above the lenses, never over the controls.
         .sheet(isPresented: $showSettings) { SettingsSheet(vm: vm) }
         .onChange(of: showSettings) { _, open in vm.setSettingsOpen(open) }
+        .onChange(of: panelShown, initial: true) { _, shown in vm.setPanelOpen(shown) }
         .background(TouchWatcher(onTouch: vm.touch).allowsHitTesting(false))
         // Dimmed or asleep, the first touch only wakes: nothing under it hears of it.
         .overlay {

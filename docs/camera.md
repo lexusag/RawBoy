@@ -556,7 +556,8 @@ the phone (tilt changing by 3°), charger plug or unplug, or new QR code.
   out. A touch or press on the dimmed or sleeping camera only wakes it. ISO, shutter, white balance, the locks, the lens,
   the zoom and the mode are as you left them.
 - **Never** while recording or finishing a video, saving a photo, opening the camera or switching lenses, tracking a
-  subject, with a finger on the screen, in Settings or the gallery, collecting tuning data, or mirroring the screen.
+  subject, with a finger on the screen, with the manual panel open, in Settings or the gallery, collecting tuning data,
+  or mirroring the screen.
   With VoiceOver or Switch Control the viewfinder only slows: no dimming, no sleep.
 - **Tripod** (Settings › Viewfinder, off by default): no dimming or sleep, until you leave the camera. A yellow
   **Tripod** pill under the eye button shows it is on.

@@ -325,6 +325,7 @@ final class CameraViewModel: ObservableObject {
     private var idleHeatWarning = false
     private var fingersDown = false
     private var settingsOpen = false
+    private var panelOpen = false
     private var wokenByButton = false
     /** When the viewfinder last went back to its full rate (a recording waits a moment after it). */
     private var fullRateSince: TimeInterval = 0
@@ -1913,7 +1914,7 @@ final class CameraViewModel: ObservableObject {
         var inputs = IdleInputs()
         inputs.busy = (status != .ready && !interrupted) || switchingLens || recorder != nil || finishingRecordings > 0
             || (pending > 0 && !thermal.policy.actions.pauseDevelop) || tracking || fingersDown || dragPoint != nil
-            || galleryOpen || settingsOpen || tuning.remaining > 0
+            || galleryOpen || settingsOpen || panelOpen || tuning.remaining > 0
             // Screen mirroring, AirPlay, a screen recording: somebody is watching.
             || scene?.screen.isCaptured == true
         inputs.tripod = tripod
@@ -2025,6 +2026,12 @@ final class CameraViewModel: ObservableObject {
     }
 
     /** The Settings sheet is up (or gone): no stages under it. */
+    /** The manual panel is on screen: its values are being watched, so no winding down. */
+    func setPanelOpen(_ open: Bool) {
+        panelOpen = open
+        userActivity()
+    }
+
     func setSettingsOpen(_ open: Bool) {
         // No recording starting behind the sheet.
         if open { cancelPendingVideoStart() }
