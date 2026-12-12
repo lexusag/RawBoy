@@ -308,7 +308,9 @@ picture, Film and B&W buttons beside the Look menu, a Frames and a help button i
   the flash on, leaving the app and a camera restart. It also ends **AE LOCK**, and a press and hold does nothing meanwhile.
   In ProRAW, a shot by hand (and an Exposure ≠ 0 shot) asks the iPhone for speed over quality, so the DNG is shot at
   the ISO and time set: at the default the iPhone merged frames of its own choosing in low light (ISO 2500 1/125 s set,
-  ISO 800 1/44 s in the DNG).
+  ISO 800 1/44 s in the DNG). Such a raw is about 1.3-1.4 EV darker than the default ProRAW capture at the same ISO
+  and time (iPhone 15 Pro Max), which the viewfinder's calibration is learned on, so the photo is matched to the
+  viewfinder per shot: its scene key against the viewfinder's at the shutter.
   In video ISO and SHUTTER are hidden; with the flash on, or on a lens without RAW, they are readouts. Long shutter
   speeds slow the viewfinder down.
 - **Held sideways:** Flash, RAW and Settings in a column at the left; at the right the shutter in the middle of the edge

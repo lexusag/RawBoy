@@ -46,6 +46,12 @@ struct CapturedShot {
     let setKelvin: Double?
     /** ISO and shutter speed were set by hand: the develop adds no lift of its own. */
     let byHand: Bool
+    /**
+     * ProRAW taken through a manual exposure (CameraController asks for .speed: one frame, no fusion): the viewfinder's
+     * key at the shutter taken back to AE's metering, in raw units. Those raws came out ~1.4 EV darker than the balanced
+     * captures previewScale is learned on, so the develop matches the shot to the viewfinder by it. nil: not such a shot.
+     */
+    var matchKey: Float? = nil
 }
 
 /** What the develop made of a shot, as files (nothing big is held in memory). */

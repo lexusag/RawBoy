@@ -2537,6 +2537,11 @@ final class CameraViewModel: ObservableObject {
         // by hand (Exposure != 0): its raw isn't at the viewfinder's metering.
         let manual = manualExposure
         let viewfinderKey = flash == .off && s.exposureEv == 0 && manual == nil && !jpegLens ? live?.stats.key : nil
+        // ProRAW through a manual exposure (Exposure != 0, ISO and shutter by hand, AE LOCK) is taken at .speed: its raw
+        // isn't at the balanced captures' brightness previewScale knows, so it is matched to the viewfinder per shot.
+        let matchKey: Float? = recording == .proRaw && flash == .off && !jpegLens
+            && (s.exposureEv != 0 || manual != nil || exposureHeld)
+            ? live.map { $0.stats.key * exp2f(-$0.captureEv) } : nil
         let mayHaveFace = !controller.frames.faces.isEmpty
         // The photo is level with the horizon; the tap was on the (portrait) viewfinder.
         let degrees = currentDeviceDegrees()
@@ -2579,7 +2584,7 @@ final class CameraViewModel: ObservableObject {
                 saver.enqueue(CapturedShot(file: file, name: name, settings: s, viewfinderKey: viewfinderKey,
                                            iso: result.iso, exposureSeconds: result.exposureSeconds, compensationEv: result.compensationEv, mayHaveFace: mayHaveFace, viewfinder: live?.base, viewfinderExposure: live?.auto.exposure ?? 0, meter: meter, date: Date(), frameNumber: frameNumber, spotMetered: spotMetered, lockedExposureEv: manual?.lockedEv(compensationEv: result.compensationEv) ?? lockedEv,
                                            rawFormat: rawFormat, tuning: tuningNumber, tuningNote: tuningNote, digitalZoom: shotZoom,
-                                           setKelvin: setKelvin, byHand: manual != nil))
+                                           setKelvin: setKelvin, byHand: manual != nil, matchKey: matchKey))
             } catch {
                 Self.log.error("capture: \(error.localizedDescription)")
                 fail(tr("Capture failed: %s", error.localizedDescription))
@@ -2630,9 +2635,24 @@ final class CameraViewModel: ObservableObject {
                     // the phone's camera. Flash shots too: unlike the Pixel's manual flash, the iPhone's flash is
                     // exposed by its own AE.
                     let analysisStart = Date()
-                    let a = AutoAnalysis.analyze(img, label: shot.name, noiseIsoScale: lumaScale, fallbackIso: shot.iso,
+                    var captureEv = shot.compensationEv
+                    var a = AutoAnalysis.analyze(img, label: shot.name, noiseIsoScale: lumaScale, fallbackIso: shot.iso,
                                                  detectSkin: shot.mayHaveFace, meter: shot.meter, phoneAe: true,
-                                                 captureEv: shot.compensationEv, splitLuma: false)
+                                                 captureEv: captureEv, splitLuma: false)
+                    // ProRAW at .speed (a manual exposure): the raw's brightness over AE's metering isn't what previewScale
+                    // learned from balanced captures (iPhone 15 Pro Max, ISO 3200 1/15 s: raw key 0.015 against the
+                    // viewfinder's 0.040, -1.4 EV). The difference is read as extra compensation, so the photo develops as
+                    // the viewfinder showed it.
+                    if let m = shot.matchKey, m > 0, a.stats.key > 0 {
+                        let offset = min(max(log2f(m * exp2f(shot.compensationEv) / a.stats.key), -3), 3)
+                        Self.log.notice("\(shot.name, privacy: .public): matched to the viewfinder by \(offset) EV")
+                        if abs(offset) > 0.05 {
+                            captureEv -= offset
+                            a = AutoAnalysis.analyze(img, label: shot.name, noiseIsoScale: lumaScale, fallbackIso: shot.iso,
+                                                     detectSkin: shot.mayHaveFace, meter: shot.meter, phoneAe: true,
+                                                     captureEv: captureEv, splitLuma: false)
+                        }
+                    }
                     let analysisMs = Int(Date().timeIntervalSince(analysisStart) * 1000)
                     // The develop stays at the raw's as-shot white; with WB set by hand the two must agree (the DNG
                     // carries the locked gains).
@@ -2643,7 +2663,7 @@ final class CameraViewModel: ObservableObject {
                     let exposureSeconds: Float = shot.exposureSeconds > 0
                         ? shot.exposureSeconds
                         : (exifExp.isFinite && exifExp > 0 ? Float(exifExp) : 0)
-                    let sceneLight = SceneLight(exposureSeconds: exposureSeconds, postRawBoost: 1, captureEv: shot.compensationEv)
+                    let sceneLight = SceneLight(exposureSeconds: exposureSeconds, postRawBoost: 1, captureEv: captureEv)
                     // A lens without RAW: the phone's JPEG taken back to light, already exposed, toned, denoised and
                     // sharpened by the phone (as Android's ShotDevelop.lookedDisplaySource).
                     let displaySource = img.displayReferred
@@ -2653,7 +2673,7 @@ final class CameraViewModel: ObservableObject {
                     } else if let lockedEv = shot.lockedExposureEv {
                         var fixed = a.autoBase
                         // The held exposure is for the metered raw; a manual exposure (Exposure) put more or less light in.
-                        fixed.exposure = lockedEv - shot.compensationEv
+                        fixed.exposure = lockedEv - captureEv
                         autoBase = fixed
                     } else {
                         autoBase = SceneRecognition.apply(a.autoBase, stats: a.stats, light: sceneLight)
