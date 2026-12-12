@@ -52,6 +52,12 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
         public var toneCurve: Bool
         public var saturation: Float
         /**
+         * Rec.2020 colour a neutral scene object has in the frames (1, 1, 1 = none): with white balance set by hand the
+         * camera bakes the gains' cast into the frames, and `saturation` is undone around it instead of around grey, or
+         * the cast came out ~10-15% weaker than in the photo.
+         */
+        public var cast: SIMD3<Float> = SIMD3(1, 1, 1)
+        /**
          * The frames are Display P3 (sRGB curve, P3 primaries), not sRGB: a lens without RAW or Tier 3 SDR video
          * keeps colours past sRGB instead of the ISP clipping them.
          */
@@ -1061,7 +1067,8 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
                 saturation: f.saturation,
                 displayP3: f.displayP3,
                 displayInverse: f.transfer == .displayInverse ? 1 : 0,
-                zoom: digitalZoom)
+                zoom: digitalZoom,
+                cast: f.cast)
             draw(commands, linearizePipeline, into: linear, from: camera) { e in
                 e.setFragmentBytes(&params, length: MemoryLayout<LinearizeParams>.stride, index: 0)
             }
@@ -1144,9 +1151,10 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
         var saturation: Float
         var displayInverse: Float
         var zoom: Float
+        var cast: SIMD4<Float>
 
         init(scale: Float, rotation: Int32, mirror: Float, toneCurve: Float, saturation: Float,
-             displayP3: Bool = false, displayInverse: Float = 0, zoom: Float = 1) {
+             displayP3: Bool = false, displayInverse: Float = 0, zoom: Float = 1, cast: SIMD3<Float> = SIMD3(1, 1, 1)) {
             if displayP3 {
                 // Display P3 -> Rec.2020 primaries (both D65).
                 color = (SIMD4<Float>(0.7538330, 0.0457438, -0.0012103, 0),
@@ -1160,6 +1168,7 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
             self.saturation = saturation
             self.displayInverse = displayInverse
             self.zoom = zoom
+            self.cast = SIMD4(cast, 0)
         }
     }
 

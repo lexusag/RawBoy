@@ -1237,11 +1237,13 @@ final class CameraViewModel: ObservableObject {
         guard !analysing, !switchingLens else { return }
         // Photo mode: the frame's scale follows the lens's calibration.
         let scale = settings.previewScale
-        if var f = renderer.frame, f.scale != scale {
+        let state = controller.frames
+        let cast = Self.frameCast(manual: manualWhite, state: state)
+        if var f = renderer.frame, f.scale != scale || f.cast != cast {
             f.scale = scale
+            f.cast = cast
             renderer.frame = f
         }
-        let state = controller.frames
         let meter = meterArea
         analysing = true
         // The as-shot white eases (see easedWhite): the phone's AWB can swing between two frames.
@@ -2868,6 +2870,23 @@ final class CameraViewModel: ObservableObject {
         guard let dest = CGImageDestinationCreateWithData(out as CFMutableData, "public.jpeg" as CFString, 1, nil) else { return nil }
         CGImageDestinationAddImage(dest, cgImage, [kCGImageDestinationLossyCompressionQuality: Double(quality) / 100] as CFDictionary)
         return CGImageDestinationFinalize(dest) ? out as Data : nil
+    }
+
+    /**
+     * The cast white set by hand bakes into the viewfinder frames (Frame.cast): the locked gains over the ones the
+     * automatic white balance would pick (gray world), luminance 1. (1, 1, 1) under automatic or locked white, so those
+     * frames are linearised exactly as before. iPhone 15 Pro Max (2026-12-12, ProRAW and Bayer): without it the
+     * saturation undo (frameSaturation) pulled the cast towards grey; viewfinder against photo, relative to AUTO, at
+     * 7000 K R -9% / B +18% before, R +10% / B -4% after; 3000 K B -9% before, -7% after. A Bradford cast from the
+     * gray-world white was tried too: B overshot (-15% at 7000 K).
+     */
+    nonisolated static func frameCast(manual: ManualWhite?, state: CameraController.FrameState) -> SIMD3<Float> {
+        guard manual != nil, let g = state.gainCast, g.count == 3 else { return SIMD3(1, 1, 1) }
+        var c = SIMD3<Float>(g[0], g[1], g[2])
+        let y = c.x * 0.2627 + c.y * 0.6780 + c.z * 0.0593
+        guard y > 0, y.isFinite, c.min() > 0 else { return SIMD3(1, 1, 1) }
+        c /= y
+        return c
     }
 
     /**

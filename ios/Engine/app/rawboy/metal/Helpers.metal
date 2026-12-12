@@ -36,6 +36,7 @@ struct Linearize {
     float saturation;      // power of each channel over luminance (1 = unchanged)
     float displayInverse;  // 1: DisplayInverse (Tier 3 SDR video -> scene-linear Rec.2020), 0: off
     float zoom;            // digital zoom: the centre 1/zoom of the frame (>= 1)
+    float3 cast;           // Rec.2020 colour of a neutral object in the frames, luminance 1 (1, 1, 1: none)
 };
 
 struct LinearizeYuv10 {
@@ -137,7 +138,9 @@ fragment float4 linearizeFragment(PassOut in [[stage_in]], texture2d<float> came
     }
     float y = dot(rec, float3(0.2627, 0.6780, 0.0593));
     float yOut = p.toneCurve > 0.5 ? cameraCurve(y) : y;
-    rec = yOut * pow(rec / y, float3(p.saturation));
+    // The saturation undo is about the frames' neutral, which carries the cast of white set by hand (1 under auto,
+    // which leaves this exactly as rec = yOut * pow(rec / y, saturation)). The cast comes with luminance 1.
+    rec = yOut * p.cast * pow(rec / (y * p.cast), float3(p.saturation));
     return float4(rec * p.scale, 1.0);
 }
 

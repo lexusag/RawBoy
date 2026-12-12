@@ -296,7 +296,9 @@ picture, Film and B&W buttons beside the Look menu, a Frames and a help button i
   a stop) to expose by hand: see below. **WB** shows the white balance in kelvin: drag its scale to set it
   (2000 to 10000 K in steps of 100), **LOCK** holds it where it is, **AUTO** or a double tap releases it. A set or locked
   white balance shows **WB LOCK ✕** at the top and ends with a lens switch, a photo/video switch or leaving the app.
-  The kelvin is RawBoy's, as in Pro; the tint stays as the automatic white balance had it. The camera locks the gains
+  The kelvin is RawBoy's, as in Pro; the tint stays as the automatic white balance had it. With a white set by hand the
+  viewfinder keeps the colour cast it gives (the locked gains over the automatic white balance's) instead of pulling it
+  towards grey, so it shows the photo's cast more closely. The camera locks the gains
   for it, so the viewfinder, the video and the raw carry the chosen white and the develop needs no correction.
 - **ISO and shutter by hand** (photo mode): the first drag takes over both values as the panel shows them, the other one
   stays where it was, both turn yellow, **MANUAL ✕** shows at the top and **EV** is off (it goes back to 0). Nothing

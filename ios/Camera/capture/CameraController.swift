@@ -33,6 +33,11 @@ final class CameraController: NSObject, @unchecked Sendable {
     struct FrameState {
         /** As-shot white (CIE xy) from the camera's white balance gains. */
         var whiteXY: [Double]?
+        /**
+         * The device's white balance gains over the ones its automatic white balance would pick now (gray world, also
+         * while the gains are locked), per camera channel: the cast white set by hand puts on the frames, 1 under AWB.
+         */
+        var gainCast: [Float]?
         var iso: Float = 0
         /** Current exposure duration in seconds (0 = unknown), for scene recognition. */
         var exposureSeconds: Float = 0
@@ -1710,6 +1715,8 @@ extension CameraController: AVCaptureVideoDataOutputSampleBufferDelegate, AVCapt
                 redGain: min(Swift.max(gains.redGain, 1), max), greenGain: min(Swift.max(gains.greenGain, 1), max),
                 blueGain: min(Swift.max(gains.blueGain, 1), max))
             let xy = device.chromaticityValues(for: clamped)
+            let gray = device.grayWorldDeviceWhiteBalanceGains
+            let grayLow = Swift.min(gray.redGain, gray.greenGain, gray.blueGain)
             let iso = device.iso
             let rawDur = device.exposureDuration.seconds
             let exposureSeconds: Float = rawDur.isFinite && rawDur > 0 ? Float(rawDur) : 0
@@ -1722,6 +1729,8 @@ extension CameraController: AVCaptureVideoDataOutputSampleBufferDelegate, AVCapt
                 state.isoRange = isoRange
                 state.exposureRangeNs = expMin...expMax
                 state.whiteXY = [Double(xy.x), Double(xy.y)]
+                state.gainCast = grayLow > 0 && grayLow.isFinite
+                    ? [gains.redGain / gray.redGain, gains.greenGain / gray.greenGain, gains.blueGain / gray.blueGain] : nil
                 state.iso = iso
                 state.exposureSeconds = exposureSeconds
                 state.focusing = focusing
