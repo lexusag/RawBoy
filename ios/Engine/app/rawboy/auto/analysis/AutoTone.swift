@@ -106,8 +106,10 @@ public enum AutoTone {
         // Contrast: a punchier base, a little less for very wide scenes, more for flat ones.
         let contrast = (baseContrast + (9 - stats.dynamicRange) * 4).clamped(0, 30)
 
+        // From the rounded exposure and Shadows the photo gets, so LookApplier's live recompute gives the same values.
         let (denoise, colorDenoise, sharpening) = noise.measured
-            ? measuredNoiseSettings(noise, exposure: exposure, shadows: shadows) : noiseSettings(stats.iso * noiseIsoScale, splitLuma: splitLuma)
+            ? measuredNoiseSettings(noise, exposure: Float((exposure * 20).roundToInt()) / 20,
+                                    shadows: Float(shadows.roundToInt())) : noiseSettings(stats.iso * noiseIsoScale, splitLuma: splitLuma)
         var p = asShot
         p.exposure = Float((exposure * 20).roundToInt()) / 20  // 0.05 EV steps, as the slider shows
         p.highlights = Float(highlights.roundToInt())
@@ -201,19 +203,27 @@ public enum AutoTone {
     }
 
     /**
-     * Exposure- and shadows-aware (denoise, colour denoise) for Auto and Pro: uses measured [noise] when available, else
-     * shifts [iso] by the effective EV lift through the ISO table. Display sources (JPEG/HEIC) stay at 0.
+     * Exposure- and shadows-aware (denoise, colour denoise, sharpening) for Auto and Pro (Pro's Auto denoise toggle keeps
+     * all three): uses measured [noise] when available, else shifts [iso] by the effective EV lift through the ISO table.
+     * Display sources (JPEG/HEIC) stay at 0, unknown ISO gets the ISO table's (0, none, 15).
      */
+    public static func autoNoiseSettings(_ noise: NoiseLevel, iso: Float, exposure: Float, shadows: Float = 0,
+                                         displaySource: Bool = false) -> (Float, Float?, Float) {
+        if displaySource { return (0, nil, 0) }
+        if noise.measured {
+            let (luma, color, sharpening) = measuredNoiseSettings(noise, exposure: exposure, shadows: shadows)
+            return (luma, color, sharpening)
+        }
+        if iso <= 0 { return noiseSettings(0, splitLuma: true) }
+        let effectiveEv = exposure + max(0, shadows) / 100 * shadowsDenoiseEv
+        return noiseSettings(iso * exp2f(effectiveEv), splitLuma: true)
+    }
+
+    /** (denoise, colour denoise) of autoNoiseSettings; Auto keeps the auto develop's sharpening. */
     public static func autoDenoise(_ noise: NoiseLevel, iso: Float, exposure: Float, shadows: Float = 0,
                                    displaySource: Bool = false) -> (Float, Float?) {
-        if displaySource { return (0, nil) }
-        if noise.measured {
-            let (luma, color, _) = measuredNoiseSettings(noise, exposure: exposure, shadows: shadows)
-            return (luma, color)
-        }
-        if iso <= 0 { return (0, nil) }
-        let effectiveEv = exposure + max(0, shadows) / 100 * shadowsDenoiseEv
-        let (luma, color, _) = noiseSettings(iso * exp2f(effectiveEv), splitLuma: true)
+        let (luma, color, _) = autoNoiseSettings(noise, iso: iso, exposure: exposure, shadows: shadows,
+                                                 displaySource: displaySource)
         return (luma, color)
     }
 

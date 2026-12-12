@@ -38,5 +38,14 @@ final class NoiseTests: XCTestCase {
         let display = AutoTone.autoDenoise(noise, iso: 3200, exposure: 2, shadows: 100, displaySource: true)
         XCTAssertEqual(display.0, 0)
         XCTAssertNil(display.1)
+        // Pro's toggle also keeps sharpening: the measured path's, else the shifted ISO table's.
+        let measured = AutoTone.measuredNoiseSettings(noise, exposure: 0.5, shadows: 30)
+        let viaAuto = AutoTone.autoNoiseSettings(noise, iso: 800, exposure: 0.5, shadows: 30)
+        XCTAssertEqual([measured.0, measured.1, measured.2], [viaAuto.0, viaAuto.1!, viaAuto.2])
+        let table = AutoTone.noiseSettings(1600)
+        let iso = AutoTone.autoNoiseSettings(.none, iso: 400, exposure: 2)
+        XCTAssertEqual(iso.0, table.0)
+        XCTAssertEqual(iso.1, table.1)
+        XCTAssertEqual(iso.2, table.2)
     }
 }

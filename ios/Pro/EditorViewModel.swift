@@ -362,7 +362,7 @@ final class EditorViewModel: ObservableObject {
         let before = state.params
         var next = params
         if state.autoDenoise && !applyingAutoDenoise {
-            if params.denoise != before.denoise || params.colorDenoise != before.colorDenoise {
+            if !Self.sameNoise(params, before) {
                 autoDenoiseTask?.cancel()
                 state.autoDenoise = false
             } else if params.exposure != before.exposure || params.shadows != before.shadows {
@@ -397,14 +397,24 @@ final class EditorViewModel: ObservableObject {
         scheduleHistogram()
     }
 
-    /** [params] with luma and colour denoise updated for its exposure and shadows (using cached noise or ISO). */
+    /** [params] with luma denoise, colour denoise and sharpening for its exposure and shadows (cached noise or ISO). */
     private func withAutoDenoise(_ params: DevelopParams) -> DevelopParams {
         var p = params
         let noise = session.cachedNoise ?? .none
-        (p.denoise, p.colorDenoise) = AutoTone.autoDenoise(
+        (p.denoise, p.colorDenoise, p.sharpening) = AutoTone.autoNoiseSettings(
             noise, iso: session.iso, exposure: params.exposure, shadows: params.shadows,
             displaySource: state.defaults.displaySource)
         return p
+    }
+
+    /** Whether [a] and [b] have the same denoise, colour denoise and sharpening (what the Auto denoise toggle keeps). */
+    private static func sameNoise(_ a: DevelopParams, _ b: DevelopParams) -> Bool {
+        a.denoise == b.denoise && a.colorDenoise == b.colorDenoise && a.sharpening == b.sharpening
+    }
+
+    /** After Undo or Redo: the toggle stays on only where the restored edit still has the auto values. */
+    private func keepAutoDenoise(_ p: DevelopParams) -> Bool {
+        state.autoDenoise && Self.sameNoise(withAutoDenoise(p), p)
     }
 
     /** Debounces live auto-denoise updates while dragging Exposure or Shadows so WaveletDenoise doesn't thrash. */
@@ -423,7 +433,7 @@ final class EditorViewModel: ObservableObject {
         autoDenoiseTask = nil
         guard state.autoDenoise, state.hasImage, !state.defaults.displaySource else { return }
         let next = withAutoDenoise(state.params)
-        if next.denoise != state.params.denoise || next.colorDenoise != state.params.colorDenoise {
+        if !Self.sameNoise(next, state.params) {
             applyingAutoDenoise = true
             defer { applyingAutoDenoise = false }
             show(next)
@@ -458,14 +468,14 @@ final class EditorViewModel: ObservableObject {
     func undo() {
         autoDenoiseTask?.cancel()
         guard !state.busy, let p = history.undo(state.params) else { return }
-        state.autoDenoise = false
+        state.autoDenoise = keepAutoDenoise(p)
         show(p)
     }
 
     func redo() {
         autoDenoiseTask?.cancel()
         guard !state.busy, let p = history.redo(state.params) else { return }
-        state.autoDenoise = false
+        state.autoDenoise = keepAutoDenoise(p)
         show(p)
     }
 

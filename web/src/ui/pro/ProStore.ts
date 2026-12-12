@@ -1,5 +1,5 @@
 import { autoBase } from '../../engine/auto/AutoAnalysis';
-import { NO_NOISE, applyAuto, autoDenoise } from '../../engine/auto/analysis/AutoTone';
+import { NO_NOISE, applyAuto, autoNoiseSettings } from '../../engine/auto/analysis/AutoTone';
 import { FILM_STOCKS } from '../../engine/auto/looks/FilmLooks';
 import { cropOf, flipped, rotateCrop, rotatePerspective, withCrop, type CropRect } from '../../engine/develop/CropMath';
 import type { EditsSidecar } from '../../engine/browse/XmpSidecar';
@@ -67,6 +67,11 @@ const loadFrame = () => {
 };
 
 /** RawBoy (Pro) editor state and actions (port of app-pro's EditorViewModel.kt). */
+/** Whether [a] and [b] have the same denoise, colour denoise and sharpening (what Pro's Auto denoise toggle keeps). */
+function sameNoise(a: DevelopParams, b: DevelopParams): boolean {
+  return a.denoise === b.denoise && a.colorDenoise === b.colorDenoise && a.sharpening === b.sharpening;
+}
+
 export class ProStore {
   private _state: EditorState = {
     loading: false, exporting: false, autoRunning: false, exportProgress: 0, fileName: null, info: null,
@@ -353,7 +358,7 @@ export class ProStore {
     const before = stateNow.params;
     let next = params;
     if (stateNow.autoDenoise && !this.applyingAutoDenoise) {
-      if (params.denoise !== before.denoise || params.colorDenoise !== before.colorDenoise) {
+      if (!sameNoise(params, before)) {
         clearTimeout(this.autoDenoiseTimer);
         this.set({ autoDenoise: false });
       } else if (params.exposure !== before.exposure || params.shadows !== before.shadows) {
@@ -379,11 +384,18 @@ export class ProStore {
     if (params.film !== before.film) this.session.selectFilm(params.film, (m) => this.filmFailed(params.film, m));
   }
 
-  /** [params] with luma and colour denoise updated for its exposure and shadows (using cached noise or ISO). */
+  /** [params] with luma denoise, colour denoise and sharpening for its exposure and shadows (cached noise or ISO). */
   private withAutoDenoise(params: DevelopParams): DevelopParams {
     const noise = this.session.cachedNoise ?? NO_NOISE;
-    const [denoise, colorDenoise] = autoDenoise(noise, this.session.iso, params.exposure, params.shadows, this._state.defaults.displaySource);
-    return { ...params, denoise, colorDenoise };
+    const [denoise, colorDenoise, sharpening] = autoNoiseSettings(
+      noise, this.session.iso, params.exposure, params.shadows, this._state.defaults.displaySource,
+    );
+    return { ...params, denoise, colorDenoise, sharpening };
+  }
+
+  /** After Undo or Redo: the toggle stays on only where the restored edit still has the auto values. */
+  private keepAutoDenoise(p: DevelopParams): boolean {
+    return this._state.autoDenoise && sameNoise(this.withAutoDenoise(p), p);
   }
 
   /** Debounces live auto-denoise updates while dragging Exposure or Shadows so WaveletDenoise doesn't thrash. */
@@ -399,7 +411,7 @@ export class ProStore {
     const s = this._state;
     if (!s.autoDenoise || !this.hasImage || s.defaults.displaySource) return;
     const next = this.withAutoDenoise(s.params);
-    if (next.denoise !== s.params.denoise || next.colorDenoise !== s.params.colorDenoise) {
+    if (!sameNoise(next, s.params)) {
       this.applyingAutoDenoise = true;
       try {
         this.show(next);
@@ -472,7 +484,7 @@ export class ProStore {
     clearTimeout(this.autoDenoiseTimer);
     const p = this.history.undo(this._state.params);
     if (p) {
-      this.set({ autoDenoise: false });
+      this.set({ autoDenoise: this.keepAutoDenoise(p) });
       this.show(p);
     }
   };
@@ -482,7 +494,7 @@ export class ProStore {
     clearTimeout(this.autoDenoiseTimer);
     const p = this.history.redo(this._state.params);
     if (p) {
-      this.set({ autoDenoise: false });
+      this.set({ autoDenoise: this.keepAutoDenoise(p) });
       this.show(p);
     }
   };

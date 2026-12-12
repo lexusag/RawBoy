@@ -372,7 +372,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val before = stateNow.params
         var next = params
         if (stateNow.autoDenoise && !applyingAutoDenoise) {
-            if (params.denoise != before.denoise || params.colorDenoise != before.colorDenoise) {
+            if (!sameNoise(params, before)) {
                 autoDenoiseJob?.cancel()
                 _state.update { it.copy(autoDenoise = false) }
             } else if (params.exposure != before.exposure || params.shadows != before.shadows) {
@@ -397,12 +397,20 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         if (params.film != before.film) loadSelectedFilm(params.film)
     }
 
-    /** [params] with luma and colour denoise updated for its exposure and shadows (using cached noise or ISO). */
+    /** [params] with luma denoise, colour denoise and sharpening for its exposure and shadows (cached noise or ISO). */
     private fun withAutoDenoise(params: DevelopParams): DevelopParams {
         val noise = session.cachedNoise ?: app.rawboy.auto.analysis.NoiseLevel.NONE
-        val (luma, color) = AutoTone.autoDenoise(noise, session.iso, params.exposure, params.shadows, _state.value.defaults.displaySource)
-        return params.copy(denoise = luma, colorDenoise = color)
+        val (luma, color, sharpening) =
+            AutoTone.autoNoiseSettings(noise, session.iso, params.exposure, params.shadows, _state.value.defaults.displaySource)
+        return params.copy(denoise = luma, colorDenoise = color, sharpening = sharpening)
     }
+
+    /** Whether [a] and [b] have the same denoise, colour denoise and sharpening (what the Auto denoise toggle keeps). */
+    private fun sameNoise(a: DevelopParams, b: DevelopParams) =
+        a.denoise == b.denoise && a.colorDenoise == b.colorDenoise && a.sharpening == b.sharpening
+
+    /** After Undo or Redo: the toggle stays on only where the restored edit still has the auto values. */
+    private fun keepAutoDenoise(p: DevelopParams) = _state.value.autoDenoise && sameNoise(withAutoDenoise(p), p)
 
     /** Debounces live auto-denoise updates while dragging Exposure or Shadows so WaveletDenoise doesn't thrash. */
     private fun scheduleAutoDenoise() {
@@ -420,7 +428,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val s = _state.value
         if (!s.autoDenoise || !s.hasImage || s.defaults.displaySource) return
         val next = withAutoDenoise(s.params)
-        if (next.denoise != s.params.denoise || next.colorDenoise != s.params.colorDenoise) {
+        if (!sameNoise(next, s.params)) {
             applyingAutoDenoise = true
             try {
                 show(next)
@@ -468,7 +476,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         if (_state.value.busy) return
         autoDenoiseJob?.cancel()
         history.undo(_state.value.params)?.let {
-            _state.update { s -> s.copy(autoDenoise = false) }
+            val keep = keepAutoDenoise(it)
+            _state.update { s -> s.copy(autoDenoise = keep) }
             show(it)
         }
     }
@@ -477,7 +486,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         if (_state.value.busy) return
         autoDenoiseJob?.cancel()
         history.redo(_state.value.params)?.let {
-            _state.update { s -> s.copy(autoDenoise = false) }
+            val keep = keepAutoDenoise(it)
+            _state.update { s -> s.copy(autoDenoise = keep) }
             show(it)
         }
     }

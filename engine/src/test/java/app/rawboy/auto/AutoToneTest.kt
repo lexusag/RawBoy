@@ -81,5 +81,8 @@ class AutoToneTest {
         assertEquals(AutoTone.noiseSettings(1600f).let { it.first to it.second }, AutoTone.autoDenoise(NoiseLevel.NONE, 400f, exposure = 1f, shadows = 100f))
         // Display sources (JPEG/HEIC) stay at 0.
         assertEquals(0f to null, AutoTone.autoDenoise(noise, 3200f, exposure = 2f, shadows = 100f, displaySource = true))
+        // Pro's toggle also keeps sharpening: the measured path's, else the shifted ISO table's.
+        assertEquals(AutoTone.measuredNoiseSettings(noise, 0.5f, 30f), AutoTone.autoNoiseSettings(noise, 800f, 0.5f, 30f))
+        assertEquals(AutoTone.noiseSettings(1600f), AutoTone.autoNoiseSettings(NoiseLevel.NONE, 400f, exposure = 2f))
     }
 }

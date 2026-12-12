@@ -98,9 +98,25 @@ export function measuredNoiseSettings(noise: NoiseLevel, exposure: number, shado
 }
 
 /**
- * Exposure- and shadows-aware [denoise, colour denoise] for Auto and Pro: uses measured [noise] when available, else
- * shifts [iso] by the effective EV lift through the ISO table. Display sources (JPEG/HEIC) stay at 0.
+ * Exposure- and shadows-aware [denoise, colour denoise, sharpening] for Auto and Pro (Pro's Auto denoise toggle keeps
+ * all three): uses measured [noise] when available, else shifts [iso] by the effective EV lift through the ISO table.
+ * Display sources (JPEG/HEIC) stay at 0, unknown ISO gets the ISO table's (0, none, 15).
  */
+export function autoNoiseSettings(
+  noise: NoiseLevel,
+  iso: number,
+  exposure: number,
+  shadows = 0,
+  displaySource = false,
+): [number, number | null, number] {
+  if (displaySource) return [0, null, 0];
+  if (noise.luma > 0) return measuredNoiseSettings(noise, exposure, shadows);
+  if (iso <= 0) return noiseSettings(0);
+  const effectiveEv = exposure + (Math.max(0, shadows) / 100) * SHADOWS_DENOISE_EV;
+  return noiseSettings(iso * 2 ** effectiveEv);
+}
+
+/** [denoise, colour denoise] of autoNoiseSettings; Auto keeps the auto develop's sharpening. */
 export function autoDenoise(
   noise: NoiseLevel,
   iso: number,
@@ -108,14 +124,7 @@ export function autoDenoise(
   shadows = 0,
   displaySource = false,
 ): [number, number | null] {
-  if (displaySource) return [0, null];
-  if (noise.luma > 0) {
-    const [luma, color] = measuredNoiseSettings(noise, exposure, shadows);
-    return [luma, color];
-  }
-  if (iso <= 0) return [0, null];
-  const effectiveEv = exposure + (Math.max(0, shadows) / 100) * SHADOWS_DENOISE_EV;
-  const [luma, color] = noiseSettings(iso * 2 ** effectiveEv);
+  const [luma, color] = autoNoiseSettings(noise, iso, exposure, shadows, displaySource);
   return [luma, color];
 }
 
@@ -177,7 +186,10 @@ export function autoDevelop(
   const shadows = clamp((shadowDepth - 5) * 12, 0, 40);
   // Contrast: a punchier base, a little less for very wide scenes, more for flat ones.
   const contrast = clamp(BASE_CONTRAST + (9 - stats.dynamicRange) * 4, 0, 30);
-  const [denoise, colorDenoise, sharpening] = noise.luma > 0 ? measuredNoiseSettings(noise, exposure, shadows) : noiseSettings(stats.iso * noiseIsoScale);
+  // From the rounded exposure and Shadows the photo gets, so LookApplier's live recompute gives the same values.
+  const [denoise, colorDenoise, sharpening] = noise.luma > 0
+    ? measuredNoiseSettings(noise, round(exposure * 20) / 20, round(shadows))
+    : noiseSettings(stats.iso * noiseIsoScale);
   return {
     ...asShot,
     exposure: round(exposure * 20) / 20, // 0.05 EV steps, as the slider shows
