@@ -162,4 +162,24 @@ class LookApplierTest {
         assertEquals(100f, wMax, 1e-6f)
         assertEquals(50f, tMax, 1e-6f)
     }
+
+    @Test
+    fun lookApplierAdaptsDenoiseToBrightnessAndPresetExposureAndShadows() {
+        val noise = app.rawboy.auto.analysis.NoiseLevel(0.008f, 0.010f)
+        val base = DevelopParams(exposure = 0f, shadows = 0f)
+        val neutral = LookApplier.apply(base, Looks.NATURAL, 100f, Adjustments.NONE, hasFace = false, noise = noise, iso = 800f)
+        val brighter = LookApplier.apply(base, Looks.NATURAL, 100f, Adjustments(brightness = 50f), hasFace = false, noise = noise, iso = 800f)
+        val darker = LookApplier.apply(base, Looks.NATURAL, 100f, Adjustments(brightness = -50f), hasFace = false, noise = noise, iso = 800f)
+        assert(brighter.colorDenoise!! > neutral.colorDenoise!!)
+        assert(darker.colorDenoise!! < neutral.colorDenoise!!)
+        // Preset without Denoise group adapts to the preset's exposure & shadows.
+        val liftedShadows = Presets.capture("Shadow lift", DevelopParams(exposure = 0.5f, shadows = 80f), setOf(PresetGroup.LIGHT))
+        val pAuto = LookApplier.applyPreset(base, liftedShadows, Adjustments.NONE, noise = noise, iso = 800f)
+        assert(pAuto.colorDenoise!! > neutral.colorDenoise!!)
+        // Preset with explicit Denoise group keeps its own denoise values.
+        val fixedDenoise = Presets.capture("Fixed denoise", DevelopParams(exposure = 1f, denoise = 12f, colorDenoise = 34f), setOf(PresetGroup.LIGHT, PresetGroup.DENOISE))
+        val pFixed = LookApplier.applyPreset(base, fixedDenoise, Adjustments.NONE, noise = noise, iso = 800f)
+        assertEquals(12f, pFixed.denoise, 1e-4f)
+        assertEquals(34f, pFixed.colorDenoise!!, 1e-4f)
+    }
 }

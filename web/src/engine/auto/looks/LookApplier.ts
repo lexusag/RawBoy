@@ -1,3 +1,4 @@
+import { NO_NOISE, autoDenoise, type NoiseLevel } from '../analysis/AutoTone';
 import { Warmth } from '../analysis/Warmth';
 import type { DevelopParams } from '../../develop/DevelopParams';
 import { applyPreset, replacesLook, type Preset } from '../../develop/Presets';
@@ -85,18 +86,30 @@ function saturation(combined: number, adjust: number): number {
   return c + (-100 - c) * Math.min(1, -adjust / 100);
 }
 
+/** Recomputes base denoise for the final [exposure] and [shadows] when auto denoise is active ([noise] or [iso]). */
+function denoiseBase(p: DevelopParams, exposure: number, shadows: number, noise: NoiseLevel, iso: number): DevelopParams {
+  if (p.displaySource || (noise.luma <= 0 && iso <= 0)) return p;
+  const [denoise, colorDenoise] = autoDenoise(noise, iso, exposure, shadows);
+  return { ...p, denoise, colorDenoise };
+}
+
 /**
  * [strength] 0..100 scales the LUT and every adjustment of [look] (0 = the auto develop alone); [adjust] comes on
- * top, at full strength.
+ * top, at full strength. When [noise] or [iso] is supplied, the base denoise adapts to the final exposure and shadows
+ * before [adjust.denoise] is applied on top.
  */
-export function applyLook(base: DevelopParams, look: Look, strength: number, adjust: Adjustments, hasFace: boolean): DevelopParams {
+export function applyLook(
+  base: DevelopParams, look: Look, strength: number, adjust: Adjustments, hasFace: boolean,
+  noise: NoiseLevel = NO_NOISE, iso = 0,
+): DevelopParams {
   const k = strength / 100;
   const clamp = (v: number, min: number, max: number) => Math.min(max, Math.max(min, v));
   const add = (value: number, delta: number, min = -100, max = 100) => clamp(value + delta * k, min, max);
-  const [denoise, colorDenoise] = denoiseWith(base, adjust.denoise);
+  const exposure = clamp(base.exposure + look.exposure * k + (adjust.brightness / 100) * BRIGHTNESS_EV, -5, 5);
+  const [denoise, colorDenoise] = denoiseWith(denoiseBase(base, exposure, base.shadows, noise, iso), adjust.denoise);
   const developed: DevelopParams = {
     ...base,
-    exposure: clamp(base.exposure + look.exposure * k + (adjust.brightness / 100) * BRIGHTNESS_EV, -5, 5),
+    exposure,
     contrast: clamp(base.contrast + look.contrast * k + adjust.contrast, -100, 100),
     lumaContrast: clamp(base.lumaContrast + adjust.lumaContrast, -100, 100),
     saturation: saturation(base.saturation + look.saturation * k, adjust.saturation),
@@ -130,11 +143,15 @@ export function applyLook(base: DevelopParams, look: Look, strength: number, adj
  * A RawBoy preset in place of a look: [base] (the auto develop) with every field the preset holds, exactly as RawBoy
  * applies it (tone mapper, film, LUT, colour, detail, retouch, lens corrections, gradient masks...), then [adjust] on
  * top as with a look. Fields the preset leaves out keep the auto develop's values; there is no Strength.
- * Denoise, Color denoise and sharpening come from the auto develop, measured on this photo (its ISO and exposure),
- * unless the preset holds the Denoise & sharpening group; the Denoise adjustment works on top either way.
+ * Denoise, Color denoise and sharpening come from the auto develop, measured on this photo (its ISO, exposure and
+ * shadows), unless the preset holds the Denoise & sharpening group; the Denoise adjustment works on top either way.
  */
-export function applyPresetDevelop(base: DevelopParams, preset: Preset, adjust: Adjustments): DevelopParams {
-  return adjustDevelop(applyPreset(preset, base), adjust);
+export function applyPresetDevelop(
+  base: DevelopParams, preset: Preset, adjust: Adjustments,
+  noise: NoiseLevel = NO_NOISE, iso = 0,
+): DevelopParams {
+  const hasDenoise = preset.groups.includes('denoise');
+  return adjustDevelop(applyPreset(preset, base), adjust, hasDenoise ? NO_NOISE : noise, hasDenoise ? 0 : iso);
 }
 
 /**
@@ -142,8 +159,17 @@ export function applyPresetDevelop(base: DevelopParams, preset: Preset, adjust: 
  * the fields of the preset's groups, then [adjust]. Denoise and sharpening stay the auto develop's unless the preset
  * holds the Denoise & sharpening group.
  */
-export function applyPresetOnLook(base: DevelopParams, look: Look, strength: number, adjust: Adjustments, hasFace: boolean, preset: Preset): DevelopParams {
-  return adjustDevelop(applyPreset(preset, applyLook(base, look, strength, NO_ADJUSTMENTS, hasFace)), adjust);
+export function applyPresetOnLook(
+  base: DevelopParams, look: Look, strength: number, adjust: Adjustments, hasFace: boolean, preset: Preset,
+  noise: NoiseLevel = NO_NOISE, iso = 0,
+): DevelopParams {
+  const hasDenoise = preset.groups.includes('denoise');
+  return adjustDevelop(
+    applyPreset(preset, applyLook(base, look, strength, NO_ADJUSTMENTS, hasFace)),
+    adjust,
+    hasDenoise ? NO_NOISE : noise,
+    hasDenoise ? 0 : iso,
+  );
 }
 
 /**
@@ -155,12 +181,13 @@ export function applyEditsDevelop(edits: DevelopParams, adjust: Adjustments): De
 }
 
 /** [p] with [adjust] on top. */
-function adjustDevelop(p: DevelopParams, adjust: Adjustments): DevelopParams {
+function adjustDevelop(p: DevelopParams, adjust: Adjustments, noise: NoiseLevel = NO_NOISE, iso = 0): DevelopParams {
   const clamp = (v: number, min: number, max: number) => Math.min(max, Math.max(min, v));
-  const [denoise, colorDenoise] = denoiseWith(p, adjust.denoise);
+  const exposure = clamp(p.exposure + (adjust.brightness / 100) * BRIGHTNESS_EV, -5, 5);
+  const [denoise, colorDenoise] = denoiseWith(denoiseBase(p, exposure, p.shadows, noise, iso), adjust.denoise);
   const developed: DevelopParams = {
     ...p,
-    exposure: clamp(p.exposure + (adjust.brightness / 100) * BRIGHTNESS_EV, -5, 5),
+    exposure,
     contrast: clamp(p.contrast + adjust.contrast, -100, 100),
     lumaContrast: clamp(p.lumaContrast + adjust.lumaContrast, -100, 100),
     saturation: saturation(p.saturation, adjust.saturation),
@@ -190,11 +217,13 @@ export function developAuto(
   hasFace: boolean,
   preset: Preset | null,
   lensPreset: Preset | null,
+  noise: NoiseLevel = NO_NOISE,
+  iso = 0,
 ): DevelopParams {
   const whole = preset != null && replacesLook(preset);
-  const developed = !preset ? applyLook(base, look, strength, adjust, hasFace)
-    : whole ? applyPresetDevelop(base, preset, adjust)
-    : applyPresetOnLook(base, look, strength, adjust, hasFace, preset);
+  const developed = !preset ? applyLook(base, look, strength, adjust, hasFace, noise, iso)
+    : whole ? applyPresetDevelop(base, preset, adjust, noise, iso)
+    : applyPresetOnLook(base, look, strength, adjust, hasFace, preset, noise, iso);
   if (!lensPreset) return developed;
   const lens = applyPreset(lensPreset, base);
   const lookVignette = whole || preset?.groups.includes('lens') ? 0 : developed.vignetteAmount - base.vignetteAmount;

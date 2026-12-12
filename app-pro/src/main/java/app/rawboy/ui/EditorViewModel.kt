@@ -55,6 +55,7 @@ import app.rawboy.session.PhotoSession
 import app.rawboy.view.EditHistory
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
@@ -84,6 +85,8 @@ data class EditorState(
     val message: String? = null,
     val canUndo: Boolean = false,
     val canRedo: Boolean = false,
+    /** Exposure- and shadows-aware auto denoise is active (turns off when denoise is adjusted by hand). */
+    val autoDenoise: Boolean = false,
 ) {
     val hasImage get() = fileName != null && !loading
     val busy get() = loading || exporting || autoRunning
@@ -205,6 +208,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 val opened = session.open(uri) { defaults -> carryOverEdits(_state.value, defaults) }
                 sourceUri = uri
                 history.clear()
+                autoDenoiseJob?.cancel()
                 _state.update {
                     it.copy(
                         loading = false,
@@ -214,6 +218,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                         defaults = opened.defaults,
                         canUndo = false,
                         canRedo = false,
+                        autoDenoise = false,
                     )
                 }
                 // The Film tone mapper, carried over from the previous photo.
@@ -355,13 +360,32 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         return if (wbEdited) p else p.copy(temperature = newDefaults.temperature, tint = newDefaults.tint)
     }
 
+    private var autoDenoiseJob: Job? = null
+    private var applyingAutoDenoise = false
+
     /** A slider or drag: quick changes in a row are one undo step. */
     fun update(params: DevelopParams) = commit(params, force = false)
 
     /** Applies [params] as an edit; [force] makes it its own undo step (a button, not a drag). */
     private fun commit(params: DevelopParams, force: Boolean) {
-        history.record(_state.value.params, force)
-        show(params)
+        val stateNow = _state.value
+        val before = stateNow.params
+        var next = params
+        if (stateNow.autoDenoise && !applyingAutoDenoise) {
+            if (!sameNoise(params, before)) {
+                autoDenoiseJob?.cancel()
+                _state.update { it.copy(autoDenoise = false) }
+            } else if (params.exposure != before.exposure || params.shadows != before.shadows) {
+                if (force) {
+                    autoDenoiseJob?.cancel()
+                    next = withAutoDenoise(params)
+                } else {
+                    scheduleAutoDenoise()
+                }
+            }
+        }
+        history.record(before, force)
+        show(next)
     }
 
     /** Shows [params], loading a LUT or film stock that changed. */
@@ -373,17 +397,106 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         if (params.film != before.film) loadSelectedFilm(params.film)
     }
 
+    /** [params] with luma denoise, colour denoise and sharpening for its exposure and shadows (cached noise or ISO). */
+    private fun withAutoDenoise(params: DevelopParams): DevelopParams {
+        val noise = session.cachedNoise ?: app.rawboy.auto.analysis.NoiseLevel.NONE
+        val (luma, color, sharpening) =
+            AutoTone.autoNoiseSettings(noise, session.iso, params.exposure, params.shadows, _state.value.defaults.displaySource)
+        return params.copy(denoise = luma, colorDenoise = color, sharpening = sharpening)
+    }
+
+    /** Whether [a] and [b] have the same denoise, colour denoise and sharpening (what the Auto denoise toggle keeps). */
+    private fun sameNoise(a: DevelopParams, b: DevelopParams) =
+        a.denoise == b.denoise && a.colorDenoise == b.colorDenoise && a.sharpening == b.sharpening
+
+    /** After Undo or Redo: the toggle stays on only where the restored edit still has the auto values. */
+    private fun keepAutoDenoise(p: DevelopParams) = _state.value.autoDenoise && sameNoise(withAutoDenoise(p), p)
+
+    /** Debounces live auto-denoise updates while dragging Exposure or Shadows so WaveletDenoise doesn't thrash. */
+    private fun scheduleAutoDenoise() {
+        autoDenoiseJob?.cancel()
+        autoDenoiseJob = viewModelScope.launch {
+            delay(120)
+            flushAutoDenoise()
+        }
+    }
+
+    /** Applies any pending exposure/shadows auto-denoise update immediately (e.g. after drag settles or before export). */
+    private fun flushAutoDenoise() {
+        autoDenoiseJob?.cancel()
+        autoDenoiseJob = null
+        val s = _state.value
+        if (!s.autoDenoise || !s.hasImage || s.defaults.displaySource) return
+        val next = withAutoDenoise(s.params)
+        if (!sameNoise(next, s.params)) {
+            applyingAutoDenoise = true
+            try {
+                show(next)
+            } finally {
+                applyingAutoDenoise = false
+            }
+        }
+    }
+
+    /** Toggles live exposure- and shadows-aware auto denoise (little button beside the denoise slider). */
+    fun toggleAutoDenoise() {
+        val s = _state.value
+        if (!s.hasImage || s.busy || s.defaults.displaySource) return
+        if (s.autoDenoise) {
+            autoDenoiseJob?.cancel()
+            _state.update { it.copy(autoDenoise = false) }
+            return
+        }
+        _state.update { it.copy(autoDenoise = true) }
+        val cached = session.cachedNoise
+        if (cached != null) {
+            applyingAutoDenoise = true
+            try {
+                commit(withAutoDenoise(s.params), force = true)
+            } finally {
+                applyingAutoDenoise = false
+            }
+            return
+        }
+        val openedFile = s.fileName
+        viewModelScope.launch {
+            withContext(Dispatchers.Default) { session.measureNoise() }
+            val now = _state.value
+            if (!now.autoDenoise || now.fileName != openedFile || now.defaults.displaySource) return@launch
+            applyingAutoDenoise = true
+            try {
+                commit(withAutoDenoise(now.params), force = true)
+            } finally {
+                applyingAutoDenoise = false
+            }
+        }
+    }
+
     fun undo() {
         if (_state.value.busy) return
-        history.undo(_state.value.params)?.let(::show)
+        autoDenoiseJob?.cancel()
+        history.undo(_state.value.params)?.let {
+            val keep = keepAutoDenoise(it)
+            _state.update { s -> s.copy(autoDenoise = keep) }
+            show(it)
+        }
     }
 
     fun redo() {
         if (_state.value.busy) return
-        history.redo(_state.value.params)?.let(::show)
+        autoDenoiseJob?.cancel()
+        history.redo(_state.value.params)?.let {
+            val keep = keepAutoDenoise(it)
+            _state.update { s -> s.copy(autoDenoise = keep) }
+            show(it)
+        }
     }
 
-    fun reset() = commit(_state.value.defaults.copy(lut = null, film = null), force = true)
+    fun reset() {
+        autoDenoiseJob?.cancel()
+        _state.update { it.copy(autoDenoise = false) }
+        commit(_state.value.defaults.copy(lut = null, film = null), force = true)
+    }
 
     /** The stock last chosen for the Film tone mapper, so switching back to Film brings it back. */
     private var lastFilm = "portra400"
@@ -428,8 +541,14 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 val auto = withContext(Dispatchers.Default) {
                     AutoAnalysis.autoBase(base, skin, session.iso, defaults, session.cameraMetered, session.measureNoise())
                 }
-                _state.update { it.copy(autoRunning = false) }
-                commit(AutoTone.applyTo(_state.value.params, auto), force = true)
+                autoDenoiseJob?.cancel()
+                applyingAutoDenoise = true
+                try {
+                    _state.update { it.copy(autoRunning = false, autoDenoise = !defaults.displaySource) }
+                    commit(AutoTone.applyTo(_state.value.params, auto), force = true)
+                } finally {
+                    applyingAutoDenoise = false
+                }
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
                 _state.update { it.copy(autoRunning = false, message = "Auto failed: ${e.message ?: e.javaClass.simpleName}") }
@@ -733,6 +852,10 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     /** Applies [preset]'s groups to the current photo; a LUT goes through [selectLut] (load, error message). */
     fun applyPreset(preset: Preset) {
+        if (PresetGroup.DENOISE in preset.groups) {
+            autoDenoiseJob?.cancel()
+            _state.update { it.copy(autoDenoise = false) }
+        }
         commit(Presets.apply(preset, _state.value.params), force = true)
         _state.update { it.copy(message = "Applied ${preset.name}") }
     }
@@ -841,6 +964,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     fun export(settings: ExportSettings) {
         if (!session.hasImage) return
+        flushAutoDenoise()
         val current = _state.value
         if (current.busy) return
         _exportSettings.value = settings

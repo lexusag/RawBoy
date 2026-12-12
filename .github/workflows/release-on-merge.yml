@@ -3,12 +3,13 @@ name: Release on merge
 # Starts "Create release" when a pull request is merged with a release label: release:patch, release:minor or
 # release:major (the highest one wins). Add release:prerelease as well to mark the release as a pre-release.
 # Without a release label nothing happens. The label is read when the PR merges, so it can be added right up to then.
-# This workflow checks out no code (pull_request_target only to get a token that may dispatch workflows) and only
-# reads the PR's labels, so a fork's PR can't run anything here; only people who can label a PR can start a release.
+# This workflow checks out no code and only reads the PR's labels. It uses pull_request (not pull_request_target, which
+# failed to start every time): a PR from a fork gets a read-only token there, so it can't dispatch anything, which is
+# what we want; only people who can label a PR in this repository can start a release.
 run-name: Release on merge (#${{ github.event.pull_request.number }})
 
 on:
-  pull_request_target:
+  pull_request:
     types: [closed]
 
 permissions:

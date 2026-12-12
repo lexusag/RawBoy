@@ -63,6 +63,9 @@ interface Props {
   onResetWb: () => void;
   /** Lens tab: saves its settings as the lens preset for this lens. */
   onSaveLensPreset: (name: string) => void;
+  /** Exposure- and shadows-aware auto denoise is active. */
+  autoDenoise?: boolean;
+  onToggleAutoDenoise?: () => void;
   /** Visual check aid active from Portrait Retouch (0 = off, -1 = skin mask, -2 = tone, -3 = colour). */
   portraitCheckView?: number;
   onPortraitCheckView?: (code: number) => void;
@@ -76,6 +79,7 @@ export function ControlsPanel({
   params, defaults, onChange, lutLoading, onSelectLut, filmLoading, onToneMapper, onFilm, onSelectFilm, onStepFilm,
   lens, lensfun, skin, blemish, retouch, depthMap = null, depthSource = 'none', pickingDepth = false, onPickDepth,
   pickingWhite, onPickWhite, autoWb, onAutoWb, onResetWb, onSaveLensPreset,
+  autoDenoise = false, onToggleAutoDenoise,
   portraitCheckView = 0, onPortraitCheckView, chosenTab, onTab: setTab,
 }: Props) {
   // Film replaces the tone mapper and the user LUT (kept, but not rendered), so the LUTs tab hides while Film is on.
@@ -301,16 +305,30 @@ export function ControlsPanel({
         {tab === 'Detail' && (
           <>
             {/* Colour denoise follows luma until set (edits and presets from before the split); moving luma pins it. */}
-            <ParamSlider
-              key="denoise"
-              label="Luma denoise"
-              value={params.denoise}
-              min={0}
-              max={100}
-              defaultValue={defaults.denoise}
-              format={formatPlain}
-              onChange={(v) => onChange({ ...params, denoise: v, colorDenoise: effectiveColorDenoise(params) })}
-            />
+            <div className="slider-with-action">
+              <ParamSlider
+                key="denoise"
+                label="Luma denoise"
+                value={params.denoise}
+                min={0}
+                max={100}
+                defaultValue={defaults.denoise}
+                format={formatPlain}
+                onChange={(v) => onChange({ ...params, denoise: v, colorDenoise: effectiveColorDenoise(params) })}
+              />
+              {onToggleAutoDenoise && (
+                <button
+                  type="button"
+                  className={`slider-action${autoDenoise ? ' active' : ''}`}
+                  aria-pressed={autoDenoise}
+                  disabled={defaults.displaySource}
+                  title={defaults.displaySource ? 'Auto denoise is for RAW files' : 'Auto denoise (follows Exposure and Shadows)'}
+                  onClick={onToggleAutoDenoise}
+                >
+                  Auto
+                </button>
+              )}
+            </div>
             <ParamSlider
               key="colorDenoise"
               label="Color denoise"

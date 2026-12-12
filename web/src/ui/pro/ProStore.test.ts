@@ -172,3 +172,46 @@ describe('ProStore.copyEdits / pasteEdits', () => {
     expect(store.state.message).toMatch(/Nothing copied/);
   });
 });
+
+describe('ProStore auto denoise toggle', () => {
+  it('keeps denoise and sharpening on Exposure (debounced), keeps through Undo, and turns off on a hand-set value', async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('window', { setTimeout: (f: () => void, ms: number) => setTimeout(f, ms) });
+    try {
+      const { autoNoiseSettings } = await import('../../engine/auto/analysis/AutoTone');
+      const { store } = setupStore();
+      await store.open(new File([], 'night.dng'));
+      const noise = { luma: 0.008, chroma: 0.01 };
+      (store.session as unknown as { measuredNoise: typeof noise }).measuredNoise = noise;
+      const noiseOf = (p: DevelopParams) => [p.denoise, p.colorDenoise, p.sharpening];
+
+      await store.toggleAutoDenoise();
+      expect(store.state.autoDenoise).toBe(true);
+      expect(noiseOf(store.state.params)).toEqual(autoNoiseSettings(noise, 0, 0, 0));
+
+      // A drag: the denoise follows once it rests, not on every step.
+      store.update({ ...store.state.params, exposure: 1.5 });
+      expect(noiseOf(store.state.params)).toEqual(autoNoiseSettings(noise, 0, 0, 0));
+      vi.advanceTimersByTime(120);
+      expect(noiseOf(store.state.params)).toEqual(autoNoiseSettings(noise, 0, 1.5, 0));
+      expect(store.state.params.colorDenoise!).toBeGreaterThan(autoNoiseSettings(noise, 0, 0, 0)[1]!);
+
+      // Undo brings back an edit that had the auto values: the toggle stays on.
+      store.undo();
+      expect(store.state.params.exposure).toBe(0);
+      expect(store.state.autoDenoise).toBe(true);
+      expect(noiseOf(store.state.params)).toEqual(autoNoiseSettings(noise, 0, 0, 0));
+
+      // Sharpening set by hand turns it off, and Exposure no longer moves the denoise.
+      store.update({ ...store.state.params, sharpening: 40 });
+      expect(store.state.autoDenoise).toBe(false);
+      const before = store.state.params.denoise;
+      store.update({ ...store.state.params, exposure: 2 });
+      vi.advanceTimersByTime(200);
+      expect(store.state.params.denoise).toBe(before);
+      expect(store.state.params.sharpening).toBe(40);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

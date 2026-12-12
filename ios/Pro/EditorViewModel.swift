@@ -18,6 +18,8 @@ struct EditorState: Equatable {
     var defaults = DevelopParams()
     var canUndo = false
     var canRedo = false
+    /** Exposure- and shadows-aware auto denoise is active (turns off when denoise is adjusted by hand). */
+    var autoDenoise = false
 
     var hasImage: Bool { fileName != nil && !loading }
     var busy: Bool { loading || exporting || autoRunning }
@@ -201,8 +203,10 @@ final class EditorViewModel: ObservableObject {
                 state.params = opened.params
                 state.defaults = opened.defaults
                 history.clear()
+                autoDenoiseTask?.cancel()
                 state.canUndo = false
                 state.canRedo = false
+                state.autoDenoise = false
                 // A LUT from a sidecar (another Mac, a deleted file) that won't load is cleared, not kept for every export.
                 loadSelectedLut(opened.params.lut)
                 // The Film tone mapper, carried over from the previous photo.
@@ -359,10 +363,36 @@ final class EditorViewModel: ObservableObject {
 
     func update(_ change: (inout DevelopParams) -> Void) { edit(force: false, change) }
 
+    /** Exposure hotkeys: [ev] EV brighter (negative: darker), or nil for the photo's own exposure. Quick presses are one undo step. */
+    func nudgeExposure(byEV ev: Float?) {
+        guard state.hasImage else { return }
+        update {
+            if let ev { $0.exposure = min(5, max(-5, (($0.exposure + ev) * 100).rounded() / 100)) } else { $0.exposure = state.defaults.exposure }
+        }
+    }
+
+    private var autoDenoiseTask: Task<Void, Never>?
+    private var applyingAutoDenoise = false
+
     /** Applies [params] as an edit; [force] makes it its own undo step (a button, not a drag). */
     private func commit(_ params: DevelopParams, force: Bool) {
-        history.record(state.params, force: force)
-        show(params)
+        let before = state.params
+        var next = params
+        if state.autoDenoise && !applyingAutoDenoise {
+            if !Self.sameNoise(params, before) {
+                autoDenoiseTask?.cancel()
+                state.autoDenoise = false
+            } else if params.exposure != before.exposure || params.shadows != before.shadows {
+                if force {
+                    autoDenoiseTask?.cancel()
+                    next = withAutoDenoise(params)
+                } else {
+                    scheduleAutoDenoise()
+                }
+            }
+        }
+        history.record(before, force: force)
+        show(next)
     }
 
     private func edit(force: Bool, _ change: (inout DevelopParams) -> Void) {
@@ -384,17 +414,91 @@ final class EditorViewModel: ObservableObject {
         scheduleHistogram()
     }
 
+    /** [params] with luma denoise, colour denoise and sharpening for its exposure and shadows (cached noise or ISO). */
+    private func withAutoDenoise(_ params: DevelopParams) -> DevelopParams {
+        var p = params
+        let noise = session.cachedNoise ?? .none
+        (p.denoise, p.colorDenoise, p.sharpening) = AutoTone.autoNoiseSettings(
+            noise, iso: session.iso, exposure: params.exposure, shadows: params.shadows,
+            displaySource: state.defaults.displaySource)
+        return p
+    }
+
+    /** Whether [a] and [b] have the same denoise, colour denoise and sharpening (what the Auto denoise toggle keeps). */
+    private static func sameNoise(_ a: DevelopParams, _ b: DevelopParams) -> Bool {
+        a.denoise == b.denoise && a.colorDenoise == b.colorDenoise && a.sharpening == b.sharpening
+    }
+
+    /** After Undo or Redo: the toggle stays on only where the restored edit still has the auto values. */
+    private func keepAutoDenoise(_ p: DevelopParams) -> Bool {
+        state.autoDenoise && Self.sameNoise(withAutoDenoise(p), p)
+    }
+
+    /** Debounces live auto-denoise updates while dragging Exposure or Shadows so WaveletDenoise doesn't thrash. */
+    private func scheduleAutoDenoise() {
+        autoDenoiseTask?.cancel()
+        autoDenoiseTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 120_000_000)
+            guard !Task.isCancelled else { return }
+            self?.flushAutoDenoise()
+        }
+    }
+
+    /** Applies any pending exposure/shadows auto-denoise update immediately (e.g. after drag settles or before export). */
+    private func flushAutoDenoise() {
+        autoDenoiseTask?.cancel()
+        autoDenoiseTask = nil
+        guard state.autoDenoise, state.hasImage, !state.defaults.displaySource else { return }
+        let next = withAutoDenoise(state.params)
+        if !Self.sameNoise(next, state.params) {
+            applyingAutoDenoise = true
+            defer { applyingAutoDenoise = false }
+            show(next)
+        }
+    }
+
+    /** Toggles live exposure- and shadows-aware auto denoise (little button beside the denoise slider). */
+    func toggleAutoDenoise() {
+        guard state.hasImage, !state.busy, !state.defaults.displaySource else { return }
+        if state.autoDenoise {
+            autoDenoiseTask?.cancel()
+            state.autoDenoise = false
+            return
+        }
+        state.autoDenoise = true
+        if session.cachedNoise != nil {
+            applyingAutoDenoise = true
+            defer { applyingAutoDenoise = false }
+            commit(withAutoDenoise(state.params), force: true)
+            return
+        }
+        let openedFile = state.fileName
+        Task {
+            _ = await session.measureNoise()
+            guard state.autoDenoise, state.fileName == openedFile, !state.defaults.displaySource else { return }
+            applyingAutoDenoise = true
+            defer { applyingAutoDenoise = false }
+            commit(withAutoDenoise(state.params), force: true)
+        }
+    }
+
     func undo() {
+        autoDenoiseTask?.cancel()
         guard !state.busy, let p = history.undo(state.params) else { return }
+        state.autoDenoise = keepAutoDenoise(p)
         show(p)
     }
 
     func redo() {
+        autoDenoiseTask?.cancel()
         guard !state.busy, let p = history.redo(state.params) else { return }
+        state.autoDenoise = keepAutoDenoise(p)
         show(p)
     }
 
     func reset() {
+        autoDenoiseTask?.cancel()
+        state.autoDenoise = false
         var p = state.defaults
         p.lut = nil
         p.film = nil
@@ -458,15 +562,19 @@ final class EditorViewModel: ObservableObject {
         state.autoRunning = true
         Task {
             let skin = await session.skinMask()
+            let noise = await session.measureNoise()
             let defaults = state.defaults
             let iso = session.iso
             let metered = session.cameraMetered
-            let image = session.rawImage
             let auto = await Task.detached(priority: .userInitiated) {
                 AutoAnalysis.autoBase(base, skin: skin, iso: iso, defaults: defaults, cameraMetered: metered,
-                                      noise: image?.measureNoise() ?? .none)
+                                      noise: noise)
             }.value
+            autoDenoiseTask?.cancel()
+            applyingAutoDenoise = true
+            defer { applyingAutoDenoise = false }
             state.autoRunning = false
+            state.autoDenoise = !defaults.displaySource
             commit(AutoTone.applyTo(state.params, auto), force: true)
         }
     }
@@ -781,6 +889,10 @@ final class EditorViewModel: ObservableObject {
 
     /** Applies [preset]'s groups to the current photo; a LUT goes through selectLut (load, error message). */
     func applyPreset(_ preset: Preset) {
+        if preset.groups.contains(.denoise) {
+            autoDenoiseTask?.cancel()
+            state.autoDenoise = false
+        }
         commit(Presets.apply(preset, state.params), force: true)
         message = "Applied \(preset.name)"
     }
@@ -848,6 +960,7 @@ final class EditorViewModel: ObservableObject {
     /** [directory] (RawBoy Desktop): where the file goes; nil (iOS): developed into Photos › RawBoy. */
     func export(_ settings: ExportSettings, to directory: URL? = nil) {
         guard session.hasImage, !state.busy else { return }
+        flushAutoDenoise()
         let current = state
         exportSettings = settings
         ExportSettingsStore.save(settings)

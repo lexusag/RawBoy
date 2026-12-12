@@ -33,6 +33,9 @@ struct ControlsPanel: View {
     var onResetWb: () -> Void = {}
     /** Lens tab: saves its settings as the lens preset of that name; with true, also sends it to RawBoy Auto. */
     var onSaveLensPreset: (_ name: String, _ sendToAuto: Bool) -> Void = { _, _ in }
+    /** Exposure- and shadows-aware auto denoise is active. */
+    var autoDenoise = false
+    var onToggleAutoDenoise: () -> Void = {}
     /** Lens tab: lens corrections from the Lensfun database (nil = not offered). */
     var lensfun: LensfunStore? = nil
     /** The photo's depth map from RawBoy Camera (Portrait blur); the sliders are offered only when there is one. */
@@ -251,8 +254,17 @@ struct ControlsPanel: View {
     /** Denoise, sharpening and the two contrasts (the Mac's Detail section). */
     @ViewBuilder private var sharpness: some View {
         // Colour denoise follows luma until set (edits and presets from before the split); moving luma pins it.
-        ParamSlider(label: "Luma denoise", value: params.denoise, range: 0...100, defaultValue: defaults.denoise,
-                    format: formatPlain) { v in set { $0.colorDenoise = $0.effectiveColorDenoise; $0.denoise = v } }
+        HStack(spacing: 6) {
+            ParamSlider(label: "Luma denoise", value: params.denoise, range: 0...100, defaultValue: defaults.denoise,
+                        format: formatPlain) { v in set { $0.colorDenoise = $0.effectiveColorDenoise; $0.denoise = v } }
+            Button("Auto", action: onToggleAutoDenoise)
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+                .tint(autoDenoise ? .accentColor : .secondary)
+                .disabled(defaults.displaySource)
+                .help(defaults.displaySource ? "Auto denoise is for RAW files" : "Auto denoise (follows Exposure and Shadows)")
+                .accessibilityValue(autoDenoise ? "On" : "Off")
+        }
         ParamSlider(label: "Colour denoise", value: params.effectiveColorDenoise, range: 0...100,
                     defaultValue: defaults.effectiveColorDenoise, format: formatPlain) { v in set { $0.colorDenoise = v } }
         slider("Sharpening", \.sharpening, 0...100, format: formatPlain)

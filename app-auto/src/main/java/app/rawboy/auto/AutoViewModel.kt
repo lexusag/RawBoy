@@ -128,7 +128,7 @@ data class AutoPhoto(
     val params: DevelopParams?
         get() = analysis?.let { a ->
             val p = edits?.let { LookApplier.applyEdits(it, adjust) }
-                ?: LookApplier.develop(a.autoBase, activeLook, strength, adjust, a.stats.hasFace, preset, lensPreset)
+                ?: LookApplier.develop(a.autoBase, activeLook, strength, adjust, a.stats.hasFace, preset, lensPreset, a.noise, a.stats.iso)
             if (filmLeaks.isNotEmpty()) p.copy(filmLeaks = filmLeaks) else p
         }
 
@@ -138,11 +138,14 @@ data class AutoPhoto(
     }
 }
 
-/** The photo with the auto develop's denoise, colour denoise and sharpening in its RawBoy edits (itself without either). */
+/** The photo with the auto develop's exposure- and shadows-aware denoise and sharpening in its RawBoy edits (itself without either). */
 private fun AutoPhoto.withAutoNoise(): AutoPhoto {
     val e = edits ?: return this
-    val auto = analysis?.autoBase ?: return this
-    val noise = e.copy(denoise = auto.denoise, colorDenoise = auto.colorDenoise, sharpening = auto.sharpening)
+    val a = analysis ?: return this
+    // Nothing to work from (no measurement, no ISO): the auto develop's values, as LookApplier keeps them (web's editsNoiseOf).
+    val (luma, color) = if (!a.noise.measured && a.stats.iso <= 0f) a.autoBase.denoise to a.autoBase.colorDenoise
+        else app.rawboy.auto.analysis.AutoTone.autoDenoise(a.noise, a.stats.iso, e.exposure, e.shadows, a.defaults.displaySource)
+    val noise = e.copy(denoise = luma, colorDenoise = color, sharpening = a.autoBase.sharpening)
     return if (noise == e) this else copy(edits = noise)
 }
 
@@ -911,7 +914,7 @@ class AutoViewModel(application: Application) : AndroidViewModel(application) {
         val key = id to thumbKey(look)
         lookThumbs[key]?.let { if (it.adjust == p.adjust && it.lensPreset == p.lensPreset) return it.bitmap }
         val a = p.analysis ?: return null
-        val params = LookApplier.develop(a.autoBase, look, LookApplier.DEFAULT_STRENGTH, p.adjust, a.stats.hasFace, null, p.lensPreset)
+        val params = LookApplier.develop(a.autoBase, look, LookApplier.DEFAULT_STRENGTH, p.adjust, a.stats.hasFace, null, p.lensPreset, a.noise, a.stats.iso)
         val bitmap = runCatching { render(p, params, LOOK_THUMBNAIL) }.getOrNull() ?: return null
         lookThumbs[key] = LookThumb(p.adjust, p.lensPreset, bitmap)
         return bitmap
