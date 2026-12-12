@@ -92,7 +92,7 @@ struct CameraScreen: View {
                         .frame(width: 52)
                         .padding(.vertical, 8)
                     } else {
-                        topBar(narrow: narrow)
+                        topBar(narrow: narrow, width: geo.size.width)
                     }
                 }
                 viewfinder(turns: turns, landscape: landscape, narrow: narrow)
@@ -156,7 +156,7 @@ struct CameraScreen: View {
     }
 
     /** Flash at the left, RAW and Settings at the right; the status, else the info readout, at the screen's centre. */
-    private func topBar(narrow: Bool) -> some View {
+    private func topBar(narrow: Bool, width: CGFloat) -> some View {
         ZStack {
             HStack(spacing: 0) {
                 flashButton
@@ -169,8 +169,11 @@ struct CameraScreen: View {
                 let info = infoState(landscape: false, narrow: narrow)
                 if info.shows { readout(info, narrow: narrow, column: false) } else { statusLabel() }
             }
-            // The wider side's two buttons on both sides, so the text stays centred and clear of them.
-            .padding(.horizontal, 2 * cameraHitSize)
+            // The wider side's two buttons on both sides, so the text stays centred and clear of them. Held values add
+            // the ✕, which needs the room beside the flash button on all but the widest phones.
+            .padding(.leading, width < Self.centredHeldWidth && infoState(landscape: false, narrow: narrow).held
+                ? cameraHitSize : 2 * cameraHitSize)
+            .padding(.trailing, 2 * cameraHitSize)
         }
         // The buttons' 44 pt boxes already stand clear of the edges.
         .padding(.horizontal, 8)
@@ -473,6 +476,8 @@ struct CameraScreen: View {
     /** Screens under these widths, upright or sideways (iPhone SE), get the narrow histogram and the smaller readout. */
     private static let narrowWidth: CGFloat = 390
     private static let narrowLandscapeWidth: CGFloat = 700
+    /** From this width the readout with its ✕ fits centred between two buttons' width on each side. */
+    private static let centredHeldWidth: CGFloat = 430
 
     /** The manual panel is on screen: opened, and the stock tray isn't over its place. */
     private var panelShown: Bool { panelOpen && !stockTrayOpen }
