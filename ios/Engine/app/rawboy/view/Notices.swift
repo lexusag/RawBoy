@@ -5,14 +5,17 @@ import UIKit
 
 /**
  How much a message matters, which sets how it looks and how long it stays (the apps' one rule for messages):
- - `info`: neutral, goes by itself after [Notice.infoSeconds] ("Saved", "Copied", "Recovered a video").
- - `warning`: yellow, stays while the state it is about lasts (its owner clears it by `key`) or until tapped away;
-   carries the icon of that state's indicator when the screen has one (the thermometer by the shutter).
- - `critical`: red, with a haptic, stays until dismissed (✕) and has a button when there is something to do (Retry):
-   the camera stopping from heat, a recording stopped, a photo not saved, an export failed.
+ - `info`: no bar, no icon; goes by itself after [Notice.infoSeconds] or a tap ("Saved", "Copied").
+ - `warning`: an orange bar; stays while the state it is about lasts (its owner clears it by `key`) or until tapped
+   away; carries the icon of that state (the thermometer, as on the shutter's badge).
+ - `critical`: a red bar and a haptic; stays until ✕, or its button when there is something to do (Retry): the
+   camera stopping from heat, a recording stopped, a photo not saved, an export failed.
+ Higher levels show first: critical, then warning, then info.
  */
-public enum NoticeLevel: Equatable {
+public enum NoticeLevel: Int, Comparable {
     case info, warning, critical
+
+    public static func < (a: NoticeLevel, b: NoticeLevel) -> Bool { a.rawValue < b.rawValue }
 }
 
 /** A button on a notice: what to do about it (Retry). */
@@ -27,28 +30,31 @@ public struct NoticeAction {
 }
 
 /**
- One message in a screen's notice stack (`NoticeStack`). Shown at the top, under the top bar (in RawBoy Camera at the
- top of the viewfinder), never over the controls. `key` names the state a warning is about, so a newer notice about it
- replaces the older one and the owner can clear it when the state ends.
+ One message in a screen's notices (`NoticeStack`). Shown at the top, under the top bar (in RawBoy Camera at the top of
+ the viewfinder, under the lock pills), never over the controls. `key` names the state a warning is about, so a newer
+ notice about it replaces the older one and the owner can clear it when the state ends. `icon`: an SF Symbol.
  */
 public struct Notice: Identifiable, Equatable {
     public let id = UUID()
     public let text: String
     public let level: NoticeLevel
-    public let icon: ToastIcon?
+    public let icon: String?
     public let key: String?
     public let action: NoticeAction?
 
-    /** Seconds an info notice stays. */
+    /** Seconds an info notice stays once shown. */
     public static let infoSeconds: Double = 2.5
-    /** Notices shown at once; the oldest info goes first, then the oldest of the rest. */
-    public static let maxShown = 3
+    /** Cards shown at once; the rest wait their turn. */
+    public static let maxShown = 2
+    /** Notices kept, shown or waiting; past it the oldest of the lowest level goes. */
+    public static let maxKept = 6
 
-    public init(_ text: String, level: NoticeLevel = .info, icon: ToastIcon? = nil, key: String? = nil,
+    public init(_ text: String, level: NoticeLevel = .info, icon: String? = nil, key: String? = nil,
                 action: NoticeAction? = nil) {
         self.text = text
         self.level = level
-        self.icon = icon
+        // A critical notice always has a symbol: its own state's, else a warning triangle.
+        self.icon = level == .info ? nil : icon ?? (level == .critical ? "exclamationmark.triangle.fill" : nil)
         self.key = key
         self.action = action
     }
@@ -57,19 +63,34 @@ public struct Notice: Identifiable, Equatable {
 }
 
 public extension Array where Element == Notice {
-    /** Adds `notice` (newest last), replacing one with the same key, and keeps at most `Notice.maxShown`. */
+    /**
+     Adds `notice` (newest last). A new info replaces the info before it; one with a key replaces the notice with that
+     key. At most `Notice.maxKept` stay: the oldest of the lowest level goes first.
+     */
     mutating func post(_ notice: Notice) {
+        if notice.level == .info { removeAll { $0.level == .info } }
         if let key = notice.key { removeAll { $0.key == key } }
         append(notice)
-        while count > Notice.maxShown {
-            if let i = firstIndex(where: { $0.level == .info }) { remove(at: i) } else { removeFirst() }
+        while count > Notice.maxKept {
+            let lowest = map(\.level).min()!
+            remove(at: firstIndex { $0.level == lowest }!)
         }
     }
 
     /** Takes away the notice about `key` (its state ended). */
     mutating func clear(key: String) { removeAll { $0.key == key } }
 
-    /** The newest notice's text; setting a text posts it as info, setting nil takes away the info notices. */
+    /**
+     The cards on screen: critical first, then warning, then info, the older first within a level; at most
+     `Notice.maxShown`. A higher level pushes a lower one out of view (it waits, and shows when room comes back).
+     */
+    var shown: [Notice] {
+        Array(enumerated().sorted { a, b in
+            a.element.level != b.element.level ? a.element.level > b.element.level : a.offset < b.offset
+        }.map(\.element).prefix(Notice.maxShown))
+    }
+
+    /** The newest notice's text; setting a text posts it as info, setting nil takes away the info notice. */
     var message: String? {
         get { last?.text }
         set {
@@ -78,33 +99,25 @@ public extension Array where Element == Notice {
     }
 }
 
-/**
- The icon of a state the screen shows elsewhere (the thermometer by the shutter, Retry's arrow), repeated in the
- notice about that state so the two read as one: an SF Symbol on a filled circle of `color`.
- */
-public struct ToastIcon: Equatable {
-    public let symbol: String
-    public let color: Color
-
-    public init(symbol: String, color: Color) {
-        self.symbol = symbol
-        self.color = color
-    }
-}
-
-/** A screen's notices, newest at the bottom; empty while there are none. */
+/** A screen's notices as cards, at most `Notice.maxShown`, `maxWidth` wide at most and centred. */
 public struct NoticeStack: View {
     @Binding var notices: [Notice]
+    let maxWidth: CGFloat
 
-    public init(notices: Binding<[Notice]>) { _notices = notices }
+    public init(notices: Binding<[Notice]>, maxWidth: CGFloat) {
+        _notices = notices
+        self.maxWidth = maxWidth
+    }
 
     public var body: some View {
         VStack(spacing: 6) {
-            ForEach(notices) { notice in
-                NoticeBubble(notice: notice, dismiss: { dismiss(notice) })
+            ForEach(notices.shown) { notice in
+                NoticeCard(notice: notice, dismiss: { dismiss(notice) })
+                    .frame(maxWidth: maxWidth)
                     .transition(.opacity)
             }
         }
+        .frame(maxWidth: .infinity)
     }
 
     private func dismiss(_ notice: Notice) {
@@ -112,70 +125,74 @@ public struct NoticeStack: View {
     }
 }
 
-/** One notice: text, the indicator's icon if any, its button if any, and ✕ unless it goes by itself. */
-struct NoticeBubble: View {
+/**
+ One notice as a card: an opaque dark card hugging its content, a bar in the level's colour (none for info), the state's
+ icon, up to two lines of text, and for a critical notice its button (Retry) or ✕.
+ */
+struct NoticeCard: View {
     let notice: Notice
     let dismiss: () -> Void
 
-    static let warningColor = Color(red: 1, green: 0.84, blue: 0.31)
-    static let criticalColor = Color(red: 0.85, green: 0.2, blue: 0.18)
-
-    private var background: Color {
-        switch notice.level {
-        case .info: return Color(white: 0.2)
-        case .warning: return Self.warningColor
-        case .critical: return Self.criticalColor
-        }
-    }
-
-    private var foreground: Color { notice.level == .warning ? .black : .white }
+    static let cardColor = Color(red: 0x1C / 255, green: 0x1C / 255, blue: 0x1C / 255)
+    static let warningColor = Color(red: 1, green: 0x95 / 255, blue: 0)
+    static let criticalColor = Color(red: 0xE5 / 255, green: 0x39 / 255, blue: 0x35 / 255)
 
     var body: some View {
         HStack(spacing: 10) {
+            if notice.level != .info {
+                RoundedRectangle(cornerRadius: 2)
+                    .fill(notice.level == .critical ? Self.criticalColor : Self.warningColor)
+                    .frame(width: 3, height: 22)
+                    .accessibilityHidden(true)
+            }
             if let icon = notice.icon {
-                Image(systemName: icon.symbol)
-                    .font(.system(size: 12, weight: .bold))
-                    .foregroundStyle(.white)
-                    .frame(width: 22, height: 22)
-                    .background(Circle().fill(icon.color))
-                    .overlay(Circle().stroke(Color.white.opacity(0.85), lineWidth: 1))
+                Image(systemName: icon)
+                    .font(.system(size: 15, weight: .semibold))
+                    .frame(width: 20, height: 20)
                     .accessibilityHidden(true)
             }
             Text(notice.text)
-                .font(.footnote.weight(notice.level == .info ? .regular : .semibold))
-                .multilineTextAlignment(notice.icon == nil && notice.level == .info ? .center : .leading)
-                .fixedSize(horizontal: false, vertical: true)
-            if let action = notice.action {
-                Button {
-                    dismiss()
-                    action.run()
-                } label: {
-                    Text(action.title)
-                        .font(.footnote.weight(.bold))
-                        .underline()
-                        .frame(minHeight: 32)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-            }
+                .font(.footnote)
+                .multilineTextAlignment(.leading)
+                .lineLimit(2)
             if notice.level == .critical {
-                Button(action: dismiss) {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 12, weight: .bold))
-                        .frame(width: 32, height: 32)
-                        .contentShape(Rectangle())
+                if let action = notice.action {
+                    Button {
+                        dismiss()
+                        action.run()
+                    } label: {
+                        Text(action.title)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.black)
+                            .frame(width: 64, height: 28)
+                            .background(Capsule().fill(Color.white))
+                            .frame(height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.vertical, -8)
+                } else {
+                    Button(action: dismiss) {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 15, weight: .semibold))
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.vertical, -11)
+                    .padding(.trailing, -12)
+                    .accessibilityLabel("Dismiss")
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Dismiss")
             }
         }
-        .foregroundStyle(foreground)
-        .padding(.horizontal, 14)
-        .padding(.vertical, notice.level == .critical || notice.action != nil ? 4 : 10)
-        .background(background, in: RoundedRectangle(cornerRadius: 10))
+        .foregroundStyle(.white)
+        .padding(.vertical, 9)
+        .padding(.horizontal, 16)
+        .background(Self.cardColor, in: RoundedRectangle(cornerRadius: 12))
         .contentShape(Rectangle())
-        // A tap takes away an info or a warning; a critical one needs its ✕ (a stray tap mustn't hide it).
+        // A tap takes away an info or a warning; a critical one needs its ✕ or button (a stray tap mustn't hide it).
         .onTapGesture { if notice.level != .critical { dismiss() } }
+        .accessibilityElement(children: .combine)
         .task(id: notice.id) {
             AccessibilityNotification.Announcement(notice.text).post()  // VoiceOver reads it as it appears
             #if canImport(UIKit)
@@ -189,9 +206,9 @@ struct NoticeBubble: View {
 }
 
 /**
- The notice stack at the top, under the screen's top bar, so it never covers the controls the user is working with
+ The notices at the top, under the screen's top bar, so they never cover the controls the user is working with
  (shutter, sliders, panels: messages used to sit at the bottom, over them). RawBoy Camera places a `NoticeStack` in its
- viewfinder's own top stack instead, under the lock pills.
+ viewfinder's own top area instead, under the lock pills.
  */
 public struct Notices: ViewModifier {
     @Binding var notices: [Notice]
@@ -200,7 +217,7 @@ public struct Notices: ViewModifier {
 
     public func body(content: Content) -> some View {
         content.overlay(alignment: .top) {
-            NoticeStack(notices: $notices)
+            NoticeStack(notices: $notices, maxWidth: 360)
                 .padding(.top, topInset)
                 .padding(.horizontal, 16)
         }

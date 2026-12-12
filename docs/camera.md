@@ -495,15 +495,19 @@ How RawBoy Camera on iPhone keeps a photo it has already taken.
 All messages show at the top of the viewfinder, under the lock pills, never over the shutter, the lens buttons or the
 sliders (in landscape, at the top of the screen). There are three levels:
 
-- **Info** (grey): "Copied", "Video saved", "Recovered a video". It goes by itself after 2.5 s; a tap hides it sooner.
-- **Warning** (yellow): the phone getting hot, the camera paused by another app or a call, little free space or a low
+Each message is a dark card; its level shows as a thin bar on the left, and its state as an icon.
+
+- **Info** (no bar): "Copied", "Video saved", "Recovered a video". It goes by itself after 2.5 s; a tap hides it
+  sooner. A newer info replaces it.
+- **Warning** (orange bar): the phone getting hot, the camera paused by another app or a call, little free space or a low
   battery for recording, no microphone or location access. It stays while the state lasts (the heat warning goes when
   the phone cools down) or until tapped away.
-- **Critical** (red, with a vibration): the phone very hot, a recording stopped, a photo or video not saved, a camera
+- **Critical** (red bar, with a vibration): the phone very hot, a recording stopped, a photo or video not saved, a camera
   error. It stays until its ✕; a photo or video Photos refused has **Retry** on it.
 
-A message about a state with its own indicator repeats that indicator's icon: the orange thermometer by the shutter,
-Retry's arrow. Up to three messages show at once; a newer one about the same state replaces the older.
+A message about a state with its own indicator repeats that indicator's icon: the thermometer on the shutter's badge
+(orange for a warning, red once critical). Two cards show at most, critical above warning above info; the rest wait
+their turn. A newer message about the same state replaces the older. The lock pills stay yellow.
 
 **Keep screen on** (Settings › Viewfinder, on by default): the phone doesn't lock by itself while the camera is on
 screen. Leaving the app gives the phone its own auto-lock back. While recording it never locks, whatever the setting.

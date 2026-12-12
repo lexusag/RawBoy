@@ -1,7 +1,7 @@
 import XCTest
 @testable import RawBoyEngine
 
-/** The notice stack's rules: one notice per state, at most `Notice.maxShown`, infos dropped first. */
+/** The notices' rules: one per state, one info at a time, higher levels shown first, at most two cards. */
 final class NoticesTests: XCTestCase {
     func testSameKeyReplacesTheOlderNotice() {
         var n: [Notice] = []
@@ -11,19 +11,40 @@ final class NoticesTests: XCTestCase {
         XCTAssertEqual(n.map(\.text), ["saved", "very hot"])
     }
 
-    func testOverflowDropsTheOldestInfoFirst() {
+    func testInfoReplacesInfo() {
         var n: [Notice] = []
         n.post(Notice("hot", level: .warning, key: "thermal"))
-        n.post(Notice("info 1"))
-        n.post(Notice("failed", level: .critical))
-        n.post(Notice("info 2"))
-        XCTAssertEqual(n.map(\.text), ["hot", "failed", "info 2"])
+        n.post(Notice("copied"))
+        n.post(Notice("saved"))
+        XCTAssertEqual(n.map(\.text), ["hot", "saved"])
     }
 
-    func testOverflowWithoutInfosDropsTheOldest() {
+    func testShownPutsHigherLevelsFirstAndKeepsTwo() {
         var n: [Notice] = []
-        for i in 0..<4 { n.post(Notice("failed \(i)", level: .critical)) }
-        XCTAssertEqual(n.map(\.text), ["failed 1", "failed 2", "failed 3"])
+        n.post(Notice("saved"))
+        n.post(Notice("hot", level: .warning, key: "thermal"))
+        n.post(Notice("failed", level: .critical))
+        XCTAssertEqual(n.shown.map(\.text), ["failed", "hot"])
+        // The info waits, and shows once a card goes.
+        n.removeAll { $0.text == "failed" }
+        XCTAssertEqual(n.shown.map(\.text), ["hot", "saved"])
+    }
+
+    func testOlderFirstWithinALevel() {
+        var n: [Notice] = []
+        n.post(Notice("first", level: .critical))
+        n.post(Notice("second", level: .critical))
+        n.post(Notice("third", level: .critical))
+        XCTAssertEqual(n.shown.map(\.text), ["first", "second"])
+    }
+
+    func testKeptDropsTheOldestOfTheLowestLevel() {
+        var n: [Notice] = []
+        n.post(Notice("w", level: .warning, key: "a"))
+        for i in 0..<6 { n.post(Notice("c\(i)", level: .critical)) }
+        XCTAssertEqual(n.count, Notice.maxKept)
+        XCTAssertFalse(n.contains { $0.text == "w" })
+        XCTAssertEqual(n.first?.text, "c0")
     }
 
     func testClearTakesOnlyThatState() {
@@ -34,7 +55,7 @@ final class NoticesTests: XCTestCase {
         XCTAssertEqual(n.map(\.text), ["paused"])
     }
 
-    func testMessagePostsInfoAndNilKeepsWarnings() {
+    func testMessagePostsInfoAndNilKeepsTheRest() {
         var n: [Notice] = []
         n.post(Notice("hot", level: .warning, key: "thermal"))
         n.message = "Copied"
@@ -42,5 +63,11 @@ final class NoticesTests: XCTestCase {
         XCTAssertEqual(n.last?.level, .info)
         n.message = nil
         XCTAssertEqual(n.map(\.text), ["hot"])
+    }
+
+    func testCriticalAlwaysHasAnIconAndInfoNone() {
+        XCTAssertEqual(Notice("failed", level: .critical).icon, "exclamationmark.triangle.fill")
+        XCTAssertEqual(Notice("very hot", level: .critical, icon: "thermometer.medium").icon, "thermometer.medium")
+        XCTAssertNil(Notice("saved", icon: "arrow.clockwise").icon)
     }
 }

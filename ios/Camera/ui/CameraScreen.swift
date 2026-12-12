@@ -268,12 +268,12 @@ struct CameraScreen: View {
     // Viewfinder, at the raw's aspect ratio, in whatever height the controls leave.
     /**
      The viewfinder's top centre, under the top bar (in landscape the top of the screen): first the locks (AF, AE, WB),
-     each a yellow pill that a tap releases, then the latest message (heat, errors, saving; a tap dismisses it), then
-     the stock name while swiping. One stack, so they never overlap each other, and nothing here covers the shutter,
-     the lens buttons or the sliders. Kept clear of the eye button on the left.
+     each a yellow pill that a tap releases; under them the notices (critical, warning, info; at most two cards, 328 pt
+     wide at most), started below the eye button and the top-right readouts so they cover neither; then the stock
+     name while swiping. Nothing here covers the shutter, the lens buttons or the sliders.
      */
     @ViewBuilder private var topStack: some View {
-        VStack(spacing: 6) {
+        ZStack(alignment: .top) {
             if !stockTrayOpen && (vm.focusPoint != nil || vm.aeLock.isOn || vm.whiteBalanceLocked) {
                 HStack(spacing: 8) {
                     if vm.focusPoint != nil {
@@ -288,17 +288,38 @@ struct CameraScreen: View {
                             .accessibilityLabel(tr("Unlock white balance"))
                     }
                 }
+                .padding(.top, 4)
+                .padding(.horizontal, 56)
             }
-            NoticeStack(notices: $vm.notices)
-            if stockHudVisible && !stockTrayOpen && !vm.compare {
-                StockSwitchHud(look: vm.settings.look)
-                    .allowsHitTesting(false)
-                    .transition(.opacity)
+            VStack(spacing: 6) {
+                NoticeStack(notices: $vm.notices, maxWidth: Self.noticeMaxWidth)
+                if stockHudVisible && !stockTrayOpen && !vm.compare {
+                    StockSwitchHud(look: vm.settings.look)
+                        .allowsHitTesting(false)
+                        .transition(.opacity)
+                }
             }
+            .padding(.top, noticesTop)
+            .padding(.horizontal, 16)
         }
-        .padding(.top, 4)
-        .padding(.horizontal, 56)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+    }
+
+    /** Widest notice card in the viewfinder. */
+    private static let noticeMaxWidth: CGFloat = 328
+
+    /**
+     Where the notices start: under the lock pills' row and the eye button (52 pt), and under the top-right column
+     (histogram, shutter and ISO, raw format) when it reaches lower.
+     */
+    private var noticesTop: CGFloat {
+        var column: CGFloat = 0
+        var items = 0
+        if vm.settings.showHistogram { column += 48; items += 1 }
+        if vm.stillExposure != nil { column += 22; items += 1 }
+        if vm.recording != vm.settings.rawFormat { column += 22; items += 1 }
+        if items == 0 { return 52 }
+        return max(52, 10 + column + CGFloat(items - 1) * 6 + 6)
     }
 
     private func viewfinder(turns: Int) -> some View {
@@ -551,12 +572,14 @@ struct CameraScreen: View {
         }
         .overlay(alignment: .topTrailing) {
             if vm.thermalHot {
-                // The phone is hot: the camera holds back (a simpler viewfinder, shots developed later).
-                Image(systemName: "thermometer.high")
+                // The phone is hot: the camera holds back (a simpler viewfinder, shots developed later). The same
+                // symbol and colour as the heat notice's (orange warning, red critical), so the two read as one.
+                Image(systemName: NoticeState.thermal.icon)
                     .font(.system(size: 14, weight: .bold))
                     .foregroundStyle(.white)
                     .padding(5)
-                    .background(Circle().fill(Color.orange))
+                    .background(Circle().fill(vm.thermalCritical ? Color(red: 0xE5 / 255, green: 0x39 / 255, blue: 0x35 / 255)
+                                                                 : Color(red: 1, green: 0x95 / 255, blue: 0)))
                     .offset(x: 6, y: -6)
                     .accessibilityLabel(tr("The phone is hot"))
             }
@@ -1848,17 +1871,14 @@ private struct WhiteBalanceLockButton: View {
 
     var body: some View {
         Button { onToggle(!locked) } label: {
-            HStack(spacing: 3) {
-                Image(systemName: locked ? "lock.fill" : "lock.open")
-                    .font(.system(size: 11, weight: .semibold))
-                Text(verbatim: "WB").font(.caption.weight(.semibold))
-            }
-            .foregroundStyle(locked ? Color.black : .white)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(Capsule().fill(locked ? Color(red: 1, green: 0.84, blue: 0.31) : Color.white.opacity(0.12)))
-            .frame(minWidth: 44, minHeight: 44)
-            .contentShape(Rectangle())
+            // A 28 pt round button in a 44 pt hit area of its own, beside the slider, so it never takes a slider drag.
+            Image(systemName: locked ? "lock.fill" : "lock.open.fill")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(locked ? Color.black : .white)
+                .frame(width: 28, height: 28)
+                .background(Circle().fill(locked ? Color(red: 1, green: 0.84, blue: 0.31) : Color.white.opacity(0.14)))
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(locked ? tr("Unlock white balance") : tr("Lock white balance"))

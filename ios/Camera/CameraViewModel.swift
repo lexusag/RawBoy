@@ -173,6 +173,8 @@ final class CameraViewModel: ObservableObject {
     private let thermal = ThermalMonitor()
     /** The thermometer next to the shutter: the phone is hot enough (serious or worse) for the camera to hold back. */
     @Published private(set) var thermalHot = false
+    /** Critical or worse: the thermometer turns red, as its notice's bar (orange before). */
+    @Published private(set) var thermalCritical = false
     #if DEBUG
     /** Debug builds only: the heat level forced by Settings › Debug (see ThermalMonitor.fakeLevel); nil = real readings. */
     @Published private(set) var fakeThermal: ThermalLevel? = ThermalMonitor.launchFakeLevel
@@ -510,6 +512,7 @@ final class CameraViewModel: ObservableObject {
      */
     private func thermalChanged(_ actions: ThermalActions, _ events: [ThermalEvent]) {
         thermalHot = actions.indicator
+        thermalCritical = actions.pauseDevelop
         renderer.thermalLimited = actions.previewFps24
         saver.setThermalHold(actions.pauseDevelop)
         if thermalLight != actions.lightPreview {
@@ -2607,17 +2610,22 @@ final class CameraViewModel: ObservableObject {
 }
 
 /**
- A state a notice is about: a newer notice about it replaces the older one, its end takes the notice away, and the
- states with an indicator on screen (the thermometer by the shutter, the Retry in the top bar) show its icon.
+ A state a notice is about: a newer notice about it replaces the older one, and its end takes the notice away. Its
+ icon shows on the notice, and on the indicator where the state has one (the thermometer on the shutter's badge).
  */
 enum NoticeState: String {
     case thermal, unsaved, interrupted, storage, battery, microphone, location
 
-    var icon: ToastIcon? {
+    /** The state's SF Symbol. */
+    var icon: String {
         switch self {
-        case .thermal: return ToastIcon(symbol: "thermometer.high", color: .orange)
-        case .unsaved: return ToastIcon(symbol: "arrow.clockwise", color: Color(red: 0xE5 / 255, green: 0x39 / 255, blue: 0x35 / 255))
-        default: return nil
+        case .thermal: return "thermometer.medium"
+        case .unsaved: return "arrow.clockwise"
+        case .interrupted: return "video.slash.fill"
+        case .storage: return "externaldrive.fill"
+        case .battery: return "battery.25percent"
+        case .microphone: return "mic.slash.fill"
+        case .location: return "location.slash.fill"
         }
     }
 }
