@@ -30,6 +30,15 @@ struct ManualWhite: Equatable {
     var xy: [Double] { WhiteBalance.xyFromTempTint(kelvin, tint) }
 
     /**
+     * `white` (CIE xy) as AVFoundation takes it: each within 0...1, or it raises and the app dies. Nil for a white that
+     * isn't two finite numbers.
+     */
+    static func chromaticity(_ white: [Double]) -> (x: Float, y: Float)? {
+        guard white.count >= 2, white[0].isFinite, white[1].isFinite else { return nil }
+        return (Float(min(max(white[0], 0), 1)), Float(min(max(white[1], 0), 1)))
+    }
+
+    /**
      * The device's gains for a white, made safe to lock: the smallest at 1 and none above `maxGain`
      * (AVFoundation raises, and the app dies, on gains outside 1...maxWhiteBalanceGain).
      */

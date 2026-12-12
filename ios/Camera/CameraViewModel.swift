@@ -613,6 +613,9 @@ final class CameraViewModel: ObservableObject {
         thermalCritical = actions.pauseDevelop
         renderer.thermalLimited = actions.previewFps24
         saver.setThermalHold(actions.pauseDevelop)
+        // From the level, not only from the events: a phone that cooled down in the background reports none.
+        if !actions.pauseDevelop { notices.clear(key: Self.refusalKey(.thermal)) }
+        if !actions.indicator { clearNotice(.thermal) }
         if thermalLight != actions.lightPreview {
             thermalLight = actions.lightPreview
             publish()
@@ -657,6 +660,7 @@ final class CameraViewModel: ObservableObject {
             aeLock.cameraStarted(settings.exposureEv, now: ProcessInfo.processInfo.systemUptime)
             // The interruption may have left the device on auto exposure.
             if let manualExposure { controller.setManualExposure(manualExposure) }
+            syncLocks()
         }
     }
 
@@ -667,7 +671,12 @@ final class CameraViewModel: ObservableObject {
         if recorder != nil { stopRecording(failure: tr("Recording stopped: the camera stopped")) }
         // A restarted session is back on auto exposure.
         releaseManualExposure()
+        resetLensSmudge()
         if error?.code == .mediaServicesWereReset {
+            // The device is new: the WB lock (or kelvin) and AE LOCK are gone with the old one, and the screen says so.
+            aeLock.release()
+            setWhiteBalanceLock(false)
+            aeLock.cameraStarted(settings.exposureEv, now: ProcessInfo.processInfo.systemUptime)
             message = tr("The camera restarted")
             return
         }
@@ -694,7 +703,7 @@ final class CameraViewModel: ObservableObject {
         switchingLens = false
         pendingSwitchZoom = nil
         status = .failed
-        fail(tr("Camera error: %s", error?.localizedDescription ?? ""))
+        fail(tr("Camera error: %s", error?.localizedDescription ?? ""), about: .camera)
     }
 
     func openSettingsApp() {
@@ -805,6 +814,7 @@ final class CameraViewModel: ObservableObject {
                 // The session was just started: whatever interruption paused the viewfinder is over.
                 if interrupted { interrupted = false }
                 status = .ready
+                clearNotice(.camera)
                 aeLock.cameraStarted(settings.exposureEv, now: ProcessInfo.processInfo.systemUptime)
                 if lens.label != settings.lens { change { $0.lens = lens.label } }
                 if videoMode { publish() }
@@ -828,7 +838,7 @@ final class CameraViewModel: ObservableObject {
                 // Same: a cancelled start must not clear the state of the one that replaced it.
                 guard !Task.isCancelled else { return }
                 Self.log.error("camera start: \(error.localizedDescription, privacy: .public)")
-                fail(tr("Camera: %s", error.localizedDescription))
+                fail(tr("Camera: %s", error.localizedDescription), about: .camera)
                 switchingLens = false
                 pendingSwitchZoom = nil
                 status = .failed
@@ -1286,6 +1296,8 @@ final class CameraViewModel: ObservableObject {
                 // A lens switch started or finished meanwhile: this was the old lens's frame. Filling `live` with it
                 // would calibrate the new lens's first shot against another camera's picture (previewScale, up to x16).
                 guard !self.switchingLens, self.frameGeneration == generation else { return }
+                // ISO and shutter were taken over or given back meanwhile: this was toned for the other state.
+                guard (handAtStart == nil) == (self.manualExposure == nil) else { return }
                 // A new metering area (a tap, a release, a tracked subject hiding) can move the exposure by a stop at
                 // once; the viewfinder eases there over a few updates instead of snapping. A manual exposure's EV isn't
                 // eased (see easedExposure). While the exposure is locked, hold it without re-metering.
@@ -1307,6 +1319,13 @@ final class CameraViewModel: ObservableObject {
                         last: self.live?.auto.exposure, lastCaptureEv: self.live?.captureEv ?? 0,
                         exposure: eased.exposure, captureEv: captureEv,
                         step: Self.maxEvStep)
+                }
+                // A held exposure holds the tone with it: darkening by hand (or under AE LOCK) must not be answered
+                // by lifted shadows and relaxed highlights.
+                if self.manualExposure != nil || self.exposureHeld, let last = self.live?.auto {
+                    eased.shadows = last.shadows
+                    eased.highlights = last.highlights
+                    eased.contrast = last.contrast
                 }
                 self.live = Live(base: base, stats: stats, defaults: defaults, auto: eased, captureEv: captureEv)
                 self.updateStillExposure()
@@ -1933,6 +1952,7 @@ final class CameraViewModel: ObservableObject {
         stopTracking()
         endDrag()
         clearQr()
+        resetLensSmudge()
         live = nil
         videoBase = nil
         stopOrientationTracking()
@@ -2125,7 +2145,13 @@ final class CameraViewModel: ObservableObject {
         return URL(string: uri) ?? uri.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed).flatMap(URL.init(string:))
     }
 
+    private static let compareKey = "compare"
+
     func setCompare(_ on: Bool) {
+        // Says what the picture now is in the notices' own place, clear of the lock pills beside the eye button.
+        if on != compare {
+            if on { notices.post(Notice(tr("Without look"), key: Self.compareKey)) } else { notices.clear(key: Self.compareKey) }
+        }
         compare = on
         publish()
     }
@@ -2327,7 +2353,6 @@ final class CameraViewModel: ObservableObject {
             recorder = r
             clearRecordingRefusals()
             thermal.recording = true
-            thermal.update()
             renderer.videoSink = r.sink
             recordingSeconds = 0
             updateIdleTimer()
@@ -2375,6 +2400,8 @@ final class CameraViewModel: ObservableObject {
                     }
                 }
             }
+            // Last: it can stop the recording at once, which must find everything wired.
+            thermal.update()
         } catch {
             UIDevice.current.isBatteryMonitoringEnabled = false
             Self.log.error("recording did not start: \(error.localizedDescription)")
@@ -2572,6 +2599,7 @@ final class CameraViewModel: ObservableObject {
             tuning = TuningData.state()
         }
         pending += 1
+        saver.reserve()
         Task {
             do {
                 let result = try await controller.captureDng(flash: flash, shutterSound: s.shutterSound,
@@ -2583,11 +2611,13 @@ final class CameraViewModel: ObservableObject {
                 // can't take the shot, and the queue holds a file name instead of the raw's bytes.
                 let data = result.dng
                 let file = try await Task.detached(priority: .userInitiated) { try UnsavedStore.store(data, name: name) }.value
+                saver.release()
                 saver.enqueue(CapturedShot(file: file, name: name, settings: s, viewfinderKey: viewfinderKey,
                                            iso: result.iso, exposureSeconds: result.exposureSeconds, compensationEv: result.compensationEv, mayHaveFace: mayHaveFace, viewfinder: live?.base, viewfinderExposure: live?.auto.exposure ?? 0, meter: meter, date: Date(), frameNumber: frameNumber, spotMetered: spotMetered, lockedExposureEv: manual?.lockedEv(compensationEv: result.compensationEv) ?? lockedEv,
                                            rawFormat: rawFormat, tuning: tuningNumber, tuningNote: tuningNote, digitalZoom: shotZoom,
                                            setKelvin: setKelvin, byHand: manual != nil, matchKey: matchKey))
             } catch {
+                saver.release()
                 Self.log.error("capture: \(error.localizedDescription)")
                 fail(tr("Capture failed: %s", error.localizedDescription))
                 pending -= 1
@@ -2999,6 +3029,8 @@ enum NoticeState: String {
     case recordingStopped
     /** A recording refused at the start (heat, space, battery); see `failRecordingStart`. */
     case recordRefused
+    /** The camera didn't start, or died. */
+    case camera
 
     /** The state's SF Symbol. */
     var icon: String {
@@ -3013,6 +3045,7 @@ enum NoticeState: String {
         case .lensSmudge: return "sparkles"
         case .recordingStopped: return "video.slash.fill"
         case .recordRefused: return "video.slash.fill"
+        case .camera: return "video.slash.fill"
         }
     }
 }

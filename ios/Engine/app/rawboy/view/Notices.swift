@@ -83,11 +83,15 @@ public struct Notice: Identifiable, Equatable {
 public extension Array where Element == Notice {
     /**
      Adds `notice` (newest last). A new info replaces the info before it; one with a key replaces the notice with that
-     key. At most `Notice.maxKept` stay: the oldest of the lowest level goes first.
+     key, one without a key the same notice posted before. At most `Notice.maxKept` stay: the oldest of the lowest level goes first.
      */
     mutating func post(_ notice: Notice) {
         if notice.level == .info { removeAll { $0.level == .info } }
-        if let key = notice.key { removeAll { $0.key == key } }
+        if let key = notice.key {
+            removeAll { $0.key == key }
+        } else {
+            removeAll { $0.key == nil && $0.level == notice.level && $0.text == notice.text }
+        }
         append(notice)
         while count > Notice.maxKept {
             let lowest = map(\.level).min()!
@@ -216,7 +220,10 @@ struct NoticeCard: View {
         .contentShape(Rectangle())
         // A tap takes away an info or a warning; a critical one needs its ✕ or button (a stray tap mustn't hide it).
         .onTapGesture { if notice.level != .critical { dismiss() } }
-        .accessibilityElement(children: .combine)
+        // A critical card keeps its button or ✕ as an element of its own; the others are one button that dismisses.
+        .accessibilityElement(children: notice.level == .critical ? .contain : .combine)
+        .accessibilityAddTraits(notice.level == .critical ? [] : .isButton)
+        .accessibilityAction { if notice.level != .critical { dismiss() } }
         .task(id: notice.id) {
             AccessibilityNotification.Announcement(notice.text).post()  // VoiceOver reads it as it appears
             #if canImport(UIKit)

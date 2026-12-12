@@ -88,7 +88,8 @@ struct ThermalPolicy {
             lowerSince = nil
         }
 
-        if level >= .critical {
+        // The grace runs while recording only: a recording started on a hot phone gets its own.
+        if level >= .critical, recording {
             if criticalSince == nil { criticalSince = now }
         } else {
             criticalSince = nil

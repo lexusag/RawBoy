@@ -416,6 +416,13 @@ final class CameraController: NSObject, @unchecked Sendable {
 
     let session = AVCaptureSession()
 
+    /** observeSession's notification tokens, removed with the controller. */
+    private var sessionObservers: [NSObjectProtocol] = []
+
+    deinit {
+        sessionObservers.forEach(NotificationCenter.default.removeObserver)
+    }
+
     override init() {
         super.init()
         observeSession()
@@ -1062,7 +1069,8 @@ final class CameraController: NSObject, @unchecked Sendable {
         queue.async {
             guard self.smudgeWanted != on else { return }
             self.smudgeWanted = on
-            guard self.configured, let device = self.input?.device else { return }
+            // Video has no detection: nothing to change now, and reconfiguring would drop frames of a recording.
+            guard self.configured, !self.videoFormat, let device = self.input?.device else { return }
             self.session.beginConfiguration()
             self.applyLensSmudgeDetection(device)
             self.session.commitConfiguration()
@@ -1128,17 +1136,17 @@ final class CameraController: NSObject, @unchecked Sendable {
      */
     private func observeSession() {
         let center = NotificationCenter.default
-        center.addObserver(forName: AVCaptureSession.wasInterruptedNotification, object: session, queue: nil) { [weak self] note in
+        sessionObservers.append(center.addObserver(forName: AVCaptureSession.wasInterruptedNotification, object: session, queue: nil) { [weak self] note in
             let raw = note.userInfo?[AVCaptureSessionInterruptionReasonKey] as? Int
             let reason = raw.flatMap(AVCaptureSession.InterruptionReason.init(rawValue:))
             Self.log.notice("session interrupted: \(reason.map { "\($0.rawValue)" } ?? "unknown", privacy: .public)")
             self?.onInterrupted?(reason)
-        }
-        center.addObserver(forName: AVCaptureSession.interruptionEndedNotification, object: session, queue: nil) { [weak self] _ in
+        })
+        sessionObservers.append(center.addObserver(forName: AVCaptureSession.interruptionEndedNotification, object: session, queue: nil) { [weak self] _ in
             Self.log.notice("session interruption ended")
             self?.onInterruptionEnded?()
-        }
-        center.addObserver(forName: AVCaptureSession.runtimeErrorNotification, object: session, queue: nil) { [weak self] note in
+        })
+        sessionObservers.append(center.addObserver(forName: AVCaptureSession.runtimeErrorNotification, object: session, queue: nil) { [weak self] note in
             guard let self else { return }
             let error = note.userInfo?[AVCaptureSessionErrorKey] as? AVError
             Self.log.error("session runtime error: \(error?.localizedDescription ?? "unknown", privacy: .public)")
@@ -1148,7 +1156,7 @@ final class CameraController: NSObject, @unchecked Sendable {
                 queue.async { if self.wantRunning, !self.session.isRunning { self.session.startRunning() } }
             }
             onRuntimeError?(error)
-        }
+        })
     }
 
     func stop() {
@@ -1372,10 +1380,11 @@ final class CameraController: NSObject, @unchecked Sendable {
         // ISO and shutter by hand keep their custom exposure.
         let setExp = hand == nil && device.exposureMode != expMode && device.isExposureModeSupported(expMode)
         var gains: AVCaptureDevice.WhiteBalanceGains?
-        if whiteBalanceLocked, let white = manualWhite, device.isLockingWhiteBalanceWithCustomDeviceGainsSupported,
+        if whiteBalanceLocked, let white = manualWhite.flatMap(ManualWhite.chromaticity),
+           device.isLockingWhiteBalanceWithCustomDeviceGainsSupported,
            device.isWhiteBalanceModeSupported(.locked) {
             let asked = device.deviceWhiteBalanceGains(for: AVCaptureDevice.WhiteBalanceChromaticityValues(
-                x: Float(white[0]), y: Float(white[1])))
+                x: white.x, y: white.y))
             let safe = ManualWhite.lockable(red: asked.redGain, green: asked.greenGain, blue: asked.blueGain,
                                             maxGain: device.maxWhiteBalanceGain)
             gains = AVCaptureDevice.WhiteBalanceGains(redGain: safe.red, greenGain: safe.green, blueGain: safe.blue)

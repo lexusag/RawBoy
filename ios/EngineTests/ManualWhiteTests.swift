@@ -3,6 +3,15 @@ import XCTest
 
 /** The WB scale's kelvin (`Camera/capture/ManualWhite.swift`): what is set must be what the readout then shows. */
 final class ManualWhiteTests: XCTestCase {
+    func testChromaticityStaysWithinWhatTheCameraTakes() {
+        XCTAssertNil(ManualWhite.chromaticity([.nan, 0.3]))
+        XCTAssertNil(ManualWhite.chromaticity([0.3, .infinity]))
+        XCTAssertNil(ManualWhite.chromaticity([0.3]))
+        let c = ManualWhite.chromaticity([-0.1, 1.4])
+        XCTAssertEqual(c?.x, 0)
+        XCTAssertEqual(c?.y, 1)
+    }
+
     func testTheReadoutShowsTheSetKelvin() {
         for kelvin in [2000.0, 2500, 3200, 4000, 5200, 6500, 8000, 10_000] {
             for tint in [-40.0, 0, 25] {

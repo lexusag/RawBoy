@@ -30,6 +30,10 @@ final class ThermalMonitor {
      */
     private var running = false
 
+    deinit {
+        if let thermalObserver { NotificationCenter.default.removeObserver(thermalObserver) }
+    }
+
     func start() {
         guard thermalObserver == nil else { return }
         running = true

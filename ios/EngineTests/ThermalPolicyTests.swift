@@ -85,11 +85,13 @@ final class ThermalPolicyTests: XCTestCase {
         XCTAssertTrue(run(&p, pressure: .critical, at: 30, recording: true).isEmpty)
     }
 
-    func testTheGraceRunsFromWhenCriticalBegan_NotFromTheRecordingStart() {
+    func testTheGraceRunsFromTheRecordingStart_NotFromWhenCriticalBegan() {
         var p = ThermalPolicy()
         _ = run(&p, pressure: .critical, at: 0)
-        // Recording starts after the grace has passed: stopped on the first evaluation.
-        XCTAssertEqual(run(&p, pressure: .critical, at: 25, recording: true), [.stopRecording(shutdown: false)])
+        // Recording starts long after the phone got critical: not stopped under the finger that started it.
+        XCTAssertTrue(run(&p, pressure: .critical, at: 25, recording: true).isEmpty)
+        XCTAssertTrue(run(&p, pressure: .critical, at: 44, recording: true).isEmpty)
+        XCTAssertEqual(run(&p, pressure: .critical, at: 45.1, recording: true), [.stopRecording(shutdown: false)])
     }
 
     func testCoolingBelowCriticalResetsTheGrace() {

@@ -47,6 +47,15 @@ final class NoticesTests: XCTestCase {
         XCTAssertEqual(n.first?.text, "c0")
     }
 
+    func testTheSameKeylessNoticeIsNotStacked() {
+        var n: [Notice] = []
+        n.post(Notice("no camera", level: .critical))
+        n.post(Notice("no camera", level: .critical))
+        n.post(Notice("other", level: .critical))
+        n.post(Notice("no camera", level: .warning))
+        XCTAssertEqual(n.map(\.text), ["no camera", "other", "no camera"])
+    }
+
     func testClearTakesOnlyThatState() {
         var n: [Notice] = []
         n.post(Notice("paused", level: .warning, key: "interrupted"))
