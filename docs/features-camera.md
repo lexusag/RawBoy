@@ -34,7 +34,8 @@ lenses, burst merge), iOS drives AVFoundation (**ProRAW at 12 MP by default**, o
 | **Track the subject after a tap** (off by default) | 1.6.0 | ✓ | ✓ | `PatternTracker` shared; iOS untested on the phone when added |
 | Brightness slider that also sets exposure compensation | 1.6.2 | — | — | Brightness holds in low light: 1.7.3; replaced by Exposure (below) on both |
 | **Exposure** slider as in P mode: −3..+3 EV in thirds, AE meters at 0, the viewfinder adds it in the develop, stills (and bursts) exposed by hand along a program line (time to 1/30 s, ISO, time to the still limit; flicker-safe), the rest digital | unreleased | ✓ | ✓ | `ExposureProgram` (iOS: `setExposureModeCustom` per still, no bursts; both Android & iOS video drive hardware AE bias directly); Android ring-buffer, flash and long exposure frames: develop only |
-| Shutter speed and ISO readout over the viewfinder (Settings, off by default; always in Street mode) | unreleased | ✓ | ✓ | Shows the program's exposure for the next photo |
+| Shutter speed and ISO readout over the viewfinder (Settings, off by default; always in Street mode) | unreleased | ✓ | ✓ | Shows the program's exposure for the next photo. iOS: in the top bar with kelvin (landscape: under the histogram) |
+| **Held values in the info readout + one lock chip**: yellow values with ✕, tap = auto; chip AE/AF LOCK, AF LOCK or TRACKING on one row with the eye and histogram | unreleased | — | ✓ | `capture/InfoReadout.swift`; Android still shows separate lock pills |
 | Warmth slider | ≤1.1.1 | ✓ | ✓ | Becomes the filter in B&W mode |
 | Look strength | ≤1.1.1 | ✓ (in Settings since 1.14.8) | ✓ | |
 | Flash: Focus-flash (torch focus, then the flash) | ≤1.1.1; only mode 1.3.0 | ✓ manual flash exposure | ◐ the camera's own flash AE | Flash exposure at zoom 1.10.0 |

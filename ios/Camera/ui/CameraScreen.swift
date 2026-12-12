@@ -74,7 +74,7 @@ struct CameraScreen: View {
             let landscape = geo.size.width > geo.size.height
             let turns = viewfinderTurns(orientation.value)
             // iPhone SE: a smaller readout and histogram.
-            let narrow = !landscape && geo.size.width < Self.narrowWidth
+            let narrow = geo.size.width < (landscape ? Self.narrowLandscapeWidth : Self.narrowWidth)
             CameraLayout(landscape: landscape, controlsWidth: Self.landscapeControlsWidth, aspect: vm.aspect) {
                 Group {
                     if landscape {
@@ -166,7 +166,7 @@ struct CameraScreen: View {
             }
             .font(.title3)
             Group {
-                let info = infoState(landscape: false)
+                let info = infoState(landscape: false, narrow: narrow)
                 if info.shows { readout(info, narrow: narrow, column: false) } else { statusLabel() }
             }
             // The wider side's two buttons on both sides, so the text stays centred and clear of them.
@@ -178,13 +178,15 @@ struct CameraScreen: View {
     }
 
     /** The readout and chip rules for what is on screen now. */
-    private func infoState(landscape: Bool) -> InfoReadout {
-        InfoReadout(
+    private func infoState(landscape: Bool, narrow: Bool) -> InfoReadout {
+        // Sideways on an iPhone SE two cards above the lenses reach the widget: the readout makes room for them.
+        let cramped = landscape && narrow && vm.notices.shown.count + (stockHudVisible ? 1 : 0) > 1
+        return InfoReadout(
             focusLocked: vm.focusPoint != nil, tracking: vm.tracking, aeLocked: vm.aeLock.isOn,
             manualExposure: vm.manualExposure != nil, whiteBalanceHeld: vm.whiteBalanceLocked,
             showExposureInfo: vm.settings.showExposureInfo, videoMode: vm.videoMode,
             // Landscape's status is in the buttons' column, the readout in the viewfinder: they don't compete.
-            placeTaken: !landscape && (vm.recordingSeconds != nil || vm.pending > 0 || vm.unsaved > 0),
+            placeTaken: cramped || !landscape && (vm.recordingSeconds != nil || vm.pending > 0 || vm.unsaved > 0),
             panelOpen: panelShown)
     }
 
@@ -353,9 +355,9 @@ struct CameraScreen: View {
      chip (InfoReadout.chip), a yellow pill that a tap releases. Under the row, in portrait, the stock name while
      swiping. Notices are not up here: they sit above the lens buttons (`bottomStack`).
      */
-    @ViewBuilder private func topStack(landscape: Bool) -> some View {
+    @ViewBuilder private func topStack(landscape: Bool, narrow: Bool) -> some View {
         ZStack(alignment: .top) {
-            if !stockTrayOpen, let chip = infoState(landscape: landscape).chip {
+            if !stockTrayOpen, let chip = infoState(landscape: landscape, narrow: narrow).chip {
                 lockPill(chip)
                     // The 44 pt box around the 26 pt pill.
                     .padding(.top, Self.rowCenter - cameraHitSize / 2)
@@ -389,13 +391,15 @@ struct CameraScreen: View {
 
     /** The histogram, and in landscape the readout under it, at the top right of the viewfinder. */
     @ViewBuilder private func infoWidget(landscape: Bool, narrow: Bool) -> some View {
-        let info = infoState(landscape: landscape)
+        let info = infoState(landscape: landscape, narrow: narrow)
         let lines = landscape && info.shows
         let width = narrow ? Self.narrowHistogramWidth : Self.histogramWidth
         if vm.settings.showHistogram || lines {
             VStack(spacing: 0) {
                 if vm.settings.showHistogram {
                     HistogramLayer(state: vm.histogramState)
+                        // The levels sit inside the widget's rounded corners.
+                        .frame(width: width - 12, height: 28)
                         .frame(width: width, height: 36)
                         .allowsHitTesting(false)
                 }
@@ -418,8 +422,9 @@ struct CameraScreen: View {
     private static let rowInset: CGFloat = 12
     private static let histogramWidth: CGFloat = 80
     private static let narrowHistogramWidth: CGFloat = 72
-    /** Portrait screens under this width (iPhone SE) get the narrow histogram and the smaller readout. */
+    /** Screens under these widths, upright or sideways (iPhone SE), get the narrow histogram and the smaller readout. */
     private static let narrowWidth: CGFloat = 390
+    private static let narrowLandscapeWidth: CGFloat = 700
 
     /** The manual panel is on screen: opened, and the stock tray isn't over its place. */
     private var panelShown: Bool { panelOpen && !stockTrayOpen }
@@ -631,7 +636,7 @@ struct CameraScreen: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 }
                 infoWidget(landscape: landscape, narrow: narrow)
-                topStack(landscape: landscape)
+                topStack(landscape: landscape, narrow: narrow)
                 if vm.settings.showGrid { GridOverlay() }
                 bottomStack(landscape: landscape)
                 Color.black.opacity(blink).allowsHitTesting(false)
@@ -1825,7 +1830,7 @@ private struct HistogramLayer: View {
 
     var body: some View {
         // The widget's own background (with the readout in landscape) is behind it.
-        HistogramView(histogram: state.histogram, cornerRadius: 12, background: 0)
+        HistogramView(histogram: state.histogram, cornerRadius: 4, background: 0)
     }
 }
 
