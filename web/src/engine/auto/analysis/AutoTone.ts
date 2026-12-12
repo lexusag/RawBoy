@@ -80,14 +80,43 @@ export interface NoiseLevel {
 
 export const NO_NOISE: NoiseLevel = { luma: 0, chroma: 0 };
 
-/** [denoise, colour denoise, sharpening] for the measured [noise] at auto [exposure] (EV). */
-export function measuredNoiseSettings(noise: NoiseLevel, exposure: number): [number, number, number] {
-  const shown = 2 ** ((exposure + BASE_EXPOSURE_EV) / 2);
+/**
+ * Positive Shadows (0..100) lifts shadow pixels up to +2 EV in develop.glsl (shadowWeight = 0.5 at -3 EV), so +100
+ * raises visible shadow noise by about this many EV; negative Shadows (crushing) doesn't reduce midtone noise.
+ */
+const SHADOWS_DENOISE_EV = 1;
+
+/** [denoise, colour denoise, sharpening] for the measured [noise] at [exposure] (EV) and [shadows] (-100..100). */
+export function measuredNoiseSettings(noise: NoiseLevel, exposure: number, shadows = 0): [number, number, number] {
+  const effectiveEv = exposure + (Math.max(0, shadows) / 100) * SHADOWS_DENOISE_EV;
+  const shown = 2 ** ((effectiveEv + BASE_EXPOSURE_EV) / 2);
   const full = clamp(round(LUMA_DENOISE_PER_STD * noise.luma * shown), 0, 100);
   const color = clamp(round(COLOR_DENOISE_PER_STD * noise.chroma * shown), 0, 100);
   const sharpening = full <= 20 ? 15 : full <= 45 ? 15 - ((full - 20) / 25) * 5 : full <= 65 ? 10 - ((full - 45) / 20) * 5 : 5;
   const luma = Math.max(0, round(full * LUMA_DENOISE_SCALE) - LUMA_DENOISE_OFFSET) * LUMA_DENOISE_SHARE;
   return [round(luma), color, round(sharpening)];
+}
+
+/**
+ * Exposure- and shadows-aware [denoise, colour denoise] for Auto and Pro: uses measured [noise] when available, else
+ * shifts [iso] by the effective EV lift through the ISO table. Display sources (JPEG/HEIC) stay at 0.
+ */
+export function autoDenoise(
+  noise: NoiseLevel,
+  iso: number,
+  exposure: number,
+  shadows = 0,
+  displaySource = false,
+): [number, number | null] {
+  if (displaySource) return [0, null];
+  if (noise.luma > 0) {
+    const [luma, color] = measuredNoiseSettings(noise, exposure, shadows);
+    return [luma, color];
+  }
+  if (iso <= 0) return [0, null];
+  const effectiveEv = exposure + (Math.max(0, shadows) / 100) * SHADOWS_DENOISE_EV;
+  const [luma, color] = noiseSettings(iso * 2 ** effectiveEv);
+  return [luma, color];
 }
 
 /** The ISO table's luma denoise is this much of its colour denoise at every ISO (the owner always halved it by hand). */
@@ -148,7 +177,7 @@ export function autoDevelop(
   const shadows = clamp((shadowDepth - 5) * 12, 0, 40);
   // Contrast: a punchier base, a little less for very wide scenes, more for flat ones.
   const contrast = clamp(BASE_CONTRAST + (9 - stats.dynamicRange) * 4, 0, 30);
-  const [denoise, colorDenoise, sharpening] = noise.luma > 0 ? measuredNoiseSettings(noise, exposure) : noiseSettings(stats.iso * noiseIsoScale);
+  const [denoise, colorDenoise, sharpening] = noise.luma > 0 ? measuredNoiseSettings(noise, exposure, shadows) : noiseSettings(stats.iso * noiseIsoScale);
   return {
     ...asShot,
     exposure: round(exposure * 20) / 20, // 0.05 EV steps, as the slider shows

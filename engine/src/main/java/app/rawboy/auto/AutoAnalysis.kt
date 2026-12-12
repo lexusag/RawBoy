@@ -50,18 +50,19 @@ class Analysis(
     val stats: SceneStats,
     val lens: LensInfo,
     val copies: AnalysisCopies,
+    val noise: NoiseLevel = NoiseLevel.NONE,
 ) {
     constructor(
         defaults: DevelopParams, autoBase: DevelopParams, stats: SceneStats, lens: LensInfo,
-        base: PreviewImage, bloom: BloomSources, skin: SkinMask?,
-    ) : this(defaults, autoBase, stats, lens, HeldCopies(base, bloom, skin))
+        base: PreviewImage, bloom: BloomSources, skin: SkinMask?, noise: NoiseLevel = NoiseLevel.NONE,
+    ) : this(defaults, autoBase, stats, lens, HeldCopies(base, bloom, skin), noise)
 
     val base: PreviewImage get() = copies.base
     val bloom: BloomSources get() = copies.bloom
     val skin: SkinMask? get() = copies.skin
 
     /** The same analysis with its copies kept elsewhere (see [AnalysisCopies]). */
-    fun withCopies(copies: AnalysisCopies) = Analysis(defaults, autoBase, stats, lens, copies)
+    fun withCopies(copies: AnalysisCopies) = Analysis(defaults, autoBase, stats, lens, copies, noise)
 }
 
 /** The automatic develop of one raw, shared by RawBoy Auto and RawBoy Camera. */
@@ -196,6 +197,6 @@ object AutoAnalysis {
             "skin=${stats.skinLuminance} iso=${info.iso} cameraMetered=${info.cameraMetered} phoneAe=${info.phoneAe} captureEv=${info.captureEv} noise=${info.noise.luma}/${info.noise.chroma} " +
             "-> exposure=${auto.exposure} hl=${auto.highlights} denoise=${auto.denoise}/${auto.colorDenoise} " +
             "sh=${auto.shadows} contrast=${auto.contrast} wb=${defaults.temperature.toInt()}K/${defaults.tint.toInt()} -> ${auto.temperature.toInt()}K/${auto.tint.toInt()}")
-        return Analysis(defaults, auto, stats, info.lens, base, bloom, skin)
+        return Analysis(defaults, auto, stats, info.lens, base, bloom, skin, info.noise)
     }
 }

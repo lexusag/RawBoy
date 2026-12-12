@@ -201,8 +201,10 @@ struct AutoPhoto: Identifiable {
             // Leaks rolled in Auto live in the edits (web's paramsOf), so none are laid over them.
             return LookApplier.applyEditsDevelop(e, adjust: adjust)
         }
+        let useAutoNoise = !plain || autoDenoise
         var out = LookApplier.develop(autoBase(a), look: activeLook, strength: strength, adjust: adjust, hasFace: a.stats.hasFace,
-                                      preset: preset, lensPreset: lensPreset)
+                                      preset: preset, lensPreset: lensPreset,
+                                      noise: useAutoNoise ? a.noise : .none, iso: useAutoNoise ? a.stats.iso : 0)
         if !filmLeaks.isEmpty { out.filmLeaks = filmLeaks }
         return out
     }
@@ -1443,8 +1445,10 @@ final class AutoViewModel: ObservableObject {
         guard let p = photo(id), let a = p.analysis else { return nil }
         let key = Self.thumbKey(id, look)
         if let t = lookThumbs[key], t.adjust == p.adjust, t.lensPreset == p.lensPreset { return t.image }
+        let useAutoNoise = !p.plain || p.autoDenoise
         let params = LookApplier.develop(a.autoBase, look: look, strength: LookApplier.defaultStrength, adjust: p.adjust,
-                                         hasFace: a.stats.hasFace, preset: nil, lensPreset: p.lensPreset)
+                                         hasFace: a.stats.hasFace, preset: nil, lensPreset: p.lensPreset,
+                                         noise: useAutoNoise ? a.noise : .none, iso: useAutoNoise ? a.stats.iso : 0)
         guard let image = try? await render(p, params, Self.lookThumbnail) else { return nil }
         lookThumbs[key] = (p.adjust, p.lensPreset, image)
         return image

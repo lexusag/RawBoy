@@ -130,7 +130,7 @@ object AutoTone {
         val contrast = (BASE_CONTRAST + (9f - stats.dynamicRange) * 4f).coerceIn(0f, 30f)
 
         val (denoise, colorDenoise, sharpening) =
-            if (noise.measured) measuredNoiseSettings(noise, exposure) else noiseSettings(stats.iso * noiseIsoScale, splitLuma)
+            if (noise.measured) measuredNoiseSettings(noise, exposure, shadows) else noiseSettings(stats.iso * noiseIsoScale, splitLuma)
         return asShot.copy(
             exposure = (exposure * 20f).roundToInt() / 20f, // 0.05 EV steps, as the slider shows
             highlights = highlights.roundToInt().toFloat(),
@@ -199,11 +199,18 @@ object AutoTone {
         !baselineExposure.isNaN() && make.lowercase() in CAMERA_METERED_MAKES
 
     /**
-     * (denoise, colour denoise, sharpening) for the measured [noise] at auto [exposure] (EV); sharpening eases off as
-     * denoise grows, as in the ISO table.
+     * Positive Shadows (0..100) lifts shadow pixels up to +2 EV in develop.glsl (shadowWeight = 0.5 at -3 EV), so +100
+     * raises visible shadow noise by about this many EV; negative Shadows (crushing) doesn't reduce midtone noise.
      */
-    fun measuredNoiseSettings(noise: NoiseLevel, exposure: Float): Triple<Float, Float, Float> {
-        val shown = exp2((exposure + BASE_EXPOSURE_EV) / 2f)
+    private const val SHADOWS_DENOISE_EV = 1f
+
+    /**
+     * (denoise, colour denoise, sharpening) for the measured [noise] at [exposure] (EV) and [shadows] (-100..100);
+     * sharpening eases off as denoise grows, as in the ISO table.
+     */
+    fun measuredNoiseSettings(noise: NoiseLevel, exposure: Float, shadows: Float = 0f): Triple<Float, Float, Float> {
+        val effectiveEv = exposure + max(0f, shadows) / 100f * SHADOWS_DENOISE_EV
+        val shown = exp2((effectiveEv + BASE_EXPOSURE_EV) / 2f)
         val full = (LUMA_DENOISE_PER_STD * noise.luma * shown).roundToInt().coerceIn(0, 100).toFloat()
         val color = (COLOR_DENOISE_PER_STD * noise.chroma * shown).roundToInt().coerceIn(0, 100).toFloat()
         val sharpening = when {
@@ -214,6 +221,28 @@ object AutoTone {
         }.roundToInt().toFloat()
         val luma = ((full * LUMA_DENOISE_SCALE).roundToInt() - LUMA_DENOISE_OFFSET).coerceAtLeast(0) * LUMA_DENOISE_SHARE
         return Triple(luma.roundToInt().toFloat(), color, sharpening)
+    }
+
+    /**
+     * Exposure- and shadows-aware (denoise, colour denoise) for Auto and Pro: uses measured [noise] when available, else
+     * shifts [iso] by the effective EV lift through the ISO table. Display sources (JPEG/HEIC) stay at 0.
+     */
+    fun autoDenoise(
+        noise: NoiseLevel,
+        iso: Float,
+        exposure: Float,
+        shadows: Float = 0f,
+        displaySource: Boolean = false,
+    ): Pair<Float, Float?> {
+        if (displaySource) return 0f to null
+        if (noise.measured) {
+            val (luma, color, _) = measuredNoiseSettings(noise, exposure, shadows)
+            return luma to color
+        }
+        if (iso <= 0f) return 0f to null
+        val effectiveEv = exposure + max(0f, shadows) / 100f * SHADOWS_DENOISE_EV
+        val (luma, color, _) = noiseSettings(iso * exp2(effectiveEv), splitLuma = true)
+        return luma to color
     }
 
     /** The ISO table's luma denoise is this much of its colour denoise at every ISO (the owner always halved it by hand). */

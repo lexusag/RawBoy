@@ -71,22 +71,33 @@ public enum LookApplier {
         return ((p.denoise + luma).clamped(0, 100), ((p.colorDenoise ?? p.denoise) + color).clamped(0, 100))
     }
 
+    /** Recomputes base denoise for the final [exposure] and [shadows] when auto denoise is active ([noise] or [iso]). */
+    private static func denoiseBase(_ p: DevelopParams, exposure: Float, shadows: Float,
+                                    noise: NoiseLevel, iso: Float) -> DevelopParams {
+        guard !p.displaySource && (noise.measured || iso > 0) else { return p }
+        var d = p
+        (d.denoise, d.colorDenoise) = AutoTone.autoDenoise(noise, iso: iso, exposure: exposure, shadows: shadows)
+        return d
+    }
+
     /**
      * [strength] 0..100 scales the LUT and every adjustment of [look] (0 = the auto
-     * develop alone); [adjust] comes on top, at full strength.
+     * develop alone); [adjust] comes on top, at full strength. When [noise] or [iso] is supplied, the base denoise
+     * adapts to the final exposure and shadows before [adjust.denoise] is applied on top.
      */
     public static func apply(_ base: DevelopParams, look: Look, strength: Float, adjust: Adjustments,
-                             hasFace: Bool) -> DevelopParams {
+                             hasFace: Bool, noise: NoiseLevel = .none, iso: Float = 0) -> DevelopParams {
         let k = strength / 100
         func add(_ value: Float, _ delta: Float, _ lo: Float = -100, _ hi: Float = 100) -> Float {
             (value + delta * k).clamped(lo, hi)
         }
         var d = base
-        d.exposure = (base.exposure + look.exposure * k + adjust.brightness / 100 * brightnessEv).clamped(-5, 5)
+        let exposure = (base.exposure + look.exposure * k + adjust.brightness / 100 * brightnessEv).clamped(-5, 5)
+        d.exposure = exposure
         d.contrast = (base.contrast + look.contrast * k + adjust.contrast).clamped(-100, 100)
         d.lumaContrast = (base.lumaContrast + adjust.lumaContrast).clamped(-100, 100)
         d.saturation = saturation(base.saturation + look.saturation * k, adjust.saturation)
-        (d.denoise, d.colorDenoise) = denoise(base, adjust: adjust.denoise)
+        (d.denoise, d.colorDenoise) = denoise(denoiseBase(base, exposure: exposure, shadows: base.shadows, noise: noise, iso: iso), adjust: adjust.denoise)
         d.highlights = add(base.highlights, look.highlights)
         d.blacks = add(base.blacks, look.blacks)
         d.whites = add(base.whites, look.whites)
@@ -123,17 +134,20 @@ public enum LookApplier {
      * A RawBoy preset in place of a look: [base] (the auto develop) with every field the preset holds, exactly as RawBoy
      * applies it (tone mapper, film, LUT, colour, detail, retouch, lens corrections, gradient masks...), then [adjust]
      * on top as with a look. Fields the preset leaves out keep the auto develop's values; there is no Strength.
-     * Denoise, Color denoise and sharpening come from the auto develop, measured on this photo (its ISO and exposure),
-     * unless the preset holds the Denoise & sharpening group; the Denoise adjustment works on top either way.
+     * Denoise, Color denoise and sharpening come from the auto develop, measured on this photo (its ISO, exposure and
+     * shadows), unless the preset holds the Denoise & sharpening group; the Denoise adjustment works on top either way.
      */
-    public static func applyPreset(_ base: DevelopParams, preset: Preset, adjust: Adjustments) -> DevelopParams {
+    public static func applyPreset(_ base: DevelopParams, preset: Preset, adjust: Adjustments,
+                                   noise: NoiseLevel = .none, iso: Float = 0) -> DevelopParams {
         let p = Presets.apply(preset, base)
         var d = p
-        d.exposure = (p.exposure + adjust.brightness / 100 * brightnessEv).clamped(-5, 5)
+        let exposure = (p.exposure + adjust.brightness / 100 * brightnessEv).clamped(-5, 5)
+        d.exposure = exposure
         d.contrast = (p.contrast + adjust.contrast).clamped(-100, 100)
         d.lumaContrast = (p.lumaContrast + adjust.lumaContrast).clamped(-100, 100)
         d.saturation = saturation(p.saturation, adjust.saturation)
-        (d.denoise, d.colorDenoise) = denoise(p, adjust: adjust.denoise)
+        let denoiseSrc = preset.groups.contains(.denoise) ? p : denoiseBase(p, exposure: exposure, shadows: p.shadows, noise: noise, iso: iso)
+        (d.denoise, d.colorDenoise) = denoise(denoiseSrc, adjust: adjust.denoise)
         d.portraitRetouch = (p.portraitRetouch + adjust.retouch).clamped(0, 100)
         // With a film stock its grain is the one rendered, so Grain scales that one, as in Film mode.
         if p.film != nil {
@@ -178,10 +192,10 @@ public enum LookApplier {
      */
     public static func develop(
         _ base: DevelopParams, look: Look, strength: Float, adjust: Adjustments, hasFace: Bool,
-        preset: Preset?, lensPreset: Preset?
+        preset: Preset?, lensPreset: Preset?, noise: NoiseLevel = .none, iso: Float = 0
     ) -> DevelopParams {
-        let developed = preset.map { applyPreset(base, preset: $0, adjust: adjust) }
-            ?? apply(base, look: look, strength: strength, adjust: adjust, hasFace: hasFace)
+        let developed = preset.map { applyPreset(base, preset: $0, adjust: adjust, noise: noise, iso: iso) }
+            ?? apply(base, look: look, strength: strength, adjust: adjust, hasFace: hasFace, noise: noise, iso: iso)
         guard let lensPreset else { return developed }
         let lens = Presets.apply(lensPreset, base)
         let lookVignette: Float = preset != nil ? 0 : developed.vignetteAmount - base.vignetteAmount

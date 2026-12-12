@@ -163,6 +163,7 @@ Kotlin lack only `filmLeaks` web-only prototype fields). So most gaps here are *
 | Copy / paste edits (Ctrl/⌘ C, Ctrl/⌘ V; C twice picks groups) | unreleased | ✓ | ✓ | — | — | Keyboard only, so not on iOS or Android. Copies the preset-default groups (not Lens, Masks, Denoise, Detail, generated leaks; never geometry); pastes onto the open photo or Auto's selection; shared between Pro and Auto |
 | Apply to all, Copy previous (⇧C) | ≤1.1.1 | ✓ | ✓ 1.17.2; ⇧C 1.17.8 | ✓ | ✓ | |
 | Auto denoise all / selection | 1.4.0 | ✓ | ✓ 1.17.2 | ✓ 1.4.7 | ✓ | |
+| Exposure- & shadows-aware auto denoise (+ Pro Auto denoise toggle) | unreleased | ✓ | ✓ unreleased | ✓ unreleased | ✓ unreleased | Auto adapts denoise to final exposure (Brightness, looks, presets) and positive Shadows; Pro adds a live **Auto** toggle button beside Luma denoise |
 | Remove from batch, Clear batch | 1.2.1 | Remove only | ✓ 1.17.2 | ✓ 1.4.7 | ✓ | Android: Clear batch is a top-bar button that asks first (unreleased); Remove from batch since 1.2.1 |
 | Batch rotate ↺ ↻ | ≤1.1.1 | ✓ | ✓ 1.17.2 | ✓ | ✓ | |
 | Reset all photos | 1.17.5 | ? | ✓ | — | — | |

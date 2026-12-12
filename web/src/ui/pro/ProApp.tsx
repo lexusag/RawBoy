@@ -1274,6 +1274,8 @@ export function ProApp({ store, backToAuto, onSendToAuto }: { store: ProStore; b
                     setPickingWhite(false);
                     store.resetWhiteBalance();
                   }}
+                  autoDenoise={state.autoDenoise}
+                  onToggleAutoDenoise={() => void store.toggleAutoDenoise()}
                   onSaveLensPreset={store.saveLensPreset}
                   chosenTab={state.controlsTab}
                   onTab={store.setControlsTab}

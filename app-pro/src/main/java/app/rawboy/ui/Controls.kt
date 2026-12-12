@@ -102,6 +102,9 @@ fun ControlsPanel(
     onResetWb: () -> Unit = {},
     /** Lens tab: saves its settings as the lens preset for this lens; with true, also sends it to RawBoy Auto. */
     onSaveLensPreset: (name: String, sendToAuto: Boolean) -> Unit = { _, _ -> },
+    /** Exposure- and shadows-aware auto denoise is active. */
+    autoDenoise: Boolean = false,
+    onToggleAutoDenoise: () -> Unit = {},
     /** The tab the user chose, kept by the view model so it survives this panel leaving composition. */
     chosenTab: Int = 0,
     onTab: (Int) -> Unit = {},
@@ -244,8 +247,24 @@ fun ControlsPanel(
             } else if (tab == 2) {
                 // Colour denoise follows luminance until set (edits and presets from before the split); moving
                 // luminance pins it, so the two sliders stay independent from then on.
-                ParamSlider("Luma denoise", params.denoise, 0f..100f, defaults.denoise, ::formatPlain) {
-                    onChange(params.copy(denoise = it, colorDenoise = params.effectiveColorDenoise))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    ParamSlider(
+                        "Luma denoise", params.denoise, 0f..100f, defaults.denoise, ::formatPlain,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        onChange(params.copy(denoise = it, colorDenoise = params.effectiveColorDenoise))
+                    }
+                    FilterChip(
+                        selected = autoDenoise,
+                        onClick = onToggleAutoDenoise,
+                        enabled = !defaults.displaySource,
+                        label = { Text("Auto", style = MaterialTheme.typography.labelMedium) },
+                        modifier = Modifier.height(30.dp),
+                    )
                 }
                 ParamSlider("Color denoise", params.effectiveColorDenoise, 0f..100f, defaults.effectiveColorDenoise, ::formatPlain) {
                     onChange(params.copy(colorDenoise = it))

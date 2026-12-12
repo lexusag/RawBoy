@@ -16,6 +16,22 @@ public struct Analysis: @unchecked Sendable {
      * what Auto denoise gives a photo added "As is".
      */
     public let measured: DevelopParams
+    /** The photo's measured noise (NoiseLevel.none for display sources or unmeasured Camera shots). */
+    public let noise: NoiseLevel
+
+    public init(defaults: DevelopParams, autoBase: DevelopParams, stats: SceneStats, lens: LensInfo, focalLength: Float,
+                base: PreviewImage, bloom: BloomSources, skin: SkinMask?, measured: DevelopParams, noise: NoiseLevel = .none) {
+        self.defaults = defaults
+        self.autoBase = autoBase
+        self.stats = stats
+        self.lens = lens
+        self.focalLength = focalLength
+        self.base = base
+        self.bloom = bloom
+        self.skin = skin
+        self.measured = measured
+        self.noise = noise
+    }
 
     /**
      * Auto's "As is" import (web's plain): the same analysis without the auto develop, so the photo starts as the file
@@ -23,7 +39,7 @@ public struct Analysis: @unchecked Sendable {
      */
     public func asIs() -> Analysis {
         Analysis(defaults: defaults, autoBase: defaults, stats: stats, lens: lens, focalLength: focalLength, base: base,
-                 bloom: bloom, skin: skin, measured: measured)
+                 bloom: bloom, skin: skin, measured: measured, noise: noise)
     }
 }
 
@@ -170,6 +186,6 @@ public enum AutoAnalysis {
             wb=\(Int(defaults.temperature))K/\(Int(defaults.tint)) -> \(Int(auto.temperature))K/\(Int(auto.tint))
             """)
         return Analysis(defaults: defaults, autoBase: auto, stats: stats, lens: info.lens, focalLength: info.focalLength,
-                        base: base, bloom: bloom, skin: skin, measured: auto)
+                        base: base, bloom: bloom, skin: skin, measured: auto, noise: info.noise)
     }
 }

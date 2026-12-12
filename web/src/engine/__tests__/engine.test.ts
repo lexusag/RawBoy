@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { NO_ADJUSTMENTS, applyEditsDevelop, applyLook, developAuto } from '../auto/looks/LookApplier';
 import { ALL_FILM_LOOKS, FILM_GRAIN, FilmLooks, filmLookById } from '../auto/looks/FilmLooks';
 import { ALL_LOOKS, Looks, isMonochromeLut, lookById, lookSections, lutGroup, lutIdOf } from '../auto/looks/Look';
-import { applyAuto, measuredNoiseSettings, noiseSettings } from '../auto/analysis/AutoTone';
+import { applyAuto, autoDenoise, measuredNoiseSettings, noiseSettings } from '../auto/analysis/AutoTone';
 import { Warmth } from '../auto/analysis/Warmth';
 import { Mat3 } from '../color/Mat3';
 import { PrimariesTrack } from '../color/PrimariesTrack';
@@ -1196,6 +1196,25 @@ describe('Pro Auto button', () => {
     expect(noiseSettings(1600)).toEqual([10, 20, 15]);
     expect(noiseSettings(6400)).toEqual([23, 45, 10]);
     expect(noiseSettings(25600)).toEqual([33, 65, 5]);
+  });
+
+  it('scales auto denoise with exposure and positive shadows (and adapts in Auto)', () => {
+    const noise = { luma: 0.008, chroma: 0.01 };
+    const atZero = measuredNoiseSettings(noise, 0, 0);
+    const atShadows100 = measuredNoiseSettings(noise, 0, 100);
+    const atPlus1Ev = measuredNoiseSettings(noise, 1, 0);
+    expect(atShadows100).toEqual(atPlus1Ev);
+    expect(measuredNoiseSettings(noise, 0, -80)).toEqual(atZero);
+    expect(atShadows100[1]).toBeGreaterThan(atZero[1]);
+    expect(autoDenoise({ luma: 0, chroma: 0 }, 400, 2, 0)).toEqual([10, 20]);
+    expect(autoDenoise({ luma: 0, chroma: 0 }, 400, 1, 100)).toEqual([10, 20]);
+    expect(autoDenoise(noise, 3200, 2, 100, true)).toEqual([0, null]);
+    const base = developParams({ exposure: 0, shadows: 0 });
+    const neutral = applyLook(base, Looks.NATURAL, 100, NO_ADJUSTMENTS, false, noise, 800);
+    const brighter = applyLook(base, Looks.NATURAL, 100, { ...NO_ADJUSTMENTS, brightness: 50 }, false, noise, 800);
+    const darker = applyLook(base, Looks.NATURAL, 100, { ...NO_ADJUSTMENTS, brightness: -50 }, false, noise, 800);
+    expect(brighter.colorDenoise!).toBeGreaterThan(neutral.colorDenoise!);
+    expect(darker.colorDenoise!).toBeLessThan(neutral.colorDenoise!);
   });
 });
 

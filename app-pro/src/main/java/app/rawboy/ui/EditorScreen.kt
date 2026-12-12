@@ -835,6 +835,8 @@ fun EditorScreen(vm: EditorViewModel) {
                         pickingWhite = false
                         vm.resetWhiteBalance()
                     },
+                    autoDenoise = state.autoDenoise,
+                    onToggleAutoDenoise = vm::toggleAutoDenoise,
                     onSaveLensPreset = { name, send -> vm.saveLensPreset(name).let { if (send) vm.sendPresetToAuto(it) } },
                     chosenTab = controlsTab,
                     onTab = vm::setControlsTab,
