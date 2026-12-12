@@ -10,7 +10,7 @@ Pages:
 |---|---|
 | 00 Design System | colours, type, components |
 | 01 Viewfinder | photo, film list, video recording, manual controls |
-| 03 Screens | frames, licences, gallery, info |
+| 03 Screens | frames, licences, about, gallery, info |
 | 04 Flow | flow between screens |
 | 07 Notifications | message levels and placement |
 | 08 UX principles | layout and interaction rules |
