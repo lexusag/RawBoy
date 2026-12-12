@@ -3,9 +3,8 @@ import SwiftUI
 
 /**
  * The manual panel (the adjust button, design page 09): ISO, shutter speed, white balance and exposure compensation;
- * under them the selected one's dial, and under that a row of its usual values with its lock and AUTO. Upright they are
- * one stack at the viewfinder's bottom (`stacked`); sideways the values stand in the controls column (`column`) and the
- * dial and its row stay on the viewfinder (`dial`). The selected value's name and number are yellow;
+ * under them the selected one's dial, and under that a row of its usual values with its lock and AUTO, one stack at the
+ * viewfinder's bottom, upright or sideways. The selected value's name and number are yellow;
  * the others are white while held by hand or locked, and gray with a small "A" while automatic. A tap on a name selects
  * it; a tap on the selected one's name puts it back to auto.
  *
@@ -15,11 +14,8 @@ import SwiftUI
  * ISO and shutter only show: their dials move by themselves.
  */
 struct ManualPanel: View {
-    enum Part { case stacked, column, dial }
-
     @ObservedObject var vm: CameraViewModel
     @Binding var selected: ManualControl
-    var part = Part.stacked
 
     private var controls: [ManualControl] { ManualControl.offered(video: vm.videoMode) }
     /** The selected value, or EV where the selected one isn't offered (ISO and shutter in video). */
@@ -35,21 +31,12 @@ struct ManualPanel: View {
         }
     }
 
-    @ViewBuilder private func content(_ readout: CameraViewModel.ManualReadout) -> some View {
-        switch part {
-        case .stacked:
-            VStack(spacing: 0) {
-                HStack(spacing: 0) {
-                    ForEach(controls, id: \.self) { value($0, readout) }
-                }
-                .padding(.horizontal, 16)
-                dial(readout)
-            }
-        case .column:
-            VStack(spacing: 0) {
+    private func content(_ readout: CameraViewModel.ManualReadout) -> some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 0) {
                 ForEach(controls, id: \.self) { value($0, readout) }
             }
-        case .dial:
+            .padding(.horizontal, 16)
             dial(readout)
         }
     }

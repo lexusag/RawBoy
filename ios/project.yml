@@ -227,6 +227,8 @@ targets:
           - FilmstripSelectionTests.swift  # Desktop's filmstrip pick, macOS only
       # Camera's orientation tracker and rotation math (pure Foundation).
       - path: Camera/capture/CameraOrientation.swift
+      # Camera's picture and column rects (pure, CoreGraphics).
+      - path: Camera/capture/CameraGeometry.swift
       # Camera's Exposure program line (pure Foundation).
       - path: Camera/capture/ExposureProgram.swift
       # Camera's exposure-only lock (pure Foundation).
@@ -432,6 +434,8 @@ targets:
       - path: Desktop/FilmstripSelection.swift
       # Camera's orientation tracker and rotation math (pure Foundation).
       - path: Camera/capture/CameraOrientation.swift
+      # Camera's picture and column rects (pure, CoreGraphics).
+      - path: Camera/capture/CameraGeometry.swift
       # Camera's Exposure program line (pure Foundation).
       - path: Camera/capture/ExposureProgram.swift
       # Camera's exposure-only lock (pure Foundation).

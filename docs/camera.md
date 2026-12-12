@@ -332,10 +332,17 @@ picture, Film and B&W buttons beside the Look menu, a Frames and a help button i
   viewfinder per shot: its scene key against the viewfinder's at the shutter.
   In video ISO and SHUTTER are hidden; with the flash on, or on a lens without RAW, they are readouts. Long shutter
   speeds slow the viewfinder down.
-- **Held sideways:** Flash, RAW and Settings in a column at the left; at the right the shutter in the middle of the edge
-  (selfie switch above it, last photo below), and beside it the film button (the stock name shows for 2 seconds above the lens buttons after a change or a turn of the phone), the manual controls
-  button, and between them the manual panel's values in a column. Its dial and its row of usual values lie along the
-  bottom of the picture.
+- **Held sideways:** the picture takes the whole height, between two narrow columns. The column on the Dynamic
+  Island's side has the flash and RAW at the top, the film button and Settings at the bottom; the other one, always
+  opposite the island, has the selfie switch and **PHOTO / VIDEO** (one over the other) at the top, the shutter in the
+  middle, the manual controls button and the last photo at the bottom. The columns change sides as the phone is turned
+  the other way. Where the screen is too short for both beside the picture (16:9 video on an iPhone SE) they lie over
+  it. Everything else is on the picture: the readout at the top centre (the timer, **Saving…** and **Retry** left of
+  it), the eye and histogram in the top corners, the lenses with the stock name under them at the bottom. The manual
+  panel opens over the bottom of the picture on a dark shade, and the stock name hides while it is open. While a video
+  records only the stop button and the manual controls button stay in the columns.
+- **Video held upright:** the 9:16 picture takes the whole width and runs on under the buttons, with a soft shade behind
+  them. The buttons stay where they are in photo mode.
 
 ## Black and white
 
@@ -607,12 +614,10 @@ their turn. A newer message about the same state replaces the older. The lock ch
 
 **Info readout and lock chip** (iOS). The centre of the top bar always reads the next photo's shutter speed, ISO and
 white balance (`1/125 · ISO 100 · 5200K`); no setting hides it. A tap on a value opens the manual controls at it
-(shutter, ISO or white balance; in landscape, where the values stand in three lines under the histogram, the block opens
-them at the value last picked). Values you hold (AE LOCK, ISO and shutter by hand, a locked or set white balance) are
+(shutter, ISO or white balance; in landscape they stand in one capsule at the top of the picture). Values you hold (AE LOCK, ISO and shutter by hand, a locked or set white balance) are
 yellow with a **✕**, which returns ISO, shutter, EV and white balance to auto (focus stays). The readout is always on
 screen: in photo and video, with the manual controls open, during swipes, while recording and saving. In portrait the
-recording timer, **Saving…** and **Retry** stand next to the flash button. Sideways on an iPhone SE, when cards, the
-film's name or the open dial crowd the picture, the histogram gives way and the readout stays. The viewfinder has one
+recording timer, **Saving…** and **Retry** stand next to the flash button; sideways, left of the readout. The viewfinder has one
 top row: the eye button, one chip and the histogram. The chip reads **AE/AF LOCK**, **AF LOCK** or **TRACKING**. A RAW
 button that reads **ProRAW**, or VoiceOver on it, says when the format
 being recorded isn't the chosen one.
@@ -622,18 +627,18 @@ the phone is held. **Up or down** is Exposure: brighter or darker in thirds of a
 edge (from under the histogram) shows it while the finger is down and a second longer: a yellow mark with the value
 stays at its middle and the ticks move with the finger (so higher values wait below), fading away towards the top and
 the bottom, with a light tap under the finger at each step and a stronger one at 0. Off zero the readout starts with a
-yellow **+⅔ EV**. Sideways over an open dial the ruler stands beside the
-readout. With
+yellow **+⅔ EV**. Over an open dial the ruler ends above the panel. With
 ISO and shutter set by hand the same drag changes the **shutter** instead (up is longer) and ISO stays. **Sideways**
 steps the film: in portrait the name under the picture slides the way the finger went (a pick in the tray: the way it
 lies in the list) and its family and note show under it for a moment (with Reduce Motion the names fade); sideways the
-name shows above the lenses, or the tray's note line while it is open. Swipes are off
+name under the lenses changes, or the tray's note line while it is open. Swipes are off
 while the stock tray is open, while the eye is held, with two fingers on the picture and while recording; a drag that
 starts on the focus ring moves the focus.
 
-**The viewfinder's zone** (iOS). Photo and video use the same 3:4 zone (4:3 sideways): the eye, chips, histogram,
-ruler, stock tray, lenses and notices stay where they are when the frame's shape changes, and a 16:9 frame
-letterboxes inside. Only the grid, level, focus ring and loupe follow the picture.
+**The viewfinder's zone** (iOS). Held upright, photo and video use the same 3:4 zone: the eye, chips, histogram,
+ruler, stock tray, lenses and notices stay where they are when the frame's shape changes, and the 9:16 video picture
+grows past the zone, under the buttons. Sideways they lie on the picture, between the two columns. The grid, level,
+focus ring and loupe follow the picture.
 
 **Settings** (iOS). The first page is a short list, each row with its own page, and **Done**:
 
