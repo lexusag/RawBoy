@@ -388,9 +388,7 @@ final class CameraController: NSObject, @unchecked Sendable {
             try device.lockForConfiguration()
             if exposureLocked {
                 // Back to the exposure the lock held.
-                device.setExposureModeCustom(duration: CMTime(value: m.meteredNs, timescale: 1_000_000_000),
-                                             iso: min(max(m.meteredIso, device.activeFormat.minISO), device.activeFormat.maxISO),
-                                             completionHandler: nil)
+                setCustomExposure(device, ns: m.meteredNs, iso: m.meteredIso) {}
             } else if device.isExposureModeSupported(.continuousAutoExposure) {
                 device.exposureMode = .continuousAutoExposure
                 // ISO and shutter by hand let go during this still: give the frame rate back too.

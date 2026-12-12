@@ -777,11 +777,12 @@ struct CameraScreen: View {
                             .contentShape(Rectangle())
                             .onTapGesture {}
                             .frame(maxWidth: landscape ? Self.panelWidthSideways : .infinity)
-                            // Sideways the panel lies on the picture, on a shade as wide as it.
-                            .frame(maxWidth: .infinity)
+                            // Sideways the panel lies on the picture, on a shade as wide as it; beside it the
+                            // picture still takes taps and swipes.
                             .padding(.top, landscape ? 8 : 0)
                             .padding(.bottom, landscape ? max(bottomInset - 5, 0) : 0)
                             .background(Color.black.opacity(landscape ? 0.65 : 0))
+                            .frame(maxWidth: .infinity)
                     } else if landscape {
                         sidewaysFilmName
                     }
@@ -851,6 +852,7 @@ struct CameraScreen: View {
                         Viewfinder(renderer: vm.renderer,
                                    paused: showSettings || showGallery || vm.interrupted || vm.idleStage == .asleep)
                         GeometryReader { geo in
+                          ZStack(alignment: .topLeading) {
                             Color.clear.contentShape(Rectangle())
                                 // Press and hold: AE LOCK. A tap dismisses the stock tray if open, else locks focus there.
                                 .gesture(
@@ -877,28 +879,6 @@ struct CameraScreen: View {
                                         .onChanged { if ringTouch?.focuses != false { swipeChanged($0.translation, turns: turns) } }
                                         .onEnded { if ringTouch?.focuses != false { swipeEnded($0.translation, turns: turns) } }
                                 )
-                                // Two-finger pinch: continuous multi-lens zoom when Zoom mode is active.
-                                .simultaneousGesture(
-                                    MagnifyGesture()
-                                        .onChanged { value in
-                                            lastPinch = Date()
-                                            if swipe?.axis != nil { cancelSwipe() }
-                                            guard vm.settings.zoomMode == .zoom, !stockTrayOpen else { return }
-                                            if vm.compare { vm.setCompare(false) }
-                                            let base = pinchBaseZoom ?? vm.displayZoom
-                                            if pinchBaseZoom == nil { pinchBaseZoom = base }
-                                            vm.setZoom(base * Float(value.magnification), commitLensSwitch: false)
-                                        }
-                                        .onEnded { value in
-                                            lastPinch = Date()
-                                            guard vm.settings.zoomMode == .zoom, let base = pinchBaseZoom else {
-                                                pinchBaseZoom = nil
-                                                return
-                                            }
-                                            pinchBaseZoom = nil
-                                            vm.setZoom(base * Float(value.magnification), commitLensSwitch: true)
-                                        }
-                                )
                             // While the ring is dragged it shows there, with a loupe; it focuses on release.
                             if let p = vm.dragPoint ?? vm.focusPoint {
                                 // The controller's focus state isn't published: the ring looks at it ten times a second
@@ -919,6 +899,30 @@ struct CameraScreen: View {
                                 }
                                 if !stockTrayOpen { focusHandle(p, geo.size, turns: turns) }
                             }
+                          }
+                          // Two-finger pinch: continuous multi-lens zoom when Zoom mode is active. On the picture and
+                          // the focus ring together, so a finger may land on the ring.
+                          .simultaneousGesture(
+                              MagnifyGesture()
+                                  .onChanged { value in
+                                      lastPinch = Date()
+                                      if swipe?.axis != nil { cancelSwipe() }
+                                      guard vm.settings.zoomMode == .zoom, !stockTrayOpen else { return }
+                                      if vm.compare { vm.setCompare(false) }
+                                      let base = pinchBaseZoom ?? vm.displayZoom
+                                      if pinchBaseZoom == nil { pinchBaseZoom = base }
+                                      vm.setZoom(base * Float(value.magnification), commitLensSwitch: false)
+                                  }
+                                  .onEnded { value in
+                                      lastPinch = Date()
+                                      guard vm.settings.zoomMode == .zoom, let base = pinchBaseZoom else {
+                                          pinchBaseZoom = nil
+                                          return
+                                      }
+                                      pinchBaseZoom = nil
+                                      vm.setZoom(base * Float(value.magnification), commitLensSwitch: true)
+                                  }
+                          )
                         }
                         .coordinateSpace(.named(Self.viewfinderSpace))
                         if vm.settings.showLevel { LevelLayer(state: vm.levelState) }

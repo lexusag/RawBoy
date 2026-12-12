@@ -1247,9 +1247,10 @@ final class CameraViewModel: ObservableObject {
         endDrag()
         // Keep the last graded ShaderParams on screen while the new lens opens so the viewfinder never flashes black;
         // clearing [live] makes the first frame's base readback publish fresh AutoTone params immediately.
+        // The scene's light is kept: the shutter opens before the new lens's first frame.
+        heldMatchKey = live.map { $0.stats.key * exp2f(-$0.captureEv) } ?? heldMatchKey
         live = nil
         heldTone = nil
-        heldMatchKey = nil
         videoBase = nil
         clearQr()
         resetLensSmudge()
@@ -2390,11 +2391,12 @@ final class CameraViewModel: ObservableObject {
         cancelPendingVideoStart()
         let prev = settings
         let next = prev.resetToDefaults()
+        // Before [change]: with the flash going off it would bring a parked ISO and shutter back, and report on it.
+        releaseManualExposure()
+        parkedExposure = nil  // one set aside in video
         change { $0 = next }
         // What was set by hand on the viewfinder goes back to auto with the rest.
         setTripod(false)
-        releaseManualExposure()
-        parkedExposure = nil  // one set aside in video
         setWhiteBalanceLock(false)
         releaseExposure()
         if prev.instantCapture != next.instantCapture { controller.setInstantCapture(next.instantCapture) }
