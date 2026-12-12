@@ -576,12 +576,13 @@ sideways two notice cards. The viewfinder has one top row: the eye button, one c
 being recorded isn't the chosen one.
 
 **Swipes** (iOS). A drag on the picture takes its direction after the first 16 points, as you see the screen, however
-the phone is held. **Up or down** is Exposure: brighter or darker in thirds of a stop (−3 to +3). A ruler at the right
-edge shows it while the finger is down and a second longer, with a light tap under the finger at each step and a
-stronger one at 0; off zero the readout starts with a yellow **+0.7 EV** (in video, a yellow **EV +0.7 ✕** chip). With
+the phone is held. **Up or down** is Exposure: brighter or darker in thirds of a stop (−3 to +3). A ruler down the right
+edge (the whole range, from under the histogram; a yellow mark follows the finger) shows it while the finger is down and
+a second longer, with a light tap under the finger at each step and a stronger one at 0; off zero the readout starts with a yellow **+0.7 EV** (in video, a yellow **EV +0.7 ✕** chip). With
 ISO and shutter set by hand the same drag changes the **shutter** instead (up is longer) and ISO stays. **Sideways**
-steps the film: in portrait the name under the picture slides the way the finger went and its family and note show
-under it for a moment (with Reduce Motion it crossfades); sideways the name shows above the lenses. Swipes are off
+steps the film: in portrait the name under the picture slides the way the finger went (a pick in the tray: the way it
+lies in the list) and its family and note show under it for a moment (with Reduce Motion the names fade); sideways the
+name shows above the lenses, or the tray's note line while it is open. Swipes are off
 while the stock tray is open, while the eye is held, with two fingers on the picture and while recording; a drag that
 starts on the focus ring moves the focus.
 

@@ -22,64 +22,70 @@ struct SwipeDrag {
 }
 
 /**
- * The swipe's ruler at the viewfinder's right edge: the value's name, third-stop ticks that scroll under a fixed yellow
- * cursor (higher values above), a dot at EV 0, and the value in a yellow pill beside the cursor. It takes no touches.
+ * The swipe's ruler at the viewfinder's right edge (design page 17): the whole range as third-stop ticks spread over its
+ * height (higher values above), whole stops written beside the long ones, and a yellow mark with the value that moves
+ * along it with the finger. It has no backing, only a shadow that keeps it readable on a bright picture. It takes no
+ * touches.
  */
 struct SwipeRuler: View {
-    let title: String
-    let text: String
     let value: SwipeValue
+    /** The value as the yellow bubble writes it. */
+    let text: String
+    /** A whole stop's number; nil writes none (landscape). */
+    var label: ((Int) -> String)?
 
-    private static let tickGap: CGFloat = 10
-    private static let width: CGFloat = 44
-    /** The title and its spacing above the ticks: the pill drops by half of it to stand beside the cursor. */
-    private static let titleHeight: CGFloat = 18
+    private static let width: CGFloat = 60
+    private static let longTick: CGFloat = 14
+    private static let shortTick: CGFloat = 8
+    private static let markWidth: CGFloat = 20
+    /** Clear above the first tick and below the last: half the bubble. */
+    private static let inset: CGFloat = 16
 
-    var body: some View {
-        HStack(spacing: 8) {
-            Text(text)
-                .font(.footnote.weight(.semibold).monospacedDigit())
-                .foregroundStyle(.black)
-                .lineLimit(1)
-                .padding(.horizontal, 10)
-                .frame(height: 26)
-                .background(Capsule().fill(NoticeColors.lock))
-                .offset(y: Self.titleHeight / 2)
-            VStack(spacing: 4) {
-                Text(title)
-                    .font(.caption2.weight(.semibold))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.5)
-                    .frame(height: Self.titleHeight - 4)
-                    .padding(.horizontal, 2)
-                ticks
-            }
-            .padding(.vertical, 8)
-            .frame(width: Self.width)
-            .background(Color.black.opacity(0.65), in: RoundedRectangle(cornerRadius: Self.width / 2))
-        }
-        .foregroundStyle(.white)
+    /** Points between two steps on a ruler `height` tall, which is also the finger's travel for one step. */
+    static func step(height: CGFloat, range: ClosedRange<Int>) -> Double {
+        Double(max(height - 2 * inset, 1)) / Double(max(range.count - 1, 1))
     }
 
-    private var ticks: some View {
-        Canvas { context, size in
-            let middle = size.height / 2
-            for i in value.range {
-                let y = middle - CGFloat(i - value.index) * Self.tickGap
-                if y < 1 || y > size.height - 1 { continue }
-                // Full stops are every third one, in both scales.
-                let major = i % 3 == 0
-                let half: CGFloat = major ? 10 : 6
-                let fade = 1 - 0.7 * abs(y - middle) / middle
-                let tick = CGRect(x: size.width / 2 - half, y: y - 0.75, width: 2 * half, height: 1.5)
-                context.fill(Path(tick), with: .color(.white.opacity(fade)))
-                if i == 0, value.kind == .ev {
-                    let dot = CGRect(x: size.width / 2 - half - 7, y: y - 2, width: 4, height: 4)
-                    context.fill(Path(ellipseIn: dot), with: .color(.white.opacity(fade)))
+    var body: some View {
+        GeometryReader { geo in
+            let gap = CGFloat(Self.step(height: geo.size.height, range: value.range))
+            let y = { (i: Int) in Self.inset + CGFloat(value.range.upperBound - i) * gap }
+            ZStack(alignment: .topTrailing) {
+                Canvas { context, size in
+                    for i in value.range {
+                        // Full stops are every third one, in both scales.
+                        let major = i % 3 == 0
+                        let length = major ? Self.longTick : Self.shortTick
+                        let tick = CGRect(x: size.width - length, y: y(i) - 0.75, width: length, height: 1.5)
+                        context.fill(Path(tick), with: .color(.white.opacity(major ? 1 : 0.75)))
+                        // The number under the bubble is the bubble's.
+                        if major, let label, abs(y(i) - y(value.index)) > 16 {
+                            context.draw(Text(label(i)).font(.caption2.weight(.semibold).monospacedDigit())
+                                .foregroundColor(.white), at: CGPoint(x: size.width - Self.longTick - 4, y: y(i)),
+                                         anchor: .trailing)
+                        }
+                    }
                 }
+                .frame(width: Self.width)
+                .shadow(color: .black.opacity(0.9), radius: 1)
+                .shadow(color: .black.opacity(0.6), radius: 3)
+                HStack(spacing: 6) {
+                    Text(text)
+                        .font(.footnote.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(.black)
+                        .lineLimit(1)
+                        .fixedSize()
+                        .padding(.horizontal, 10)
+                        .frame(height: 26)
+                        .background(Capsule().fill(NoticeColors.lock))
+                    Rectangle().fill(NoticeColors.lock).frame(width: Self.markWidth, height: 2.5)
+                }
+                .shadow(color: .black.opacity(0.5), radius: 2)
+                .frame(height: 26)
+                .offset(y: y(value.index) - 13)
             }
-            let cursor = CGRect(x: size.width / 2 - 13, y: middle - 1.25, width: 26, height: 2.5)
-            context.fill(Path(cursor), with: .color(NoticeColors.lock))
+            .frame(width: geo.size.width, height: geo.size.height, alignment: .topTrailing)
         }
+        .frame(width: 140)
     }
 }

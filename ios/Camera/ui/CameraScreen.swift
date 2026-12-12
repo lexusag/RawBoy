@@ -23,8 +23,15 @@ struct CameraScreen: View {
     @State private var manual = ManualControl.ev
     @State private var stockHudVisible = false
     @State private var stockHudTask: Task<Void, Never>?
-    /** Which way the film's name slides in: 1 for the next stock, -1 for the previous one, 0 for a plain crossfade. */
+    /** Which way the film's name slides in: 1 for one further down the list, -1 for one back, 0 for a plain fade. */
     @State private var stockSlide = 0
+    /** The name the last change replaced, how far the new one has come in (1 = there), and the count that starts it. */
+    @State private var oldStockName: String?
+    @State private var nameProgress: CGFloat = 1
+    @State private var stockChanges = 0
+    @State private var captionWanted = false
+    /** The viewfinder zone's height: the ruler's steps, and so the swipe's, are spread over it. */
+    @State private var zoneHeight: CGFloat = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /** The viewfinder drag in progress, and the ruler its vertical direction shows (until a second after). */
     @State private var swipe: SwipeDrag?
@@ -76,16 +83,57 @@ struct CameraScreen: View {
         }
     }
 
+    /** The next or previous film: the swipe and VoiceOver. */
     private func stepStock(_ delta: Int) {
-        stockSlide = delta
-        // On the next run of the loop: the old name leaves by the transition it was last drawn with, which has to know
-        // the direction already.
-        DispatchQueue.main.async {
-            if vm.stepLook(delta) != nil {
-                UISelectionFeedbackGenerator().selectionChanged()
-                if !stockTrayOpen { flashStockHud() }
-            }
+        changeStock(slide: delta) { vm.stepLook(delta) != nil }
+    }
+
+    /** A film picked in the tray: its name slides in from the side of the list it lies on, as a swipe to it would. */
+    private func pickStock(_ look: Look) {
+        let slide = Looks.direction(vm.settings.activeLooks, from: vm.settings.look.id, to: look.id)
+        guard slide != 0 else { return }
+        changeStock(slide: slide) {
+            vm.setLook(look.id)
+            return true
         }
+    }
+
+    /**
+     * Every change of film by hand: the name slides and its description shows for a moment. `change` loads the film
+     * and says whether it did. Sideways under the open tray the tray's own note line is the description.
+     */
+    private func changeStock(slide: Int, _ change: () -> Bool) {
+        let old = vm.settings.look.name
+        guard change() else { return }
+        startNameChange(from: old, slide: slide)
+        UISelectionFeedbackGenerator().selectionChanged()
+    }
+
+    /** The Film and B&W toggles swap the list: the name crossfades, with no description. */
+    private func changeList(_ change: () -> Void) {
+        let old = vm.settings.look.name
+        change()
+        if vm.settings.look.name != old { startNameChange(from: old, slide: 0, caption: false) }
+    }
+
+    /**
+     * Sets the names up as they stand before the move; `runNameChange` animates them once that has been drawn. Not a
+     * SwiftUI `.transition`: its first one after launch crossfaded the two names over each other instead of sliding.
+     */
+    private func startNameChange(from old: String, slide: Int, caption: Bool = true) {
+        stockSlide = slide
+        oldStockName = old
+        nameProgress = 0
+        captionWanted = caption
+        stockChanges += 1
+    }
+
+    private func runNameChange() {
+        let change = stockChanges
+        withAnimation(.easeOut(duration: 0.25)) { nameProgress = 1 } completion: {
+            if change == stockChanges { oldStockName = nil }
+        }
+        if captionWanted { flashStockHud() }
     }
 
     // MARK: - The viewfinder's drag (design page 17)
@@ -96,7 +144,7 @@ struct CameraScreen: View {
     }
 
     /** `translation` in the upright picture's coordinates: the direction is judged as the user sees it on the screen. */
-    private func swipeChanged(_ translation: CGSize, turns: Int) {
+    private func swipeChanged(_ translation: CGSize, turns: Int, rulerSpan: CGFloat) {
         let t = CameraOrientation.screenTranslation(dx: translation.width, dy: translation.height, turns: turns)
         if swipeBlocked {
             cancelSwipe()
@@ -110,7 +158,10 @@ struct CameraScreen: View {
         }
         guard let drag = swipe, drag.axis == .vertical, var value = drag.value else { return }
         let index = ViewfinderSwipe.value(start: drag.startIndex,
-                                          steps: ViewfinderSwipe.steps(travel: t.dy - drag.travelAtLock),
+                                          // The mark follows the finger: a step is as long as on the ruler.
+                                          steps: ViewfinderSwipe.steps(
+                                              travel: t.dy - drag.travelAtLock,
+                                              pointsPerStep: SwipeRuler.step(height: rulerSpan, range: value.range)),
                                           range: value.range)
         guard index != value.index else { return }
         let old = value.index
@@ -272,6 +323,7 @@ struct CameraScreen: View {
             }
         }
         .onAppear { orientation.start() }
+        .onChange(of: stockChanges) { _, _ in runNameChange() }
         #if DEBUG
         .task { await probe() }
         #endif
@@ -710,17 +762,14 @@ struct CameraScreen: View {
         StockTray(
             looks: vm.settings.activeLooks,
             selected: vm.settings.look,
-            onSelect: { look in
-                vm.setLook(look.id)
-                UISelectionFeedbackGenerator().selectionChanged()
-            },
+            onSelect: pickStock,
             onClose: {
                 withAnimation(.easeOut(duration: 0.16)) { stockTrayOpen = false }
             },
             film: vm.settings.film,
-            onFilm: vm.setFilm,
+            onFilm: { on in changeList { vm.setFilm(on) } },
             mono: Edition.monoLooks.isEmpty ? nil : vm.settings.monoMode,
-            onMono: vm.setMono,
+            onMono: { on in changeList { vm.setMono(on) } },
             filter: vm.settings.filter,
             onFilter: vm.setFilter,
             warmth: vm.settings.warmth,
@@ -732,7 +781,9 @@ struct CameraScreen: View {
         // The zone is the whole slot, the same in photo and video (design page 18): the controls over the picture are
         // placed in it, and only what belongs to the picture follows the frame's shape.
         ZStack {
+            // Measured here: the zone itself would grow to hold a ruler left from the other orientation.
             Color.black
+                .onGeometryChange(for: CGFloat.self, of: { $0.size.height }, action: { zoneHeight = $0 })
             ZStack {
                 Color(white: 0.04)
                 // The picture, taps, focus ring and loupe in the upright picture's coordinates, turned with it.
@@ -762,7 +813,10 @@ struct CameraScreen: View {
                                 .simultaneousGesture(
                                     DragGesture(minimumDistance: ViewfinderSwipe.lockDistance)
                                         .updating($dragging) { _, active, _ in active = true }
-                                        .onChanged { swipeChanged($0.translation, turns: turns) }
+                                        .onChanged {
+                                            swipeChanged($0.translation, turns: turns,
+                                                         rulerSpan: rulerSpan(zone: zoneHeight, landscape: landscape))
+                                        }
                                         .onEnded { swipeEnded($0.translation, turns: turns) }
                                 )
                                 // Two-finger pinch: continuous multi-lens zoom when Zoom mode is active.
@@ -856,18 +910,14 @@ struct CameraScreen: View {
         }
     }
 
-    /** The swipe's ruler at the right edge, under the histogram (and landscape's readout), clear of the lenses. */
+    /** The swipe's ruler at the right edge: from under the histogram (and landscape's readout) down the zone. */
     @ViewBuilder private func rulerLayer(landscape: Bool) -> some View {
         if let ruler {
-            // Sideways the histogram and the readout are above it; the same place in video, where there is no readout.
-            let top = landscape ? Self.rulerTopSideways : Self.rulerTop
-            // Sideways the ruler is beside the lens buttons, not over them.
-            let bottom = landscape ? Self.rulerBottomSideways : Self.rulerBottom
+            // A GeometryReader takes what the zone offers: a fixed height alone would hold the zone at the size it had.
             GeometryReader { geo in
-                SwipeRuler(title: ruler.kind == .ev ? "EV" : tr("SHUTTER"), text: rulerText(ruler), value: ruler)
-                    .frame(height: max(Self.rulerMinHeight,
-                                       min(Self.rulerHeight, geo.size.height - top - bottom)))
-                    .padding(.top, top)
+                SwipeRuler(value: ruler, text: rulerText(ruler), label: landscape ? nil : { rulerLabel(ruler.kind, $0) })
+                    .frame(height: rulerSpan(zone: geo.size.height, landscape: landscape))
+                    .padding(.top, landscape ? Self.rulerTopSideways : Self.rulerTop)
                     .padding(.trailing, Self.rowInset)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
             }
@@ -877,19 +927,32 @@ struct CameraScreen: View {
         }
     }
 
+    /** The ruler's height in the zone. Over the manual panel it stops above the panel's scale. */
+    private func rulerSpan(zone: CGFloat, landscape: Bool) -> CGFloat {
+        let top = landscape ? Self.rulerTopSideways : Self.rulerTop
+        let bottom = panelShown && !landscape ? Self.rulerBottomOverPanel : 0
+        return max(Self.rulerMinHeight, zone - top - bottom)
+    }
+
+    /** The whole stop written beside a long tick. */
+    private func rulerLabel(_ kind: SwipeValue.Kind, _ index: Int) -> String {
+        switch kind {
+        case .ev: return InfoReadout.evText(thirds: index)
+        case .shutter: return Self.formatShutter(ManualExposure.shutterStopsNs[index])
+        }
+    }
+
     private func rulerText(_ value: SwipeValue) -> String {
         switch value.kind {
-        case .ev: return InfoReadout.evText(thirds: value.index)
+        case .ev: return InfoReadout.evText(thirds: value.index) + " EV"
         case .shutter: return Self.formatShutter(vm.manualExposure?.exposureNs ?? ManualExposure.shutterStopsNs[value.index])
         }
     }
 
-    /** The ruler's place in the zone: under the top row (and landscape's readout), clear of the lens buttons. */
-    private static let rulerTop: CGFloat = 72
+    /** The ruler's place under the top row. The lens buttons are in the middle, clear of the right edge. */
+    private static let rulerTop: CGFloat = 56
     private static let rulerTopSideways: CGFloat = 156
-    private static let rulerBottom: CGFloat = 80
-    private static let rulerBottomSideways: CGFloat = 16
-    private static let rulerHeight: CGFloat = 230
+    private static let rulerBottomOverPanel: CGFloat = 200
     private static let rulerMinHeight: CGFloat = 120
 
     /** Look | shutter | adjust, and under them last photo | PHOTO VIDEO | camera flip. */
@@ -935,15 +998,13 @@ struct CameraScreen: View {
         return Button(action: toggleStockTray) {
             VStack(spacing: 2) {
                 ZStack {
-                    Text(look.name)
-                        .font(.subheadline.weight(fresh ? .semibold : .regular))
-                        .foregroundStyle(.white.opacity(fresh ? 1 : 0.65))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
-                        .padding(.horizontal, 16)
-                        .frame(maxWidth: .infinity)
-                        .id(look.id)
-                        .transition(nameTransition)
+                    let slide = reduceMotion ? 0 : stockSlide
+                    if let old = oldStockName {
+                        stockNameText(old, fresh: fresh)
+                            .modifier(NameMotion(progress: nameProgress, incoming: false, slide: slide))
+                    }
+                    stockNameText(look.name, fresh: fresh)
+                        .modifier(NameMotion(progress: nameProgress, incoming: true, slide: slide))
                 }
                 .clipped()
                 // Its line is always there, so nothing moves when it comes and goes.
@@ -953,10 +1014,11 @@ struct CameraScreen: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
                     .padding(.horizontal, 16)
+                    // The text is swapped at once, only its showing and going fade.
+                    .transaction(value: look.id) { $0.animation = nil }
                     .opacity(fresh ? 1 : 0)
                     .accessibilityHidden(true)
             }
-            .animation(.easeOut(duration: 0.25), value: look.id)
             .frame(maxWidth: .infinity, minHeight: cameraHitSize)
             .contentShape(Rectangle())
         }
@@ -973,12 +1035,14 @@ struct CameraScreen: View {
         }
     }
 
-    /** The name slides the way the finger went; with Reduce Motion, or for a pick from the tray, it crossfades. */
-    private var nameTransition: AnyTransition {
-        if reduceMotion || stockSlide == 0 { return .opacity }
-        let (from, to): (Edge, Edge) = stockSlide > 0 ? (.trailing, .leading) : (.leading, .trailing)
-        return .asymmetric(insertion: .move(edge: from).combined(with: .opacity),
-                           removal: .move(edge: to).combined(with: .opacity))
+    private func stockNameText(_ name: String, fresh: Bool) -> some View {
+        Text(name)
+            .font(.subheadline.weight(fresh ? .semibold : .regular))
+            .foregroundStyle(.white.opacity(fresh ? 1 : 0.65))
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+            .padding(.horizontal, 16)
+            .frame(maxWidth: .infinity)
     }
 
     private var lookButton: some View {
@@ -1793,5 +1857,30 @@ private struct LockPill: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+    }
+}
+
+/**
+ * One of the two film names of a change, `progress` of the way through it: they slide past each other in `slide`'s
+ * direction (the way the finger went, or the way the pick lies in the list). With `slide` 0 (Reduce Motion, or the list
+ * itself changed) the old one fades out before the new one fades in, so they are never printed over each other.
+ */
+private struct NameMotion: ViewModifier, Animatable {
+    var progress: CGFloat
+    let incoming: Bool
+    let slide: Int
+
+    var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    func body(content: Content) -> some View {
+        let shift = CGFloat(slide) * (incoming ? 1 - progress : -progress)
+        let opacity = slide != 0 ? (incoming ? progress : 1 - progress)
+            : max(0, incoming ? 2 * progress - 1 : 1 - 2 * progress)
+        content
+            .visualEffect { view, proxy in view.offset(x: proxy.size.width * shift) }
+            .opacity(Double(opacity))
     }
 }

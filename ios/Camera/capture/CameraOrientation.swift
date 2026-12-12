@@ -172,7 +172,9 @@ enum ViewfinderSwipe {
     }
 
     /** Steps for `travel` points down the screen since the lock: up is positive (brighter, a longer exposure). */
-    static func steps(travel: Double) -> Int { Int((-travel / pointsPerStep).rounded()) }
+    static func steps(travel: Double, pointsPerStep: Double = pointsPerStep) -> Int {
+        Int((-travel / pointsPerStep).rounded())
+    }
 
     /** The value `steps` from `start`, held in `range`: EV thirds, or an index into the shutter stops. */
     static func value(start: Int, steps: Int, range: ClosedRange<Int>) -> Int {

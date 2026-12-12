@@ -35,6 +35,18 @@ final class StockSelectionTests: XCTestCase {
         XCTAssertTrue(Looks.neighbors([Looks.natural], currentId: Looks.natural.id).isEmpty)
     }
 
+    /** A pick in the tray slides the name by list order: the ends don't wrap, as a swipe does. */
+    func testPickDirectionFollowsListOrder() {
+        let list = FilmLooks.all
+        let first = list[0].id, third = list[2].id, last = list.last!.id
+        XCTAssertEqual(Looks.direction(list, from: first, to: third), 1)
+        XCTAssertEqual(Looks.direction(list, from: third, to: first), -1)
+        XCTAssertEqual(Looks.direction(list, from: first, to: last), 1)
+        XCTAssertEqual(Looks.direction(list, from: last, to: first), -1)
+        XCTAssertEqual(Looks.direction(list, from: third, to: third), 0)
+        XCTAssertEqual(Looks.direction(list, from: first, to: "no-such-look"), 0)
+    }
+
     func testSwipeStockDeltaAcrossAllTurns() {
         let threshold = 44.0
         // Portrait (turns = 0)
@@ -78,6 +90,7 @@ final class StockSelectionTests: XCTestCase {
         XCTAssertEqual(ViewfinderSwipe.steps(travel: -0.4 * step), 0)
         XCTAssertEqual(ViewfinderSwipe.steps(travel: -2 * step), 2)
         XCTAssertEqual(ViewfinderSwipe.steps(travel: 3 * step), -3)
+        XCTAssertEqual(ViewfinderSwipe.steps(travel: -56, pointsPerStep: 28), 2)
         XCTAssertEqual(ViewfinderSwipe.value(start: 7, steps: 5, range: -9...9), 9)
         XCTAssertEqual(ViewfinderSwipe.value(start: -7, steps: -5, range: -9...9), -9)
         XCTAssertEqual(ViewfinderSwipe.value(start: 2, steps: -5, range: -9...9), -3)
