@@ -36,6 +36,8 @@ public struct ValueSlider: View {
     let accessory: AnyView?
     /** VoiceOver's words for the reset (an app that translates passes its own). */
     let resetText: SliderResetText
+    /** false = VoiceOver skips the value's tap-to-reset: the row has a reset button of its own. */
+    let valueAccessible: Bool
     /** The one-row layout's height (Camera's rows are 44 pt, a whole hit target). */
     let height: CGFloat
     /** The value when the current drag on a signed slider began. */
@@ -43,7 +45,7 @@ public struct ValueSlider: View {
 
     public init(_ label: String, value: Float, range: ClosedRange<Float>, defaultValue: Float,
                 format: ((Float) -> String)? = nil, stacked: Bool = false, accessory: AnyView? = nil,
-                resetText: SliderResetText = .english, height: CGFloat = ValueSlider.rowHeight,
+                resetText: SliderResetText = .english, valueAccessible: Bool = true, height: CGFloat = ValueSlider.rowHeight,
                 onChange: @escaping (Float) -> Void) {
         self.label = label
         self.value = value
@@ -56,6 +58,7 @@ public struct ValueSlider: View {
         self.stacked = stacked
         self.accessory = accessory
         self.resetText = resetText
+        self.valueAccessible = valueAccessible
         self.height = height
         self.onChange = onChange
     }
@@ -89,6 +92,7 @@ public struct ValueSlider: View {
             .foregroundStyle(value == defaultValue ? Color.secondary : changedValueColor)
             .tapButton(hint: resetText.hint(label)) { onChange(defaultValue) }
             .accessibilityLabel(resetText.label(label, format(value)))
+            .accessibilityHidden(!valueAccessible)
     }
 
     @ViewBuilder private var slider: some View {

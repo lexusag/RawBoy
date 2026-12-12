@@ -209,6 +209,7 @@ struct CameraScreen: View {
                     .barHitArea()
             }
             .accessibilityLabel(tr("Keep RAW (DNG)"))
+            .accessibilityValue(vm.settings.keepDng ? tr("On") : tr("Off"))
         }
     }
 
@@ -1216,7 +1217,7 @@ private struct StockTray: View {
                 FilterRow(selected: filter, onSelect: onFilter)
             } else {
                 ValueSlider(tr("Warmth"), value: warmth, range: -100...100, defaultValue: 0,
-                            accessory: AnyView(warmthReset), resetText: Self.resetText, height: cameraHitSize,
+                            accessory: AnyView(warmthReset), resetText: Self.resetText, valueAccessible: false, height: cameraHitSize,
                             onChange: onWarmth)
             }
         }
