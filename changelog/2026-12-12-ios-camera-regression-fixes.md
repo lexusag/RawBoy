@@ -6,3 +6,4 @@
 - Sideways, the picture beside the manual panel takes taps and swipes again.
 - Reset settings no longer reports a manual value it is about to drop.
 - Restoring a locked exposure after a shot keeps the shutter inside the lens's range.
+- A sleeping camera keeps its session, so the volume buttons and Camera Control can wake it.

@@ -1243,7 +1243,10 @@ final class CameraController: NSObject, @unchecked Sendable {
         var lensPosition: Float
     }
 
-    /** Sleep: the session stops, everything configured (lens, format, zoom, locks) stays for [resume]. */
+    /**
+     Sleep: the viewfinder gets no frames; everything configured (lens, format, zoom, locks) stays for [resume]. The
+     session keeps running: the volume buttons and Camera Control reach the app only while it does, and they wake it.
+     */
     func pause() {
         queue.async {
             self.wantRunning = false
@@ -1255,7 +1258,7 @@ final class CameraController: NSObject, @unchecked Sendable {
                                  whiteBalanceMode: d.whiteBalanceMode, gains: d.deviceWhiteBalanceGains,
                                  focusMode: d.focusMode, lensPosition: d.lensPosition)
             }
-            if self.session.isRunning { self.session.stopRunning() }
+            self.videoOutput.connection(with: .video)?.isEnabled = false
         }
     }
 
@@ -1265,6 +1268,7 @@ final class CameraController: NSObject, @unchecked Sendable {
             guard self.configured else { return }
             self.wantRunning = true
             self.asleep = false
+            self.videoOutput.connection(with: .video)?.isEnabled = true
             if self.smudgeWanted, let device = self.input?.device {
                 self.session.beginConfiguration()
                 self.applyLensSmudgeDetection(device)

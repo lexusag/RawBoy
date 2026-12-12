@@ -550,7 +550,7 @@ the phone (tilt changing by 3°), charger plug or unplug, or new QR code.
 |---|---|---|
 | 30 s | 15 s | The viewfinder and the camera (not with ISO and shutter by hand) slow to 15 fps |
 | 60 s | 30 s | 10 fps, the screen dimmed, no face or QR detection, the histogram stands still |
-| 90 s | 45 s | The camera, geotagging and most of the motion sensor stop; the last frame stays, darker, with **Tap to continue** |
+| 90 s | 45 s | The viewfinder, geotagging and most of the motion sensor stop (the camera session stays, for the buttons); the last frame stays, darker, with **Tap to continue** |
 
 - **Waking:** touch the screen, press a volume button or the Camera Control, move the phone, or plug the charger in or
   out. A touch or press on the dimmed or sleeping camera only wakes it. ISO, shutter, white balance, the locks, the lens,
