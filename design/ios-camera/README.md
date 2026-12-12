@@ -16,5 +16,7 @@ Pages:
 | 07 Notifications | message levels and placement |
 | 08 UX principles | layout and interaction rules |
 | 09 Manual row | manual panel states |
+| 14 Help | proposal: Help sheet split into six topics |
+| 15 Info panel | readout, histogram and lock pill: rules, sizes, worst case |
 
 Not committed: local backup copies of the file and `ref/` (reference screenshots from a phone).
