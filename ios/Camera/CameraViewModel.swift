@@ -201,12 +201,12 @@ final class CameraViewModel: ObservableObject {
     @Published private(set) var activeVideoSummary = ""
     /** Elapsed recording time in whole seconds, nil when not recording. */
     @Published private(set) var recordingSeconds: Int?
-    /** Exposure and white balance lock (AE/WB LOCK), available in photo and video modes, separate from focus lock. */
-    @Published private(set) var exposureLocked = false
+    /** White balance lock (the lock by Warmth, WB LOCK at the top), photo and video modes, separate from the other locks. */
+    @Published private(set) var whiteBalanceLocked = false
     /** The exposure-only lock (AE LOCK: the Exposure slider off 0, a long press); white balance stays automatic. */
     @Published private(set) var aeLock = AeLock()
     /** Either lock holds the exposure. */
-    private var exposureHeld: Bool { exposureLocked || aeLock.isOn }
+    private var exposureHeld: Bool { aeLock.isOn }
     /** Live auto-develop exposure (EV) held while the exposure is locked so recomposing does not re-meter it. */
     private var lockedExposureEv: Float?
     /** Where the focus ring is being dragged (upright normalised, as shown), or nil; it focuses there on release. */
@@ -471,7 +471,7 @@ final class CameraViewModel: ObservableObject {
         hasOpenedCamera = false
         if interrupted { interrupted = false }
         controller.stop()
-        setExposureLock(false)
+        setWhiteBalanceLock(false)
         focusPoint = nil
         stopTracking()
         endDrag()
@@ -1040,7 +1040,7 @@ final class CameraViewModel: ObservableObject {
     private func switchTo(_ lens: CameraController.Info) {
         info = lens
         switchingLens = true
-        setExposureLock(false)  // a new lens or format must converge AE/AWB fresh
+        setWhiteBalanceLock(false)  // a new lens or format must converge AWB fresh
         focusPoint = nil  // the restart ends any focus lock
         stopTracking()
         endDrag()
@@ -1084,7 +1084,7 @@ final class CameraViewModel: ObservableObject {
             // gently synced for the Warmth dial and feed the optional histogram when enabled.
             let state = controller.frames
             var changed = renderer.params == nil
-            if !exposureLocked, let xy = state.whiteXY {
+            if !whiteBalanceLocked, let xy = state.whiteXY {
                 let tt = WhiteBalance.tempTintFromXY(xy[0], xy[1])
                 let eased = Self.easedWhite(last: videoBase == nil ? nil : (videoDefaults.temperature, videoDefaults.tint),
                                             target: (Float(tt[0]), Float(tt[1])), now: ProcessInfo.processInfo.systemUptime,
@@ -1690,7 +1690,7 @@ final class CameraViewModel: ObservableObject {
         controller.stop()
         // The session's own locks are gone with it; the sliders' AE LOCK locks again once the camera is back
         // (aeLock.cameraStarted).
-        setExposureLock(false)
+        setWhiteBalanceLock(false)
         focusPoint = nil
         stopTracking()
         endDrag()
@@ -1855,7 +1855,7 @@ final class CameraViewModel: ObservableObject {
         // A lens without RAW and video mode both take Exposure as hardware AE target bias.
         let exposureChanged = s.exposureEv != settings.exposureEv
         if exposureChanged {
-            aeLock.sliderChanged(s.exposureEv, buttonLocked: exposureLocked, ready: status == .ready && !switchingLens,
+            aeLock.sliderChanged(s.exposureEv, buttonLocked: false, ready: status == .ready && !switchingLens,
                                  now: ProcessInfo.processInfo.systemUptime)
             // Lock before the new bias reaches the camera (video then takes the whole Exposure in the develop),
             // release after it.
@@ -1915,16 +1915,15 @@ final class CameraViewModel: ObservableObject {
         }
     }
 
-    /** The AE/WB LOCK button (it takes an AE LOCK over), and the release on a lens switch or leaving the app. */
-    func setExposureLock(_ locked: Bool) {
-        exposureLocked = locked
-        aeLock.release()
+    /** The white balance lock by Warmth and its WB LOCK pill, and the release on a lens switch or leaving the app. */
+    func setWhiteBalanceLock(_ locked: Bool) {
+        whiteBalanceLocked = locked
         syncLocks()
     }
 
     /** A long press on the viewfinder: AE LOCK at the exposure as it is. */
     func lockExposure() {
-        aeLock.longPress(buttonLocked: exposureLocked, ready: status == .ready && !switchingLens)
+        aeLock.longPress(buttonLocked: false, ready: status == .ready && !switchingLens)
         syncLocks()
     }
 
@@ -1942,7 +1941,7 @@ final class CameraViewModel: ObservableObject {
         } else if lockedExposureEv == nil {
             lockedExposureEv = live.map { $0.auto.exposure + $0.captureEv }
         }
-        controller.setLocks(exposure: exposureHeld, whiteBalance: exposureLocked)
+        controller.setLocks(exposure: exposureHeld, whiteBalance: whiteBalanceLocked)
     }
 
     /** Not in the middle of a recording: the file's bitrate is fixed when it starts. */

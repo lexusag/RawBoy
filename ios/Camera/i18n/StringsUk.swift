@@ -42,6 +42,8 @@ let ukrainian: [String: String] = [
         "AE/WB ФІКС.  ✕",
     "AE/WB LOCK":
         "AE/WB ФІКС.",
+    "Locks the exposure where it is, without changing Exposure; white balance stays automatic. AE LOCK ✕ at the top of the viewfinder releases it.":
+        "Фіксує експозицію такою, як є, не змінюючи повзунок; баланс білого лишається автоматичним. AE ФІКС. ✕ угорі видошукача знімає фіксацію.",
     "Locks the exposure where it is, without changing Exposure; white balance stays automatic. AE LOCK ✕ (bottom right) releases it.":
         "Фіксує експозицію такою, як є, не змінюючи повзунок; баланс білого лишається автоматичним. AE ФІКС. ✕ (праворуч унизу) знімає фіксацію.",
     "Eye button (top left)":
@@ -50,6 +52,16 @@ let ukrainian: [String: String] = [
         "Утримуйте її, щоб побачити фото без обробки.",
     "AE LOCK  ✕":
         "AE ФІКС.  ✕",
+    "WB LOCK  ✕":
+        "WB ФІКС.  ✕",
+    "Lock white balance":
+        "Зафіксувати баланс білого",
+    "Unlock white balance":
+        "Розблокувати баланс білого",
+    "WB lock (next to Warmth)":
+        "Фіксація WB (біля «Теплота»)",
+    "Holds the current white balance in both photo and video modes, independently of the exposure and focus locks. Tap it again, tap WB LOCK ✕ at the top, or switch lenses to release it.":
+        "Утримує поточний баланс білого у фото- і відеорежимі, незалежно від фіксації експозиції та фокусу. Торкніться її ще раз, торкніться WB ФІКС. ✕ угорі або змініть об'єктив, щоб зняти фіксацію.",
     "Unlock exposure":
         "Розблокувати експозицію",
     "Without look":
@@ -1016,8 +1028,8 @@ let ukrainian: [String: String] = [
         "Затвор, кнопки гучності або Camera Control",
     "Some cameras (often the ultra-wide or the selfie camera) give no RAW, only the phone's processed JPEG. RawBoy develops that JPEG instead: lower quality than RAW, with less room in highlights and shadows, and the phone's noise reduction and sharpening already baked in. No DNG is kept for them.":
         "Деякі камери (часто надширококутна або для селфі) не дають RAW, лише оброблений телефоном JPEG. RawBoy проявляє цей JPEG: якість нижча за RAW, менше запасу у світлах і тінях, а шумозаглушення й різкість телефона вже вбудовані. DNG для них не зберігається.",
-    "The PHOTO and VIDEO pill above the shutter, or swipe sideways there (left for video). Switches to video: the shutter becomes a red record button (so do the volume buttons and Camera Control) and the picture is graded live with the look in 1080p at 24 or 30 fps (10-bit Apple Log on Pro iPhones, 10-bit HLG where offered, encoded as 10-bit HEVC with sound) into Photos › RawBoy Camera. Exposure locks the exposure as in photo mode and brightens or darkens the picture; AE/WB LOCK (bottom left of the picture) holds exposure and white balance and a tap on the picture locks focus, each on its own. A phone held sideways records a landscape file; lens and camera can't change while recording and leaving the app stops it. Settings › Video picks Frame rate (24 or 30 fps), Video quality (Low, Optimal or High) and Video stabilization.":
-        "Перемикач PHOTO / VIDEO над затвором або свайп убік там (вліво — відео). Перемикає на відео: затвор стає червоною кнопкою запису (так само кнопки гучності та Camera Control), а картинка обробляється наживо зі стилем у 1080p, 24 або 30 кадр/с (10-бітний Apple Log на Pro-iPhone, 10-бітний HLG, де доступно; кодування 10-бітним HEVC зі звуком) у Фото › RawBoy Camera. Експозиція фіксує експозицію, як у фото, і робить картинку світлішою чи темнішою; AE/WB LOCK (внизу ліворуч на картинці) фіксує експозицію та баланс білого, а дотик до картинки фіксує фокус, кожне окремо. Телефон, що тримають горизонтально, записує горизонтальний файл; об’єктив і камеру не можна змінити під час запису, а вихід із застосунку його зупиняє. У Налаштування › Відео вибираються Частота кадрів (24 або 30), Якість відео (Низька, Оптимальна або Висока) і Стабілізація відео.",
+    "The PHOTO and VIDEO pill above the shutter, or swipe sideways there (left for video). Switches to video: the shutter becomes a red record button (so do the volume buttons and Camera Control) and the picture is graded live with the look in 1080p at 24 or 30 fps (10-bit Apple Log on Pro iPhones, 10-bit HLG where offered, encoded as 10-bit HEVC with sound) into Photos › RawBoy Camera. Exposure locks the exposure as in photo mode and brightens or darkens the picture; the WB lock next to Warmth holds white balance and a tap on the picture locks focus, each on its own. A phone held sideways records a landscape file; lens and camera can't change while recording and leaving the app stops it. Settings › Video picks Frame rate (24 or 30 fps), Video quality (Low, Optimal or High) and Video stabilization.":
+        "Перемикач PHOTO / VIDEO над затвором або свайп убік там (вліво — відео). Перемикає на відео: затвор стає червоною кнопкою запису (так само кнопки гучності та Camera Control), а картинка обробляється наживо зі стилем у 1080p, 24 або 30 кадр/с (10-бітний Apple Log на Pro-iPhone, 10-бітний HLG, де доступно; кодування 10-бітним HEVC зі звуком) у Фото › RawBoy Camera. Експозиція фіксує експозицію, як у фото, і робить картинку світлішою чи темнішою; фіксація WB біля «Теплота» утримує баланс білого, а дотик до картинки фіксує фокус, кожне окремо. Телефон, що тримають горизонтально, записує горизонтальний файл; об’єктив і камеру не можна змінити під час запису, а вихід із застосунку його зупиняє. У Налаштування › Відео вибираються Частота кадрів (24 або 30), Якість відео (Низька, Оптимальна або Висока) і Стабілізація відео.",
     "The controls move to the right, under your thumb: the shutter in the middle of the edge, a tall slider beside it, and E and W (F, the filter, in B&W) to pick what the slider changes. Double-tap a letter or the slider to reset it. RAW, Frames, Flash, ? and Settings are at the left.":
         "Елементи керування переходять праворуч, під великий палець: затвор посередині краю, високий повзунок біля нього та E і W (F, фільтр, у B&W), щоб вибрати, що змінює повзунок. Двічі торкніться літери або повзунка, щоб скинути. RAW, Рамки, Спалах, ? і Налаштування — ліворуч.",
     "This iPhone: %s. Collect tuning data keeps a small copy of the viewfinder and of the photo for the next %s shots, with the camera's log and timings. Take a few ordinary scenes on each lens, two with a finger over the lens and two of a plain, evenly lit wall. Share tuning data sends them with a report on the phone's cameras as one file; it goes only where you send it.":

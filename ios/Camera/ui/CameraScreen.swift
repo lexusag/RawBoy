@@ -86,8 +86,11 @@ struct CameraScreen: View {
                             if vm.settings.monoMode {
                                 FilterRow(selected: vm.settings.filter, onSelect: vm.setFilter)
                             } else {
-                                ValueSlider(tr("Warmth"), value: vm.settings.warmth, range: -100...100, defaultValue: 0,
-                                            onChange: vm.setWarmth)
+                                HStack(spacing: 8) {
+                                    ValueSlider(tr("Warmth"), value: vm.settings.warmth, range: -100...100, defaultValue: 0,
+                                                onChange: vm.setWarmth)
+                                    WhiteBalanceLockButton(locked: vm.whiteBalanceLocked, onToggle: vm.setWhiteBalanceLock)
+                                }
                             }
                         }
                         .padding(.horizontal, 16)
@@ -264,14 +267,14 @@ struct CameraScreen: View {
 
     // Viewfinder, at the raw's aspect ratio, in whatever height the controls leave.
     /**
-     The viewfinder's top centre, under the top bar (in landscape the top of the screen): first the locks (AF, AE),
+     The viewfinder's top centre, under the top bar (in landscape the top of the screen): first the locks (AF, AE, WB),
      each a yellow pill that a tap releases, then the latest message (heat, errors, saving; a tap dismisses it), then
      the stock name while swiping. One stack, so they never overlap each other, and nothing here covers the shutter,
      the lens buttons or the sliders. Kept clear of the eye button on the left.
      */
     @ViewBuilder private var topStack: some View {
         VStack(spacing: 6) {
-            if !stockTrayOpen && (vm.focusPoint != nil || vm.aeLock.isOn) {
+            if !stockTrayOpen && (vm.focusPoint != nil || vm.aeLock.isOn || vm.whiteBalanceLocked) {
                 HStack(spacing: 8) {
                     if vm.focusPoint != nil {
                         LockPill(vm.tracking ? tr("TRACKING  ✕") : tr("AF LOCK  ✕"), action: vm.releaseFocus)
@@ -279,6 +282,10 @@ struct CameraScreen: View {
                     if vm.aeLock.isOn {
                         LockPill(tr("AE LOCK  ✕"), action: vm.releaseExposure)
                             .accessibilityLabel(tr("Unlock exposure"))
+                    }
+                    if vm.whiteBalanceLocked {
+                        LockPill(tr("WB LOCK  ✕"), action: { vm.setWhiteBalanceLock(false) })
+                            .accessibilityLabel(tr("Unlock white balance"))
                     }
                 }
             }
@@ -411,23 +418,6 @@ struct CameraScreen: View {
                         .frame(maxHeight: .infinity, alignment: .bottom)
                         .padding(.horizontal, 16)
                         .padding(.bottom, vm.lenses.count > 1 ? 84 : 16)
-                }
-                if !stockTrayOpen {
-                    Button { vm.setExposureLock(!vm.exposureLocked) } label: {
-                        Text(vm.exposureLocked ? tr("AE/WB LOCK  ✕") : tr("AE/WB LOCK"))
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(vm.exposureLocked ? Color.black : .white)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                            .background(Capsule().fill(vm.exposureLocked ? Color(red: 1, green: 0.84, blue: 0.31) : Color.black.opacity(0.4)))
-                            .frame(minHeight: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
-                    .padding(.leading, 12)
-                    .padding(.bottom, vm.lenses.count > 1 ? 56 : 8)
-                    .accessibilityLabel(vm.exposureLocked ? tr("Unlock exposure and white balance") : tr("Lock exposure and white balance"))
                 }
                 // Top left: press and hold for the auto develop without the look.
                 if !stockTrayOpen {
@@ -682,6 +672,7 @@ struct CameraScreen: View {
                     } else {
                         AdjustChip(letter: "W", name: tr("Warmth"), value: Self.signed(s.warmth), selected: adjust == .warmth,
                                    onSelect: { adjust = .warmth }, onReset: { vm.setWarmth(0) })
+                        WhiteBalanceLockButton(locked: vm.whiteBalanceLocked, onToggle: vm.setWhiteBalanceLock)
                     }
                 }
                 .frame(maxWidth: .infinity)
@@ -1844,5 +1835,32 @@ private struct LockPill: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+    }
+}
+
+/**
+ The white balance lock, next to Warmth (the setting it belongs to): holds the camera's white balance where it is, in
+ photo and video modes, separate from the exposure and focus locks. Lit while locked; WB LOCK ✕ at the top shows it too.
+ */
+private struct WhiteBalanceLockButton: View {
+    let locked: Bool
+    let onToggle: (Bool) -> Void
+
+    var body: some View {
+        Button { onToggle(!locked) } label: {
+            HStack(spacing: 3) {
+                Image(systemName: locked ? "lock.fill" : "lock.open")
+                    .font(.system(size: 11, weight: .semibold))
+                Text(verbatim: "WB").font(.caption.weight(.semibold))
+            }
+            .foregroundStyle(locked ? Color.black : .white)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(Capsule().fill(locked ? Color(red: 1, green: 0.84, blue: 0.31) : Color.white.opacity(0.12)))
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(locked ? tr("Unlock white balance") : tr("Lock white balance"))
     }
 }
