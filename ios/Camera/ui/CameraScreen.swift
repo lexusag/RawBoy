@@ -331,6 +331,11 @@ struct CameraScreen: View {
                 }
                 .opacity(1 - vm.idleStage.dim)
             }
+            // Before `ignoresSafeArea`: the capture event's modifier hosts its content in a UIKit view, and no touch
+            // reaches what lies outside that view. Around the whole screen it was as big as the safe area, and
+            // landscape's columns, which lie beside it, couldn't be tapped.
+            .modifier(HardwareShutter(enabled: !showSettings && !showGallery, down: vm.hardwareButtonDown,
+                                      action: vm.hardwareShutter))
             .ignoresSafeArea(.container, edges: landscape ? .all : [])
         }
         .onAppear { orientation.start() }
@@ -354,8 +359,6 @@ struct CameraScreen: View {
         .fullScreenCover(isPresented: $showGallery, onDismiss: { vm.syncLastShotFromGallery() }) {
             GalleryView(store: vm.gallery, onDismiss: { showGallery = false })
         }
-        .modifier(HardwareShutter(enabled: !showSettings && !showGallery, down: vm.hardwareButtonDown,
-                                  action: vm.hardwareShutter))
         .onChange(of: vm.recordingSeconds != nil) { _, recording in
             if recording { stockTrayOpen = false }
         }
