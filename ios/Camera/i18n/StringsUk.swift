@@ -292,6 +292,8 @@ let ukrainian: [String: String] = [
         "Малювати перфорацію і на коротких краях; вимкнено: лише на довгих",
     "Capture":
         "Зйомка",
+    "Saving":
+        "Збереження",
     "Less noise; hold still. Auto: low light only. Not with flash":
         "Менше шуму; тримайте міцно. Авто: лише за слабкого світла. Без спалаху",
     "Shutter sound":

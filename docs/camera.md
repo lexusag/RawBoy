@@ -268,7 +268,7 @@ correctly); **Settings › Mirror selfies** (Android, off by default) saves them
   half the look's (`DISPLAY_SOURCE_GRAIN` / `displaySourceGrain`): the ISP's denoise leaves texture of its own. Their
   white sky no longer glows: bloom, halation and flare count a JPEG's or HEIC's light only up to a raw's clip
   (`kDisplayScatterWhite` / `DISPLAY_SCATTER_WHITE`, 2.5 in decoded units, also for Auto and Pro on any JPEG/HEIC).
-- **Save as HEIC** (Settings › Photo, off by default): the developed photo is saved as HEIC instead of JPEG, about half
+- **Save as HEIC** (Settings › Photo on Android, Saving on iOS; off by default): the developed photo is saved as HEIC instead of JPEG, about half
   the size, 8-bit, with the same EXIF; JPEG quality becomes HEIC quality. iOS: ImageIO (`ExportFormat.heic`). Android:
   androidx HeifWriter, and the setting only shows on phones with a hardware HEIC encoder or a hardware HEVC encoder with
   constant-quality mode (`HeicSupport`, logged as `HEIC encoder:`); no HDR gain map in HEIC. The DNG's embedded preview

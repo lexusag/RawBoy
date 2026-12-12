@@ -2,6 +2,16 @@ import AVKit
 import RawBoyEngine
 import SwiftUI
 
+/** The smallest hit area of a control (Apple's HIG: 44 × 44 pt); the camera's slider rows are as tall. */
+private let cameraHitSize: CGFloat = 44
+
+private extension View {
+    /** A bar button's glyph in its 44 pt box; put on the label, so the whole box takes the tap. */
+    func barHitArea() -> some View {
+        frame(width: cameraHitSize, height: cameraHitSize).contentShape(Rectangle())
+    }
+}
+
 /** Viewfinder with the look controls, shutter and the last photo. */
 struct CameraScreen: View {
     @ObservedObject var vm: CameraViewModel
@@ -87,6 +97,7 @@ struct CameraScreen: View {
                                         range: -Self.exposureRangeThirds...Self.exposureRangeThirds, defaultValue: 0,
                                         format: { Self.formatExposure($0 / Self.exposureThirds) + " EV" },
                                         accessory: AnyView(exposureLockButton), resetText: Self.resetText,
+                                        height: cameraHitSize,
                                         onChange: { vm.setExposure($0 / Self.exposureThirds) })
                             if vm.settings.monoMode {
                                 FilterRow(selected: vm.settings.filter, onSelect: vm.setFilter)
@@ -96,7 +107,7 @@ struct CameraScreen: View {
                                                                                 lockLabel: tr("Lock white balance"),
                                                                                 unlockLabel: tr("Unlock white balance"),
                                                                                 onToggle: vm.setWhiteBalanceLock)),
-                                            resetText: Self.resetText, onChange: vm.setWarmth)
+                                            resetText: Self.resetText, height: cameraHitSize, onChange: vm.setWarmth)
                             }
                         }
                         .padding(.horizontal, 16)
@@ -149,13 +160,15 @@ struct CameraScreen: View {
     }
 
     private var topBar: some View {
-        HStack(spacing: 18) {
+        HStack(spacing: 4) {
             statusLabel()
             Spacer()
             barButtons
         }
         .font(.title3)
-        .padding(.horizontal, 16)
+        .padding(.leading, 16)
+        // The last button's 44 pt box already stands clear of the edge.
+        .padding(.trailing, 8)
         .frame(height: 44)
     }
 
@@ -184,6 +197,8 @@ struct CameraScreen: View {
                 } else {
                     Label(tr("%s unsaved · Retry", vm.unsaved), systemImage: "arrow.clockwise")
                         .font(.caption.weight(.semibold)).foregroundStyle(NoticeColors.critical)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
                 }
             }
             .accessibilityLabel(tr("%s unsaved · Retry", vm.unsaved))
@@ -219,11 +234,13 @@ struct CameraScreen: View {
             Button { vm.setKeepDng(!vm.settings.keepDng) } label: {
                 Text("RAW").font(.caption.bold()).strikethrough(!vm.settings.keepDng)
                     .foregroundStyle(vm.settings.keepDng ? Color.cameraAccent : .white.opacity(0.6))
+                    .barHitArea()
             }
             .accessibilityLabel(tr("Keep RAW (DNG)"))
             Button(action: vm.togglePhotoFrame) {
                 Image(systemName: "rectangle.inset.filled")
                     .foregroundStyle(vm.settings.photoFrame != .none ? Color.cameraAccent : .white.opacity(0.6))
+                    .barHitArea()
             }
             .accessibilityLabel(tr("Frames"))
             .accessibilityValue(vm.settings.photoFrame != .none ? tr(vm.settings.photoFrame.label) : tr("Off"))
@@ -231,16 +248,17 @@ struct CameraScreen: View {
                 Button(action: vm.toggleFlash) {
                     Image(systemName: vm.settings.flash == .on ? "bolt.fill" : "bolt.slash")
                         .foregroundStyle(vm.settings.flash == .on ? Color.cameraAccent : .white)
+                        .barHitArea()
                 }
                 .accessibilityLabel(vm.settings.flash == .on ? tr("Flash on") : tr("Flash off"))
             }
             }
             HelpButton(Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "RawBoy Camera",
-                       sections: TranslatedHelp.sections(), isPresented: $showHelp)
-            Button { showSettings = true } label: { Image(systemName: "gearshape") }.accessibilityLabel(tr("Settings"))
+                       sections: TranslatedHelp.sections(), isPresented: $showHelp, hitSize: cameraHitSize)
+            Button { showSettings = true } label: { Image(systemName: "gearshape").barHitArea() }
+                .accessibilityLabel(tr("Settings"))
         }
         .font(.title3)
-        .frame(minWidth: 32, minHeight: 44)
     }
 
     /**
@@ -582,13 +600,17 @@ struct CameraScreen: View {
     private var lastPhoto: some View {
         Group {
             if let shot = vm.lastShot {
-                Image(uiImage: shot).resizable().scaledToFill()
-                    .frame(width: 56, height: 56).clipShape(RoundedRectangle(cornerRadius: 8))
-                    .accessibilityLabel(tr("Gallery"))
-                    .onTapGesture {
-                        vm.gallery.refresh()
-                        showGallery = true
-                    }
+                Button {
+                    vm.gallery.refresh()
+                    showGallery = true
+                } label: {
+                    Image(uiImage: shot).resizable().scaledToFill()
+                        .frame(width: 56, height: 56).clipShape(RoundedRectangle(cornerRadius: 8))
+                        // The fill spills past the square: the clip doesn't clip touches.
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(tr("Gallery"))
             } else {
                 Color.clear
             }
@@ -641,7 +663,9 @@ struct CameraScreen: View {
             if vertical {
                 VStack(spacing: 0) { modeItem("PHOTO", video: false); modeItem("VIDEO", video: true) }
             } else {
+                // The items' 44 pt hit height reaches past the pill, which stays as thin as it was.
                 HStack(spacing: 0) { modeItem("PHOTO", video: false); modeItem("VIDEO", video: true) }
+                    .padding(.vertical, -8)
             }
         }
         .padding(2)
@@ -657,7 +681,8 @@ struct CameraScreen: View {
                 .foregroundStyle(active ? Color.black : .white.opacity(0.8))
                 .padding(.horizontal, 12).padding(.vertical, 6)
                 .background(Capsule().fill(active ? Color.cameraAccent : .clear))
-                .contentShape(Capsule())
+                .frame(minHeight: cameraHitSize)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(tr(title.capitalized))
@@ -943,7 +968,10 @@ private struct MonoToggle: View {
                 .foregroundStyle(on ? Color.black : Color.white)
                 .frame(width: 36, height: 36)
                 .background(RoundedRectangle(cornerRadius: 10).fill(on ? Color.white : Color(white: 0.16)))
+                .frame(width: cameraHitSize, height: cameraHitSize)
+                .contentShape(Rectangle())
         }
+        .padding(.horizontal, -4)
         .accessibilityLabel(tr("Black and white"))
         .accessibilityValue(on ? tr("On") : tr("Off"))
     }
@@ -964,8 +992,11 @@ private struct FilmToggle: View {
                 .foregroundStyle(on ? Color.black : Color.white)
                 .frame(width: 36, height: 36)
                 .background(RoundedRectangle(cornerRadius: 10).fill(on ? Color.white : Color(white: 0.16)))
+                .frame(width: cameraHitSize, height: cameraHitSize)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .padding(.horizontal, -4)
         .accessibilityLabel(tr("Film stocks"))
         .accessibilityValue(on ? tr("On") : tr("Off"))
     }
@@ -998,7 +1029,7 @@ private struct FilterRow: View {
             .tint(Color.cameraAccent)
             Spacer()
         }
-        .frame(height: ValueSlider.rowHeight)
+        .frame(height: cameraHitSize)
     }
 }
 
@@ -1048,7 +1079,8 @@ private struct LookPicker: View {
                     RoundedRectangle(cornerRadius: 10)
                         .stroke(open ? Color.cameraAccent : Color(white: 0.28), lineWidth: 1)
                 )
-                .contentShape(RoundedRectangle(cornerRadius: 10))
+                .frame(height: cameraHitSize)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .disabled(!enabled)
@@ -1062,7 +1094,7 @@ private struct LookPicker: View {
                 }
             }
         }
-        .frame(height: ValueSlider.rowHeight)
+        .frame(height: cameraHitSize)
     }
 }
 
@@ -1256,62 +1288,11 @@ private struct SettingsSheet: View {
                     }
                 }
                 Section(tr("Photo")) {
-                    row("Save as HEIC", vm.settings.saveHeic ? "About half a JPEG's size, 8-bit" : "JPEG (jpegli, 16-bit, 4:4:4)",
-                        Binding(get: { vm.settings.saveHeic }, set: vm.setSaveHeic))
-                    slider(vm.settings.saveHeic ? "HEIC quality" : "JPEG quality", value: Double(vm.settings.jpegQuality),
-                           range: Double(CameraSettings.minQuality)...100) {
-                        vm.setJpegQuality(Int($0))
-                    }
-                    slider("Look strength", value: Double(vm.settings.strength), range: 0...100) { vm.setStrength(Float($0)) }
-                    row("Smaller photos", tr("%s px long side; off saves full size", CameraSettings.smallLongSide),
-                        Binding(get: { vm.settings.smallExport }, set: vm.setSmallExport))
-                    row("Cameras without RAW",
-                        vm.settings.nonRawLenses ? "Shown; photos from them are lower quality" : "Hidden; only cameras with RAW are listed",
-                        Binding(get: { vm.settings.nonRawLenses }, set: { on in
-                            if on { confirmNonRaw = true } else { vm.setNonRawLenses(false) }
-                        }))
-                    row("Keep raw (DNG)",
-                        vm.settings.rawWithJpeg
-                            ? "Saved to Photos › RawBoy Camera RAW (with JPEG)"
-                            : "RAW only, saved to Photos › RawBoy Camera RAW",
-                        Binding(get: { vm.settings.keepDng }, set: vm.setKeepDng))
-                    if vm.settings.keepDng {
-                        row("Also save JPEG", "Save a developed JPEG alongside each DNG",
-                            Binding(get: { vm.settings.rawWithJpeg }, set: vm.setRawWithJpeg))
-                        Picker(tr("Embedded preview"), selection: Binding(get: { vm.settings.rawPreview }, set: vm.setRawPreview)) {
-                            Text(tr("3000 px (Q85)")).tag(RawPreview.p3000)
-                            Text(tr("12 MP (Q85)")).tag(RawPreview.mp12)
-                            Text(tr("Pure RAW (off)")).tag(RawPreview.none)
-                        }
-                    }
                     Picker(tr("Raw format"), selection: Binding(get: { vm.settings.rawFormat }, set: vm.setRawFormat)) {
                         Text(tr("ProRAW: cleaner in low light")).tag(RawFormat.proRaw)
                         Text(tr("RAW: single exposure")).tag(RawFormat.bayer)
                     }
-                    NavigationLink {
-                        FramesSettingsView(vm: vm)
-                    } label: {
-                        HStack {
-                            Text(tr("Frames"))
-                            Spacer()
-                            Text(tr(vm.settings.photoFrame.label)).foregroundStyle(.secondary)
-                        }
-                    }
-                }
-                Section(tr("Capture")) {
-                    Picker(tr("Zoom mode"), selection: Binding(get: { vm.settings.zoomMode }, set: vm.setZoomMode)) {
-                        Text(tr("Zoom: pinch across lenses")).tag(ZoomMode.zoom)
-                        Text(tr("Lens switch: discrete lenses")).tag(ZoomMode.lensSwitch)
-                    }
-                    // Where the law requires the click, iOS plays it anyway: shown on and locked.
-                    row("Shutter sound", vm.shutterSoundRequired ? "Required on this iPhone" : nil,
-                        Binding(get: { vm.settings.shutterSound || vm.shutterSoundRequired }, set: vm.setShutterSound))
-                        .disabled(vm.shutterSoundRequired)
-                    row("Instant capture", "Shoot again without waiting for the last photo",
-                        Binding(get: { vm.settings.instantCapture }, set: vm.setInstantCapture))
-                    row("Geotag", "GPS position in the JPEG and DNG", Binding(get: { vm.settings.geotag }, set: vm.setGeotag))
-                    row("Track subject after tap", "Focus follows what you tapped",
-                        Binding(get: { vm.settings.trackFocus }, set: vm.setTrackFocus))
+                    slider("Look strength", value: Double(vm.settings.strength), range: 0...100) { vm.setStrength(Float($0)) }
                     row("Grain", "Film grain on the viewfinder and photos",
                         Binding(get: { vm.settings.grain }, set: vm.setGrain))
                     row("Random light leak", "Adds a random film light leak to saved photos",
@@ -1326,8 +1307,26 @@ private struct SettingsSheet: View {
                         row("Short-side sprockets", "Also on the short edges; off keeps them on the long edges",
                             Binding(get: { vm.settings.shortSideSprockets }, set: vm.setShortSideSprockets))
                     }
-                    row("QR codes", "Tap to open a link or copy the text or Wi-Fi password",
-                        Binding(get: { vm.settings.scanQr }, set: vm.setScanQr))
+                    NavigationLink {
+                        FramesSettingsView(vm: vm)
+                    } label: {
+                        HStack {
+                            Text(tr("Frames"))
+                            Spacer()
+                            Text(tr(vm.settings.photoFrame.label)).foregroundStyle(.secondary)
+                        }
+                    }
+                    row("Instant capture", "Shoot again without waiting for the last photo",
+                        Binding(get: { vm.settings.instantCapture }, set: vm.setInstantCapture))
+                    // Where the law requires the click, iOS plays it anyway: shown on and locked.
+                    row("Shutter sound", vm.shutterSoundRequired ? "Required on this iPhone" : nil,
+                        Binding(get: { vm.settings.shutterSound || vm.shutterSoundRequired }, set: vm.setShutterSound))
+                        .disabled(vm.shutterSoundRequired)
+                    row("Cameras without RAW",
+                        vm.settings.nonRawLenses ? "Shown; photos from them are lower quality" : "Hidden; only cameras with RAW are listed",
+                        Binding(get: { vm.settings.nonRawLenses }, set: { on in
+                            if on { confirmNonRaw = true } else { vm.setNonRawLenses(false) }
+                        }))
                 }
                 Section(tr("Video")) {
                     Picker(tr("Frame rate"), selection: Binding(get: { vm.settings.videoFrameRate }, set: vm.setVideoFrameRate)) {
@@ -1366,6 +1365,14 @@ private struct SettingsSheet: View {
                     #endif
                 }
                 Section(tr("Viewfinder")) {
+                    Picker(tr("Zoom mode"), selection: Binding(get: { vm.settings.zoomMode }, set: vm.setZoomMode)) {
+                        Text(tr("Zoom: pinch across lenses")).tag(ZoomMode.zoom)
+                        Text(tr("Lens switch: discrete lenses")).tag(ZoomMode.lensSwitch)
+                    }
+                    row("Track subject after tap", "Focus follows what you tapped",
+                        Binding(get: { vm.settings.trackFocus }, set: vm.setTrackFocus))
+                    row("QR codes", "Tap to open a link or copy the text or Wi-Fi password",
+                        Binding(get: { vm.settings.scanQr }, set: vm.setScanQr))
                     row("Grid", nil, Binding(get: { vm.settings.showGrid }, set: vm.setShowGrid))
                     row("Keep screen on", "The phone doesn't lock by itself while the camera is open",
                         Binding(get: { vm.settings.keepScreenOn }, set: vm.setKeepScreenOn))
@@ -1377,6 +1384,31 @@ private struct SettingsSheet: View {
                     row("Histogram", nil, Binding(get: { vm.settings.showHistogram }, set: vm.setShowHistogram))
                     row("Shutter speed and ISO", "What the next photo will be shot at",
                         Binding(get: { vm.settings.showExposureInfo }, set: vm.setShowExposureInfo))
+                }
+                Section(tr("Saving")) {
+                    row("Save as HEIC", vm.settings.saveHeic ? "About half a JPEG's size, 8-bit" : "JPEG (jpegli, 16-bit, 4:4:4)",
+                        Binding(get: { vm.settings.saveHeic }, set: vm.setSaveHeic))
+                    slider(vm.settings.saveHeic ? "HEIC quality" : "JPEG quality", value: Double(vm.settings.jpegQuality),
+                           range: Double(CameraSettings.minQuality)...100) {
+                        vm.setJpegQuality(Int($0))
+                    }
+                    row("Smaller photos", tr("%s px long side; off saves full size", CameraSettings.smallLongSide),
+                        Binding(get: { vm.settings.smallExport }, set: vm.setSmallExport))
+                    row("Keep raw (DNG)",
+                        vm.settings.rawWithJpeg
+                            ? "Saved to Photos › RawBoy Camera RAW (with JPEG)"
+                            : "RAW only, saved to Photos › RawBoy Camera RAW",
+                        Binding(get: { vm.settings.keepDng }, set: vm.setKeepDng))
+                    if vm.settings.keepDng {
+                        row("Also save JPEG", "Save a developed JPEG alongside each DNG",
+                            Binding(get: { vm.settings.rawWithJpeg }, set: vm.setRawWithJpeg))
+                        Picker(tr("Embedded preview"), selection: Binding(get: { vm.settings.rawPreview }, set: vm.setRawPreview)) {
+                            Text(tr("3000 px (Q85)")).tag(RawPreview.p3000)
+                            Text(tr("12 MP (Q85)")).tag(RawPreview.mp12)
+                            Text(tr("Pure RAW (off)")).tag(RawPreview.none)
+                        }
+                    }
+                    row("Geotag", "GPS position in the JPEG and DNG", Binding(get: { vm.settings.geotag }, set: vm.setGeotag))
                 }
                 Section(tr("Opening the camera")) {
                     row("Remember camera & settings", "Off: each start uses W, Yellow Portrait 400, default sliders",
@@ -1940,14 +1972,14 @@ private struct LockToggleButton: View {
 
     var body: some View {
         Button { onToggle(!locked) } label: {
-            // A 28 pt round button in a 44 × 36 pt hit area of its own (one slider row), between the label and the track, so
+            // A 28 pt round button in a 44 × 44 pt hit area of its own (one slider row), between the label and the track, so
             // it never takes a slider drag.
             Image(systemName: locked ? "lock.fill" : "lock.open.fill")
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(locked ? Color.black : .white)
                 .frame(width: 28, height: 28)
                 .background(Circle().fill(locked ? NoticeColors.lock : NoticeColors.lockIdle))
-                .frame(width: 44, height: ValueSlider.rowHeight)
+                .frame(width: cameraHitSize, height: cameraHitSize)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

@@ -36,12 +36,15 @@ public struct ValueSlider: View {
     let accessory: AnyView?
     /** VoiceOver's words for the reset (an app that translates passes its own). */
     let resetText: SliderResetText
+    /** The one-row layout's height (Camera's rows are 44 pt, a whole hit target). */
+    let height: CGFloat
     /** The value when the current drag on a signed slider began. */
     @State private var dragStart: Float?
 
     public init(_ label: String, value: Float, range: ClosedRange<Float>, defaultValue: Float,
                 format: ((Float) -> String)? = nil, stacked: Bool = false, accessory: AnyView? = nil,
-                resetText: SliderResetText = .english, onChange: @escaping (Float) -> Void) {
+                resetText: SliderResetText = .english, height: CGFloat = ValueSlider.rowHeight,
+                onChange: @escaping (Float) -> Void) {
         self.label = label
         self.value = value
         self.range = range
@@ -53,6 +56,7 @@ public struct ValueSlider: View {
         self.stacked = stacked
         self.accessory = accessory
         self.resetText = resetText
+        self.height = height
         self.onChange = onChange
     }
 
@@ -75,7 +79,7 @@ public struct ValueSlider: View {
                 slider
                 valueText.frame(width: 40, alignment: .trailing)
             }
-            .frame(height: ValueSlider.rowHeight)
+            .frame(height: height)
         }
     }
 
