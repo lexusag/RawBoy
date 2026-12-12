@@ -47,6 +47,16 @@ final class NoticesTests: XCTestCase {
         XCTAssertEqual(n.first?.text, "c0")
     }
 
+    func testAHeldInfoStaysUntilItsOwnerClearsIt() {
+        var notices = [Notice]()
+        notices.post(Notice("Without look", key: "compare", held: true))
+        notices.post(Notice("Saved"))
+        notices.message = nil
+        XCTAssertEqual(notices.map(\.text), ["Without look"])
+        notices.clear(key: "compare")
+        XCTAssertTrue(notices.isEmpty)
+    }
+
     func testTheSameKeylessNoticeIsNotStacked() {
         var n: [Notice] = []
         n.post(Notice("no camera", level: .critical))

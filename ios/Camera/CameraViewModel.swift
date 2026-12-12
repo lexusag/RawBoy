@@ -2150,7 +2150,11 @@ final class CameraViewModel: ObservableObject {
     func setCompare(_ on: Bool) {
         // Says what the picture now is in the notices' own place, clear of the lock pills beside the eye button.
         if on != compare {
-            if on { notices.post(Notice(tr("Without look"), key: Self.compareKey)) } else { notices.clear(key: Self.compareKey) }
+            if on {
+                notices.post(Notice(tr("Without look"), key: Self.compareKey, held: true))
+            } else {
+                notices.clear(key: Self.compareKey)
+            }
         }
         compare = on
         publish()

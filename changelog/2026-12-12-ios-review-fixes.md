@@ -10,4 +10,4 @@
 - Camera: "no back camera" is shown once, not stacked on every retry.
 - Auto: an export with failed or rescued photos stays on screen until dismissed; the message names iPad where it is one.
 - Pro: the Heal brush ring goes when the finger lifts.
-- Camera: the **Without look** hint of the eye button shows with the other messages, no longer under the lock pills.
+- Camera: the **Without look** hint of the eye button shows with the other messages, no longer under the lock pills, for as long as the button is held.

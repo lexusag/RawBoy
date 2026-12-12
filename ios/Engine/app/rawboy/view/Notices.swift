@@ -59,6 +59,11 @@ public struct Notice: Identifiable, Equatable {
     public let icon: String?
     public let key: String?
     public let action: NoticeAction?
+    /**
+     An info that says what holds only while something is held (the compare button): it stays until its owner clears it
+     by `key`, and neither its own time nor a newer info takes it away. A tap still does.
+     */
+    public let held: Bool
 
     /** Seconds an info notice stays once shown. */
     public static let infoSeconds: Double = 2.5
@@ -68,13 +73,14 @@ public struct Notice: Identifiable, Equatable {
     public static let maxKept = 6
 
     public init(_ text: String, level: NoticeLevel = .info, icon: String? = nil, key: String? = nil,
-                action: NoticeAction? = nil) {
+                action: NoticeAction? = nil, held: Bool = false) {
         self.text = text
         self.level = level
         // A critical notice always has a symbol: its own state's, else a warning triangle.
         self.icon = level == .info ? nil : icon ?? (level == .critical ? "exclamationmark.triangle.fill" : nil)
         self.key = key
         self.action = action
+        self.held = held
     }
 
     public static func == (a: Notice, b: Notice) -> Bool { a.id == b.id }
@@ -86,7 +92,7 @@ public extension Array where Element == Notice {
      key, one without a key the same notice posted before. At most `Notice.maxKept` stay: the oldest of the lowest level goes first.
      */
     mutating func post(_ notice: Notice) {
-        if notice.level == .info { removeAll { $0.level == .info } }
+        if notice.level == .info { removeAll { $0.level == .info && !$0.held } }
         if let key = notice.key {
             removeAll { $0.key == key }
         } else {
@@ -116,7 +122,7 @@ public extension Array where Element == Notice {
     var message: String? {
         get { last?.text }
         set {
-            if let newValue { post(Notice(newValue)) } else { removeAll { $0.level == .info } }
+            if let newValue { post(Notice(newValue)) } else { removeAll { $0.level == .info && !$0.held } }
         }
     }
 }
@@ -229,7 +235,7 @@ struct NoticeCard: View {
             #if canImport(UIKit)
             if notice.level == .critical { UINotificationFeedbackGenerator().notificationOccurred(.error) }
             #endif
-            guard notice.level == .info else { return }
+            guard notice.level == .info, !notice.held else { return }
             try? await Task.sleep(nanoseconds: UInt64(Notice.infoSeconds * 1_000_000_000))
             if !Task.isCancelled { dismiss() }
         }
