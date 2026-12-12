@@ -830,19 +830,6 @@ struct CameraScreen: View {
     }
 }
 
-/** `cameraHelp` run through `tr`, kept per language in force: body runs often, the text only changes with the language. Main thread. */
-private enum TranslatedHelp {
-    private static var cache: [String: [HelpSection]] = [:]
-
-    static func sections() -> [HelpSection] {
-        let code = Strings.effective()
-        if let hit = cache[code] { return hit }
-        let built = cameraHelp.map { HelpSection(tr($0.title), $0.items.map { HelpItem(tr($0.how), tr($0.text)) }) }
-        cache[code] = built
-        return built
-    }
-}
-
 /** UW · W · T: the selected lens in a filled circle. */
 /**
  * A QR code the viewfinder sees, as the system camera shows it: what it holds and what a tap does
@@ -1292,8 +1279,7 @@ private struct SettingsSheet: View {
         NavigationStack {
             Form {
                 Section {
-                    HelpButton(Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "RawBoy Camera",
-                               sections: TranslatedHelp.sections(), rowTitle: tr("Help"))
+                    CameraHelpRow()
                 }
                 Section(tr("Language")) {
                     Picker(tr("Interface language"), selection: Binding(get: { vm.settings.language }, set: vm.setLanguage)) {
