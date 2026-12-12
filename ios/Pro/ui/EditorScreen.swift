@@ -800,6 +800,8 @@ struct EditorScreen: View {
                         let preset = vm.saveLensPreset(name: name)
                         if send { vm.sendPresetToAuto(preset) }
                     },
+                    autoDenoise: state.autoDenoise,
+                    onToggleAutoDenoise: vm.toggleAutoDenoise,
                     lensfun: vm.lensfun, depthMap: session.depthMap, depthState: session.depthState,
                     portraitCheckView: portraitCheckView,
                     onPortraitCheckView: { code in

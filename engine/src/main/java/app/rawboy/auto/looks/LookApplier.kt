@@ -1,10 +1,13 @@
 package app.rawboy.auto.looks
 
+import app.rawboy.auto.analysis.AutoTone
+import app.rawboy.auto.analysis.NoiseLevel
 import app.rawboy.auto.analysis.Warmth
 import app.rawboy.develop.CropRect
 import app.rawboy.develop.DevelopParams
 import app.rawboy.develop.withCrop
 import app.rawboy.develop.Preset
+import app.rawboy.develop.PresetGroup
 import app.rawboy.develop.Presets
 import kotlin.math.abs
 import kotlin.math.pow
@@ -66,9 +69,17 @@ object LookApplier {
         return (p.denoise + luma).coerceIn(0f, 100f) to ((p.colorDenoise ?: p.denoise) + color).coerceIn(0f, 100f)
     }
 
+    /** Recomputes base denoise for the final [exposure] and [shadows] when auto denoise is active ([noise] or [iso]). */
+    private fun denoiseBase(p: DevelopParams, exposure: Float, shadows: Float, noise: NoiseLevel, iso: Float): DevelopParams {
+        if (p.displaySource || (!noise.measured && iso <= 0f)) return p
+        val (luma, color) = AutoTone.autoDenoise(noise, iso, exposure, shadows)
+        return p.copy(denoise = luma, colorDenoise = color)
+    }
+
     /**
      * [strength] 0..100 scales the LUT and every adjustment of [look] (0 = the auto
-     * develop alone); [adjust] comes on top, at full strength.
+     * develop alone); [adjust] comes on top, at full strength. When [noise] or [iso] is supplied, the base denoise
+     * adapts to the final exposure and shadows before [adjust.denoise] is applied on top.
      */
     fun apply(
         base: DevelopParams,
@@ -76,12 +87,15 @@ object LookApplier {
         strength: Float,
         adjust: Adjustments,
         hasFace: Boolean,
+        noise: NoiseLevel = NoiseLevel.NONE,
+        iso: Float = 0f,
     ): DevelopParams {
         val k = strength / 100f
-        val (lumaDenoise, colorDenoise) = denoise(base, adjust.denoise)
+        val exposure = (base.exposure + look.exposure * k + adjust.brightness / 100f * BRIGHTNESS_EV).coerceIn(-5f, 5f)
+        val (lumaDenoise, colorDenoise) = denoise(denoiseBase(base, exposure, base.shadows, noise, iso), adjust.denoise)
         fun add(value: Float, delta: Float, min: Float = -100f, max: Float = 100f) = (value + delta * k).coerceIn(min, max)
         val developed = base.copy(
-            exposure = (base.exposure + look.exposure * k + adjust.brightness / 100f * BRIGHTNESS_EV).coerceIn(-5f, 5f),
+            exposure = exposure,
             contrast = (base.contrast + look.contrast * k + adjust.contrast).coerceIn(-100f, 100f),
             lumaContrast = (base.lumaContrast + adjust.lumaContrast).coerceIn(-100f, 100f),
             saturation = saturation(base.saturation + look.saturation * k, adjust.saturation),
@@ -121,11 +135,21 @@ object LookApplier {
      * A RawBoy preset in place of a look: [base] (the auto develop) with every field the preset holds, exactly as RawBoy
      * applies it (tone mapper, film, LUT, colour, detail, retouch, lens corrections, gradient masks...), then [adjust]
      * on top as with a look. Fields the preset leaves out keep the auto develop's values; there is no Strength.
-     * Denoise, Color denoise and sharpening come from the auto develop, measured on this photo (its ISO and exposure),
-     * unless the preset holds the Denoise & sharpening group; the Denoise adjustment works on top either way.
+     * Denoise, Color denoise and sharpening come from the auto develop, measured on this photo (its ISO, exposure and
+     * shadows), unless the preset holds the Denoise & sharpening group; the Denoise adjustment works on top either way.
      */
-    fun applyPreset(base: DevelopParams, preset: Preset, adjust: Adjustments): DevelopParams =
-        adjusted(Presets.apply(preset, base), adjust)
+    fun applyPreset(
+        base: DevelopParams,
+        preset: Preset,
+        adjust: Adjustments,
+        noise: NoiseLevel = NoiseLevel.NONE,
+        iso: Float = 0f,
+    ): DevelopParams = adjusted(
+        Presets.apply(preset, base),
+        adjust,
+        noise = if (PresetGroup.DENOISE in preset.groups) NoiseLevel.NONE else noise,
+        iso = if (PresetGroup.DENOISE in preset.groups) 0f else iso,
+    )
 
     /**
      * A whole develop from RawBoy ("Send to Auto", [app.rawboy.develop.Edits]) in place of a look: [edits] exactly as
@@ -135,10 +159,16 @@ object LookApplier {
     fun applyEdits(edits: DevelopParams, adjust: Adjustments): DevelopParams = adjusted(edits, adjust)
 
     /** [p] with [adjust] on top (a preset's or RawBoy edits' develop). */
-    private fun adjusted(p: DevelopParams, adjust: Adjustments): DevelopParams {
-        val (lumaDenoise, colorDenoise) = denoise(p, adjust.denoise)
+    private fun adjusted(
+        p: DevelopParams,
+        adjust: Adjustments,
+        noise: NoiseLevel = NoiseLevel.NONE,
+        iso: Float = 0f,
+    ): DevelopParams {
+        val exposure = (p.exposure + adjust.brightness / 100f * BRIGHTNESS_EV).coerceIn(-5f, 5f)
+        val (lumaDenoise, colorDenoise) = denoise(denoiseBase(p, exposure, p.shadows, noise, iso), adjust.denoise)
         val developed = p.copy(
-            exposure = (p.exposure + adjust.brightness / 100f * BRIGHTNESS_EV).coerceIn(-5f, 5f),
+            exposure = exposure,
             contrast = (p.contrast + adjust.contrast).coerceIn(-100f, 100f),
             lumaContrast = (p.lumaContrast + adjust.lumaContrast).coerceIn(-100f, 100f),
             saturation = saturation(p.saturation, adjust.saturation),
@@ -167,8 +197,10 @@ object LookApplier {
         hasFace: Boolean,
         preset: Preset?,
         lensPreset: Preset?,
+        noise: NoiseLevel = NoiseLevel.NONE,
+        iso: Float = 0f,
     ): DevelopParams {
-        val developed = if (preset != null) applyPreset(base, preset, adjust) else apply(base, look, strength, adjust, hasFace)
+        val developed = if (preset != null) applyPreset(base, preset, adjust, noise, iso) else apply(base, look, strength, adjust, hasFace, noise, iso)
         if (lensPreset == null) return developed
         val lens = Presets.apply(lensPreset, base)
         val lookVignette = if (preset != null) 0f else developed.vignetteAmount - base.vignetteAmount

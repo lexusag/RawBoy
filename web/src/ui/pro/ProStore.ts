@@ -1,5 +1,5 @@
 import { autoBase } from '../../engine/auto/AutoAnalysis';
-import { applyAuto } from '../../engine/auto/analysis/AutoTone';
+import { NO_NOISE, applyAuto, autoNoiseSettings } from '../../engine/auto/analysis/AutoTone';
 import { FILM_STOCKS } from '../../engine/auto/looks/FilmLooks';
 import { cropOf, flipped, rotateCrop, rotatePerspective, withCrop, type CropRect } from '../../engine/develop/CropMath';
 import type { EditsSidecar } from '../../engine/browse/XmpSidecar';
@@ -42,6 +42,8 @@ export interface EditorState {
   canUndo: boolean;
   canRedo: boolean;
   previousFileName: string | null;
+  /** Exposure- and shadows-aware auto denoise is active (turns off when denoise is adjusted by hand). */
+  autoDenoise: boolean;
 }
 
 export const CONTROLS_TABS = ['Light', 'Color', 'Detail', 'LUTs', 'Lens'] as const;
@@ -65,6 +67,11 @@ const loadFrame = () => {
 };
 
 /** RawBoy (Pro) editor state and actions (port of app-pro's EditorViewModel.kt). */
+/** Whether [a] and [b] have the same denoise, colour denoise and sharpening (what Pro's Auto denoise toggle keeps). */
+function sameNoise(a: DevelopParams, b: DevelopParams): boolean {
+  return a.denoise === b.denoise && a.colorDenoise === b.colorDenoise && a.sharpening === b.sharpening;
+}
+
 export class ProStore {
   private _state: EditorState = {
     loading: false, exporting: false, autoRunning: false, exportProgress: 0, fileName: null, info: null,
@@ -74,6 +81,7 @@ export class ProStore {
     canUndo: false,
     canRedo: false,
     previousFileName: null,
+    autoDenoise: false,
   };
   private readonly listeners = new Set<() => void>();
   /** The open photo; the pipeline state comes from it. */
@@ -169,13 +177,14 @@ export class ProStore {
         return params ?? fromSidecar ?? (prev ? this.mergeCarriedEdits(prev, d, d) : d);
       });
       this.history.clear();
+      clearTimeout(this.autoDenoiseTimer);
       this.openFile = file;
       if (prev && prev.fileName !== file.name) this.previous = prev;
       this.sidecar = sidecar;
       this.savedParams = opened.params;
       this.set({
         loading: false, fileName: file.name, info: opened.description, params: opened.params, defaults: opened.defaults,
-        canUndo: false, canRedo: false, previousFileName: this.previous?.fileName ?? null,
+        canUndo: false, canRedo: false, previousFileName: this.previous?.fileName ?? null, autoDenoise: false,
         message: restored ? `Edits from ${sidecar!.name}` : this._state.message,
       });
       this.session.selectLut(opened.params.lut, (m) => this.lutFailed(opened.params.lut, m));
@@ -337,13 +346,32 @@ export class ProStore {
   pan = (dx: number, dy: number) => this.session.pan(dx, dy);
   zoomBy = (x: number, y: number, factor: number, extra = 0) => this.session.zoomBy(x, y, factor, this.frameWidth + extra);
 
+  private autoDenoiseTimer = 0;
+  private applyingAutoDenoise = false;
+
   /** A slider or drag: quick changes in a row are one undo step. */
   update = (params: DevelopParams) => this.commit(params, false);
 
   /** Applies [params] as an edit; [force] makes it its own undo step (a button, not a drag). */
   private commit(params: DevelopParams, force: boolean) {
-    this.history.record(this._state.params, force);
-    this.show(params);
+    const stateNow = this._state;
+    const before = stateNow.params;
+    let next = params;
+    if (stateNow.autoDenoise && !this.applyingAutoDenoise) {
+      if (!sameNoise(params, before)) {
+        clearTimeout(this.autoDenoiseTimer);
+        this.set({ autoDenoise: false });
+      } else if (params.exposure !== before.exposure || params.shadows !== before.shadows) {
+        if (force) {
+          clearTimeout(this.autoDenoiseTimer);
+          next = this.withAutoDenoise(params);
+        } else {
+          this.scheduleAutoDenoise();
+        }
+      }
+    }
+    this.history.record(before, force);
+    this.show(next);
   }
 
   /** Shows [params], loading a LUT or film stock that changed. */
@@ -355,6 +383,78 @@ export class ProStore {
     if (params.lut !== before.lut) this.session.selectLut(params.lut, (m) => this.lutFailed(params.lut, m));
     if (params.film !== before.film) this.session.selectFilm(params.film, (m) => this.filmFailed(params.film, m));
   }
+
+  /** [params] with luma denoise, colour denoise and sharpening for its exposure and shadows (cached noise or ISO). */
+  private withAutoDenoise(params: DevelopParams): DevelopParams {
+    const noise = this.session.cachedNoise ?? NO_NOISE;
+    const [denoise, colorDenoise, sharpening] = autoNoiseSettings(
+      noise, this.session.iso, params.exposure, params.shadows, this._state.defaults.displaySource,
+    );
+    return { ...params, denoise, colorDenoise, sharpening };
+  }
+
+  /** After Undo or Redo: the toggle stays on only where the restored edit still has the auto values. */
+  private keepAutoDenoise(p: DevelopParams): boolean {
+    return this._state.autoDenoise && sameNoise(this.withAutoDenoise(p), p);
+  }
+
+  /** Debounces live auto-denoise updates while dragging Exposure or Shadows so WaveletDenoise doesn't thrash. */
+  private scheduleAutoDenoise() {
+    clearTimeout(this.autoDenoiseTimer);
+    this.autoDenoiseTimer = window.setTimeout(() => this.flushAutoDenoise(), 120);
+  }
+
+  /** Applies any pending exposure/shadows auto-denoise update immediately (e.g. after drag settles or before export). */
+  private flushAutoDenoise() {
+    clearTimeout(this.autoDenoiseTimer);
+    this.autoDenoiseTimer = 0;
+    const s = this._state;
+    if (!s.autoDenoise || !this.hasImage || s.defaults.displaySource) return;
+    const next = this.withAutoDenoise(s.params);
+    if (!sameNoise(next, s.params)) {
+      this.applyingAutoDenoise = true;
+      try {
+        this.show(next);
+      } finally {
+        this.applyingAutoDenoise = false;
+      }
+    }
+  }
+
+  /** Toggles live exposure- and shadows-aware auto denoise (little button beside the denoise slider). */
+  toggleAutoDenoise = async () => {
+    const s = this._state;
+    if (!this.hasImage || this.busy || s.defaults.displaySource) return;
+    if (s.autoDenoise) {
+      clearTimeout(this.autoDenoiseTimer);
+      this.set({ autoDenoise: false });
+      return;
+    }
+    this.set({ autoDenoise: true });
+    if (this.session.cachedNoise) {
+      this.applyingAutoDenoise = true;
+      try {
+        this.commit(this.withAutoDenoise(s.params), true);
+      } finally {
+        this.applyingAutoDenoise = false;
+      }
+      return;
+    }
+    const openedFile = s.fileName;
+    try {
+      await this.session.measureNoise();
+      const now = this._state;
+      if (!now.autoDenoise || now.fileName !== openedFile || now.defaults.displaySource) return;
+      this.applyingAutoDenoise = true;
+      try {
+        this.commit(this.withAutoDenoise(now.params), true);
+      } finally {
+        this.applyingAutoDenoise = false;
+      }
+    } catch {
+      this.set({ autoDenoise: false });
+    }
+  };
 
   /** Saves the edits to the sidecar once they rest for a moment (a slider drag is one write). */
   private saveToSidecar() {
@@ -381,17 +481,29 @@ export class ProStore {
   undo = () => {
     if (this.busy) return;
     this.flushStroke();
+    clearTimeout(this.autoDenoiseTimer);
     const p = this.history.undo(this._state.params);
-    if (p) this.show(p);
+    if (p) {
+      this.set({ autoDenoise: this.keepAutoDenoise(p) });
+      this.show(p);
+    }
   };
 
   redo = () => {
     if (this.busy) return;
+    clearTimeout(this.autoDenoiseTimer);
     const p = this.history.redo(this._state.params);
-    if (p) this.show(p);
+    if (p) {
+      this.set({ autoDenoise: this.keepAutoDenoise(p) });
+      this.show(p);
+    }
   };
 
-  reset = () => this.commit({ ...this._state.defaults, lut: null, film: null }, true);
+  reset = () => {
+    clearTimeout(this.autoDenoiseTimer);
+    this.set({ autoDenoise: false });
+    this.commit({ ...this._state.defaults, lut: null, film: null }, true);
+  };
 
   /** The stock last chosen for the Film tone mapper, so switching back to Film brings it back. */
   private lastFilm = 'portra400';
@@ -454,8 +566,14 @@ export class ProStore {
       const skin = await this.session.skinMask();
       const noise = await this.session.measureNoise();
       const auto = autoBase(base, skin, this.session.iso, this._state.defaults, this.session.cameraMetered, noise);
-      this.set({ autoRunning: false });
-      this.commit(applyAuto(this._state.params, auto), true);
+      clearTimeout(this.autoDenoiseTimer);
+      this.applyingAutoDenoise = true;
+      try {
+        this.set({ autoRunning: false, autoDenoise: !this._state.defaults.displaySource });
+        this.commit(applyAuto(this._state.params, auto), true);
+      } finally {
+        this.applyingAutoDenoise = false;
+      }
     } catch (e) {
       this.set({ autoRunning: false, message: `Auto failed: ${e instanceof Error ? e.message : String(e)}` });
     }
@@ -845,6 +963,10 @@ export class ProStore {
   applyPreset = (preset: Preset) => {
     this.flushStroke();
     this.flushHeal();
+    if (preset.groups.includes('denoise')) {
+      clearTimeout(this.autoDenoiseTimer);
+      this.set({ autoDenoise: false });
+    }
     this.commit(applyPreset(preset, this._state.params), true);
     this.set({ message: `Applied ${preset.name}` });
   };
@@ -876,6 +998,7 @@ export class ProStore {
   /** Saves as a download (Photos on iOS), or into [folder] (Google Drive). */
   async export(settings: ExportSettings, folder: OutputFolder | null = null) {
     if (!this.session.hasImage || this.busy) return;
+    this.flushAutoDenoise();
     const current = this._state;
     ExportSettingsStore.save(settings);
     const exported = current.params;

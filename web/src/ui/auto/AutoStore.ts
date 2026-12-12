@@ -4,7 +4,7 @@ import { isFullCrop, rotateCrop, type CropRect } from '../../engine/develop/Crop
 import { DEFAULT_STRENGTH, NO_ADJUSTMENTS, applyEditsDevelop, developAuto, sameAdjustments, whiteBalanceAdjust, type Adjustments } from '../../engine/auto/looks/LookApplier';
 import { ALL_FILM_LOOKS, FilmLooks } from '../../engine/auto/looks/FilmLooks';
 import { suggestFilm, suggestLook } from '../../engine/auto/looks/LookSuggester';
-import { autoDevelop } from '../../engine/auto/analysis/AutoTone';
+import { NO_NOISE, autoDenoise, autoDevelop } from '../../engine/auto/analysis/AutoTone';
 import type { DevelopParams } from '../../engine/develop/DevelopParams';
 import { decodeEdits } from '../../engine/develop/Edits';
 import { randomFilmRoll, type FilmLeak } from '../../engine/develop/FilmLeaks';
@@ -278,6 +278,20 @@ export function autoNoiseOf(a: Analysis, plain: boolean): Pick<DevelopParams, 'd
   return { denoise: auto.denoise, colorDenoise: auto.colorDenoise, sharpening: auto.sharpening };
 }
 
+/**
+ * Denoise, Color denoise and sharpening "Auto denoise all" gives RawBoy edits: the measured noise at the edits' own
+ * exposure and Shadows (as Android's withAutoNoise), sharpening from the auto develop.
+ */
+function editsNoiseOf(a: Analysis, plain: boolean, edits: DevelopParams): Pick<DevelopParams, 'denoise' | 'colorDenoise' | 'sharpening'> {
+  const auto = autoNoiseOf(a, plain);
+  const noise = a.noise ?? NO_NOISE;
+  const iso = a.stats.iso ?? 0;
+  // Nothing to work from (no measurement, no ISO): the auto develop's values, as LookApplier's denoiseBase keeps them.
+  if (noise.luma <= 0 && iso <= 0) return auto;
+  const [denoise, colorDenoise] = autoDenoise(noise, iso, edits.exposure, edits.shadows, a.defaults.displaySource);
+  return { denoise, colorDenoise, sharpening: auto.sharpening };
+}
+
 /** [preset] without its Denoise & sharpening group (null when nothing else is left); [preset] itself when it has none. */
 export function withoutDenoise(preset: Preset): Preset | null {
   if (!preset.groups.includes('denoise')) return preset;
@@ -314,7 +328,11 @@ export function paramsOf(p: AutoPhoto): DevelopParams | null {
   if (!a) return null;
   // Edits read back from a sidecar don't know the photo is display-referred; the analysis does.
   if (p.edits) return applyEditsDevelop({ ...p.edits, displaySource: a.defaults.displaySource }, p.adjust);
-  const developed = developAuto(autoBaseOf(p, a), activeLook(p), p.strength, p.adjust, a.stats.hasFace, p.preset, p.lensPreset);
+  const useAutoNoise = !p.plain || p.autoDenoise;
+  const developed = developAuto(
+    autoBaseOf(p, a), activeLook(p), p.strength, p.adjust, a.stats.hasFace, p.preset, p.lensPreset,
+    useAutoNoise ? a.noise : NO_NOISE, useAutoNoise ? a.stats.iso : 0,
+  );
   // p.filmLeaks set (even empty: leaks cleared on top of a preset that has some) wins over the preset's.
   return p.filmLeaks ? { ...developed, filmLeaks: p.filmLeaks } : developed;
 }
@@ -1294,7 +1312,7 @@ export class AutoStore {
     let count = 0;
     for (const p of this._state.photos) {
       if (ids && !ids.has(p.id)) continue;
-      const noise = p.edits && p.analysis ? autoNoiseOf(p.analysis, p.plain) : null;
+      const noise = p.edits && p.analysis ? editsNoiseOf(p.analysis, p.plain, p.edits) : null;
       const edits = p.edits && noise && DENOISE_FIELDS.some((f) => p.edits![f] !== noise[f as keyof typeof noise]) ? { ...p.edits, ...noise } : p.edits;
       const preset = strip(p.preset);
       // "As is" skipped the auto develop: the photo keeps the ISO table's denoise from now on (autoBaseOf).
@@ -1361,7 +1379,11 @@ export class AutoStore {
     const key = thumbKey(id, look);
     const hit = this.lookThumbs.get(key);
     if (hit && sameAdjustments(hit.adjust, p.adjust) && hit.lensPreset === p.lensPreset) return hit.url;
-    const params = developAuto(autoBaseOf(p, a), look, DEFAULT_STRENGTH, p.adjust, a.stats.hasFace, null, p.lensPreset);
+    const useAutoNoise = !p.plain || p.autoDenoise;
+    const params = developAuto(
+      autoBaseOf(p, a), look, DEFAULT_STRENGTH, p.adjust, a.stats.hasFace, null, p.lensPreset,
+      useAutoNoise ? a.noise : NO_NOISE, useAutoNoise ? a.stats.iso : 0,
+    );
     try {
       const url = await imageUrl(await this.render(p, params, LOOK_THUMBNAIL));
       if (hit) URL.revokeObjectURL(hit.url);

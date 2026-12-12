@@ -65,4 +65,24 @@ class AutoToneTest {
         // Camera's luma stays as it was.
         assertEquals(Triple(45f, null, 10f), AutoTone.noiseSettings(6400f, splitLuma = false))
     }
+
+    @Test
+    fun autoDenoiseFollowsExposureAndPositiveShadows() {
+        val noise = NoiseLevel(0.008f, 0.010f)
+        val atZero = AutoTone.measuredNoiseSettings(noise, exposure = 0f, shadows = 0f)
+        val atShadows100 = AutoTone.measuredNoiseSettings(noise, exposure = 0f, shadows = 100f)
+        val atPlus1Ev = AutoTone.measuredNoiseSettings(noise, exposure = 1f, shadows = 0f)
+        // Shadows +100 adds +1 EV to effective noise exposure; negative Shadows does not reduce midtone denoise.
+        assertEquals(atPlus1Ev, atShadows100)
+        assertEquals(atZero, AutoTone.measuredNoiseSettings(noise, exposure = 0f, shadows = -80f))
+        assert(atShadows100.second > atZero.second)
+        // ISO fallback shifts effective ISO by exposure + positive shadows.
+        assertEquals(AutoTone.noiseSettings(1600f).let { it.first to it.second }, AutoTone.autoDenoise(NoiseLevel.NONE, 400f, exposure = 2f, shadows = 0f))
+        assertEquals(AutoTone.noiseSettings(1600f).let { it.first to it.second }, AutoTone.autoDenoise(NoiseLevel.NONE, 400f, exposure = 1f, shadows = 100f))
+        // Display sources (JPEG/HEIC) stay at 0.
+        assertEquals(0f to null, AutoTone.autoDenoise(noise, 3200f, exposure = 2f, shadows = 100f, displaySource = true))
+        // Pro's toggle also keeps sharpening: the measured path's, else the shifted ISO table's.
+        assertEquals(AutoTone.measuredNoiseSettings(noise, 0.5f, 30f), AutoTone.autoNoiseSettings(noise, 800f, 0.5f, 30f))
+        assertEquals(AutoTone.noiseSettings(1600f), AutoTone.autoNoiseSettings(NoiseLevel.NONE, 400f, exposure = 2f))
+    }
 }

@@ -148,6 +148,18 @@ public final class PhotoSession: ObservableObject {
     /** ISO of the open photo, 0 if unknown or nothing is open. */
     public var iso: Float { image?.iso ?? 0 }
 
+    /** Cached noise level for the currently open image; cleared when another photo opens or closes. */
+    public private(set) var cachedNoise: NoiseLevel?
+
+    /** The open photo's measured noise (see RawImage.measureNoise); cached per photo (~30 ms on first call). */
+    public func measureNoise() async -> NoiseLevel {
+        if let cachedNoise { return cachedNoise }
+        guard let img = image else { return .none }
+        let n = await Task.detached(priority: .userInitiated) { img.measureNoise() }.value
+        if image === img { cachedNoise = n }
+        return n
+    }
+
     /** Whether the open photo carries the camera's own exposure (see AutoTone.cameraMetered). */
     public var cameraMetered: Bool {
         image.map { AutoTone.cameraMetered(make: $0.make, baselineExposure: $0.baselineExposure) } ?? false
@@ -187,6 +199,7 @@ public final class PhotoSession: ObservableObject {
         exitZoom()
         image?.close()
         image = loaded.image
+        cachedNoise = nil
         depthTask?.cancel()
         depthTask = nil
         estimatedDepth = nil
@@ -885,6 +898,7 @@ public final class PhotoSession: ObservableObject {
         depthTask?.cancel()
         image?.close()
         image = nil
+        cachedNoise = nil
     }
 
     /** The file's own white balance as slider defaults; everything else untouched. */

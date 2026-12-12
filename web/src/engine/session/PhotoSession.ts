@@ -236,9 +236,22 @@ export class PhotoSession {
     return this.image?.iso ?? 0;
   }
 
-  /** The open photo's measured noise (see RawImage.measureNoise). */
+  /** Cached noise level for the currently open image; cleared when another photo opens or closes. */
+  private measuredNoise: NoiseLevel | null = null;
+
+  /** Cached noise level if already measured for this photo, else null. */
+  get cachedNoise(): NoiseLevel | null {
+    return this.measuredNoise;
+  }
+
+  /** The open photo's measured noise (see RawImage.measureNoise); cached per photo. */
   async measureNoise(): Promise<NoiseLevel> {
-    return this.image ? this.image.measureNoise() : NO_NOISE;
+    if (this.measuredNoise) return this.measuredNoise;
+    const img = this.image;
+    if (!img) return NO_NOISE;
+    const n = await img.measureNoise();
+    if (this.image === img) this.measuredNoise = n;
+    return n;
   }
 
   /** Whether the open photo carries the camera's own exposure (see AutoTone's cameraMetered). */
@@ -316,6 +329,7 @@ export class PhotoSession {
     this.exitZoom();
     this.image?.close();
     this.image = img;
+    this.measuredNoise = null;
     this.blemishRun++;
     this.blemishJob = null;
     this.blemishSpots = null;
@@ -1026,6 +1040,7 @@ export class PhotoSession {
   close() {
     this.image?.close();
     this.image = null;
+    this.measuredNoise = null;
   }
 }
 

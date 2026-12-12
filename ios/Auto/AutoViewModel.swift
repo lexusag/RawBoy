@@ -201,8 +201,10 @@ struct AutoPhoto: Identifiable {
             // Leaks rolled in Auto live in the edits (web's paramsOf), so none are laid over them.
             return LookApplier.applyEditsDevelop(e, adjust: adjust)
         }
+        let useAutoNoise = !plain || autoDenoise
         var out = LookApplier.develop(autoBase(a), look: activeLook, strength: strength, adjust: adjust, hasFace: a.stats.hasFace,
-                                      preset: preset, lensPreset: lensPreset)
+                                      preset: preset, lensPreset: lensPreset,
+                                      noise: useAutoNoise ? a.noise : .none, iso: useAutoNoise ? a.stats.iso : 0)
         if !filmLeaks.isEmpty { out.filmLeaks = filmLeaks }
         return out
     }
@@ -1443,8 +1445,10 @@ final class AutoViewModel: ObservableObject {
         guard let p = photo(id), let a = p.analysis else { return nil }
         let key = Self.thumbKey(id, look)
         if let t = lookThumbs[key], t.adjust == p.adjust, t.lensPreset == p.lensPreset { return t.image }
+        let useAutoNoise = !p.plain || p.autoDenoise
         let params = LookApplier.develop(a.autoBase, look: look, strength: LookApplier.defaultStrength, adjust: p.adjust,
-                                         hasFace: a.stats.hasFace, preset: nil, lensPreset: p.lensPreset)
+                                         hasFace: a.stats.hasFace, preset: nil, lensPreset: p.lensPreset,
+                                         noise: useAutoNoise ? a.noise : .none, iso: useAutoNoise ? a.stats.iso : 0)
         guard let image = try? await render(p, params, Self.lookThumbnail) else { return nil }
         lookThumbs[key] = (p.adjust, p.lensPreset, image)
         return image
@@ -1501,9 +1505,28 @@ final class AutoViewModel: ObservableObject {
     }
 
     /**
+     * RawBoy [edits] with the measured denoise at their own exposure and Shadows, sharpening from the auto develop
+     * (Android's withAutoNoise, web's editsNoiseOf); with neither a measurement nor an ISO, the auto develop's values.
+     * Nil, or edits of a photo still being analysed, stay as they are.
+     */
+    private static func withAutoNoise(_ edits: DevelopParams?, _ p: AutoPhoto) -> DevelopParams? {
+        guard var e = edits, let a = p.analysis else { return edits }
+        let auto = p.plain ? a.measured : a.autoBase
+        if !a.noise.measured && a.stats.iso <= 0 {
+            (e.denoise, e.colorDenoise) = (auto.denoise, auto.colorDenoise)
+        } else {
+            (e.denoise, e.colorDenoise) = AutoTone.autoDenoise(a.noise, iso: a.stats.iso, exposure: e.exposure,
+                                                               shadows: e.shadows, displaySource: a.defaults.displaySource)
+        }
+        e.sharpening = auto.sharpening
+        return e
+    }
+
+    /**
      * "Auto denoise all", for a batch that's otherwise done: every photo gets the denoise, colour denoise and sharpening
-     * the auto develop measured on it, so its Denoise slider goes back to 0 and presets (the batch's too, for photos
-     * added later) lose their Denoise & sharpening group (Presets.withoutDenoise); looks, presets, lens corrections and
+     * the auto develop measured on it, so its Denoise slider goes back to 0, presets (the batch's too, for photos
+     * added later) lose their Denoise & sharpening group (Presets.withoutDenoise) and RawBoy edits take the measured
+     * values at their own exposure (withAutoNoise); looks, presets, lens corrections and
      * the other sliders stay. One undo step per photo. [ids] (the grid's selection): only those photos, and the batch
      * preset stays as it is. Not while exporting.
      */
@@ -1513,13 +1536,16 @@ final class AutoViewModel: ObservableObject {
         // A photo added "As is" has no auto develop: it gets the measured denoise from now on (autoDenoise).
         let changed = photos.filter {
             (ids == nil || ids!.contains($0.id))
-                && ($0.adjust.denoise != 0 || ($0.plain && !$0.autoDenoise) || ($0.preset?.groups.contains(.denoise) ?? false))
+                && ($0.adjust.denoise != 0 || ($0.plain && !$0.autoDenoise) || ($0.preset?.groups.contains(.denoise) ?? false)
+                    || Self.withAutoNoise($0.edits, $0) != $0.edits)
         }
         for p in changed {
             changeDevelop(p.id, force: true) {
                 $0.adjust.denoise = 0
                 if $0.plain { $0.autoDenoise = true }
                 $0.preset = $0.preset.flatMap(Presets.withoutDenoise)
+                let edits = Self.withAutoNoise($0.edits, $0)
+                $0.edits = edits
             }
         }
         switch changed.count {

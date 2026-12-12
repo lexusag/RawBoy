@@ -106,8 +106,10 @@ public enum AutoTone {
         // Contrast: a punchier base, a little less for very wide scenes, more for flat ones.
         let contrast = (baseContrast + (9 - stats.dynamicRange) * 4).clamped(0, 30)
 
+        // From the rounded exposure and Shadows the photo gets, so LookApplier's live recompute gives the same values.
         let (denoise, colorDenoise, sharpening) = noise.measured
-            ? measuredNoiseSettings(noise, exposure: exposure) : noiseSettings(stats.iso * noiseIsoScale, splitLuma: splitLuma)
+            ? measuredNoiseSettings(noise, exposure: Float((exposure * 20).roundToInt()) / 20,
+                                    shadows: Float(shadows.roundToInt())) : noiseSettings(stats.iso * noiseIsoScale, splitLuma: splitLuma)
         var p = asShot
         p.exposure = Float((exposure * 20).roundToInt()) / 20  // 0.05 EV steps, as the slider shows
         p.highlights = Float(highlights.roundToInt())
@@ -181,9 +183,16 @@ public enum AutoTone {
         !baselineExposure.isNaN && cameraMeteredMakes.contains(make.lowercased())
     }
 
-    /** (denoise, colour denoise, sharpening) for the measured [noise] at auto [exposure] (EV). */
-    public static func measuredNoiseSettings(_ noise: NoiseLevel, exposure: Float) -> (Float, Float, Float) {
-        let shown = exp2f((exposure + baseExposureEv) / 2)
+    /**
+     * Positive Shadows (0..100) lifts shadow pixels up to +2 EV in develop.glsl (shadowWeight = 0.5 at -3 EV), so +100
+     * raises visible shadow noise by about this many EV; negative Shadows (crushing) doesn't reduce midtone noise.
+     */
+    private static let shadowsDenoiseEv: Float = 1
+
+    /** (denoise, colour denoise, sharpening) for the measured [noise] at [exposure] (EV) and [shadows] (-100..100). */
+    public static func measuredNoiseSettings(_ noise: NoiseLevel, exposure: Float, shadows: Float = 0) -> (Float, Float, Float) {
+        let effectiveEv = exposure + max(0, shadows) / 100 * shadowsDenoiseEv
+        let shown = exp2f((effectiveEv + baseExposureEv) / 2)
         let full = Float((lumaDenoisePerStd * noise.luma * shown).roundToInt().clamped(0, 100))
         let color = Float((colorDenoisePerStd * noise.chroma * shown).roundToInt().clamped(0, 100))
         let sharpening: Float
@@ -191,6 +200,31 @@ public enum AutoTone {
         else if full <= 65 { sharpening = 10 - (full - 45) / 20 * 5 } else { sharpening = 5 }
         let luma = Float(max(0, (full * lumaDenoiseScale).roundToInt() - lumaDenoiseOffset)) * lumaDenoiseShare
         return (Float(luma.roundToInt()), color, Float(sharpening.roundToInt()))
+    }
+
+    /**
+     * Exposure- and shadows-aware (denoise, colour denoise, sharpening) for Auto and Pro (Pro's Auto denoise toggle keeps
+     * all three): uses measured [noise] when available, else shifts [iso] by the effective EV lift through the ISO table.
+     * Display sources (JPEG/HEIC) stay at 0, unknown ISO gets the ISO table's (0, none, 15).
+     */
+    public static func autoNoiseSettings(_ noise: NoiseLevel, iso: Float, exposure: Float, shadows: Float = 0,
+                                         displaySource: Bool = false) -> (Float, Float?, Float) {
+        if displaySource { return (0, nil, 0) }
+        if noise.measured {
+            let (luma, color, sharpening) = measuredNoiseSettings(noise, exposure: exposure, shadows: shadows)
+            return (luma, color, sharpening)
+        }
+        if iso <= 0 { return noiseSettings(0, splitLuma: true) }
+        let effectiveEv = exposure + max(0, shadows) / 100 * shadowsDenoiseEv
+        return noiseSettings(iso * exp2f(effectiveEv), splitLuma: true)
+    }
+
+    /** (denoise, colour denoise) of autoNoiseSettings; Auto keeps the auto develop's sharpening. */
+    public static func autoDenoise(_ noise: NoiseLevel, iso: Float, exposure: Float, shadows: Float = 0,
+                                   displaySource: Bool = false) -> (Float, Float?) {
+        let (luma, color, _) = autoNoiseSettings(noise, iso: iso, exposure: exposure, shadows: shadows,
+                                                 displaySource: displaySource)
+        return (luma, color)
     }
 
     /// The ISO table's luma denoise is this much of its colour denoise at every ISO (the owner always halved it by hand).

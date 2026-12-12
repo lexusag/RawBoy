@@ -195,8 +195,19 @@ class PhotoSession(
     /** ISO of the open photo, 0 if unknown or nothing is open. */
     val iso: Float get() = image?.iso ?: 0f
 
-    /** The open photo's measured noise (see [RawImage.measureNoise]); blocking, ~30 ms. */
-    fun measureNoise(): NoiseLevel = image?.measureNoise() ?: NoiseLevel.NONE
+    /** Cached noise level for the currently open [image]; cleared when another photo opens or closes. */
+    @Volatile
+    private var measuredNoise: NoiseLevel? = null
+
+    /** Cached noise level if already measured for this photo, else null. */
+    val cachedNoise: NoiseLevel? get() = measuredNoise
+
+    /** The open photo's measured noise (see [RawImage.measureNoise]); cached per photo (~30 ms on first call). */
+    fun measureNoise(): NoiseLevel {
+        measuredNoise?.let { return it }
+        val img = image ?: return NoiseLevel.NONE
+        return img.measureNoise().also { if (image === img) measuredNoise = it }
+    }
 
     /** Whether the open photo carries the camera's own exposure (see [AutoTone.cameraMetered]). */
     val cameraMetered: Boolean get() = image?.let { AutoTone.cameraMetered(it.make, it.baselineExposure) } ?: false
@@ -223,6 +234,7 @@ class PhotoSession(
         exitZoom()
         image?.close()
         image = loaded.image
+        measuredNoise = null
         _lensInfo.value = loaded.image.lens
 
         val defaults = asShotDefaults(loaded.image)
@@ -1020,6 +1032,7 @@ class PhotoSession(
     override fun close() {
         image?.close()
         image = null
+        measuredNoise = null
     }
 
     /** What [open] found in the file. */
