@@ -5,4 +5,4 @@
   settings stay as they were.
 - **Tripod** (Settings, Viewfinder): no dimming or sleep until you leave the camera.
 - **No power saving on the charger** (Settings, General, on by default). A phone that gets warm while idle on the charger
-  shows the heat warning and saves power anyway.
+  says *The phone is warm: saving power* and saves power anyway.

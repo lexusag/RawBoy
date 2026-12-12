@@ -1050,6 +1050,8 @@ let ukrainian: [String: String] = [
         "Знайдено незбережених знімків з минулого разу: %s",
     "The phone is getting hot: the viewfinder is simplified":
         "Телефон нагрівається: видошукач спрощено",
+    "The phone is warm: saving power":
+        "Телефон теплий: заощаджую заряд",
     "The phone is very hot: photos are not developed until it cools down":
         "Телефон дуже гарячий: фото не проявляються, доки він не охолоне",
     "The phone is too hot: the camera is about to stop":

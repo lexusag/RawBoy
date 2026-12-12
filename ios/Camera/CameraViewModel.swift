@@ -1813,7 +1813,9 @@ final class CameraViewModel: ObservableObject {
         debugWake()
         #endif
         let result = idle.evaluate(now: idleNow, inputs)
-        if result.warnHeat { warn(tr("The phone is getting hot: the viewfinder is simplified"), about: .thermal) }
+        // Only warm: the viewfinder is still full, so the text doesn't say otherwise. From serious on the thermal
+        // monitor's own notice stands, and this one mustn't replace it (the critical card above all).
+        if result.warnHeat, thermal.policy.level < .serious { warn(tr("The phone is warm: saving power"), about: .thermal) }
         setIdleStage(result.stage)
         updateIdleTimer()
     }

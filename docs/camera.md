@@ -543,7 +543,7 @@ the phone (tilt changing by 3°), charger plug or unplug, or new QR code.
 - **Tripod** (Settings › Viewfinder, off by default): no dimming or sleep, until you leave the camera. A yellow
   **Tripod** pill under the eye button shows it is on.
 - **On the charger** (power bank too) nothing winds down while **No power saving on the charger** (Settings › General, on
-  by default) is on. If the phone gets warm while it sits idle there, the heat warning appears and the stages run from
+  by default) is on. If the phone gets warm while it sits idle there, an orange notice says *The phone is warm: saving power* and the stages run from
   that moment.
 - **Auto-Lock:** the phone doesn't lock while recording or saving, on the charger with that switch, or with **Keep screen
   on**. Otherwise, and in the gallery after 90 s, the phone's own Auto-Lock applies, even if it is shorter.
