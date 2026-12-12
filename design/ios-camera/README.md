@@ -21,5 +21,6 @@ Pages:
 | 16 Settings | approved: short root list with subpages; row names and hints come from the code |
 | 17 Swipes | approved: vertical swipe (EV; shutter in full manual), film swipe with the animated name |
 | 18 Fixed zones | the controls keep their places whatever the frame is (photo 4:3, video 16:9) |
+| 19 Idle | idle power saving: dimmed and sleeping viewfinder, the Tripod mark, two new switches |
 
 Not committed: local backup copies of the file and `ref/` (reference screenshots from a phone).
