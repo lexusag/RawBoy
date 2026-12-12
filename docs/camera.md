@@ -305,7 +305,9 @@ picture, Film and B&W buttons beside the Look menu, a Frames and a help button i
   meters from then on: the develop keeps the exposure it had at that moment, so a picture made darker or brighter by hand
   stays so, in the viewfinder and in the photo (no backlight shadow lift and no scene recognition either, as with AE
   LOCK), and the shot doesn't calibrate the viewfinder. The viewfinder changes only as the camera applies the new ISO
-  or time, a few frames after the scale moves, and never goes past the photo's brightness. **AUTO** shows as a filled
+  or time, a few frames after the scale moves, and never goes past the photo's brightness. On the iPhone the live
+  analysis reads the ISO and time of the very frame it analyses (as the camera reported them when that frame arrived),
+  not the camera's newest values, by hand and under AE alike. **AUTO** shows as a filled
   light pill while the selected value is automatic and as plain gray text otherwise. **AUTO**, a double tap or the **MANUAL** pill releases both, and so do a lens switch, video mode, turning
   the flash on, leaving the app and a camera restart. It also ends **AE LOCK**, and a press and hold does nothing meanwhile.
   In ProRAW, a shot by hand (and an Exposure ≠ 0 shot) asks the iPhone for speed over quality, so the DNG is shot at

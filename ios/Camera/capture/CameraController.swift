@@ -332,6 +332,7 @@ final class CameraController: NSObject, @unchecked Sendable {
             return
         }
         manual = (metered.0, metered.1, (manual?.captures ?? 0) + 1)
+        stateLock.withLock { stillMeteredGain = meteredGain }
         let epoch = manualEpoch
         // Once: the frames at the new exposure have arrived, or (no completion, e.g. the session was interrupted) a
         // second has passed and the shot goes ahead at what the camera reports.
@@ -360,6 +361,7 @@ final class CameraController: NSObject, @unchecked Sendable {
         m.captures -= 1
         if m.captures > 0 { manual = m; return }
         manual = nil
+        stateLock.withLock { stillMeteredGain = nil }
         // ISO and shutter by hand (possibly moved while the still was exposed) stay on.
         if hand != nil { applyManualExposure(); return }
         stateLock.withLock { state.compensationEv = 0 }
@@ -569,6 +571,27 @@ final class CameraController: NSObject, @unchecked Sendable {
 
     /** The camera's latest frame metadata. */
     var frames: FrameState { stateLock.withLock { state } }
+
+    /**
+     * The metadata of the frame presented at `time` (its own ISO and exposure time, the compensation it carries), or the
+     * latest when that frame has left the history: the live develop analyses a copy made a few frames back.
+     */
+    func frame(at time: CMTime) -> FrameState {
+        stateLock.withLock {
+            if let hit = history.value(at: time) { return hit }
+            Self.log.notice("frame history miss at \(time.seconds, privacy: .public) s: the latest frame's state stands in")
+            return state
+        }
+    }
+
+    /** The last frames' metadata by presentation time (guarded by stateLock). */
+    private var history = FrameHistory<FrameState>(capacity: 60)
+    /**
+     * AE's metered exposure (s x ISO) a still's manual exposure is counted from while one is set, else nil (guarded by
+     * stateLock): each frame's compensation is then its own ISO and time over it, from the first frame at the new
+     * exposure, where the completion handler's value arrives a few frames late.
+     */
+    private var stillMeteredGain: Double?
 
     /** The raw stills' full upright size for the current lens (sizes grain like the final), set by [start]. */
     private(set) var rawSize: CGSize {
@@ -883,6 +906,8 @@ final class CameraController: NSObject, @unchecked Sendable {
         hand = nil
         stateLock.withLock {
             state.compensationEv = 0
+            stillMeteredGain = nil
+            history.removeAll()
             jpegOnly = false
         }
 
@@ -1743,6 +1768,17 @@ extension CameraController: AVCaptureVideoDataOutputSampleBufferDelegate, AVCapt
                 state.iso = iso
                 state.exposureSeconds = exposureSeconds
                 state.focusing = focusing
+                // This frame's own metadata, by its presentation time: the device reports the ISO and time of the
+                // frame being delivered (checked against the frames' EXIF while ISO was stepped by hand, iPhone 15 Pro
+                // Max), while the live develop analyses a copy of a frame a few frames back.
+                var snapshot = state
+                // A still's manual exposure: the compensation this frame itself carries (0 until the camera is there).
+                if let metered = stillMeteredGain, snapshot.exposureSeconds > 0, snapshot.iso > 0 {
+                    snapshot.compensationEv = ExposureProgram.capturedEv(
+                        exposureNs: Int64((Double(snapshot.exposureSeconds) * 1e9).rounded()), iso: snapshot.iso,
+                        meteredGain: metered)
+                }
+                history.append(CMSampleBufferGetPresentationTimeStamp(sampleBuffer), snapshot)
             }
         }
         if logNextFrame {

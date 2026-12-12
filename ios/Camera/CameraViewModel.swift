@@ -402,8 +402,8 @@ final class CameraViewModel: ObservableObject {
         subject.onResult = { [weak self] generation, event in
             Task { @MainActor in self?.subjectTracked(generation, event) }
         }
-        renderer.onBase = { [weak self] base in
-            Task { @MainActor in self?.onViewfinderBase(base) }
+        renderer.onBase = { [weak self] base, time in
+            Task { @MainActor in self?.onViewfinderBase(base, time: time) }
         }
         // An older iPhone's GPU can't draw the full develop at 30 fps: the viewfinder drops its colour denoise first.
         renderer.onQualityChange = { [weak self] _ in
@@ -1205,8 +1205,11 @@ final class CameraViewModel: ObservableObject {
 
     // MARK: - Live develop
 
-    /** A small copy of the viewfinder frame: analyse it in photo mode; track WB / optional histogram in video mode. */
-    private func onViewfinderBase(_ base: PreviewImage) {
+    /**
+     * A small copy of the viewfinder frame presented at `time`: analyse it in photo mode; track WB / optional histogram
+     * in video mode.
+     */
+    private func onViewfinderBase(_ base: PreviewImage, time: CMTime) {
         // The QR detector reports only codes it sees: these few frames a second let a code that left the view go.
         qrSeen(nil)
         guard status == .ready else { return }
@@ -1247,7 +1250,9 @@ final class CameraViewModel: ObservableObject {
         guard !analysing, !switchingLens else { return }
         // Photo mode: the frame's scale follows the lens's calibration.
         let scale = settings.previewScale
-        let state = controller.frames
+        // What the camera reported for this copy's own frame: the device's ISO and time now can already be the next
+        // exposure's (an ISO change by hand or by AE), which read against this frame's light moved the develop.
+        let state = controller.frame(at: time)
         let cast = Self.frameCast(manual: manualWhite, state: state)
         if var f = renderer.frame, f.scale != scale || f.cast != cast {
             f.scale = scale
@@ -1263,8 +1268,8 @@ final class CameraViewModel: ObservableObject {
         let nowUptime = ProcessInfo.processInfo.systemUptime
         whiteEasedAt = nowUptime
         let generation = frameGeneration
-        // ISO and shutter by hand: the frame's light over the takeover's metering, from the ISO and time the camera
-        // reports for it now. The completion handler's compensation (state.compensationEv) is late, and during a drag
+        // ISO and shutter by hand: the frame's light over the takeover's metering, from the ISO and time the frame
+        // itself carries (`frame(at:)`). The completion handler's compensation (state.compensationEv) is late, and during a drag
         // it stays at the value before it (only the last value's handler runs).
         let handAtStart = manualExposure
         let manualFrameEv = handAtStart?.frameEv(exposureSeconds: state.exposureSeconds, iso: state.iso)

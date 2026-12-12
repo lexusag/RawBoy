@@ -253,14 +253,15 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
 
     public var baseInterval: TimeInterval = 0.3
     /**
-     * A ~512 px linear copy of the current frame (RGB half floats, row 0 = top) with the full size it stands for;
-     * called on a Metal completion thread. Hand it off quickly. Nil disables readbacks.
+     * A ~512 px linear copy of the current frame (RGB half floats, row 0 = top) with the full size it stands for, and
+     * the presentation time `enqueue` got with that frame (invalid if none), so the consumer can look up what the camera
+     * reported for that very frame; called on a Metal completion thread. Hand it off quickly. Nil disables readbacks.
      */
-    public var onBase: ((PreviewImage) -> Void)? {
+    public var onBase: ((PreviewImage, CMTime) -> Void)? {
         get { lock.withLock { onBaseValue } }
         set { lock.withLock { onBaseValue = newValue } }
     }
-    private var onBaseValue: ((PreviewImage) -> Void)?
+    private var onBaseValue: ((PreviewImage, CMTime) -> Void)?
 
     public var frame: Frame? {
         get { lock.withLock { frameValue } }
@@ -627,7 +628,7 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
         guard input.isYuv10 == expectsYuv10 else { return }
         guard let commands = ctx.queue.makeCommandBuffer() else { return }
 
-        linearizeFrame(commands, input, f, allowReadback: true, bloomCopies: Self.needsBloomCopies(p))
+        linearizeFrame(commands, input, f, time: time, allowReadback: true, bloomCopies: Self.needsBloomCopies(p))
 
         var encodedFrame: (sink: VideoSink, buffer: CVPixelBuffer, keepA: CVMetalTexture, keepB: CVMetalTexture?)?
         var developedFrame: MTLTexture?
@@ -764,7 +765,7 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
             return
         }
 
-        let (buffer, _, latestFrame, latestParams, loupe, sink, animate, isPaused): (CVPixelBuffer?, CMTime, Frame?, ShaderParams?, Loupe?, VideoSink?, Bool, Bool) = lock.withLock {
+        let (buffer, bufferTime, latestFrame, latestParams, loupe, sink, animate, isPaused): (CVPixelBuffer?, CMTime, Frame?, ShaderParams?, Loupe?, VideoSink?, Bool, Bool) = lock.withLock {
             if pausedValue && videoSinkValue == nil {
                 pendingBuffer = nil
                 pendingTime = .invalid
@@ -788,7 +789,7 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
         if let buffer, let latestFrame, let input = cameraInput(buffer),
            input.isYuv10 == (latestFrame.transfer == .appleLog || latestFrame.transfer == .hlg),
            let frameCommands = ctx.queue.makeCommandBuffer() {
-            linearizeFrame(frameCommands, input, latestFrame, allowReadback: true,
+            linearizeFrame(frameCommands, input, latestFrame, time: bufferTime, allowReadback: true,
                            bloomCopies: Self.needsBloomCopies(latestParams))
             drawnFrame = latestFrame
             frameCommands.addCompletedHandler { [weak self] cb in
@@ -1025,7 +1026,8 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
      * [bloomCopies] false skips the halo and tail passes (the textures stay allocated for `textureSet`): the caller
      * knows its params read neither (`needsBloomCopies`).
      */
-    private func linearizeFrame(_ commands: MTLCommandBuffer, _ input: CameraInput, _ f: Frame, allowReadback: Bool,
+    private func linearizeFrame(_ commands: MTLCommandBuffer, _ input: CameraInput, _ f: Frame, time: CMTime,
+                                allowReadback: Bool,
                                 bloomCopies: Bool) {
         let scale = min(1, Double(Self.linearMaxDimension) / Double(max(input.width, input.height)))
         // Turn only landscape buffers: the back lenses' frames come in the sensor's landscape orientation, the selfie
@@ -1131,7 +1133,7 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
                     for i in 0..<(sw * sh) {
                         for c in 0..<3 { rgb[i * 3 + c] = rgba[i * 4 + c] & 0x8000 != 0 ? 0 : rgba[i * 4 + c] }
                     }
-                    onBase(PreviewImage(width: sw, height: sh, pixels: rgb, fullWidth: full.0, fullHeight: full.1))
+                    onBase(PreviewImage(width: sw, height: sh, pixels: rgb, fullWidth: full.0, fullHeight: full.1), time)
                 }
             }
         }

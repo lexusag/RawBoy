@@ -233,6 +233,8 @@ targets:
       - path: Camera/capture/AeLock.swift
       - path: Camera/capture/ManualWhite.swift
       - path: Camera/capture/ManualExposure.swift
+      # Camera's per-frame metadata by presentation time (pure).
+      - path: Camera/capture/FrameHistory.swift
       # Camera's self-tuned noise scale for untested iPhones (pure, on the engine's AutoTone).
       - path: Camera/capture/NoiseSelfTuning.swift
       # Camera's on-disk home for shots not yet in Photos (pure Foundation).
@@ -432,6 +434,8 @@ targets:
       - path: Camera/capture/AeLock.swift
       - path: Camera/capture/ManualWhite.swift
       - path: Camera/capture/ManualExposure.swift
+      # Camera's per-frame metadata by presentation time (pure).
+      - path: Camera/capture/FrameHistory.swift
       # Camera's self-tuned noise scale for untested iPhones (pure, on the engine's AutoTone).
       - path: Camera/capture/NoiseSelfTuning.swift
       # Camera's on-disk home for shots not yet in Photos (pure Foundation).
