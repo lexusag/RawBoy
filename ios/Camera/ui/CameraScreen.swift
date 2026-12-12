@@ -451,10 +451,8 @@ struct CameraScreen: View {
         }
     }
 
-    /** The Exposure setting as the readout and the chip write it: "+0.7 EV". */
-    private var evLabel: String {
-        InfoReadout.evText(thirds: Int((vm.settings.exposureEv * ExposureProgram.stepsPerEv).rounded())) + " EV"
-    }
+    /** The Exposure setting as the readout and the chip write it: "+⅔ EV". */
+    private var evLabel: String { Self.formatExposure(vm.settings.exposureEv) + " EV" }
 
     /** One value of the top bar's readout, in a 44 pt target. */
     private func readoutValue(_ text: String, _ color: Color, _ font: Font, _ spoken: String, _ state: String,
@@ -647,7 +645,7 @@ struct CameraScreen: View {
         case .aeWbLock: (text, label) = (tr("AE/WB LOCK  ✕"), tr("Unlock exposure and white balance"))
         case .aeLock: (text, label) = (tr("AE LOCK  ✕"), tr("Unlock exposure"))
         case .exposure:
-            let ev = InfoReadout.evText(thirds: Int((vm.settings.exposureEv * ExposureProgram.stepsPerEv).rounded()))
+            let ev = Self.formatExposure(vm.settings.exposureEv)
             (text, label) = (tr("EV %s  ✕", ev), tr("Exposure back to zero"))
         case .wbLock: (text, label) = (tr("WB LOCK  ✕"), tr("Unlock white balance"))
         }
@@ -1237,13 +1235,9 @@ struct CameraScreen: View {
         .padding(.vertical, 8)
     }
 
-    /** Exposure as cameras show it: 0, +⅓, −1⅔, +3. */
+    /** The Exposure setting in EV, written as `InfoReadout.evText` does. */
     static func formatExposure(_ ev: Float) -> String {
-        let thirds = Int((ev * ExposureProgram.stepsPerEv).rounded())
-        if thirds == 0 { return "0" }
-        let whole = abs(thirds) / 3
-        let fraction = ["", "⅓", "⅔"][abs(thirds) % 3]
-        return (thirds > 0 ? "+" : "−") + (whole > 0 ? "\(whole)" : "") + fraction
+        InfoReadout.evText(thirds: Int((ev * ExposureProgram.stepsPerEv).rounded()))
     }
 
     /** A shutter speed as cameras show it: 1/125, 1/4, 0.5", 2". */

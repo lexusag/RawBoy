@@ -41,11 +41,12 @@ struct InfoReadout: Equatable {
         return whiteBalanceHeld ? .wbLock : nil
     }
 
-    /** Exposure as the readout and the swipe's ruler show it, from third stops: 0, +0.7, −1.3. */
+    /** Exposure as cameras show it, from third stops: 0, +⅓, −1⅓, +3. The one format for every place it is shown. */
     static func evText(thirds: Int) -> String {
         if thirds == 0 { return "0" }
-        let tenths = Int((Double(abs(thirds)) * 10 / 3).rounded())
-        return (thirds > 0 ? "+" : "−") + "\(tenths / 10).\(tenths % 10)"
+        let whole = abs(thirds) / 3
+        let fraction = ["", "⅓", "⅔"][abs(thirds) % 3]
+        return (thirds > 0 ? "+" : "−") + (whole > 0 ? "\(whole)" : "") + fraction
     }
 
     /** A colour temperature as the camera shows it: to the nearest 50 K. */

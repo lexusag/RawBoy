@@ -71,7 +71,8 @@ final class InfoReadoutTests: XCTestCase {
         XCTAssertEqual(state { $0.exposureEv = -1; $0.videoMode = true; $0.whiteBalanceHeld = true }.chip, .exposure)
     }
 
-    func testEvTextIsDecimal() {
-        XCTAssertEqual([0, 1, 2, 3, -4, 9].map(InfoReadout.evText), ["0", "+0.3", "+0.7", "+1.0", "−1.3", "+3.0"])
+    func testEvTextIsInThirds() {
+        XCTAssertEqual([0, 1, 2, 3, -1, -4, -5, 9, -9].map(InfoReadout.evText),
+                       ["0", "+⅓", "+⅔", "+1", "−⅓", "−1⅓", "−1⅔", "+3", "−3"])
     }
 }

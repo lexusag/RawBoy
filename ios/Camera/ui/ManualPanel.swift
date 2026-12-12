@@ -103,6 +103,9 @@ struct ManualPanel: View {
         }
     }
 
+    /** Names, automatic values and AUTO while off: lighter than a plain gray, still apart from the white of held ones. */
+    private static let autoGray = Color.white.opacity(0.8)
+
     /** A value the camera hasn't given yet. */
     private static let none = "—"
 
@@ -142,14 +145,16 @@ struct ManualPanel: View {
             VStack(spacing: 2) {
                 Text(name(control))
                     .font(.caption2.weight(.semibold))
-                    .foregroundStyle(isSelected ? NoticeColors.lock : .white.opacity(0.6))
+                    .foregroundStyle(isSelected ? NoticeColors.lock : Self.autoGray)
                 HStack(alignment: .top, spacing: 1) {
                     Text(text).font(.body.weight(isSelected ? .semibold : .regular).monospacedDigit())
                     if !manual && !off { Text(verbatim: "A").font(.system(size: 9, weight: .semibold)) }
                 }
                 .foregroundStyle(isSelected ? NoticeColors.lock
-                                 : known && manual ? Color.white : Color(white: 0.65))
+                                 : known && manual ? Color.white : Self.autoGray)
             }
+            // Over a bright scene the plate under the panel isn't enough.
+            .shadow(color: .black.opacity(0.9), radius: 2)
             .lineLimit(1)
             .minimumScaleFactor(0.7)
             .frame(maxWidth: .infinity, minHeight: 48)
@@ -227,7 +232,7 @@ struct ManualPanel: View {
         case .ev:
             let thirds = Int(ExposureProgram.stepsPerEv)
             let range = -Int(ExposureProgram.rangeEv) * thirds...Int(ExposureProgram.rangeEv) * thirds
-            let label: (Int) -> String = { $0 == 0 ? "0" : ($0 > 0 ? "+\($0 / thirds)" : "−\(-$0 / thirds)") }
+            let label = InfoReadout.evText(thirds:)
             return Scale(position: Double(vm.settings.exposureEv) * Double(thirds), steps: range, major: thirds,
                          label: label,
                          set: isOff(.ev) ? nil : { setExposure(Float($0) / Float(thirds)) },
@@ -361,7 +366,9 @@ struct ManualPanel: View {
         } label: {
             Text(tr(title))
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(on ? color : .white.opacity(0.55))
+                .foregroundStyle(on ? color : Self.autoGray)
+                // The black title on its light capsule needs none.
+                .shadow(color: on && filled ? .clear : .black.opacity(0.9), radius: 2)
                 .lineLimit(1)
                 .minimumScaleFactor(0.6)
                 .padding(.horizontal, 10)

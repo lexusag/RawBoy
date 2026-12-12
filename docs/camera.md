@@ -585,7 +585,7 @@ the phone is held. **Up or down** is Exposure: brighter or darker in thirds of a
 edge (from under the histogram) shows it while the finger is down and a second longer: a yellow mark with the value
 stays at its middle and the ticks move with the finger (so higher values wait below), fading away towards the top and
 the bottom, with a light tap under the finger at each step and a stronger one at 0. Off zero the readout starts with a
-yellow **+0.7 EV** (in video, a yellow **EV +0.7 ✕** chip). Sideways over an open dial the ruler stands beside the
+yellow **+⅔ EV** (in video, a yellow **EV +⅔ ✕** chip). Sideways over an open dial the ruler stands beside the
 readout. With
 ISO and shutter set by hand the same drag changes the **shutter** instead (up is longer) and ISO stays. **Sideways**
 steps the film: in portrait the name under the picture slides the way the finger went (a pick in the tray: the way it
