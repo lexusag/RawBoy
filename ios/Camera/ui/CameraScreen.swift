@@ -544,11 +544,11 @@ struct CameraScreen: View {
         if !vm.videoMode {
             Button { vm.setKeepDng(!vm.settings.keepDng) } label: {
                 // Orange where the format being recorded isn't the chosen one (the lens has no ProRAW, or no Bayer RAW),
-                // whichever way round.
+                // whichever way round. Off records none, so it is only dim.
                 Text(rawMismatch && vm.recording == .proRaw ? "ProRAW" : "RAW")
                     .font(.caption.bold()).strikethrough(!vm.settings.keepDng)
                     .lineLimit(1).minimumScaleFactor(0.75)
-                    .foregroundStyle((rawMismatch ? NoticeColors.warning : Color.white).opacity(vm.settings.keepDng ? 1 : 0.45))
+                    .foregroundStyle((rawMismatch && vm.settings.keepDng ? NoticeColors.warning : Color.white).opacity(vm.settings.keepDng ? 1 : 0.45))
                     .barHitArea()
             }
             .accessibilityLabel(tr("Keep RAW (DNG)"))
@@ -994,7 +994,7 @@ struct CameraScreen: View {
                     if vm.tripod {
                         Text(tr("Tripod"))
                             .font(.caption.weight(.semibold))
-                            .foregroundStyle(NoticeColors.lock)
+                            .foregroundStyle(.white)
                             .lineLimit(1)
                             .minimumScaleFactor(0.7)
                             .frame(width: 68, height: 24)

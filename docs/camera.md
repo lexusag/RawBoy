@@ -250,7 +250,7 @@ correctly); **Settings › Mirror selfies** (Android, off by default) saves them
   left out of the lens buttons once the camera has found that out, and the camera falls back to the wide lens instead of
   failing with "this camera has no RAW". A selfie camera without RAW also hides the flip button; the first try at it
   restarts the viewfinder on the back wide lens.
-- **Cameras without RAW** (Settings, Android and iOS, off by default): lists the cameras that give no raw as well (an
+- **Show cameras without RAW** (Settings, Android and iOS, off by default): lists the cameras that give no raw as well (an
   iPhone 11 Pro's ultra-wide and selfie camera; a phone's lens whose Camera2 camera lacks the RAW capability). Turning it
   on asks first, with what their photos lose; switching to such a lens shows a short "lower quality than RAW" note. They
   shoot the phone's own full-size JPEG (Android: a `JPEG` reader at the lens's largest size, quality 100, the camera's
@@ -402,7 +402,7 @@ Video is always available: the **PHOTO / VIDEO** pill under the viewfinder, abov
 - **Sustained long-take stability & thermal/storage ladder (`ThermalLadder`)**: during active recording, 512 px RGBA32F PBO readbacks, live analysis, and histogram rendering are paused; duplicate `SurfaceTexture` ticks skip full re-shading; `VideoSink` submits to the encoder surface before the screen swap; `VideoRecorder` reuses bounded `ByteBuffer` pools (`SamplePool`) and requests `KEY_OPERATING_RATE = fps`; `RecordingVitals` writes logs off the main thread and includes 5-second drop/stage telemetry (`VideoDropStats`). Every 5 s `ThermalLadder` checks thermal status/headroom, battery, and free storage: shedding preview refresh (`screenStride` 2/3) and dimming OLED brightness on `MODERATE`/`SEVERE`, showing an amber **Phone is hot** pill on `SEVERE`, and stopping/finalizing cleanly before `CRITICAL`, unplugged battery ≤ 5%, or free space < 500 MB (plus a pre-start check of 300 MB for 1080p / 1.5 GB for 4K).
 - **Video stabilization (`Settings › Video stabilization`)**: 3-way choice — **Standard** (default on Android 13+ lenses supporting `CONTROL_VIDEO_STABILIZATION_MODE_PREVIEW_STABILIZATION`, combining hardware EIS + OIS with zero double compression and working at 4K and on telephoto lenses), **Optical** (OIS only, no crop), or **Off** (tripod / gimbal). Photos are never stabilized.
 
-In both photo and video modes (outside Easy and Street modes on Android), **AE/WB LOCK** (bottom right of the viewfinder on Android; on iOS the exposure has AE LOCK and white balance the LOCK under WB in the manual controls) holds the current exposure and white balance — both in the camera hardware (`CONTROL_AE_LOCK` + `CONTROL_AWB_LOCK` on Android; `.locked` exposure and white balance modes on iOS) and in the live/photo auto develop so recomposing does not re-meter it — and tapping the picture locks focus (**AF LOCK**); the two are independent. Switching lenses (Android only; iOS keeps it, see What stays over a switch) or pausing the camera releases the lock.
+In both photo and video modes (outside Easy and Street modes on Android), **AE/WB LOCK** (bottom right of the viewfinder on Android; on iOS the exposure has AE LOCK and white balance the round lock button under WB in the manual controls) holds the current exposure and white balance — both in the camera hardware (`CONTROL_AE_LOCK` + `CONTROL_AWB_LOCK` on Android; `.locked` exposure and white balance modes on iOS) and in the live/photo auto develop so recomposing does not re-meter it — and tapping the picture locks focus (**AF LOCK**); the two are independent. Switching lenses (Android only; iOS keeps it, see What stays over a switch) or pausing the camera releases the lock.
 
 *iOS:* **AE LOCK** locks only the exposure; white balance stays automatic. Moving **Exposure** (EV) off 0 turns it on, and so does a press and hold on the picture or the lock button under EV in the manual controls (at the exposure as it is). The yellow shutter speed and ISO in the info readout show it (with focus locked too, the chip reads **AE/AF LOCK ✕**); the readout's **✕** or that chip, the lock button, AUTO under EV or Exposure back at 0 releases it. After a lens or mode switch, or coming back to the app, a slider left off 0, or a lock held before a lens or mode switch (not one dropped by leaving the app), meters the new scene for 1 to 4 seconds and locks again. In video the Exposure then only brightens or darkens the picture: the lock comes first, so the camera's own exposure stays where it was. Because press and hold now locks, the photo without the look is on the eye button (top left). Android still applies Exposure on top of running auto exposure.
 
@@ -559,9 +559,9 @@ the phone (tilt changing by 3°), charger plug or unplug, or new QR code.
   subject, with a finger on the screen, with the manual panel open, in Settings or the gallery, collecting tuning data,
   or mirroring the screen.
   With VoiceOver or Switch Control the viewfinder only slows: no dimming, no sleep.
-- **Tripod** (Settings › Viewfinder, off by default): no dimming or sleep, until you leave the camera. A yellow
+- **Tripod** (Settings › Viewfinder, off by default): no dimming or sleep, until you leave the camera. A white
   **Tripod** pill under the eye button shows it is on.
-- **On the charger** (power bank too) nothing winds down while **No power saving on the charger** (Settings › General, on
+- **On the charger** (power bank too) nothing winds down while **Stay awake on the charger** (Settings › General, on
   by default) is on. If the phone gets warm while it sits idle there, an orange notice says *The phone is warm: saving power* and the stages run from
   that moment.
 - **Auto-Lock:** the phone doesn't lock while recording or saving, on the charger with that switch, or with **Keep screen
@@ -649,7 +649,7 @@ focus ring and loupe follow the picture.
 | **Video** | Frame rate, Video quality, Video stabilization; the active format, such as `1080p · 30 fps · HEVC 10-bit` (Debug builds: capture tier, camera format, fake heat) |
 | **Viewfinder** | Grid, Level, Histogram, Smudged lens warning (iOS 26); Zoom mode, Track subject after tap, QR codes; Tripod |
 | **Saving** | Save as HEIC, JPEG or HEIC quality, Smaller photos; Keep raw (DNG), Raw format, Also save JPEG and Embedded preview (with Keep raw on); Geotag |
-| **General** | Interface language, Shutter sound, Keep screen on, No power saving on the charger, Remember camera & settings, Cameras without RAW, Reset settings |
+| **General** | Interface language, Shutter sound, Keep screen on, Stay awake on the charger, Remember camera & settings, Show cameras without RAW, Reset settings |
 | **Help** | The help topics |
 | **About** | Credits, Open-source licences, Tuning (collect and share tuning data) |
 

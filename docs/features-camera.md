@@ -77,7 +77,7 @@ lenses, burst merge), iOS drives AVFoundation (**ProRAW at 12 MP by default**, o
 | Viewfinder steps down when the GPU can't keep up (colour denoise off, then 75% / 50% resolution) | unreleased | ✓ | ✓ | `ViewfinderQuality`, from each frame's GPU time; for older Android phones and older iPhones (iPhone 11). Photos unchanged |
 | Denoise self-tunes to an untested phone's sensor (Bayer RAW) | iOS unreleased | n/a (phone profiles) | ✓ | `NoiseSelfTuning`: the ISO table's noise scale learned per lens from each shot's measured noise; ProRAW and the iPhone 17 Pro Max keep the hand-set 4 / 8. iPhone 11 Pro fitted from a tester's zip (W 16, T 24). Luma follows the shot's measured noise (Auto's calibration) except on lenses a zip fitted, which keep the learned ISO table scale |
 | Lenses without RAW left out (falls back to the wide lens) | iOS unreleased | n/a | ✓ | The iPhone 11 / 11 Pro ultra-wide and selfie camera (the flip button hides); learned on the phone |
-| **Cameras without RAW** (Settings, off by default, warns first): lenses without RAW listed too, shooting the phone's JPEG developed like a JPEG in Auto | unreleased | ✓ | ✓ | Lower quality than RAW; no DNG kept. Android: no burst, ZSL, raw viewfinder, max resolution, depth, long exposure or flash on them; iOS keeps the iPhone's flash |
+| **Show cameras without RAW** (Settings, off by default, warns first): lenses without RAW listed too, shooting the phone's JPEG developed like a JPEG in Auto | unreleased | ✓ | ✓ | Lower quality than RAW; no DNG kept. Android: no burst, ZSL, raw viewfinder, max resolution, depth, long exposure or flash on them; iOS keeps the iPhone's flash |
 | Cameras without RAW: **Exposure set in the camera**, half grain, no glow from a white sky | unreleased | ✓ manual still | ✓ AE bias | Develop no longer adds the EV to the finished JPEG; bloom/halation cap a JPEG's light at a raw's clip |
 | Cameras without RAW: **HEIF in Display P3** from the phone | unreleased | — (JPEG, quality 100) | ✓ | Less compression damage, reds past sRGB kept; viewfinder linearises P3 |
 | **Save as HEIC** (Settings › Photo on Android, Saving on iOS; off by default) | unreleased | ✓ hardware encoder only | ✓ | About half a JPEG's size, 8-bit, EXIF kept; Android shows it only with a hardware HEIC or constant-quality HEVC encoder |
@@ -143,7 +143,7 @@ Random light leak and video recording are no longer on this list (ported 2026-11
 - iOS-only in Camera: ProRAW as the default raw, Camera Control click, and 10-bit Apple Log capture tier (Android uses 10-bit HLG10 BT.2020 → 10-bit HEVC Main10 at 24/30 fps).
 - Android has no Lensfun port (Pro on web, Desktop and iOS have it) and no `healStroke` JNI binding (healing brush on web and Desktop).
 - Android's Pro light leak overlay has no outline dots (web, iOS and Desktop do). Camera's random leaks are not shown in the viewfinder on either platform.
-- Android's idle stages (10 s ZSL ring, 60 s dim, 90 s stream stop) have no **Tripod** or **No power saving on the charger** switch and no heat rule (iOS, 2026-12-12).
+- Android's idle stages (10 s ZSL ring, 60 s dim, 90 s stream stop) have no **Tripod** or **Stay awake on the charger** switch and no heat rule (iOS, 2026-12-12).
 - There is no web or Desktop camera (see top).
 
 ## Known open items (from the code and `CLAUDE.md`)

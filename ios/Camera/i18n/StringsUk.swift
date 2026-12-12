@@ -86,6 +86,8 @@ let ukrainian: [String: String] = [
         "Скидає «%s»",
     "Reset %s, now %s":
         "Скинути «%s», зараз %s",
+    "Hold the eye to see the picture without the look":
+        "Утримуйте око, щоб побачити кадр без стилю",
     "Without look":
         "Без обробки",
     "Exposure":
@@ -138,8 +140,8 @@ let ukrainian: [String: String] = [
         "Зберігати як HEIC",
     "About half a JPEG's size, 8-bit, no HDR gain map":
         "Приблизно вдвічі менше за JPEG, 8 біт, без HDR gain map",
-    "JPEG (jpegli, 16-bit, 4:4:4)":
-        "JPEG (jpegli, 16 біт, 4:4:4)",
+    "Saves JPEG: larger than HEIC, opens everywhere":
+        "Зберігає JPEG: більший за HEIC, відкривається всюди",
     "Look strength":
         "Сила стилю",
     "%s px long side; off saves full size":
@@ -234,8 +236,8 @@ let ukrainian: [String: String] = [
         "Менші фото",
     "Full sensor size: slower, no merging, viewfinder pauses":
         "Повний розмір сенсора: повільніше, без об’єднання, видошукач зупиняється",
-    "Cameras without RAW":
-        "Камери без RAW",
+    "Show cameras without RAW":
+        "Показувати камери без RAW",
     "Shown; photos from them are lower quality":
         "Показано; фото з них нижчої якості",
     "Hidden; only cameras with RAW are listed":
@@ -246,8 +248,8 @@ let ukrainian: [String: String] = [
         "Деякі камери (часто ширококутна або фронтальна) не дають RAW, лише оброблений телефоном JPEG. RawBoy проявляє цей JPEG: якість нижча, ніж з RAW, менше запасу у світлах і тінях, а шумозаглушення й різкість телефона вже вбудовані. Об’єднання серії, глибина й спалах на цих камерах вимкнені, DNG не зберігається.",
     "Show them":
         "Показати",
-    "Settings › Cameras without RAW (off by default) also lists the cameras that give no RAW, often the ultra-wide or the selfie camera. They save the phone's own JPEG, developed with the look like a JPEG in Auto: lower quality than RAW, with less room in highlights and shadows, and the phone's noise reduction and sharpening baked in. Exposure is set in the camera, so the phone keeps the highlights; the look's grain is halved. No DNG is kept for them, and burst merging, depth and flash are off.":
-        "Налаштування › Камери без RAW (типово вимкнено) показує й камери, що не дають RAW, часто ширококутну або фронтальну. Вони зберігають власний JPEG телефона, проявлений зі стилем, як JPEG в Auto: якість нижча, ніж з RAW, менше запасу у світлах і тінях, а шумозаглушення й різкість телефона вже вбудовані. Експозиція задається в камері, тож телефон зберігає світла; зерно стилю вдвічі слабше. DNG для них не зберігається, а об’єднання серії, глибина й спалах вимкнені.",
+    "Settings › Show cameras without RAW (off by default) also lists the cameras that give no RAW, often the ultra-wide or the selfie camera. They save the phone's own JPEG, developed with the look like a JPEG in Auto: lower quality than RAW, with less room in highlights and shadows, and the phone's noise reduction and sharpening baked in. Exposure is set in the camera, so the phone keeps the highlights; the look's grain is halved. No DNG is kept for them, and burst merging, depth and flash are off.":
+        "Налаштування › Показувати камери без RAW (типово вимкнено) показує й камери, що не дають RAW, часто ширококутну або фронтальну. Вони зберігають власний JPEG телефона, проявлений зі стилем, як JPEG в Auto: якість нижча, ніж з RAW, менше запасу у світлах і тінях, а шумозаглушення й різкість телефона вже вбудовані. Експозиція задається в камері, тож телефон зберігає світла; зерно стилю вдвічі слабше. DNG для них не зберігається, а об’єднання серії, глибина й спалах вимкнені.",
     "%s has no RAW: photos are developed from the phone's JPEG, lower quality than RAW":
         "%s не має RAW: фото проявляються з JPEG телефона, якість нижча, ніж з RAW",
     "Keep raw (DNG)":
@@ -386,8 +388,8 @@ let ukrainian: [String: String] = [
         "Штатив",
     "No dimming or sleep, until you leave the camera":
         "Без затемнення й сну, до виходу з камери",
-    "No power saving on the charger":
-        "Без економії на зарядці",
+    "Stay awake on the charger":
+        "Не засинати на зарядці",
     "The camera doesn't sleep while charging":
         "Поки заряджається, камера не засинає",
     "Tap to continue":
@@ -1124,8 +1126,6 @@ let ukrainian: [String: String] = [
         "Авто: %s",
     "AUTO":
         "АВТО",
-    "LOCK":
-        "ФІКС.",
     "Help":
         "Довідка",
     "None":

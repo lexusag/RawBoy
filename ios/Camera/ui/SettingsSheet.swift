@@ -215,7 +215,7 @@ private struct SavingSettingsPage: View {
     var body: some View {
         Form {
             Section(tr("Photo")) {
-                row("Save as HEIC", vm.settings.saveHeic ? "About half a JPEG's size, 8-bit" : "JPEG (jpegli, 16-bit, 4:4:4)",
+                row("Save as HEIC", vm.settings.saveHeic ? "About half a JPEG's size, 8-bit" : "Saves JPEG: larger than HEIC, opens everywhere",
                     Binding(get: { vm.settings.saveHeic }, set: vm.setSaveHeic))
                 slider(vm.settings.saveHeic ? "HEIC quality" : "JPEG quality", value: Double(vm.settings.jpegQuality),
                        range: Double(CameraSettings.minQuality)...100) {
@@ -270,11 +270,11 @@ private struct GeneralSettingsPage: View {
                     .disabled(vm.shutterSoundRequired)
                 row("Keep screen on", "The phone doesn't lock by itself while the camera is open",
                     Binding(get: { vm.settings.keepScreenOn }, set: vm.setKeepScreenOn))
-                row("No power saving on the charger", "The camera doesn't sleep while charging",
+                row("Stay awake on the charger", "The camera doesn't sleep while charging",
                     Binding(get: { vm.settings.noSavingOnCharger }, set: vm.setNoSavingOnCharger))
                 row("Remember camera & settings", "Off: each start uses W, Yellow Portrait 400, default sliders",
                     Binding(get: { vm.settings.rememberLast }, set: vm.setRememberLast))
-                row("Cameras without RAW",
+                row("Show cameras without RAW",
                     vm.settings.nonRawLenses ? "Shown; photos from them are lower quality" : "Hidden; only cameras with RAW are listed",
                     Binding(get: { vm.settings.nonRawLenses }, set: { on in
                         if on { confirmNonRaw = true } else { vm.setNonRawLenses(false) }

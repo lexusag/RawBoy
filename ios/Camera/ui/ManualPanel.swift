@@ -328,13 +328,12 @@ struct ManualPanel: View {
 
     @ViewBuilder private var actions: some View {
         if current == .wb {
-            // A second tap releases, as the lock button under EV does.
-            action("LOCK", on: vm.whiteBalanceShownLocked, color: NoticeColors.lock,
-                   label: vm.whiteBalanceShownLocked ? tr("Unlock white balance") : tr("Lock white balance")) {
-                vm.setWhiteBalanceLock(!vm.whiteBalanceShownLocked)
-            }
-            .disabled(!vm.canSetWhiteBalance)
-            .opacity(vm.canSetWhiteBalance ? 1 : 0.35)
+            // The same round button as the exposure lock under EV (design system: one lock component).
+            LockToggleButton(locked: vm.whiteBalanceShownLocked, lockLabel: tr("Lock white balance"),
+                             unlockLabel: tr("Unlock white balance"),
+                             onToggle: { on in vm.setWhiteBalanceLock(on) })
+                .disabled(!vm.canSetWhiteBalance)
+                .opacity(vm.canSetWhiteBalance ? 1 : 0.35)
         }
         // AE LOCK at the exposure as it is, as a press and hold does; off with ISO and shutter by hand, as EV is.
         if current == .ev {

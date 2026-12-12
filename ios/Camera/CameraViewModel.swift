@@ -183,7 +183,7 @@ final class CameraViewModel: ObservableObject {
     private func clearRecordingRefusals() {
         for limit in [NoticeState.thermal, .storage, .battery] { notices.clear(key: Self.refusalKey(limit)) }
     }
-    /** The lens without RAW whose "lower quality" note was shown last (Settings › Cameras without RAW). */
+    /** The lens without RAW whose "lower quality" note was shown last (Settings › Show cameras without RAW). */
     private var notedJpegLens: String?
     /** Press and hold: show the auto develop without the look. */
     @Published private(set) var compare = false
@@ -1795,7 +1795,7 @@ final class CameraViewModel: ObservableObject {
         relistLenses()
     }
 
-    /** The current side's lenses again (Cameras without RAW changed): the same lens if still listed, else W. */
+    /** The current side's lenses again (Show cameras without RAW changed): the same lens if still listed, else W. */
     private func relistLenses() {
         let front = CameraController.lenses(front: true, nonRaw: settings.nonRawLenses)
         frontAvailable = !front.isEmpty
@@ -2564,14 +2564,20 @@ final class CameraViewModel: ObservableObject {
     }
 
     private static let compareKey = "compare"
+    private var compareStart = Date.distantPast
 
     func setCompare(_ on: Bool) {
         // Says what the picture now is in the notices' own place, clear of the lock pills beside the eye button.
         if on != compare {
             if on {
+                compareStart = Date()
                 notices.post(Notice(tr("Without look"), key: Self.compareKey, held: true))
             } else {
                 notices.clear(key: Self.compareKey)
+                // A tap isn't a comparison: say how the eye works.
+                if Date().timeIntervalSince(compareStart) < 0.35 {
+                    notices.post(Notice(tr("Hold the eye to see the picture without the look"), key: Self.compareKey))
+                }
             }
         }
         compare = on
@@ -3025,7 +3031,7 @@ final class CameraViewModel: ObservableObject {
             if let state = refusal.state { warn(refusal.text, about: state) } else { message = refusal.text }
             return
         }
-        // A lens without RAW (Settings › Cameras without RAW): the phone's JPEG; there is no raw to keep, so a JPEG is
+        // A lens without RAW (Settings › Show cameras without RAW): the phone's JPEG; there is no raw to keep, so a JPEG is
         // always saved, and it doesn't calibrate the viewfinder (it is the phone's render, not a raw).
         let jpegLens = controller.shootsJpeg
         let s: CameraSettings = {
