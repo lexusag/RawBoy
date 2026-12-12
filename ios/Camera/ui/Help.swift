@@ -36,6 +36,7 @@ private var helpTopics: [HelpTopic] {
         ]),
         HelpTopic(tr("Manual controls"), tr("EV, ISO, shutter, white balance"), [
             tr("Tap the values at the top, or the sliders button by the shutter, to set them yourself."),
+            tr("Drag the dial, or tap one of the values under it."),
             tr("EV makes the photo brighter (+) or darker (−)."),
             tr("You set the yellow values. The camera picks the gray ones marked A."),
             tr("AUTO gives a value back to the camera."),

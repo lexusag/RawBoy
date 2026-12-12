@@ -8,6 +8,8 @@ struct SwipeValue: Equatable {
     /** EV in thirds, or an index into the shutter stops. */
     var index: Int
     let range: ClosedRange<Int>
+    /** Where the ticks stand while the finger holds them, between two steps too; nil = at `index`. */
+    var position: Double?
 }
 
 /** A viewfinder drag in progress: its locked direction and, for a vertical one, the value it moves. */
@@ -22,70 +24,64 @@ struct SwipeDrag {
 }
 
 /**
- * The swipe's ruler at the viewfinder's right edge (design page 17): the whole range as third-stop ticks spread over its
- * height (higher values above), whole stops written beside the long ones, and a yellow mark with the value that moves
- * along it with the finger. It has no backing, only a shadow that keeps it readable on a bright picture. It takes no
- * touches.
+ * The swipe's ruler at the viewfinder's right edge (design page 17): a yellow mark and its value stay at the middle, and
+ * the third-stop ticks move past them with the finger (up = higher values, which wait below), whole stops written beside
+ * the long ones. The ticks fade to nothing towards the top and the bottom. It has no backing, only a shadow that keeps
+ * it readable on a bright picture. It takes no touches.
  */
 struct SwipeRuler: View {
     let value: SwipeValue
     /** The value as the yellow bubble writes it. */
     let text: String
-    /** A whole stop's number; nil writes none (landscape). */
-    var label: ((Int) -> String)?
+    /** A whole stop's number. */
+    let label: (Int) -> String
 
     private static let width: CGFloat = 60
     private static let longTick: CGFloat = 14
     private static let shortTick: CGFloat = 8
     private static let markWidth: CGFloat = 20
-    /** Clear above the first tick and below the last: half the bubble. */
-    private static let inset: CGFloat = 16
-
-    /** Points between two steps on a ruler `height` tall, which is also the finger's travel for one step. */
-    static func step(height: CGFloat, range: ClosedRange<Int>) -> Double {
-        Double(max(height - 2 * inset, 1)) / Double(max(range.count - 1, 1))
-    }
 
     var body: some View {
-        GeometryReader { geo in
-            let gap = CGFloat(Self.step(height: geo.size.height, range: value.range))
-            let y = { (i: Int) in Self.inset + CGFloat(value.range.upperBound - i) * gap }
-            ZStack(alignment: .topTrailing) {
-                Canvas { context, size in
-                    for i in value.range {
-                        // Full stops are every third one, in both scales.
-                        let major = i % 3 == 0
-                        let length = major ? Self.longTick : Self.shortTick
-                        let tick = CGRect(x: size.width - length, y: y(i) - 0.75, width: length, height: 1.5)
-                        context.fill(Path(tick), with: .color(.white.opacity(major ? 1 : 0.75)))
-                        // The number under the bubble is the bubble's.
-                        if major, let label, abs(y(i) - y(value.index)) > 16 {
-                            context.draw(Text(label(i)).font(.caption2.weight(.semibold).monospacedDigit())
-                                .foregroundColor(.white), at: CGPoint(x: size.width - Self.longTick - 4, y: y(i)),
-                                         anchor: .trailing)
-                        }
+        ZStack(alignment: .trailing) {
+            Canvas { context, size in
+                let spacing = ViewfinderSwipe.pointsPerStep
+                let position = value.position ?? Double(value.index)
+                let middle = size.height / 2
+                guard let shown = DialMath.visible(position: position, spacing: spacing, reach: middle + 12,
+                                                   range: value.range) else { return }
+                for i in shown {
+                    let y = middle + CGFloat(DialMath.offset(of: i, position: position, spacing: spacing))
+                    // Full stops are every third one, in both scales.
+                    let major = i % 3 == 0
+                    let length = major ? Self.longTick : Self.shortTick
+                    let tick = CGRect(x: size.width - length, y: y - 0.75, width: length, height: 1.5)
+                    context.fill(Path(tick), with: .color(.white.opacity(major ? 1 : 0.75)))
+                    // The number beside the bubble is the bubble's.
+                    if major, abs(y - middle) > 18 {
+                        context.draw(Text(label(i)).font(.caption2.weight(.semibold).monospacedDigit())
+                            .foregroundColor(.white), at: CGPoint(x: size.width - Self.longTick - 4, y: y),
+                                     anchor: .trailing)
                     }
                 }
-                .frame(width: Self.width)
-                .shadow(color: .black.opacity(0.9), radius: 1)
-                .shadow(color: .black.opacity(0.6), radius: 3)
-                HStack(spacing: 6) {
-                    Text(text)
-                        .font(.footnote.weight(.semibold).monospacedDigit())
-                        .foregroundStyle(.black)
-                        .lineLimit(1)
-                        .fixedSize()
-                        .padding(.horizontal, 10)
-                        .frame(height: 26)
-                        .background(Capsule().fill(NoticeColors.lock))
-                    Rectangle().fill(NoticeColors.lock).frame(width: Self.markWidth, height: 2.5)
-                }
-                .shadow(color: .black.opacity(0.5), radius: 2)
-                .frame(height: 26)
-                .offset(y: y(value.index) - 13)
             }
-            .frame(width: geo.size.width, height: geo.size.height, alignment: .topTrailing)
+            .frame(width: Self.width)
+            // Over the whole height: full only at the middle.
+            .mask(LinearGradient(colors: [.clear, .black, .clear], startPoint: .top, endPoint: .bottom))
+            .shadow(color: .black.opacity(0.9), radius: 1)
+            .shadow(color: .black.opacity(0.6), radius: 3)
+            HStack(spacing: 6) {
+                Text(text)
+                    .font(.footnote.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(.black)
+                    .lineLimit(1)
+                    .fixedSize()
+                    .padding(.horizontal, 10)
+                    .frame(height: 26)
+                    .background(Capsule().fill(NoticeColors.lock))
+                Rectangle().fill(NoticeColors.lock).frame(width: Self.markWidth, height: 2.5)
+            }
+            .shadow(color: .black.opacity(0.5), radius: 2)
         }
-        .frame(width: 140)
+        .frame(width: 140, alignment: .trailing)
     }
 }

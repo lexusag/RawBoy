@@ -30,8 +30,6 @@ struct CameraScreen: View {
     @State private var nameProgress: CGFloat = 1
     @State private var stockChanges = 0
     @State private var captionWanted = false
-    /** The viewfinder zone's height: the ruler's steps, and so the swipe's, are spread over it. */
-    @State private var zoneHeight: CGFloat = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /** The viewfinder drag in progress, and the ruler its vertical direction shows (until a second after). */
     @State private var swipe: SwipeDrag?
@@ -144,7 +142,7 @@ struct CameraScreen: View {
     }
 
     /** `translation` in the upright picture's coordinates: the direction is judged as the user sees it on the screen. */
-    private func swipeChanged(_ translation: CGSize, turns: Int, rulerSpan: CGFloat) {
+    private func swipeChanged(_ translation: CGSize, turns: Int) {
         let t = CameraOrientation.screenTranslation(dx: translation.width, dy: translation.height, turns: turns)
         if swipeBlocked {
             cancelSwipe()
@@ -157,14 +155,11 @@ struct CameraScreen: View {
             if let value { showRuler(value) }
         }
         guard let drag = swipe, drag.axis == .vertical, var value = drag.value else { return }
-        let index = ViewfinderSwipe.value(start: drag.startIndex,
-                                          // The mark follows the finger where the ruler's steps are long
-                                          // enough to aim at.
-                                          steps: ViewfinderSwipe.steps(
-                                              travel: t.dy - drag.travelAtLock,
-                                              pointsPerStep: max(SwipeRuler.step(height: rulerSpan, range: value.range),
-                                                                 ViewfinderSwipe.minPointsPerStep)),
-                                          range: value.range)
+        // The ticks move with the finger, so a point of travel is a point of the ruler.
+        let position = DialMath.position(from: Double(drag.startIndex), travel: -(t.dy - drag.travelAtLock),
+                                         spacing: ViewfinderSwipe.pointsPerStep, range: value.range)
+        ruler?.position = position
+        let index = DialMath.snap(position, range: value.range)
         guard index != value.index else { return }
         let old = value.index
         guard apply(value.kind, index) else { return }
@@ -175,6 +170,7 @@ struct CameraScreen: View {
         }
         value.index = index
         swipe?.value = value
+        value.position = position
         ruler = value
     }
 
@@ -189,6 +185,8 @@ struct CameraScreen: View {
     private func finishSwipe() {
         swipe = nil
         guard ruler != nil else { return }
+        // The ticks settle on the value the finger left.
+        ruler?.position = nil
         rulerTask?.cancel()
         rulerTask = Task {
             try? await Task.sleep(nanoseconds: Self.rulerLingerNs)
@@ -201,6 +199,7 @@ struct CameraScreen: View {
     private func cancelSwipe() {
         if let drag = swipe, let value = drag.value, value.index != drag.startIndex, apply(value.kind, drag.startIndex) {
             ruler?.index = drag.startIndex
+            ruler?.position = nil
         }
         swipe = SwipeDrag()
     }
@@ -244,13 +243,18 @@ struct CameraScreen: View {
     }
 
     #if DEBUG
-    /** RAWBOY_PROBE=video,ev,manual,ruler,film,tray: the Simulator's screenshots of states a camera would make. */
+    /**
+     * RAWBOY_PROBE=video,ev,manual,ruler,film,tray,panel,iso,shutter,wb: the Simulator's screenshots of states a camera
+     * would make. `panel` opens the manual panel, on the value named (EV without one).
+     */
     private func probe() async {
         guard let text = ProcessInfo.processInfo.environment["RAWBOY_PROBE"] else { return }
         let what = Set(text.split(separator: ",").map(String.init))
         try? await Task.sleep(nanoseconds: 2_000_000_000)
         vm.probe(what)
         stockTrayOpen = what.contains("tray")
+        panelOpen = what.contains("panel")
+        manual = what.contains("iso") ? .iso : what.contains("shutter") ? .shutter : what.contains("wb") ? .wb : .ev
         if what.contains("ruler") {
             ruler = what.contains("manual")
                 ? SwipeValue(kind: .shutter, index: ViewfinderSwipe.nearestStop(16_666_667, in: ManualExposure.shutterStopsNs),
@@ -711,7 +715,8 @@ struct CameraScreen: View {
                     QrBar(code: code, onOpen: { vm.openQr(code) }, onDismiss: vm.dismissQr)
                         .padding(.horizontal, 16)
                 }
-                let panel = panelOpen && !landscape
+                // Upright, the whole panel; sideways only the dial, the values standing in the controls column.
+                let panel = panelOpen
                 VStack(spacing: 8) {
                     if landscape && stockHudVisible && !vm.compare {
                         Text(vm.settings.look.name)
@@ -737,7 +742,7 @@ struct CameraScreen: View {
                         Color.clear.frame(height: 8)
                     }
                     if panel {
-                        ManualPanel(vm: vm, selected: $manual)
+                        ManualPanel(vm: vm, selected: $manual, part: landscape ? .dial : .stacked)
                             // A tap between the values must not reach the viewfinder and move the focus.
                             .contentShape(Rectangle())
                             .onTapGesture {}
@@ -746,11 +751,9 @@ struct CameraScreen: View {
                 .frame(maxWidth: .infinity)
                 .padding(.top, panel ? 8 : 0)
                 .background {
+                    // Hardly a plate: the ticks and numbers carry their own shadows.
                     if panel {
-                        LinearGradient(stops: [.init(color: .clear, location: 0),
-                                               .init(color: .black.opacity(0.65), location: 0.45),
-                                               .init(color: .black.opacity(0.85), location: 1)],
-                                       startPoint: .top, endPoint: .bottom)
+                        LinearGradient(colors: [.clear, .black.opacity(0.35)], startPoint: .top, endPoint: .bottom)
                             .allowsHitTesting(false)
                     }
                 }
@@ -783,9 +786,7 @@ struct CameraScreen: View {
         // The zone is the whole slot, the same in photo and video (design page 18): the controls over the picture are
         // placed in it, and only what belongs to the picture follows the frame's shape.
         ZStack {
-            // Measured here: the zone itself would grow to hold a ruler left from the other orientation.
             Color.black
-                .onGeometryChange(for: CGFloat.self, of: { $0.size.height }, action: { zoneHeight = $0 })
             ZStack {
                 Color(white: 0.04)
                 // The picture, taps, focus ring and loupe in the upright picture's coordinates, turned with it.
@@ -815,10 +816,7 @@ struct CameraScreen: View {
                                 .simultaneousGesture(
                                     DragGesture(minimumDistance: ViewfinderSwipe.lockDistance)
                                         .updating($dragging) { _, active, _ in active = true }
-                                        .onChanged {
-                                            swipeChanged($0.translation, turns: turns,
-                                                         rulerSpan: rulerSpan(zone: zoneHeight, landscape: landscape))
-                                        }
+                                        .onChanged { swipeChanged($0.translation, turns: turns) }
                                         .onEnded { swipeEnded($0.translation, turns: turns) }
                                 )
                                 // Two-finger pinch: continuous multi-lens zoom when Zoom mode is active.
@@ -912,15 +910,16 @@ struct CameraScreen: View {
         }
     }
 
-    /** The swipe's ruler at the right edge: from under the histogram (and landscape's readout) down the zone. */
+    /** The swipe's ruler at the right edge: from under the histogram (and landscape's readout) down the zone. Its mark
+     * is at the middle of that. */
     @ViewBuilder private func rulerLayer(landscape: Bool) -> some View {
         if let ruler {
             // A GeometryReader takes what the zone offers: a fixed height alone would hold the zone at the size it had.
             GeometryReader { geo in
-                SwipeRuler(value: ruler, text: rulerText(ruler), label: landscape ? nil : { rulerLabel(ruler.kind, $0) })
+                SwipeRuler(value: ruler, text: rulerText(ruler), label: { rulerLabel(ruler.kind, $0) })
                     .frame(height: rulerSpan(zone: geo.size.height, landscape: landscape))
-                    .padding(.top, landscape ? Self.rulerTopSideways : Self.rulerTop)
-                    .padding(.trailing, Self.rowInset)
+                    .padding(.top, rulerTop(landscape: landscape))
+                    .padding(.trailing, rulerBesideReadout(landscape) ? Self.rulerBesideInset : Self.rowInset)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
             }
             .allowsHitTesting(false)
@@ -929,10 +928,18 @@ struct CameraScreen: View {
         }
     }
 
-    /** The ruler's height in the zone. Over the manual panel it stops above the panel's scale. */
+    /** Sideways over the dial there is no room under the readout: the ruler stands beside it, over the whole height. */
+    private func rulerBesideReadout(_ landscape: Bool) -> Bool { landscape && panelShown }
+
+    private func rulerTop(landscape: Bool) -> CGFloat {
+        if rulerBesideReadout(landscape) { return Self.rulerTopBeside }
+        return landscape ? Self.rulerTopSideways : Self.rulerTop
+    }
+
+    /** The ruler's height in the zone. Over the manual panel it stops above the panel. */
     private func rulerSpan(zone: CGFloat, landscape: Bool) -> CGFloat {
-        let top = landscape ? Self.rulerTopSideways : Self.rulerTop
-        let bottom = panelShown && !landscape ? Self.rulerBottomOverPanel : 0
+        let top = rulerTop(landscape: landscape)
+        let bottom = panelShown ? (landscape ? Self.rulerBottomOverDial : Self.rulerBottomOverPanel) : 0
         return max(Self.rulerMinHeight, zone - top - bottom)
     }
 
@@ -954,7 +961,10 @@ struct CameraScreen: View {
     /** The ruler's place under the top row. The lens buttons are in the middle, clear of the right edge. */
     private static let rulerTop: CGFloat = 56
     private static let rulerTopSideways: CGFloat = 156
-    private static let rulerBottomOverPanel: CGFloat = 200
+    private static let rulerTopBeside: CGFloat = 8
+    private static let rulerBesideInset = rowInset + histogramWidth + 8
+    private static let rulerBottomOverPanel: CGFloat = 164
+    private static let rulerBottomOverDial: CGFloat = 108
     private static let rulerMinHeight: CGFloat = 120
 
     /** Look | shutter | adjust, and under them last photo | PHOTO VIDEO | camera flip. */
@@ -1212,12 +1222,12 @@ struct CameraScreen: View {
         .frame(width: 56, height: 56)
     }
 
-    /** Landscape: the look button on top, the manual panel when open, the adjust button below. */
+    /** Landscape: the look button on top, the manual panel's values when open, the adjust button below. */
     private var landscapeControls: some View {
         VStack(spacing: 0) {
             lookButton
             if panelShown {
-                ManualPanel(vm: vm, selected: $manual, vertical: true).frame(maxHeight: .infinity)
+                ManualPanel(vm: vm, selected: $manual, part: .column).frame(maxHeight: .infinity)
             } else {
                 Spacer(minLength: 0)
             }

@@ -1537,12 +1537,15 @@ final class CameraViewModel: ObservableObject {
     }
 
     #if DEBUG
+    /** The Simulator stands in for a camera (probe): the manual dials can be dragged there. */
+    private var probing = false
     /**
      * States for screenshots in the Simulator, which has no camera (RAWBOY_PROBE, CameraScreen.probe): the camera taken
      * as ready, the video frame's shape, EV off zero, ISO and shutter by hand. The grid marks the picture's edges.
      */
     func probe(_ what: Set<String>) {
         status = .ready
+        probing = true
         notices = []
         videoMode = what.contains("video")
         aspect = videoMode ? 9.0 / 16.0 : 3.0 / 4.0
@@ -1554,6 +1557,7 @@ final class CameraViewModel: ObservableObject {
         manualExposure = what.contains("manual")
             ? ManualExposure(shown: .init(exposureNs: 16_666_667, iso: 400), meteredGain: 4, autoEv: 0, exposureEv: 0,
                              isoRange: 25...3200, exposureRangeNs: 100_000...1_000_000_000) : nil
+        manualWhite = what.contains("wb") ? ManualWhite(kelvin: 5600, tint: 0) : nil
     }
     #endif
 
@@ -1564,7 +1568,10 @@ final class CameraViewModel: ObservableObject {
 
     /** Whether the ISO and shutter scales can be dragged now: photo mode, a RAW lens, the flash off. */
     var canSetExposure: Bool {
-        status == .ready && !switchingLens && !videoMode && live != nil && !flashFires && !controller.shootsJpeg
+        #if DEBUG
+        if probing { return true }
+        #endif
+        return status == .ready && !switchingLens && !videoMode && live != nil && !flashFires && !controller.shootsJpeg
             && controller.canSetExposure
     }
 

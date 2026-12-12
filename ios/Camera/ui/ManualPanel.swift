@@ -5,18 +5,23 @@ import SwiftUI
 enum ManualControl: CaseIterable { case iso, shutter, wb, ev }
 
 /**
- * The manual panel (the adjust button): ISO, shutter speed, white balance and exposure compensation, and under them one
- * tick scale for the selected value with AUTO. `vertical` is the landscape column: the values one under another and the
- * scale standing beside them. A value in yellow is held by hand or locked; a gray one with a small "A" is automatic.
+ * The manual panel (the adjust button, design page 09): ISO, shutter speed, white balance and exposure compensation;
+ * under them a row of the selected one's usual values with its lock and AUTO, and under that its dial. Upright they are
+ * one stack at the viewfinder's bottom (`stacked`); sideways the values stand in the controls column (`column`) and the
+ * row and the dial stay on the viewfinder (`dial`). A value in yellow is held by hand or locked; a gray one with a
+ * small "A" is automatic. The selected one is white.
  *
- * Every scale is dragged; white balance also locks where it is (LOCK), and so does the exposure (the lock under EV). Dragging ISO or shutter speed takes both over
+ * The dial's pointer stands still and the ticks move under it with the finger. Every dial is dragged; white balance also
+ * locks where it is (LOCK), and so does the exposure (the lock under EV). Dragging ISO or shutter speed takes both over
  * from auto exposure (EV is off meanwhile). Video has no ISO and shutter. With the flash on, or on a lens without RAW,
- * ISO and shutter only show: their scales move by themselves.
+ * ISO and shutter only show: their dials move by themselves.
  */
 struct ManualPanel: View {
+    enum Part { case stacked, column, dial }
+
     @ObservedObject var vm: CameraViewModel
     @Binding var selected: ManualControl
-    var vertical = false
+    var part = Part.stacked
 
     private var controls: [ManualControl] { vm.videoMode ? [.wb, .ev] : ManualControl.allCases }
     /** The selected value, or EV where the selected one isn't offered (ISO and shutter in video). */
@@ -33,30 +38,37 @@ struct ManualPanel: View {
     }
 
     @ViewBuilder private func content(_ readout: CameraViewModel.ManualReadout) -> some View {
-        if vertical {
-            HStack(spacing: 4) {
-                VStack(spacing: 0) {
-                    ForEach(controls, id: \.self) { value($0, readout) }
-                }
-                .frame(width: 80)
-                VStack(spacing: 0) {
-                    scale(readout)
-                    actions
-                }
-                .frame(width: 64)
-            }
-        } else {
+        switch part {
+        case .stacked:
             VStack(spacing: 0) {
                 HStack(spacing: 0) {
                     ForEach(controls, id: \.self) { value($0, readout) }
                 }
-                HStack(spacing: 4) {
-                    scale(readout)
-                    actions
-                }
-                .frame(height: 56)
+                .padding(.horizontal, 16)
+                dial(readout)
             }
-            .padding(.horizontal, 16)
+        case .column:
+            VStack(spacing: 0) {
+                ForEach(controls, id: \.self) { value($0, readout) }
+            }
+        case .dial:
+            dial(readout)
+        }
+    }
+
+    /** The row of usual values with the lock and AUTO at its right, and the dial under it. */
+    private func dial(_ readout: CameraViewModel.ManualReadout) -> some View {
+        // Read once for the dial and its presets.
+        let scale = scale(readout)
+        return VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                presetRow(scale)
+                actions
+            }
+            .frame(height: 44)
+            .padding(.horizontal, 8)
+            // A dial of its own for each value, so a drag never carries over to the next one.
+            dialView(scale, readout).id(current)
         }
     }
 
@@ -150,99 +162,149 @@ struct ManualPanel: View {
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
     }
 
-    // MARK: - Scale
+    // MARK: - Dial
 
-    /** Full-stop shutter speeds as cameras name them; index 0 is 1 s. */
+    /** Full-stop shutter speeds as cameras name them; index 0 is 1/8000 s. */
     private static let shutterStops = ["1/8000", "1/4000", "1/2000", "1/1000", "1/500", "1/250", "1/125", "1/60",
                                        "1/30", "1/15", "1/8", "1/4", "1/2", "1\"", "2\""]
 
-    @ViewBuilder private func scale(_ readout: CameraViewModel.ManualReadout) -> some View {
-        // Yellow cursor only for a value that is there.
-        let manual = isManual(current) && text(current, readout) != Self.none
-        let spoken = "\(text(current, readout)), \(state(current))"
+    /** One value's scale: steps are its ticks, and `set` takes one. */
+    private struct Scale {
+        /** Where the pointer stands now. */
+        var position: Double
+        var steps: ClosedRange<Int>
+        /** A number stands under every `major`th tick. */
+        var major: Int
+        var label: (Int) -> String
+        /** nil where the value can't be set now: the dial only shows. */
+        var set: ((Int) -> Void)?
+        var reset: () -> Void
+        /** The steps of the usual values, with what the row writes for each. */
+        var presets: [(step: Int, title: String)]
+    }
+
+    private func scale(_ readout: CameraViewModel.ManualReadout) -> Scale {
         switch current {
         case .iso:
-            // Thirds of a stop; tick 0 is ISO 100.
+            // Thirds of a stop; steps index `isoStops`.
             let stops = ManualExposure.isoStops
             let range = readout.isoRange.upperBound > 0
                 ? ManualExposure.indices(of: stops.map(Float.init), in: readout.isoRange) : 0...(stops.count - 1)
-            stopScale(position: readout.exposure.map { 3 * log2(Double(max($0.iso, 1)) / 100) } ?? 0,
-                      stops: range, zero: 6, label: { "\(stops[$0 + 6])" }, set: { vm.setManualIso(stops[$0]) },
-                      manual: manual, spoken: spoken)
+            // By hand the pointer is on the value's tick; automatic it goes where the camera's own value lies.
+            let iso = readout.exposure?.iso
+            let position = vm.manualExposure != nil
+                ? Double(ViewfinderSwipe.nearestStop(Int64(iso ?? 100), in: stops.map(Int64.init)))
+                : 3 * log2(Double(max(iso ?? 100, 1)) / 100) + 6
+            return exposureScale(position: position, steps: range, label: { "\(stops[$0])" },
+                                 set: { vm.setManualIso(stops[$0]) },
+                                 presets: DialMath.presets(DialMath.isoPresets, range: range) { stops.firstIndex(of: $0) })
         case .shutter:
-            // Thirds of a stop; tick 0 is 1 s.
+            // Thirds of a stop; steps index `shutterStopsNs`, of which 39 is 1 s.
             let stops = ManualExposure.shutterStopsNs
             let range = readout.exposureRangeNs.upperBound > 0
                 ? ManualExposure.indices(of: stops, in: readout.exposureRangeNs) : 0...(stops.count - 1)
-            stopScale(position: readout.exposure.map { 3 * log2(max(Double($0.exposureNs), 1) / 1e9) } ?? -18,
-                      stops: range, zero: 39,
-                      label: { Self.shutterStops[min(max($0 / 3 + 13, 0), Self.shutterStops.count - 1)] },
-                      set: { vm.setManualShutter(stops[$0]) }, manual: manual, spoken: spoken)
+            let ns = readout.exposure?.exposureNs ?? 15_625_000
+            let position = vm.manualExposure != nil
+                ? Double(ViewfinderSwipe.nearestStop(ns, in: stops)) : 3 * log2(max(Double(ns), 1) / 1e9) + 39
+            return exposureScale(position: position, steps: range,
+                                 label: { Self.shutterStops[min(max($0 / 3, 0), Self.shutterStops.count - 1)] },
+                                 set: { vm.setManualShutter(stops[$0]) },
+                                 presets: DialMath.presets(DialMath.shutterPresets, range: range) {
+                                     ViewfinderSwipe.nearestStop(1_000_000_000 / Int64($0), in: stops)
+                                 })
         case .wb:
             // A tick every 100 K, a number every 500 K.
-            let step = ManualWhite.step
-            let kelvin = readout.kelvin ?? 5000
-            TickScale(position: kelvin / step,
-                      ticks: Int(ManualWhite.minKelvin / step)...Int(ManualWhite.maxKelvin / step), major: 5,
-                      vertical: vertical, manual: manual, label: { "\($0 * Int(step))" },
-                      onMove: readout.kelvin == nil ? nil : { setKelvin(Double($0) * step) },
-                      onReset: { vm.setWhiteBalanceLock(false) })
-                .accessibilityElement()
-                .accessibilityLabel(spokenName(current))
-                .accessibilityValue(spoken)
-                .accessibilityAdjustableAction { direction in
-                    setKelvin(ManualWhite.snap(kelvin) + (direction == .increment ? step : -step))
-                }
-                .accessibilityAction(named: tr("Reset")) { vm.setWhiteBalanceLock(false) }
+            let step = Int(ManualWhite.step)
+            let range = Int(ManualWhite.minKelvin) / step...Int(ManualWhite.maxKelvin) / step
+            return Scale(position: (readout.kelvin ?? 5000) / Double(step), steps: range, major: 5,
+                         label: { "\($0 * step)" },
+                         set: readout.kelvin == nil ? nil : { setKelvin(Double($0 * step)) },
+                         reset: { vm.setWhiteBalanceLock(false) },
+                         presets: DialMath.presets(DialMath.kelvinPresets, range: range) { $0 / step }
+                             .map { ($0, "\($0 * step)K") })
         case .ev:
             let thirds = Int(ExposureProgram.stepsPerEv)
-            let range = Int(ExposureProgram.rangeEv) * thirds
-            let off = isOff(.ev)
-            TickScale(position: Double(vm.settings.exposureEv) * Double(thirds),
-                      ticks: -range...range, major: thirds, vertical: vertical, manual: manual,
-                      label: { $0 == 0 ? "0" : ($0 > 0 ? "+\($0 / thirds)" : "−\(-$0 / thirds)") },
-                      onMove: off ? nil : { setExposure(Float($0) / Float(thirds)) },
-                      onReset: { setExposure(0) })
-                .opacity(off ? 0.35 : 1)
-                .accessibilityElement()
-                .accessibilityLabel(spokenName(current))
-                .accessibilityValue(off ? state(.ev) : CameraScreen.formatExposure(vm.settings.exposureEv) + " EV")
-                .accessibilityAdjustableAction { direction in
-                    let third = 1 / ExposureProgram.stepsPerEv
-                    let ev = vm.settings.exposureEv
-                    setExposure(direction == .increment ? ev + third : ev - third)
-                }
-                .accessibilityAction(named: tr("Reset")) { setExposure(0) }
+            let range = -Int(ExposureProgram.rangeEv) * thirds...Int(ExposureProgram.rangeEv) * thirds
+            let label: (Int) -> String = { $0 == 0 ? "0" : ($0 > 0 ? "+\($0 / thirds)" : "−\(-$0 / thirds)") }
+            return Scale(position: Double(vm.settings.exposureEv) * Double(thirds), steps: range, major: thirds,
+                         label: label,
+                         set: isOff(.ev) ? nil : { setExposure(Float($0) / Float(thirds)) },
+                         reset: { setExposure(0) },
+                         presets: DialMath.presets(DialMath.evPresets, range: range) { $0 * thirds }
+                             .map { ($0, label($0)) })
         }
     }
 
-    /**
-     * The ISO or shutter ruler over third-stop values: `stops` are the indices the sensor reaches, `zero` the index at
-     * tick 0, `set` takes an index.
-     */
-    private func stopScale(position: Double, stops: ClosedRange<Int>, zero: Int, label: @escaping (Int) -> String,
-                           set: @escaping (Int) -> Void, manual: Bool, spoken: String) -> some View {
-        let ticks = (stops.lowerBound - zero)...(stops.upperBound - zero)
-        let move: (Int) -> Void = { tick in
-            let before = vm.manualExposure
-            set(min(max(tick, ticks.lowerBound), ticks.upperBound) + zero)
-            if vm.manualExposure != before { UISelectionFeedbackGenerator().selectionChanged() }
-        }
-        return TickScale(position: position, ticks: ticks, major: 3, vertical: vertical, manual: manual, label: label,
-                         onMove: vm.canSetExposure ? move : nil, onReset: { vm.releaseManualExposure() })
+    /** The ISO's or the shutter's scale; `presets` are steps, written as the dial labels them. */
+    private func exposureScale(position: Double, steps: ClosedRange<Int>, label: @escaping (Int) -> String,
+                               set: @escaping (Int) -> Void, presets: [Int]) -> Scale {
+        let shutter = current == .shutter
+        return Scale(position: position, steps: steps, major: 3, label: label,
+                     set: !vm.canSetExposure ? nil : { step in
+                         let before = vm.manualExposure
+                         set(min(max(step, steps.lowerBound), steps.upperBound))
+                         if vm.manualExposure != before { UISelectionFeedbackGenerator().selectionChanged() }
+                     },
+                     reset: { vm.releaseManualExposure() },
+                     presets: presets.map { step in
+                         // A preset is always a stop with its own camera name.
+                         (step, shutter ? CameraScreen.formatShutter(ManualExposure.shutterStopsNs[step]) : label(step))
+                     })
+    }
+
+    private func dialView(_ scale: Scale, _ readout: CameraViewModel.ManualReadout) -> some View {
+        let text = text(current, readout)
+        let off = isOff(current)
+        // Yellow only for a value that is there and held.
+        let held = isManual(current) && text != Self.none
+        return DialScale(position: scale.position, steps: scale.steps, major: scale.major, held: held,
+                         label: scale.label, onMove: scale.set, onReset: scale.reset)
+            .opacity(off ? 0.35 : 1)
             .accessibilityElement()
             .accessibilityLabel(spokenName(current))
-            .accessibilityValue(spoken)
+            .accessibilityValue(off ? state(.ev) : current == .ev
+                                ? CameraScreen.formatExposure(vm.settings.exposureEv) + " EV" : "\(text), \(state(current))")
             .accessibilityAdjustableAction { direction in
-                guard vm.canSetExposure else { return }
-                move(Int(position.rounded()) + (direction == .increment ? 1 : -1))
+                let by = direction == .increment ? 1 : -1
+                scale.set?(DialMath.snap(scale.position, range: scale.steps) + by)
             }
-            .accessibilityAction(named: tr("Reset")) { vm.releaseManualExposure() }
+            .accessibilityAction(named: tr("Reset")) { scale.reset() }
+    }
+
+    /** The usual values: a tap jumps to one; the one that holds is on a plate, yellow when held. */
+    private func presetRow(_ scale: Scale) -> some View {
+        let held = isManual(current)
+        // Automatic values aren't marked, but for EV, whose 0 is a setting like the others.
+        let now = held || current == .ev
+            ? scale.presets.first { abs(Double($0.step) - scale.position) < 0.5 }?.step : nil
+        return HStack(spacing: 0) {
+            ForEach(scale.presets, id: \.step) { preset in
+                Button { scale.set?(preset.step) } label: {
+                    Text(preset.title)
+                        .font(.footnote.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(preset.step == now && held ? NoticeColors.lock : .white)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                        .shadow(color: .black.opacity(0.9), radius: 2)
+                        .padding(.horizontal, 2)
+                        .frame(maxWidth: .infinity, minHeight: 28)
+                        .background(Capsule().fill(preset.step == now ? Color.white.opacity(0.18) : .clear))
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(spokenName(current)) \(preset.title)")
+                .accessibilityAddTraits(preset.step == now ? .isSelected : [])
+            }
+        }
+        .disabled(scale.set == nil)
+        .opacity(scale.set == nil ? 0.35 : 1)
     }
 
     private func setExposure(_ ev: Float) {
         let before = vm.settings.exposureEv
-        vm.setExposure(ev)
+        // EV's scale stops at its ends.
+        vm.setExposure(min(max(ev, -ExposureProgram.rangeEv), ExposureProgram.rangeEv))
         if vm.settings.exposureEv != before { UISelectionFeedbackGenerator().selectionChanged() }
     }
 
@@ -341,62 +403,60 @@ private struct LockToggleButton: View {
 }
 
 /**
- * A ruler sliding under a fixed cursor: `position` (in ticks) is at the centre, a number stands under every `major`th
- * tick. Horizontal grows to the right, vertical upwards. With `onMove` a drag slides the ruler (a double tap resets);
- * without it the scale only shows.
+ * The dial: a pointer that stands at the middle (yellow while the value is held, else white) and ticks (a number under
+ * every `major`th) that move under it with the finger, fading to nothing towards both ends. With `onMove` a drag turns
+ * it (a double tap resets); without it the dial only shows.
  */
-private struct TickScale: View {
+private struct DialScale: View {
     let position: Double
-    let ticks: ClosedRange<Int>
+    let steps: ClosedRange<Int>
     let major: Int
-    let vertical: Bool
-    let manual: Bool
+    let held: Bool
     let label: (Int) -> String
     var onMove: ((Int) -> Void)?
     var onReset: (() -> Void)?
-    /** The position when the drag began. */
+    /** The position when the drag began, and where the finger has turned the dial to, between two ticks too. */
     @State private var dragFrom: Double?
+    @State private var dragTo: Double?
     /** Resets itself when a drag ends or is cancelled (a system gesture), which `onEnded` doesn't hear of. */
     @GestureState private var dragging = false
 
+    private static let height: CGFloat = 56
     private static let spacing: CGFloat = 16
+    /** The ticks' middle line, from the top. */
+    private static let line: CGFloat = 16
 
     var body: some View {
-        Canvas { context, size in
-            let length = vertical ? size.height : size.width
-            let centre = length / 2
-            let at = min(max(position, Double(ticks.lowerBound)), Double(ticks.upperBound))
-            /** The ticks' line: across the scale, leaving room for the numbers. */
-            let line: CGFloat = vertical ? size.width - 10 : 16
-            func segment(_ along: CGFloat, _ half: CGFloat, _ color: Color, _ width: CGFloat) {
-                var path = Path()
-                if vertical {
-                    path.move(to: CGPoint(x: line - half, y: along))
-                    path.addLine(to: CGPoint(x: line + half, y: along))
-                } else {
-                    path.move(to: CGPoint(x: along, y: line - half))
-                    path.addLine(to: CGPoint(x: along, y: line + half))
-                }
-                context.stroke(path, with: .color(color), lineWidth: width)
-            }
-            for i in ticks {
-                let offset = CGFloat(Double(i) - at) * Self.spacing
-                let along = vertical ? centre - offset : centre + offset
-                guard along >= -24 && along <= length + 24 else { continue }
-                // Fades towards the ends.
-                let distance = min(abs(offset) / max(centre, 1), 1)
-                let opacity = 1 - 0.8 * Double(distance * distance)
-                let isMajor = i % major == 0
-                segment(along, isMajor ? 9 : 5, .white.opacity((isMajor ? 0.9 : 0.45) * opacity), 1)
-                if isMajor {
-                    let text = Text(label(i)).font(.caption2.monospacedDigit())
-                        .foregroundStyle(Color.white.opacity(0.65 * opacity))
-                    context.draw(text, at: vertical ? CGPoint(x: line - 11, y: along) : CGPoint(x: along, y: line + 22),
-                                 anchor: vertical ? .trailing : .center)
+        ZStack(alignment: .top) {
+            Canvas { context, size in
+                let at = dragTo ?? DialMath.clamp(position, to: steps)
+                let middle = size.width / 2
+                guard let shown = DialMath.visible(position: at, spacing: Self.spacing, reach: middle + 24,
+                                                   range: steps) else { return }
+                for i in shown {
+                    let x = middle + CGFloat(DialMath.offset(of: i, position: at, spacing: Self.spacing))
+                    let isMajor = i % major == 0
+                    let length: CGFloat = isMajor ? 18 : 10
+                    let tick = CGRect(x: x - 0.75, y: Self.line - length / 2, width: 1.5, height: length)
+                    context.fill(Path(tick), with: .color(.white.opacity(isMajor ? 0.9 : 0.55)))
+                    if isMajor {
+                        context.draw(Text(label(i)).font(.caption2.monospacedDigit()).foregroundColor(.white),
+                                     at: CGPoint(x: x, y: Self.line + 24))
+                    }
                 }
             }
-            segment(centre, 13, manual ? NoticeColors.lock : .white, 2)
+            // Over the whole width: full only at the middle.
+            .mask(LinearGradient(colors: [.clear, .black, .clear], startPoint: .leading, endPoint: .trailing))
+            .shadow(color: .black.opacity(0.9), radius: 1)
+            .shadow(color: .black.opacity(0.6), radius: 3)
+            Rectangle().fill(held ? NoticeColors.lock : .white)
+                .frame(width: 2.5, height: 28)
+                .padding(.top, Self.line - 14)
+                .shadow(color: .black.opacity(0.6), radius: 2)
+                .allowsHitTesting(false)
         }
+        .frame(maxWidth: .infinity)
+        .frame(height: Self.height)
         .contentShape(Rectangle())
         .onTapGesture(count: 2) { onReset?() }
         .gesture(
@@ -404,15 +464,18 @@ private struct TickScale: View {
                 .updating($dragging) { _, state, _ in state = true }
                 .onChanged { drag in
                     guard let onMove else { return }
-                    let start = dragFrom ?? min(max(position, Double(ticks.lowerBound)), Double(ticks.upperBound))
+                    let start = dragFrom ?? DialMath.clamp(position, to: steps)
                     if dragFrom == nil { dragFrom = start }
-                    // The ruler follows the finger, so the value under the cursor moves against it.
-                    let moved = vertical ? drag.translation.height : -drag.translation.width
-                    let to = (start + Double(moved / Self.spacing)).rounded()
-                    onMove(min(max(Int(to), ticks.lowerBound), ticks.upperBound))
+                    let to = DialMath.position(from: start, travel: -drag.translation.width, spacing: Self.spacing,
+                                               range: steps)
+                    dragTo = to
+                    onMove(DialMath.snap(to, range: steps))
                 }
-                .onEnded { _ in dragFrom = nil }
         )
-        .onChange(of: dragging) { _, on in if !on { dragFrom = nil } }
+        .onChange(of: dragging) { _, on in
+            guard !on else { return }
+            dragFrom = nil
+            dragTo = nil
+        }
     }
 }

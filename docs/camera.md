@@ -288,13 +288,18 @@ picture, Film and B&W buttons beside the Look menu, a Frames and a help button i
 - **Stock tray:** the Film and B&W buttons, the family filters and Done, the stocks, and under them **Warmth** (with a
   reset arrow) or, in B&W, the **Filter**. It closes while a video records.
 - **Manual controls:** **ISO**, **SHUTTER**, **WB** and **EV** over the bottom of the picture, above them the lens
-  buttons; the button closes them again. Tap a value to put its scale under them. Gray with a small **A** is automatic,
-  yellow is set by hand or locked. **EV** is the Exposure described above: drag the scale (−3 to +3 in thirds), double
-  tap it or tap **AUTO** for 0. The **lock** button beside
-  AUTO holds the exposure where it is (**AE LOCK**, yellow while on; tap again to release it); it is off while ISO and
-  shutter are set by hand. Drag the **ISO** or **SHUTTER** scale (thirds of
-  a stop) to expose by hand: see below. **WB** shows the white balance in kelvin: drag its scale to set it
-  (2000 to 10000 K in steps of 100), **LOCK** holds it where it is, and **LOCK** again, **AUTO** or a double tap releases it. A set or locked
+  buttons; the button closes them again. Tap a value (there or in the info readout) to work on it: it turns white.
+  Gray with a small **A** is automatic, yellow is set by hand or locked. Under the values stand a row of usual values
+  with the lock and **AUTO** at its right, and under that the **dial**.
+- **Dial:** a full-width row of ticks under a pointer that stays at the middle (yellow while the value is held, white
+  while automatic). Drag it: the ticks follow the finger, with a click for every step, and fade away towards both ends.
+  A double tap gives the value back to the camera. Usual values, a tap jumps to one: ISO 100-3200, shutter
+  1/1000-1/30, white balance 3200-6500 K, EV −2 to +2 (only those the lens reaches; the one that holds is on a plate).
+  **EV** is the Exposure described above (−3 to +3 in thirds). The **lock** button beside **AUTO** holds the exposure
+  where it is (**AE LOCK**, yellow while on; tap again to release it); it is off while ISO and shutter are set by hand.
+  The **ISO** and **SHUTTER** dials (thirds of a stop) expose by hand: see below. **WB** shows the white balance in
+  kelvin: its dial sets it (2000 to 10000 K in steps of 100), **LOCK** holds it where it is, and **LOCK** again,
+  **AUTO** or a double tap releases it. A set or locked
   white balance shows as a yellow kelvin in the info readout and ends with a lens switch, a photo/video switch or leaving the app.
   The kelvin is RawBoy's, as in Pro; the tint stays as the automatic white balance had it. With a white set by hand the
   viewfinder keeps the colour cast it gives (the locked gains over the automatic white balance's) instead of pulling it
@@ -305,7 +310,7 @@ picture, Film and B&W buttons beside the Look menu, a Frames and a help button i
   meters from then on: the develop keeps the exposure it had at that moment, so a picture made darker or brighter by hand
   stays so, in the viewfinder and in the photo (no backlight shadow lift and no scene recognition either, as with AE
   LOCK), and the shot doesn't calibrate the viewfinder. The viewfinder changes only as the camera applies the new ISO
-  or time, a few frames after the scale moves, and never goes past the photo's brightness. On the iPhone the live
+  or time, a few frames after the dial moves, and never goes past the photo's brightness. On the iPhone the live
   analysis reads the ISO and time of the very frame it analyses (as the camera reported them when that frame arrived),
   not the camera's newest values, by hand and under AE alike. **AUTO** shows as a filled
   light pill while the selected value is automatic and as plain gray text otherwise. **AUTO**, a double tap or the info readout's **✕** releases both, and so do a lens switch, video mode, turning
@@ -319,7 +324,8 @@ picture, Film and B&W buttons beside the Look menu, a Frames and a help button i
   speeds slow the viewfinder down.
 - **Held sideways:** Flash, RAW and Settings in a column at the left; at the right the shutter in the middle of the edge
   (selfie switch above it, last photo below), and beside it the film button (the stock name shows for 2 seconds above the lens buttons after a change or a turn of the phone), the manual controls
-  button, and between them the manual panel with the values in a column and an upright scale.
+  button, and between them the manual panel's values in a column. Its row of usual values and its dial lie along the
+  bottom of the picture.
 
 ## Black and white
 
@@ -577,8 +583,11 @@ being recorded isn't the chosen one.
 
 **Swipes** (iOS). A drag on the picture takes its direction after the first 16 points, as you see the screen, however
 the phone is held. **Up or down** is Exposure: brighter or darker in thirds of a stop (−3 to +3). A ruler down the right
-edge (the whole range, from under the histogram; a yellow mark follows the finger) shows it while the finger is down and
-a second longer, with a light tap under the finger at each step and a stronger one at 0; off zero the readout starts with a yellow **+0.7 EV** (in video, a yellow **EV +0.7 ✕** chip). With
+edge (from under the histogram) shows it while the finger is down and a second longer: a yellow mark with the value
+stays at its middle and the ticks move with the finger (so higher values wait below), fading away towards the top and
+the bottom, with a light tap under the finger at each step and a stronger one at 0. Off zero the readout starts with a
+yellow **+0.7 EV** (in video, a yellow **EV +0.7 ✕** chip). Sideways over an open dial the ruler stands beside the
+readout. With
 ISO and shutter set by hand the same drag changes the **shutter** instead (up is longer) and ISO stays. **Sideways**
 steps the film: in portrait the name under the picture slides the way the finger went (a pick in the tray: the way it
 lies in the list) and its family and note show under it for a moment (with Reduce Motion the names fade); sideways the

@@ -1140,6 +1140,8 @@ let ukrainian: [String: String] = [
         "EV, ISO, витримка, баланс білого",
     "Tap the values at the top, or the sliders button by the shutter, to set them yourself.":
         "Торкніться значень угорі або кнопки з повзунками біля затвора, щоб задати їх самому.",
+    "Drag the dial, or tap one of the values under it.":
+        "Крутіть шкалу або торкніться одного зі значень під нею.",
     "EV makes the photo brighter (+) or darker (−).":
         "EV робить фото світлішим (+) або темнішим (−).",
     "You set the yellow values. The camera picks the gray ones marked A.":

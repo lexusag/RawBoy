@@ -235,6 +235,7 @@ targets:
       - path: Camera/capture/InfoReadout.swift
       - path: Camera/capture/ManualWhite.swift
       - path: Camera/capture/ManualExposure.swift
+      - path: Camera/capture/DialMath.swift
       # Camera's per-frame metadata by presentation time (pure).
       - path: Camera/capture/FrameHistory.swift
       # Camera's self-tuned noise scale for untested iPhones (pure, on the engine's AutoTone).
@@ -438,6 +439,7 @@ targets:
       - path: Camera/capture/InfoReadout.swift
       - path: Camera/capture/ManualWhite.swift
       - path: Camera/capture/ManualExposure.swift
+      - path: Camera/capture/DialMath.swift
       # Camera's per-frame metadata by presentation time (pure).
       - path: Camera/capture/FrameHistory.swift
       # Camera's self-tuned noise scale for untested iPhones (pure, on the engine's AutoTone).
