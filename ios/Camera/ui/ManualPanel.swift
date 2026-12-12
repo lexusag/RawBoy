@@ -1,0 +1,298 @@
+import RawBoyEngine
+import SwiftUI
+
+/** The values of the manual panel, in the order they stand in it. */
+enum ManualControl: CaseIterable { case iso, shutter, wb, ev }
+
+/**
+ * The manual panel (the adjust button): ISO, shutter speed, white balance and exposure compensation, and under them one
+ * tick scale for the selected value with AUTO. `vertical` is the landscape column: the values one under another and the
+ * scale standing beside them. A value in yellow is held by hand or locked; a gray one with a small "A" is automatic.
+ *
+ * Only EV is dragged. ISO and shutter speed are readouts of the camera's auto exposure, and white balance is automatic
+ * or locked (LOCK): their scales move by themselves.
+ */
+struct ManualPanel: View {
+    @ObservedObject var vm: CameraViewModel
+    @Binding var selected: ManualControl
+    var vertical = false
+
+    var body: some View {
+        // The camera's exposure and white balance aren't published: the panel looks at them a few times a second, as
+        // the focus ring does, and nothing else redraws with it.
+        TimelineView(.periodic(from: .now, by: 0.25)) { _ in
+            content(vm.manualReadout())
+        }
+    }
+
+    @ViewBuilder private func content(_ readout: CameraViewModel.ManualReadout) -> some View {
+        if vertical {
+            HStack(spacing: 4) {
+                VStack(spacing: 0) {
+                    ForEach(ManualControl.allCases, id: \.self) { value($0, readout) }
+                }
+                .frame(width: 80)
+                VStack(spacing: 0) {
+                    scale(readout)
+                    actions
+                }
+                .frame(width: 64)
+            }
+        } else {
+            VStack(spacing: 0) {
+                HStack(spacing: 0) {
+                    ForEach(ManualControl.allCases, id: \.self) { value($0, readout) }
+                }
+                HStack(spacing: 4) {
+                    scale(readout)
+                    actions
+                }
+                .frame(height: 56)
+            }
+            .padding(.horizontal, 16)
+        }
+    }
+
+    // MARK: - Values
+
+    private func name(_ control: ManualControl) -> String {
+        switch control {
+        case .iso: return "ISO"
+        case .shutter: return tr("SHUTTER")
+        case .wb: return tr("WB")
+        case .ev: return "EV"
+        }
+    }
+
+    private func spokenName(_ control: ManualControl) -> String {
+        switch control {
+        case .iso: return "ISO"
+        case .shutter: return tr("Shutter speed")
+        case .wb: return tr("White balance")
+        case .ev: return tr("Exposure")
+        }
+    }
+
+    private func text(_ control: ManualControl, _ readout: CameraViewModel.ManualReadout) -> String {
+        switch control {
+        case .iso: return readout.exposure.map { "\($0.iso)" } ?? "—"
+        case .shutter: return readout.exposure.map { CameraScreen.formatShutter($0.exposureNs) } ?? "—"
+        case .wb: return readout.kelvin.map { "\(Int(($0 / 50).rounded()) * 50)K" } ?? "—"
+        case .ev: return CameraScreen.formatExposure(vm.settings.exposureEv)
+        }
+    }
+
+    /** Held by hand or locked, against automatic. */
+    private func isManual(_ control: ManualControl) -> Bool {
+        switch control {
+        case .iso, .shutter: return vm.aeLock.isOn || vm.settings.exposureEv != 0
+        case .wb: return vm.whiteBalanceLocked
+        case .ev: return vm.settings.exposureEv != 0
+        }
+    }
+
+    private func state(_ control: ManualControl) -> String {
+        if !isManual(control) { return tr("Auto") }
+        return control == .ev ? tr("Set by hand") : tr("Locked")
+    }
+
+    private func value(_ control: ManualControl, _ readout: CameraViewModel.ManualReadout) -> some View {
+        let manual = isManual(control)
+        let isSelected = control == selected
+        let text = text(control, readout)
+        return Button {
+            guard selected != control else { return }
+            UISelectionFeedbackGenerator().selectionChanged()
+            selected = control
+        } label: {
+            VStack(spacing: 2) {
+                Text(name(control))
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(isSelected ? Color.white : .white.opacity(0.6))
+                HStack(alignment: .top, spacing: 1) {
+                    Text(text).font(.body.weight(isSelected ? .semibold : .regular).monospacedDigit())
+                    if !manual { Text(verbatim: "A").font(.system(size: 9, weight: .semibold)) }
+                }
+                .foregroundStyle(manual ? NoticeColors.lock : (isSelected ? Color.white : Color(white: 0.65)))
+            }
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
+            .frame(maxWidth: .infinity, minHeight: 48)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(spokenName(control))
+        .accessibilityValue("\(text), \(state(control))")
+        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+    }
+
+    // MARK: - Scale
+
+    /** Full-stop shutter speeds as cameras name them; index 0 is 1 s. */
+    private static let shutterStops = ["1/8000", "1/4000", "1/2000", "1/1000", "1/500", "1/250", "1/125", "1/60",
+                                       "1/30", "1/15", "1/8", "1/4", "1/2", "1\"", "2\""]
+
+    @ViewBuilder private func scale(_ readout: CameraViewModel.ManualReadout) -> some View {
+        let manual = isManual(selected)
+        let spoken = "\(text(selected, readout)), \(state(selected))"
+        switch selected {
+        case .iso:
+            // Thirds of a stop from ISO 100.
+            TickScale(position: readout.exposure.map { 3 * log2(Double(max($0.iso, 1)) / 100) } ?? 0,
+                      ticks: -9...24, major: 3, vertical: vertical, manual: manual,
+                      label: { "\(Int((100 * pow(2, Double($0) / 3)).rounded()))" })
+                .accessibilityElement()
+                .accessibilityLabel(spokenName(selected))
+                .accessibilityValue(spoken)
+        case .shutter:
+            TickScale(position: readout.exposure.map { 3 * log2(max(Double($0.exposureNs), 1) / 1e9) } ?? -18,
+                      ticks: -39...3, major: 3, vertical: vertical, manual: manual,
+                      label: { Self.shutterStops[min(max($0 / 3 + 13, 0), Self.shutterStops.count - 1)] })
+                .accessibilityElement()
+                .accessibilityLabel(spokenName(selected))
+                .accessibilityValue(spoken)
+        case .wb:
+            // 200 K a tick, a number every 1000 K.
+            TickScale(position: Double(readout.kelvin ?? 5000) / 200, ticks: 10...60, major: 5, vertical: vertical,
+                      manual: manual, label: { "\($0 * 200)" })
+                .accessibilityElement()
+                .accessibilityLabel(spokenName(selected))
+                .accessibilityValue(spoken)
+        case .ev:
+            let thirds = Int(ExposureProgram.stepsPerEv)
+            let range = Int(ExposureProgram.rangeEv) * thirds
+            TickScale(position: Double(vm.settings.exposureEv) * Double(thirds),
+                      ticks: -range...range, major: thirds, vertical: vertical, manual: manual,
+                      label: { $0 == 0 ? "0" : ($0 > 0 ? "+\($0 / thirds)" : "−\(-$0 / thirds)") },
+                      onMove: { setExposure(Float($0) / Float(thirds)) },
+                      onReset: { setExposure(0) })
+                .accessibilityElement()
+                .accessibilityLabel(spokenName(selected))
+                .accessibilityValue(CameraScreen.formatExposure(vm.settings.exposureEv) + " EV")
+                .accessibilityAdjustableAction { direction in
+                    let third = 1 / ExposureProgram.stepsPerEv
+                    let ev = vm.settings.exposureEv
+                    setExposure(direction == .increment ? ev + third : ev - third)
+                }
+                .accessibilityAction(named: tr("Reset")) { setExposure(0) }
+        }
+    }
+
+    private func setExposure(_ ev: Float) {
+        let before = vm.settings.exposureEv
+        vm.setExposure(ev)
+        if vm.settings.exposureEv != before { UISelectionFeedbackGenerator().selectionChanged() }
+    }
+
+    // MARK: - LOCK and AUTO
+
+    @ViewBuilder private var actions: some View {
+        if selected == .wb {
+            action("LOCK", on: vm.whiteBalanceLocked, color: NoticeColors.lock,
+                   label: tr("Lock white balance")) { vm.setWhiteBalanceLock(true) }
+        }
+        action("AUTO", on: !isManual(selected), color: .white, label: tr("Automatic %s", spokenName(selected))) {
+            switch selected {
+            case .iso, .shutter:
+                vm.setExposure(0)
+                vm.releaseExposure()
+            case .wb: vm.setWhiteBalanceLock(false)
+            case .ev: vm.setExposure(0)
+            }
+        }
+    }
+
+    /** A plain text button: `on` = that is what holds now. */
+    private func action(_ title: String, on: Bool, color: Color, label: String,
+                        perform: @escaping () -> Void) -> some View {
+        Button {
+            UISelectionFeedbackGenerator().selectionChanged()
+            perform()
+        } label: {
+            Text(tr(title))
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(on ? color : .white.opacity(0.55))
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+                .frame(minWidth: 48, minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+        .accessibilityAddTraits(on ? .isSelected : [])
+    }
+}
+
+/**
+ * A ruler sliding under a fixed cursor: `position` (in ticks) is at the centre, a number stands under every `major`th
+ * tick. Horizontal grows to the right, vertical upwards. With `onMove` a drag slides the ruler (a double tap resets);
+ * without it the scale only shows.
+ */
+private struct TickScale: View {
+    let position: Double
+    let ticks: ClosedRange<Int>
+    let major: Int
+    let vertical: Bool
+    let manual: Bool
+    let label: (Int) -> String
+    var onMove: ((Int) -> Void)?
+    var onReset: (() -> Void)?
+    /** The position when the drag began. */
+    @State private var dragFrom: Double?
+
+    private static let spacing: CGFloat = 16
+
+    var body: some View {
+        Canvas { context, size in
+            let length = vertical ? size.height : size.width
+            let centre = length / 2
+            let at = min(max(position, Double(ticks.lowerBound)), Double(ticks.upperBound))
+            /** The ticks' line: across the scale, leaving room for the numbers. */
+            let line: CGFloat = vertical ? size.width - 14 : 16
+            func segment(_ along: CGFloat, _ half: CGFloat, _ color: Color, _ width: CGFloat) {
+                var path = Path()
+                if vertical {
+                    path.move(to: CGPoint(x: line - half, y: along))
+                    path.addLine(to: CGPoint(x: line + half, y: along))
+                } else {
+                    path.move(to: CGPoint(x: along, y: line - half))
+                    path.addLine(to: CGPoint(x: along, y: line + half))
+                }
+                context.stroke(path, with: .color(color), lineWidth: width)
+            }
+            for i in ticks {
+                let offset = CGFloat(Double(i) - at) * Self.spacing
+                let along = vertical ? centre - offset : centre + offset
+                guard along >= -24 && along <= length + 24 else { continue }
+                // Fades towards the ends.
+                let distance = min(abs(offset) / max(centre, 1), 1)
+                let opacity = 1 - 0.8 * Double(distance * distance)
+                let isMajor = i % major == 0
+                segment(along, isMajor ? 9 : 5, .white.opacity((isMajor ? 0.9 : 0.45) * opacity), 1)
+                if isMajor {
+                    let text = Text(label(i)).font(.caption2.monospacedDigit())
+                        .foregroundStyle(Color.white.opacity(0.65 * opacity))
+                    context.draw(text, at: vertical ? CGPoint(x: line - 14, y: along) : CGPoint(x: along, y: line + 22),
+                                 anchor: vertical ? .trailing : .center)
+                }
+            }
+            segment(centre, 13, manual ? NoticeColors.lock : .white, 2)
+        }
+        .contentShape(Rectangle())
+        .onTapGesture(count: 2) { onReset?() }
+        .gesture(
+            DragGesture(minimumDistance: 4)
+                .onChanged { drag in
+                    guard let onMove else { return }
+                    let start = dragFrom ?? position
+                    if dragFrom == nil { dragFrom = start }
+                    // The ruler follows the finger, so the value under the cursor moves against it.
+                    let moved = vertical ? drag.translation.height : -drag.translation.width
+                    let to = (start + Double(moved / Self.spacing)).rounded()
+                    onMove(min(max(Int(to), ticks.lowerBound), ticks.upperBound))
+                }
+                .onEnded { _ in dragFrom = nil }
+        )
+    }
+}

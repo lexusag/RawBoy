@@ -26,7 +26,8 @@ public struct HelpSection: Hashable, Sendable {
  * The top bars' "?" button (Android's HelpButton): a sheet with the app's basics and gestures, as RawBoy Web's
  * Ctrl+/ sheet. With `licences` the sheet ends with the open-source licences (Pro and Auto keep them here; Camera
  * has them in Settings). Pass `isPresented` to know when the sheet is open (Camera's hardware shutter pauses), and
- * `hitSize` to give the glyph a square hit area of that side (Camera's 44 pt); nil keeps the glyph alone.
+ * `hitSize` to give the glyph a square hit area of that side (Camera's 44 pt); nil keeps the glyph alone. With
+ * `rowTitle` the button is a list row with that title (Camera's Settings).
  */
 public struct HelpButton: View {
     private let title: String
@@ -34,22 +35,26 @@ public struct HelpButton: View {
     private let licences: Bool
     private let external: Binding<Bool>?
     private let hitSize: CGFloat?
+    private let rowTitle: String?
     @State private var shown = false
 
     public init(_ title: String, sections: [HelpSection], licences: Bool = false, isPresented: Binding<Bool>? = nil,
-                hitSize: CGFloat? = nil) {
+                hitSize: CGFloat? = nil, rowTitle: String? = nil) {
         self.title = title
         self.sections = sections
         self.licences = licences
         self.external = isPresented
         self.hitSize = hitSize
+        self.rowTitle = rowTitle
     }
 
     private var presented: Binding<Bool> { external ?? $shown }
 
     public var body: some View {
         Button { presented.wrappedValue = true } label: {
-            if let hitSize {
+            if let rowTitle {
+                Label(rowTitle, systemImage: "questionmark.circle")
+            } else if let hitSize {
                 Image(systemName: "questionmark.circle")
                     .frame(width: hitSize, height: hitSize)
                     .contentShape(Rectangle())
@@ -57,7 +62,7 @@ public struct HelpButton: View {
                 Image(systemName: "questionmark.circle")
             }
         }
-            .accessibilityLabel("Help")
+            .accessibilityLabel(rowTitle ?? "Help")
             .sheet(isPresented: presented) { HelpView(title: title, sections: sections, licences: licences) }
     }
 }

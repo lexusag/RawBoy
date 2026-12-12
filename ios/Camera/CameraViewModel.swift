@@ -1482,6 +1482,20 @@ final class CameraViewModel: ObservableObject {
         let e = controller.stillExposure(ev: flash ? 0 : settings.exposureEv)
         if e != stillExposure { stillExposure = e }
     }
+    /** What the manual panel reads: the next photo's shutter speed and ISO (video: auto exposure's) and the white. */
+    struct ManualReadout {
+        let exposure: ExposureProgram.Exposure?
+        /** The camera's white balance as a colour temperature (K); nil before the first frame. */
+        let kelvin: Double?
+    }
+
+    /** Read a few times a second while the panel is open (nothing here is published). */
+    func manualReadout() -> ManualReadout {
+        let flash = info?.hasFlash == true && settings.flash != .off
+        let kelvin = controller.frames.whiteXY.map { WhiteBalance.tempTintFromXY($0[0], $0[1])[0] }
+        return ManualReadout(exposure: controller.stillExposure(ev: videoMode || flash ? 0 : settings.exposureEv),
+                             kelvin: kelvin)
+    }
     func setWarmth(_ v: Float) { change { $0.warmth = v } }
     func setJpegQuality(_ q: Int) { change { $0.jpegQuality = min(max(q, CameraSettings.minQuality), 100) } }
     func setSaveHeic(_ on: Bool) { change { $0.saveHeic = on } }

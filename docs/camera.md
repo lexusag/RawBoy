@@ -1,5 +1,7 @@
 # RawBoy Camera
 
+The places of the controls below are Android's; the iPhone's screen is described under [Screen layout (iOS)](#screen-layout-ios).
+
 A camera for the back lenses (made for the Pixel 9 Pro and measured on the OnePlus 11; any phone whose camera offers RAW works, see Phones below). The
 viewfinder shows the photo developed live: RawBoy Auto's automatic develop plus the **look** or **film stock** chosen from the
 stock picker under the viewfinder, which opens a non-blocking **stock tray** along the bottom edge of the frame with family filters — **Colour negative**, **Cinema print**, **Slide** in Film mode; **Colour** / **Experimental** in LUT mode — and a short character note per stock so the frame stays visible while previewing. **Swipe left or right across the viewfinder** to step through the active mode's stocks or looks without opening the tray; a brief HUD pill shows the family, name and note, and the immediate neighbour stocks are preloaded in the background so switching stays responsive (swiping is disabled while recording video and in Easy/Street modes). **Exposure** and **Warmth** sit below (one thin row each; **Strength** is in Settings › Look strength, so the viewfinder keeps the room). **Exposure** works like exposure compensation on a camera in P mode: −3 to +3 EV in thirds of a stop. The camera's auto exposure always meters the scene at 0, and the viewfinder shows the slider's change at once (it is added in the develop, so there is no lag and no overshoot while the camera's AE settles). A photo at a setting other than 0 is exposed by hand from that metered exposure along a program line: brighter means a longer exposure up to 1/30 s, then a higher ISO up to the sensor's highest, then a longer exposure up to the phone's still limit (1/15 s on the Pixel 9 Pro); darker means the lowest ISO first, then a faster shutter. Under flickering light (the metered time a whole number of mains half-periods) a lengthened time stays a whole number of them and the ISO makes up the rest. What the sensor can't give (the dark at the highest ISO and longest time, or bright sun at the lowest ISO and fastest shutter) is made up in the develop, so the picture always matches the slider; a brighter photo has cleaner shadows and may clip highlights in the raw, which AgX rolls off. Bursts are exposed the same way, every frame alike; frames from the zero-shutter-lag ring buffer, flash shots, long exposures, Street mode and video keep the metered exposure and get the Exposure in the develop only. **Settings › Shutter speed and ISO** (off by default) shows what the photo will be shot at in a corner of the viewfinder (always on in Street mode). Brightness settings from before become the nearest Exposure third. The iPhone works the same way (stills set the camera's custom exposure for the shot; flash photos keep the iPhone's flash exposure). **Tap** to lock focus and exposure at that point: a ring
@@ -14,7 +16,7 @@ point precisely: a 3× loupe shows what's under it, clear of your finger, and it
 reads **TRACKING ✕**, and focus keeps adjusting on it (continuous autofocus on the moving square, metering moving
 with it); a subject covered for a moment is held, and once it has been out of sight for about half a second the lock
 ends by itself and the camera goes back to autofocus ("Subject lost"). A spot with too little detail to follow (a
-plain wall) stays a plain lock. On Android, tap **AE/WB LOCK** (bottom right) to lock the current exposure and white balance in both photo and video modes, independently of focus lock (**AE/WB LOCK ✕** or switching lenses releases it). iOS has no button on the picture: the exposure locks with the Exposure slider, a press and hold or the lock button next to Exposure (**AE LOCK**, below), and the white balance with the lock button next to Warmth (a yellow **WB LOCK ✕** pill at the top shows it; a tap on either, or switching lenses, releases it). Press and hold to see the photo without the look (on iOS: hold the eye button, top left). The
+plain wall) stays a plain lock. On Android, tap **AE/WB LOCK** (bottom right) to lock the current exposure and white balance in both photo and video modes, independently of focus lock (**AE/WB LOCK ✕** or switching lenses releases it). iOS has no button on the picture: the exposure locks with EV in the manual controls or a press and hold (**AE LOCK**, below), and the white balance with **LOCK** under **WB** there (a yellow **WB LOCK ✕** pill at the top shows it; a tap on the pill, or switching lenses, releases it). Press and hold to see the photo without the look (on iOS: hold the eye button, top left). The
 **volume buttons** take a photo too; the viewfinder blinks and the phone ticks on each shot.
 **Power button double press** (Android): RawBoy Camera can be the phone's default camera, so pressing the power
 button twice opens it, also on a locked phone. Turn on *Settings → System → Gestures → Quickly open camera*. Android
@@ -29,7 +31,7 @@ Edit in RawBoy or Open in Photos), and the camera closes when the screen turns o
 it was unlocked since, so the next double press on a locked phone always starts a fresh camera; any shot just taken
 still finishes saving in the background). Unlocked
 while it is open, it carries on as the ordinary camera.
-**Held sideways** the controls move to the right edge, under your right thumb: the shutter in the middle of the
+**Held sideways** (Android; iOS: [Screen layout](#screen-layout-ios)) the controls move to the right edge, under your right thumb: the shutter in the middle of the
 edge (the selfie switch above it, the last photo below), one tall slider beside it, and round **E** and **W**
 buttons (Exposure, Warmth) to pick what the slider changes, with the lens buttons in a column beside them
 (the longest lens at the top); each shows its value, Exposure is picked
@@ -274,6 +276,27 @@ correctly); **Settings › Mirror selfies** (Android, off by default) saves them
   constant-quality mode (`HeicSupport`, logged as `HEIC encoder:`); no HDR gain map in HEIC. The DNG's embedded preview
   stays JPEG.
 
+## Screen layout (iOS)
+
+*iOS (2026-12-12).* Android still has the screen described above and below (Exposure and Warmth sliders under the
+picture, Film and B&W buttons beside the Look menu, a Frames and a help button in the top bar).
+
+- **Top bar:** Flash at the left, RAW and Settings at the right, and the status, saving and recording messages between
+  them. Help is the first row of Settings; Frames are switched in Settings only.
+- **Under the picture:** the stock name (tap it for the stock tray); a film button (also the tray), the shutter and the
+  **manual controls** button; then the last photo, **PHOTO / VIDEO** (the chosen one on a capsule) and the selfie switch.
+- **Stock tray:** the Film and B&W buttons, the family filters and Done, the stocks, and under them **Warmth** (with a
+  reset arrow) or, in B&W, the **Filter**. It closes while a video records.
+- **Manual controls:** **ISO**, **SHUTTER**, **WB** and **EV** over the bottom of the picture, above them the lens
+  buttons; the button closes them again. Tap a value to put its scale under them. Gray with a small **A** is automatic,
+  yellow is set by hand or locked. **EV** is the Exposure described above: drag the scale (−3 to +3 in thirds), double
+  tap it or tap **AUTO** for 0. **ISO** and **SHUTTER** show what the camera meters and can't be set; **AUTO** beside
+  them sets EV to 0 and releases AE LOCK. **WB** shows the white balance in kelvin, with **LOCK** and **AUTO**; a
+  kelvin value can't be picked.
+- **Held sideways:** Flash, RAW and Settings in a column at the left; at the right the shutter in the middle of the edge
+  (selfie switch above it, last photo below), and beside it the film button with the stock name, the manual controls
+  button, and between them the manual panel with the values in a column and an upright scale.
+
 ## Black and white
 
 The **B&W** button (left of the Look menu, next to the film strip) switches RawBoy Camera to black and white, and back. In B&W the **Look** menu
@@ -332,9 +355,9 @@ Video is always available: the **PHOTO / VIDEO** pill under the viewfinder, abov
 - **Sustained long-take stability & thermal/storage ladder (`ThermalLadder`)**: during active recording, 512 px RGBA32F PBO readbacks, live analysis, and histogram rendering are paused; duplicate `SurfaceTexture` ticks skip full re-shading; `VideoSink` submits to the encoder surface before the screen swap; `VideoRecorder` reuses bounded `ByteBuffer` pools (`SamplePool`) and requests `KEY_OPERATING_RATE = fps`; `RecordingVitals` writes logs off the main thread and includes 5-second drop/stage telemetry (`VideoDropStats`). Every 5 s `ThermalLadder` checks thermal status/headroom, battery, and free storage: shedding preview refresh (`screenStride` 2/3) and dimming OLED brightness on `MODERATE`/`SEVERE`, showing an amber **Phone is hot** pill on `SEVERE`, and stopping/finalizing cleanly before `CRITICAL`, unplugged battery ≤ 5%, or free space < 500 MB (plus a pre-start check of 300 MB for 1080p / 1.5 GB for 4K).
 - **Video stabilization (`Settings › Video stabilization`)**: 3-way choice — **Standard** (default on Android 13+ lenses supporting `CONTROL_VIDEO_STABILIZATION_MODE_PREVIEW_STABILIZATION`, combining hardware EIS + OIS with zero double compression and working at 4K and on telephoto lenses), **Optical** (OIS only, no crop), or **Off** (tripod / gimbal). Photos are never stabilized.
 
-In both photo and video modes (outside Easy and Street modes on Android), **AE/WB LOCK** (bottom right of the viewfinder on Android; on iOS the exposure has AE LOCK and white balance the WB lock next to Warmth) holds the current exposure and white balance — both in the camera hardware (`CONTROL_AE_LOCK` + `CONTROL_AWB_LOCK` on Android; `.locked` exposure and white balance modes on iOS) and in the live/photo auto develop so recomposing does not re-meter it — and tapping the picture locks focus (**AF LOCK**); the two are independent. Switching lenses or pausing the camera releases the lock.
+In both photo and video modes (outside Easy and Street modes on Android), **AE/WB LOCK** (bottom right of the viewfinder on Android; on iOS the exposure has AE LOCK and white balance the LOCK under WB in the manual controls) holds the current exposure and white balance — both in the camera hardware (`CONTROL_AE_LOCK` + `CONTROL_AWB_LOCK` on Android; `.locked` exposure and white balance modes on iOS) and in the live/photo auto develop so recomposing does not re-meter it — and tapping the picture locks focus (**AF LOCK**); the two are independent. Switching lenses or pausing the camera releases the lock.
 
-*iOS:* **AE LOCK** locks only the exposure; white balance stays automatic. Moving **Exposure** off 0 turns it on, and so do a press and hold on the picture and the lock button next to Exposure (at the exposure as it is, without touching focus). A yellow **AE LOCK ✕** pill at the top centre of the viewfinder shows it (next to **AF LOCK ✕**, as in Apple's Camera); a tap on the pill or Exposure back at 0 releases it. After a lens or mode switch, or coming back to the app, a slider left off 0 meters the new scene for 1 to 4 seconds and locks again. In video the Exposure then only brightens or darkens the picture: the lock comes first, so the camera's own exposure stays where it was. Because press and hold now locks, the photo without the look is on the eye button (top left). Android still applies Exposure on top of running auto exposure.
+*iOS:* **AE LOCK** locks only the exposure; white balance stays automatic. Moving **Exposure** (EV) off 0 turns it on, and so does a press and hold on the picture (at the exposure as it is). A yellow **AE LOCK ✕** pill at the top centre of the viewfinder shows it (next to **AF LOCK ✕**, as in Apple's Camera); a tap on the pill or Exposure back at 0 releases it. After a lens or mode switch, or coming back to the app, a slider left off 0 meters the new scene for 1 to 4 seconds and locks again. In video the Exposure then only brightens or darkens the picture: the lock comes first, so the camera's own exposure stays where it was. Because press and hold now locks, the photo without the look is on the eye button (top left). Android still applies Exposure on top of running auto exposure.
 
 **Settings › Flat video for grading** records without the look: an Apple Log picture in Rec.2020 colours (no grain, bloom or grading; 18, 34 or 50 Mbit/s at 1080p; 45, 75 or 110 Mbit/s at 4K). On 10-bit HLG10 it records at 0 EV (`…-flat.mp4`); on 8-bit SDR it raises exposure by +1.0 EV (`…-flat+1.0ev.mp4`; undo with −1 EV when grading). It plays washed out; grade it later on the web video page (Apple Log input).
 

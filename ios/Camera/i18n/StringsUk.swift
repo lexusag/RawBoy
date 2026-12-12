@@ -42,8 +42,8 @@ let ukrainian: [String: String] = [
         "AE/WB ФІКС.  ✕",
     "AE/WB LOCK":
         "AE/WB ФІКС.",
-    "Locks the exposure where it is, without changing Exposure; white balance stays automatic. AE LOCK ✕ at the top of the viewfinder releases it.":
-        "Фіксує експозицію такою, як є, не змінюючи повзунок; баланс білого лишається автоматичним. AE ФІКС. ✕ угорі видошукача знімає фіксацію.",
+    "Locks the exposure where it is, without changing EV; white balance stays automatic. AE LOCK ✕ at the top of the viewfinder releases it.":
+        "Фіксує експозицію такою, як є, не змінюючи EV; баланс білого лишається автоматичним. AE ФІКС. ✕ угорі видошукача знімає фіксацію.",
     "Locks the exposure where it is, without changing Exposure; white balance stays automatic. AE LOCK ✕ (bottom right) releases it.":
         "Фіксує експозицію такою, як є, не змінюючи повзунок; баланс білого лишається автоматичним. AE ФІКС. ✕ (праворуч унизу) знімає фіксацію.",
     "Eye button (top left)":
@@ -58,12 +58,6 @@ let ukrainian: [String: String] = [
         "Зафіксувати баланс білого",
     "Unlock white balance":
         "Розблокувати баланс білого",
-    "Lock exposure":
-        "Зафіксувати експозицію",
-    "Lock buttons (next to Exposure and Warmth)":
-        "Кнопки фіксації (біля «Експозиція» і «Теплота»)",
-    "The lock next to Exposure holds the exposure where it is (AE LOCK, as a press and hold); the one next to Warmth holds the white balance (WB LOCK), in photo and video modes. Each is separate from the other locks. Tap it again or its pill at the top to release it; switching lenses releases the white balance too.":
-        "Замочок біля «Експозиція» утримує експозицію такою, як є (AE ФІКС., як довге натискання); біля «Теплота» утримує баланс білого (WB ФІКС.), у фото- і відеорежимі. Кожна фіксація окрема від інших. Торкніться кнопки ще раз або її плашки вгорі, щоб зняти фіксацію; зміна об'єктива теж знімає фіксацію балансу білого.",
     "Unlock exposure":
         "Розблокувати експозицію",
     "Still finishing the last video, wait a moment":
@@ -628,8 +622,6 @@ let ukrainian: [String: String] = [
         "Кнопка «Плівка»",
     "Look menu":
         "Меню стилів",
-    "Exposure, Warmth":
-        "Експозиція, теплота",
     "Exposure compensation, as on a camera in P mode: −3 to +3 EV in thirds of a stop. The camera still meters the scene, and the viewfinder shows the change at once; the photo is then shot brighter or darker (a longer exposure or a higher ISO for +, a lower ISO or a faster shutter for −), so a brighter photo has cleaner shadows and a darker one keeps more of the highlights. Warmth: warmer or cooler. Double-tap a slider to reset it. How much of the look the photo gets (Strength) is in Settings.":
         "Експокорекція, як у камери в режимі P: від −3 до +3 EV третинами ступеня. Камера й далі вимірює сцену, а видошукач одразу показує зміну; фото знімається світлішим або темнішим (довша витримка чи вище ISO для +, нижче ISO чи коротша витримка для −), тож світліше фото має чистіші тіні, а темніше зберігає більше світлих ділянок. Теплота: тепліше чи холодніше. Двічі торкніться повзунка, щоб скинути. Скільки стилю отримає фото (Сила), налаштовується в Налаштуваннях.",
     "Phone held sideways":
@@ -650,8 +642,6 @@ let ukrainian: [String: String] = [
         "RAW",
     "Save raw DNG only by default (lit), with a processed JPEG preview embedded inside the DNG (3000 px at quality 85 by default; 12 MP or Pure RAW in Settings). Enable Settings › Also save JPEG to save a standalone JPEG alongside the DNG. Struck through: JPEG only.":
         "Типово зберігає лише RAW DNG (світиться) із вбудованим обробленим JPEG-прев’ю всередині DNG (типово 3000 px, якість 85; у налаштуваннях можна обрати 12 Мп або Чистий RAW). Увімкніть Налаштування › Також зберігати JPEG, щоб зберігати окремий JPEG поруч із DNG. Закреслено: лише JPEG.",
-    "Enable or disable photo frames (restoring the last frame chosen in Settings, or Pentax 645 by default). Lit when a frame is active.":
-        "Вмикає або вимикає рамки фото (повертає останню рамку з налаштувань, типово Pentax 645). Світиться, коли рамка активна.",
     "Burst (stacked frames)":
         "Серія (складені кадри)",
     "Merge 8 frames into each shot without flash for less noise. Tap to cycle On, Auto (small A: merges in low light only; the default) and Off. Coloured when the next shot will merge, gray when it won't. Same as the Settings choice.":
@@ -902,18 +892,12 @@ let ukrainian: [String: String] = [
         "Чорно-біла кіноплівка, м’які півтони",
     "Soft cinema monochrome, open shadows":
         "М’яка чорно-біла кіноплівка, відкриті тіні",
-    "The film strip left of the stock picker. On (the default), the picker lists film stocks grouped by family (Colour negative, Cinema print, Slide), developed as the negative, its print and scan, with film grain and the red halation around bright lights; off, the looks on RawBoy's film LUTs. Each keeps its own pick. B&W uses only the black and white looks (with more contrast and grain while Film is on), and switching it off comes back to Film.":
-        "Плівка зліва від вибору плівки. Увімкнено (типово): вибір показує плівки за групами (Кольоровий негатив, Кіноплівка, Слайд), проявлені як негатив, відбиток і скан, із зерном і червоним ореолом; вимкнено: стилі на плівкових LUT RawBoy. Кожен режим пам’ятає свій вибір. Ч/Б показує лише чорно-білі стилі (з більшим контрастом і зерном при ввімкненій «Плівці»), а вимкнення Ч/Б повертає до «Плівки».",
     "Stock picker":
         "Вибір плівки",
-    "Tap the stock button under the picture to open a live stock tray along the bottom of the viewfinder with family filters and a short note per stock, leaving the frame visible while you preview.":
-        "Торкніться кнопки плівки під кадром, щоб відкрити панель плівок унизу видошукача з фільтрами груп і коротким описом кожної плівки — кадр залишається видимим під час перегляду.",
     "Swipe the viewfinder":
         "Жест по видошукачу",
     "Swipe left or right across the viewfinder to step through the active mode's stocks or looks without opening the tray; the loaded stock name and note appear briefly over the frame.":
         "Проведіть ліворуч або праворуч по видошукачу, щоб перемикати плівки чи стилі поточного режиму без відкриття панелі; назва й короткий опис ненадовго з’являться поверх кадру.",
-    "The B&W button left of the stock picker switches to black and white: the picker lists the black and white films, and Filter (Yellow, Orange, Red, Green) takes Warmth's place. Like a coloured filter on the lens, it lightens its own colour and darkens the others: Red gives dark skies and smooth skin, Green darker skin and lighter leaves. The DNG stays in colour.":
-        "Кнопка Ч/Б зліва від вибору плівки вмикає чорно-біле: у виборі чорно-білі плівки, а Фільтр (жовтий, помаранчевий, червоний, зелений) заступає Теплоту. Як кольоровий фільтр на об’єктиві, він освітлює свій колір і затемнює інші: червоний дає темне небо й гладку шкіру, зелений — темнішу шкіру й світліше листя. DNG залишається кольоровим.",
     "No photos yet":
         "Поки що немає фото",
     "Share":
@@ -992,8 +976,6 @@ let ukrainian: [String: String] = [
         "Не вдалося зберегти відео: %s",
     "Delete tuning data":
         "Видалити дані налаштування",
-    "Exposure compensation, as on a camera in P mode: −3 to +3 EV in thirds of a stop. Off 0, the exposure locks where it is (AE LOCK lights up; white balance stays automatic), so pointing the camera elsewhere doesn't change it; back at 0, or a tap on AE LOCK ✕, releases it. The viewfinder shows the change at once; the photo is then shot brighter or darker (a longer exposure or a higher ISO for +, a lower ISO or a faster shutter for −), so a brighter photo has cleaner shadows and a darker one keeps more of the highlights. Settings › Shutter speed and ISO shows what the next photo gets. Warmth: warmer or cooler. Double-tap a slider to reset it. How much of the look the photo gets (Strength) is in Settings.":
-        "Компенсація експозиції, як у фотоапараті в режимі P: від −3 до +3 EV з кроком у третину ступеня. Поки повзунок не на 0, експозиція зафіксована (AE ФІКС. світиться; баланс білого лишається автоматичним), тож переведення камери її не змінює; повернення на 0 або дотик AE ФІКС. ✕ знімає фіксацію. Видошукач одразу показує зміну; потім фото знімається яскравішим або темнішим (довша витримка чи вищий ISO для +, нижчий ISO чи коротша витримка для −), тож яскравіше фото має чистіші тіні, а темніше зберігає більше світлих ділянок. У Налаштування › Витримка та ISO видно, з чим буде наступне фото. Теплота: тепліше або холодніше. Двічі торкніться повзунка, щоб скинути його. Наскільки застосовується стиль (Сила) — у Налаштуваннях.",
     "Film stock":
         "Плівка",
     "Flash on":
@@ -1042,8 +1024,6 @@ let ukrainian: [String: String] = [
         "Запис, %s с",
     "Recording stopped: no picture from the camera":
         "Запис зупинено: камера не дає зображення",
-    "Save as HEIC (about half a JPEG's size), JPEG quality, Look strength, Smaller photos, Frames (Off by default, Date stamp in DD MM 'YY / 'YY MM DD / MM DD 'YY, or Pentax 645 film rebate with today's frame #, mode, shutter speed, aperture, EV, metering and focal length; both render in black and white in B&W mode), Geotag (saves where each photo was taken; asks for location access when turned on), Shutter sound (a click on each shot, off by default; always on where the law requires it), Grain (on by default), QR codes (on by default), Grid (a 3 x 3 grid over the viewfinder, off by default), Level (a line that lights up when the phone is straight, off by default), Histogram (live red, green and blue levels in a corner of the viewfinder), Remember camera & settings, Reset settings to defaults (keeps learned camera calibration), Collect tuning data (keeps a small copy of the viewfinder and of the photo for the next 10 shots, with the camera's log and timings; Share tuning data sends them with a report on the phone's cameras as one file, Delete removes them) and the licences. On an older iPhone whose graphics can't keep up, the viewfinder leaves out its colour noise reduction, then draws at a lower resolution, by itself; photos are unchanged.":
-        "Зберігати як HEIC (приблизно вдвічі менше за JPEG), якість JPEG, Сила стилю, Менші фото, Рамки (типово вимкнено; штамп дати у форматі ДД ММ 'РР / 'РР ММ ДД / ММ ДД 'РР або плівкова облямівка Pentax 645 із сьогоднішнім номером кадру, режимом, витримкою, діафрагмою, EV, замірюванням і фокусною відстанню; у режимі B&W обидві чорно-білі), Геотег (зберігає, де зроблено кожне фото; просить доступ до геопозиції при вмиканні), Звук затвора (клацання на кожному кадрі, типово вимкнено; завжди ввімкнено там, де цього вимагає закон), Зерно (типово ввімкнено), QR-коди (типово ввімкнено), Сітка (сітка 3 × 3 над видошукачем, типово вимкнено), Рівень (лінія, що підсвічується, коли телефон рівний, типово вимкнено), Гістограма (червоні, зелені та сині рівні наживо в куті видошукача), Пам’ятати камеру та налаштування, Скинути налаштування (зберігає навчене калібрування камер), Зібрати дані для налаштування (зберігає невелику копію видошукача й фото для наступних 10 кадрів разом із журналом і таймінгами камери; Надіслати дані для налаштування відправляє їх зі звітом про камери телефона одним файлом, Видалити їх прибирає) і ліцензії. На старішому iPhone, чия графіка не встигає, видошукач сам прибирає шумозаглушення кольору, потім малює в нижчій роздільності; фото не змінюються.",
     "Settings › Cameras without RAW (off by default) also lists the cameras that give no RAW, often the ultra-wide or the selfie camera. They save the phone's own photo (HEIF in Display P3 where offered, else JPEG), developed with the look like a JPEG in Auto: lower quality than RAW, with less room in highlights and shadows, and the phone's noise reduction and sharpening baked in. Exposure is set in the camera (AE bias), so the phone keeps the highlights; the look's grain is halved. No DNG is kept for them.":
         "Налаштування › Камери без RAW (типово вимкнено) додає до списку камери, що не дають RAW, часто надширококутну або для селфі. Вони зберігають власне фото телефона (HEIF у Display P3, де доступно, інакше JPEG), оброблене стилем, як JPEG в Auto: нижча якість за RAW, менше запасу у світлах і тінях, а шумозаглушення й різкість телефона вже вбудовані. Експозиція задається в камері (зміщення AE), тож телефон зберігає світлі ділянки; зерно стилю зменшено вдвічі. DNG для них не зберігається.",
     "Shoot info (drag to reorder)":
@@ -1054,10 +1034,6 @@ let ukrainian: [String: String] = [
         "Затвор, кнопки гучності або Camera Control",
     "Some cameras (often the ultra-wide or the selfie camera) give no RAW, only the phone's processed JPEG. RawBoy develops that JPEG instead: lower quality than RAW, with less room in highlights and shadows, and the phone's noise reduction and sharpening already baked in. No DNG is kept for them.":
         "Деякі камери (часто надширококутна або для селфі) не дають RAW, лише оброблений телефоном JPEG. RawBoy проявляє цей JPEG: якість нижча за RAW, менше запасу у світлах і тінях, а шумозаглушення й різкість телефона вже вбудовані. DNG для них не зберігається.",
-    "The PHOTO and VIDEO pill above the shutter, or swipe sideways there (left for video). Switches to video: the shutter becomes a red record button (so do the volume buttons and Camera Control) and the picture is graded live with the look in 1080p at 24 or 30 fps (10-bit Apple Log on Pro iPhones, 10-bit HLG where offered, encoded as 10-bit HEVC with sound) into Photos › RawBoy Camera. Exposure locks the exposure as in photo mode and brightens or darkens the picture; the WB lock next to Warmth holds white balance and a tap on the picture locks focus, each on its own. A phone held sideways records a landscape file; lens and camera can't change while recording and leaving the app stops it. Settings › Video picks Frame rate (24 or 30 fps), Video quality (Low, Optimal or High) and Video stabilization.":
-        "Перемикач PHOTO / VIDEO над затвором або свайп убік там (вліво — відео). Перемикає на відео: затвор стає червоною кнопкою запису (так само кнопки гучності та Camera Control), а картинка обробляється наживо зі стилем у 1080p, 24 або 30 кадр/с (10-бітний Apple Log на Pro-iPhone, 10-бітний HLG, де доступно; кодування 10-бітним HEVC зі звуком) у Фото › RawBoy Camera. Експозиція фіксує експозицію, як у фото, і робить картинку світлішою чи темнішою; фіксація WB біля «Теплота» утримує баланс білого, а дотик до картинки фіксує фокус, кожне окремо. Телефон, що тримають горизонтально, записує горизонтальний файл; об’єктив і камеру не можна змінити під час запису, а вихід із застосунку його зупиняє. У Налаштування › Відео вибираються Частота кадрів (24 або 30), Якість відео (Низька, Оптимальна або Висока) і Стабілізація відео.",
-    "The controls move to the right, under your thumb: the shutter in the middle of the edge, a tall slider beside it, and E and W (F, the filter, in B&W) to pick what the slider changes. Double-tap a letter or the slider to reset it. RAW, Frames, Flash, ? and Settings are at the left.":
-        "Елементи керування переходять праворуч, під великий палець: затвор посередині краю, високий повзунок біля нього та E і W (F, фільтр, у B&W), щоб вибрати, що змінює повзунок. Двічі торкніться літери або повзунка, щоб скинути. RAW, Рамки, Спалах, ? і Налаштування — ліворуч.",
     "This iPhone: %s. Collect tuning data keeps a small copy of the viewfinder and of the photo for the next %s shots, with the camera's log and timings. Take a few ordinary scenes on each lens, two with a finger over the lens and two of a plain, evenly lit wall. Share tuning data sends them with a report on the phone's cameras as one file; it goes only where you send it.":
         "Цей iPhone: %s. «Зібрати дані для налаштування» зберігає невелику копію видошукача й фото для наступних %s кадрів разом із журналом і таймінгами камери. Зніміть кілька звичайних сцен на кожному об’єктиві, два кадри з пальцем на об’єктиві та два — рівно освітленої однотонної стіни. «Надіслати дані для налаштування» відправляє їх зі звітом про камери телефона одним файлом; він іде лише туди, куди ви його надішлете.",
     "Tuning":
@@ -1160,4 +1136,48 @@ let ukrainian: [String: String] = [
         "Камеру перезапущено",
     "Camera error: %s":
         "Помилка камери: %s",
+    "Manual controls (sliders button, right of the shutter)":
+        "Ручне керування (кнопка з повзунками праворуч від затвора)",
+    "Opens ISO, shutter speed, white balance (in kelvin) and EV over the bottom of the viewfinder; tap the button again to close. Tap a value to put its scale under them. Gray with a small A is automatic, yellow is held by you or locked. EV is exposure compensation, as on a camera in P mode: drag the scale (−3 to +3 in thirds of a stop), double-tap it or tap AUTO for 0. Off 0, the exposure locks where it is (AE LOCK; white balance stays automatic), so pointing the camera elsewhere doesn't change it. The viewfinder shows the change at once; the photo is then shot brighter or darker (a longer exposure or a higher ISO for +, a lower ISO or a faster shutter for −). ISO and shutter speed are readouts; AUTO beside them sets EV to 0 and releases the exposure lock. For white balance, LOCK holds it (WB LOCK at the top) and AUTO releases it; switching lenses releases it too.":
+        "Відкриває ISO, витримку, баланс білого (у кельвінах) та EV унизу видошукача; ще раз торкніться кнопки, щоб закрити. Торкніться значення, щоб під ними з’явилася його шкала. Сіре з маленькою A — автоматичне, жовте — задане вами або зафіксоване. EV — це експокорекція, як у камери в режимі P: тягніть шкалу (від −3 до +3 третинами ступеня), двічі торкніться її або натисніть АВТО, щоб повернути 0. Коли не 0, експозиція фіксується там, де є (AE ФІКС.; баланс білого лишається автоматичним), тож наведення камери деінде її не змінює. Видошукач одразу показує зміну, а фото знімається світлішим або темнішим (довша витримка чи вище ISO для +, нижче ISO чи коротша витримка для −). ISO та витримка лише показуються; АВТО біля них ставить EV на 0 і знімає фіксацію експозиції. Для балансу білого ФІКС. утримує його (WB ФІКС. угорі), АВТО знімає; зміна об’єктива теж знімає.",
+    "The film strip at the top of the stock tray. On (the default), the picker lists film stocks grouped by family (Colour negative, Cinema print, Slide), developed as the negative, its print and scan, with film grain and the red halation around bright lights; off, the looks on RawBoy's film LUTs. Each keeps its own pick. B&W uses only the black and white looks (with more contrast and grain while Film is on), and switching it off comes back to Film.":
+        "Плівка вгорі панелі плівок. Увімкнено (типово): вибір показує плівки за групами (Кольоровий негатив, Кіноплівка, Слайд), проявлені як негатив, відбиток і скан, із зерном і червоним ореолом; вимкнено: стилі на плівкових LUT RawBoy. Кожен режим пам’ятає свій вибір. Ч/Б показує лише чорно-білі стилі (з більшим контрастом і зерном при ввімкненій «Плівці»), а вимкнення Ч/Б повертає до «Плівки».",
+    "Tap the stock name under the picture, or the film button left of the shutter, to open a live stock tray along the bottom of the viewfinder: the Film and B&W toggles, family filters, the stocks with a short note each, and Warmth (Filter in B&W) under them. The frame stays visible while you preview.":
+        "Торкніться назви плівки під кадром або кнопки з плівкою ліворуч від затвора, щоб відкрити панель плівок унизу видошукача: перемикачі «Плівка» та Ч/Б, фільтри груп, плівки з коротким описом, а під ними Теплота (у Ч/Б — Фільтр). Кадр залишається видимим під час перегляду.",
+    "In the stock tray: warmer or cooler. Double-tap the slider or tap the arrow beside it to reset. How much of the look the photo gets (Strength) is in Settings.":
+        "У панелі плівок: тепліше чи холодніше. Щоб скинути, двічі торкніться повзунка або натисніть стрілку біля нього. Скільки стилю отримає фото (Сила), налаштовується в Налаштуваннях.",
+    "The controls move to the right, under your thumb: the shutter in the middle of the edge; beside it the film button with the stock name on top and the manual controls button below. The manual panel opens between them, the values in a column with an upright scale. RAW, Flash and Settings are at the left.":
+        "Елементи керування переходять праворуч, під великий палець: затвор посередині краю; поруч угорі кнопка плівки з її назвою, унизу кнопка ручного керування. Ручна панель відкривається між ними: значення колонкою з вертикальною шкалою. RAW, Спалах і Налаштування зліва.",
+    "The B&W button in the stock tray switches to black and white: the tray lists the black and white films, and Filter (Yellow, Orange, Red, Green) takes Warmth's place under the stocks. Like a coloured filter on the lens, it lightens its own colour and darkens the others: Red gives dark skies and smooth skin, Green darker skin and lighter leaves. The DNG stays in colour.":
+        "Кнопка Ч/Б у панелі плівок перемикає на чорно-біле: панель показує чорно-білі плівки, а замість Теплоти під ними з’являється Фільтр (жовтий, оранжевий, червоний, зелений). Як кольоровий фільтр на об’єктиві, він висвітлює свій колір і затемнює інші: червоний дає темне небо й гладку шкіру, зелений — темнішу шкіру і світліше листя. DNG лишається кольоровим.",
+    "At the top left: turns the flash on or off.":
+        "Угорі ліворуч: вмикає або вимикає спалах.",
+    "Help (this list, at the top), Save as HEIC (about half a JPEG's size), JPEG quality, Look strength, Smaller photos, Frames (Off by default, Date stamp in DD MM 'YY / 'YY MM DD / MM DD 'YY, or Pentax 645 film rebate with today's frame #, mode, shutter speed, aperture, EV, metering and focal length; both render in black and white in B&W mode), Geotag (saves where each photo was taken; asks for location access when turned on), Shutter sound (a click on each shot, off by default; always on where the law requires it), Grain (on by default), QR codes (on by default), Grid (a 3 x 3 grid over the viewfinder, off by default), Level (a line that lights up when the phone is straight, off by default), Histogram (live red, green and blue levels in a corner of the viewfinder), Remember camera & settings, Reset settings to defaults (keeps learned camera calibration), Collect tuning data (keeps a small copy of the viewfinder and of the photo for the next 10 shots, with the camera's log and timings; Share tuning data sends them with a report on the phone's cameras as one file, Delete removes them) and the licences. On an older iPhone whose graphics can't keep up, the viewfinder leaves out its colour noise reduction, then draws at a lower resolution, by itself; photos are unchanged.":
+        "Довідка (цей список, угорі), зберігати як HEIC (приблизно вдвічі менше за JPEG), якість JPEG, Сила стилю, Менші фото, Рамки (типово вимкнено; штамп дати у форматі ДД ММ 'РР / 'РР ММ ДД / ММ ДД 'РР або плівкова облямівка Pentax 645 із сьогоднішнім номером кадру, режимом, витримкою, діафрагмою, EV, замірюванням і фокусною відстанню; у режимі B&W обидві чорно-білі), Геотег (зберігає, де зроблено кожне фото; просить доступ до геопозиції при вмиканні), Звук затвора (клацання на кожному кадрі, типово вимкнено; завжди ввімкнено там, де цього вимагає закон), Зерно (типово ввімкнено), QR-коди (типово ввімкнено), Сітка (сітка 3 × 3 над видошукачем, типово вимкнено), Рівень (лінія, що підсвічується, коли телефон рівний, типово вимкнено), Гістограма (червоні, зелені та сині рівні наживо в куті видошукача), Пам’ятати камеру та налаштування, Скинути налаштування (зберігає навчене калібрування камер), Зібрати дані для налаштування (зберігає невелику копію видошукача й фото для наступних 10 кадрів разом із журналом і таймінгами камери; Надіслати дані для налаштування відправляє їх зі звітом про камери телефона одним файлом, Видалити їх прибирає) і ліцензії. На старішому iPhone, чия графіка не встигає, видошукач сам прибирає шумозаглушення кольору, потім малює в нижчій роздільності; фото не змінюються.",
+    "PHOTO and VIDEO under the shutter, or swipe sideways there (left for video). Switches to video: the shutter becomes a red record button (so do the volume buttons and Camera Control) and the picture is graded live with the look in 1080p at 24 or 30 fps (10-bit Apple Log on Pro iPhones, 10-bit HLG where offered, encoded as 10-bit HEVC with sound) into Photos › RawBoy Camera. EV in the manual controls locks the exposure as in photo mode and brightens or darkens the picture; LOCK under WB holds white balance and a tap on the picture locks focus, each on its own. The stock tray closes while recording. A phone held sideways records a landscape file; lens and camera can't change while recording and leaving the app stops it. Settings › Video picks Frame rate (24 or 30 fps), Video quality (Low, Optimal or High) and Video stabilization.":
+        "ФОТО і ВІДЕО під затвором або проведіть там убік (ліворуч — відео). Перемикає на відео: затвор стає червоною кнопкою запису (так само кнопки гучності та Camera Control), а картинка записується зі стилем у 1080p з частотою 24 або 30 к/с (10-біт Apple Log на iPhone Pro, 10-біт HLG, де є, у 10-біт HEVC зі звуком) у Фото › RawBoy Camera. EV у ручному керуванні фіксує експозицію, як у фоторежимі, і робить картинку світлішою чи темнішою; ФІКС. під WB утримує баланс білого, а дотик до картинки фіксує фокус, кожне окремо. Під час запису панель плівок закривається. Телефон горизонтально записує горизонтальний файл; під час запису не можна змінити об’єктив і камеру, а вихід із застосунку зупиняє запис. Налаштування › Відео: частота кадрів (24 або 30 к/с), якість (низька, оптимальна, висока) та стабілізація.",
+    "Manual controls":
+        "Ручне керування",
+    "SHUTTER":
+        "ВИТРИМКА",
+    "WB":
+        "ББ",
+    "Shutter speed":
+        "Витримка",
+    "White balance":
+        "Баланс білого",
+    "Set by hand":
+        "Задано вручну",
+    "Locked":
+        "Зафіксовано",
+    "Automatic %s":
+        "Авто: %s",
+    "AUTO":
+        "АВТО",
+    "LOCK":
+        "ФІКС.",
+    "Help":
+        "Довідка",
+    "None":
+        "Немає",
 ]
