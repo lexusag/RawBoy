@@ -19,5 +19,6 @@ Pages:
 | 14 Help | proposal: Help sheet split into six topics |
 | 15 Info panel | readout, histogram and lock pill: rules, sizes, worst case |
 | 16 Settings | approved: short root list with subpages; row names and hints come from the code |
+| 17 Swipes | feedback for the EV (vertical) and film (sideways) swipes; not approved yet |
 
 Not committed: local backup copies of the file and `ref/` (reference screenshots from a phone).
