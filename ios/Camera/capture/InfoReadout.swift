@@ -6,13 +6,15 @@ import Foundation
  */
 struct InfoReadout: Equatable {
     /** The one chip at the viewfinder's top centre. */
-    enum Chip: Equatable { case tracking, aeAfLock, afLock, aeWbLock, aeLock, wbLock }
+    enum Chip: Equatable { case tracking, aeAfLock, afLock, aeWbLock, aeLock, exposure, wbLock }
 
     var focusLocked = false
     var tracking = false
     var aeLocked = false
     var manualExposure = false
     var whiteBalanceHeld = false
+    /** The Exposure setting (EV), 0 = the camera's own. */
+    var exposureEv: Float = 0
     var videoMode = false
     /** The portrait top bar is busy with the recording timer, Retry or Saving. */
     var placeTaken = false
@@ -22,7 +24,9 @@ struct InfoReadout: Equatable {
     /** ISO and shutter are held: AE LOCK, or set by hand. */
     var exposureHeld: Bool { aeLocked || manualExposure }
     /** A value is held: the readout's ✕, which goes back to auto. */
-    var held: Bool { exposureHeld || whiteBalanceHeld }
+    var held: Bool { exposureHeld || whiteBalanceHeld || evHeld }
+    /** Exposure is off zero. */
+    var evHeld: Bool { exposureEv != 0 }
 
     /** The readout is on screen whenever it has a place: no setting hides it. */
     var shows: Bool { !videoMode && !placeTaken && !panelOpen }
@@ -31,8 +35,17 @@ struct InfoReadout: Equatable {
     var chip: Chip? {
         if focusLocked { return tracking ? .tracking : aeLocked ? .aeAfLock : .afLock }
         if shows || panelOpen { return nil }
+        // EV off zero holds AE too: the chip names what was set, and its tap takes both back.
+        if evHeld && !manualExposure { return .exposure }
         if exposureHeld { return whiteBalanceHeld ? .aeWbLock : .aeLock }
         return whiteBalanceHeld ? .wbLock : nil
+    }
+
+    /** Exposure as the readout and the swipe's ruler show it, from third stops: 0, +0.7, −1.3. */
+    static func evText(thirds: Int) -> String {
+        if thirds == 0 { return "0" }
+        let tenths = Int((Double(abs(thirds)) * 10 / 3).rounded())
+        return (thirds > 0 ? "+" : "−") + "\(tenths / 10).\(tenths % 10)"
     }
 
     /** A colour temperature as the camera shows it: to the nearest 50 K. */

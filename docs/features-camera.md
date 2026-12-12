@@ -36,6 +36,9 @@ lenses, burst merge), iOS drives AVFoundation (**ProRAW at 12 MP by default**, o
 | **Exposure** slider as in P mode: −3..+3 EV in thirds, AE meters at 0, the viewfinder adds it in the develop, stills (and bursts) exposed by hand along a program line (time to 1/30 s, ISO, time to the still limit; flicker-safe), the rest digital | unreleased | ✓ | ✓ | `ExposureProgram` (iOS: `setExposureModeCustom` per still, no bursts; both Android & iOS video drive hardware AE bias directly); Android ring-buffer, flash and long exposure frames: develop only |
 | Shutter speed and ISO readout over the viewfinder (Android: Settings, off by default, always in Street mode; iOS: always shown) | unreleased | ✓ | ✓ | Shows the program's exposure for the next photo. iOS: in the top bar with kelvin (landscape: under the histogram); a tap on a value opens the manual controls at it |
 | **Held values in the info readout + one lock chip**: yellow values, ✕ = auto; chip AE/AF LOCK, AF LOCK or TRACKING on one row with the eye and histogram | unreleased | — | ✓ | `capture/InfoReadout.swift`; Android still shows separate lock pills |
+| **Vertical swipe on the viewfinder**: Exposure in thirds with a ruler and haptics; the shutter while ISO and shutter are set by hand | unreleased | — | ✓ | `ViewfinderSwipe` (`capture/CameraOrientation.swift`), `ui/SwipeRuler.swift` |
+| **Fixed viewfinder zone**: controls over the picture don't move between photo and video; the frame letterboxes inside | unreleased | — | ✓ | `CameraLayout` |
+| Active format line under Video settings | unreleased | — | ✓ | `1080p · 30 fps · HEVC 10-bit` |
 | Warmth slider | ≤1.1.1 | ✓ | ✓ | Becomes the filter in B&W mode |
 | Look strength | ≤1.1.1 | ✓ (in Settings since 1.14.8) | ✓ | |
 | Flash: Focus-flash (torch focus, then the flash) | ≤1.1.1; only mode 1.3.0 | ✓ manual flash exposure | ◐ the camera's own flash AE | Flash exposure at zoom 1.10.0 |
@@ -89,7 +92,7 @@ lenses, burst merge), iOS drives AVFoundation (**ProRAW at 12 MP by default**, o
 | Feature | Since | Android | iOS | Notes |
 |---|---|---|---|---|
 | Look & stock picker: non-blocking bottom-docked tray with family filters (Colour negative, Cinema print, Slide; Colour, Experimental) and 1-line character notes per stock | ≤1.1.1; tray/groups unreleased | ✓ | ✓ | Keeps the upper viewfinder live while auditioning stocks; Pro's stock dropdown also groups film stocks with notes |
-| **Swipe viewfinder to switch stock/look** (orientation-aware horizontal swipe + transient HUD + background neighbour preloading) | unreleased | ✓ | ✓ | Wraps through the active mode's list with haptics; locked during video recording and in Android Easy/Street modes; TalkBack / VoiceOver step actions |
+| **Swipe viewfinder to switch stock/look** (orientation-aware horizontal swipe + background neighbour preloading; Android: transient HUD; iOS: animated name and note under the picture, a card above the lenses sideways) | unreleased | ✓ | ✓ | Wraps through the active mode's list with haptics; locked during video recording and in Android Easy/Street modes; TalkBack / VoiceOver step actions |
 | **Film mode** (12 stocks in Colour negative, Cinema print & Slide families, grain, halation) | 1.7.0 (was RawBoy Film) | ✓ | ✓ | On by default; its own pick |
 | **B&W mode** with filters (None, Yellow, Orange, Red, Green) | 1.6.3 | ✓ | ✓ | Filter as a menu 1.8.5; the DNG stays colour |
 | Film + B&W together (punchier) | 1.7.0 | ✓ | ✓ | |
@@ -133,7 +136,7 @@ Random light leak and video recording are no longer on this list (ported 2026-11
 
 ## Other platform gaps worth knowing
 
-- Android lacks the iPhone's clean screen and manual controls panel (2026-12-12): it keeps the Exposure and Warmth sliders.
+- Android lacks the iPhone's clean screen and manual controls panel (2026-12-12): it keeps the Exposure and Warmth sliders. It also lacks the vertical Exposure swipe and the fixed viewfinder zone.
 - iOS-only in Camera: ProRAW as the default raw, Camera Control click, and 10-bit Apple Log capture tier (Android uses 10-bit HLG10 BT.2020 → 10-bit HEVC Main10 at 24/30 fps).
 - Android has no Lensfun port (Pro on web, Desktop and iOS have it) and no `healStroke` JNI binding (healing brush on web and Desktop).
 - Android's Pro light leak overlay has no outline dots (web, iOS and Desktop do). Camera's random leaks are not shown in the viewfinder on either platform.

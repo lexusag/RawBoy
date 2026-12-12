@@ -128,22 +128,67 @@ enum CameraOrientation {
         return k % 2 == 1 ? (long, short) : (short, long)
     }
 
+    /** A translation in the upright picture's coordinates (inside `Turned`) as the user sees it on the screen. */
+    static func screenTranslation(dx: Double, dy: Double, turns: Int) -> (dx: Double, dy: Double) {
+        switch ((turns % 4) + 4) % 4 {
+        case 0: return (dx, dy)
+        case 1: return (-dy, dx)
+        case 2: return (-dx, -dy)
+        default: return (dy, -dx)
+        }
+    }
+
     /**
      * Turns a drag translation (`dx`, `dy`) measured in upright-portrait viewfinder coordinates (inside `Turned`)
      * back into screen coordinates and decides whether it is a horizontal swipe to step stocks:
      * -1 for swipe right (previous stock), +1 for swipe left (next stock), 0 otherwise.
      */
     static func swipeStockDelta(dx: Double, dy: Double, turns: Int, threshold: Double) -> Int {
-        let k = ((turns % 4) + 4) % 4
-        let screenDx: Double
-        let screenDy: Double
-        switch k {
-        case 0: (screenDx, screenDy) = (dx, dy)
-        case 1: (screenDx, screenDy) = (-dy, dx)
-        case 2: (screenDx, screenDy) = (-dx, -dy)
-        default: (screenDx, screenDy) = (dy, -dx)
-        }
+        let (screenDx, screenDy) = screenTranslation(dx: dx, dy: dy, turns: turns)
         if abs(screenDx) < threshold || abs(screenDx) <= abs(screenDy) * 1.5 { return 0 }
         return screenDx < 0 ? 1 : -1
+    }
+}
+
+/**
+ * The viewfinder's drag (design page 17): its direction locks after the first points, sideways steps the film, up or
+ * down steps the exposure (the shutter while ISO and shutter are set by hand). Pure, so the rules are tested without a
+ * screen. Translations are in screen coordinates.
+ */
+enum ViewfinderSwipe {
+    enum Axis: Equatable { case horizontal, vertical }
+    /** The haptic for a step: a light click, a stronger one on reaching EV 0. */
+    enum Tick: Equatable { case none, light, strong }
+
+    /** Travel after which the direction is fixed. */
+    static let lockDistance = 16.0
+    /** Vertical travel for one third-stop step. */
+    static let pointsPerStep = 22.0
+
+    /** nil until the finger has moved `lockDistance`. A diagonal counts as sideways, which changes nothing by itself. */
+    static func axis(dx: Double, dy: Double) -> Axis? {
+        guard (dx * dx + dy * dy).squareRoot() >= lockDistance else { return nil }
+        return abs(dy) > abs(dx) ? .vertical : .horizontal
+    }
+
+    /** Steps for `travel` points down the screen since the lock: up is positive (brighter, a longer exposure). */
+    static func steps(travel: Double) -> Int { Int((-travel / pointsPerStep).rounded()) }
+
+    /** The value `steps` from `start`, held in `range`: EV thirds, or an index into the shutter stops. */
+    static func value(start: Int, steps: Int, range: ClosedRange<Int>) -> Int {
+        min(max(start + steps, range.lowerBound), range.upperBound)
+    }
+
+    /** The click for a change from `old` to `new`; `detent` is EV 0, strong when reached or passed. */
+    static func tick(from old: Int, to new: Int, detent: Int?) -> Tick {
+        if old == new { return .none }
+        if let detent, old != detent, (old - detent) * (new - detent) <= 0 { return .strong }
+        return .light
+    }
+
+    /** The stop nearest `value` on a logarithmic scale (the shutter's). `stops` ascend. */
+    static func nearestStop(_ value: Int64, in stops: [Int64]) -> Int {
+        let target = log(max(Double(value), 1))
+        return stops.indices.min { abs(log(Double(stops[$0])) - target) < abs(log(Double(stops[$1])) - target) } ?? 0
     }
 }

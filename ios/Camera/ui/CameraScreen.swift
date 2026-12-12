@@ -23,6 +23,15 @@ struct CameraScreen: View {
     @State private var manual = ManualControl.ev
     @State private var stockHudVisible = false
     @State private var stockHudTask: Task<Void, Never>?
+    /** Which way the film's name slides in: 1 for the next stock, -1 for the previous one, 0 for a plain crossfade. */
+    @State private var stockSlide = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /** The viewfinder drag in progress, and the ruler its vertical direction shows (until a second after). */
+    @State private var swipe: SwipeDrag?
+    @State private var ruler: SwipeValue?
+    @State private var rulerTask: Task<Void, Never>?
+    /** True while a finger drags the viewfinder: it falls back to false even when the system cancels the drag. */
+    @GestureState private var dragging = false
     @State private var blink = 0.0
     @State private var shutterScale = 1.0
     /** The focus point when the ring's drag began. */
@@ -48,6 +57,13 @@ struct CameraScreen: View {
     private static let stockHudDurationNs: UInt64 = 1_350_000_000
     /** Landscape's film name above the lenses stays a little longer. */
     private static let filmNameDurationNs: UInt64 = 2_000_000_000
+    /** How long the swipe's ruler stays after the finger lifts. */
+    private static let rulerLingerNs: UInt64 = 1_000_000_000
+    /**
+     * The viewfinder zone's upright width over height (design page 18): the photo frame's, whatever the frame is now, so
+     * nothing over the viewfinder moves between photo and video. The picture letterboxes inside.
+     */
+    private static let zoneAspect: CGFloat = 3.0 / 4.0
 
     private func flashStockHud(for duration: UInt64 = stockHudDurationNs) {
         stockHudTask?.cancel()
@@ -56,15 +72,141 @@ struct CameraScreen: View {
             try? await Task.sleep(nanoseconds: duration)
             guard !Task.isCancelled else { return }
             withAnimation(.easeOut(duration: 0.25)) { stockHudVisible = false }
+            stockSlide = 0
         }
     }
 
     private func stepStock(_ delta: Int) {
-        if vm.stepLook(delta) != nil {
-            UISelectionFeedbackGenerator().selectionChanged()
-            if !stockTrayOpen { flashStockHud() }
+        stockSlide = delta
+        // On the next run of the loop: the old name leaves by the transition it was last drawn with, which has to know
+        // the direction already.
+        DispatchQueue.main.async {
+            if vm.stepLook(delta) != nil {
+                UISelectionFeedbackGenerator().selectionChanged()
+                if !stockTrayOpen { flashStockHud() }
+            }
         }
     }
+
+    // MARK: - The viewfinder's drag (design page 17)
+
+    private var swipeBlocked: Bool {
+        stockTrayOpen || vm.compare || vm.recordingSeconds != nil || vm.dragPoint != nil || pinchBaseZoom != nil
+            || Date().timeIntervalSince(lastPinch) <= Self.pinchSwipeGap
+    }
+
+    /** `translation` in the upright picture's coordinates: the direction is judged as the user sees it on the screen. */
+    private func swipeChanged(_ translation: CGSize, turns: Int) {
+        let t = CameraOrientation.screenTranslation(dx: translation.width, dy: translation.height, turns: turns)
+        if swipeBlocked {
+            cancelSwipe()
+            return
+        }
+        if swipe == nil {
+            guard let axis = ViewfinderSwipe.axis(dx: t.dx, dy: t.dy) else { return }
+            let value = axis == .vertical ? swipeValue() : nil
+            swipe = SwipeDrag(axis: axis, value: value, travelAtLock: t.dy, startIndex: value?.index ?? 0)
+            if let value { showRuler(value) }
+        }
+        guard let drag = swipe, drag.axis == .vertical, var value = drag.value else { return }
+        let index = ViewfinderSwipe.value(start: drag.startIndex,
+                                          steps: ViewfinderSwipe.steps(travel: t.dy - drag.travelAtLock),
+                                          range: value.range)
+        guard index != value.index else { return }
+        let old = value.index
+        guard apply(value.kind, index) else { return }
+        switch ViewfinderSwipe.tick(from: old, to: index, detent: value.kind == .ev ? 0 : nil) {
+        case .none: break
+        case .light: UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        case .strong: UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
+        }
+        value.index = index
+        swipe?.value = value
+        ruler = value
+    }
+
+    /** The end of the drag, or its cancellation by the system: a sideways one steps the film. */
+    private func swipeEnded(_ translation: CGSize, turns: Int) {
+        guard let drag = swipe, drag.axis == .horizontal, !swipeBlocked else { return }
+        let delta = CameraOrientation.swipeStockDelta(dx: translation.width, dy: translation.height, turns: turns,
+                                                      threshold: Self.stockSwipeThreshold)
+        if delta != 0 { stepStock(delta) }
+    }
+
+    private func finishSwipe() {
+        swipe = nil
+        guard ruler != nil else { return }
+        rulerTask?.cancel()
+        rulerTask = Task {
+            try? await Task.sleep(nanoseconds: Self.rulerLingerNs)
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.25)) { ruler = nil }
+        }
+    }
+
+    /** Gives the drag up, putting back what it changed: a second finger made it a pinch, or a recording started. */
+    private func cancelSwipe() {
+        if let drag = swipe, let value = drag.value, value.index != drag.startIndex, apply(value.kind, drag.startIndex) {
+            ruler?.index = drag.startIndex
+        }
+        swipe = SwipeDrag()
+    }
+
+    /**
+     * What a vertical drag moves now: the shutter while ISO and shutter are set by hand (ISO stays), else EV. nil where
+     * neither can change.
+     */
+    private func swipeValue() -> SwipeValue? {
+        if let manual = vm.manualExposure {
+            guard vm.canSetExposure else { return nil }
+            let stops = ManualExposure.shutterStopsNs
+            let reach = vm.manualReadout().exposureRangeNs
+            let range = reach.upperBound > 0 ? ManualExposure.indices(of: stops, in: reach) : 0...(stops.count - 1)
+            return SwipeValue(kind: .shutter, index: ViewfinderSwipe.nearestStop(manual.exposureNs, in: stops),
+                              range: range)
+        }
+        guard vm.status == .ready else { return nil }
+        let thirds = Int(ExposureProgram.rangeEv * ExposureProgram.stepsPerEv)
+        return SwipeValue(kind: .ev, index: Int((vm.settings.exposureEv * ExposureProgram.stepsPerEv).rounded()),
+                          range: -thirds...thirds)
+    }
+
+    /** Sets the swiped value; false where the camera didn't take it. */
+    private func apply(_ kind: SwipeValue.Kind, _ index: Int) -> Bool {
+        switch kind {
+        case .ev:
+            let before = vm.settings.exposureEv
+            vm.setExposure(Float(index) / ExposureProgram.stepsPerEv)
+            return vm.settings.exposureEv != before
+        case .shutter:
+            let before = vm.manualExposure
+            vm.setManualShutter(ManualExposure.shutterStopsNs[index])
+            return vm.manualExposure != before
+        }
+    }
+
+    private func showRuler(_ value: SwipeValue) {
+        rulerTask?.cancel()
+        withAnimation(.easeOut(duration: 0.12)) { ruler = value }
+    }
+
+    #if DEBUG
+    /** RAWBOY_PROBE=video,ev,manual,ruler,film,tray: the Simulator's screenshots of states a camera would make. */
+    private func probe() async {
+        guard let text = ProcessInfo.processInfo.environment["RAWBOY_PROBE"] else { return }
+        let what = Set(text.split(separator: ",").map(String.init))
+        try? await Task.sleep(nanoseconds: 2_000_000_000)
+        vm.probe(what)
+        stockTrayOpen = what.contains("tray")
+        if what.contains("ruler") {
+            ruler = what.contains("manual")
+                ? SwipeValue(kind: .shutter, index: ViewfinderSwipe.nearestStop(16_666_667, in: ManualExposure.shutterStopsNs),
+                             range: 0...(ManualExposure.shutterStopsNs.count - 1))
+                : SwipeValue(kind: .ev, index: 2, range: -9...9)
+        }
+        if what.contains("film") { flashStockHud(for: 3_600_000_000_000) }
+    }
+    #endif
 
     var body: some View {
         // Portrait: the bar, the full-width viewfinder, the stock name and the two button rows. Landscape (the phone
@@ -75,7 +217,7 @@ struct CameraScreen: View {
             let turns = viewfinderTurns(orientation.value)
             // iPhone SE: a smaller readout and histogram.
             let narrow = geo.size.width < (landscape ? Self.narrowLandscapeWidth : Self.narrowWidth)
-            CameraLayout(landscape: landscape, controlsWidth: Self.landscapeControlsWidth, aspect: vm.aspect) {
+            CameraLayout(landscape: landscape, controlsWidth: Self.landscapeControlsWidth, aspect: Self.zoneAspect) {
                 Group {
                     if landscape {
                         // The status (recording timer, Retry, Saving…) belongs to the bar, here its column.
@@ -130,6 +272,9 @@ struct CameraScreen: View {
             }
         }
         .onAppear { orientation.start() }
+        #if DEBUG
+        .task { await probe() }
+        #endif
         .background(Color.black)
         .foregroundStyle(.white)
         // Messages (heat, errors, saving) show in the viewfinder's bottom stack, above the lenses, never over the controls.
@@ -187,7 +332,7 @@ struct CameraScreen: View {
         return InfoReadout(
             focusLocked: vm.focusPoint != nil, tracking: vm.tracking, aeLocked: vm.aeLock.isOn,
             manualExposure: vm.manualExposure != nil, whiteBalanceHeld: vm.whiteBalanceLocked,
-            videoMode: vm.videoMode,
+            exposureEv: vm.settings.exposureEv, videoMode: vm.videoMode,
             // Landscape's status is in the buttons' column, the readout in the viewfinder: they don't compete.
             placeTaken: cramped || !landscape && (vm.recordingSeconds != nil || vm.pending > 0 || vm.unsaved > 0),
             panelOpen: panelShown)
@@ -205,6 +350,7 @@ struct CameraScreen: View {
             let shutter = values.exposure.map { Self.formatShutter($0.exposureNs) } ?? "—"
             let iso = values.exposure.map { "ISO \($0.iso)" } ?? "ISO —"
             let kelvin = values.kelvin.map(InfoReadout.kelvinText) ?? "—"
+            let ev = info.evHeld ? evLabel : nil
             let exposureColor = info.exposureHeld ? NoticeColors.lock : Color.white
             let wbColor = info.whiteBalanceHeld ? NoticeColors.lock : Color.white
             let font = Font.system(size: column || narrow ? 11 : 12).monospacedDigit()
@@ -214,15 +360,17 @@ struct CameraScreen: View {
             if column {
                 VStack(spacing: 0) {
                     Button { openPanel(nil) } label: {
-                        (Text("\(shutter)\n\(iso)\n").foregroundColor(exposureColor) + Text(kelvin).foregroundColor(wbColor))
+                        (Text(ev.map { "\($0)\n" } ?? "").foregroundColor(NoticeColors.lock)
+                            + Text("\(shutter)\n\(iso)\n").foregroundColor(exposureColor) + Text(kelvin).foregroundColor(wbColor))
                             .font(font)
                             .multilineTextAlignment(.center)
-                            .lineLimit(3)
+                            .lineLimit(4)
                             .minimumScaleFactor(0.7)
                             .frame(maxWidth: .infinity, minHeight: 48)
                             .contentShape(Rectangle())
                     }
-                    .accessibilityLabel(tr("Next photo: %s seconds, ISO %s", shutter, values.exposure?.iso ?? 0) + ", " + kelvin)
+                    .accessibilityLabel(tr("Next photo: %s seconds, ISO %s", shutter, values.exposure?.iso ?? 0) + ", " + kelvin
+                        + (ev.map { ", \($0)" } ?? ""))
                     .accessibilityValue(info.held ? tr("Locked") : tr("Auto"))
                     .accessibilityHint(tr("Opens the manual controls"))
                     if info.held { releaseButton(font) }
@@ -230,6 +378,11 @@ struct CameraScreen: View {
                 .buttonStyle(.plain)
             } else {
                 HStack(spacing: 0) {
+                    if let ev {
+                        readoutValue(ev + " ·", NoticeColors.lock, font, "\(tr("Exposure")) \(ev)", tr("Set by hand")) {
+                            openPanel(.ev)
+                        }
+                    }
                     readoutValue(shutter + " ·", exposureColor, font, shutterSpoken, exposureState) { openPanel(.shutter) }
                     readoutValue(iso + " ·", exposureColor, font, iso, exposureState) { openPanel(.iso) }
                     readoutValue(kelvin, wbColor, font, "\(tr("White balance")) \(kelvin)", wbState) { openPanel(.wb) }
@@ -238,6 +391,11 @@ struct CameraScreen: View {
                 .buttonStyle(.plain)
             }
         }
+    }
+
+    /** The Exposure setting as the readout and the chip write it: "+0.7 EV". */
+    private var evLabel: String {
+        InfoReadout.evText(thirds: Int((vm.settings.exposureEv * ExposureProgram.stepsPerEv).rounded())) + " EV"
     }
 
     /** One value of the top bar's readout, in a 44 pt target. */
@@ -321,7 +479,7 @@ struct CameraScreen: View {
     /** A recording's red is the critical notices' red (the design system's one red). */
     private static let recordRed = NoticeColors.critical
 
-    /** RAW on = white, off = struck through and dim. Not in video mode. */
+    /** RAW on = white, off = struck through and dim. Not in video mode: its place stays, so Settings doesn't move. */
     @ViewBuilder private var rawButton: some View {
         if !vm.videoMode {
             Button { vm.setKeepDng(!vm.settings.keepDng) } label: {
@@ -334,6 +492,8 @@ struct CameraScreen: View {
             .accessibilityLabel(tr("Keep RAW (DNG)"))
             .accessibilityValue((vm.settings.keepDng ? tr("On") : tr("Off"))
                 + (vm.recording != vm.settings.rawFormat ? ", " + (vm.recording == .proRaw ? "ProRAW" : "RAW") : ""))
+        } else {
+            Color.clear.frame(width: cameraHitSize, height: cameraHitSize)
         }
     }
 
@@ -403,8 +563,8 @@ struct CameraScreen: View {
     // Viewfinder, at the raw's aspect ratio, in whatever height the controls leave.
     /**
      The viewfinder's top centre, on one row with the eye and the histogram (centres 30 pt under its top): the one lock
-     chip (InfoReadout.chip), a yellow pill that a tap releases. Under the row, in portrait, the stock name while
-     swiping. Notices are not up here: they sit above the lens buttons (`bottomStack`).
+     chip (InfoReadout.chip), a yellow pill that a tap releases. Notices are not up here: they sit above the lens
+     buttons (`bottomStack`).
      */
     @ViewBuilder private func topStack(landscape: Bool, narrow: Bool) -> some View {
         ZStack(alignment: .top) {
@@ -414,13 +574,6 @@ struct CameraScreen: View {
                     .padding(.top, Self.rowCenter - cameraHitSize / 2)
                     // Clear of the histogram's side, and as much on the eye's so it stays centred.
                     .padding(.horizontal, Self.histogramWidth + Self.rowInset + 4)
-            }
-            if stockHudVisible && !landscape && !stockTrayOpen && !vm.compare {
-                StockSwitchHud(look: vm.settings.look)
-                    .allowsHitTesting(false)
-                    .transition(.opacity)
-                    .padding(.top, Self.rowCenter + cameraHitSize / 2)
-                    .padding(.horizontal, 16)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -435,6 +588,9 @@ struct CameraScreen: View {
         case .afLock: (text, label) = (tr("AF LOCK  ✕"), tr("Unlock focus"))
         case .aeWbLock: (text, label) = (tr("AE/WB LOCK  ✕"), tr("Unlock exposure and white balance"))
         case .aeLock: (text, label) = (tr("AE LOCK  ✕"), tr("Unlock exposure"))
+        case .exposure:
+            let ev = InfoReadout.evText(thirds: Int((vm.settings.exposureEv * ExposureProgram.stepsPerEv).rounded()))
+            (text, label) = (tr("EV %s  ✕", ev), tr("Exposure back to zero"))
         case .wbLock: (text, label) = (tr("WB LOCK  ✕"), tr("Unlock white balance"))
         }
         return LockPill(text) { vm.release(chip) }.accessibilityLabel(label)
@@ -573,6 +729,8 @@ struct CameraScreen: View {
     }
 
     private func viewfinder(turns: Int, landscape: Bool, narrow: Bool) -> some View {
+        // The zone is the whole slot, the same in photo and video (design page 18): the controls over the picture are
+        // placed in it, and only what belongs to the picture follows the frame's shape.
         ZStack {
             Color.black
             ZStack {
@@ -599,26 +757,20 @@ struct CameraScreen: View {
                                             }
                                         })
                                 )
-                                // Horizontal swipe: step through the active mode's stocks/looks (in screen coordinates).
+                                // A drag: sideways steps the active mode's stocks/looks, up and down the
+                                // exposure (the shutter while set by hand). Directions are as on the screen.
                                 .simultaneousGesture(
-                                    DragGesture(minimumDistance: 16)
-                                        .onEnded { drag in
-                                            guard pinchBaseZoom == nil, Date().timeIntervalSince(lastPinch) > Self.pinchSwipeGap,
-                                                  vm.recordingSeconds == nil, vm.dragPoint == nil, !vm.compare else { return }
-                                            let delta = CameraOrientation.swipeStockDelta(
-                                                dx: drag.translation.width,
-                                                dy: drag.translation.height,
-                                                turns: turns,
-                                                threshold: Self.stockSwipeThreshold
-                                            )
-                                            if delta != 0 { stepStock(delta) }
-                                        }
+                                    DragGesture(minimumDistance: ViewfinderSwipe.lockDistance)
+                                        .updating($dragging) { _, active, _ in active = true }
+                                        .onChanged { swipeChanged($0.translation, turns: turns) }
+                                        .onEnded { swipeEnded($0.translation, turns: turns) }
                                 )
                                 // Two-finger pinch: continuous multi-lens zoom when Zoom mode is active.
                                 .simultaneousGesture(
                                     MagnifyGesture()
                                         .onChanged { value in
                                             lastPinch = Date()
+                                            if swipe?.axis != nil { cancelSwipe() }
                                             guard vm.settings.zoomMode == .zoom, !stockTrayOpen else { return }
                                             if vm.compare { vm.setCompare(false) }
                                             let base = pinchBaseZoom ?? vm.displayZoom
@@ -661,6 +813,10 @@ struct CameraScreen: View {
                         if vm.settings.showLevel { LevelLayer(state: vm.levelState) }
                     }
                 }
+                if vm.settings.showGrid { GridOverlay() }
+            }
+            .aspectRatio(turns % 2 == 1 ? 1 / vm.aspect : vm.aspect, contentMode: .fit)
+            ZStack {
                 switch vm.status {
                 case .needsPermission:
                     Button(tr("Allow camera")) { vm.openSettingsApp() }.buttonStyle(.borderedProminent)
@@ -690,13 +846,51 @@ struct CameraScreen: View {
                 }
                 infoWidget(landscape: landscape, narrow: narrow)
                 topStack(landscape: landscape, narrow: narrow)
-                if vm.settings.showGrid { GridOverlay() }
+                rulerLayer(landscape: landscape)
                 bottomStack(landscape: landscape)
                 Color.black.opacity(blink).allowsHitTesting(false)
             }
-            .aspectRatio(turns % 2 == 1 ? 1 / vm.aspect : vm.aspect, contentMode: .fit)
+        }
+        .onChange(of: dragging) { _, active in
+            if !active { finishSwipe() }
         }
     }
+
+    /** The swipe's ruler at the right edge, under the histogram (and landscape's readout), clear of the lenses. */
+    @ViewBuilder private func rulerLayer(landscape: Bool) -> some View {
+        if let ruler {
+            // Sideways the histogram and the readout are above it; the same place in video, where there is no readout.
+            let top = landscape ? Self.rulerTopSideways : Self.rulerTop
+            // Sideways the ruler is beside the lens buttons, not over them.
+            let bottom = landscape ? Self.rulerBottomSideways : Self.rulerBottom
+            GeometryReader { geo in
+                SwipeRuler(title: ruler.kind == .ev ? "EV" : tr("SHUTTER"), text: rulerText(ruler), value: ruler)
+                    .frame(height: max(Self.rulerMinHeight,
+                                       min(Self.rulerHeight, geo.size.height - top - bottom)))
+                    .padding(.top, top)
+                    .padding(.trailing, Self.rowInset)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+            }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .transition(.opacity)
+        }
+    }
+
+    private func rulerText(_ value: SwipeValue) -> String {
+        switch value.kind {
+        case .ev: return InfoReadout.evText(thirds: value.index)
+        case .shutter: return Self.formatShutter(vm.manualExposure?.exposureNs ?? ManualExposure.shutterStopsNs[value.index])
+        }
+    }
+
+    /** The ruler's place in the zone: under the top row (and landscape's readout), clear of the lens buttons. */
+    private static let rulerTop: CGFloat = 72
+    private static let rulerTopSideways: CGFloat = 156
+    private static let rulerBottom: CGFloat = 80
+    private static let rulerBottomSideways: CGFloat = 16
+    private static let rulerHeight: CGFloat = 230
+    private static let rulerMinHeight: CGFloat = 120
 
     /** Look | shutter | adjust, and under them last photo | PHOTO VIDEO | camera flip. */
     private var bottomControls: some View {
@@ -733,16 +927,38 @@ struct CameraScreen: View {
 
     /** The loaded stock or look: a tap opens the tray; VoiceOver steps it up and down. */
     private func stockName() -> some View {
-        Button(action: toggleStockTray) {
-            Text(vm.settings.look.name)
-                .font(.subheadline)
-                .foregroundStyle(.white.opacity(0.65))
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 16)
-                .frame(maxWidth: .infinity, minHeight: cameraHitSize)
-                .contentShape(Rectangle())
+        let look = vm.settings.look
+        // Just stepped: the name is white, with what the stock is under it for a moment.
+        let fresh = stockHudVisible && !vm.compare
+        let about = ([tr(Looks.categoryLabel(look))] + [look.note.map { tr($0) }].compactMap { $0 })
+            .joined(separator: " · ")
+        return Button(action: toggleStockTray) {
+            VStack(spacing: 2) {
+                ZStack {
+                    Text(look.name)
+                        .font(.subheadline.weight(fresh ? .semibold : .regular))
+                        .foregroundStyle(.white.opacity(fresh ? 1 : 0.65))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .padding(.horizontal, 16)
+                        .frame(maxWidth: .infinity)
+                        .id(look.id)
+                        .transition(nameTransition)
+                }
+                .clipped()
+                // Its line is always there, so nothing moves when it comes and goes.
+                Text(about)
+                    .font(.caption)
+                    .foregroundStyle(.white.opacity(0.72))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .padding(.horizontal, 16)
+                    .opacity(fresh ? 1 : 0)
+                    .accessibilityHidden(true)
+            }
+            .animation(.easeOut(duration: 0.25), value: look.id)
+            .frame(maxWidth: .infinity, minHeight: cameraHitSize)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .disabled(vm.recordingSeconds != nil)
@@ -755,6 +971,14 @@ struct CameraScreen: View {
             @unknown default: break
             }
         }
+    }
+
+    /** The name slides the way the finger went; with Reduce Motion, or for a pick from the tray, it crossfades. */
+    private var nameTransition: AnyTransition {
+        if reduceMotion || stockSlide == 0 { return .opacity }
+        let (from, to): (Edge, Edge) = stockSlide > 0 ? (.trailing, .leading) : (.leading, .trailing)
+        return .asymmetric(insertion: .move(edge: from).combined(with: .opacity),
+                           removal: .move(edge: to).combined(with: .opacity))
     }
 
     private var lookButton: some View {
@@ -1176,35 +1400,6 @@ private struct FilterRow: View {
     }
 }
 
-/** Brief translucent readout over the viewfinder when swiping stocks or toggling Film/B&W. */
-private struct StockSwitchHud: View {
-    let look: Look
-
-    var body: some View {
-        VStack(spacing: 2) {
-            Text(tr(Looks.categoryLabel(look)).uppercased())
-                .font(.caption2.weight(.semibold))
-                .tracking(0.6)
-                .foregroundStyle(Color.white.opacity(0.6))
-                .lineLimit(1)
-            Text(look.name)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.white)
-                .lineLimit(1)
-            if let note = look.note {
-                Text(tr(note))
-                    .font(.caption)
-                    .foregroundStyle(Color.white.opacity(0.72))
-                    .lineLimit(1)
-            }
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .background(Color(red: 0.07, green: 0.07, blue: 0.08).opacity(0.82), in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(0.2), lineWidth: 1))
-    }
-}
-
 /**
  * Non-blocking bottom-docked stock picker over the bottom edge of the viewfinder: the Film and B&W toggles, category
  * filter chips when the mode has multiple families (Colour negative / Cinema print / Slide, or Colour / Experimental),
@@ -1459,7 +1654,7 @@ private final class InterfaceOrientation: ObservableObject {
 private struct CameraLayout: Layout {
     let landscape: Bool
     let controlsWidth: CGFloat
-    /** The viewfinder's upright width over height (portrait). */
+    /** The viewfinder zone's upright width over height (portrait). */
     let aspect: CGFloat
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
@@ -1476,7 +1671,10 @@ private struct CameraLayout: Layout {
             let cw = min(controlsWidth, w * 0.3)
             let vw = max(w - barW - cw - shutterW, 0)
             bar.place(at: CGPoint(x: bounds.minX, y: bounds.minY), proposal: ProposedViewSize(width: barW, height: h))
-            viewfinder.place(at: CGPoint(x: bounds.minX + barW, y: bounds.minY), proposal: ProposedViewSize(width: vw, height: h))
+            let zw = min(vw, h / aspect)
+            let zh = min(h, vw * aspect)
+            viewfinder.place(at: CGPoint(x: bounds.minX + barW + (vw - zw) / 2, y: bounds.minY + (h - zh) / 2),
+                             proposal: ProposedViewSize(width: zw, height: zh))
             controls.place(at: CGPoint(x: bounds.maxX - shutterW - cw, y: bounds.minY), proposal: ProposedViewSize(width: cw, height: h))
             shutter.place(at: CGPoint(x: bounds.maxX - shutterW, y: bounds.minY), proposal: ProposedViewSize(width: shutterW, height: h))
         } else {

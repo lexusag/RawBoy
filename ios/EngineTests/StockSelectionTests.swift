@@ -55,4 +55,48 @@ final class StockSelectionTests: XCTestCase {
         XCTAssertEqual(CameraOrientation.swipeStockDelta(dx: 0, dy: -120, turns: 0, threshold: threshold), 0)
         XCTAssertEqual(CameraOrientation.swipeStockDelta(dx: -70, dy: 60, turns: 0, threshold: threshold), 0)
     }
+
+    func testSwipeAxisLocksAfterTheFirstPoints() {
+        XCTAssertNil(ViewfinderSwipe.axis(dx: 10, dy: 10))
+        XCTAssertEqual(ViewfinderSwipe.axis(dx: 2, dy: -16), .vertical)
+        XCTAssertEqual(ViewfinderSwipe.axis(dx: -17, dy: 3), .horizontal)
+        XCTAssertEqual(ViewfinderSwipe.axis(dx: 12, dy: 12), .horizontal)
+    }
+
+    /** Vertical is as the user sees it, however the picture is turned. */
+    func testSwipeUpIsUpAtEveryTurn() {
+        for (turns, dx, dy) in [(0, 0.0, -50.0), (1, -50, 0), (2, 0, 50), (3, 50, 0)] {
+            let t = CameraOrientation.screenTranslation(dx: dx, dy: dy, turns: turns)
+            XCTAssertEqual(t.dx, 0, "turns \(turns)")
+            XCTAssertEqual(t.dy, -50, "turns \(turns)")
+        }
+    }
+
+    func testSwipeStepsAndLimits() {
+        let step = ViewfinderSwipe.pointsPerStep
+        XCTAssertEqual(ViewfinderSwipe.steps(travel: 0), 0)
+        XCTAssertEqual(ViewfinderSwipe.steps(travel: -0.4 * step), 0)
+        XCTAssertEqual(ViewfinderSwipe.steps(travel: -2 * step), 2)
+        XCTAssertEqual(ViewfinderSwipe.steps(travel: 3 * step), -3)
+        XCTAssertEqual(ViewfinderSwipe.value(start: 7, steps: 5, range: -9...9), 9)
+        XCTAssertEqual(ViewfinderSwipe.value(start: -7, steps: -5, range: -9...9), -9)
+        XCTAssertEqual(ViewfinderSwipe.value(start: 2, steps: -5, range: -9...9), -3)
+    }
+
+    func testSwipeTicks() {
+        XCTAssertEqual(ViewfinderSwipe.tick(from: 2, to: 2, detent: 0), .none)
+        XCTAssertEqual(ViewfinderSwipe.tick(from: 1, to: 2, detent: 0), .light)
+        XCTAssertEqual(ViewfinderSwipe.tick(from: 1, to: 0, detent: 0), .strong)
+        XCTAssertEqual(ViewfinderSwipe.tick(from: 2, to: -1, detent: 0), .strong)
+        XCTAssertEqual(ViewfinderSwipe.tick(from: 0, to: -1, detent: 0), .light)
+        XCTAssertEqual(ViewfinderSwipe.tick(from: 0, to: 1, detent: nil), .light)
+    }
+
+    func testNearestShutterStop() {
+        let stops = ManualExposure.shutterStopsNs
+        for (i, stop) in stops.enumerated() { XCTAssertEqual(ViewfinderSwipe.nearestStop(stop, in: stops), i) }
+        XCTAssertEqual(stops[ViewfinderSwipe.nearestStop(16_700_000, in: stops)], stops[stops.firstIndex { $0 >= 16_000_000 }!])
+        XCTAssertEqual(ViewfinderSwipe.nearestStop(1, in: stops), 0)
+        XCTAssertEqual(ViewfinderSwipe.nearestStop(30_000_000_000, in: stops), stops.count - 1)
+    }
 }

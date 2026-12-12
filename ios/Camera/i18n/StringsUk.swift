@@ -42,6 +42,16 @@ let ukrainian: [String: String] = [
         "AE/AF ФІКС.  ✕",
     "Unlock focus and exposure":
         "Розблокувати фокус та експозицію",
+    "Swipe the picture up to make it brighter, down to make it darker.":
+        "Проведіть по картинці вгору, щоб зробити світлішою, вниз — темнішою.",
+    "With ISO and shutter set by hand, that swipe changes the shutter speed.":
+        "Коли ISO й витримку задано вручну, цей жест змінює витримку.",
+    "EV %s  ✕":
+        "EV %s  ✕",
+    "Exposure back to zero":
+        "Повернути експозицію на нуль",
+    "Active format: %s":
+        "Формат запису: %s",
     "Goes back to auto":
         "Повертає авто",
     "AE/WB LOCK  ✕":

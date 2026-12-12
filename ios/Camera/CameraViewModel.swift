@@ -1536,6 +1536,27 @@ final class CameraViewModel: ObservableObject {
         ExposureProgram.Exposure(exposureNs: m.exposureNs, iso: Int(m.iso.rounded()))
     }
 
+    #if DEBUG
+    /**
+     * States for screenshots in the Simulator, which has no camera (RAWBOY_PROBE, CameraScreen.probe): the camera taken
+     * as ready, the video frame's shape, EV off zero, ISO and shutter by hand. The grid marks the picture's edges.
+     */
+    func probe(_ what: Set<String>) {
+        status = .ready
+        notices = []
+        videoMode = what.contains("video")
+        aspect = videoMode ? 9.0 / 16.0 : 3.0 / 4.0
+        change {
+            $0.showGrid = true
+            $0.showHistogram = true
+            $0.exposureEv = what.contains("ev") ? 2.0 / 3 : 0
+        }
+        manualExposure = what.contains("manual")
+            ? ManualExposure(shown: .init(exposureNs: 16_666_667, iso: 400), meteredGain: 4, autoEv: 0, exposureEv: 0,
+                             isoRange: 25...3200, exposureRangeNs: 100_000...1_000_000_000) : nil
+    }
+    #endif
+
     // MARK: - ISO and shutter by hand
 
     /** The flash is set to fire on this lens. */
@@ -2270,6 +2291,7 @@ final class CameraViewModel: ObservableObject {
         case .aeLock:
             releaseManualExposure()
             releaseExposure()
+        case .exposure: setExposure(0)
         case .wbLock: setWhiteBalanceLock(false)
         }
     }

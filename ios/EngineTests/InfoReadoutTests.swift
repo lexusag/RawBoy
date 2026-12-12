@@ -58,4 +58,20 @@ final class InfoReadoutTests: XCTestCase {
         XCTAssertEqual(InfoReadout.kelvinText(5224), "5200K")
         XCTAssertEqual(InfoReadout.kelvinText(5226), "5250K")
     }
+
+    func testExposureIsHeldAndHasItsOwnChip() {
+        let photo = state { $0.exposureEv = 2.0 / 3 }
+        XCTAssertTrue(photo.held)
+        XCTAssertFalse(photo.exposureHeld, "shutter and ISO stay white")
+        XCTAssertNil(photo.chip, "the readout says it")
+        XCTAssertEqual(state { $0.exposureEv = -1; $0.videoMode = true }.chip, .exposure)
+        XCTAssertEqual(state { $0.exposureEv = -1; $0.videoMode = true; $0.aeLocked = true }.chip, .exposure,
+                       "EV off zero holds AE: the chip names EV")
+        XCTAssertEqual(state { $0.videoMode = true; $0.aeLocked = true }.chip, .aeLock)
+        XCTAssertEqual(state { $0.exposureEv = -1; $0.videoMode = true; $0.whiteBalanceHeld = true }.chip, .exposure)
+    }
+
+    func testEvTextIsDecimal() {
+        XCTAssertEqual([0, 1, 2, 3, -4, 9].map(InfoReadout.evText), ["0", "+0.3", "+0.7", "+1.0", "−1.3", "+3.0"])
+    }
 }

@@ -55,27 +55,11 @@ final class VideoRecorder: @unchecked Sendable {
     /** Set once the writer failed (disk full, encoder error): the recording should be stopped and what exists kept. */
     var failure: String? { lock.withLock { failureValue } }
 
-    /**
-     * [degrees] is the phone's rotation (clockwise from portrait) when recording starts: frames are rotated upright on
-     * the GPU into portrait 1080 x 1920 or landscape 1920 x 1080 so the file carries upright pixels with an identity
-     * transform. [bitrate] in bit/s (VideoQuality). [fps]: 24 or 30. [preferTenBit]: tries HEVC Main10 (`x420`) first.
-     * [audioSettings]: the microphone output's recommended writer settings, or nil for a silent video.
-     */
-    init(name: String, bitrate: Int, fps: Int = 30, degrees: Int, preferTenBit: Bool = true,
-         audioSettings: [String: Any]?) throws {
-        // Not the temporary folder: the system may empty it, and a recording cut off by a crash is recovered from here.
-        let folder = UnsavedStore.recording
-        url = folder.appendingPathComponent(name + ".mp4")
-        try? FileManager.default.removeItem(at: url)
-        self.name = name
-        self.fps = fps
-        let turns = CameraOrientation.videoTurns(deviceDegrees: degrees)
-        let (width, height) = CameraOrientation.videoSize(turns: turns, long: Self.size.long, short: Self.size.short)
-        writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
-        // A movie fragment every 2 s: the index is written as the recording goes, not only at the end, so a file cut
-        // off by a crash, a kill or a dead battery still plays up to the last fragment.
-        writer.movieFragmentInterval = CMTime(seconds: 2, preferredTimescale: 600)
+    private static let tenBitLabel = "HEVC 10-bit"
 
+    /** The writer settings and codec a recording gets: HEVC Main10 where `writer` takes it, else 8-bit HEVC, else H.264. */
+    private static func encoder(writer: AVAssetWriter, bitrate: Int, fps: Int, width: Int, height: Int,
+                                preferTenBit: Bool) -> (settings: [String: Any], label: String) {
         func settings(_ codec: AVVideoCodecType, tenBit: Bool) -> [String: Any] {
             var compression: [String: Any] = [
                 AVVideoAverageBitRateKey: bitrate,
@@ -106,21 +90,44 @@ final class VideoRecorder: @unchecked Sendable {
         let hevc10 = settings(.hevc, tenBit: true)
         let hevc8 = settings(.hevc, tenBit: false)
         let h264 = settings(.h264, tenBit: false)
-        let chosen: [String: Any]
-        if preferTenBit, writer.canApply(outputSettings: hevc10, forMediaType: .video) {
-            chosen = hevc10
-            isTenBit = true
-            codecLabel = "HEVC 10-bit"
-        } else if writer.canApply(outputSettings: hevc8, forMediaType: .video) {
-            chosen = hevc8
-            isTenBit = false
-            codecLabel = "HEVC 8-bit"
-        } else {
-            chosen = h264
-            isTenBit = false
-            codecLabel = "H.264 8-bit"
-        }
+        if preferTenBit, writer.canApply(outputSettings: hevc10, forMediaType: .video) { return (hevc10, tenBitLabel) }
+        if writer.canApply(outputSettings: hevc8, forMediaType: .video) { return (hevc8, "HEVC 8-bit") }
+        return (h264, "H.264 8-bit")
+    }
 
+    /** The codec a recording made now would have, by the same question to a writer that records nothing (Settings). */
+    static let expectedCodecLabel: String = {
+        let url = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("codec-probe.mp4")
+        guard let writer = try? AVAssetWriter(outputURL: url, fileType: .mp4) else { return "HEVC" }
+        return encoder(writer: writer, bitrate: VideoQuality.optimal.bitrate, fps: 30, width: size.short,
+                       height: size.long, preferTenBit: true).label
+    }()
+
+    /**
+     * [degrees] is the phone's rotation (clockwise from portrait) when recording starts: frames are rotated upright on
+     * the GPU into portrait 1080 x 1920 or landscape 1920 x 1080 so the file carries upright pixels with an identity
+     * transform. [bitrate] in bit/s (VideoQuality). [fps]: 24 or 30. [preferTenBit]: tries HEVC Main10 (`x420`) first.
+     * [audioSettings]: the microphone output's recommended writer settings, or nil for a silent video.
+     */
+    init(name: String, bitrate: Int, fps: Int = 30, degrees: Int, preferTenBit: Bool = true,
+         audioSettings: [String: Any]?) throws {
+        // Not the temporary folder: the system may empty it, and a recording cut off by a crash is recovered from here.
+        let folder = UnsavedStore.recording
+        url = folder.appendingPathComponent(name + ".mp4")
+        try? FileManager.default.removeItem(at: url)
+        self.name = name
+        self.fps = fps
+        let turns = CameraOrientation.videoTurns(deviceDegrees: degrees)
+        let (width, height) = CameraOrientation.videoSize(turns: turns, long: Self.size.long, short: Self.size.short)
+        writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
+        // A movie fragment every 2 s: the index is written as the recording goes, not only at the end, so a file cut
+        // off by a crash, a kill or a dead battery still plays up to the last fragment.
+        writer.movieFragmentInterval = CMTime(seconds: 2, preferredTimescale: 600)
+
+        let (chosen, label) = Self.encoder(writer: writer, bitrate: bitrate, fps: fps, width: width, height: height,
+                                           preferTenBit: preferTenBit)
+        codecLabel = label
+        isTenBit = label == Self.tenBitLabel
         sink = VideoSink(width: width, height: height, turns: turns, tenBit: isTenBit)
         videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: chosen)
         videoInput.expectsMediaDataInRealTime = true

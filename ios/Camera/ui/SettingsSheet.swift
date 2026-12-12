@@ -143,9 +143,14 @@ private struct VideoSettingsPage: View {
                 row("Video stabilization", "The camera's own: crops the picture a little, only in video mode",
                     Binding(get: { vm.settings.videoStabilization }, set: vm.setVideoStabilization))
             } footer: {
-                #if DEBUG
-                if !vm.activeVideoSummary.isEmpty { Text(tr("Active: %s", vm.activeVideoSummary)) }
-                #endif
+                VStack(alignment: .leading) {
+                    // What a recording is: always 1080p, in the codec the recorder would pick now.
+                    Text(tr("Active format: %s", "\(VideoRecorder.size.short)p · \(tr(vm.settings.videoFrameRate.label))"
+                            + " · \(VideoRecorder.expectedCodecLabel)"))
+                    #if DEBUG
+                    if !vm.activeVideoSummary.isEmpty { Text(tr("Active: %s", vm.activeVideoSummary)) }
+                    #endif
+                }
             }
             #if DEBUG
             Section {
