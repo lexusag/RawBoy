@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material3.Surface as M3Surface
 import androidx.compose.material3.Text
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -105,6 +106,8 @@ class VideoActivity : ComponentActivity() {
             RawBoyVideoTheme {
                 val state by vm.ui.collectAsState()
                 val turns = rememberViewfinderTurns()
+                // Above the screen switch, so the clip list keeps its place while a clip or player is open.
+                val clipsListState = rememberLazyListState()
 
                 LaunchedEffect(state.toastMessage) {
                     state.toastMessage?.let { msg ->
@@ -192,6 +195,7 @@ class VideoActivity : ComponentActivity() {
                             videos = state.videoClips,
                             onOpenVideo = vm::openVideoClip,
                             onPickVideo = ::pickVideo,
+                            listState = clipsListState,
                         )
                         AppScreen.PLAYER -> PlayerScreen(
                             state = state,
