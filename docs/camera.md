@@ -306,6 +306,9 @@ picture, Film and B&W buttons beside the Look menu, a Frames and a help button i
   or time, a few frames after the scale moves, and never goes past the photo's brightness. **AUTO** shows as a filled
   light pill while the selected value is automatic and as plain gray text otherwise. **AUTO**, a double tap or the **MANUAL** pill releases both, and so do a lens switch, video mode, turning
   the flash on, leaving the app and a camera restart. It also ends **AE LOCK**, and a press and hold does nothing meanwhile.
+  In ProRAW, a shot by hand (and an Exposure ≠ 0 shot) asks the iPhone for speed over quality, so the DNG is shot at
+  the ISO and time set: at the default the iPhone merged frames of its own choosing in low light (ISO 2500 1/125 s set,
+  ISO 800 1/44 s in the DNG).
   In video ISO and SHUTTER are hidden; with the flash on, or on a lens without RAW, they are readouts. Long shutter
   speeds slow the viewfinder down.
 - **Held sideways:** Flash, RAW and Settings in a column at the left; at the right the shutter in the middle of the edge

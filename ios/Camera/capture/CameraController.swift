@@ -1567,6 +1567,12 @@ final class CameraController: NSObject, @unchecked Sendable {
         let settings: AVCapturePhotoSettings
         if let rawType = self.rawType {
             settings = AVCapturePhotoSettings(rawPixelFormatType: rawType)
+            // ProRAW at its default (balanced) prioritisation merges frames of its own choosing in low light: an ISO
+            // 2500 1/125 s shot by hand came out of the DNG as ISO 800 1/44 s with BaselineExposure +1. A manual
+            // exposure (ISO and shutter by hand, or Exposure != 0) asks for speed, so the raw is the exposure set.
+            if manualEv != nil, AVCapturePhotoOutput.isAppleProRAWPixelFormat(rawType) {
+                settings.photoQualityPrioritization = .speed
+            }
         } else if jpeg {
             // A lens without RAW: the phone's own processed photo, as HEIF where offered (less compression damage
             // than its JPEG at the same size; decoded through ImageIO, colour managed, so P3 stays P3), else JPEG
