@@ -140,8 +140,6 @@ struct CameraSettings: Equatable {
     var showGrid = false
     /** The phone doesn't lock by itself while the camera is on screen (on by default, as camera apps do). */
     var keepScreenOn = true
-    /** Shows the next photo's shutter speed and ISO over the viewfinder (off by default). */
-    var showExposureInfo = false
     /** A level line over the viewfinder that turns yellow when the phone is straight. Off by default. */
     var showLevel = false
     /** Save where each photo was taken (GPS tags in the JPEG and DNG). Location access is asked for when turned on. */
@@ -348,7 +346,6 @@ enum CameraSettingsStore {
         s.showHistogram = d.object(forKey: "camera.showHistogram") as? Bool ?? def.showHistogram
         s.showGrid = d.object(forKey: "camera.showGrid") as? Bool ?? def.showGrid
         s.keepScreenOn = d.object(forKey: "camera.keepScreenOn") as? Bool ?? def.keepScreenOn
-        s.showExposureInfo = d.object(forKey: "camera.showExposureInfo") as? Bool ?? def.showExposureInfo
         s.showLevel = d.object(forKey: "camera.showLevel") as? Bool ?? def.showLevel
         s.geotag = d.object(forKey: "camera.geotag") as? Bool ?? def.geotag
         s.photoFrame = d.string(forKey: "camera.photoFrame").flatMap(PhotoFrame.init(rawValue:))
@@ -437,7 +434,6 @@ enum CameraSettingsStore {
         d.set(s.showHistogram, forKey: "camera.showHistogram")
         d.set(s.showGrid, forKey: "camera.showGrid")
         d.set(s.keepScreenOn, forKey: "camera.keepScreenOn")
-        d.set(s.showExposureInfo, forKey: "camera.showExposureInfo")
         d.set(s.showLevel, forKey: "camera.showLevel")
         d.set(s.geotag, forKey: "camera.geotag")
         d.set(s.photoFrame.rawValue, forKey: "camera.photoFrame")

@@ -386,12 +386,8 @@ let ukrainian: [String: String] = [
         "Рівень",
     "Histogram":
         "Гістограма",
-    "Shutter speed and ISO":
-        "Витримка й ISO",
     "What the photo will be shot at, in a corner of the viewfinder (always shown in Street mode)":
         "З якими параметрами буде знято фото, у куті видошукача (у вуличному режимі показується завжди)",
-    "Opening the camera":
-        "Відкриття камери",
     "Unlocked camera":
         "Камера на розблокованому телефоні",
     "Power button double press opens RawBoy Camera":
@@ -1014,8 +1010,6 @@ let ukrainian: [String: String] = [
         "Торкніться, щоб відкрити посилання або скопіювати текст чи пароль Wi-Fi",
     "The camera's own: crops the picture a little, only in video mode":
         "Стабілізація самої камери: трохи обрізає кадр, лише у відеорежимі",
-    "What the next photo will be shot at":
-        "З якими параметрами буде знято наступне фото",
     "Still saving photos, wait a moment":
         "Фото ще зберігаються, зачекайте",
     "Not enough free space for another photo":
@@ -1130,12 +1124,12 @@ let ukrainian: [String: String] = [
         "Торкніться кадру, щоб зафіксувати тут фокус; яскравість підлаштується під це місце.",
     "Press and hold the picture to lock only the brightness.":
         "Утримуйте палець на кадрі, щоб зафіксувати лише яскравість.",
-    "Tap AF LOCK ✕ or AE/AF LOCK ✕ at the top to unlock. Tap the yellow values to go back to auto.":
-        "Щоб зняти фіксацію, торкніться AF ФІКС. ✕ або AE/AF ФІКС. ✕ угорі. Щоб повернути авто, торкніться жовтих значень.",
+    "Tap AF LOCK ✕ or AE/AF LOCK ✕ at the top to unlock. Tap ✕ by the yellow values to go back to auto.":
+        "Щоб зняти фіксацію, торкніться AF ФІКС. ✕ або AE/AF ФІКС. ✕ угорі. Щоб повернути авто, торкніться ✕ біля жовтих значень.",
     "EV, ISO, shutter, white balance":
         "EV, ISO, витримка, баланс білого",
-    "The sliders button by the shutter opens EV, ISO, shutter speed and white balance.":
-        "Кнопка з повзунками біля затвора відкриває EV, ISO, витримку й баланс білого.",
+    "Tap the values at the top, or the sliders button by the shutter, to set them yourself.":
+        "Торкніться значень угорі або кнопки з повзунками біля затвора, щоб задати їх самому.",
     "EV makes the photo brighter (+) or darker (−).":
         "EV робить фото світлішим (+) або темнішим (−).",
     "You set the yellow values. The camera picks the gray ones marked A.":
@@ -1180,4 +1174,28 @@ let ukrainian: [String: String] = [
         "Версія: %s",
     "Support me on Ko-fi":
         "Підтримати на Ko-fi",
+    "Opens the manual controls":
+        "Відкриває ручні налаштування",
+    "Look strength, grain, light leak, frames":
+        "Сила стилю, зерно, засвічення, рамки",
+    "Frame rate, quality, stabilization":
+        "Частота кадрів, якість, стабілізація",
+    "Grid, level, histogram, zoom":
+        "Сітка, рівень, гістограма, масштаб",
+    "JPEG, HEIC, RAW, geotag":
+        "JPEG, HEIC, RAW, геотег",
+    "General":
+        "Загальні",
+    "Language, shutter sound, camera memory":
+        "Мова, звук затвора, пам’ять камери",
+    "About":
+        "Про застосунок",
+    "Film":
+        "Плівка",
+    "Shooting":
+        "Зйомка",
+    "On screen":
+        "На екрані",
+    "Controls":
+        "Керування",
 ]

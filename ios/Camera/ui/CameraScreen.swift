@@ -158,7 +158,7 @@ struct CameraScreen: View {
     /** Flash at the left, RAW and Settings at the right; the status, else the info readout, at the screen's centre. */
     private func topBar(narrow: Bool) -> some View {
         ZStack {
-            HStack(spacing: 4) {
+            HStack(spacing: 0) {
                 flashButton
                 Spacer(minLength: 0)
                 rawButton
@@ -170,7 +170,7 @@ struct CameraScreen: View {
                 if info.shows { readout(info, narrow: narrow, column: false) } else { statusLabel() }
             }
             // The wider side's two buttons on both sides, so the text stays centred and clear of them.
-            .padding(.horizontal, 2 * cameraHitSize + 4)
+            .padding(.horizontal, 2 * cameraHitSize)
         }
         // The buttons' 44 pt boxes already stand clear of the edges.
         .padding(.horizontal, 8)
@@ -184,7 +184,7 @@ struct CameraScreen: View {
         return InfoReadout(
             focusLocked: vm.focusPoint != nil, tracking: vm.tracking, aeLocked: vm.aeLock.isOn,
             manualExposure: vm.manualExposure != nil, whiteBalanceHeld: vm.whiteBalanceLocked,
-            showExposureInfo: vm.settings.showExposureInfo, videoMode: vm.videoMode,
+            videoMode: vm.videoMode,
             // Landscape's status is in the buttons' column, the readout in the viewfinder: they don't compete.
             placeTaken: cramped || !landscape && (vm.recordingSeconds != nil || vm.pending > 0 || vm.unsaved > 0),
             panelOpen: panelShown)
@@ -192,7 +192,8 @@ struct CameraScreen: View {
 
     /**
      * Shutter speed, ISO and white balance of the next photo: one line in the top bar, three under the histogram in
-     * landscape (`column`). Held values are yellow with a ✕, and a tap goes back to auto.
+     * landscape (`column`). A tap on a value opens the manual panel at it (the column, too narrow for three targets, opens
+     * it as it was). Held values are yellow, with a ✕ that goes back to auto.
      */
     private func readout(_ info: InfoReadout, narrow: Bool, column: Bool) -> some View {
         // The camera's exposure and white balance aren't published: read a few times a second, as the panel does.
@@ -203,29 +204,76 @@ struct CameraScreen: View {
             let kelvin = values.kelvin.map(InfoReadout.kelvinText) ?? "—"
             let exposureColor = info.exposureHeld ? NoticeColors.lock : Color.white
             let wbColor = info.whiteBalanceHeld ? NoticeColors.lock : Color.white
-            let close = Text(info.held ? " ✕" : "").foregroundColor(NoticeColors.lock)
-            let text: Text = column
-                ? Text("\(shutter)\n\(iso)\n").foregroundColor(exposureColor) + Text(kelvin).foregroundColor(wbColor) + close
-                : Text("\(shutter) · \(iso)").foregroundColor(exposureColor)
-                    + Text(" · ").foregroundColor(info.exposureHeld && info.whiteBalanceHeld ? NoticeColors.lock : .white)
-                    + Text(kelvin).foregroundColor(wbColor) + close
-            let spoken = tr("Next photo: %s seconds, ISO %s", shutter, values.exposure?.iso ?? 0) + ", " + kelvin
-            Button(action: vm.releaseHeldValues) {
-                text
-                    .font(.system(size: column || narrow ? 11 : 12).monospacedDigit())
-                    .multilineTextAlignment(.center)
-                    .lineLimit(column ? 3 : 1)
-                    .minimumScaleFactor(0.7)
-                    .frame(minWidth: 44, minHeight: 44)
-                    .contentShape(Rectangle())
+            let font = Font.system(size: column || narrow ? 11 : 12).monospacedDigit()
+            let shutterSpoken = "\(tr("Shutter speed")) \(shutter)"
+            let exposureState = info.exposureHeld ? tr("Locked") : tr("Auto")
+            let wbState = info.whiteBalanceHeld ? tr("Locked") : tr("Auto")
+            if column {
+                VStack(spacing: 0) {
+                    Button { openPanel(nil) } label: {
+                        (Text("\(shutter)\n\(iso)\n").foregroundColor(exposureColor) + Text(kelvin).foregroundColor(wbColor))
+                            .font(font)
+                            .multilineTextAlignment(.center)
+                            .lineLimit(3)
+                            .minimumScaleFactor(0.7)
+                            .frame(maxWidth: .infinity, minHeight: 48)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel(tr("Next photo: %s seconds, ISO %s", shutter, values.exposure?.iso ?? 0) + ", " + kelvin)
+                    .accessibilityValue(info.held ? tr("Locked") : tr("Auto"))
+                    .accessibilityHint(tr("Opens the manual controls"))
+                    if info.held { releaseButton(font) }
+                }
+                .buttonStyle(.plain)
+            } else {
+                HStack(spacing: 0) {
+                    readoutValue(shutter + " ·", exposureColor, font, shutterSpoken, exposureState) { openPanel(.shutter) }
+                    readoutValue(iso + " ·", exposureColor, font, iso, exposureState) { openPanel(.iso) }
+                    readoutValue(kelvin, wbColor, font, "\(tr("White balance")) \(kelvin)", wbState) { openPanel(.wb) }
+                    if info.held { releaseButton(font) }
+                }
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
-            .allowsHitTesting(info.held)
-            .accessibilityLabel(spoken)
-            .accessibilityValue(info.held ? tr("Locked") : "")
-            .accessibilityHint(info.held ? tr("Goes back to auto") : "")
-            .accessibilityRemoveTraits(info.held ? [] : .isButton)
         }
+    }
+
+    /** One value of the top bar's readout, in a 44 pt target. */
+    private func readoutValue(_ text: String, _ color: Color, _ font: Font, _ spoken: String, _ state: String,
+                              open: @escaping () -> Void) -> some View {
+        Button(action: open) {
+            Text(text)
+                .font(font)
+                .foregroundStyle(color)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .padding(.horizontal, 2)
+                .frame(minWidth: cameraHitSize, minHeight: cameraHitSize)
+                .contentShape(Rectangle())
+        }
+        // Without the separator VoiceOver reads.
+        .accessibilityLabel(spoken)
+        .accessibilityValue(state)
+        .accessibilityHint(tr("Opens the manual controls"))
+    }
+
+    /** The readout's ✕: every held value back to auto. */
+    private func releaseButton(_ font: Font) -> some View {
+        Button(action: vm.releaseHeldValues) {
+            Text(verbatim: "✕")
+                .font(font)
+                .foregroundStyle(NoticeColors.lock)
+                .frame(width: cameraHitSize, height: cameraHitSize)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel(tr("Goes back to auto"))
+    }
+
+    /** The manual panel from the readout, at `control`; nil keeps the value last picked. The stock tray gives way. */
+    private func openPanel(_ control: ManualControl?) {
+        UISelectionFeedbackGenerator().selectionChanged()
+        if let control { manual = control }
+        withAnimation(.easeOut(duration: 0.16)) { stockTrayOpen = false }
+        panelOpen = true
     }
 
     private var statusText: String { vm.pending > 0 ? tr("Saving %s…", vm.pending) : "" }
@@ -404,7 +452,7 @@ struct CameraScreen: View {
                         .allowsHitTesting(false)
                 }
                 if lines {
-                    readout(info, narrow: narrow, column: true).frame(width: width, height: 48)
+                    readout(info, narrow: narrow, column: true).frame(width: width)
                 }
             }
             .background(Color.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 12))
@@ -1320,365 +1368,6 @@ private struct StockTray: View {
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
-    }
-}
-
-private struct SettingsSheet: View {
-    @ObservedObject var vm: CameraViewModel
-    @State private var confirmReset = false
-    /** Cameras without RAW asks before it turns on (what their photos lose). */
-    @State private var confirmNonRaw = false
-    @State private var sharedFile: SharedFile?
-    @State private var preparingShare = false
-
-    /** A switch with a one-line hint; same rows and wording as Android's Settings. */
-    private func row(_ title: String, _ hint: String?, _ isOn: Binding<Bool>) -> some View {
-        Toggle(isOn: isOn) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(tr(title))
-                if let hint { Text(tr(hint)).font(.caption).foregroundStyle(.secondary) }
-            }
-        }
-    }
-
-    private func slider(_ title: String, value: Double, range: ClosedRange<Double>, set: @escaping (Double) -> Void) -> some View {
-        HStack {
-            Text(tr(title))
-            Slider(value: Binding(get: { value }, set: { set($0.rounded()) }), in: range, step: 1)
-            Text("\(Int(value))").foregroundStyle(Color.cameraAccent).monospacedDigit().frame(width: 36, alignment: .trailing)
-        }
-    }
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    CameraHelpRow()
-                }
-                Section(tr("Language")) {
-                    Picker(tr("Interface language"), selection: Binding(get: { vm.settings.language }, set: vm.setLanguage)) {
-                        ForEach(AppLanguage.allCases, id: \.self) { Text($0.label).tag($0) }
-                    }
-                }
-                Section(tr("Photo")) {
-                    Picker(tr("Raw format"), selection: Binding(get: { vm.settings.rawFormat }, set: vm.setRawFormat)) {
-                        Text(tr("ProRAW: cleaner in low light")).tag(RawFormat.proRaw)
-                        Text(tr("RAW: single exposure")).tag(RawFormat.bayer)
-                    }
-                    slider("Look strength", value: Double(vm.settings.strength), range: 0...100) { vm.setStrength(Float($0)) }
-                    row("Grain", "Film grain on the viewfinder and photos",
-                        Binding(get: { vm.settings.grain }, set: vm.setGrain))
-                    row("Random light leak", "Adds a random film light leak to saved photos",
-                        Binding(get: { vm.settings.randomLightLeak }, set: vm.setRandomLightLeak))
-                    if vm.settings.randomLightLeak {
-                        Picker(tr("Frequency"), selection: Binding(get: { vm.settings.randomLightLeakRate }, set: vm.setRandomLightLeakRate)) {
-                            ForEach(CameraSettings.lightLeakRates, id: \.self) { rate in
-                                Text(rate == CameraSettings.lightLeakSequenceSize ? tr("Every shot")
-                                     : tr("%s of every %s shots", rate, CameraSettings.lightLeakSequenceSize)).tag(rate)
-                            }
-                        }
-                        row("Short-side sprockets", "Also on the short edges; off keeps them on the long edges",
-                            Binding(get: { vm.settings.shortSideSprockets }, set: vm.setShortSideSprockets))
-                    }
-                    NavigationLink {
-                        FramesSettingsView(vm: vm)
-                    } label: {
-                        HStack {
-                            Text(tr("Frames"))
-                            Spacer()
-                            Text(tr(vm.settings.photoFrame.label)).foregroundStyle(.secondary)
-                        }
-                    }
-                    row("Instant capture", "Shoot again without waiting for the last photo",
-                        Binding(get: { vm.settings.instantCapture }, set: vm.setInstantCapture))
-                    // Where the law requires the click, iOS plays it anyway: shown on and locked.
-                    row("Shutter sound", vm.shutterSoundRequired ? "Required on this iPhone" : nil,
-                        Binding(get: { vm.settings.shutterSound || vm.shutterSoundRequired }, set: vm.setShutterSound))
-                        .disabled(vm.shutterSoundRequired)
-                    row("Cameras without RAW",
-                        vm.settings.nonRawLenses ? "Shown; photos from them are lower quality" : "Hidden; only cameras with RAW are listed",
-                        Binding(get: { vm.settings.nonRawLenses }, set: { on in
-                            if on { confirmNonRaw = true } else { vm.setNonRawLenses(false) }
-                        }))
-                }
-                Section(tr("Video")) {
-                    Picker(tr("Frame rate"), selection: Binding(get: { vm.settings.videoFrameRate }, set: vm.setVideoFrameRate)) {
-                        ForEach(VideoFrameRate.allCases, id: \.self) { rate in
-                            Text(tr(rate.label)).tag(rate)
-                        }
-                    }
-                    Picker(tr("Video quality"), selection: Binding(get: { vm.settings.videoQuality }, set: vm.setVideoQuality)) {
-                        ForEach(VideoQuality.allCases, id: \.self) { q in
-                            Text("\(tr(q.label)) · \(q.bitrate / 1_000_000) " + tr("Mbit/s")).tag(q)
-                        }
-                    }
-                    row("Video stabilization", "The camera's own: crops the picture a little, only in video mode",
-                        Binding(get: { vm.settings.videoStabilization }, set: vm.setVideoStabilization))
-                    #if DEBUG
-                    Picker(tr("Capture tier (Debug)"), selection: Binding(get: { vm.settings.videoTierPreference }, set: vm.setVideoTierPreference)) {
-                        ForEach(VideoTierPreference.allCases, id: \.self) { pref in
-                            Text(tr(pref.label)).tag(pref)
-                        }
-                    }
-                    if !vm.activeVideoSummary.isEmpty {
-                        Text(tr("Active: %s", vm.activeVideoSummary))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    // Debug builds only: try the heat reactions without heating the phone (ThermalMonitor.fakeLevel).
-                    Picker(selection: Binding(get: { vm.fakeThermal }, set: vm.setFakeThermal)) {
-                        Text(verbatim: "Real").tag(ThermalLevel?.none)
-                        Text(verbatim: "Fair").tag(ThermalLevel?.some(.fair))
-                        Text(verbatim: "Serious").tag(ThermalLevel?.some(.serious))
-                        Text(verbatim: "Critical").tag(ThermalLevel?.some(.critical))
-                        Text(verbatim: "Shutdown").tag(ThermalLevel?.some(.shutdown))
-                    } label: {
-                        Text(verbatim: "Fake heat (Debug)")
-                    }
-                    #endif
-                }
-                Section(tr("Viewfinder")) {
-                    Picker(tr("Zoom mode"), selection: Binding(get: { vm.settings.zoomMode }, set: vm.setZoomMode)) {
-                        Text(tr("Zoom: pinch across lenses")).tag(ZoomMode.zoom)
-                        Text(tr("Lens switch: discrete lenses")).tag(ZoomMode.lensSwitch)
-                    }
-                    row("Track subject after tap", "Focus follows what you tapped",
-                        Binding(get: { vm.settings.trackFocus }, set: vm.setTrackFocus))
-                    row("QR codes", "Tap to open a link or copy the text or Wi-Fi password",
-                        Binding(get: { vm.settings.scanQr }, set: vm.setScanQr))
-                    row("Grid", nil, Binding(get: { vm.settings.showGrid }, set: vm.setShowGrid))
-                    row("Keep screen on", "The phone doesn't lock by itself while the camera is open",
-                        Binding(get: { vm.settings.keepScreenOn }, set: vm.setKeepScreenOn))
-                    if #available(iOS 26.0, *) {
-                        row("Smudged lens warning", "Tells you when the phone thinks the lens needs wiping",
-                            Binding(get: { vm.settings.lensSmudgeWarning }, set: vm.setLensSmudgeWarning))
-                    }
-                    row("Level", nil, Binding(get: { vm.settings.showLevel }, set: vm.setShowLevel))
-                    row("Histogram", nil, Binding(get: { vm.settings.showHistogram }, set: vm.setShowHistogram))
-                    row("Shutter speed and ISO", "What the next photo will be shot at",
-                        Binding(get: { vm.settings.showExposureInfo }, set: vm.setShowExposureInfo))
-                }
-                Section(tr("Saving")) {
-                    row("Save as HEIC", vm.settings.saveHeic ? "About half a JPEG's size, 8-bit" : "JPEG (jpegli, 16-bit, 4:4:4)",
-                        Binding(get: { vm.settings.saveHeic }, set: vm.setSaveHeic))
-                    slider(vm.settings.saveHeic ? "HEIC quality" : "JPEG quality", value: Double(vm.settings.jpegQuality),
-                           range: Double(CameraSettings.minQuality)...100) {
-                        vm.setJpegQuality(Int($0))
-                    }
-                    row("Smaller photos", tr("%s px long side; off saves full size", CameraSettings.smallLongSide),
-                        Binding(get: { vm.settings.smallExport }, set: vm.setSmallExport))
-                    row("Keep raw (DNG)",
-                        vm.settings.rawWithJpeg
-                            ? "Saved to Photos › RawBoy Camera RAW (with JPEG)"
-                            : "RAW only, saved to Photos › RawBoy Camera RAW",
-                        Binding(get: { vm.settings.keepDng }, set: vm.setKeepDng))
-                    if vm.settings.keepDng {
-                        row("Also save JPEG", "Save a developed JPEG alongside each DNG",
-                            Binding(get: { vm.settings.rawWithJpeg }, set: vm.setRawWithJpeg))
-                        Picker(tr("Embedded preview"), selection: Binding(get: { vm.settings.rawPreview }, set: vm.setRawPreview)) {
-                            Text(tr("3000 px (Q85)")).tag(RawPreview.p3000)
-                            Text(tr("12 MP (Q85)")).tag(RawPreview.mp12)
-                            Text(tr("Pure RAW (off)")).tag(RawPreview.none)
-                        }
-                    }
-                    row("Geotag", "GPS position in the JPEG and DNG", Binding(get: { vm.settings.geotag }, set: vm.setGeotag))
-                }
-                Section(tr("Opening the camera")) {
-                    row("Remember camera & settings", "Off: each start uses W, Yellow Portrait 400, default sliders",
-                        Binding(get: { vm.settings.rememberLast }, set: vm.setRememberLast))
-                }
-                Section {
-                    Button(tr("Reset settings to defaults"), role: .destructive) { confirmReset = true }
-                }
-                tuningSection
-                Section {
-                    ForEach(Edition.credits, id: \.self) { line in
-                        Text(tr(line)).font(.caption).foregroundStyle(.secondary)
-                    }
-                    NavigationLink(tr("Open-source licences")) { LicensesView() }
-                }
-            }
-            .navigationTitle(tr("Settings"))
-            .navigationBarTitleDisplayMode(.inline)
-            .sheet(item: $sharedFile) { ActivityView(items: [$0.url]) }
-            .confirmationDialog(tr("Reset settings to defaults?"), isPresented: $confirmReset, titleVisibility: .visible) {
-                Button(tr("Reset"), role: .destructive) { vm.resetSettings() }
-                Button(tr("Cancel"), role: .cancel) {}
-            } message: {
-                Text(tr("Photo, capture, viewfinder and look settings return to their defaults. Learned camera calibration is kept."))
-            }
-            .alert(tr("Show cameras without RAW?"), isPresented: $confirmNonRaw) {
-                Button(tr("Show them")) { vm.setNonRawLenses(true) }
-                Button(tr("Cancel"), role: .cancel) {}
-            } message: {
-                Text(tr("Some cameras (often the ultra-wide or the selfie camera) give no RAW, only the phone's processed JPEG. "
-                    + "RawBoy develops that JPEG instead: lower quality than RAW, with less room in highlights and shadows, "
-                    + "and the phone's noise reduction and sharpening already baked in. No DNG is kept for them."))
-            }
-        }
-        .presentationDetents([.medium, .large])
-    }
-}
-
-extension SettingsSheet {
-    /**
-     * Collect tuning data (TuningData): copies and numbers from the next shots plus a device report, zipped for the
-     * share sheet, so someone with an iPhone nobody here has (TestFlight) can send what tuning the camera to it needs.
-     */
-    @ViewBuilder var tuningSection: some View {
-        Section {
-            if vm.tuning.remaining > 0 {
-                Text(tr("Collecting tuning data: %s more shots.", vm.tuning.remaining))
-                Button(tr("Stop collecting")) { vm.stopTuning() }
-            } else {
-                Button(tr("Collect tuning data")) { vm.startTuning() }
-            }
-            if vm.tuning.shots > 0 {
-                Button {
-                    preparingShare = true
-                    Task {
-                        let url = await vm.makeTuningBundle()
-                        preparingShare = false
-                        if let url { sharedFile = SharedFile(url: url) }
-                    }
-                } label: {
-                    HStack {
-                        Text(tr("Share tuning data (%s)", vm.tuning.shots))
-                        if preparingShare { Spacer(); ProgressView() }
-                    }
-                }
-                .disabled(preparingShare)
-                Button(tr("Delete tuning data"), role: .destructive) { vm.clearTuning() }
-            }
-        } header: {
-            Text(tr("Tuning"))
-        } footer: {
-            Text(tr("This iPhone: %s. Collect tuning data keeps a small copy of the viewfinder and of "
-                    + "the photo for the next %s shots, with the camera's log and timings. Take a few "
-                    + "ordinary scenes on each lens, two with a finger over the lens and two of a plain, evenly lit wall. "
-                    + "Share tuning data sends them with a report on the phone's cameras as one file; it goes only where you send it.",
-                    DeviceReport.modelIdentifier, TuningData.shotCount))
-        }
-    }
-}
-
-/** A file handed to the share sheet. */
-private struct SharedFile: Identifiable {
-    let id = UUID()
-    let url: URL
-}
-
-/** The system share sheet. */
-private struct ActivityView: UIViewControllerRepresentable {
-    let items: [Any]
-
-    func makeUIViewController(context: Context) -> UIActivityViewController {
-        UIActivityViewController(activityItems: items, applicationActivities: nil)
-    }
-
-    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
-}
-
-private struct FramesSettingsView: View {
-    @ObservedObject var vm: CameraViewModel
-
-    var body: some View {
-        Form {
-            Section {
-                Picker(tr("Frame"), selection: Binding(get: { vm.settings.photoFrame }, set: vm.setPhotoFrame)) {
-                    ForEach(PhotoFrame.allCases, id: \.self) { frame in
-                        Text(tr(frame.label)).tag(frame)
-                    }
-                }
-                .pickerStyle(.inline)
-            } footer: {
-                switch vm.settings.photoFrame {
-                case .none:
-                    Text(tr("Choose either a film frame or a date stamp."))
-                case .dateStamp:
-                    Text(tr("Imprints today's date in the bottom-right corner."))
-                case .pentax645:
-                    Text(tr("Adds a black film rebate with today's frame #, mode (FILM / LOOK / BW), shutter speed, aperture, EV, metering, and focal length."))
-                case .contax645:
-                    Text(tr("Adds a black film rebate with shoot info along the top edge and the frame number below."))
-                }
-            }
-            if vm.settings.photoFrame == .dateStamp {
-                Section {
-                    Picker(tr("Style"), selection: Binding(get: { vm.settings.dateStampStyle }, set: vm.setDateStampStyle)) {
-                        ForEach(DateStampStyle.allCases, id: \.self) { style in
-                            Text(tr(style.label)).tag(style)
-                        }
-                    }
-                    Picker(tr("Date format"), selection: Binding(
-                        get: { vm.settings.dateStampFormat == .mmmYy ? .dmy : vm.settings.dateStampFormat },
-                        set: vm.setDateStampFormat
-                    )) {
-                        ForEach([DateStampFormat.dmy, .ymd, .mdy], id: \.self) { fmt in
-                            Text(tr(fmt.label)).tag(fmt)
-                        }
-                    }
-                }
-            }
-            if vm.settings.photoFrame == .pentax645 || vm.settings.photoFrame == .contax645 {
-                Section {
-                    Picker(tr("Colour"), selection: Binding(get: { vm.settings.frameColor }, set: vm.setFrameColor)) {
-                        ForEach(FilmFrameColor.allCases, id: \.self) { color in
-                            Text(tr(color.label)).tag(color)
-                        }
-                    }
-                    Toggle(isOn: Binding(get: { vm.settings.frameColorAuto }, set: vm.setFrameColorAuto)) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(tr("Auto colour"))
-                            Text(tr("Colour each photo's imprint from its main colour; Colour above is the fallback")).font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                    if vm.settings.frameColorAuto {
-                        Picker(tr("Auto colour is"), selection: Binding(get: { vm.settings.frameColorMatch }, set: vm.setFrameColorMatch)) {
-                            Text(tr("Complementary")).tag(false)
-                            Text(tr("Matching")).tag(true)
-                        }
-                        .pickerStyle(.segmented)
-                    }
-                    Toggle(isOn: Binding(get: { vm.settings.pentax645Flip }, set: vm.setPentax645Flip)) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(tr("Flip info upside down"))
-                            Text(tr("Rotate shoot info 180° like on real film")).font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                    .tint(Color.cameraAccent)
-                    if vm.settings.pentax645Fields.contains(.date) {
-                        Picker(tr("Date format"), selection: Binding(get: { vm.settings.dateStampFormat }, set: vm.setDateStampFormat)) {
-                            ForEach(DateStampFormat.allCases, id: \.self) { fmt in
-                                Text(tr(fmt.label)).tag(fmt)
-                            }
-                        }
-                    }
-                    if vm.settings.pentax645Fields.contains(.time) {
-                        Picker(tr("Time format"), selection: Binding(get: { vm.settings.timeStampFormat }, set: vm.setTimeStampFormat)) {
-                            ForEach(TimeStampFormat.allCases, id: \.self) { fmt in
-                                Text(tr(fmt.label)).tag(fmt)
-                            }
-                        }
-                    }
-                }
-                Section(tr("Shoot info (drag to reorder)")) {
-                    ForEach(vm.settings.pentax645Order, id: \.self) { field in
-                        Toggle(tr(field.label), isOn: Binding(
-                            get: { vm.settings.pentax645Fields.contains(field) },
-                            set: { vm.setPentax645Field(field, $0) }
-                        ))
-                        .tint(Color.cameraAccent)
-                    }
-                    .onMove { source, destination in
-                        vm.movePentax645Fields(fromOffsets: source, toOffset: destination)
-                    }
-                }
-                .environment(\.editMode, .constant(.active))
-            }
-        }
-        .navigationTitle(tr("Frames"))
-        .navigationBarTitleDisplayMode(.inline)
     }
 }
 

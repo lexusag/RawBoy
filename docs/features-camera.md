@@ -34,8 +34,8 @@ lenses, burst merge), iOS drives AVFoundation (**ProRAW at 12 MP by default**, o
 | **Track the subject after a tap** (off by default) | 1.6.0 | ✓ | ✓ | `PatternTracker` shared; iOS untested on the phone when added |
 | Brightness slider that also sets exposure compensation | 1.6.2 | — | — | Brightness holds in low light: 1.7.3; replaced by Exposure (below) on both |
 | **Exposure** slider as in P mode: −3..+3 EV in thirds, AE meters at 0, the viewfinder adds it in the develop, stills (and bursts) exposed by hand along a program line (time to 1/30 s, ISO, time to the still limit; flicker-safe), the rest digital | unreleased | ✓ | ✓ | `ExposureProgram` (iOS: `setExposureModeCustom` per still, no bursts; both Android & iOS video drive hardware AE bias directly); Android ring-buffer, flash and long exposure frames: develop only |
-| Shutter speed and ISO readout over the viewfinder (Settings, off by default; always in Street mode) | unreleased | ✓ | ✓ | Shows the program's exposure for the next photo. iOS: in the top bar with kelvin (landscape: under the histogram) |
-| **Held values in the info readout + one lock chip**: yellow values with ✕, tap = auto; chip AE/AF LOCK, AF LOCK or TRACKING on one row with the eye and histogram | unreleased | — | ✓ | `capture/InfoReadout.swift`; Android still shows separate lock pills |
+| Shutter speed and ISO readout over the viewfinder (Android: Settings, off by default, always in Street mode; iOS: always shown) | unreleased | ✓ | ✓ | Shows the program's exposure for the next photo. iOS: in the top bar with kelvin (landscape: under the histogram); a tap on a value opens the manual controls at it |
+| **Held values in the info readout + one lock chip**: yellow values, ✕ = auto; chip AE/AF LOCK, AF LOCK or TRACKING on one row with the eye and histogram | unreleased | — | ✓ | `capture/InfoReadout.swift`; Android still shows separate lock pills |
 | Warmth slider | ≤1.1.1 | ✓ | ✓ | Becomes the filter in B&W mode |
 | Look strength | ≤1.1.1 | ✓ (in Settings since 1.14.8) | ✓ | |
 | Flash: Focus-flash (torch focus, then the flash) | ≤1.1.1; only mode 1.3.0 | ✓ manual flash exposure | ◐ the camera's own flash AE | Flash exposure at zoom 1.10.0 |
@@ -110,6 +110,7 @@ lenses, burst merge), iOS drives AVFoundation (**ProRAW at 12 MP by default**, o
 | Remember camera & settings (off by default) | ≤1.1.1 | ✓ | ✓ | |
 | Reset settings to defaults | 1.16.11 | ✓ | ✓ | |
 | Settings regrouped, one line per setting | 1.15.0 | ✓ | ? | |
+| Settings as a short list (Photo, Video, Viewfinder, Saving, General, Help, About), one page each | unreleased | — | ✓ | `ui/SettingsSheet.swift` (design page 16) |
 | Burst, Flash, RAW, Frames buttons in the top bar | 1.1.2 | ✓ | ✓ | iOS has no experimental button, and since the clean screen only Flash and RAW (hidden in video mode) |
 | TalkBack / VoiceOver labels | 1.8.5 | ✓ | ✓ | |
 | **Interface language** (Settings › Language: Phone / English / Українська; Ukrainian translation of the whole camera UI, the help sheet and messages) | unreleased | ✓ | ✓ | Follows the phone's language by default, a pick overrides it. Android `i18n/Strings.kt` + `StringsUk.kt`, iOS `i18n/Strings.swift` + `StringsUk.swift` (the same table and keys): the code keeps its English text as the key (`tr("…")`), an untranslated string shows in English. iOS also translates the system permission prompts (`uk.lproj/InfoPlist.strings`, by the phone's language) |

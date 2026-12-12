@@ -13,8 +13,6 @@ struct InfoReadout: Equatable {
     var aeLocked = false
     var manualExposure = false
     var whiteBalanceHeld = false
-    /** Settings › Shutter speed and ISO. */
-    var showExposureInfo = false
     var videoMode = false
     /** The portrait top bar is busy with the recording timer, Retry or Saving. */
     var placeTaken = false
@@ -23,11 +21,11 @@ struct InfoReadout: Equatable {
 
     /** ISO and shutter are held: AE LOCK, or set by hand. */
     var exposureHeld: Bool { aeLocked || manualExposure }
-    /** A value is held: the readout's ✕, and a tap on it goes back to auto. */
+    /** A value is held: the readout's ✕, which goes back to auto. */
     var held: Bool { exposureHeld || whiteBalanceHeld }
 
-    /** The readout is on screen. A held value shows it even with the setting off. */
-    var shows: Bool { !videoMode && !placeTaken && !panelOpen && (showExposureInfo || held) }
+    /** The readout is on screen whenever it has a place: no setting hides it. */
+    var shows: Bool { !videoMode && !placeTaken && !panelOpen }
 
     /** Focus first (AE/AF LOCK when AE LOCK is on too); else, where the readout can't say it, what is held. */
     var chip: Chip? {

@@ -30,10 +30,10 @@ private var helpTopics: [HelpTopic] {
         HelpTopic(tr("Focus and brightness"), tr("Tap and hold the picture"), [
             tr("Tap the picture to lock focus there; brightness follows that spot."),
             tr("Press and hold the picture to lock only the brightness."),
-            tr("Tap AF LOCK ✕ or AE/AF LOCK ✕ at the top to unlock. Tap the yellow values to go back to auto."),
+            tr("Tap AF LOCK ✕ or AE/AF LOCK ✕ at the top to unlock. Tap ✕ by the yellow values to go back to auto."),
         ]),
         HelpTopic(tr("Manual controls"), tr("EV, ISO, shutter, white balance"), [
-            tr("The sliders button by the shutter opens EV, ISO, shutter speed and white balance."),
+            tr("Tap the values at the top, or the sliders button by the shutter, to set them yourself."),
             tr("EV makes the photo brighter (+) or darker (−)."),
             tr("You set the yellow values. The camera picks the gray ones marked A."),
             tr("AUTO gives a value back to the camera."),

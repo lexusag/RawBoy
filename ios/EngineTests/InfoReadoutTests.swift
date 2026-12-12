@@ -8,20 +8,14 @@ final class InfoReadoutTests: XCTestCase {
         return s
     }
 
-    func testNothingHeldAndSettingOffShowsNothing() {
+    func testReadoutShowsWithNothingHeld() {
         let s = InfoReadout()
-        XCTAssertFalse(s.shows)
-        XCTAssertNil(s.chip)
-    }
-
-    func testSettingOnShowsReadoutWithoutHeldValues() {
-        let s = state { $0.showExposureInfo = true }
         XCTAssertTrue(s.shows)
         XCTAssertFalse(s.held)
         XCTAssertNil(s.chip)
     }
 
-    func testHeldValuesShowReadoutWithSettingOff() {
+    func testHeldValuesGetACrossAndNoChip() {
         for s in [state { $0.aeLocked = true }, state { $0.manualExposure = true }, state { $0.whiteBalanceHeld = true }] {
             XCTAssertTrue(s.shows)
             XCTAssertTrue(s.held)
@@ -54,7 +48,7 @@ final class InfoReadoutTests: XCTestCase {
     }
 
     func testOpenManualPanelShowsTheValuesItself() {
-        let s = state { $0.showExposureInfo = true; $0.aeLocked = true; $0.whiteBalanceHeld = true; $0.panelOpen = true }
+        let s = state { $0.aeLocked = true; $0.whiteBalanceHeld = true; $0.panelOpen = true }
         XCTAssertFalse(s.shows)
         XCTAssertNil(s.chip)
         XCTAssertEqual(state { $0.panelOpen = true; $0.focusLocked = true }.chip, .afLock)

@@ -1511,7 +1511,6 @@ final class CameraViewModel: ObservableObject {
         guard manualExposure == nil, snapped != settings.exposureEv else { return }
         change { $0.exposureEv = snapped }
     }
-    func setShowExposureInfo(_ on: Bool) { change { $0.showExposureInfo = on } }
 
     /** The readout's shutter speed and ISO: a flash shot keeps the iPhone's own (flash) exposure, so it shows AE's. */
     struct ManualReadout {
