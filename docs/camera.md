@@ -291,8 +291,11 @@ picture, Film and B&W buttons beside the Look menu, a Frames and a help button i
   buttons; the button closes them again. Tap a value to put its scale under them. Gray with a small **A** is automatic,
   yellow is set by hand or locked. **EV** is the Exposure described above: drag the scale (−3 to +3 in thirds), double
   tap it or tap **AUTO** for 0. **ISO** and **SHUTTER** show what the camera meters and can't be set; **AUTO** beside
-  them sets EV to 0 and releases AE LOCK. **WB** shows the white balance in kelvin, with **LOCK** and **AUTO**; a
-  kelvin value can't be picked.
+  them sets EV to 0 and releases AE LOCK. **WB** shows the white balance in kelvin: drag its scale to set it
+  (2000 to 10000 K in steps of 100), **LOCK** holds it where it is, **AUTO** or a double tap releases it. A set or locked
+  white balance shows **WB LOCK ✕** at the top and ends with a lens switch, a photo/video switch or leaving the app.
+  The kelvin is RawBoy's, as in Pro; the tint stays as the automatic white balance had it. The camera locks the gains
+  for it, so the viewfinder, the video and the raw carry the chosen white and the develop needs no correction.
 - **Held sideways:** Flash, RAW and Settings in a column at the left; at the right the shutter in the middle of the edge
   (selfie switch above it, last photo below), and beside it the film button with the stock name, the manual controls
   button, and between them the manual panel with the values in a column and an upright scale.

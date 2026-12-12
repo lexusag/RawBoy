@@ -42,6 +42,8 @@ struct CapturedShot {
     let tuningNote: String
     /** Per-lens digital zoom factor at the shutter (>= 1): crops the developed JPEG/preview while keeping the DNG full-sensor. */
     let digitalZoom: Float
+    /** White balance set by hand at the shutter (K), only logged against the raw's as-shot white; nil = auto or locked. */
+    let setKelvin: Double?
 }
 
 /** What the develop made of a shot, as files (nothing big is held in memory). */

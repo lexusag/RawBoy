@@ -78,6 +78,9 @@ final class CameraController: NSObject, @unchecked Sendable {
      */
     private var manualEpoch = 0
 
+    /** White balance set by hand (CIE xy of the chosen kelvin), locked as device gains; nil = AE/WB LOCK or auto. The queue's own. */
+    private var manualWhite: [Double]?
+
     /**
      * The Exposure setting for a lens without RAW (shootsJpeg): AE's target bias, so the phone exposes and tones its
      * photo (Smart HDR included) at that EV; adding the EV to its finished JPEG only pushed the highlights into the
@@ -1248,11 +1251,21 @@ final class CameraController: NSObject, @unchecked Sendable {
         Self.log.notice("video stabilization: format supports \(modes) on \(Int(CMVideoFormatDescriptionGetDimensions(device.activeFormat.formatDescription).width))px, asked \(self.videoStabilizationOn), preferred \(want.rawValue), active \(c.activeVideoStabilizationMode.rawValue)")
     }
 
-    /** Exposure (AE LOCK) and, with AE/WB LOCK, white balance stay where they are until released. */
-    func setLocks(exposure: Bool, whiteBalance: Bool) {
+    /** Whether this lens can lock its white balance at a chosen kelvin (the WB scale). */
+    var canSetWhiteBalance: Bool {
+        guard let device = stateLock.withLock({ frameContext.device }) else { return false }
+        return device.isLockingWhiteBalanceWithCustomDeviceGainsSupported && device.isWhiteBalanceModeSupported(.locked)
+    }
+
+    /**
+     * Exposure (AE LOCK) and white balance stay where they are until released; with `white` (CIE xy) the white balance
+     * is locked at that white instead of where the automatic one was.
+     */
+    func setLocks(exposure: Bool, whiteBalance: Bool, white: [Double]? = nil) {
         queue.async {
             self.exposureLocked = exposure
             self.whiteBalanceLocked = whiteBalance
+            self.manualWhite = whiteBalance ? white : nil
             if let device = self.input?.device {
                 self.applyExposureLock(device)
                 if !exposure && self.videoFormat { self.applyVideoBias() }
@@ -1264,12 +1277,22 @@ final class CameraController: NSObject, @unchecked Sendable {
         let expMode: AVCaptureDevice.ExposureMode = exposureLocked ? .locked : .continuousAutoExposure
         let wbMode: AVCaptureDevice.WhiteBalanceMode = whiteBalanceLocked ? .locked : .continuousAutoWhiteBalance
         let setExp = device.exposureMode != expMode && device.isExposureModeSupported(expMode)
-        let setWb = device.whiteBalanceMode != wbMode && device.isWhiteBalanceModeSupported(wbMode)
-        guard setExp || setWb else { return }
+        var gains: AVCaptureDevice.WhiteBalanceGains?
+        if whiteBalanceLocked, let white = manualWhite, device.isLockingWhiteBalanceWithCustomDeviceGainsSupported,
+           device.isWhiteBalanceModeSupported(.locked) {
+            let asked = device.deviceWhiteBalanceGains(for: AVCaptureDevice.WhiteBalanceChromaticityValues(
+                x: Float(white[0]), y: Float(white[1])))
+            let safe = ManualWhite.lockable(red: asked.redGain, green: asked.greenGain, blue: asked.blueGain,
+                                            maxGain: device.maxWhiteBalanceGain)
+            gains = AVCaptureDevice.WhiteBalanceGains(redGain: safe.red, greenGain: safe.green, blueGain: safe.blue)
+        }
+        let setWb = gains == nil && device.whiteBalanceMode != wbMode && device.isWhiteBalanceModeSupported(wbMode)
+        guard setExp || setWb || gains != nil else { return }
         do {
             try device.lockForConfiguration()
             if setExp { device.exposureMode = expMode }
             if setWb { device.whiteBalanceMode = wbMode }
+            if let gains { device.setWhiteBalanceModeLocked(with: gains, completionHandler: nil) }
             device.unlockForConfiguration()
         } catch {
             Self.log.error("exposure/WB lock: \(error.localizedDescription)")

@@ -9,8 +9,8 @@ enum ManualControl: CaseIterable { case iso, shutter, wb, ev }
  * tick scale for the selected value with AUTO. `vertical` is the landscape column: the values one under another and the
  * scale standing beside them. A value in yellow is held by hand or locked; a gray one with a small "A" is automatic.
  *
- * Only EV is dragged. ISO and shutter speed are readouts of the camera's auto exposure, and white balance is automatic
- * or locked (LOCK): their scales move by themselves.
+ * EV and white balance are dragged; white balance also locks where it is (LOCK). ISO and shutter speed are readouts of
+ * the camera's auto exposure: their scales move by themselves.
  */
 struct ManualPanel: View {
     @ObservedObject var vm: CameraViewModel
@@ -75,12 +75,15 @@ struct ManualPanel: View {
 
     private func text(_ control: ManualControl, _ readout: CameraViewModel.ManualReadout) -> String {
         switch control {
-        case .iso: return readout.exposure.map { "\($0.iso)" } ?? "—"
-        case .shutter: return readout.exposure.map { CameraScreen.formatShutter($0.exposureNs) } ?? "—"
-        case .wb: return readout.kelvin.map { "\(Int(($0 / 50).rounded()) * 50)K" } ?? "—"
+        case .iso: return readout.exposure.map { "\($0.iso)" } ?? Self.none
+        case .shutter: return readout.exposure.map { CameraScreen.formatShutter($0.exposureNs) } ?? Self.none
+        case .wb: return readout.kelvin.map { "\(Int(($0 / 50).rounded()) * 50)K" } ?? Self.none
         case .ev: return CameraScreen.formatExposure(vm.settings.exposureEv)
         }
     }
+
+    /** A value the camera hasn't given yet. */
+    private static let none = "—"
 
     /** Held by hand or locked, against automatic. */
     private func isManual(_ control: ManualControl) -> Bool {
@@ -93,13 +96,15 @@ struct ManualPanel: View {
 
     private func state(_ control: ManualControl) -> String {
         if !isManual(control) { return tr("Auto") }
-        return control == .ev ? tr("Set by hand") : tr("Locked")
+        return control == .ev || (control == .wb && vm.manualWhite != nil) ? tr("Set by hand") : tr("Locked")
     }
 
     private func value(_ control: ManualControl, _ readout: CameraViewModel.ManualReadout) -> some View {
         let manual = isManual(control)
         let isSelected = control == selected
         let text = text(control, readout)
+        // Nothing to show yet: gray, whatever holds it.
+        let known = text != Self.none
         return Button {
             guard selected != control else { return }
             UISelectionFeedbackGenerator().selectionChanged()
@@ -113,7 +118,8 @@ struct ManualPanel: View {
                     Text(text).font(.body.weight(isSelected ? .semibold : .regular).monospacedDigit())
                     if !manual { Text(verbatim: "A").font(.system(size: 9, weight: .semibold)) }
                 }
-                .foregroundStyle(manual ? NoticeColors.lock : (isSelected ? Color.white : Color(white: 0.65)))
+                .foregroundStyle(!known ? Color(white: 0.65)
+                                 : manual ? NoticeColors.lock : (isSelected ? Color.white : Color(white: 0.65)))
             }
             .lineLimit(1)
             .minimumScaleFactor(0.7)
@@ -134,7 +140,8 @@ struct ManualPanel: View {
                                        "1/30", "1/15", "1/8", "1/4", "1/2", "1\"", "2\""]
 
     @ViewBuilder private func scale(_ readout: CameraViewModel.ManualReadout) -> some View {
-        let manual = isManual(selected)
+        // Yellow cursor only for a value that is there.
+        let manual = isManual(selected) && text(selected, readout) != Self.none
         let spoken = "\(text(selected, readout)), \(state(selected))"
         switch selected {
         case .iso:
@@ -153,12 +160,21 @@ struct ManualPanel: View {
                 .accessibilityLabel(spokenName(selected))
                 .accessibilityValue(spoken)
         case .wb:
-            // 200 K a tick, a number every 1000 K.
-            TickScale(position: Double(readout.kelvin ?? 5000) / 200, ticks: 10...60, major: 5, vertical: vertical,
-                      manual: manual, label: { "\($0 * 200)" })
+            // A tick every 100 K, a number every 500 K.
+            let step = ManualWhite.step
+            let kelvin = readout.kelvin ?? 5000
+            TickScale(position: kelvin / step,
+                      ticks: Int(ManualWhite.minKelvin / step)...Int(ManualWhite.maxKelvin / step), major: 5,
+                      vertical: vertical, manual: manual, label: { "\($0 * Int(step))" },
+                      onMove: readout.kelvin == nil ? nil : { setKelvin(Double($0) * step) },
+                      onReset: { vm.setWhiteBalanceLock(false) })
                 .accessibilityElement()
                 .accessibilityLabel(spokenName(selected))
                 .accessibilityValue(spoken)
+                .accessibilityAdjustableAction { direction in
+                    setKelvin(ManualWhite.snap(kelvin) + (direction == .increment ? step : -step))
+                }
+                .accessibilityAction(named: tr("Reset")) { vm.setWhiteBalanceLock(false) }
         case .ev:
             let thirds = Int(ExposureProgram.stepsPerEv)
             let range = Int(ExposureProgram.rangeEv) * thirds
@@ -185,12 +201,18 @@ struct ManualPanel: View {
         if vm.settings.exposureEv != before { UISelectionFeedbackGenerator().selectionChanged() }
     }
 
+    private func setKelvin(_ kelvin: Double) {
+        let before = vm.manualWhite
+        vm.setWhiteBalanceKelvin(kelvin)
+        if vm.manualWhite != before { UISelectionFeedbackGenerator().selectionChanged() }
+    }
+
     // MARK: - LOCK and AUTO
 
     @ViewBuilder private var actions: some View {
         if selected == .wb {
             action("LOCK", on: vm.whiteBalanceLocked, color: NoticeColors.lock,
-                   label: tr("Lock white balance")) { vm.setWhiteBalanceLock(true) }
+                   label: tr("Lock white balance")) { if vm.manualWhite == nil { vm.setWhiteBalanceLock(true) } }
         }
         action("AUTO", on: !isManual(selected), color: .white, label: tr("Automatic %s", spokenName(selected))) {
             switch selected {
@@ -285,7 +307,7 @@ private struct TickScale: View {
             DragGesture(minimumDistance: 4)
                 .onChanged { drag in
                     guard let onMove else { return }
-                    let start = dragFrom ?? position
+                    let start = dragFrom ?? min(max(position, Double(ticks.lowerBound)), Double(ticks.upperBound))
                     if dragFrom == nil { dragFrom = start }
                     // The ruler follows the finger, so the value under the cursor moves against it.
                     let moved = vertical ? drag.translation.height : -drag.translation.width

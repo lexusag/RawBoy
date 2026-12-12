@@ -230,6 +230,8 @@ final class CameraViewModel: ObservableObject {
     @Published private(set) var recordingSeconds: Int?
     /** White balance lock (the lock by Warmth, WB LOCK at the top), photo and video modes, separate from the other locks. */
     @Published private(set) var whiteBalanceLocked = false
+    /** White balance set by hand on the WB scale (whiteBalanceLocked is then true too); nil = auto or WB LOCK. */
+    @Published private(set) var manualWhite: ManualWhite?
     /** The exposure-only lock (AE LOCK: the Exposure slider off 0, a long press); white balance stays automatic. */
     @Published private(set) var aeLock = AeLock()
     /** Either lock holds the exposure. */
@@ -1202,9 +1204,10 @@ final class CameraViewModel: ObservableObject {
             // gently synced for the Warmth dial and feed the optional histogram when enabled.
             let state = controller.frames
             var changed = renderer.params == nil
-            if !whiteBalanceLocked, let xy = state.whiteXY {
+            // A white set by hand is followed at once: the frames already show it.
+            if !whiteBalanceLocked || manualWhite != nil, let xy = state.whiteXY {
                 let tt = WhiteBalance.tempTintFromXY(xy[0], xy[1])
-                let eased = Self.easedWhite(last: videoBase == nil ? nil : (videoDefaults.temperature, videoDefaults.tint),
+                let eased = Self.easedWhite(last: videoBase == nil || manualWhite != nil ? nil : (videoDefaults.temperature, videoDefaults.tint),
                                             target: (Float(tt[0]), Float(tt[1])), now: ProcessInfo.processInfo.systemUptime,
                                             lastAt: whiteEasedAt, tau: Self.videoWhiteTau)
                 let nextTemp = eased.0
@@ -1234,7 +1237,7 @@ final class CameraViewModel: ObservableObject {
         let meter = meterArea
         analysing = true
         // The as-shot white eases (see easedWhite): the phone's AWB can swing between two frames.
-        let lastWhite = live.map { ($0.defaults.temperature, $0.defaults.tint) }
+        let lastWhite = manualWhite != nil ? nil : live.map { ($0.defaults.temperature, $0.defaults.tint) }
         let lastWhiteAt = whiteEasedAt
         let photoTau = Self.photoWhiteTau
         let nowUptime = ProcessInfo.processInfo.systemUptime
@@ -1492,7 +1495,7 @@ final class CameraViewModel: ObservableObject {
     /** Read a few times a second while the panel is open (nothing here is published). */
     func manualReadout() -> ManualReadout {
         let flash = info?.hasFlash == true && settings.flash != .off
-        let kelvin = controller.frames.whiteXY.map { WhiteBalance.tempTintFromXY($0[0], $0[1])[0] }
+        let kelvin = manualWhite?.kelvin ?? controller.frames.whiteXY.map { WhiteBalance.tempTintFromXY($0[0], $0[1])[0] }
         return ManualReadout(exposure: controller.stillExposure(ev: videoMode || flash ? 0 : settings.exposureEv),
                              kelvin: kelvin)
     }
@@ -2099,9 +2102,31 @@ final class CameraViewModel: ObservableObject {
         }
     }
 
-    /** The white balance lock by Warmth and its WB LOCK pill, and the release on a lens switch or leaving the app. */
+    /**
+     * The white balance lock (LOCK under WB and its WB LOCK pill), and the release, which also ends a kelvin set by
+     * hand: AUTO, a lens switch, leaving the app.
+     */
     func setWhiteBalanceLock(_ locked: Bool) {
+        manualWhite = nil
         whiteBalanceLocked = locked
+        syncLocks()
+    }
+
+    /** Whether the WB scale can be dragged now. */
+    var canSetWhiteBalance: Bool { status == .ready && !switchingLens && controller.canSetWhiteBalance }
+
+    /**
+     * White balance by hand (the WB scale): the camera locks the gains for `kelvin`, with the tint the automatic white
+     * balance had when the hand took over. The frames and the raw carry them, so the develop follows by itself.
+     */
+    func setWhiteBalanceKelvin(_ kelvin: Double) {
+        guard canSetWhiteBalance else { return }
+        let tint = manualWhite?.tint
+            ?? controller.frames.whiteXY.map { WhiteBalance.tempTintFromXY($0[0], $0[1])[1] } ?? 0
+        let white = ManualWhite(kelvin: kelvin, tint: tint)
+        guard white != manualWhite else { return }
+        manualWhite = white
+        whiteBalanceLocked = true
         syncLocks()
     }
 
@@ -2125,7 +2150,7 @@ final class CameraViewModel: ObservableObject {
         } else if lockedExposureEv == nil {
             lockedExposureEv = live.map { $0.auto.exposure + $0.captureEv }
         }
-        controller.setLocks(exposure: exposureHeld, whiteBalance: whiteBalanceLocked)
+        controller.setLocks(exposure: exposureHeld, whiteBalance: whiteBalanceLocked, white: manualWhite?.xy)
     }
 
     /** Not in the middle of a recording: the file's bitrate is fixed when it starts. */
@@ -2426,6 +2451,7 @@ final class CameraViewModel: ObservableObject {
         let gps = s.geotag ? location.current.map(LocationTracker.gpsMetadata) : nil
         let lockedEv = (exposureHeld && flash == .off) ? lockedExposureEv : nil
         let rawFormat = recording
+        let setKelvin = manualWhite?.kelvin
         // Automatic 48 MP ProRAW sensor crop when digitally zoomed on a 48 MP sensor (>= 1.4x).
         let useHiRes = s.zoomMode == .zoom && rawFormat == .proRaw && !jpegLens
             && (info?.maxPhotoPixels ?? 0) >= ZoomPolicy.hiResMinPixels
@@ -2454,7 +2480,8 @@ final class CameraViewModel: ObservableObject {
                 let file = try await Task.detached(priority: .userInitiated) { try UnsavedStore.store(data, name: name) }.value
                 saver.enqueue(CapturedShot(file: file, name: name, settings: s, viewfinderKey: viewfinderKey,
                                            iso: result.iso, exposureSeconds: result.exposureSeconds, compensationEv: result.compensationEv, mayHaveFace: mayHaveFace, viewfinder: live?.base, viewfinderExposure: live?.auto.exposure ?? 0, meter: meter, date: Date(), frameNumber: frameNumber, spotMetered: spotMetered, lockedExposureEv: lockedEv,
-                                           rawFormat: rawFormat, tuning: tuningNumber, tuningNote: tuningNote, digitalZoom: shotZoom))
+                                           rawFormat: rawFormat, tuning: tuningNumber, tuningNote: tuningNote, digitalZoom: shotZoom,
+                                           setKelvin: setKelvin))
             } catch {
                 Self.log.error("capture: \(error.localizedDescription)")
                 fail(tr("Capture failed: %s", error.localizedDescription))
@@ -2509,6 +2536,11 @@ final class CameraViewModel: ObservableObject {
                                                  detectSkin: shot.mayHaveFace, meter: shot.meter, phoneAe: true,
                                                  captureEv: shot.compensationEv, splitLuma: false)
                     let analysisMs = Int(Date().timeIntervalSince(analysisStart) * 1000)
+                    // The develop stays at the raw's as-shot white; with WB set by hand the two must agree (the DNG
+                    // carries the locked gains).
+                    if let set = shot.setKelvin {
+                        Self.log.notice("\(shot.name, privacy: .public): WB set \(Int(set)) K, raw as shot \(Int(a.defaults.temperature)) K")
+                    }
                     let exifExp = img.shotInfo.exposureTime
                     let exposureSeconds: Float = shot.exposureSeconds > 0
                         ? shot.exposureSeconds
