@@ -164,6 +164,8 @@ enum ViewfinderSwipe {
     static let lockDistance = 16.0
     /** Vertical travel for one third-stop step. */
     static let pointsPerStep = 22.0
+    /** The shortest step on a short ruler (sideways, or many shutter stops): the finger then outruns the mark. */
+    static let minPointsPerStep = 16.0
 
     /** nil until the finger has moved `lockDistance`. A diagonal counts as sideways, which changes nothing by itself. */
     static func axis(dx: Double, dy: Double) -> Axis? {

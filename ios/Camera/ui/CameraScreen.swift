@@ -158,10 +158,12 @@ struct CameraScreen: View {
         }
         guard let drag = swipe, drag.axis == .vertical, var value = drag.value else { return }
         let index = ViewfinderSwipe.value(start: drag.startIndex,
-                                          // The mark follows the finger: a step is as long as on the ruler.
+                                          // The mark follows the finger where the ruler's steps are long
+                                          // enough to aim at.
                                           steps: ViewfinderSwipe.steps(
                                               travel: t.dy - drag.travelAtLock,
-                                              pointsPerStep: SwipeRuler.step(height: rulerSpan, range: value.range)),
+                                              pointsPerStep: max(SwipeRuler.step(height: rulerSpan, range: value.range),
+                                                                 ViewfinderSwipe.minPointsPerStep)),
                                           range: value.range)
         guard index != value.index else { return }
         let old = value.index
