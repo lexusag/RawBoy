@@ -2156,8 +2156,8 @@ final class CameraController: NSObject, @unchecked Sendable {
                     device.automaticallyAdjustsFaceDrivenAutoFocusEnabled = false
                     device.isFaceDrivenAutoFocusEnabled = false
                 }
-                // Nor may they pull exposure off it.
-                if device.isExposurePointOfInterestSupported, device.automaticallyAdjustsFaceDrivenAutoExposureEnabled
+                // Nor may they pull exposure off it. ISO and shutter by hand: a tap or tracking is focus only.
+                if self.hand == nil, device.isExposurePointOfInterestSupported, device.automaticallyAdjustsFaceDrivenAutoExposureEnabled
                     || device.isFaceDrivenAutoExposureEnabled {
                     device.automaticallyAdjustsFaceDrivenAutoExposureEnabled = false
                     device.isFaceDrivenAutoExposureEnabled = false
@@ -2175,7 +2175,7 @@ final class CameraController: NSObject, @unchecked Sendable {
                 let held = device.exposureMode == .continuousAutoExposure
                     && !SubjectPick.remeters(follow: follow, video: self.videoFormat, from: device.exposurePointOfInterest,
                                              to: metered, sinceLast: now - self.followMeteredAt)
-                if !held, device.isExposurePointOfInterestSupported, device.isExposureModeSupported(.continuousAutoExposure), !self.exposureLocked {
+                if !held, self.hand == nil, device.isExposurePointOfInterestSupported, device.isExposureModeSupported(.continuousAutoExposure), !self.exposureLocked {
                     device.exposurePointOfInterest = metered
                     self.followMeteredAt = now
                     // A manual still (Exposure off 0) is being captured: its custom exposure must hold until the frame
