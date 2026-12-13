@@ -375,6 +375,9 @@ final class CameraViewModel: ObservableObject {
     private var analysing = false
     private var luts: [String: LutData] = [:]
     private var films: [String: FilmData] = [:]
+    /** Loads under way, so that one file is read once. */
+    private var lutLoads: [String: Task<LutData, Error>] = [:]
+    private var filmLoads: [String: Task<FilmData, Error>] = [:]
     private var saveTask: Task<Void, Never>?
     /** Develops the viewfinder's base copy small for the histogram, one at a time. */
     private let histogramRenderer = ThumbnailRenderer()
@@ -420,12 +423,16 @@ final class CameraViewModel: ObservableObject {
     }
 
     init() {
+        Perf.once("launch.vm")
         saver = PhotoSaver(gallery: gallery)
         saver.developer = { [weak self] shot in
             guard let self else { throw CameraController.Failure(message: "camera closed") }
             return try await self.developShot(shot)
         }
-        saver.onFinished = { [weak self] in self?.pending -= 1 }
+        saver.onFinished = { [weak self] in
+            Perf.mark("shot.done")
+            self?.pending -= 1
+        }
         saver.onThumbnail = { [weak self] in self?.setLastShotFromSave($0) }
         saver.onMessage = { [weak self] in self?.message = $0 }
         saver.onFailure = { [weak self] text in self?.fail(text) }
@@ -805,6 +812,7 @@ final class CameraViewModel: ObservableObject {
                     renderer.zoom = targetDigitalZoom
                 }
                 flashAvailable = lens.hasFlash
+                if !hasOpenedCamera { prewarmLook() }
                 controller.setJpegExposure(settings.exposureEv)
                 controller.setVideoExposure(settings.exposureEv)
                 recording = try await controller.start(lens, format: settings.rawFormat, video: videoMode,
@@ -812,6 +820,7 @@ final class CameraViewModel: ObservableObject {
                                                        videoTier: settings.effectiveVideoTier,
                                                        nonRaw: settings.nonRawLenses)
                 guard !Task.isCancelled else { return }
+                Perf.once("launch.camera")
                 if controller.shootsJpeg && !videoMode {
                     // Remembered, so it is known without RAW if the setting goes off again (and then left out).
                     CameraController.markWithoutRaw(lens)
@@ -1286,6 +1295,7 @@ final class CameraViewModel: ObservableObject {
         // The QR detector reports only codes it sees: these few frames a second let a code that left the view go.
         qrSeen(nil)
         guard status == .ready else { return }
+        Perf.once("launch.base")
         // A slider left off 0 over a camera restart locks here, once the new exposure has been metered.
         if aeLock.isWaiting, !switchingLens, videoMode ? videoBase != nil : live != nil {
             aeLock.frame(adjusting: controller.activeDevice?.isAdjustingExposure ?? false,
@@ -1501,6 +1511,7 @@ final class CameraViewModel: ObservableObject {
                                            bloomSources: nil, skinMask: nil, grainSizeScale: Self.grainSizeScale(s),
                                            grainStrength: Self.grainStrength(s), film: film)
             renderer.params = shader
+            Perf.once("launch.picture")
             updateHistogram(shader, l.base)
         }
     }
@@ -3066,6 +3077,7 @@ final class CameraViewModel: ObservableObject {
                 + "gpu \(String(format: "%.1f", renderer.meanGpuMs)) quality \(renderer.quality)"
             tuning = TuningData.state()
         }
+        Perf.mark("shot.press")
         pending += 1
         saver.reserve()
         Task {
@@ -3080,6 +3092,7 @@ final class CameraViewModel: ObservableObject {
                 let data = result.dng
                 let file = try await Task.detached(priority: .userInitiated) { try UnsavedStore.store(data, name: name) }.value
                 saver.release()
+                Perf.mark("shot.captured")
                 saver.enqueue(CapturedShot(file: file, name: name, settings: s, viewfinderKey: viewfinderKey,
                                            iso: result.iso, exposureSeconds: result.exposureSeconds, compensationEv: result.compensationEv, mayHaveFace: mayHaveFace, viewfinder: live?.base, viewfinderExposure: live?.auto.exposure ?? 0, meter: meter, date: Date(), frameNumber: frameNumber, spotMetered: spotMetered, lockedExposureEv: manual?.lockedEv(compensationEv: result.compensationEv) ?? lockedEv,
                                            rawFormat: rawFormat, tuning: tuningNumber, tuningNote: tuningNote, digitalZoom: shotZoom,
@@ -3111,6 +3124,7 @@ final class CameraViewModel: ObservableObject {
      * Photos, what to do when this throws).
      */
     private func developShot(_ shot: CapturedShot) async throws -> ShotOutcome {
+        Perf.mark("shot.develop")
         let s = shot.settings
         let look = s.look
         // LUT first, on the main actor (it's cached there).
@@ -3153,9 +3167,8 @@ final class CameraViewModel: ObservableObject {
                         Self.log.notice("\(shot.name, privacy: .public): matched to the viewfinder by \(offset) EV")
                         if abs(offset) > 0.05 {
                             captureEv -= offset
-                            a = AutoAnalysis.analyze(img, label: shot.name, noiseIsoScale: lumaScale, fallbackIso: shot.iso,
-                                                     detectSkin: shot.mayHaveFace, meter: shot.meter, phoneAe: true,
-                                                     captureEv: captureEv, splitLuma: false)
+                            a = AutoAnalysis.redevelop(a, label: shot.name, noiseIsoScale: lumaScale, meter: shot.meter,
+                                                       captureEv: captureEv, splitLuma: false)
                         }
                     }
                     let analysisMs = Int(Date().timeIntervalSince(analysisStart) * 1000)
@@ -3308,6 +3321,9 @@ final class CameraViewModel: ObservableObject {
                         ].joined(separator: "\n") + "\n")
                     }
 
+                    // The full frame (~73 MB at 12 MP) isn't needed past here: freed before the DNG is assembled.
+                    img.close()
+
                     // The DNG with the developed preview embedded, beside the folder Photos saves from (PhotoSaver moves it
                     // in: written straight into `ready`, Retry could save and delete it before the shot's own save).
                     // Without one (no preview, or the embed failed) the original raw goes in as it was captured.
@@ -3409,7 +3425,11 @@ final class CameraViewModel: ObservableObject {
 
     private func loadLut(_ id: String) async throws -> LutData {
         if let l = luts[id] { return l }
-        let data = try await Task.detached(priority: .userInitiated) { try LutLoader.load(id) }.value
+        // One load however many ask while it runs (the launch prewarm and the first publish).
+        let load = lutLoads[id] ?? Task.detached(priority: .userInitiated) { try LutLoader.load(id) }
+        lutLoads[id] = load
+        defer { lutLoads[id] = nil }
+        let data = try await load.value
         luts[id] = data
         return data
     }
@@ -3417,12 +3437,25 @@ final class CameraViewModel: ObservableObject {
     /** A film stock's two LUTs, loaded once (Film mode). */
     private func loadFilm(_ id: String) async throws -> FilmData {
         if let f = films[id] { return f }
-        let data = try await Task.detached(priority: .userInitiated) {
+        let load = filmLoads[id] ?? Task.detached(priority: .userInitiated) {
             guard let stock = try FilmStocks.byId(id) else { throw LutError(message: "Unknown film stock \(id)") }
             return try FilmStocks.load(stock)
-        }.value
+        }
+        filmLoads[id] = load
+        defer { filmLoads[id] = nil }
+        let data = try await load.value
         films[id] = data
         return data
+    }
+
+    /** The current look's LUT or film stock, loaded while the camera starts: the first developed picture needn't wait. */
+    private func prewarmLook() {
+        let s = settings
+        let p = LookApplier.apply(DevelopParams(), look: s.look, strength: s.strength, adjust: .none, hasFace: false)
+        Task {
+            if let id = p.lut { _ = try? await loadLut(id) }
+            if let id = p.film { _ = try? await loadFilm(id) }
+        }
     }
 
     /**

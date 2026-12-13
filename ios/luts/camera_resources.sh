@@ -10,6 +10,10 @@ PACKED="$DERIVED_FILE_DIR/packed-luts"
 mkdir -p "$APP/luts"
 /usr/bin/rsync -a --delete "$PACKED/" "$APP/luts/"
 rm -rf "$ENGINE/luts" "$ENGINE/lensfun"
+# Local symbols out of the shipped engine binary (static MediaPipe's, mostly); the build's dSYM keeps them.
+if [ "${CONFIGURATION:-}" != Debug ]; then
+  /usr/bin/strip -x "$ENGINE/RawBoyEngine"
+fi
 # The framework's seal listed the removed files: sign it again (the app is signed after this).
 if [ -n "${EXPANDED_CODE_SIGN_IDENTITY:-}" ]; then
   /usr/bin/codesign --force --sign "$EXPANDED_CODE_SIGN_IDENTITY" --preserve-metadata=identifier,entitlements,flags --generate-entitlement-der "$ENGINE"
