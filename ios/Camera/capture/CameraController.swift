@@ -518,6 +518,8 @@ final class CameraController: NSObject, @unchecked Sendable {
     /** Idle power saving (queue). */
     private var idleFps: Int?
     private var idleQuiet = false
+    /** The photo camera's highest frame rate: the viewfinder shows no more, and every frame costs heat. */
+    private static let photoFps = 24
     /** Between pause and resume (queue): the lens smudge timer waits. */
     private var asleep = false
     private var held: Held?
@@ -1179,6 +1181,9 @@ final class CameraController: NSObject, @unchecked Sendable {
     /** Clockwise quarter turns from a sensor-oriented buffer to the portrait UI: the 90° AVFoundation uses. */
     static let viewfinderRotation = 1
 
+    /** The system is holding the session (a call, heat...). */
+    var isInterrupted: Bool { session.isInterrupted }
+
     /**
      * A call, Siri or another app using the camera stops the session without any call of ours, and a media services
      * reset kills it: both are reported so the screen doesn't sit on a frozen picture saying "ready" (and a recording
@@ -1439,6 +1444,9 @@ final class CameraController: NSObject, @unchecked Sendable {
                 $0.minFrameRate <= Double(rate) && Double(rate) <= $0.maxFrameRate
             } ? CMTime(value: 1, timescale: CMTimeScale(rate)) : nil
         }
+        let capped = videoFormat ? nil : device.activeFormat.videoSupportedFrameRateRanges.contains {
+            $0.minFrameRate <= Double(Self.photoFps) && Double(Self.photoFps) <= $0.maxFrameRate
+        } ? CMTime(value: 1, timescale: CMTimeScale(Self.photoFps)) : nil
         do {
             try device.lockForConfiguration()
             if let idle {
@@ -1453,10 +1461,16 @@ final class CameraController: NSObject, @unchecked Sendable {
             } else {
                 device.activeVideoMinFrameDuration = .invalid
                 device.activeVideoMaxFrameDuration = .invalid
+                // The shortest frame only: the longest stays the camera's own, so a dim scene still gets its time.
+                if let capped {
+                    // A shortest frame longer than the longest raises.
+                    if CMTimeCompare(device.activeVideoMaxFrameDuration, capped) < 0 { device.activeVideoMaxFrameDuration = capped }
+                    device.activeVideoMinFrameDuration = capped
+                }
             }
             device.unlockForConfiguration()
             let d = device.activeVideoMinFrameDuration
-            Self.log.notice("frame rate: target \(fps) fps, pinned \(self.videoFormat && fits), min duration \(d.seconds)")
+            Self.log.notice("frame rate: target \(fps) fps, pinned \(self.videoFormat && fits), photo cap \(capped != nil), min duration \(d.seconds)")
         } catch {
             Self.log.error("frame rate: \(error.localizedDescription)")
         }

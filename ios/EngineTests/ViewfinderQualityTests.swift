@@ -96,4 +96,12 @@ final class ViewfinderQualityTests: XCTestCase {
         XCTAssertFalse(q.frame(gpuMs: -1, now: 3))
         XCTAssertEqual(q.level, .full)
     }
+
+    func testAFloorIsWhereItStartsAndStays() {
+        var q = ViewfinderQuality(floor: .scale75)
+        XCTAssertEqual(q.level, .scale75)
+        XCTAssertTrue(q.level.dropsColorDenoise)
+        for i in 0..<1200 { _ = q.frame(gpuMs: 1, now: Double(i) / 30) }
+        XCTAssertEqual(q.level, .scale75)
+    }
 }

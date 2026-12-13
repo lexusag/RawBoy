@@ -12,7 +12,7 @@ import UIKit
  * aspect-fit. Port of Android's ViewfinderRenderer.
  *
  * Two modes:
- * - Photo mode (`Frame.videoPipeline == false`): driven by `MTKView.draw(in:)` at 30 fps; BGRA sRGB/P3 frames are
+ * - Photo mode (`Frame.videoPipeline == false`): driven by `MTKView.draw(in:)` at 24 fps; BGRA sRGB/P3 frames are
  *   linearised with `kCameraCurve` + `scale` (learned per lens from shots), and the 512 px copy is read back every
  *   `baseInterval` for `AutoTone` (`onBase`).
  * - Video mode (`Frame.videoPipeline == true`): driven directly by camera frame arrival on a dedicated serial GPU
@@ -200,7 +200,7 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
      */
     private var videoQualityValue = ViewfinderQuality()
     /** The GPU governor (guarded by lock): fed each frame's GPU time from the command buffer's completion. */
-    private var qualityValue = ViewfinderQuality()
+    private var qualityValue = ViewfinderQuality(floor: .scale75)
     private var qualityCallback: ((ViewfinderQuality.Level) -> Void)?
     /** GPU time (ms) of the last camera frame's linearisation and copies, until the screen pass that follows it reports. */
     private var fixedGpuMs = 0.0
@@ -427,7 +427,7 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
     }
 
     /**
-     * The phone is hot (serious or worse): the screen draws at 24 fps in photo and video mode alike. The camera, the
+     * The phone is hot (serious or worse): the screen draws at 24 fps in video mode too (photo always does). The camera, the
      * recording and the photos keep their rate and quality; only how often the display is refreshed drops.
      */
     public var thermalLimited: Bool {
@@ -459,8 +459,12 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
     }
     private var idleFpsValue: Int?
 
+    /** The photo viewfinder runs at 24 fps (heat); video at 30, at 24 on a hot phone. */
     private var displayFps: Int {
-        lock.withLock { min(thermalLimitedValue ? 24 : 30, idleFpsValue ?? 30) }
+        lock.withLock {
+            let usual = frameValue?.videoPipeline == true && !thermalLimitedValue ? 30 : 24
+            return min(usual, idleFpsValue ?? usual)
+        }
     }
 
     private func updateViewFrameRate(video: Bool) {

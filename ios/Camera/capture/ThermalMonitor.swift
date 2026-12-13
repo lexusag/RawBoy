@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import os
 
 /**
  * Feeds `ThermalPolicy` from the two things iOS reports about heat: the camera's own `systemPressureState` (observed on
@@ -9,6 +10,8 @@ import Foundation
  */
 @MainActor
 final class ThermalMonitor {
+    private static let log = Logger(subsystem: "app.rawboy", category: "RawBoyCamera")
+
     private(set) var policy = ThermalPolicy()
     /** Set by the owner: a video is being recorded (the rules finish it when it gets too hot). */
     var recording = false
@@ -23,6 +26,10 @@ final class ThermalMonitor {
     private var ticker: Task<Void, Never>?
     private var thermal = ThermalLevel.nominal
     private var pressure = ThermalLevel.nominal
+    private var cameraStrain = false
+    /** The camera pressure as iOS reported it (level and factors), for the log. */
+    private var pressureDetail = "none"
+    private var lastLogged = ""
     private var lastActions = ThermalActions()
     /**
      * Between `start()` and `stop()`. A KVO reading queued onto the main actor just before `stop()` arrives after it:
@@ -62,6 +69,9 @@ final class ThermalMonitor {
         ticker = nil
         thermal = .nominal
         pressure = .nominal
+        cameraStrain = false
+        pressureDetail = "none"
+        lastLogged = ""
         policy = ThermalPolicy()
     }
 
@@ -70,18 +80,26 @@ final class ThermalMonitor {
         guard newDevice !== device else { return }
         device = newDevice
         pressureObservation = newDevice?.observe(\.systemPressureState, options: [.initial, .new]) { [weak self] d, _ in
-            let level = Self.level(of: d.systemPressureState)
+            let state = d.systemPressureState
+            let level = Self.level(of: state)
+            let strain = Self.level(of: state.level) >= .serious
+            let detail = "\(state.level.rawValue) factors \(Self.names(of: state.factors))"
             Task { @MainActor [weak self] in
                 // Queued before a stop: dropped, so the reading `stop()` reset doesn't come back stale.
                 guard let self, self.running else { return }
-                self.feed(pressure: level)
+                self.pressureDetail = detail
+                self.feed(pressure: level, cameraStrain: strain)
             }
         }
-        if newDevice == nil { feed(pressure: .nominal) }
+        if newDevice == nil {
+            pressureDetail = "none"
+            feed(pressure: .nominal, cameraStrain: false)
+        }
     }
 
     /** The two readings arrive here (also what tests call). */
-    func feed(thermal: ThermalLevel? = nil, pressure: ThermalLevel? = nil) {
+    func feed(thermal: ThermalLevel? = nil, pressure: ThermalLevel? = nil, cameraStrain: Bool? = nil) {
+        if let cameraStrain { self.cameraStrain = cameraStrain }
         if let thermal { self.thermal = thermal }
         if let pressure { self.pressure = pressure }
         update()
@@ -116,9 +134,18 @@ final class ThermalMonitor {
         #if DEBUG
         if let fakeLevel { thermal = max(thermal, fakeLevel) }
         #endif
-        policy.set(thermal: thermal, pressure: pressure)
+        policy.set(thermal: thermal, pressure: pressure, cameraStrain: cameraStrain)
         let events = policy.evaluate(now: clock(), recording: recording)
         let actions = policy.actions
+        // One line per change of a source or of the level: says afterwards what put a heat warning on the screen.
+        var line = "heat: level \(policy.level), thermalState \(self.thermal), camera pressure \(pressureDetail)"
+        #if DEBUG
+        if let fakeLevel { line += ", fake \(fakeLevel)" }
+        #endif
+        if line != lastLogged {
+            lastLogged = line
+            Self.log.notice("\(line, privacy: .public)")
+        }
         if actions != lastActions || !events.isEmpty {
             lastActions = actions
             onChange?(actions, events)
@@ -155,9 +182,17 @@ final class ThermalMonitor {
     }
 
     nonisolated static func level(of state: AVCaptureDevice.SystemPressureState) -> ThermalLevel {
-        let temperature: AVCaptureDevice.SystemPressureState.Factors = [.systemTemperature, .depthModuleTemperature,
-                                                                        .cameraTemperature]
-        return level(of: state.level).asHeat(fromTemperature: !state.factors.isDisjoint(with: temperature))
+        level(of: state.level).asHeat(factors: state.factors.rawValue)
+    }
+
+    nonisolated static func names(of factors: AVCaptureDevice.SystemPressureState.Factors) -> String {
+        let known: [(AVCaptureDevice.SystemPressureState.Factors, String)] = [
+            (.systemTemperature, "systemTemperature"), (.peakPower, "peakPower"),
+            (.depthModuleTemperature, "depthModuleTemperature"), (.cameraTemperature, "cameraTemperature"),
+            (.init(rawValue: 1 << 4), "batteryStress"), // the SDK names it from iOS 27 only
+        ]
+        let names = known.filter { factors.contains($0.0) }.map(\.1).joined(separator: "+")
+        return "\(names.isEmpty ? "none" : names) (\(factors.rawValue))"
     }
 
     nonisolated static func level(of level: AVCaptureDevice.SystemPressureState.Level) -> ThermalLevel {

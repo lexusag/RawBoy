@@ -208,6 +208,8 @@ final class CameraViewModel: ObservableObject {
     private var sessionRestarts = 0
     private var lastSessionRestart: TimeInterval = 0
     private static let maxSessionRestarts = 2
+    /** Waits for an overheated phone to cool, then starts the camera again (cameraOverheated). */
+    private var heatRetry: Task<Void, Never>?
     /** A failure this long after the last restart counts as a new one: the cap is for a camera that fails at once, again and again. */
     private static let sessionRestartWindow: TimeInterval = 30
     /** Heat: how hot the phone is and what the camera does about it (ThermalPolicy). */
@@ -638,6 +640,8 @@ final class CameraViewModel: ObservableObject {
         focusPoint = nil
         stopTracking()
         endDrag()
+        heatRetry?.cancel()
+        heatRetry = nil
         clearQr()
         resetLensSmudge()
         // After the locks are released: nothing of the frame is kept.
@@ -662,6 +666,9 @@ final class CameraViewModel: ObservableObject {
         }
         if recorder != nil {
             stopRecording(failure: tr("Recording stopped: %s", why))
+        } else if reason == .videoDeviceNotAvailableDueToSystemPressure {
+            // The system resumes the session itself once the pressure is gone.
+            fail(tr(Self.overheatedText), about: .interrupted)
         } else {
             warn(tr("Camera paused: %s", why), about: .interrupted)
         }
@@ -681,7 +688,7 @@ final class CameraViewModel: ObservableObject {
         thermalHot = actions.indicator
         updateLensSmudge()
         thermalCritical = actions.pauseDevelop
-        renderer.thermalLimited = actions.previewFps24
+        renderer.thermalLimited = actions.throttleFps24
         saver.setThermalHold(actions.pauseDevelop)
         // From the level, not only from the events: a phone that cooled down in the background reports none.
         if !actions.pauseDevelop { notices.clear(key: Self.refusalKey(.thermal)) }
@@ -742,6 +749,14 @@ final class CameraViewModel: ObservableObject {
         // Stopped under the gallery by us: whatever the stopping raised, the restart on closing starts afresh.
         guard active, !suspendedForGallery else { return }
         if recorder != nil { stopRecording(failure: tr("Recording stopped: the camera stopped")) }
+        if Self.tooHotForCamera {
+            // Restarting at once would only fail again.
+            releaseManualExposure()
+            resetLensSmudge()
+            interrupted = false
+            cameraOverheated()
+            return
+        }
         // A restarted session is back on auto exposure.
         releaseManualExposure()
         resetLensSmudge()
@@ -779,6 +794,36 @@ final class CameraViewModel: ObservableObject {
         pendingSwitchZoom = nil
         status = .failed
         fail(tr("Camera error: %s", error?.localizedDescription ?? ""), about: .camera)
+    }
+
+    private static let overheatedText = "The phone has overheated: the camera is unavailable until it cools down. It will come back by itself"
+
+    private static var tooHotForCamera: Bool { ProcessInfo.processInfo.thermalState == .critical }
+
+    /** The camera failed on an overheated phone: say so instead of an error code, and start it again once cooler. */
+    private func cameraOverheated() {
+        startTask?.cancel()
+        startTask = nil
+        switchingLens = false
+        pendingSwitchZoom = nil
+        hasOpenedCamera = false
+        status = .failed
+        fail(tr(Self.overheatedText), about: .camera)
+        heatRetry?.cancel()
+        heatRetry = Task { [weak self] in
+            repeat {
+                // At least this long between tries.
+                try? await Task.sleep(for: .seconds(10))
+                if Task.isCancelled { return }
+            } while Self.tooHotForCamera
+            guard let self, self.status == .failed else { return }
+            Self.log.notice("cooled down: starting the camera again")
+            self.sessionRestarts = 0
+            self.aeLock.release()
+            self.syncLocks()
+            self.releaseFocus()
+            self.startIfReady()
+        }
     }
 
     func openSettingsApp() {
@@ -889,8 +934,9 @@ final class CameraViewModel: ObservableObject {
                 }
                 hasOpenedCamera = true
                 // The session was just started: whatever interruption paused the viewfinder is over.
-                if interrupted { interrupted = false }
-                status = .ready
+                // ...unless the system interrupted it again already (heat): then the spinner stays until it resumes.
+                if interrupted && !controller.isInterrupted { interrupted = false }
+                status = controller.isInterrupted ? .opening : .ready
                 clearNotice(.camera)
                 carryManualValues()
                 aeLock.cameraStarted(settings.exposureEv, now: ProcessInfo.processInfo.systemUptime)
@@ -915,7 +961,11 @@ final class CameraViewModel: ObservableObject {
             } catch {
                 // Same: a cancelled start must not clear the state of the one that replaced it.
                 guard !Task.isCancelled else { return }
-                Self.log.error("camera start: \(error.localizedDescription, privacy: .public)")
+                Self.log.error("camera start: \(error.localizedDescription, privacy: .public), thermalState \(ProcessInfo.processInfo.thermalState.rawValue, privacy: .public)")
+                if Self.tooHotForCamera {
+                    cameraOverheated()
+                    return
+                }
                 fail(tr("Camera: %s", error.localizedDescription), about: .camera)
                 switchingLens = false
                 pendingSwitchZoom = nil
@@ -1008,6 +1058,12 @@ final class CameraViewModel: ObservableObject {
     private static let minFocusMove = 0.004
     /** Most the live develop's exposure moves per update (~3 a second), EV. */
     private static let maxEvStep: Float = 0.3
+    /**
+     * After a start the exposure follows each metering at once: the first frames are dark (AE not there yet), and easing
+     * down from their lift left the picture too bright for a second or two.
+     */
+    private static let exposureSettleSeconds: TimeInterval = 2
+    private var liveSince: TimeInterval = 0
     /** Time constants (seconds) of the live as-shot white's ease: the phone's AWB swings faster than a picture should. */
     private static let photoWhiteTau: Float = 1.5
     private static let videoWhiteTau: Float = 3
@@ -1410,8 +1466,11 @@ final class CameraViewModel: ObservableObject {
                     if self.lockedExposureEv == nil { self.lockedExposureEv = held }
                     eased.exposure = held - captureEv
                 } else {
+                    let now = ProcessInfo.processInfo.systemUptime
+                    if self.live == nil { self.liveSince = now }
+                    let settling = now - self.liveSince < Self.exposureSettleSeconds
                     eased.exposure = Self.easedExposure(
-                        last: self.live?.auto.exposure, lastCaptureEv: self.live?.captureEv ?? 0,
+                        last: settling ? nil : self.live?.auto.exposure, lastCaptureEv: self.live?.captureEv ?? 0,
                         exposure: eased.exposure, captureEv: captureEv,
                         step: Self.maxEvStep)
                 }
@@ -2356,6 +2415,8 @@ final class CameraViewModel: ObservableObject {
         focusPoint = nil
         stopTracking()
         endDrag()
+        heatRetry?.cancel()
+        heatRetry = nil
         clearQr()
         resetLensSmudge()
         dropLive()
