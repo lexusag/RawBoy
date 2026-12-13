@@ -95,6 +95,8 @@ data class CameraSettings(
      * W lens with the default look and sliders. Output settings and calibration are always kept.
      */
     val rememberLast: Boolean = false,
+    /** While charging the camera doesn't wind down ([IdlePolicy]), unless the phone gets warm. On by default. */
+    val noSavingOnCharger: Boolean = true,
     /** The shutter speed and ISO the camera is metering, over the viewfinder (always on in Street mode). Off by default. */
     val showExposureInfo: Boolean = false,
     /** A live RGB histogram in a corner of the viewfinder. */
@@ -591,6 +593,7 @@ object CameraSettingsStore {
             maxRes = p.getBoolean("maxRes", d.maxRes),
             nonRawLenses = p.getBoolean("nonRawLenses", d.nonRawLenses),
             rememberLast = p.getBoolean("rememberLast", d.rememberLast),
+            noSavingOnCharger = p.getBoolean("noSavingOnCharger", d.noSavingOnCharger),
             showHistogram = p.getBoolean("showHistogram", d.showHistogram),
             showExposureInfo = p.getBoolean("showExposureInfo", d.showExposureInfo),
             showGrid = p.getBoolean("showGrid", d.showGrid),
@@ -745,6 +748,7 @@ object CameraSettingsStore {
             .putBoolean("maxRes", s.maxRes)
             .putBoolean("nonRawLenses", s.nonRawLenses)
             .putBoolean("rememberLast", s.rememberLast)
+            .putBoolean("noSavingOnCharger", s.noSavingOnCharger)
             .putBoolean("showHistogram", s.showHistogram)
             .putBoolean("showExposureInfo", s.showExposureInfo)
             .putBoolean("showGrid", s.showGrid)

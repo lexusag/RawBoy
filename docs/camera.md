@@ -4,7 +4,7 @@ The places of the controls below are Android's; the iPhone's screen is described
 
 A camera for the back lenses (made for the Pixel 9 Pro and measured on the OnePlus 11; any phone whose camera offers RAW works, see Phones below). The
 viewfinder shows the photo developed live: RawBoy Auto's automatic develop plus the **look** or **film stock** chosen from the
-stock picker under the viewfinder, which opens a non-blocking **stock tray** along the bottom edge of the frame with family filters — **Colour negative**, **Cinema print**, **Slide** in Film mode; **Colour** / **Experimental** in LUT mode — and a short character note per stock so the frame stays visible while previewing. **Swipe left or right across the viewfinder** to step through the active mode's stocks or looks without opening the tray; a brief HUD pill shows the family, name and note (on the iPhone see Swipes below), and the immediate neighbour stocks are preloaded in the background so switching stays responsive (swiping is disabled while recording video and in Easy/Street modes). **Exposure** and **Warmth** sit below (one thin row each; **Strength** is in Settings › Look strength, so the viewfinder keeps the room). **Exposure** works like exposure compensation on a camera in P mode: −3 to +3 EV in thirds of a stop. The camera's auto exposure always meters the scene at 0, and the viewfinder shows the slider's change at once (it is added in the develop, so there is no lag and no overshoot while the camera's AE settles). A photo at a setting other than 0 is exposed by hand from that metered exposure along a program line: brighter means a longer exposure up to 1/30 s, then a higher ISO up to the sensor's highest, then a longer exposure up to the phone's still limit (1/15 s on the Pixel 9 Pro); darker means the lowest ISO first, then a faster shutter. Under flickering light (the metered time a whole number of mains half-periods) a lengthened time stays a whole number of them and the ISO makes up the rest. What the sensor can't give (the dark at the highest ISO and longest time, or bright sun at the lowest ISO and fastest shutter) is made up in the develop, so the picture always matches the slider; a brighter photo has cleaner shadows and may clip highlights in the raw, which AgX rolls off. Bursts are exposed the same way, every frame alike; frames from the zero-shutter-lag ring buffer, flash shots, long exposures, Street mode and video keep the metered exposure and get the Exposure in the develop only. **Settings › Shutter speed and ISO** (off by default) shows what the photo will be shot at in a corner of the viewfinder (always on in Street mode). On the iPhone there is no switch: the readout always shows (see Info readout below). Brightness settings from before become the nearest Exposure third. The iPhone works the same way (stills set the camera's custom exposure for the shot; flash photos keep the iPhone's flash exposure). **Tap** to lock focus and exposure at that point: a ring
+stock picker under the viewfinder, which opens a non-blocking **stock tray** along the bottom edge of the frame with family filters — **Colour negative**, **Cinema print**, **Slide** in Film mode; **Colour** / **Experimental** in LUT mode — and a short character note per stock so the frame stays visible while previewing. **Swipe left or right across the viewfinder** to step through the active mode's stocks or looks without opening the tray; a brief HUD pill shows the family, name and note (on the iPhone see Swipes below), and the immediate neighbour stocks are preloaded in the background so switching stays responsive (swiping is disabled while recording video and in Easy/Street modes). **Swipe up or down on the viewfinder** to change Exposure in thirds (up is brighter; the direction is judged as you see the screen, however the phone is held, after the first 16 dp): a ruler down the right edge shows it while the finger is down and a second longer, a yellow mark with the value fixed at its middle and the ticks moving with the finger, with a light haptic tick at each step and a stronger one at 0. A second finger puts the value back (it becomes a pinch). Off while recording, while the stock tray is open and in Easy/Street modes; the same as on the iPhone (see Swipes below), minus the shutter mode. **Exposure** and **Warmth** sit below (one thin row each; **Strength** is in Settings › Look strength, so the viewfinder keeps the room). **Exposure** works like exposure compensation on a camera in P mode: −3 to +3 EV in thirds of a stop. The camera's auto exposure always meters the scene at 0, and the viewfinder shows the slider's change at once (it is added in the develop, so there is no lag and no overshoot while the camera's AE settles). A photo at a setting other than 0 is exposed by hand from that metered exposure along a program line: brighter means a longer exposure up to 1/30 s, then a higher ISO up to the sensor's highest, then a longer exposure up to the phone's still limit (1/15 s on the Pixel 9 Pro); darker means the lowest ISO first, then a faster shutter. Under flickering light (the metered time a whole number of mains half-periods) a lengthened time stays a whole number of them and the ISO makes up the rest. What the sensor can't give (the dark at the highest ISO and longest time, or bright sun at the lowest ISO and fastest shutter) is made up in the develop, so the picture always matches the slider; a brighter photo has cleaner shadows and may clip highlights in the raw, which AgX rolls off. Bursts are exposed the same way, every frame alike; frames from the zero-shutter-lag ring buffer, flash shots, long exposures, Street mode and video keep the metered exposure and get the Exposure in the develop only. **Settings › Shutter speed and ISO** (off by default) shows what the photo will be shot at in a corner of the viewfinder (always on in Street mode). On the iPhone there is no switch: the readout always shows (see Info readout below). Brightness settings from before become the nearest Exposure third. The iPhone works the same way (stills set the camera's custom exposure for the shot; flash photos keep the iPhone's flash exposure). **Tap** to lock focus and exposure at that point: a ring
 shows it (pulsing while focusing, white when locked, red when focus wasn't found) and stays locked, also for the
 shot, until you tap **AF LOCK ✕** (iOS: **AE/AF LOCK ✕** while the exposure is locked too, which releases both) or tap somewhere else. Exposure is metered on a box about the ring's size; focus
 uses the small square inside it (5% of the frame's short side), so a thin subject in front of a busy background
@@ -531,11 +531,17 @@ the battery: 25 min on screen, 43 min in the background, with raw viewfinder, ZS
   copied a second time (25 MB a frame).
 - **ZSL burst ring at 15 fps** (`CameraController.RING_STRIDE`, every 2nd streamed frame; Street's 3-frame ring keeps
   every frame): half its copies, and its 8 frames span ~0.5 s. The frames in between go to the raw viewfinder.
-- **Idle** (`IdlePolicy`): no touch, key or movement (the tilt changing by 3°) for 10 s empties the ZSL ring and stops
-  filling it; 60 s dims the screen to a quarter; 90 s stops the camera's stream (the viewfinder keeps its last frame)
-  and lets the screen turn off at the system's timeout. A touch, a key or picking the phone up brings it all back. Never
-  while recording, capturing, counting down the self-timer or in a long exposure. A shot right after the ring was
-  idle falls back to a normal burst, as an empty ring always did.
+- **Idle** (`IdlePolicy`, `IdleClock`): no touch, key or movement (the tilt changing by 3°) for 10 s empties the ZSL
+  ring and stops filling it; 60 s dims the screen to a quarter; 90 s stops the camera's stream (the viewfinder keeps its
+  last frame) and lets the screen turn off at the system's timeout. Half those times (5, 30, 45 s) when the phone is
+  getting warm (thermal status LIGHT or above) or in Battery Saver; a stage once reached holds when the phone cools. A
+  touch, a key, picking the phone up or plugging the charger in or out brings it all back. Never while recording,
+  capturing, counting down the self-timer or in a long exposure; the clock starts over after them. A shot right after
+  the ring was idle falls back to a normal burst, as an empty ring always did.
+  - **Tripod** (Settings › Viewfinder, off by default, not saved): no stages at all, until you leave the camera.
+  - **Stay awake on the charger** (Settings › Viewfinder, on by default): plugged in (charging or held at a battery
+    limit) nothing winds down. If the phone gets warm while it sits idle there, a notice says *The phone is warm:
+    saving power* (once per warm spell) and the stages run from that moment.
 - How to measure: `adb shell dumpsys batterystats --reset`, a session, then `adb shell dumpsys batterystats --charged
   app.rawboy.camera` (wake lock `RawBoyCamera:save`, foreground service and camera time). Logcat `RawBoyCamera`:
   `DNG rewrite ... onScreen=... in N ms`, `lossy DNG waits for the charger`, `DNG compress job: N compressed`, `preview
@@ -586,6 +592,18 @@ the phone (tilt changing by 3°), charger plug or unplug, or new QR code.
   that moment.
 - **Auto-Lock:** the phone doesn't lock while recording or saving, on the charger with that switch, or with **Keep screen
   on**. Otherwise, and in the gallery after 90 s, the phone's own Auto-Lock applies, even if it is shorter.
+
+## Never lose a shot (Android, 2026-12-13)
+
+- **A failed develop keeps the raw.** With RAW off the raw lives only in a temporary file until the JPEG is made; if
+  the develop fails (out of memory, a GPU or encoder error) the plain DNG is saved in `Pictures/RawBoy Camera/RAW` instead
+  of being deleted ("Could not develop IMG_…: … Its raw is saved in RAW."). A lens without RAW saves the phone's JPEG
+  undeveloped. With RAW on nothing changes: the DNG is already in the gallery.
+- **Gallery save failed** (storage full, MediaStore error): the file waits in the app's own storage (`files/unsaved`) and
+  the status line shows **N unsaved · Retry**. Tap it, or come back to the camera: it tries again by itself.
+- **After a kill or crash:** raws that were still waiting for their develop are saved as plain DNGs on the next start
+  ("Recovered N unsaved shots from last time").
+- Code: `UnsavedShots.kt`, `ShotSaver.failed`.
 
 ## Never lose a shot (iOS, 2026-12-11)
 
@@ -643,7 +661,7 @@ top row: the eye button, one chip and the histogram. The chip reads **AE/AF LOCK
 button that reads **ProRAW**, or VoiceOver on it, says when the format
 being recorded isn't the chosen one.
 
-**Swipes** (iOS). A drag on the picture takes its direction after the first 16 points, as you see the screen, however
+**Swipes** (iOS; Android has the same up/down Exposure swipe and ruler, without the shutter mode). A drag on the picture takes its direction after the first 16 points, as you see the screen, however
 the phone is held. **Up or down** is Exposure: brighter or darker in thirds of a stop (−3 to +3). A ruler down the right
 edge (from under the histogram) shows it while the finger is down and a second longer: a yellow mark with the value
 stays at its middle and the ticks move with the finger (so higher values wait below), fading away towards the top and

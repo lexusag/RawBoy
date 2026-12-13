@@ -13,6 +13,22 @@ internal val UKRAINIAN: Map<String, String> = mapOf(
         "Об’єднання кадрів…",
     "Saving %s…" to
         "Збереження %s…",
+    "%s unsaved · Retry" to
+        "%s не збережено · Повторити",
+    "Could not develop %s: %s. Its raw is saved in RAW." to
+        "Не вдалося проявити %s: %s. Його RAW збережено в RAW.",
+    "Could not develop %s: %s. The phone's JPEG is saved." to
+        "Не вдалося проявити %s: %s. JPEG телефона збережено.",
+    "Could not save %s: %s. It is kept: tap Retry." to
+        "Не вдалося зберегти %s: %s. Його відкладено: торкніться «Повторити».",
+    "not enough memory" to
+        "бракує пам’яті",
+    "Recovered %s unsaved shots from last time" to
+        "Відновлено незбережених знімків з минулого разу: %s",
+    "Saved %s unsaved shots" to
+        "Збережено раніше незбережених знімків: %s",
+    "Still could not save %s shots: check free space" to
+        "Досі не вдалося зберегти знімків: %s. Перевірте вільне місце",
     "Settings" to
         "Налаштування",
     "Last photo" to
@@ -231,6 +247,20 @@ internal val UKRAINIAN: Map<String, String> = mapOf(
         "DNG зі стисненням JPEG XL",
     "Much smaller, visually lossless; saving takes longer" to
         "Набагато менший, візуально без втрат; зберігання триває довше",
+    "Power saving" to
+        "Заощадження заряду",
+    "Left alone, the camera dims, then sleeps to save power (sooner when the phone is warm or in Battery Saver). Touch to go on, or turn on Tripod in Settings. On the charger it stays awake unless you turn off Stay awake on the charger." to
+        "Коли камеру не чіпають, екран темніє, а потім вона засинає, щоб берегти заряд (швидше, коли телефон теплий або увімкнено енергозбереження). Торкніться, щоб продовжити, або увімкніть «Штатив» у налаштуваннях. На зарядці камера не засинає, якщо не вимкнути «Не засинати на зарядці».",
+    "Tripod" to
+        "Штатив",
+    "No dimming or sleep, until you leave the camera" to
+        "Без затемнення й сну, до виходу з камери",
+    "Stay awake on the charger" to
+        "Не засинати на зарядці",
+    "The camera doesn't sleep while charging" to
+        "Поки заряджається, камера не засинає",
+    "The phone is warm: saving power" to
+        "Телефон теплий: заощаджую заряд",
     "Compress while charging" to
         "Стискати під час заряджання",
     "Saves battery: DNGs stay full size until the phone charges" to
@@ -864,6 +894,10 @@ internal val UKRAINIAN: Map<String, String> = mapOf(
         "Вибір плівки",
     "Tap the stock button under the picture to open a live stock tray along the bottom of the viewfinder with family filters and a short note per stock, leaving the frame visible while you preview." to
         "Торкніться кнопки плівки під кадром, щоб відкрити панель плівок унизу видошукача з фільтрами груп і коротким описом кожної плівки — кадр залишається видимим під час перегляду.",
+    "Swipe up or down" to
+        "Проведіть угору чи вниз",
+    "Drag up or down on the picture to change Exposure in thirds of a stop (up is brighter), as you see the screen however the phone is held. A ruler at the right edge shows the value while your finger is down and a second longer, with a light tap at each step and a stronger one at 0. Off while recording, while the stock tray is open and in Easy and Street modes." to
+        "Проведіть угору чи вниз по кадру, щоб змінити Експозицію третинами ступеня (угору — світліше), як ви бачите екран, хоч би як тримали телефон. Шкала біля правого краю показує значення, поки палець на екрані, і ще секунду, з легким поштовхом на кожному кроці й сильнішим на 0. Не діє під час запису, коли відкрита панель плівок, і в Простому та Вуличному режимах.",
     "Swipe the viewfinder" to
         "Жест по видошукачу",
     "Swipe left or right across the viewfinder to step through the active mode's stocks or looks without opening the tray; the loaded stock name and note appear briefly over the frame." to

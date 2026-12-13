@@ -13,7 +13,14 @@ import android.location.Location
 import android.location.altitude.AltitudeConverter
 import android.net.Uri
 import androidx.core.content.FileProvider
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.BatteryManager
 import android.os.Build
+import android.os.PowerManager
+import androidx.core.content.ContextCompat
 import android.os.Process
 import android.os.SystemClock
 import android.system.Os
@@ -297,6 +304,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     /** Shots being captured or developed as JPEG ("Saving N…"). */
     val pending = ShotSaver.pending
+
+    /** Shots whose develop failed and that the gallery refused too: "N unsaved · Retry" (UnsavedShots). */
+    val unsaved = UnsavedShots.count
 
     /** Shots still reading a raw from Camera2; the camera and lock screen activity wait for 0 before closing. */
     private var activeCaptures = 0
@@ -822,6 +832,14 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             viewModelScope.launch(Dispatchers.IO) {
                 runCatching { MediaStoreOutput.deleteStalePending(app.contentResolver) }
                     .onFailure { Log.w(TAG, "stale pending sweep", it) }
+                // Temporary raws of shots a killed process never developed: saved as they are, never lost.
+                val recovered = runCatching {
+                    UnsavedShots.adoptLeftovers(app) { ShotSaver.latestId == 0L && ShotSaver.pending.value == 0 }
+                }.onFailure { Log.w(TAG, "unsaved leftovers", it) }.getOrDefault(0)
+                if (recovered > 0) {
+                    UnsavedShots.saveAll(app)
+                    _message.value = tr("Recovered %s unsaved shots from last time", recovered)
+                }
             }
         }
         // A lens that turns out to refuse its dual-pixel stream next to the raw stops offering it.
@@ -1179,9 +1197,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun thermalChanged(actions: ThermalActions, events: List<ThermalEvent>) {
+        val hadIndicator = _heat.value.indicator
         applyHeat(actions)
-        for (e in events) {
-            if (e is ThermalEvent.Cooled && e.level <= ThermalLevel.FAIR) _message.value = tr("The phone has cooled down")
+        if (hadIndicator && !actions.indicator && events.any { it is ThermalEvent.Cooled }) {
+            _message.value = tr("The phone has cooled down")
         }
     }
 
@@ -1206,12 +1225,37 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     /** How far the camera has let go while nobody uses it: the activity dims and lets the screen sleep from it. */
     val idleStage = _idleStage.asStateFlow()
 
+    private val idleClock = IdleClock(SystemClock.uptimeMillis())
+    /** Set by [onUserActivity] from any thread; [updateIdle] hands it to [idleClock] on the main thread. */
     @Volatile
     private var lastActivityMs = SystemClock.uptimeMillis()
+    private var appliedActivityMs = 0L
     private var tiltAnchor: Int? = null
     private var idleJob: Job? = null
 
-    /** A touch, a key or the phone moving: the camera is in use. Any thread. */
+    private val _tripod = MutableStateFlow(false)
+
+    /** The Tripod switch: no idle stages until it is turned off or the camera is left (not saved). */
+    val tripod = _tripod.asStateFlow()
+
+    fun setTripod(on: Boolean) {
+        _tripod.value = on
+        onUserActivity()
+    }
+
+    @Volatile
+    private var charging = false
+
+    /** Plugging the charger in or out counts as use, and decides [CameraSettings.noSavingOnCharger]'s exemption. */
+    private val chargerReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            charging = intent.action == Intent.ACTION_POWER_CONNECTED
+            onUserActivity()
+        }
+    }
+    private var chargerRegistered = false
+
+    /** A touch, a key, the phone moving or the charger plugged in or out: the camera is in use. Any thread. */
     fun onUserActivity() {
         lastActivityMs = SystemClock.uptimeMillis()
         if (_idleStage.value != IdlePolicy.Stage.ACTIVE) viewModelScope.launch { updateIdle() }
@@ -1220,6 +1264,14 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private fun startIdleWatch() {
         lastActivityMs = SystemClock.uptimeMillis()
         tiltAnchor = null
+        // Plugged in, even while the phone holds the battery at a limit (status "not charging").
+        charging = (app.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            ?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0) != 0
+        if (!chargerRegistered) {
+            val filter = IntentFilter(Intent.ACTION_POWER_CONNECTED).apply { addAction(Intent.ACTION_POWER_DISCONNECTED) }
+            ContextCompat.registerReceiver(app, chargerReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+            chargerRegistered = true
+        }
         idleJob?.cancel()
         idleJob = viewModelScope.launch {
             while (isActive) {
@@ -1232,6 +1284,13 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private fun stopIdleWatch() {
         idleJob?.cancel()
         idleJob = null
+        if (chargerRegistered) {
+            runCatching { app.unregisterReceiver(chargerReceiver) }
+            chargerRegistered = false
+        }
+        // Tripod lasts until the camera is left.
+        _tripod.value = false
+        lastActivityMs = SystemClock.uptimeMillis()
         controller.setRawRingIdle(false)
         if (_idleStage.value != IdlePolicy.Stage.ACTIVE) {
             _idleStage.value = IdlePolicy.Stage.ACTIVE
@@ -1239,12 +1298,29 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    private val power by lazy { app.getSystemService(PowerManager::class.java) }
+
     private fun updateIdle() {
+        val activity = lastActivityMs
+        if (activity != appliedActivityMs) {
+            appliedActivityMs = activity
+            idleClock.activity(activity)
+        }
         val busy = _recordingMs.value != null || activeCaptures > 0 || _selfTimerLeft.value != null || _longExposing.value
-        val stage = IdlePolicy.stage(SystemClock.uptimeMillis() - lastActivityMs, busy)
+        val inputs = IdlePolicy.Inputs(
+            busy = busy,
+            tripod = _tripod.value,
+            charging = charging,
+            noSavingOnCharger = _settings.value.noSavingOnCharger,
+            warm = runCatching { power.currentThermalStatus >= PowerManager.THERMAL_STATUS_LIGHT }.getOrDefault(false),
+            powerSave = runCatching { power.isPowerSaveMode }.getOrDefault(false),
+        )
+        val result = idleClock.evaluate(SystemClock.uptimeMillis(), inputs)
+        if (result.warnHeat) _message.value = tr("The phone is warm: saving power")
+        val stage = result.stage
         controller.setRawRingIdle(stage >= IdlePolicy.Stage.RING_IDLE)
         if (stage != _idleStage.value) {
-            Log.d(TAG, "idle: $stage")
+            Log.d(TAG, "idle: $stage (charging=$charging, hurried=${inputs.hurried})")
             _idleStage.value = stage
             applyCovered()
         }
@@ -1541,6 +1617,24 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
         updateLocation()
         startIfReady()
+        retryUnsaved(quiet = true)
+    }
+
+    /**
+     * Saves again the shots waiting in UnsavedShots (the status line's Retry; also on every return to the camera,
+     * [quiet]: no message unless something was saved).
+     */
+    fun retryUnsaved(quiet: Boolean = false) {
+        viewModelScope.launch(Dispatchers.IO) {
+            if (quiet) UnsavedShots.refresh(app)
+            if (quiet && UnsavedShots.count.value == 0) return@launch
+            val saved = UnsavedShots.saveAll(app)
+            val left = UnsavedShots.count.value
+            when {
+                left > 0 -> if (!quiet) _message.value = tr("Still could not save %s shots: check free space", left)
+                saved > 0 -> _message.value = tr("Saved %s unsaved shots", saved)
+            }
+        }
     }
 
     fun onPause() {
@@ -2538,6 +2632,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         if (activeCaptures == 0) restartCamera() else restartAfterCapture = true
     }
     fun setRememberLast(on: Boolean) = change { it.copy(rememberLast = on) }
+    fun setNoSavingOnCharger(on: Boolean) {
+        change { it.copy(noSavingOnCharger = on) }
+        onUserActivity()
+    }
     fun setShowHistogram(on: Boolean) {
         if (!on) _histogram.value = null
         change { it.copy(showHistogram = on) }
