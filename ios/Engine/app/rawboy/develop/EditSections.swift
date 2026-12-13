@@ -37,7 +37,7 @@ public enum EditSection: String, CaseIterable, Sendable {
             p.redHue = d.redHue; p.redPurity = d.redPurity; p.greenHue = d.greenHue; p.greenPurity = d.greenPurity
             p.blueHue = d.blueHue; p.bluePurity = d.bluePurity; p.tintHue = d.tintHue; p.tintPurity = d.tintPurity
         case .detail:
-            p.denoise = d.denoise; p.colorDenoise = d.colorDenoise; p.sharpening = d.sharpening
+            p.denoise = d.denoise; p.colorDenoise = d.colorDenoise; p.aiDenoise = d.aiDenoise; p.sharpening = d.sharpening
             p.localContrast = d.localContrast; p.highpassContrast = d.highpassContrast
         case .portrait:
             p.depthBlur = d.depthBlur; p.depthFocus = d.depthFocus; p.depthFalloff = d.depthFalloff; p.depthEdge = d.depthEdge

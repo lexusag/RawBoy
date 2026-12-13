@@ -201,6 +201,9 @@ struct DetailScreen: View {
                 }
                 ValueSlider("Grain", value: a.grain, range: -50...50, defaultValue: 0) { v in vm.setAdjust(id) { $0.grain = v } }
                 ValueSlider("Denoise", value: a.denoise, range: -100...100, defaultValue: 0) { v in vm.setAdjust(id) { $0.denoise = v } }
+                if AiDenoiser.isAvailable {
+                    ValueSlider("AI denoise (experimental)", value: a.aiDenoise, range: 0...100, defaultValue: 0) { v in vm.setAdjust(id) { $0.aiDenoise = v } }
+                }
             }
         }
     }
@@ -543,9 +546,16 @@ extension DetailScreen {
                         vm.setAdjust(id) { $0.saturation = v }
                     }
                 }
-                macSection("Detail", edited: a.grain != 0 || a.denoise != 0, reset: { $0.grain = 0; $0.denoise = 0 }) {
+                macSection("Detail", edited: a.grain != 0 || a.denoise != 0 || a.aiDenoise != 0, reset: { $0.grain = 0; $0.denoise = 0; $0.aiDenoise = 0 }) {
                     ValueSlider("Grain", value: a.grain, range: -50...50, defaultValue: 0) { v in vm.setAdjust(id) { $0.grain = v } }
                     ValueSlider("Denoise", value: a.denoise, range: -100...100, defaultValue: 0) { v in vm.setAdjust(id) { $0.denoise = v } }
+                    if AiDenoiser.isAvailable {
+                        ValueSlider("AI denoise (experimental)", value: a.aiDenoise, range: 0...100, defaultValue: 0) { v in vm.setAdjust(id) { $0.aiDenoise = v } }
+                        if a.aiDenoise > 0, vm.sessionReady == id {
+                            Text(session.aiDenoiseWorking ? "AI denoise running…" : "AI denoise shows at 100% and in exports.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
                 }
                 // A natural portrait retouch (as the web's Retouch: 40 is about Reblum Natural 40), on top of the look or preset.
                 macSection("Retouch", edited: a.retouch != 0, reset: { $0.retouch = 0 }) {
@@ -656,7 +666,7 @@ private struct PhotoPage: View {
                             ? session.shaderParams(shown, defaults: analysis.defaults, useSelectedLut: shown.lut != nil,
                                                    film: shown.film != nil ? session.filmData : nil)
                             : vm.cachedShaderParams(photo.id, shown),
-                        zoomCenter: live ? session.zoomCenter : nil, detail: live ? session.detail : nil,
+                        zoomCenter: live ? session.zoomCenter : nil, detail: live ? (showAuto ? session.detail : session.displayDetail) : nil,
                         frameWidth: framePx, frameColor: vm.frameColor, zoomScale: live ? session.zoomScale : 1)
                     .gesture(previewGestures(live: live && !cropping))
                     .onAppear { session.setViewSize(Int(geo.size.width * scale), Int(geo.size.height * scale), frame: framePx) }

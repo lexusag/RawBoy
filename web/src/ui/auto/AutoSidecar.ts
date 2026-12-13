@@ -74,7 +74,7 @@ export function decodeAuto(text: string): SavedAuto | null {
   const adjust = { ...NO_ADJUSTMENTS };
   for (const k of Object.keys(NO_ADJUSTMENTS) as (keyof Adjustments)[]) {
     if (k === 'crop') continue;
-    adjust[k] = num(a[k], k === 'rotation' || k === 'retouch' ? 0 : k === 'straighten' ? -45 : -100, k === 'rotation' ? 3 : k === 'straighten' ? 45 : 100, 0);
+    adjust[k] = num(a[k], k === 'rotation' || k === 'retouch' || k === 'aiDenoise' ? 0 : k === 'straighten' ? -45 : -100, k === 'rotation' ? 3 : k === 'straighten' ? 45 : 100, 0);
   }
   adjust.rotation = Math.round(adjust.rotation);
   adjust.crop = decodeCrop(a.crop);

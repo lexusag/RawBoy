@@ -197,7 +197,7 @@ export class ProStore {
     }
   }
 
-  /** Edits carry over to the next file (and "Copy previous edits"). White balance only if the user changed it; rotation, flips, perspective, crop, masks, light leaks, effects, healing spots and censor layers never. */
+  /** Edits carry over to the next file (and "Copy previous edits"). White balance only if the user changed it; rotation, flips, perspective, crop, masks, light leaks, effects, healing spots, censor layers and AI denoise (a network run per photo: chosen per photo) never. */
   private mergeCarriedEdits(previous: { params: DevelopParams; defaults: DevelopParams }, base: DevelopParams, defaults: DevelopParams): DevelopParams {
     const p = withCrop(
       {
@@ -215,6 +215,7 @@ export class ProStore {
         fx: base.fx,
         healSpots: base.healSpots,
         censor: base.censor,
+        aiDenoise: base.aiDenoise,
         disabledSections: [],
       },
       cropOf(base),

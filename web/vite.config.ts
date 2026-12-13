@@ -26,6 +26,9 @@ function copyModels(): Plugin {
       // bundled by Vite itself (the wasm bundle references it by URL), so it is same-origin already.
       const depthModel = resolve(repo, 'app-camera/src/main/assets/models/depth_anything_v2_small_q4f16.onnx');
       if (existsSync(depthModel)) cpSync(depthModel, resolve(models, 'depth_anything_v2_small_q4f16.onnx'));
+      // AI denoise (AiDenoiser): RawNIND Linear Rec.2020 FP16-weights ONNX (CC-BY-4.0 weights, 15 MB).
+      const denoiseModel = resolve(__dirname, 'models/rawnind_linear_fp16.onnx');
+      if (existsSync(denoiseModel)) cpSync(denoiseModel, resolve(models, 'rawnind_linear_fp16.onnx'));
       // Static hosts (GitHub Pages...) can't send the isolation headers; this service worker adds them.
       cpSync(resolve(__dirname, 'node_modules/coi-serviceworker/coi-serviceworker.min.js'), resolve(__dirname, 'public/coi-serviceworker.min.js'));
       // Third-party licences, shown by the Licences dialog (the Android apps package the same file).

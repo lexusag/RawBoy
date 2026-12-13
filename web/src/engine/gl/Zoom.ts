@@ -16,6 +16,11 @@ export const contains = (r: PixelRect, o: PixelRect) =>
 export interface DetailTile {
   rect: PixelRect;
   pixels: Uint16Array;
+  /**
+   * The pixels already went through the wavelet denoise pre-pass (AI denoise runs on its output): the renderer skips
+   * that pass but still tells the shader (uDenoisePre), so its fine chroma stages run as usual.
+   */
+  preDenoised?: boolean;
 }
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));

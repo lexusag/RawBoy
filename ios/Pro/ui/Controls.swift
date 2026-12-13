@@ -36,6 +36,12 @@ struct ControlsPanel: View {
     /** Exposure- and shadows-aware auto denoise is active. */
     var autoDenoise = false
     var onToggleAutoDenoise: () -> Void = {}
+    /** AI denoise is running on the 100% view's tile. */
+    var aiDenoiseWorking = false
+    /** AI denoise is on but the fit view doesn't show it (only 100% and exports do). */
+    var aiDenoiseFitOnly = false
+    /** Turns Auto denoise on if it is off (never off): AI denoise is tuned to run on top of it. */
+    var onEnableAutoDenoise: () -> Void = {}
     /** Lens tab: lens corrections from the Lensfun database (nil = not offered). */
     var lensfun: LensfunStore? = nil
     /** The photo's depth map from RawBoy Camera (Portrait blur); the sliders are offered only when there is one. */
@@ -267,6 +273,22 @@ struct ControlsPanel: View {
         }
         ParamSlider(label: "Colour denoise", value: params.effectiveColorDenoise, range: 0...100,
                     defaultValue: defaults.effectiveColorDenoise, format: formatPlain) { v in set { $0.colorDenoise = v } }
+        if AiDenoiser.isAvailable {
+            ParamSlider(label: "AI denoise (experimental)", value: params.aiDenoise, range: 0...100, defaultValue: defaults.aiDenoise,
+                        format: formatPlain) { v in
+                // AI denoise looks right only on top of RawBoy's own denoise: switching it on with Luma and Colour both
+                // at 0 turns Auto denoise on (once, when it goes from 0; moving it later never touches them).
+                let turningOn = v > 0 && params.aiDenoise == 0
+                let none = params.denoise == 0 && params.effectiveColorDenoise == 0
+                set { $0.aiDenoise = v }
+                if turningOn && none && !defaults.displaySource { onEnableAutoDenoise() }
+            }
+            if aiDenoiseWorking {
+                Note("AI denoise running…")
+            } else if aiDenoiseFitOnly {
+                Note("AI denoise shows at 100% (double-click the photo) and in exports.")
+            }
+        }
         slider("Sharpening", \.sharpening, 0...100, format: formatPlain)
         slider("Local contrast", \.localContrast, -100...100)
         slider("High-pass contrast", \.highpassContrast, -100...100)

@@ -49,7 +49,23 @@ final class OffscreenDeveloper {
     func render(_ params: ShaderParams, input: UnsafePointer<UInt16>, inRect: PixelRect, out: PixelRect,
                 output: UnsafeMutablePointer<UInt16>, scale: Float = 1) throws {
         textures.bind(params)
-        let image = DevelopTextures.halfRgbTexture(inRect.width, inRect.height, input, reuse: inputTexture)
+        let image: MTLTexture
+        var preDenoised = false
+        if params.aiDenoise > 0 && AiDenoiser.isAvailable {
+            // Wavelet (Luma/Colour) denoise first, the network on its output, then the develop minus that pre-pass (the
+            // tile's margin includes WaveletDenoise.margin + AiDenoiser.margin). Strength 0 = the render without AI.
+            let raw = Array(UnsafeBufferPointer(start: input, count: inRect.width * inRect.height * 3))
+            let base = WaveletDenoise.denoiseHalfRgb(raw, width: inRect.width, height: inRect.height, pixelScale: 1,
+                                                     denoise: params.denoise, colorDenoise: params.colorDenoise)
+            preDenoised = WaveletDenoise.active(params.denoise, params.colorDenoise)
+            let ai = try AiDenoiser.denoise(base, width: inRect.width, height: inRect.height)
+            let blended = AiDenoiser.blendHalfRgb(base, ai, strength: params.aiDenoise * 100)
+            image = blended.withUnsafeBufferPointer {
+                DevelopTextures.halfRgbTexture(inRect.width, inRect.height, $0.baseAddress!, reuse: inputTexture)
+            }
+        } else {
+            image = DevelopTextures.halfRgbTexture(inRect.width, inRect.height, input, reuse: inputTexture)
+        }
         inputTexture = image
         var geometry = SampleGeometry(textureWidth: inRect.width, textureHeight: inRect.height, input: inRect,
                                       output: out, imageWidth: imageWidth, imageHeight: imageHeight)
@@ -60,7 +76,7 @@ final class OffscreenDeveloper {
             scan = (w, h)
             geometry.renderScale = scale
         }
-        try draw(params, geometry, image, 1, out.width, out.height, output, scan: scan)
+        try draw(params, geometry, image, 1, out.width, out.height, output, scan: scan, preDenoised: preDenoised)
     }
 
     /**
@@ -88,7 +104,7 @@ final class OffscreenDeveloper {
      */
     private func draw(_ params: ShaderParams, _ geometry: SampleGeometry, _ image: MTLTexture, _ pixelScale: Float,
                       _ width: Int, _ height: Int, _ output: UnsafeMutablePointer<UInt16>,
-                      scan: (w: Int, h: Int)? = nil) throws {
+                      scan: (w: Int, h: Int)? = nil, preDenoised: Bool = false) throws {
         var geometry = geometry
         let target: MTLTexture
         if let t = outputTexture, t.width == width, t.height == height {
@@ -109,7 +125,8 @@ final class OffscreenDeveloper {
         }
         uploads += 1  // every render uploads new pixels
         let denoised = WaveletDenoise.active(params.denoise, params.colorDenoise)
-        var input = denoised
+        // [preDenoised]: the pixels went through the pre-pass already (AI denoise); the shader is only told.
+        var input = denoised && !preDenoised
             ? denoiser.encode(commands, src: image, srcKey: uploads, pixelScale: pixelScale, denoise: params.denoise,
                               colorDenoise: params.colorDenoise)
             : image

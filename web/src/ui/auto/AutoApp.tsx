@@ -7,6 +7,7 @@ import type { ShaderParams } from '../../engine/gl/ShaderParams';
 import { canPickOutputFolder, intoSubfolder, localFolder, PHOTO_ACCEPT, pickFiles, pickOutputFolder, savesToPhotos, type OutputFolder } from '../common/files';
 import { SourceMenu } from '../common/SourceMenu';
 import { useExportDestination, type ExportDestination } from '../common/ExportDestination';
+import { useAiDenoiseOffered, useAiDenoisePreview } from '../pro/useAiDenoisePreview';
 import { canUseSubfolder, useExportSubfolder } from '../common/ExportSubfolder';
 import { cleanSubfolder } from '../../engine/export/Subfolder';
 import { driveConfigured, openFromDrive, pickDriveFolder } from '../../drive/Drive';
@@ -889,6 +890,8 @@ function DetailView({ store, id, onEditInRawBoy }: { store: AutoStore; id: strin
   const sidesKey = `${+sidesNow.left}${+sidesNow.top}${+sidesNow.right}${+sidesNow.bottom}`;
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const shown = useMemo(() => (cropMode && shownUncropped ? withCrop(shownUncropped, extendedView(sidesNow)) : shownUncropped), [cropMode, shownUncropped, sidesKey]);
+  const aiDenoise = useAiDenoisePreview(session, loaded && !showAuto ? shown : null);
+  const aiDenoiseOffered = useAiDenoiseOffered();
   const shaderParams = useMemo(
     () => (loaded && shown && analysis && session.preview
       ? store.session.shaderParams(shown, analysis.defaults, shown.lut != null ? session.lutData : null, null, shown.film != null ? session.filmData : null)
@@ -931,8 +934,8 @@ function DetailView({ store, id, onEditInRawBoy }: { store: AutoStore; id: strin
   };
   const quick = cached && cachedParams?.image === cached ? cachedParams : null;
   const previewSession = useMemo(
-    () => (loaded || !quick ? session : { ...session, preview: quick.image, zoomCenter: null, detail: null }),
-    [loaded, quick, session],
+    () => (loaded || !quick ? aiDenoise.displaySession : { ...session, preview: quick.image, zoomCenter: null, detail: null }),
+    [loaded, quick, session, aiDenoise.displaySession],
   );
   // The thumbnail shown until the raw is decoded, by its size: the frame goes around it (Preview's placeholderSize).
   const [thumbSize, setThumbSize] = useState<{ src: string; size: [number, number] } | null>(null);
@@ -1309,6 +1312,17 @@ function DetailView({ store, id, onEditInRawBoy }: { store: AutoStore; id: strin
                 {adjustSlider('Saturation', 'saturation', 100)}
                 {adjustSlider('Grain', 'grain', 50)}
                 {adjustSlider('Denoise', 'denoise', 100)}
+                {(aiDenoiseOffered || photo.adjust.aiDenoise > 0) && (
+                  <ParamSlider label="AI denoise (experimental)" value={photo.adjust.aiDenoise} min={0} max={100} defaultValue={0} format={formatPlain} onChange={(v) => store.setAdjust(id, { aiDenoise: v })} />
+                )}
+                {photo.adjust.aiDenoise > 0 && aiDenoise.status.kind === 'running' && (
+                  <div className="note">
+                    {aiDenoise.status.provider === 'loading'
+                      ? 'Loading AI denoise model…'
+                      : `AI denoise (${aiDenoise.status.provider}): ${aiDenoise.status.done}/${aiDenoise.status.total} tiles…`}
+                  </div>
+                )}
+                {photo.adjust.aiDenoise > 0 && aiDenoise.fitViewOnly && <div className="note">AI denoise shows at 100% and in exports.</div>}
                 <ParamSlider label="Retouch" value={photo.adjust.retouch} min={0} max={100} defaultValue={0} format={formatPlain} onChange={(v) => store.setAdjust(id, { retouch: v })} />
                 {photo.adjust.retouch > 0 && session.retouchWorking && <div className="note">Retouching…</div>}
               </>

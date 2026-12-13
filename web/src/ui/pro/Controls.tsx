@@ -26,6 +26,7 @@ import {
 import { useTabScroll } from '../common/useTabScroll';
 import { CurvesPanel } from './CurvesPanel';
 import { LensfunPanel } from './LensfunPanel';
+import type { AiDenoiseStatus } from './useAiDenoisePreview';
 import type { LensfunStore } from './LensfunStore';
 import { CONTROLS_TABS as TABS, type ControlsTab as Tab } from './ProStore';
 
@@ -66,6 +67,14 @@ interface Props {
   /** Exposure- and shadows-aware auto denoise is active. */
   autoDenoise?: boolean;
   onToggleAutoDenoise?: () => void;
+  /** AI denoise status for the 100% view's tile. */
+  aiDenoiseStatus?: AiDenoiseStatus;
+  /** AI denoise is on, but the fit view doesn't show it (only 100% and exports do). */
+  aiDenoiseFitOnly?: boolean;
+  /** Offer the AI denoise slider (WebGPU); a photo that already has AI denoise keeps it shown. */
+  aiDenoiseOffered?: boolean;
+  /** Turns Auto denoise on if it is off (never off): AI denoise is tuned to run on top of it. */
+  onEnableAutoDenoise?: () => void;
   /** Visual check aid active from Portrait Retouch (0 = off, -1 = skin mask, -2 = tone, -3 = colour). */
   portraitCheckView?: number;
   onPortraitCheckView?: (code: number) => void;
@@ -79,7 +88,7 @@ export function ControlsPanel({
   params, defaults, onChange, lutLoading, onSelectLut, filmLoading, onToneMapper, onFilm, onSelectFilm, onStepFilm,
   lens, lensfun, skin, blemish, retouch, depthMap = null, depthSource = 'none', pickingDepth = false, onPickDepth,
   pickingWhite, onPickWhite, autoWb, onAutoWb, onResetWb, onSaveLensPreset,
-  autoDenoise = false, onToggleAutoDenoise,
+  autoDenoise = false, onToggleAutoDenoise, aiDenoiseStatus, aiDenoiseFitOnly = false, aiDenoiseOffered = false, onEnableAutoDenoise,
   portraitCheckView = 0, onPortraitCheckView, chosenTab, onTab: setTab,
 }: Props) {
   // Film replaces the tone mapper and the user LUT (kept, but not rendered), so the LUTs tab hides while Film is on.
@@ -339,6 +348,34 @@ export function ControlsPanel({
               format={formatPlain}
               onChange={(v) => onChange({ ...params, colorDenoise: v })}
             />
+            {(aiDenoiseOffered || (params.aiDenoise ?? 0) > 0) && (
+              <ParamSlider
+                key="aiDenoise"
+                label="AI denoise (experimental)"
+                value={params.aiDenoise ?? 0}
+                min={0}
+                max={100}
+                defaultValue={defaults.aiDenoise ?? 0}
+                format={formatPlain}
+                onChange={(v) => {
+                  // AI denoise looks right only on top of RawBoy's own denoise: switching it on with Luma and Colour
+                  // both at 0 turns Auto denoise on (once, when it goes from 0; moving it later never touches them).
+                  const turningOn = v > 0 && (params.aiDenoise ?? 0) === 0;
+                  const none = params.denoise === 0 && effectiveColorDenoise(params) === 0;
+                  onChange({ ...params, aiDenoise: v });
+                  if (turningOn && none && !autoDenoise && !defaults.displaySource) onEnableAutoDenoise?.();
+                }}
+              />
+            )}
+            {(params.aiDenoise ?? 0) > 0 && aiDenoiseStatus?.kind === 'running' && (
+              <Note>
+                {aiDenoiseStatus.provider === 'loading'
+                  ? 'Loading AI denoise model…'
+                  : `AI denoise (${aiDenoiseStatus.provider}): ${aiDenoiseStatus.done}/${aiDenoiseStatus.total} tiles…`}
+              </Note>
+            )}
+            {(params.aiDenoise ?? 0) > 0 && aiDenoiseStatus?.kind === 'error' && <Note>AI denoise failed: {aiDenoiseStatus.message}</Note>}
+            {aiDenoiseFitOnly && <Note>AI denoise shows at 100% (double-click the photo) and in exports.</Note>}
             {slider('Sharpening', 'sharpening', 0, 100, formatPlain)}
             {slider('Local contrast', 'localContrast', -100, 100)}
             {slider('High-pass contrast', 'highpassContrast', -100, 100)}

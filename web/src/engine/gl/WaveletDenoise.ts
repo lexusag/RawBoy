@@ -3,7 +3,8 @@ import DENOISE_SPLIT from '../../../../shaders/denoise_split.frag?raw';
 import DENOISE_LEVEL from '../../../../shaders/denoise_level.frag?raw';
 import DENOISE_SHRINK from '../../../../shaders/denoise_shrink.frag?raw';
 import DENOISE_MERGE from '../../../../shaders/denoise_merge.frag?raw';
-import { createProgram, createTexture, type FullscreenQuad } from './GlCommon';
+import { createProgram, createTexture, FullscreenQuad, uploadHalfRgb } from './GlCommon';
+import { floatToHalf } from '../util/half';
 
 /**
  * Multi-scale denoise pre-pass (port of gl/WaveletDenoise.kt): renders a denoised copy of the image texture that the
@@ -271,3 +272,74 @@ export class WaveletDenoise {
     gl.deleteProgram(this.merge);
   }
 }
+
+interface WaveletRunner {
+  gl: WebGL2RenderingContext;
+  denoiser: WaveletDenoise;
+  srcTex: WebGLTexture;
+  readFbo: WebGLFramebuffer;
+  seq: number;
+}
+
+let runner: WaveletRunner | null | undefined;
+
+function getWaveletRunner(): WaveletRunner | null {
+  if (runner !== undefined) return runner;
+  if (typeof document === 'undefined') return (runner = null);
+  const canvas = document.createElement('canvas');
+  const gl = canvas.getContext('webgl2', { antialias: false, depth: false, stencil: false, preserveDrawingBuffer: false });
+  if (!gl) return (runner = null);
+  // A lost context (GPU reset, too many contexts) makes the next call build a new runner.
+  canvas.addEventListener('webglcontextlost', () => {
+    runner = undefined;
+  });
+  const quad = new FullscreenQuad(gl);
+  const denoiser = new WaveletDenoise(gl, quad);
+  if (!denoiser.supported) {
+    denoiser.release();
+    quad.release();
+    return (runner = null);
+  }
+  const srcTex = createTexture(gl, gl.LINEAR);
+  const readFbo = gl.createFramebuffer()!;
+  return (runner = { gl, denoiser, srcTex, readFbo, seq: 0 });
+}
+
+/**
+ * Runs RawBoy's GPU WaveletDenoise pre-pass on a half-float linear Rec.2020 RGB buffer and reads back the denoised
+ * half-float RGB pixels. Runs before AI denoise (on export tiles and the 100% view's tile), as the develop's own pre-pass would.
+ * Returns [pixels] unchanged if both strengths are 0 or float render targets are unavailable.
+ */
+export function waveletDenoiseHalfRgb(
+  pixels: Uint16Array,
+  width: number,
+  height: number,
+  pixelScale: number,
+  denoise01: number,
+  colorDenoise01: number,
+): Uint16Array {
+  if (denoise01 <= 0 && colorDenoise01 <= 0) return pixels;
+  const r = getWaveletRunner();
+  if (!r) return pixels;
+  const { gl, denoiser, srcTex, readFbo } = r;
+  gl.activeTexture(gl.TEXTURE0);
+  gl.bindTexture(gl.TEXTURE_2D, srcTex);
+  uploadHalfRgb(gl, width, height, pixels);
+  const outTex = denoiser.apply(srcTex, `s${++r.seq}`, width, height, pixelScale, denoise01, colorDenoise01);
+
+  gl.bindFramebuffer(gl.FRAMEBUFFER, readFbo);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, outTex, 0);
+  const rgba = new Float32Array(width * height * 4);
+  gl.readPixels(0, 0, width, height, gl.RGBA, gl.FLOAT, rgba);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, null, 0);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+
+  const out = new Uint16Array(width * height * 3);
+  for (let i = 0, j = 0; i < out.length; i += 3, j += 4) {
+    out[i] = floatToHalf(rgba[j]);
+    out[i + 1] = floatToHalf(rgba[j + 1]);
+    out[i + 2] = floatToHalf(rgba[j + 2]);
+  }
+  return out;
+}
+

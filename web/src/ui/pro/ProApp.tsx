@@ -28,6 +28,7 @@ import { PresetsPanel, type PresetActions } from './PresetsPanel';
 import { ExportDialog } from './ExportDialog';
 import { SourceMenu } from '../common/SourceMenu';
 import { driveConfigured, openFromDrive, pickDriveFolder } from '../../drive/Drive';
+import { useAiDenoiseOffered, useAiDenoisePreview } from './useAiDenoisePreview';
 import type { ProStore } from './ProStore';
 import { UndoIcon } from '../common/UndoIcon';
 import { AppSwitcher, HelpButton } from '../common/AppNav';
@@ -73,6 +74,8 @@ const saveBrush = (b: BrushSettings) => {
 export function ProApp({ store, backToAuto, onSendToAuto }: { store: ProStore; backToAuto: boolean; onSendToAuto: () => void }) {
   const state = useSyncExternalStore(store.subscribe, () => store.state);
   const session = useSyncExternalStore(store.session.subscribe, () => store.session.state);
+  const aiDenoise = useAiDenoisePreview(session, state.params);
+  const aiDenoiseOffered = useAiDenoiseOffered();
   // Before/after: press and hold the photo, or latch it with the Compare button or the \ key (as in Lightroom).
   const [comparing, setComparing] = useState(false);
   const [compareLatched, setCompareLatched] = useState(false);
@@ -823,7 +826,7 @@ export function ProApp({ store, backToAuto, onSendToAuto }: { store: ProStore; b
       </header>
       <div className={`workspace${pickingWhite || pickingDepth ? ' picking-white' : ''}`}>
         <Preview
-          session={showOriginal && session.unhealedPreview ? { ...session, preview: session.unhealedPreview, detail: null } : session}
+          session={showOriginal && session.unhealedPreview ? { ...session, preview: session.unhealedPreview, detail: null } : aiDenoise.displaySession}
           params={shaderParams}
           frame={FRAME_WIDTH}
           frameGrey={FrameColors[state.frameColor].level}
@@ -1056,7 +1059,15 @@ export function ProApp({ store, backToAuto, onSendToAuto }: { store: ProStore; b
               <p>or drop one here. Double-click the photo (or press Z) for 100%, drag to pan; press and hold to compare with the as-shot render.</p>
             </div>
           )}
-          {session.zoomCenter && !showOriginal && <PreviewLabel>{maskView ? `${zoomLabel(session.zoomScale)} · Mask` : zoomLabel(session.zoomScale)}</PreviewLabel>}
+          {session.zoomCenter && !showOriginal && (
+            <PreviewLabel>
+              {[
+                zoomLabel(session.zoomScale),
+                maskView ? 'Mask' : null,
+                aiDenoise.status.kind === 'running' ? `AI denoise ${aiDenoise.status.done}/${aiDenoise.status.total}` : null,
+              ].filter(Boolean).join(' · ')}
+            </PreviewLabel>
+          )}
           {showOriginal && session.preview && <PreviewLabel>Original</PreviewLabel>}
           {session.preview && !state.loading && (
             <button
@@ -1276,6 +1287,12 @@ export function ProApp({ store, backToAuto, onSendToAuto }: { store: ProStore; b
                   }}
                   autoDenoise={state.autoDenoise}
                   onToggleAutoDenoise={() => void store.toggleAutoDenoise()}
+                  aiDenoiseStatus={aiDenoise.status}
+                  aiDenoiseFitOnly={aiDenoise.fitViewOnly}
+                  aiDenoiseOffered={aiDenoiseOffered}
+                  onEnableAutoDenoise={() => {
+                    if (!store.state.autoDenoise) void store.toggleAutoDenoise();
+                  }}
                   onSaveLensPreset={store.saveLensPreset}
                   chosenTab={state.controlsTab}
                   onTab={store.setControlsTab}
