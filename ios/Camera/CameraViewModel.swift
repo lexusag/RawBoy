@@ -2746,6 +2746,11 @@ final class CameraViewModel: ObservableObject {
             if !next.scanQr { clearQr() }
         }
         if prev.lensSmudgeWarning != next.lensSmudgeWarning { updateLensSmudge() }
+        // Stabilization back on where the running format can't, as the switch does (nothing above restarted).
+        if videoMode, !prev.videoStabilization, next.videoStabilization, stabilizationAvailable, !activeFormatStabilizes,
+           !switchingLens, let info {
+            switchTo(info)
+        }
     }
 
     // MARK: - Smudged lens
