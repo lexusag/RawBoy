@@ -50,6 +50,9 @@ class RawVideoFrameRenderer(
     private val small = RenderTarget()
     private val halo = RenderTarget()
 
+    /** GPU time per stage of a graded frame, logged every 5 s (tag RawBoyVideo): where a 4K take loses its frames. */
+    private var timer: GpuTimer? = null
+
     /** Cached identity LensTransform matching the uncropped rotated linear frame (fullW x fullH). */
     private var cachedIdentityLens: app.rawboy.lens.LensTransform? = null
 
@@ -102,6 +105,8 @@ class RawVideoFrameRenderer(
 
         // Pass 1: 16-bit Bayer RAW -> upright scene-linear Rec.2020 (RGBA16F, mipmapped).
         // Uses full-res 5x5 Malvar-He-Cutler demosaic for 4K exports and fast 2x2 binning for 1080p.
+        val t = timer ?: GpuTimer(GPU_STAGES, "RawBoyVideo").also { timer = it }
+        t.begin(GPU_LINEARIZE)
         rawLinearize.upload(frame)
         linear.ensure(linearW, linearH, mipmapped = true)
         linear.bindForDrawing()
@@ -119,7 +124,8 @@ class RawVideoFrameRenderer(
                 scale = exposureGain,
             )
         }
-        developLinear(linearW, linearH, fullW, fullH, params, presentationTimeNs, frameIndex, cropX, cropY)
+        t.end()
+        developLinear(linearW, linearH, fullW, fullH, params, presentationTimeNs, frameIndex, cropX, cropY, t)
     }
 
     /**
@@ -174,6 +180,7 @@ class RawVideoFrameRenderer(
         frameIndex: Int,
         cropX: Float = 1f,
         cropY: Float = 1f,
+        t: GpuTimer? = null,
     ) {
         val g = graded ?: Graded().also { graded = it }
         val develop = g.develop
@@ -185,6 +192,7 @@ class RawVideoFrameRenderer(
         val maskTexture = g.maskTexture
 
         // Whole-image ~512 px base + highlight-boosted halation copy (matches ViewfinderRenderer)
+        t?.begin(GPU_COPIES)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, linear.texture)
         GLES30.glGenerateMipmap(GLES30.GL_TEXTURE_2D)
         val scale = BASE_MAX_DIMENSION.toFloat() / max(linearW, linearH)
@@ -201,6 +209,7 @@ class RawVideoFrameRenderer(
             boostProgram.draw(quad, small.texture)
         }
 
+        t?.end()
         // Pass 2: Develop directly into the encoder window surface (cover-fit, y-flipped to top-down)
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
         GLES30.glViewport(0, 0, outputWidth, outputHeight)
@@ -247,7 +256,10 @@ class RawVideoFrameRenderer(
         )
         develop.bindLiveCopies(params, sw, sh, sw, sh)
         develop.setGrainFrame((frameIndex % GRAIN_FRAME_PERIOD).toFloat())
+        t?.begin(GPU_DEVELOP)
         quad.draw()
+        t?.end()
+        t?.endFrame()
 
         EGLExt.eglPresentationTimeANDROID(display, eglSurface, presentationTimeNs)
         if (!EGL14.eglSwapBuffers(display, eglSurface)) {
@@ -320,6 +332,8 @@ class RawVideoFrameRenderer(
         runCatching {
             if (display != EGL14.EGL_NO_DISPLAY && context != EGL14.EGL_NO_CONTEXT && eglSurface != EGL14.EGL_NO_SURFACE) {
                 EGL14.eglMakeCurrent(display, eglSurface, eglSurface, context)
+                timer?.release()
+                timer = null
                 linear.release()
                 small.release()
                 halo.release()
@@ -550,6 +564,10 @@ class RawVideoFrameRenderer(
     private companion object {
         const val BASE_MAX_DIMENSION = 512
         const val GRAIN_FRAME_PERIOD = 100_000
+        val GPU_STAGES = arrayOf("linearize", "copies", "develop")
+        const val GPU_LINEARIZE = 0
+        const val GPU_COPIES = 1
+        const val GPU_DEVELOP = 2
         const val EGL_OPENGL_ES3_BIT = 0x40
 
         val FALLBACK_RGBA8888_ATTRIBS = intArrayOf(

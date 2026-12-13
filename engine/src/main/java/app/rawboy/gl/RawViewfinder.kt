@@ -1,6 +1,7 @@
 package app.rawboy.gl
 
 import android.opengl.GLES30
+import android.os.SharedMemory
 import app.rawboy.raw.BurstNative
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -167,7 +168,7 @@ class RawPreviewFrames(private val poolSize: Int = 3, private val fifo: Boolean 
             free.clear()
             ready?.clear()
             capacity = bytes
-            repeat(poolSize) { free.offer(RawPreviewFrame(ByteBuffer.allocateDirect(bytes).order(ByteOrder.nativeOrder()))) }
+            repeat(poolSize) { free.offer(RawPreviewFrame(sensorBuffer(bytes))) }
         }
         val frame = free.poll() ?: run { dropped++; return false }
         val src = plane.duplicate()
@@ -294,6 +295,19 @@ class RawPreviewFrames(private val poolSize: Int = 3, private val fifo: Boolean 
 
     private companion object {
         val EMPTY: ByteBuffer = ByteBuffer.allocateDirect(0)
+
+        /**
+         * A sensor-size buffer outside the Java heap: `allocateDirect` counts against it on ART, and a RAW take's queue
+         * (4 × 25 MB on the Pixel 9 Pro) next to the viewfinder's pool (3 × 25 MB) ran Camera's 256 MB heap out of
+         * memory and ended the take. Shared memory is mapped into the process instead; the mapping is unmapped when the
+         * buffer is collected. `allocateDirect` only if the system refuses it.
+         */
+        internal fun sensorBuffer(bytes: Int): ByteBuffer {
+            val mapped = runCatching {
+                SharedMemory.create("rawboy-raw", bytes).use { it.mapReadWrite() }
+            }.getOrNull()
+            return (mapped ?: ByteBuffer.allocateDirect(bytes)).order(ByteOrder.nativeOrder())
+        }
 
         /** Linear sRGB → Rec.2020 primaries, row-major (the viewfinder's SRGB_TO_REC2020, transposed). */
         val SRGB_TO_REC2020_ROW_MAJOR = doubleArrayOf(

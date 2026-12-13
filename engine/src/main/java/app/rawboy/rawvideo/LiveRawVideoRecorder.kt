@@ -174,6 +174,11 @@ class LiveRawVideoRecorder(
     var onPresented: ((sensorNs: Long, filePtsNs: Long) -> Unit)? = null
 
     private val rawQueue = RawPreviewFrames(poolSize = config.queueCapacity, fifo = true)
+
+    /** Render time totals for the 5 s log line (video thread). */
+    private var renderNs = 0L
+    private var renderFrames = 0
+    private var renderLogNs = System.nanoTime()
     private val running = AtomicBoolean(false)
     private val stopping = AtomicBoolean(false)
     private val ioError = AtomicBoolean(false)
@@ -369,8 +374,8 @@ class LiveRawVideoRecorder(
         if (!config.realtimeTimestamps && sensorToBootNs == 0L) {
             sensorToBootNs = SystemClock.elapsedRealtimeNanos() - timestampNs
         }
-        // The first offer allocates the pool (queueCapacity sensor-size direct buffers), which counts against the Java
-        // heap: end the take cleanly instead of crashing the camera thread.
+        // The first offer allocates the pool (queueCapacity sensor-size buffers, in shared memory outside the Java heap
+        // where the system allows): should that fail, end the take cleanly instead of crashing the camera thread.
         val queued = try {
             rawQueue.offer(
                 plane = plane,
@@ -546,6 +551,7 @@ class LiveRawVideoRecorder(
                     }
 
                     val gain = config.gainOf(rf)
+                    val renderStart = System.nanoTime()
                     if (params != null) {
                         renderer.renderFrame(
                             frame = rf,
@@ -566,6 +572,15 @@ class LiveRawVideoRecorder(
                             cropX = cropX,
                             cropY = cropY,
                         )
+                    }
+                    renderNs += System.nanoTime() - renderStart
+                    renderFrames++
+                    if (System.nanoTime() - renderLogNs >= 5_000_000_000L) {
+                        // CPU time per frame for the GPU passes and the swap (the swap waits while the encoder is behind).
+                        Log.d(TAG, "render %.1f ms/frame over $renderFrames frames, queued ${rawQueue.queuedCount}, dropped ${droppedFrames.get()}".format(renderNs / 1e6 / renderFrames))
+                        renderNs = 0L
+                        renderFrames = 0
+                        renderLogNs = System.nanoTime()
                     }
                     if (!warm.done && warm.frame(ts, droppedFrames.get(), rawQueue.queuedCount, System.nanoTime())) goLive = true
                 } finally {
