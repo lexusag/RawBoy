@@ -6,6 +6,10 @@ struct RawBoyCameraApp: App {
     @StateObject private var vm = CameraViewModel()
     @Environment(\.scenePhase) private var phase
 
+    init() {
+        SkinSegmenter.segmentOnGPU = true
+    }
+
     var body: some Scene {
         WindowGroup {
             CameraScreen(vm: vm)

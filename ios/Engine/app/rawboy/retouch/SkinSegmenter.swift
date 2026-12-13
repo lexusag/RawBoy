@@ -80,6 +80,25 @@ public enum SkinSegmenter {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var segmenter: ImageSegmenter?
     nonisolated(unsafe) private static var landmarker: FaceLandmarker?
+    nonisolated(unsafe) private static var segmenterOnGPU = false
+    nonisolated(unsafe) private static var wantsGPU = false
+
+    /**
+     * Runs the segmentation model on the GPU (27 vs 156 ms on an iPhone 15 Pro Max). RawBoy Camera turns it on at
+     * launch. Pro and Auto stay on the CPU: GPU masks differ a little, and theirs match web and Android.
+     * The landmarker stays on the CPU (no faster on the GPU). If the GPU fails, the CPU takes over.
+     */
+    public static var segmentOnGPU: Bool {
+        get { lock.lock(); defer { lock.unlock() }; return wantsGPU }
+        set {
+            lock.lock()
+            defer { lock.unlock() }
+            #if !targetEnvironment(simulator)
+            if newValue != wantsGPU { segmenter = nil }
+            wantsGPU = newValue
+            #endif
+        }
+    }
 
     private static func modelPath(_ name: String, _ ext: String) throws -> String {
         guard let path = LutRepository.resourceBundle.path(forResource: name, ofType: ext) else {
@@ -95,9 +114,31 @@ public enum SkinSegmenter {
         options.runningMode = .image
         options.shouldOutputConfidenceMasks = true
         options.shouldOutputCategoryMask = false
+        if wantsGPU {
+            options.baseOptions.delegate = .GPU
+            do {
+                let s = try ImageSegmenter(options: options)
+                (segmenter, segmenterOnGPU) = (s, true)
+                return s
+            } catch {
+                logger.error("skin: no GPU segmenter, using the CPU: \(error.localizedDescription, privacy: .public)")
+                options.baseOptions.delegate = .CPU
+            }
+        }
         let s = try ImageSegmenter(options: options)
-        segmenter = s
+        (segmenter, segmenterOnGPU) = (s, false)
         return s
+    }
+
+    /** The segmentation masks. A failure on the GPU (refused in the background, say) reruns on the CPU. */
+    private static func runSegmenter(_ image: MPImage) throws -> ImageSegmenterResult {
+        do {
+            return try getSegmenter().segment(image: image)
+        } catch where segmenterOnGPU {
+            logger.error("skin: GPU segmentation failed, using the CPU: \(error.localizedDescription, privacy: .public)")
+            (segmenter, segmenterOnGPU, wantsGPU) = (nil, false, false)
+            return try getSegmenter().segment(image: image)
+        }
     }
 
     private static func getLandmarker() throws -> FaceLandmarker {
@@ -125,7 +166,7 @@ public enum SkinSegmenter {
         var skin = [Float](repeating: 0, count: w * h)
         var faceArea = 0.0
         var skinArea = 0.0
-        let result = try getSegmenter().segment(image: mpImage)
+        let result = try runSegmenter(mpImage)
         guard let masks = result.confidenceMasks, masks.count > faceSkin else { return empty(w, h) }
         func read(_ index: Int) -> [Float] {
             let mask = masks[index]
@@ -179,7 +220,7 @@ public enum SkinSegmenter {
             }
             hasSkin = skinArea > 0.002 * Double(w * h)
         }
-        logger.debug("skin (MediaPipe, faceParser=\(parsed)): segmentation \(Int(tSeg.timeIntervalSince(start) * 1000)) ms, landmarks \(Int(tLandmarks.timeIntervalSince(tSeg) * 1000)) ms, refine \(Int(Date().timeIntervalSince(tLandmarks) * 1000)) ms, faces=\(faceShapes.count)")
+        logger.debug("skin (MediaPipe, gpu=\(segmenterOnGPU), faceParser=\(parsed)): segmentation \(Int(tSeg.timeIntervalSince(start) * 1000)) ms, landmarks \(Int(tLandmarks.timeIntervalSince(tSeg) * 1000)) ms, refine \(Int(Date().timeIntervalSince(tLandmarks) * 1000)) ms, faces=\(faceShapes.count)")
 
         // Smoothing scale from the face size: ~1.2% of the face diameter.
         let faceDiameter = faceArea > 4 ? 2 * (faceArea / .pi).squareRoot() * scale : 0
