@@ -19,6 +19,8 @@ final class SubjectTracker: @unchecked Sendable {
         case started(Bool)
         /** Where the subject is; found false: out of sight this frame, its last position held. */
         case moved(x: Double, y: Double, found: Bool)
+        /** Out of sight for too long to hold: the whole frame is being searched. */
+        case searching
         case lost
     }
 
@@ -90,7 +92,8 @@ final class SubjectTracker: @unchecked Sendable {
                 event = .started(ok)
             } else if let r = tracker.update(width: w, height: h, grey: grey, now: ms) {
                 if r.lost { lock.withLock { if generation == gen { running = false } } }
-                event = r.lost ? .lost : .moved(x: Double(r.x), y: Double(r.y), found: r.found)
+                event = r.lost ? .lost : r.searching ? .searching
+                    : .moved(x: Double(r.x), y: Double(r.y), found: r.found)
             } else {
                 event = nil
             }

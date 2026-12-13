@@ -894,7 +894,8 @@ struct CameraScreen: View {
                                     let state = vm.controller.frames
                                     ZStack {
                                         FocusRing(scanning: vm.dragPoint == nil && state.focusing,
-                                                  box: CGFloat(state.focusBox) * min(geo.size.width, geo.size.height))
+                                                  box: CGFloat(state.focusBox) * min(geo.size.width, geo.size.height),
+                                                  searching: vm.dragPoint == nil && vm.searching)
                                             .position(x: p.x * geo.size.width, y: p.y * geo.size.height)
                                         if vm.dragPoint != nil, let l = Self.loupe(at: p, in: geo.size) {
                                             let side = CGFloat(l.size) * geo.size.width
@@ -1483,26 +1484,37 @@ private struct ZoomSelector: View {
 
 /**
  * Focus lock ring: pulsing while focusing. The ring is about the metered spot; the square inside it is the AF box
- * (`box` points: the focus rectangle on iOS 26); a dot when AF uses about the ring's area.
+ * (`box` points: the focus rectangle on iOS 26); a dot when AF uses about the ring's area. `searching` (a tracked
+ * subject lost and looked for): a dashed yellow ring alone, pulsing unless Reduce Motion is on.
  */
 private struct FocusRing: View {
     let scanning: Bool
     let box: CGFloat
+    let searching: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var pulse = false
+
+    private var pulsing: Bool { searching ? !reduceMotion : scanning }
 
     var body: some View {
         ZStack {
-            Circle().stroke(Color.white, lineWidth: 2).frame(width: 72, height: 72)
-            if box < 56 {
+            Circle()
+                .stroke(searching ? Color.yellow : Color.white,
+                        style: StrokeStyle(lineWidth: 2, dash: searching ? [8, 6] : []))
+                .frame(width: 72, height: 72)
+            if searching {
+                // Nothing inside: there is no spot in focus to show.
+            } else if box < 56 {
                 Rectangle().stroke(Color.white, lineWidth: 1.5).frame(width: box, height: box)
             } else {
                 Circle().fill(Color.white).frame(width: 6, height: 6)  // AF uses about the ring
             }
         }
-        .opacity(scanning && pulse ? 0.4 : 1)
-        // Pulses only while the camera is focusing: a locked ring that animated for ever kept the screen redrawing.
-        .animation(scanning ? .easeInOut(duration: 0.35).repeatForever() : .default, value: pulse)
-        .onChange(of: scanning, initial: true) { _, scanning in pulse = scanning }
+        .opacity(pulsing && pulse ? 0.4 : 1)
+        // Pulses only while the camera is focusing or a subject is searched for: a locked ring that animated for ever
+        // kept the screen redrawing.
+        .animation(pulsing ? .easeInOut(duration: 0.35).repeatForever() : .default, value: pulse)
+        .onChange(of: pulsing, initial: true) { _, pulsing in pulse = pulsing }
         .allowsHitTesting(false)
     }
 }

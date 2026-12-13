@@ -1,7 +1,10 @@
 import XCTest
 @testable import RawBoyEngine
 
-/** The camera's subject tracker on synthetic frames (the same cases as PatternTrackerTest.kt). */
+/**
+ * The camera's subject tracker on synthetic frames: the cases of PatternTrackerTest.kt, and the search after a loss,
+ * the stored views and the ambiguity test, which are iOS only.
+ */
 final class PatternTrackerTests: XCTestCase {
     private let w = 320
     private let h = 240
@@ -93,7 +96,8 @@ final class PatternTrackerTests: XCTestCase {
     }
 
     func testHoldsThroughABriefOcclusionThenLoses() throws {
-        let t = PatternTracker()
+        // Without the search after a loss.
+        let t = PatternTracker(searchForMs: 0)
         XCTAssertTrue(t.start(width: w, height: h, grey: frame(100, 80), x: 120 / Float(w), y: 100 / Float(h), now: 0))
         let held = try XCTUnwrap(t.update(width: w, height: h, grey: frame(100, 80, covered: true), now: 100))
         XCTAssertFalse(held.lost)
@@ -130,7 +134,8 @@ final class PatternTrackerTests: XCTestCase {
         XCTAssertTrue(t.start(width: w, height: h, grey: room(sx, sy), x: Float(sx + 20) / Float(w),
                               y: Float(sy + 20) / Float(h), now: 0))
         var lost = false
-        for i in 1...30 {
+        // Long enough for the search after the loss too: it must not take the look-alike.
+        for i in 1...60 {
             sx -= 6
             let r = try XCTUnwrap(t.update(width: w, height: h, grey: room(sx, sy), now: Int64(i) * 66))
             if r.lost {
@@ -188,6 +193,121 @@ final class PatternTrackerTests: XCTestCase {
             XCTAssertEqual(r.x, cx / Float(w), accuracy: 3 / Float(w))
             XCTAssertEqual(r.y, cy / Float(h), accuracy: 3 / Float(h))
         }
+    }
+
+    /** A tracker on the subject at (100, 80) that has been covered until it searches (at 500 ms). */
+    private func searchingTracker() throws -> PatternTracker {
+        let t = PatternTracker()
+        XCTAssertTrue(t.start(width: w, height: h, grey: frame(100, 80), x: 120 / Float(w), y: 100 / Float(h), now: 0))
+        let r = try XCTUnwrap(t.update(width: w, height: h, grey: frame(100, 80, covered: true), now: 500))
+        XCTAssertTrue(r.searching)
+        XCTAssertFalse(r.lost)
+        XCTAssertFalse(r.found)
+        return t
+    }
+
+    func testASubjectComingBackElsewhereIsTakenUpAgain() throws {
+        let t = try searchingTracker()
+        var now: Int64 = 500
+        var back: PatternTracker.Result?
+        for _ in 1...10 where back == nil {
+            now += 66
+            let r = try XCTUnwrap(t.update(width: w, height: h, grey: frame(230, 160), now: now))
+            XCTAssertFalse(r.lost)
+            if r.found { back = r }
+        }
+        let r = try XCTUnwrap(back)
+        XCTAssertFalse(r.searching)
+        XCTAssertEqual(r.x, 250 / Float(w), accuracy: 2 / Float(w))
+        XCTAssertEqual(r.y, 180 / Float(h), accuracy: 2 / Float(h))
+        // And followed from there.
+        let next = try XCTUnwrap(t.update(width: w, height: h, grey: frame(235, 160), now: now + 66))
+        XCTAssertTrue(next.found)
+        XCTAssertEqual(next.x, 255 / Float(w), accuracy: 2 / Float(w))
+    }
+
+    func testTheSearchGivesUp() throws {
+        let t = try searchingTracker()
+        var now: Int64 = 500
+        while t.active && now < 5000 {
+            now += 66
+            XCTAssertFalse(try XCTUnwrap(t.update(width: w, height: h, grey: frame(100, 80, covered: true),
+                                                  now: now)).found)
+        }
+        XCTAssertFalse(t.active)
+        XCTAssertGreaterThan(now, PatternTracker.lostAfterMs + PatternTracker.searchForMs)
+        XCTAssertLessThan(now, PatternTracker.lostAfterMs + PatternTracker.searchForMs + 100)
+    }
+
+    func testTwoAlikeSubjectsAreNotChosenBetween() throws {
+        let t = try searchingTracker()
+        var two = frame(30, 40)
+        for y in 0..<40 {
+            for x in 0..<40 { two[(160 + y) * w + 230 + x] = UInt8(subject[y * 40 + x]) }
+        }
+        var now: Int64 = 500
+        while t.active && now < 5000 {
+            now += 66
+            XCTAssertFalse(try XCTUnwrap(t.update(width: w, height: h, grey: two, now: now)).found)
+        }
+        XCTAssertFalse(t.active)
+    }
+
+    func testARepeatingPatternIsAmbiguous() throws {
+        let tile = texture(seed: 3, 16, 16)
+        let striped = (0..<(w * h)).map { UInt8(tile[($0 / w % 16) * 16 + $0 % w % 16]) }
+        let t = PatternTracker()
+        XCTAssertTrue(t.start(width: w, height: h, grey: striped, x: 0.5, y: 0.5, now: 0))
+        XCTAssertTrue(try XCTUnwrap(t.update(width: w, height: h, grey: striped, now: 66)).ambiguous)
+        XCTAssertTrue(t.start(width: w, height: h, grey: frame(100, 80), x: 120 / Float(w), y: 100 / Float(h), now: 0))
+        XCTAssertFalse(try XCTUnwrap(t.update(width: w, height: h, grey: frame(100, 80), now: 66)).ambiguous)
+    }
+
+    func testALaterViewOfATurningSubjectFindsItAgain() throws {
+        // The subject's look slowly becomes half another's (it turns), then it is covered and comes back elsewhere:
+        // the tap's view alone correlates about 0.7 with that.
+        let other = texture(seed: 6, 40, 40)
+        func turned(_ k: Float, _ sx: Int, _ sy: Int) -> [UInt8] {
+            var out = frame(sx, sy)
+            for y in 0..<40 {
+                for x in 0..<40 {
+                    let v = Float(subject[y * 40 + x]) * (1 - k) + Float(other[y * 40 + x]) * k
+                    out[(sy + y) * w + sx + x] = UInt8(v)
+                }
+            }
+            return out
+        }
+        let t = PatternTracker()
+        XCTAssertTrue(t.start(width: w, height: h, grey: turned(0, 100, 80), x: 120 / Float(w), y: 100 / Float(h), now: 0))
+        var now: Int64 = 0
+        for i in 1...30 {
+            now += 66
+            let k = min(Float(i) / 40, 0.5)
+            XCTAssertTrue(try XCTUnwrap(t.update(width: w, height: h, grey: turned(k, 100, 80), now: now)).found)
+        }
+        now += 500
+        XCTAssertTrue(try XCTUnwrap(t.update(width: w, height: h, grey: frame(100, 80, covered: true), now: now)).searching)
+        var back: PatternTracker.Result?
+        for _ in 1...10 where back == nil {
+            now += 200
+            let r = try XCTUnwrap(t.update(width: w, height: h, grey: turned(0.5, 220, 150), now: now))
+            if r.found { back = r }
+        }
+        XCTAssertEqual(try XCTUnwrap(back).x, 240 / Float(w), accuracy: 2 / Float(w))
+    }
+
+    func testTimingsOfATrackedFrameAndASearch() throws {
+        let t = PatternTracker()
+        let seen = frame(100, 80)
+        XCTAssertTrue(t.start(width: w, height: h, grey: seen, x: 120 / Float(w), y: 100 / Float(h), now: 0))
+        var began = Date()
+        for i in 1...50 { _ = t.update(width: w, height: h, grey: seen, now: Int64(i)) }
+        print("PatternTracker tracked frame: \(-began.timeIntervalSinceNow * 1000 / 50) ms")
+        let gone = frame(100, 80, covered: true)
+        _ = t.update(width: w, height: h, grey: gone, now: 500)
+        began = Date()
+        for i in 1...10 { _ = t.update(width: w, height: h, grey: gone, now: 500 + Int64(i) * 200) }
+        print("PatternTracker whole-frame search: \(-began.timeIntervalSinceNow * 1000 / 10) ms")
     }
 
     func testADifferentFrameSizeIsLost() throws {

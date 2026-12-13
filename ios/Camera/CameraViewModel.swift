@@ -268,6 +268,8 @@ final class CameraViewModel: ObservableObject {
     @Published private(set) var dragPoint: CGPoint?
     /** focusPoint follows the tapped subject (settings.trackFocus); the lock ends by itself once it is lost. */
     @Published private(set) var tracking = false
+    /** The tracked subject was lost and the whole frame is being searched for it (`tracking` stays on). */
+    @Published private(set) var searching = false
     private let subject = SubjectTracker()
     /** The tracked subject is out of sight (held for a moment): metering goes to the centre meanwhile. */
     private var subjectHidden = false
@@ -951,6 +953,7 @@ final class CameraViewModel: ObservableObject {
     private func stopTracking() {
         subject.end()
         tracking = false
+        searching = false
         sentFocus = nil
         subjectHidden = false
         sentHidden = false
@@ -979,9 +982,12 @@ final class CameraViewModel: ObservableObject {
             }
         case .moved(let x, let y, let found):
             guard tracking else { return }
+            // Found again by the search: the ring and focus jump there at once.
+            let relocked = searching
+            if relocked { searching = false }
             lockPoint = CGPoint(x: x, y: y)
             let vx = Self.onScreen(rezoom(x)), vy = Self.onScreen(rezoom(y))
-            if abs(vx - point.x) >= Self.minFocusMove || abs(vy - point.y) >= Self.minFocusMove {
+            if relocked || abs(vx - point.x) >= Self.minFocusMove || abs(vy - point.y) >= Self.minFocusMove {
                 focusPoint = CGPoint(x: vx, y: vy)
             }
             // A brief miss keeps metering on the subject: jumping to the centre and back flickered the exposure.
@@ -991,8 +997,10 @@ final class CameraViewModel: ObservableObject {
             // Each move reconfigures the device: a few a second keep the AF box on the subject, and the last one
             // still goes out once the subject stops. Hiding or reappearing goes out at once (metering follows it).
             guard let shown = focusPoint else { return }
-            var takeOver = false
-            if !following {
+            var takeOver = relocked
+            if relocked {
+                following = true
+            } else if !following {
                 // Sooner if the subject is already on its way.
                 guard now >= followFrom
                         || hypot(shown.x - tappedPoint.x, shown.y - tappedPoint.y) >= Self.followEarlyMove else { return }
@@ -1004,6 +1012,15 @@ final class CameraViewModel: ObservableObject {
                 sentFocus = shown
                 sentHidden = subjectHidden
                 controller.focusAt(lockPoint.x, lockPoint.y, follow: true, meter: !subjectHidden)
+            }
+        case .searching:
+            guard tracking, !searching else { return }
+            searching = true
+            subjectHidden = true
+            // Once, if the short miss before didn't already: the lens is held and exposure meters the centre.
+            if !sentHidden {
+                sentHidden = true
+                controller.focusAt(lockPoint.x, lockPoint.y, follow: true, meter: false)
             }
         case .lost:
             releaseFocus()

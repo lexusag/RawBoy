@@ -1581,7 +1581,8 @@ final class CameraController: NSObject, @unchecked Sendable {
      * Focus (and meter) at a point of the viewfinder (upright normalised, as shown) and keep it there. `follow`: a
      * tracked subject (SubjectTracker), which moves in depth too: continuous autofocus on the box instead of one
      * scan held; called again with each move. `meter` false: the tracked subject is out of sight, so exposure meters
-     * the centre meanwhile (on the last spot it brightened whatever was left there).
+     * the centre meanwhile (on the last spot it brightened whatever was left there) and a followed focus is held
+     * where it was (continuous autofocus would move on to the background).
      */
     func focusAt(_ x: Double, _ y: Double, follow: Bool = false, meter: Bool = true) {
         queue.async {
@@ -1614,8 +1615,10 @@ final class CameraController: NSObject, @unchecked Sendable {
                     device.isFaceDrivenAutoExposureEnabled = false
                 }
                 // Setting the mode is also what applies a new point or rectangle of interest.
-                let mode: AVCaptureDevice.FocusMode = follow ? .continuousAutoFocus : .autoFocus
-                if device.isFocusModeSupported(mode) { device.focusMode = mode }
+                let mode: AVCaptureDevice.FocusMode = !follow ? .autoFocus : meter ? .continuousAutoFocus : .locked
+                // The tap's one-shot scan still running (a subject lost right after it): left to finish, it holds by itself.
+                let scanning = mode == .locked && device.focusMode == .autoFocus
+                if !scanning, device.isFocusModeSupported(mode) { device.focusMode = mode }
                 if device.isExposurePointOfInterestSupported, device.isExposureModeSupported(.continuousAutoExposure), !self.exposureLocked {
                     device.exposurePointOfInterest = meter ? point : CGPoint(x: 0.5, y: 0.5)
                     // A manual still (Exposure off 0) is being captured: its custom exposure must hold until the frame

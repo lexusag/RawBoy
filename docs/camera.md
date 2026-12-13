@@ -15,8 +15,12 @@ point precisely (on the iPhone hold the ring for a moment first: a swipe that st
 changes the exposure or the film as anywhere else): a 3× loupe shows what's under it, clear of your finger, and it focuses there when you let go. With
 **Settings → Track subject after tap** on, the ring then follows what you tapped as it (or the phone) moves, the badge
 reads **TRACKING ✕**, and focus keeps adjusting on it (continuous autofocus on the moving square, metering moving
-with it); a subject covered for a moment is held, and once it has been out of sight for about half a second the lock
-ends by itself and the camera goes back to autofocus ("Subject lost"). On the iPhone the tap's own focus scan
+with it); a subject covered for a moment is held. Once it has been out of sight for about half a second, Android
+ends the lock and the camera goes back to autofocus ("Subject lost"). The iPhone first looks for it over the whole
+picture for about two and a half seconds (the ring turns dashed yellow and pulses, without the pulse under Reduce
+Motion; focus is held and exposure meters the centre) and follows it again if it is clearly there; only then does it
+give up the same way. It would rather give up than take the wrong thing: of two things alike in the picture it picks
+neither. On the iPhone the tap's own focus scan
 finishes before the following starts (about half a second, sooner if the subject is already moving), a miss shorter
 than a quarter of a second doesn't move the metering, faces don't pull the exposure off the locked spot, and a pinch
 while recording video keeps the lock. A spot with too little detail to follow (a
@@ -71,7 +75,10 @@ correctly); **Settings › Mirror selfies** (Android, off by default) saves them
   second) is searched for the tapped patch by normalised cross-correlation (`PatternTracker`, shared engine code:
   half resolution near where it should be, then refined; the template slowly learns the patch's new look). The camera's
   focus region moves with it at most ten times a second. iPhone video autofocus eases between distances (smooth
-  autofocus).
+  autofocus). The iPhone's tracker also learns nothing from a match that has a second peak nearly as strong (a
+  repeating pattern, a straight edge), keeps up to three later views of the subject beside the tapped one, and after a
+  loss searches the whole copy five times a second against them: it takes the subject up again only for a match of 0.88
+  or better with no rival within 0.08 elsewhere that still holds in the next frame. Android has none of this yet.
 - **Selfie flash (Android):** the selfie camera has no flash unit, so the bolt button there turns on a **screen flash**: on the
   shutter the screen goes to full brightness with a wide warm-white frame around the picture, and the shot is taken
   about half a second later, exposed by the camera's AE under that light (single frame, no burst merging). On phones
