@@ -151,7 +151,8 @@ correctly); **Settings › Mirror selfies** (Android, off by default) saves them
   **Geotag** (off by default; see below); **Frames** (off by default, also toggled on/off from the top-bar Frames button which restores the last enabled frame or **Pentax 645** by default: a submenu offering either **Date stamp** — imprints today's date in the bottom-right corner of the JPEG in `DD MM 'YY` by default, or `'YY MM DD` / `MM DD 'YY`, drawn like a quartz film data back with chamfered 7-segment LED light — or **Pentax 645** (with **Color** and **Auto colour**, off by default, then **Complementary** or **Matching**: the imprint takes the opposite of, or the same hue as, each photo's main colour, any hue, read from the developed picture, with **Color** as the fallback for pictures with no clear colour; B&W stays neutral) — frames the photo with a dark film-base rebate that covers its edges (the picture keeps its size, 4:3 stays 4:3; nothing is added around it, and the photo isn't scaled) with convexly rounded black stripe ends and 5×7 dot-matrix LED shoot info always along the shorter side of the photo: today's 1-based frame number (`#1`), mode `FILM` / `LOOK` / `BW`, shutter speed, aperture, exposure compensation EV, metering icon — larger multi-pattern frame when auto-metered, smaller spot icon when tap-metered — lens focal length (`24mm`), ISO (`ISO400`), and separate **Date** (`DD MM 'YY`, `'YY MM DD`, `MM DD 'YY`, or `jan 26`) and **Time** (`24h` or `12h (am/pm)`), with an option to **Flip info upside down** 180° (the Contax 645 frame counter stays upright) and drag-and-drop reordering of items under **Shoot info**; in B&W mode both Date stamp and Pentax 645 render in neutral black and white); **Grain** (on by default; off removes the look's grain, Film's included, from the viewfinder and photos); **QR codes** (on by default; see above); **Track subject after tap** (off by
   default; see above);
   **Remember camera & settings** (off by default: each start uses the
-  back W lens, Yellow Portrait 400 and default sliders; on keeps lens, side, look and sliders); **Reset settings to defaults** (returns photo, capture, video, viewfinder, experimental, look and camera choices to their defaults after confirmation, keeping learned camera calibration; on iPhone manual ISO, shutter, white balance and the locks go back to auto and Tripod off). Below it, before the credits, the **phone profile** (see below). Opening Settings pauses live viewfinder rendering and per-frame analysis/readbacks until Settings is closed (an active video recording keeps encoding without interruption).
+  back W lens, Yellow Portrait 400 and default sliders; on keeps lens, side, look and sliders; on the iPhone the B&W
+  button, its stock and filter are kept either way); **Reset settings to defaults** (returns photo, capture, video, viewfinder, experimental, look and camera choices to their defaults after confirmation, keeping learned camera calibration; on iPhone manual ISO, shutter, white balance and the locks go back to auto and Tripod off). Below it, before the credits, the **phone profile** (see below). Opening Settings pauses live viewfinder rendering and per-frame analysis/readbacks until Settings is closed (an active video recording keeps encoding without interruption).
 - **Geotag:** with it on, each JPEG and DNG gets the GPS tags of where it was taken: latitude, longitude, altitude
   above sea level and the fix's UTC date and time. Location access is asked for only when you turn it on (approximate
   location is enough on Android too, just less exact); without it the switch stays off. The position comes from the
@@ -286,7 +287,8 @@ beside the shutter, and the sideways layout described above.
 
 - **Top bar:** Flash at the left, RAW and Settings at the right, and the status, saving and recording messages between
   them. Help is a row of Settings, below the Photo, Video, Viewfinder, Saving and General rows (a list of six topics, each on its own page); Frames are switched in Settings only.
-- **Under the picture:** the stock name (tap it for the stock tray); a film button (also the tray), the shutter and the
+- **Under the picture:** the stock name (tap it for the stock tray); a film button (also the tray), **B&W** (black and white on and
+  off; sideways it sits beside the film button; hidden while the tray is open or a video records), the shutter and the
   **manual controls** button; then the last photo, **PHOTO / VIDEO** (the chosen one on a capsule) and the selfie switch.
 - **Stock tray:** the Film and B&W buttons, the family filters and Done, the stocks, and under them **Warmth** (with a
   reset arrow) or, in B&W, the **Filter**. It closes while a video records.
@@ -359,6 +361,9 @@ viewfinder shows black and white live. Each mode keeps its own pick, so switchin
   darkens skin and lips and lightens leaves. Middle grey keeps its brightness with every filter, as a photographer
   opens up by the filter factor. Blown highlights stay white. Technically: channel gains on linear Rec.2020 after white
   balance (`DevelopParams.bwFilter`, `BwFilter.kt`), then the scene is made grey (Saturation -100) before the film's LUT.
+  On the iPhone the default is **None**, and with None the film gets the picture in colour, so its own colour response
+  (Tri-X, Double-X) sets how colours turn grey; the result is greyed at the end, with the LUT looks' colour denoise
+  against noise turning into grain. The two soft stocks (Yellow Mono Soft, Yellow Cine Mono Soft) have finer grain.
 - **Strength** blends the film's tones with plain grey AgX: the picture stays black and white at any Strength.
 - The grain is three times the black and white look's own (as in RawBoy Auto), for a grainier, more filmic picture.
 - The JPEG is black and white; the **DNG stays in colour**, so the shot can still be developed in colour later.

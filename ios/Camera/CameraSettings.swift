@@ -106,7 +106,7 @@ struct CameraSettings: Equatable {
     var film = true
     var filmLookId = Edition.defaultFilmLookId
     /** B&W mode's colour filter; Yellow, the classic default (it also keeps the noisy blue channel out of night shots). */
-    var filter = BwFilter.yellow
+    var filter = BwFilter.off
     /** JPEG quality, minQuality...100. */
     var jpegQuality = 95
     /** Save photos as HEIC instead of JPEG (Apple's HEVC encoder, about half the size); jpegQuality sets its quality. */
@@ -257,8 +257,15 @@ struct CameraSettings: Equatable {
                                  contrast: filmMono ? Self.filmMonoContrast : 0)
         var p = LookApplier.apply(base, look: look, strength: strength, adjust: adjust, hasFace: hasFace)
         if monoMode {
-            p.saturation = -100
             p.bwFilter = filter
+            if filter == .off {
+                // The stock sees the colour, so its own response (Tri-X, Double-X) sets how colours turn grey; monoFx
+                // greys the result. The colour's noise would print as grain: clean it as for the LUT looks.
+                p.colorDenoise = max(p.colorDenoise ?? p.denoise, Self.lutColorDenoise)
+            } else {
+                // A filter alone sets the response: grey before the stock (with colour it also darkened the picture).
+                p.saturation = -100
+            }
             return p
         }
         if look.film != nil { return p }
@@ -387,6 +394,10 @@ enum CameraSettingsStore {
         s.previewScales = parseScales(d.string(forKey: "camera.previewScales"))
         s.flash = d.string(forKey: "camera.flash").flatMap(FlashMode.init(rawValue:)) ?? def.flash
         s.rawFormat = d.string(forKey: "camera.rawFormat").flatMap(RawFormat.init(rawValue:)) ?? def.rawFormat
+        // The B&W button, its stock and its filter come back with or without rememberLast.
+        s.mono = d.bool(forKey: "camera.mono")
+        s.monoLookId = d.string(forKey: "camera.monoLook") ?? def.monoLookId
+        s.filter = BwFilter.fromKey(d.string(forKey: "camera.filter")) ?? def.filter
         if !s.rememberLast { return s }
         s.lookId = d.string(forKey: "camera.look") ?? def.lookId
         s.strength = min(max(d.object(forKey: "camera.strength") as? Float ?? def.strength, 0), 100)
@@ -397,11 +408,8 @@ enum CameraSettingsStore {
             s.exposureEv = ExposureProgram.snap(brightness / 100 * LookApplier.brightnessEv)
         }
         s.warmth = min(max(d.object(forKey: "camera.warmth") as? Float ?? 0, -100), 100)
-        s.mono = d.bool(forKey: "camera.mono")
-        s.monoLookId = d.string(forKey: "camera.monoLook") ?? def.monoLookId
         s.film = d.object(forKey: "camera.film") as? Bool ?? def.film
         s.filmLookId = d.string(forKey: "camera.filmLook") ?? def.filmLookId
-        s.filter = BwFilter.fromKey(d.string(forKey: "camera.filter")) ?? def.filter
         s.front = d.bool(forKey: "camera.front")
         s.lens = d.string(forKey: "camera.lens") ?? def.lens
         // A black and white look picked before RawBoy Camera had B&W mode now opens that mode on it.

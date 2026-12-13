@@ -272,7 +272,7 @@ private struct GeneralSettingsPage: View {
                     Binding(get: { vm.settings.keepScreenOn }, set: vm.setKeepScreenOn))
                 row("Stay awake on the charger", "The camera doesn't sleep while charging",
                     Binding(get: { vm.settings.noSavingOnCharger }, set: vm.setNoSavingOnCharger))
-                row("Remember camera & settings", "Off: each start uses W, Yellow Portrait 400, default sliders",
+                row("Remember camera & settings", "Off: each start uses W, Yellow Portrait 400 (B&W is kept), default sliders",
                     Binding(get: { vm.settings.rememberLast }, set: vm.setRememberLast))
                 row("Show cameras without RAW",
                     vm.settings.nonRawLenses ? "Shown; photos from them are lower quality" : "Hidden; only cameras with RAW are listed",

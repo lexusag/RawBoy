@@ -305,7 +305,7 @@ struct CameraScreen: View {
                 picture(turns: turns, tall: tall)
                 ZStack {
                     if landscape {
-                        sideColumn
+                        sideColumn(mirrored: mirrored)
                     } else {
                         topBar(narrow: narrow, width: geo.size.width)
                             // On a short screen the tall picture reaches under the bar.
@@ -1079,15 +1079,34 @@ struct CameraScreen: View {
     private static let footShadeHeight: CGFloat = 220
     private static let rulerMinHeight: CGFloat = 120
 
-    /** Look | shutter | adjust, and under them last photo | PHOTO VIDEO | camera flip. */
+    /** The B&W switch beside the shutter. The stock tray has its own, so this one steps aside while it is open. */
+    private var monoButton: some View {
+        // The new stock is announced under the picture as after a swipe (as Android's toggleMono): no list shows it.
+        MonoToggle(on: vm.settings.monoMode) { on in
+            changeStock(slide: 0) { vm.setMono(on); return true }
+        }
+            .accessibilityIdentifier("cam.mono")
+            .hidden(when: stockTrayOpen || vm.recordingSeconds != nil)
+    }
+
+    /** Look, B&W | shutter | adjust, and under them last photo | PHOTO VIDEO | camera flip. */
     private var bottomControls: some View {
         VStack(spacing: 8) {
-            HStack {
-                lookButton
-                Spacer()
+            HStack(spacing: 0) {
+                // Both sides take the same width, so the shutter stays in the middle; B&W sits between it and the film.
+                HStack(spacing: 0) {
+                    lookButton
+                    Spacer(minLength: 0)
+                    monoButton
+                    Spacer(minLength: 0)
+                }
+                .frame(maxWidth: .infinity)
                 shutterButton
-                Spacer()
-                adjustButton
+                HStack(spacing: 0) {
+                    Spacer(minLength: 0)
+                    adjustButton
+                }
+                .frame(maxWidth: .infinity)
             }
             HStack {
                 lastPhoto
@@ -1328,8 +1347,8 @@ struct CameraScreen: View {
         .frame(width: 56, height: 56)
     }
 
-    /** Landscape's narrow column (the island's side): flash and RAW at the top, the film and Settings at the bottom. */
-    private var sideColumn: some View {
+    /** Landscape's narrow column (the island's side): flash and RAW at the top, the film (with B&W beside it) and Settings at the bottom. */
+    private func sideColumn(mirrored: Bool) -> some View {
         VStack(spacing: 0) {
             VStack(spacing: 11) {
                 flashButton
@@ -1337,7 +1356,10 @@ struct CameraScreen: View {
             }
             Spacer(minLength: 0)
             VStack(spacing: 6) {
+                // Beside the film button, towards the picture: sideways the shutter has no room for it, and over the
+                // film button it went under the Dynamic Island.
                 lookButton
+                    .overlay { monoButton.offset(x: mirrored ? -50 : 50) }
                 settingsButton
             }
         }
