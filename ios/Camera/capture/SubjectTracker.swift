@@ -44,6 +44,8 @@ final class SubjectTracker: @unchecked Sendable {
     private let queue = DispatchQueue(label: "RawBoy-track", qos: .userInitiated)
     private let lock = NSLock()
     private var tracker = PatternTracker()
+    /** Makes the grey copies, on the tracker's queue. */
+    private let copier = TrackPixels.GreyCopier()
     /** The start in progress, on the tracker's queue. */
     private var session: Session?
     /** A picture to look for the tapped object in: the whole, and the square `rect` of its `size` around the tap. */
@@ -143,6 +145,18 @@ final class SubjectTracker: @unchecked Sendable {
      * frames' jitter would make it every second or third one in turns.
      */
     private static let interval: TimeInterval = 0.06
+    /** The same while the phone is hot (ThermalLevel serious or worse): about every fourth frame at 30 fps. */
+    private static let hotInterval: TimeInterval = 0.12
+    /** Under lock: the phone is hot, so frames are tracked less often and the whole frame is never searched. */
+    private var hot = false
+
+    /**
+     * The phone is hot (serious or worse) or cool again. Hot: fewer frames are tracked and a subject out of sight is
+     * only held, not searched for in the whole frame (it is lost when its time is up).
+     */
+    func setHot(_ on: Bool) {
+        lock.withLock { hot = on }
+    }
 
     /** Starts following the subject at (x, y) (upright normalised, as shown) from the next frame. */
     func begin(_ x: Double, _ y: Double) {
@@ -196,16 +210,17 @@ final class SubjectTracker: @unchecked Sendable {
     func feed(_ buffer: CVPixelBuffer, time: CMTime, rotation: Int, mirror: Bool, zoom: Float) {
         let now = ProcessInfo.processInfo.systemUptime
         let stamp = time.seconds.isFinite ? time.seconds : now
-        let job: (Int, CGPoint?)? = lock.withLock {
+        let job: (Int, CGPoint?, Bool)? = lock.withLock {
             // A clock that went back (the session restarted) doesn't hold frames off.
-            guard running, !busy, stamp < lastFeed || stamp - lastFeed >= Self.interval else { return nil }
+            let pace = hot ? Self.hotInterval : Self.interval
+            guard running, !busy, stamp < lastFeed || stamp - lastFeed >= pace else { return nil }
             busy = true
             lastFeed = stamp
             let s = start
             start = nil
-            return (generation, s)
+            return (generation, s, hot)
         }
-        guard case let (gen, startAt)? = job else { return }
+        guard case let (gen, startAt, isHot)? = job else { return }
         let width = CVPixelBufferGetWidth(buffer)
         let height = CVPixelBufferGetHeight(buffer)
         let turn = width > height ? rotation : 0
@@ -216,7 +231,7 @@ final class SubjectTracker: @unchecked Sendable {
             let ms = Int64(now * 1000)
             let began = ProcessInfo.processInfo.systemUptime
             var event = step(generation: gen, startAt: startAt, buffer: buffer, rotation: turn, mirror: mirror,
-                             zoom: zoom, now: now, ms: ms)
+                             zoom: zoom, hot: isHot, now: now, ms: ms)
             if let e = event { event = marked(e, at: stamp) }
             measure(began)
             if case .started(true)? = event {
@@ -261,15 +276,17 @@ final class SubjectTracker: @unchecked Sendable {
 
     /** One frame on the tracker's queue: at most one event, and a name before it. */
     private func step(generation gen: Int, startAt: CGPoint?, buffer: CVPixelBuffer, rotation: Int, mirror: Bool,
-                      zoom: Float, now: TimeInterval, ms: Int64) -> Event? {
+                      zoom: Float, hot: Bool, now: TimeInterval, ms: Int64) -> Event? {
         let detected = fresh(now)
+        // Searching the whole frame costs tens of tracked frames: not while hot.
+        tracker.searchesFrame = !hot
         var window = SubjectPick.Window.over(zoom: zoom)
         // The grey copy, made at most once a frame and only when something needs it.
         var copy: Grey??
         func frame() -> Grey? {
             if copy == nil {
-                copy = .some(TrackPixels.grey(buffer, rotation: rotation, mirror: mirror,
-                                              maxDimension: Self.maxDimension, zoom: Double(window.zoom))
+                copy = .some(copier.grey(buffer, rotation: rotation, mirror: mirror,
+                                         maxDimension: Self.maxDimension, zoom: Double(window.zoom))
                     .map { Grey(width: $0.0, height: $0.1, pixels: $0.2, window: window) })
             }
             return copy!
@@ -313,8 +330,10 @@ final class SubjectTracker: @unchecked Sendable {
         // Digital zoom moved: the copy shows another part, and the patch goes with it.
         if s.window.differs(from: window) {
             let grown = Float(window.zoom / s.window.zoom)
+            let before = tracker.scale
             tracker.reframe(grown)
-            s.scale *= grown
+            // As the patch's scale went: reframe keeps it within its limits, and the frame's size is measured against it.
+            s.scale *= tracker.active && before > 0 ? tracker.scale / before : grown
             s.window = window
         } else {
             window = s.window
@@ -357,6 +376,8 @@ final class SubjectTracker: @unchecked Sendable {
             var carried: CGPoint?
             if let g = frame() {
                 tracker.learns = state == .seen
+                // The detector already says where the subject is: a whole-frame search would only cost.
+                tracker.searchesFrame = !hot && state != .seen
                 let u = Self.update(tracker, g, now: ms)
                 let r = u?.r
                 let box = follower.target.rect

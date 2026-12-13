@@ -53,6 +53,8 @@ struct CameraScreen: View {
     @GestureState private var ringHeld = false
     /** When a tap last placed the focus point: a second one on the ring right after it starts tracking. */
     @State private var lastFocusTap = Date.distantPast
+    /** The followed thing's name label as last measured (unturned), to keep it inside the picture. */
+    @State private var labelSize = CGSize(width: 88, height: 18)
     private static let doubleTapSeconds: TimeInterval = 0.35
     /** Unified zoom factor at the start of a two-finger pinch gesture, nil when not pinching. */
     @State private var pinchBaseZoom: Float?
@@ -409,7 +411,7 @@ struct CameraScreen: View {
     /** The readout and chip rules for what is on screen now. */
     private var infoState: InfoReadout {
         InfoReadout(
-            focusLocked: vm.focusPoint != nil, tracking: vm.tracking, aeLocked: vm.aeLock.isOn,
+            focusLocked: vm.focusLocked, tracking: vm.tracking, aeLocked: vm.aeLock.isOn,
             manualExposure: vm.manualExposure != nil, whiteBalanceHeld: vm.whiteBalanceShownLocked,
             exposureEv: vm.settings.exposureEv)
     }
@@ -606,25 +608,6 @@ struct CameraScreen: View {
         return SubjectPick.frame(size: size, zoom: zoom, centre: middle, picture: picture)
     }
 
-    /**
-     * Where the followed thing's name stands: below its brackets as the screen shows them (the picture is turned by
-     * `turns`), above them where there is no room below.
-     */
-    private static func labelPosition(_ mark: CGRect, _ picture: CGSize, turns: Int) -> CGPoint {
-        // Screen "down" in the upright picture's coordinates.
-        let down = [CGVector(dx: 0, dy: 1), CGVector(dx: 1, dy: 0), CGVector(dx: 0, dy: -1),
-                    CGVector(dx: -1, dy: 0)][turns % 4]
-        let reach = (turns % 2 == 1 ? mark.width : mark.height) / 2 + 14
-        func at(_ side: CGFloat) -> CGPoint {
-            CGPoint(x: mark.midX + down.dx * reach * side, y: mark.midY + down.dy * reach * side)
-        }
-        let inside = CGRect(origin: .zero, size: picture).insetBy(dx: 12, dy: 12)
-        let p = inside.contains(at(1)) ? at(1) : at(-1)
-        // Along the line of text, kept off the sides.
-        return turns % 2 == 1 ? CGPoint(x: p.x, y: min(max(p.y, 44), picture.height - 44))
-                              : CGPoint(x: min(max(p.x, 44), picture.width - 44), y: p.y)
-    }
-
     /** A tap that places (or re-places) the focus point. */
     private func tapFocus(_ x: Double, _ y: Double) {
         lastFocusTap = Date()
@@ -632,13 +615,13 @@ struct CameraScreen: View {
     }
 
     /**
-     * Where the focus ring at `p` can be grabbed: a finger held for a moment and then moved drags the point (with a
+     * Where the focus ring centred at `centre` (points; a followed subject's frame) can be grabbed: a finger held for a moment and then moved drags the point (with a
      * loupe) and focuses there on release; one that moves at once is the viewfinder's own drag (exposure, film), so a
      * swipe may start on the ring; a tap focuses at the tap as anywhere else, and a second tap right after the one that
      * placed the ring tracks the subject (no `count: 2` gesture: that would hold every single tap back). It sits above the viewfinder's own
      * gestures, which get nothing from a touch here, so the drag is passed on by hand.
      */
-    private func focusHandle(_ p: CGPoint, _ size: CGSize, turns: Int) -> some View {
+    private func focusHandle(_ centre: CGPoint, _ size: CGSize, turns: Int) -> some View {
         Color.clear
             .frame(width: Self.focusHandleSize, height: Self.focusHandleSize)
             .contentShape(Circle())
@@ -696,7 +679,7 @@ struct CameraScreen: View {
                     Button(tr("Track subject")) { vm.trackFocusPoint() }
                 }
             }
-            .position(x: p.x * size.width, y: p.y * size.height)
+            .position(centre)
     }
 
     /** A touch on the focus ring: when it landed, and what it turned out to be (nil until it moves). */
@@ -751,9 +734,14 @@ struct CameraScreen: View {
         }
         return LockPill(text) {
             // The pill appears at the top centre after a tap: a double-tap there must still track.
-            if case .afLock = chip, Date().timeIntervalSince(lastFocusTap) <= Self.doubleTapSeconds {
+            let quick = Date().timeIntervalSince(lastFocusTap) <= Self.doubleTapSeconds
+            if case .afLock = chip, quick {
                 lastFocusTap = Date()
                 vm.trackFocusPoint()
+            } else if case .tracking = chip, quick {
+                // The second tap of a double-tap, on the pill that the first one's tracking just put there: it means
+                // to track, not to stop.
+                lastFocusTap = Date()
             } else {
                 vm.release(chip)
             }
@@ -961,8 +949,10 @@ struct CameraScreen: View {
                                         .onChanged { if ringTouch?.focuses != false { swipeChanged($0.translation, turns: turns) } }
                                         .onEnded { if ringTouch?.focuses != false { swipeEnded($0.translation, turns: turns) } }
                                 )
-                            // While the ring is dragged it shows there, with a loupe; it focuses on release.
-                            if let p = vm.dragPoint ?? vm.focusPoint {
+                            // While the ring is dragged it shows there, with a loupe; it focuses on release. Only this
+                            // part observes the ring's state, which a followed subject moves ~15 times a second.
+                            Observing(vm.ring) { ring in
+                            if let p = vm.dragPoint ?? ring.point {
                                 // The controller's focus state isn't published: the ring looks at it ten times a second
                                 // while a point is set, instead of riding on the view model's other updates.
                                 TimelineView(.periodic(from: .now, by: 0.1)) { _ in
@@ -981,8 +971,13 @@ struct CameraScreen: View {
                                         ZStack {
                                             if let name = vm.subjectLabel, vm.tracking, vm.dragPoint == nil {
                                                 SubjectName(tr(name))
+                                                    .onGeometryChange(for: CGSize.self) { $0.size } action: {
+                                                        labelSize = $0
+                                                    }
                                                     .rotationEffect(.degrees(Double(-turns) * 90))
-                                                    .position(Self.labelPosition(mark, geo.size, turns: turns))
+                                                    .position(SubjectPick.labelPosition(mark, picture: geo.size,
+                                                                                        turns: turns,
+                                                                                        label: labelSize))
                                                     .transition(.opacity)
                                             }
                                         }
@@ -1000,7 +995,12 @@ struct CameraScreen: View {
                                         }
                                     }
                                 }
-                                if !stockTrayOpen { focusHandle(p, geo.size, turns: turns) }
+                                // On the brackets' middle, where a followed subject's frame is drawn.
+                                if !stockTrayOpen {
+                                    let mark = focusMark(p, geo.size)
+                                    focusHandle(CGPoint(x: mark.midX, y: mark.midY), geo.size, turns: turns)
+                                }
+                            }
                             }
                           }
                           // Two-finger pinch: continuous multi-lens zoom when Zoom mode is active. On the picture and
@@ -2149,6 +2149,22 @@ private struct LevelOverlay: View {
 }
 
 /** What is being followed, in a small dark pill by its brackets. */
+/**
+ * Draws `content` again whenever `model` changes, without the view it sits in: that view doesn't read the model, so it
+ * isn't drawn again with it.
+ */
+private struct Observing<Model: ObservableObject, Content: View>: View {
+    @ObservedObject var model: Model
+    let content: (Model) -> Content
+
+    init(_ model: Model, @ViewBuilder content: @escaping (Model) -> Content) {
+        self.model = model
+        self.content = content
+    }
+
+    var body: some View { content(model) }
+}
+
 private struct SubjectName: View {
     let text: String
 

@@ -429,4 +429,120 @@ final class SubjectPickTests: XCTestCase {
                                      picture: picture)
         XCTAssertEqual(huge, CGRect(x: 0, y: 0, width: 300, height: 400))
     }
+
+    /** The name stands under the brackets, above them without room below, and inside the picture always. */
+    func testTheNameStaysInsideThePicture() {
+        let picture = CGSize(width: 300, height: 400)
+        let label = CGSize(width: 80, height: 16)
+        func inside(_ p: CGPoint, _ size: CGSize) -> Bool {
+            CGRect(origin: .zero, size: picture).contains(CGRect(x: p.x - size.width / 2, y: p.y - size.height / 2,
+                                                                 width: size.width, height: size.height))
+        }
+        // Below a small thing in the middle.
+        let below = SubjectPick.labelPosition(CGRect(x: 100, y: 100, width: 100, height: 100), picture: picture,
+                                              turns: 0, label: label)
+        XCTAssertEqual(below.x, 150)
+        XCTAssertEqual(below.y, 200 + SubjectPick.labelGap + 8)
+        // Above one at the bottom.
+        let above = SubjectPick.labelPosition(CGRect(x: 100, y: 300, width: 100, height: 100), picture: picture,
+                                              turns: 0, label: label)
+        XCTAssertEqual(above.y, 300 - SubjectPick.labelGap - 8)
+        // A tall thing leaves room on neither side: the name sits over it, inside the picture.
+        let tall = SubjectPick.labelPosition(CGRect(x: 100, y: 0, width: 100, height: 400), picture: picture,
+                                             turns: 0, label: label)
+        XCTAssertTrue(inside(tall, label))
+        // A long name beside the edge is kept off it, whatever its width.
+        let long = CGSize(width: 200, height: 16)
+        let edge = SubjectPick.labelPosition(CGRect(x: 0, y: 100, width: 40, height: 40), picture: picture, turns: 0,
+                                             label: long)
+        XCTAssertTrue(inside(edge, long))
+        XCTAssertEqual(edge.x, 100 + SubjectPick.labelMargin)
+        // Turned a quarter (held sideways): screen "down" is the picture's +x, and the label lies across.
+        let turned = SubjectPick.labelPosition(CGRect(x: 100, y: 100, width: 100, height: 100), picture: picture,
+                                               turns: 1, label: label)
+        XCTAssertEqual(turned.x, 200 + SubjectPick.labelGap + 8)
+        XCTAssertEqual(turned.y, 150)
+        XCTAssertTrue(inside(turned, CGSize(width: 16, height: 80)))
+    }
+
+    func testOnlyAMoveOfAFewPercentSetsTheFocusBoxAgain() {
+        let at = CGPoint(x: 0.5, y: 0.5)
+        XCTAssertFalse(SubjectPick.refocuses(from: at, to: CGPoint(x: 0.52, y: 0.49)))
+        XCTAssertTrue(SubjectPick.refocuses(from: at, to: CGPoint(x: 0.53, y: 0.5)))
+        XCTAssertTrue(SubjectPick.refocuses(from: at, to: CGPoint(x: 0.5, y: 0.46)))
+    }
+
+    /** The grey copy as before the offsets were worked out once: each pixel the mean of a 4 x 4 grid of samples. */
+    private func referenceGrey(_ px: [UInt8], _ bw: Int, _ bh: Int, rotation: Int, mirror: Bool, maxDimension: Int,
+                               zoom: Double) -> (Int, Int, [UInt8]) {
+        let turned = rotation % 2 == 1
+        let uw = turned ? bh : bw, uh = turned ? bw : bh
+        let scale = min(1, Double(maxDimension) / Double(max(uw, uh)))
+        let w = max(1, Int((Double(uw) * scale).rounded())), h = max(1, Int((Double(uh) * scale).rounded()))
+        let sub = 4
+        func inside(_ u: Double) -> Double { 0.5 + (u - 0.5) / max(1, zoom) }
+        var out = [UInt8](repeating: 0, count: w * h)
+        for y in 0..<h {
+            for x in 0..<w {
+                var sum = 0
+                for j in 0..<sub {
+                    let v = inside((Double(y * sub + j) + 0.5) / Double(h * sub))
+                    for i in 0..<sub {
+                        var u = inside((Double(x * sub + i) + 0.5) / Double(w * sub))
+                        if mirror { u = 1 - u }
+                        let b: (Double, Double)
+                        switch rotation {
+                        case 1: b = (v, 1 - u)
+                        case 2: b = (1 - u, 1 - v)
+                        case 3: b = (1 - v, u)
+                        default: b = (u, v)
+                        }
+                        let bx = min(bw - 1, Int(b.0 * Double(bw))), by = min(bh - 1, Int(b.1 * Double(bh)))
+                        let p = (by * bw + bx) * 4
+                        sum += (Int(px[p + 2]) * 54 + Int(px[p + 1]) * 183 + Int(px[p]) * 19) >> 8
+                    }
+                }
+                out[y * w + x] = UInt8(sum / (sub * sub))
+            }
+        }
+        return (w, h, out)
+    }
+
+    /** The reused copier gives the same copy as the plain loop, for every turn and mirror, frame after frame. */
+    func testTheGreyCopyIsTheSameMadeOnceOrAgain() throws {
+        let bw = 96, bh = 72
+        var made: CVPixelBuffer?
+        CVPixelBufferCreate(nil, bw, bh, kCVPixelFormatType_32BGRA, nil, &made)
+        let buffer = try XCTUnwrap(made)
+        var px = [UInt8](repeating: 0, count: bw * bh * 4)
+        var seed: UInt32 = 12345
+        for i in px.indices {
+            seed = seed &* 1_664_525 &+ 1_013_904_223
+            px[i] = UInt8(seed >> 24)
+        }
+        CVPixelBufferLockBaseAddress(buffer, [])
+        let base = try XCTUnwrap(CVPixelBufferGetBaseAddress(buffer))
+        let stride = CVPixelBufferGetBytesPerRow(buffer)
+        for y in 0..<bh {
+            for x in 0..<(bw * 4) { base.storeBytes(of: px[y * bw * 4 + x], toByteOffset: y * stride + x, as: UInt8.self) }
+        }
+        CVPixelBufferUnlockBaseAddress(buffer, [])
+        let copier = TrackPixels.GreyCopier()
+        var kept: [[UInt8]] = []
+        for rotation in 0..<4 {
+            for mirror in [false, true] {
+                for _ in 0..<2 {
+                    let got = try XCTUnwrap(copier.grey(buffer, rotation: rotation, mirror: mirror, maxDimension: 24))
+                    let want = referenceGrey(px, bw, bh, rotation: rotation, mirror: mirror, maxDimension: 24, zoom: 1)
+                    XCTAssertEqual(got.0, want.0)
+                    XCTAssertEqual(got.1, want.1)
+                    XCTAssertEqual(got.2, want.2, "rotation \(rotation) mirror \(mirror)")
+                    // A copy kept by its caller isn't changed by the next one.
+                    kept.append(got.2)
+                    XCTAssertEqual(kept.last, want.2)
+                }
+            }
+        }
+        XCTAssertEqual(kept[0], referenceGrey(px, bw, bh, rotation: 0, mirror: false, maxDimension: 24, zoom: 1).2)
+    }
 }

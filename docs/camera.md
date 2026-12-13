@@ -38,13 +38,13 @@ is, with 72 pt brackets. A small
 label under the brackets names what is followed for two seconds, and again when it is found after being gone, or when
 a covered face is taken back from its body box (it fades;
 not under Reduce Motion): Face, Person, Cat or Dog from the detectors, else a common household thing (clock, cup,
-figurine, plant and so on) when iOS is sure of it, else nothing. In video the body and animal detectors run only with
+figurine, plant and so on) when iOS is sure of it, else nothing. In video the face, body and animal detectors run only with
 **Track subject after tap** on or while a double-tapped track runs (nothing changes during a recording). Which detectors there are
 depends on the phone, the iOS version (cat and dog heads need iOS 26) and the camera format. Either way the ring then follows what you tapped as it (or the phone) moves, the badge
 reads **TRACKING ✕**, and focus keeps adjusting on it (continuous autofocus on the moving square, metering moving
 with it); a subject covered for a moment is held. Once it has been out of sight for about half a second, Android
 ends the lock and the camera goes back to autofocus ("Subject lost"). The iPhone first looks for it over the whole
-picture for about ten seconds, long enough for a hand held in front of a person (the brackets dim, turn dashed and pulse gently, without the pulse under Reduce
+picture for about ten seconds, long enough for a hand held in front of a person (a few times a second at first, then about once a second, and not while the phone is hot; the brackets dim, turn dashed and pulse gently, without the pulse under Reduce
 Motion; focus is held and exposure meters the centre) and follows it again if it is clearly there; only then does it
 give up the same way. It would rather give up than take the wrong thing: of two things alike in the picture it picks
 neither. On the iPhone the tap's own focus scan

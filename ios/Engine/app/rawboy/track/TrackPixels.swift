@@ -9,73 +9,136 @@ import CoreVideo
 public enum TrackPixels {
     /**
      * A camera frame as an upright grey copy at most maxDimension px on the long side: each pixel the mean of a 4 x 4
-     * grid of buffer samples over its footprint (point samples alias into noise the tracker would chase). Supports
+     * grid of buffer samples over its footprint (point samples alias into noise the tracker would chase; fewer where the
+     * footprint is under 4 buffer pixels across). Supports
      * 32-bit BGRA (photo viewfinder / SDR video) and 10-bit bi-planar YUV (`x420` plane 0 luma, Apple Log / HLG video).
      * `rotation`: clockwise quarter turns from the buffer to upright; `mirror` for the selfie camera. `zoom`: only the
      * middle 1 / zoom of the picture, at the same size (digital zoom shows that part).
      */
     public static func grey(_ buffer: CVPixelBuffer, rotation: Int, mirror: Bool, maxDimension: Int,
                             zoom: Double = 1) -> (Int, Int, [UInt8])? {
-        let fmt = CVPixelBufferGetPixelFormatType(buffer)
-        let isBgra = fmt == kCVPixelFormatType_32BGRA
-        let isYuv10 = fmt == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
-        guard isBgra || isYuv10 else { return nil }
-        CVPixelBufferLockBaseAddress(buffer, .readOnly)
-        defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
-        guard let base = isYuv10 ? CVPixelBufferGetBaseAddressOfPlane(buffer, 0) : CVPixelBufferGetBaseAddress(buffer) else {
-            return nil
+        GreyCopier().grey(buffer, rotation: rotation, mirror: mirror, maxDimension: maxDimension, zoom: zoom)
+    }
+
+    /**
+     * Makes TrackPixels.grey's copies frame after frame without working out the sample places again or allocating
+     * while nothing changes: the places are byte offsets into the buffer, one list per axis (turning a buffer by
+     * quarter turns keeps each axis of the copy on one axis of the buffer), and the copy's array is reused once the
+     * last one has been let go. Not thread-safe: one caller at a time.
+     */
+    public final class GreyCopier {
+        /** What the offsets were worked out for. */
+        private struct Layout: Equatable {
+            let format: OSType
+            let width: Int
+            let height: Int
+            let stride: Int
+            let rotation: Int
+            let mirror: Bool
+            let maxDimension: Int
+            let zoom: Double
         }
-        let bw = isYuv10 ? CVPixelBufferGetWidthOfPlane(buffer, 0) : CVPixelBufferGetWidth(buffer)
-        let bh = isYuv10 ? CVPixelBufferGetHeightOfPlane(buffer, 0) : CVPixelBufferGetHeight(buffer)
-        let stride = isYuv10 ? CVPixelBufferGetBytesPerRowOfPlane(buffer, 0) : CVPixelBufferGetBytesPerRow(buffer)
-        let turned = rotation % 2 == 1
-        let uw = turned ? bh : bw
-        let uh = turned ? bw : bh
-        let scale = min(1, Double(maxDimension) / Double(max(uw, uh)))
-        let w = max(1, Int((Double(uw) * scale).rounded()))
-        let h = max(1, Int((Double(uh) * scale).rounded()))
-        let px = base.assumingMemoryBound(to: UInt8.self)
-        let sub = 4
-        // The sample positions along each axis, worked out once instead of per pixel (the grid is the same on every row).
-        func inside(_ u: Double) -> Double { 0.5 + (u - 0.5) / max(1, zoom) }
-        let us: [Double] = (0..<(w * sub)).map { i in
-            let u = inside((Double(i) + 0.5) / Double(w * sub))
-            return mirror ? 1 - u : u
-        }
-        let vs: [Double] = (0..<(h * sub)).map { inside((Double($0) + 0.5) / Double(h * sub)) }
-        var out = [UInt8](repeating: 0, count: w * h)
-        for y in 0..<h {
-            for x in 0..<w {
-                var sum = 0
-                for j in 0..<sub {
-                    let v = vs[y * sub + j]
-                    for i in 0..<sub {
-                        let u = us[x * sub + i]
-                        // Buffer position that lands at (u, v) after turning clockwise (linearizeFragment's rule).
-                        let b: (Double, Double)
-                        switch rotation {
-                        case 1: b = (v, 1 - u)
-                        case 2: b = (1 - u, 1 - v)
-                        case 3: b = (1 - v, u)
-                        default: b = (u, v)
-                        }
-                        let bx = min(bw - 1, Int(b.0 * Double(bw)))
-                        let by = min(bh - 1, Int(b.1 * Double(bh)))
-                        if isYuv10 {
-                            // Plane 0: 10-bit luma left-aligned in UInt16; top 8 bits give 0..255 luma directly.
-                            let row = base.advanced(by: by * stride).assumingMemoryBound(to: UInt16.self)
-                            sum += Int(row[bx] >> 8)
-                        } else {
-                            let p = px + by * stride + bx * 4
-                            // BGRA; Rec.709 luma weights in 8-bit fixed point.
-                            sum += (Int(p[2]) * 54 + Int(p[1]) * 183 + Int(p[0]) * 19) >> 8
+
+        private var layout: Layout?
+        private var w = 0
+        private var h = 0
+        private var sub = 4
+        /** Byte offsets of the samples along the copy's x and y; a sample is at offU[x] + offV[y]. */
+        private var offU: [Int] = []
+        private var offV: [Int] = []
+        private var out: [UInt8] = []
+
+        public init() {}
+
+        /** As TrackPixels.grey. */
+        public func grey(_ buffer: CVPixelBuffer, rotation: Int, mirror: Bool, maxDimension: Int,
+                         zoom: Double = 1) -> (Int, Int, [UInt8])? {
+            let fmt = CVPixelBufferGetPixelFormatType(buffer)
+            let isYuv10 = fmt == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
+            guard fmt == kCVPixelFormatType_32BGRA || isYuv10 else { return nil }
+            CVPixelBufferLockBaseAddress(buffer, .readOnly)
+            defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+            guard let base = isYuv10 ? CVPixelBufferGetBaseAddressOfPlane(buffer, 0)
+                    : CVPixelBufferGetBaseAddress(buffer) else { return nil }
+            let bw = isYuv10 ? CVPixelBufferGetWidthOfPlane(buffer, 0) : CVPixelBufferGetWidth(buffer)
+            let bh = isYuv10 ? CVPixelBufferGetHeightOfPlane(buffer, 0) : CVPixelBufferGetHeight(buffer)
+            let stride = isYuv10 ? CVPixelBufferGetBytesPerRowOfPlane(buffer, 0) : CVPixelBufferGetBytesPerRow(buffer)
+            let now = Layout(format: fmt, width: bw, height: bh, stride: stride, rotation: rotation % 4, mirror: mirror,
+                             maxDimension: maxDimension, zoom: zoom)
+            if layout != now {
+                plan(now, bytes: isYuv10 ? 2 : 4)
+                layout = now
+            }
+            let (w, h, sub) = (self.w, self.h, self.sub)
+            if out.count != w * h { out = [UInt8](repeating: 0, count: w * h) }
+            let px = UnsafeRawPointer(base)
+            let n = sub * sub
+            offU.withUnsafeBufferPointer { us in
+                offV.withUnsafeBufferPointer { vs in
+                    out.withUnsafeMutableBufferPointer { o in
+                        for y in 0..<h {
+                            for x in 0..<w {
+                                var sum = 0
+                                for j in 0..<sub {
+                                    let row = vs[y * sub + j]
+                                    for i in 0..<sub {
+                                        let at = row + us[x * sub + i]
+                                        if isYuv10 {
+                                            // Plane 0: 10-bit luma left-aligned in UInt16; its top 8 bits are 0..255.
+                                            sum += Int(px.load(fromByteOffset: at, as: UInt16.self) >> 8)
+                                        } else {
+                                            // BGRA; Rec.709 luma weights in 8-bit fixed point.
+                                            let p = px.advanced(by: at).assumingMemoryBound(to: UInt8.self)
+                                            sum += (Int(p[2]) * 54 + Int(p[1]) * 183 + Int(p[0]) * 19) >> 8
+                                        }
+                                    }
+                                }
+                                o[y * w + x] = UInt8(sum / n)
+                            }
                         }
                     }
                 }
-                out[y * w + x] = UInt8(sum / (sub * sub))
+            }
+            return (w, h, out)
+        }
+
+        /** The copy's size, samples per side and the offsets for `layout`. */
+        private func plan(_ l: Layout, bytes: Int) {
+            let turned = l.rotation % 2 == 1
+            let uw = turned ? l.height : l.width
+            let uh = turned ? l.width : l.height
+            let scale = min(1, Double(l.maxDimension) / Double(max(uw, uh)))
+            w = max(1, Int((Double(uw) * scale).rounded()))
+            h = max(1, Int((Double(uh) * scale).rounded()))
+            // A 4 x 4 grid of samples per pixel, fewer where that would sample buffer pixels more than once (digital
+            // zoom shows fewer of them per copy pixel): the same mean then, at less cost.
+            let footprint = Double(max(uw, uh)) / max(1, l.zoom) / Double(max(w, h))
+            sub = min(4, max(1, Int(footprint.rounded(.up))))
+            func inside(_ u: Double) -> Double { 0.5 + (u - 0.5) / max(1, l.zoom) }
+            func bx(_ t: Double) -> Int { min(l.width - 1, Int(t * Double(l.width))) * bytes }
+            func by(_ t: Double) -> Int { min(l.height - 1, Int(t * Double(l.height))) * l.stride }
+            // Buffer position that lands at (u, v) after turning clockwise (linearizeFragment's rule): rotation 1 takes
+            // (v, 1 - u), 2 (1 - u, 1 - v), 3 (1 - v, u), each a sum of a part from u and a part from v.
+            offU = (0..<(w * sub)).map { i in
+                var u = inside((Double(i) + 0.5) / Double(w * sub))
+                if l.mirror { u = 1 - u }
+                switch l.rotation {
+                case 1: return by(1 - u)
+                case 2: return bx(1 - u)
+                case 3: return by(u)
+                default: return bx(u)
+                }
+            }
+            offV = (0..<(h * sub)).map { j in
+                let v = inside((Double(j) + 0.5) / Double(h * sub))
+                switch l.rotation {
+                case 1: return bx(v)
+                case 2: return by(1 - v)
+                case 3: return bx(1 - v)
+                default: return by(v)
+                }
             }
         }
-        return (w, h, out)
     }
 
     /**

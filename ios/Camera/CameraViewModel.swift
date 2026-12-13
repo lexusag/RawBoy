@@ -22,6 +22,18 @@ final class LevelState: ObservableObject {
     @Published fileprivate(set) var tilt: Double?
 }
 
+/**
+ * The focus ring's point and the tracking frame, in an object of their own for the same reason as `LevelState`: a
+ * followed subject moves them ~15 times a second. Only the ring's part of the screen observes it.
+ */
+@MainActor
+final class FocusRingState: ObservableObject {
+    /** CameraViewModel.focusPoint. */
+    @Published fileprivate(set) var point: CGPoint?
+    /** CameraViewModel.trackMark. */
+    @Published fileprivate(set) var mark: SubjectPick.Mark?
+}
+
 /** RGB levels of the live develop, in an object of its own for the same reason as `LevelState`: ~3 updates a second. */
 @MainActor
 final class HistogramState: ObservableObject {
@@ -234,8 +246,21 @@ final class CameraViewModel: ObservableObject {
     @Published private(set) var flashAvailable = false
     /** The shutter sound can't be turned off here (the law, or before iOS 18): it plays whatever the setting says. */
     @Published private(set) var shutterSoundRequired = false
-    /** Focus lock point (upright normalised, as shown), or nil for continuous autofocus. */
-    @Published private(set) var focusPoint: CGPoint?
+    /**
+     * Focus lock point (upright normalised, as shown), or nil for continuous autofocus. Kept in `ring`: a followed
+     * subject moves it many times a second, and only the ring's part of the screen needs to be drawn again for that.
+     */
+    private(set) var focusPoint: CGPoint? {
+        get { ring.point }
+        set {
+            ring.point = newValue
+            if focusLocked != (newValue != nil) { focusLocked = newValue != nil }
+        }
+    }
+    /** Whether a focus point is set (the lock chip); changes only when focusPoint comes or goes. */
+    @Published private(set) var focusLocked = false
+    /** The focus ring's quickly changing state (focusPoint, trackMark), observed by the ring alone. */
+    let ring = FocusRingState()
     /** Photo / Video switch; not remembered between starts. */
     @Published private(set) var videoMode = false
     /** Active video capture tier (Apple Log, 10-bit HLG, or SDR) for the current lens in video mode. */
@@ -274,11 +299,16 @@ final class CameraViewModel: ObservableObject {
      * The tracking frame's eased middle and size (shares of the unzoomed picture); size nil while only the tapped patch
      * is followed, and the frame keeps its own size. Nil before the first answer: the frame stands at the focus point.
      */
-    @Published private(set) var trackMark: SubjectPick.Mark?
+    private(set) var trackMark: SubjectPick.Mark? {
+        get { ring.mark }
+        set { ring.mark = newValue }
+    }
     private let subject = SubjectTracker()
     /** Tracking was asked for by hand, so a spot it can't follow is said out loud. */
     private var trackRequested = false
     private var manualTrack = false
+    /** The tracker was started for this lock and hasn't answered `.started` yet. */
+    private var trackStarting = false
     /** What is followed is called (English), and the same while it is shown under the brackets. */
     @Published private(set) var subjectName: String?
     @Published private(set) var subjectLabel: String?
@@ -303,6 +333,12 @@ final class CameraViewModel: ObservableObject {
     private var systemTracking = false
     private var systemFailed = false
     private var systemSeen: TimeInterval = 0
+    /** When the tracker last moved the subject; a longer gap than frameGap means frames stopped. */
+    private var lastSubjectMove: TimeInterval = 0
+    private static let frameGap: TimeInterval = 0.5
+    /** When the system's tracking was stopped for a hidden subject, and how long it then waits to start again (s). */
+    private var systemHiddenAt: TimeInterval?
+    private static let systemRestartDelay: TimeInterval = 0.5
     private var systemBox: (box: CGRect, at: TimeInterval)?
     private var systemSmoother = SubjectPick.MarkSmoother()
     private var following = false
@@ -715,6 +751,8 @@ final class CameraViewModel: ObservableObject {
         thermalCritical = actions.pauseDevelop
         renderer.thermalLimited = actions.previewFps24
         saver.setThermalHold(actions.pauseDevelop)
+        // A followed subject costs less: fewer tracked frames, no whole-frame search after a loss.
+        subject.setHot(thermal.policy.level >= .serious)
         // From the level, not only from the events: a phone that cooled down in the background reports none.
         if !actions.pauseDevelop { notices.clear(key: Self.refusalKey(.thermal)) }
         if !actions.indicator { clearNotice(.thermal) }
@@ -977,7 +1015,8 @@ final class CameraViewModel: ObservableObject {
         let ux = unzoom(x), uy = unzoom(y)
         lockPoint = CGPoint(x: ux, y: uy)
         // Focus first scans at the tap as usual; the tracker takes over from the next frame.
-        if settings.trackFocus || track { subject.begin(ux, uy) }
+        trackStarting = settings.trackFocus || track
+        if trackStarting { subject.begin(ux, uy) }
         trackRequested = track
         if track { setManualTrack(true) }
         controller.focusAt(ux, uy)
@@ -992,6 +1031,10 @@ final class CameraViewModel: ObservableObject {
         trackRequested = true
         setManualTrack(true)
         UserDefaults.standard.set(true, forKey: Self.hasTrackedKey)
+        // The tap already started it (Track subject after tap) and its answer is coming: starting again would throw
+        // away the object being looked for.
+        if trackStarting { return }
+        trackStarting = true
         subject.begin(lockPoint.x, lockPoint.y)
     }
 
@@ -1011,6 +1054,7 @@ final class CameraViewModel: ObservableObject {
     private func stopTracking() {
         subject.end()
         setManualTrack(false)
+        trackStarting = false
         tracking = false
         searching = false
         sentFocus = nil
@@ -1023,6 +1067,7 @@ final class CameraViewModel: ObservableObject {
         // The camera's side ends with the focus call that comes with this.
         systemTracking = false
         systemFailed = false
+        systemHiddenAt = nil
         systemBox = nil
         subjectName = nil
         nameCue = SubjectPick.NameCue()
@@ -1068,6 +1113,7 @@ final class CameraViewModel: ObservableObject {
             subjectName = name
             showLabel()
         case .started(let ok):
+            trackStarting = false
             tracking = ok
             if !ok { setManualTrack(false) }
             if ok {
@@ -1105,6 +1151,10 @@ final class CameraViewModel: ObservableObject {
             }
             // A brief miss keeps metering on the subject: jumping to the centre and back flickered the exposure.
             let now = ProcessInfo.processInfo.systemUptime
+            // Frames stopped for a while (Settings, the gallery, an interruption): that time wasn't the system's tracking
+            // missing the subject.
+            if now - lastSubjectMove > Self.frameGap { systemSeen = now }
+            lastSubjectMove = now
             hiddenSince = found ? nil : (hiddenSince ?? now)
             subjectHidden = searching || (hiddenSince.map { now - $0 >= Self.hiddenGrace } ?? false)
             // Back after being gone: say again what is followed.
@@ -1125,16 +1175,27 @@ final class CameraViewModel: ObservableObject {
             }
             if systemTracking {
                 if relocked || !found { systemSeen = now }
-                // It hasn't taken the subject, or has taken something else: our own focus for the rest of this lock.
-                if now - systemSeen > Self.systemPatience {
+                if subjectHidden {
+                    // Out of sight: left on, it would take up whatever is in front (a hand) or behind. Our own focus
+                    // holds meanwhile; it starts again (below) once the subject is seen.
+                    systemTracking = false
+                    systemHiddenAt = now
+                    controller.stopSystemTracking()
+                    takeOver = true
+                } else if now - systemSeen > Self.systemPatience {
+                    // It hasn't taken the subject, or has taken something else: our own focus for the rest of this lock.
                     systemTracking = false
                     systemFailed = true
                     controller.stopSystemTracking()
                     takeOver = true
                 }
             }
-            if following, found, !subjectHidden, !systemFailed, !systemTracking || relocked,
+            // After a hide it waits a moment (a subject flickering at the edge of a hand would turn it on and off), unless
+            // the search found the subject again.
+            let rested = relocked || systemHiddenAt.map { now - $0 >= Self.systemRestartDelay } ?? true
+            if following, found, !subjectHidden, !systemFailed, !systemTracking || relocked, rested,
                controller.systemTrackingSupported {
+                systemHiddenAt = nil
                 systemTracking = true
                 systemSeen = now
                 systemBox = nil
@@ -1154,8 +1215,15 @@ final class CameraViewModel: ObservableObject {
             guard tracking, !searching else { return }
             searching = true
             subjectHidden = true
+            // The system's tracking would settle on something else meanwhile; it starts again once the subject is back.
+            let systemWasOn = systemTracking
+            if systemTracking {
+                systemTracking = false
+                systemHiddenAt = ProcessInfo.processInfo.systemUptime
+                controller.stopSystemTracking()
+            }
             // Once, if the short miss before didn't already: the lens is held and exposure meters the centre.
-            if !sentHidden {
+            if !sentHidden || systemWasOn {
                 sentHidden = true
                 controller.focusAt(lockPoint.x, lockPoint.y, follow: true, meter: false)
             }

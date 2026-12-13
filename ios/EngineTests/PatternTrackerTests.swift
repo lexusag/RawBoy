@@ -345,14 +345,81 @@ final class PatternTrackerTests: XCTestCase {
             XCTAssertFalse(r.lost, "lost at \(now) ms")
             XCTAssertTrue(r.searching)
         }
+        // Searched about once a second by now (slowSearchEveryMs), each search at the next of its sizes.
         var back: PatternTracker.Result?
-        for _ in 1...12 where back == nil {
+        for _ in 1...40 where back == nil {
             now += 66
             let r = try XCTUnwrap(t.update(width: w, height: h, grey: frame(102, 81), now: now))
             XCTAssertFalse(r.lost)
             if r.found { back = r }
         }
         XCTAssertEqual(try XCTUnwrap(back).x, 122 / Float(w), accuracy: 2 / Float(w))
+    }
+
+    /** A long search slows down: after the quick ones, at most one whole-frame search per slowSearchEveryMs. */
+    func testALongSearchSlowsDown() throws {
+        let t = try searchingTracker()
+        var now: Int64 = 500
+        while now < 3000 {
+            now += 66
+            _ = t.update(width: w, height: h, grey: frame(100, 80, covered: true), now: now)
+        }
+        // The subject shows now. The last search was shortly before, so the quick pace would have found it within a
+        // few hundred ms; at the slow one each of the three sizes gets a search per slowSearchEveryMs.
+        var found: Int64?
+        let shown = now
+        for _ in 1...50 where found == nil {
+            now += 66
+            if try XCTUnwrap(t.update(width: w, height: h, grey: frame(230, 160), now: now)).found { found = now }
+        }
+        let after = try XCTUnwrap(found) - shown
+        XCTAssertGreaterThan(after, 2 * PatternTracker.searchEveryMs + 66)
+        XCTAssertLessThanOrEqual(after, 3 * PatternTracker.slowSearchEveryMs + 132)
+    }
+
+    /** A subject found again and then lost once more is searched for at the quick pace again. */
+    func testASecondLossSearchesQuicklyAgain() throws {
+        let t = try searchingTracker()
+        var now: Int64 = 500
+        while now < 3000 {
+            now += 66
+            _ = t.update(width: w, height: h, grey: frame(100, 80, covered: true), now: now)
+        }
+        var back = false
+        for _ in 1...50 where !back {
+            now += 66
+            back = try XCTUnwrap(t.update(width: w, height: h, grey: frame(230, 160), now: now)).found
+        }
+        XCTAssertTrue(back)
+        // Covered again until it searches, then shown elsewhere.
+        now += 500
+        XCTAssertTrue(try XCTUnwrap(t.update(width: w, height: h, grey: frame(230, 160, covered: true), now: now)).searching)
+        let shown = now
+        var found: Int64?
+        for _ in 1...30 where found == nil {
+            now += 66
+            if try XCTUnwrap(t.update(width: w, height: h, grey: frame(100, 80), now: now)).found { found = now }
+        }
+        XCTAssertLessThanOrEqual(try XCTUnwrap(found) - shown, 3 * PatternTracker.searchEveryMs + 132)
+    }
+
+    /** While the frame isn't to be searched (a detector sees the subject, or the phone is hot), nothing is taken up. */
+    func testNoSearchWhileSearchingIsHeld() throws {
+        let t = try searchingTracker()
+        t.searchesFrame = false
+        var now: Int64 = 500
+        for _ in 1...15 {
+            now += 66
+            XCTAssertFalse(try XCTUnwrap(t.update(width: w, height: h, grey: frame(230, 160), now: now)).found)
+        }
+        t.searchesFrame = true
+        var back: PatternTracker.Result?
+        for _ in 1...10 where back == nil {
+            now += 66
+            let r = try XCTUnwrap(t.update(width: w, height: h, grey: frame(230, 160), now: now))
+            if r.found { back = r }
+        }
+        XCTAssertEqual(try XCTUnwrap(back).x, 250 / Float(w), accuracy: 2 / Float(w))
     }
 
     /** While a detector says the subject is hidden, nothing in view is learned (a hand coming in front). */

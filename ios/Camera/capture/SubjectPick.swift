@@ -445,4 +445,44 @@ enum SubjectPick {
         let y = min(max(centre.y, h / 2), picture.height - h / 2)
         return CGRect(x: x - w / 2, y: y - h / 2, width: w, height: h)
     }
+
+    /** Gap between the tracking frame and its name, and between the name and the picture's edge (points). */
+    static let labelGap: CGFloat = 6
+    static let labelMargin: CGFloat = 4
+
+    /**
+     * Where the followed thing's name (`label` points, as drawn before it is turned) stands: below its brackets `mark`
+     * as the screen shows them (the picture is turned by `turns` clockwise quarter turns), above them where it doesn't
+     * fit below, and wholly inside `picture` either way (over the brackets when neither side has room: a tall thing).
+     */
+    static func labelPosition(_ mark: CGRect, picture: CGSize, turns: Int, label: CGSize) -> CGPoint {
+        let k = ((turns % 4) + 4) % 4
+        // Screen "down" in the upright picture's coordinates, and the label's extent along the picture's axes.
+        let down = [CGVector(dx: 0, dy: 1), CGVector(dx: 1, dy: 0), CGVector(dx: 0, dy: -1), CGVector(dx: -1, dy: 0)][k]
+        let size = k % 2 == 1 ? CGSize(width: label.height, height: label.width) : label
+        let reach = k % 2 == 1 ? (mark.width + size.width) / 2 + labelGap : (mark.height + size.height) / 2 + labelGap
+        func at(_ side: CGFloat) -> CGPoint {
+            CGPoint(x: mark.midX + down.dx * reach * side, y: mark.midY + down.dy * reach * side)
+        }
+        let inside = CGRect(origin: .zero, size: picture).insetBy(dx: labelMargin, dy: labelMargin)
+        func fits(_ p: CGPoint) -> Bool {
+            inside.contains(CGRect(x: p.x - size.width / 2, y: p.y - size.height / 2, width: size.width,
+                                   height: size.height))
+        }
+        let p = fits(at(1)) || !fits(at(-1)) ? at(1) : at(-1)
+        func clamp(_ v: CGFloat, _ half: CGFloat, _ side: CGFloat) -> CGFloat {
+            let lo = half + labelMargin, hi = side - half - labelMargin
+            return lo <= hi ? min(max(v, lo), hi) : side / 2
+        }
+        return CGPoint(x: clamp(p.x, size.width / 2, picture.width), y: clamp(p.y, size.height / 2, picture.height))
+    }
+
+    /**
+     * A followed subject's autofocus box (device coordinates, 0...1) moved far enough from where it is to be set again:
+     * each new box restarts the camera's focus search.
+     */
+    static let refocusShare: CGFloat = 0.03
+    static func refocuses(from old: CGPoint, to new: CGPoint) -> Bool {
+        abs(new.x - old.x) >= refocusShare || abs(new.y - old.y) >= refocusShare
+    }
 }

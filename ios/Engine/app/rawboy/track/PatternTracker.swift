@@ -14,8 +14,8 @@ import Foundation
  * poorly anyway, and a search kept inside the frame would settle on the next thing there.
  *
  * Positions are fractions of the frame (x right, y down). update holds the last position while the match is poor
- * (a brief occlusion). Once it has been poor for lostAfter it searches the whole frame a few times a second for
- * searchFor longer, against the patch as first tapped and a few later views of it that look unlike each other, and
+ * (a brief occlusion). Once it has been poor for lostAfter it searches the whole frame a few times a second (then
+ * about once a second) for searchFor longer, against the patch as first tapped and a few later views of it that look unlike each other, and
  * takes the patch up again only for a match that is strong, has no rival elsewhere and still holds in the next
  * frame (following the wrong thing is worse than giving up). Then, or when the frame's size changed, it is lost.
  *
@@ -61,10 +61,14 @@ public final class PatternTracker {
      */
     public static let searchForMs: Int64 = 9600
     /**
-     * Time between whole-frame searches, ms: each costs tens of times a tracked frame (still only ~2.5 ms on a Mac, so
-     * the longer search stays at this pace: the subject is taken up soon after the hand goes).
+     * Time between whole-frame searches, ms: each costs tens of times a tracked frame. The first `quickSearches` come
+     * at this pace (a brief hand in front is over soon), the rest every `slowSearchEveryMs`: a phone searching for
+     * seconds at the quick pace only warms up.
      */
     static let searchEveryMs: Int64 = 200
+    static let slowSearchEveryMs: Int64 = 800
+    /** Whole-frame searches at the quick pace: each of searchScales twice. */
+    static let quickSearches = 6
     /**
      * Correlation with a stored view that takes the patch up again. Well above minScore: a thing sharing three fifths
      * of the subject's texture already reaches about 0.83.
@@ -141,6 +145,7 @@ public final class PatternTracker {
     /** The whole frame at a search's scale and its half-resolution copy, kept while the size stays the same. */
     private var whole: [Float] = []
     private var wholeHalf: [Float] = []
+    private var wholeSize = (0, 0)
     /** The half-resolution correlations of the last local search. */
     private var peaks: [Float]
 
@@ -171,6 +176,12 @@ public final class PatternTracker {
      * followed, but neither the template nor the stored views learn from it, so they never take on the occluder.
      */
     public var learns = true
+
+    /**
+     * False while the whole frame needn't (a detector already sees the subject) or mustn't (the phone is hot) be searched
+     * after a loss: the patch is only held, and a search already found is still confirmed.
+     */
+    public var searchesFrame = true
 
     /** For tests: the stored views, and whether the template is still the tap's. */
     var viewCount: Int { views.count }
@@ -303,6 +314,7 @@ public final class PatternTracker {
         lastGood = now
         lastView = now
         lastSearch = 0
+        searches = 0
         searching = false
         pending = nil
         vx = 0
@@ -419,10 +431,13 @@ public final class PatternTracker {
                 vy = 0
                 template = b.view
                 lastGood = now
+                // A later loss starts at the quick pace again.
+                searches = 0
                 return b
             }
         }
-        guard now - lastSearch >= Self.searchEveryMs else { return nil }
+        let every = searches < Self.quickSearches ? Self.searchEveryMs : Self.slowSearchEveryMs
+        guard searchesFrame, now - lastSearch >= every else { return nil }
         lastSearch = now
         let k = Self.searchScales[searches % Self.searchScales.count]
         searches += 1
@@ -440,7 +455,9 @@ public final class PatternTracker {
         let nw = Int(Float(w) / s)
         let nh = Int(Float(h) / s)
         guard nw >= size, nh >= size else { return nil }
-        if whole.count != nw * nh {
+        // By both sides: another shape of the same area would keep a half copy of the wrong size.
+        if wholeSize != (nw, nh) {
+            wholeSize = (nw, nh)
             whole = [Float](repeating: 0, count: nw * nh)
             wholeHalf = [Float](repeating: 0, count: (nw / 2) * (nh / 2))
         }
