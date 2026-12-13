@@ -70,12 +70,16 @@ class StabRenderer(
             val mime = inFormat.getString(MediaFormat.KEY_MIME)!!
             if (inFormat.containsKey(MediaFormat.KEY_ROTATION)) muxer.setOrientationHint(inFormat.getInteger(MediaFormat.KEY_ROTATION))
 
-            encoder = encoderFor(mime, outWidth, outHeight, inFormat)
-                ?: encoderFor(MediaFormat.MIMETYPE_VIDEO_AVC, outWidth, outHeight, inFormat)
+            // A 10-bit source (RAW video's Flat and graded takes, HLG10) is stabilized into 10-bit HEVC, so the copy keeps
+            // the original's grading room; 8-bit where the encoder or EGL won't take it.
+            val tenBit = isTenBit(inFormat)
+            val opened = (if (tenBit) openEncoder(MediaFormat.MIMETYPE_VIDEO_HEVC, outWidth, outHeight, inFormat, tenBit = true) else null)
+                ?: openEncoder(mime, outWidth, outHeight, inFormat, tenBit = false)
+                ?: openEncoder(MediaFormat.MIMETYPE_VIDEO_AVC, outWidth, outHeight, inFormat, tenBit = false)
                 ?: throw IOException("no video encoder")
-            encoderSurface = encoder.createInputSurface()
-            encoder.start()
-            setUpEgl(encoderSurface)
+            encoder = opened.first
+            encoderSurface = opened.second
+            Log.i(TAG, "stabilizing into ${encoder.name}, ${if (opened.third) "10" else "8"}-bit (source ${if (tenBit) "10" else "8"}-bit)")
             val program = MeshProgram()
 
             val oes = IntArray(1).also { GLES20.glGenTextures(1, it, 0) }[0]
@@ -195,7 +199,44 @@ class StabRenderer(
     private fun trackOf(e: MediaExtractor, prefix: String): Int? =
         (0 until e.trackCount).firstOrNull { e.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith(prefix) == true }
 
-    private fun encoderFor(mime: String, width: Int, height: Int, source: MediaFormat): MediaCodec? {
+    /** True for a Main10 HEVC or AV1 track. */
+    private fun isTenBit(format: MediaFormat): Boolean {
+        if (!format.containsKey(MediaFormat.KEY_PROFILE)) return false
+        val profile = format.getInteger(MediaFormat.KEY_PROFILE)
+        return when (format.getString(MediaFormat.KEY_MIME)) {
+            MediaFormat.MIMETYPE_VIDEO_HEVC -> profile == MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10 ||
+                profile == MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10HDR10 ||
+                profile == MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10HDR10Plus
+            MediaFormat.MIMETYPE_VIDEO_AV1 -> profile == MediaCodecInfo.CodecProfileLevel.AV1ProfileMain10 ||
+                profile == MediaCodecInfo.CodecProfileLevel.AV1ProfileMain10HDR10 ||
+                profile == MediaCodecInfo.CodecProfileLevel.AV1ProfileMain10HDR10Plus
+            else -> false
+        }
+    }
+
+    /**
+     * A started encoder with its input surface current in a matching EGL context (10-bit RGB10_A2 when [tenBit]),
+     * and whether it is 10-bit; null, with nothing left behind, when this device refuses it.
+     */
+    private fun openEncoder(mime: String, width: Int, height: Int, source: MediaFormat, tenBit: Boolean): Triple<MediaCodec, Surface, Boolean>? {
+        val codec = encoderFor(mime, width, height, source, tenBit) ?: return null
+        var input: Surface? = null
+        try {
+            input = codec.createInputSurface()
+            codec.start()
+            if (setUpEgl(input, tenBit)) return Triple(codec, input, tenBit)
+            Log.w(TAG, "no ${if (tenBit) "10" else "8"}-bit recordable EGL surface for $mime")
+        } catch (e: Exception) {
+            Log.w(TAG, "encoder $mime (${if (tenBit) "10" else "8"}-bit) didn't start", e)
+        }
+        releaseEgl()
+        runCatching { codec.stop() }
+        runCatching { codec.release() }
+        input?.release()
+        return null
+    }
+
+    private fun encoderFor(mime: String, width: Int, height: Int, source: MediaFormat, tenBit: Boolean): MediaCodec? {
         val requestedBitrate = when {
             bitrate > 0 -> bitrate
             source.containsKey(MediaFormat.KEY_BIT_RATE) -> source.getInteger(MediaFormat.KEY_BIT_RATE)
@@ -213,6 +254,7 @@ class StabRenderer(
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
             setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
             setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
+            if (tenBit) setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10)
             fun color(key: String, default: Int) = setInteger(key, if (source.containsKey(key)) source.getInteger(key) else default)
             color(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709)
             if (!flat) {
@@ -230,22 +272,28 @@ class StabRenderer(
         }
     }
 
-    private fun setUpEgl(window: Surface) {
+    /** An EGL context drawing into [window] (RGB10_A2 when [tenBit], else RGBA8888); false when refused. */
+    private fun setUpEgl(window: Surface, tenBit: Boolean): Boolean {
         display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
         val version = IntArray(2)
         check(EGL14.eglInitialize(display, version, 0, version, 1)) { "eglInitialize failed" }
+        val (rgb, alpha) = if (tenBit) 10 to 2 else 8 to 8
         val attribs = intArrayOf(
-            EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8, EGL14.EGL_BLUE_SIZE, 8, EGL14.EGL_ALPHA_SIZE, 8,
+            EGL14.EGL_RED_SIZE, rgb, EGL14.EGL_GREEN_SIZE, rgb, EGL14.EGL_BLUE_SIZE, rgb, EGL14.EGL_ALPHA_SIZE, alpha,
             EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT, EGL_RECORDABLE_ANDROID, 1, EGL14.EGL_NONE,
         )
         val configs = arrayOfNulls<EGLConfig>(1)
         val count = IntArray(1)
-        check(EGL14.eglChooseConfig(display, attribs, 0, configs, 0, 1, count, 0) && count[0] > 0) { "no recordable EGL config" }
+        if (!EGL14.eglChooseConfig(display, attribs, 0, configs, 0, 1, count, 0) || count[0] <= 0) return false
+        // eglChooseConfig sorts bigger colour buffers first: an RGBA8888 request can return a 10-bit config and back.
+        val red = IntArray(1)
+        EGL14.eglGetConfigAttrib(display, configs[0], EGL14.EGL_RED_SIZE, red, 0)
+        if (red[0] != rgb) return false
         context = EGL14.eglCreateContext(display, configs[0], EGL14.EGL_NO_CONTEXT, intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE), 0)
-        check(context != EGL14.EGL_NO_CONTEXT) { "eglCreateContext failed" }
+        if (context == null || context == EGL14.EGL_NO_CONTEXT) return false
         surface = EGL14.eglCreateWindowSurface(display, configs[0], window, intArrayOf(EGL14.EGL_NONE), 0)
-        check(surface != EGL14.EGL_NO_SURFACE) { "eglCreateWindowSurface failed" }
-        check(EGL14.eglMakeCurrent(display, surface, surface, context)) { "eglMakeCurrent failed" }
+        if (surface == null || surface == EGL14.EGL_NO_SURFACE) return false
+        return EGL14.eglMakeCurrent(display, surface, surface, context)
     }
 
     private fun releaseEgl() {
@@ -256,6 +304,8 @@ class StabRenderer(
         EGL14.eglReleaseThread()
         EGL14.eglTerminate(display)
         display = EGL14.EGL_NO_DISPLAY
+        context = EGL14.EGL_NO_CONTEXT
+        surface = EGL14.EGL_NO_SURFACE
     }
 
     /**
