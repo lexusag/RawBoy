@@ -2315,7 +2315,7 @@ final class CameraViewModel: ObservableObject {
         controller.setManualExposure(moved)
         publish()
         if videoMode && moved.wantedExposureNs > ShutterAngle.ns(360, fps: videoFps) {
-            note(tr("Video holds the shutter at 1/%d or faster", videoFps))
+            note(tr("Video holds the shutter at 1/%s or faster", videoFps))
         } else if moved.isClamped {
             note(tr("Out of this camera's range: using %s",
                     "ISO \(Int(moved.iso.rounded())) · \(CameraScreen.formatShutter(moved.exposureNs))"))
@@ -3179,11 +3179,12 @@ final class CameraViewModel: ObservableObject {
     func setVideoMode(_ on: Bool) {
         guard on != videoMode, recorder == nil, status == .ready, !switchingLens else { return }
         cancelPendingVideoStart()
-        // Photo and video keep their own ISO and shutter; the first visit to a mode starts from the other's.
+        // Photo and video keep their own ISO and shutter; the first visit to video starts from photo's. Never the
+        // other way: a hand made in video has no photo develop exposure.
         let leaving = manualExposure ?? parkedExposure
         modeExposure.updateValue(leaving, forKey: videoMode)
         parkManualExposure()
-        parkedExposure = modeExposure.keys.contains(on) ? modeExposure[on] ?? nil : leaving
+        parkedExposure = modeExposure.keys.contains(on) ? modeExposure[on] ?? nil : on ? leaving : nil
         videoMode = on
         // Set before anything is awaited: until the session has restarted, the shutter and the recording start must
         // not shoot or record on the old configuration (switchTo sets it again, and every start or failure clears it).

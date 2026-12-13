@@ -278,7 +278,8 @@ final class CameraController: NSObject, @unchecked Sendable {
         // Auto ISO starts from the ISO the camera is at, not from the one the hand last held.
         setCustomExposure(device, ns: ns, iso: hand.autoIso ? device.iso : hand.iso) { [weak self] in
             guard let self, self.hand == hand, self.manual == nil, let device = self.input?.device else { return }
-            let applied = Self.capturedEv(device, meteredGain: hand.meteredGain)
+            // Video's develop takes the compensation out of its frames, which would undo the hand there.
+            let applied = self.videoFormat ? 0 : Self.capturedEv(device, meteredGain: hand.meteredGain)
             self.stateLock.withLock { self.state.compensationEv = applied }
             Self.log.notice("ISO/shutter by hand applied: asked ISO \(hand.iso, privacy: .public) \(hand.exposureNs, privacy: .public) ns (\(hand.capturedEv, privacy: .public) EV), device ISO \(device.iso, privacy: .public) \(device.exposureDuration.seconds, privacy: .public) s (\(applied, privacy: .public) EV), mode \(device.exposureMode.rawValue, privacy: .public)")
         }
@@ -1980,7 +1981,7 @@ final class CameraController: NSObject, @unchecked Sendable {
      */
     /** One step of video's auto ISO: the shutter stays, the ISO moves towards the metered exposure. */
     private func stepAutoIso() {
-        guard let hand, hand.autoIso, manual == nil, let device = input?.device, device.exposureMode == .custom,
+        guard let hand, hand.autoIso, manual == nil, let device = input?.device, device.exposureMode == .custom, !device.isAdjustingExposure,
               let iso = AutoIso.next(iso: device.iso, offset: device.exposureTargetOffset,
                                      range: device.activeFormat.minISO...device.activeFormat.maxISO),
               (try? device.lockForConfiguration()) != nil else { return }

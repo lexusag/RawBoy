@@ -383,7 +383,7 @@ beside the shutter, and the sideways layout described above.
   viewfinder keeps the colour cast it gives (the locked gains over the automatic white balance's) instead of pulling it
   towards grey, so it shows the photo's cast more closely. The camera locks the gains
   for it, so the viewfinder, the video and the raw carry the chosen white and the develop needs no correction.
-- **ISO and shutter by hand** (photo mode): the first drag takes over both values as the panel shows them, the other one
+- **ISO and shutter by hand** (photo mode; video below): the first drag takes over both values as the panel shows them, the other one
   stays where it was, both show as set by hand (white or, selected, yellow in the panel; yellow in the info readout) and **EV** is off (it goes back to 0). Nothing
   meters from then on: the develop keeps the exposure it had at that moment, so a picture made darker or brighter by hand
   stays so, in the viewfinder and in the photo (no backlight shadow lift and no scene recognition either, as with AE
@@ -399,9 +399,16 @@ beside the shutter, and the sideways layout described above.
   the white balance (set or locked), EV and AE LOCK. A value the new camera can't take is held at the nearest one with
   a short note, and what you set comes back on a camera that takes it (the same for a white balance beyond a camera's
   gains). The same ISO and time can look brighter or darker on a lens with another aperture. AE LOCK meters the new
-  camera and locks again after 1 to 4 seconds. The focus point resets. In video ISO and shutter are set aside (video
-  exposes itself) and return in photo mode, where EV goes back to 0 if it was moved in video; they are set aside the
-  same way on a lens that can't take them or where the flash is set to fire.
+  camera and locks again after 1 to 4 seconds. The focus point resets. ISO and shutter are set aside on a lens that
+  can't take them or where the flash is set to fire. On the iPhone photo and video each keep their own (below); Android
+  sets them aside in video.
+- **ISO and shutter by hand in video** (iOS): video keeps its own values, apart from photo's; the first visit starts
+  from photo's. The shutter is shown as an **angle** (360° = one frame), is never longer than one frame, and keeps its
+  angle over a 24/30 fps change. The dial's angles include the ones that don't flicker under the region's mains
+  frequency (50 or 60 Hz; 172.8° at 24 fps under 50 Hz). Setting the shutter first leaves ISO **automatic** under it
+  (iOS has no shutter priority, so the app steps the ISO itself after the metering); setting ISO holds both, **AUTO** on
+  ISO gives it back to automatic, **AUTO** on the shutter releases both. EV stays usable in video: it is applied in the
+  develop. Like photo's, they are not kept after leaving the app.
   In ProRAW, a shot by hand (and an Exposure ≠ 0 shot) asks the iPhone for speed over quality, so the DNG is shot at
   the ISO and time set: at the default the iPhone merged frames of its own choosing in low light (ISO 2500 1/125 s set,
   ISO 800 1/44 s in the DNG). Such a raw is about 1.3-1.4 EV darker than the default ProRAW capture at the same ISO

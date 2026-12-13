@@ -72,7 +72,10 @@ struct ManualExposure: Equatable {
     }
 
     mutating func setAngle(_ value: Double, fps: Int) {
-        setShutter(ShutterAngle.ns(value, fps: fps))
+        let ns = ShutterAngle.ns(value, fps: fps)
+        setShutter(ns)
+        // Wanted unclamped: the range here may still be the old frame rate's (moved clamps to the new one).
+        wantedExposureNs = ns
         angle = value
     }
 
