@@ -227,6 +227,7 @@ fun CameraScreen(
         vm.frame.map { f -> f?.let { it.fullWidth.toFloat() / it.fullHeight } ?: (3f / 4f) }.distinctUntilChanged()
     }.collectAsStateWithLifecycle(3f / 4f)
     val pending by vm.pending.collectAsStateWithLifecycle()
+    val unsaved by vm.unsaved.collectAsStateWithLifecycle()
     val merging by vm.merging.collectAsStateWithLifecycle()
     val selfTimerLeft by vm.selfTimerLeft.collectAsStateWithLifecycle()
     val longExposing by vm.longExposing.collectAsStateWithLifecycle()
@@ -361,8 +362,12 @@ fun CameraScreen(
             selfTimerLeft != null -> tr("Timer · tap to cancel")
             merging -> tr("Merging frames…")
             pending > 0 -> tr("Saving %s…", pending)
+            unsaved > 0 -> tr("%s unsaved · Retry", unsaved)
             else -> ""
         }
+        // The status is the unsaved shots' Retry: tapping it saves them again.
+        val retryShown = unsaved > 0 && pending == 0 && !merging && recordingMs == null && !longExposing && selfTimerLeft == null
+        val onStatusClick: (() -> Unit)? = if (retryShown) ({ vm.retryUnsaved() }) else null
         val barButtons = @Composable {
             if (street) {
                 StreetModePill(onClick = vm::exitStreetMode)
@@ -858,6 +863,7 @@ fun CameraScreen(
                                 .padding(top = statusTop, start = 12.dp, end = 12.dp)
                                 .clip(RoundedCornerShape(16.dp))
                                 .background(Color(0xCC000000))
+                                .then(onStatusClick?.let { Modifier.clickable(onClick = it) } ?: Modifier)
                                 .padding(horizontal = 12.dp, vertical = 5.dp),
                         )
                     }
@@ -1010,6 +1016,7 @@ fun CameraScreen(
                     LandscapeControls(
                         settings = settings,
                         status = statusText,
+                        onStatusClick = onStatusClick,
                         adjust = adjust,
                         onAdjust = { adjust = it },
                         lensColumn = if (showZoomPills || showLensPills) {
@@ -3465,6 +3472,7 @@ internal fun formatExposure(ev: Float): String {
 private fun LandscapeControls(
     settings: CameraSettings,
     status: String,
+    onStatusClick: (() -> Unit)? = null,
     adjust: Adjust,
     onAdjust: (Adjust) -> Unit,
     lensColumn: (@Composable () -> Unit)?,
@@ -3483,7 +3491,9 @@ private fun LandscapeControls(
             color = MaterialTheme.colorScheme.primary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.height(16.dp),
+            modifier = Modifier
+                .then(onStatusClick?.let { Modifier.clickable(onClick = it) } ?: Modifier)
+                .height(16.dp),
         )
         lookRow()
         Row(
