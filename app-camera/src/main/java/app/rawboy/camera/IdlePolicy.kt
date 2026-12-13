@@ -39,7 +39,7 @@ object IdlePolicy {
         val charging: Boolean = false,
         /** The "Stay awake on the charger" setting. */
         val noSavingOnCharger: Boolean = true,
-        /** `PowerManager.currentThermalStatus` at LIGHT or above. */
+        /** `PowerManager.currentThermalStatus` at SEVERE or above (iOS's `serious`). */
         val warm: Boolean = false,
         /** Battery Saver. */
         val powerSave: Boolean = false,

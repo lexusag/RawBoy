@@ -555,14 +555,14 @@ the battery: 25 min on screen, 43 min in the background, with raw viewfinder, ZS
 - **Idle** (`IdlePolicy`, `IdleClock`): no touch, key or movement (the tilt changing by 3°) for 10 s empties the ZSL
   ring and stops filling it; 60 s dims the screen to a quarter; 90 s stops the camera's stream (the viewfinder keeps its
   last frame) and lets the screen turn off at the system's timeout. Half those times (5, 30, 45 s) when the phone is
-  getting warm (thermal status LIGHT or above) or in Battery Saver; a stage once reached holds when the phone cools. A
+  getting hot (thermal status SEVERE or above; LIGHT until 2026-12-13) or in Battery Saver; a stage once reached holds when the phone cools. A
   touch, a key, picking the phone up or plugging the charger in or out brings it all back. Never while recording,
   capturing, counting down the self-timer or in a long exposure; the clock starts over after them. A shot right after
   the ring was idle falls back to a normal burst, as an empty ring always did.
   - **Tripod** (Settings › Viewfinder, off by default, not saved): no stages at all, until you leave the camera.
   - **Stay awake on the charger** (Settings › Viewfinder, on by default): plugged in (charging or held at a battery
-    limit) nothing winds down. If the phone gets warm while it sits idle there, a notice says *The phone is warm:
-    saving power* (once per warm spell) and the stages run from that moment.
+    limit) nothing winds down. If the phone gets hot (SEVERE) while it sits idle there, the stages run from that
+    moment, with no message (as on iOS).
 - How to measure: `adb shell dumpsys batterystats --reset`, a session, then `adb shell dumpsys batterystats --charged
   app.rawboy.camera` (wake lock `RawBoyCamera:save`, foreground service and camera time). Logcat `RawBoyCamera`:
   `DNG rewrite ... onScreen=... in N ms`, `lossy DNG waits for the charger`, `DNG compress job: N compressed`, `preview
@@ -574,10 +574,10 @@ Photo mode now reacts to heat the way the iPhone does (a recording keeps its own
 camera watches the phone's thermal status and, on Android 11+, its 10-second headroom forecast while it is on screen;
 the hotter of the two sets the level, which goes up at once and comes down only after 10 s lower.
 
-- *Serious* (thermal status SEVERE, or a forecast past 0.95): the screen draws at most 24 frames a second, the photo
-  viewfinder leaves out grain, halation and bloom, and an amber **Phone is hot: simpler viewfinder** pill shows. LIGHT
-  and MODERATE change nothing: a Pixel reaches MODERATE in ordinary use.
-- *Critical* (status CRITICAL): shots wait as DNGs instead of being developed while the camera is on screen (the
+- *Serious* (thermal status SEVERE, or a forecast past 0.95): nothing shows and the picture stays as it is (since
+  2026-12-13, as on iOS: a warm phone is ordinary use). LIGHT and MODERATE change nothing either.
+- *Critical* (status CRITICAL): the screen draws at most 24 frames a second, the photo viewfinder leaves out grain,
+  halation and bloom, and shots wait as DNGs instead of being developed while the camera is on screen (the
   status line reads **N waiting for the phone to cool**); a shot already decoded still finishes. Leaving the camera or
   cooling down develops them. The DNGs stay hidden from the gallery until their develop, as during any develop.
 - *Shutdown* (EMERGENCY or SHUTDOWN): as critical, with **Phone is too hot: the camera may stop**.

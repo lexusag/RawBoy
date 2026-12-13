@@ -290,8 +290,6 @@ internal val UKRAINIAN: Map<String, String> = mapOf(
         "Не засинати на зарядці",
     "The camera doesn't sleep while charging" to
         "Поки заряджається, камера не засинає",
-    "The phone is warm: saving power" to
-        "Телефон теплий: заощаджую заряд",
     "Compress while charging" to
         "Стискати під час заряджання",
     "Saves battery: DNGs stay full size until the phone charges" to
@@ -673,8 +671,6 @@ internal val UKRAINIAN: Map<String, String> = mapOf(
         "Телефон нагрівся",
     "Phone is too hot: recording stopped" to
         "Телефон перегрівся: запис зупинено",
-    "Phone is hot: simpler viewfinder" to
-        "Телефон нагрівся: простіший видошукач",
     "Phone is very hot: photos wait to be developed" to
         "Телефон дуже гарячий: фото чекають на проявлення",
     "Phone is too hot: the camera may stop" to
