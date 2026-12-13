@@ -27,6 +27,7 @@ import android.hardware.camera2.params.SessionConfiguration
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.AudioTimestamp
+import android.media.ImageReader
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaCodecList
@@ -1028,7 +1029,7 @@ class OnboardingProbeRunner(
                             neutralRef.set(floatArrayOf(r0, g0, b0))
                         }
                     }
-                    if (pRes.get(CaptureResult.STATISTICS_LENS_SHADING_MAP) != null) {
+                    if (pRes.get(CaptureResult.STATISTICS_LENS_SHADING_CORRECTION_MAP) != null) {
                         shadingPresent.set(true)
                     }
                     pRes.get(CaptureResult.SENSOR_DYNAMIC_BLACK_LEVEL)?.let { dynBlackRef.set(it.toList()) }
