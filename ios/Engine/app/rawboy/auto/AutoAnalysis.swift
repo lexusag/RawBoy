@@ -113,6 +113,18 @@ public enum AutoAnalysis {
     }
 
     /**
+     * [a], one of the [phoneAe] analyses of a decoded image, developed again with another [captureEv] from its own small
+     * copies and skin mask: what analyzing the image again gives, without making them again.
+     */
+    public static func redevelop(_ a: Analysis, label: String, noiseIsoScale: Float = 1, meter: MeterArea? = nil,
+                                 captureEv: Float, splitLuma: Bool = true) -> Analysis {
+        var info = Info(lens: a.lens, iso: a.stats.iso, defaults: a.defaults, focalLength: a.focalLength, noise: a.noise)
+        info.phoneAe = true
+        info.captureEv = captureEv
+        return finish(a.base, a.bloom, info, label, a.skin, noiseIsoScale, meter, splitLuma)
+    }
+
+    /**
      * [cameraMetered]: see AutoTone.cameraMetered; [noise]: the measured noise, only Auto's (Camera keeps its ISO-based
      * denoise, which has no time cost per shot); [phoneAe]: see AutoTone.exposure.
      */

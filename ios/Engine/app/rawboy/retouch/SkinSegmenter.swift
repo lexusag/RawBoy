@@ -81,6 +81,24 @@ public enum SkinSegmenter {
     nonisolated(unsafe) private static var segmenter: ImageSegmenter?
     nonisolated(unsafe) private static var landmarker: FaceLandmarker?
 
+    nonisolated(unsafe) private static var gpu = false
+
+    /** Runs the segmentation model on the GPU (RawBoy Camera); the other apps keep the CPU. */
+    public static func useGpu(_ on: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        if gpu != on { segmenter = nil }
+        gpu = on
+    }
+
+    /** Loads both models ahead of the first [segment]. Blocking; a failure is left for [segment] to report. */
+    public static func prewarm() {
+        lock.lock()
+        defer { lock.unlock() }
+        _ = try? getSegmenter()
+        _ = try? getLandmarker()
+    }
+
     private static func modelPath(_ name: String, _ ext: String) throws -> String {
         guard let path = LutRepository.resourceBundle.path(forResource: name, ofType: ext) else {
             throw SkinSegmenterError(message: "model \(name).\(ext) missing")
@@ -95,7 +113,16 @@ public enum SkinSegmenter {
         options.runningMode = .image
         options.shouldOutputConfidenceMasks = true
         options.shouldOutputCategoryMask = false
-        let s = try ImageSegmenter(options: options)
+        var created: ImageSegmenter?
+        if gpu {
+            options.baseOptions.delegate = .GPU
+            created = try? ImageSegmenter(options: options)
+            if created == nil {
+                logger.error("skin segmentation: no GPU delegate, on the CPU")
+                options.baseOptions.delegate = .CPU
+            }
+        }
+        let s = try created ?? ImageSegmenter(options: options)
         segmenter = s
         return s
     }
