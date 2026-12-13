@@ -6,6 +6,7 @@
   "scripts": {
     "wasm": "native/build.sh",
     "wasm:public": "native/build.sh public",
+    "denoise-models": "bash scripts/fetch-denoise-models.sh",
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "build:public": "native/build.sh public && tsc --noEmit && vite build",

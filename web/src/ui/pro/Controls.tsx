@@ -26,6 +26,8 @@ import {
 import { useTabScroll } from '../common/useTabScroll';
 import { CurvesPanel } from './CurvesPanel';
 import { LensfunPanel } from './LensfunPanel';
+import { AI_MODELS, type AiDenoiseModel } from '../../engine/retouch/AiDenoiser';
+import type { AiDenoiseController } from './useAiDenoisePreview';
 import type { LensfunStore } from './LensfunStore';
 import { CONTROLS_TABS as TABS, type ControlsTab as Tab } from './ProStore';
 
@@ -66,6 +68,8 @@ interface Props {
   /** Exposure- and shadows-aware auto denoise is active. */
   autoDenoise?: boolean;
   onToggleAutoDenoise?: () => void;
+  /** Prototype AI denoise model switcher (Normal / RawNIND / NAFNet / DRUNet). */
+  aiDenoise?: AiDenoiseController;
   /** Visual check aid active from Portrait Retouch (0 = off, -1 = skin mask, -2 = tone, -3 = colour). */
   portraitCheckView?: number;
   onPortraitCheckView?: (code: number) => void;
@@ -79,7 +83,7 @@ export function ControlsPanel({
   params, defaults, onChange, lutLoading, onSelectLut, filmLoading, onToneMapper, onFilm, onSelectFilm, onStepFilm,
   lens, lensfun, skin, blemish, retouch, depthMap = null, depthSource = 'none', pickingDepth = false, onPickDepth,
   pickingWhite, onPickWhite, autoWb, onAutoWb, onResetWb, onSaveLensPreset,
-  autoDenoise = false, onToggleAutoDenoise,
+  autoDenoise = false, onToggleAutoDenoise, aiDenoise,
   portraitCheckView = 0, onPortraitCheckView, chosenTab, onTab: setTab,
 }: Props) {
   // Film replaces the tone mapper and the user LUT (kept, but not rendered), so the LUTs tab hides while Film is on.
@@ -304,41 +308,100 @@ export function ControlsPanel({
         )}
         {tab === 'Detail' && (
           <>
+            {aiDenoise && (
+              <>
+                <SectionLabel>Denoise engine</SectionLabel>
+                <div className="chips">
+                  {(['normal', 'rawnind', 'nafnet', 'drunet'] as AiDenoiseModel[]).map((m) => (
+                    <button
+                      key={m}
+                      type="button"
+                      className={aiDenoise.model === m ? 'active' : ''}
+                      title={m === 'normal' ? 'Wavelet + shader denoise (default)' : AI_MODELS[m].hint}
+                      onClick={() => aiDenoise.setModel(m)}
+                    >
+                      {m === 'normal' ? 'Normal' : AI_MODELS[m].label}
+                    </button>
+                  ))}
+                </div>
+                {aiDenoise.model !== 'normal' && (
+                  <>
+                    <ParamSlider
+                      key="aiDenoiseStrength"
+                      label="AI strength"
+                      value={aiDenoise.strength}
+                      min={0}
+                      max={100}
+                      defaultValue={100}
+                      format={formatPlain}
+                      onChange={aiDenoise.setStrength}
+                    />
+                    {AI_MODELS[aiDenoise.model].hasSigma && (
+                      <ParamSlider
+                        key="aiDenoiseSigma"
+                        label="DRUNet σ"
+                        value={aiDenoise.sigma}
+                        min={1}
+                        max={60}
+                        defaultValue={20}
+                        format={formatPlain}
+                        onChange={aiDenoise.setSigma}
+                      />
+                    )}
+                    <Note>
+                      {aiDenoise.status.kind === 'running'
+                        ? aiDenoise.status.provider === 'loading'
+                          ? `Loading ${AI_MODELS[aiDenoise.model].label} model…`
+                          : `${AI_MODELS[aiDenoise.model].label} (${aiDenoise.status.provider}) ${aiDenoise.status.target === 'detail' ? '100% tile' : 'preview'}: ${aiDenoise.status.done}/${aiDenoise.status.total} tiles…`
+                        : aiDenoise.status.kind === 'ready'
+                          ? `${AI_MODELS[aiDenoise.model].label} (${aiDenoise.status.provider}) ${aiDenoise.status.target === 'detail' ? '100% tile' : 'preview'}: ${(aiDenoise.status.elapsedMs / 1000).toFixed(2)} s (${aiDenoise.status.tiles} tiles${aiDenoise.status.cached ? ', cached' : ''})`
+                          : aiDenoise.status.kind === 'error'
+                            ? `AI denoise error: ${aiDenoise.status.message} (run web/scripts/fetch-denoise-models.sh if models are missing)`
+                            : AI_MODELS[aiDenoise.model].hint}
+                    </Note>
+                  </>
+                )}
+              </>
+            )}
             {/* Colour denoise follows luma until set (edits and presets from before the split); moving luma pins it. */}
-            <div className="slider-with-action">
-              <ParamSlider
-                key="denoise"
-                label="Luma denoise"
-                value={params.denoise}
-                min={0}
-                max={100}
-                defaultValue={defaults.denoise}
-                format={formatPlain}
-                onChange={(v) => onChange({ ...params, denoise: v, colorDenoise: effectiveColorDenoise(params) })}
-              />
-              {onToggleAutoDenoise && (
-                <button
-                  type="button"
-                  className={`slider-action${autoDenoise ? ' active' : ''}`}
-                  aria-pressed={autoDenoise}
-                  disabled={defaults.displaySource}
-                  title={defaults.displaySource ? 'Auto denoise is for RAW files' : 'Auto denoise (follows Exposure and Shadows)'}
-                  onClick={onToggleAutoDenoise}
-                >
-                  Auto
-                </button>
-              )}
-            </div>
-            <ParamSlider
-              key="colorDenoise"
-              label="Color denoise"
-              value={effectiveColorDenoise(params)}
-              min={0}
-              max={100}
-              defaultValue={effectiveColorDenoise(defaults)}
-              format={formatPlain}
-              onChange={(v) => onChange({ ...params, colorDenoise: v })}
-            />
+            {(!aiDenoise || aiDenoise.model === 'normal') && (
+              <>
+                <div className="slider-with-action">
+                  <ParamSlider
+                    key="denoise"
+                    label="Luma denoise"
+                    value={params.denoise}
+                    min={0}
+                    max={100}
+                    defaultValue={defaults.denoise}
+                    format={formatPlain}
+                    onChange={(v) => onChange({ ...params, denoise: v, colorDenoise: effectiveColorDenoise(params) })}
+                  />
+                  {onToggleAutoDenoise && (
+                    <button
+                      type="button"
+                      className={`slider-action${autoDenoise ? ' active' : ''}`}
+                      aria-pressed={autoDenoise}
+                      disabled={defaults.displaySource}
+                      title={defaults.displaySource ? 'Auto denoise is for RAW files' : 'Auto denoise (follows Exposure and Shadows)'}
+                      onClick={onToggleAutoDenoise}
+                    >
+                      Auto
+                    </button>
+                  )}
+                </div>
+                <ParamSlider
+                  key="colorDenoise"
+                  label="Color denoise"
+                  value={effectiveColorDenoise(params)}
+                  min={0}
+                  max={100}
+                  defaultValue={effectiveColorDenoise(defaults)}
+                  format={formatPlain}
+                  onChange={(v) => onChange({ ...params, colorDenoise: v })}
+                />
+              </>
+            )}
             {slider('Sharpening', 'sharpening', 0, 100, formatPlain)}
             {slider('Local contrast', 'localContrast', -100, 100)}
             {slider('High-pass contrast', 'highpassContrast', -100, 100)}
