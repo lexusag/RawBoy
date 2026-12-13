@@ -16,7 +16,10 @@ changes the exposure or the film as anywhere else): a 3× loupe shows what's und
 **Settings → Track subject after tap** on, the ring then follows what you tapped as it (or the phone) moves, the badge
 reads **TRACKING ✕**, and focus keeps adjusting on it (continuous autofocus on the moving square, metering moving
 with it); a subject covered for a moment is held, and once it has been out of sight for about half a second the lock
-ends by itself and the camera goes back to autofocus ("Subject lost"). A spot with too little detail to follow (a
+ends by itself and the camera goes back to autofocus ("Subject lost"). On the iPhone the tap's own focus scan
+finishes before the following starts (about half a second, sooner if the subject is already moving), a miss shorter
+than a quarter of a second doesn't move the metering, faces don't pull the exposure off the locked spot, and a pinch
+while recording video keeps the lock. A spot with too little detail to follow (a
 plain wall) stays a plain lock. Neither phone has a lock button on the picture (Android's **AE/WB LOCK** button went with the manual controls, 2026-12-13): the exposure locks with the lock button under **EV** in the manual controls, with EV off 0 or a press and hold (**AE LOCK**, below), and the white balance with **LOCK** under **WB** there (the kelvin in the info readout turns yellow; a tap on the readout releases it; it stays over a lens or mode switch). Press and hold to see the photo without the look (on iOS: hold the eye button, top left). The
 **volume buttons** take a photo too; the viewfinder blinks and the phone ticks on each shot.
 **Power button double press** (Android): RawBoy Camera can be the phone's default camera, so pressing the power
@@ -67,7 +70,8 @@ correctly); **Settings › Mirror selfies** (Android, off by default) saves them
   (Android: drawn on the GPU and read back asynchronously; iPhone: made from the video frame on the CPU, about 15 a
   second) is searched for the tapped patch by normalised cross-correlation (`PatternTracker`, shared engine code:
   half resolution near where it should be, then refined; the template slowly learns the patch's new look). The camera's
-  focus region moves with it at most ten times a second.
+  focus region moves with it at most ten times a second. iPhone video autofocus eases between distances (smooth
+  autofocus).
 - **Selfie flash (Android):** the selfie camera has no flash unit, so the bolt button there turns on a **screen flash**: on the
   shutter the screen goes to full brightness with a wide warm-white frame around the picture, and the shot is taken
   about half a second later, exposed by the camera's AE under that light (single frame, no burst merging). On phones

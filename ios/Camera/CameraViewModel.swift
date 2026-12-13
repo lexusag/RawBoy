@@ -272,6 +272,14 @@ final class CameraViewModel: ObservableObject {
     /** The tracked subject is out of sight (held for a moment): metering goes to the centre meanwhile. */
     private var subjectHidden = false
     private var sentHidden = false
+    /** The locked or tracked spot in the unzoomed sensor frame, as the viewfinder is turned. */
+    private var lockPoint = CGPoint(x: 0.5, y: 0.5)
+    /** Where the tracked subject was tapped, when continuous autofocus may take over, and whether it has. */
+    private var tappedPoint = CGPoint.zero
+    private var followFrom: TimeInterval = 0
+    private var following = false
+    /** Since when the tracked subject has been out of sight. */
+    private var hiddenSince: TimeInterval?
     private var lastFocusMove: TimeInterval = 0
     /** The point the camera last focused on while tracking. */
     private var sentFocus: CGPoint?
@@ -927,6 +935,7 @@ final class CameraViewModel: ObservableObject {
         focusPoint = CGPoint(x: x, y: y)
         stopTracking()
         let ux = unzoom(x), uy = unzoom(y)
+        lockPoint = CGPoint(x: ux, y: uy)
         // Focus first scans at the tap as usual; the tracker takes over from the next frame.
         if settings.trackFocus { subject.begin(ux, uy) }
         controller.focusAt(ux, uy)
@@ -945,7 +954,12 @@ final class CameraViewModel: ObservableObject {
         sentFocus = nil
         subjectHidden = false
         sentHidden = false
+        hiddenSince = nil
+        following = false
     }
+
+    /** A ring position, kept inside the viewfinder (digital zoom can put the locked spot past its edge). */
+    private static func onScreen(_ v: Double) -> Double { min(max(v, 0), 1) }
 
     /**
      * The tracker's answer for the lock of `generation`: the focus point (and the camera's focus and exposure points)
@@ -957,26 +971,39 @@ final class CameraViewModel: ObservableObject {
         case .started(let ok):
             tracking = ok
             if ok {
+                // The tap's one-shot scan finishes before continuous autofocus takes over (`followDelay`).
                 sentFocus = point
+                tappedPoint = point
                 lastFocusMove = ProcessInfo.processInfo.systemUptime
-                controller.focusAt(unzoom(point.x), unzoom(point.y), follow: true)
+                followFrom = lastFocusMove + Self.followDelay
             }
         case .moved(let x, let y, let found):
             guard tracking else { return }
-            let vx = rezoom(x), vy = rezoom(y)
+            lockPoint = CGPoint(x: x, y: y)
+            let vx = Self.onScreen(rezoom(x)), vy = Self.onScreen(rezoom(y))
             if abs(vx - point.x) >= Self.minFocusMove || abs(vy - point.y) >= Self.minFocusMove {
                 focusPoint = CGPoint(x: vx, y: vy)
             }
-            subjectHidden = !found
+            // A brief miss keeps metering on the subject: jumping to the centre and back flickered the exposure.
+            let now = ProcessInfo.processInfo.systemUptime
+            hiddenSince = found ? nil : (hiddenSince ?? now)
+            subjectHidden = hiddenSince.map { now - $0 >= Self.hiddenGrace } ?? false
             // Each move reconfigures the device: a few a second keep the AF box on the subject, and the last one
             // still goes out once the subject stops. Hiding or reappearing goes out at once (metering follows it).
-            let now = ProcessInfo.processInfo.systemUptime
             guard let shown = focusPoint else { return }
-            if (shown != sentFocus && now - lastFocusMove >= Self.focusMoveInterval) || subjectHidden != sentHidden {
+            var takeOver = false
+            if !following {
+                // Sooner if the subject is already on its way.
+                guard now >= followFrom
+                        || hypot(shown.x - tappedPoint.x, shown.y - tappedPoint.y) >= Self.followEarlyMove else { return }
+                following = true
+                takeOver = true
+            }
+            if takeOver || (shown != sentFocus && now - lastFocusMove >= Self.focusMoveInterval) || subjectHidden != sentHidden {
                 lastFocusMove = now
                 sentFocus = shown
                 sentHidden = subjectHidden
-                controller.focusAt(unzoom(shown.x), unzoom(shown.y), follow: true, meter: !subjectHidden)
+                controller.focusAt(lockPoint.x, lockPoint.y, follow: true, meter: !subjectHidden)
             }
         case .lost:
             releaseFocus()
@@ -990,6 +1017,12 @@ final class CameraViewModel: ObservableObject {
         if !on, tracking, let p = focusPoint { focusAt(p.x, p.y) }
     }
 
+    /** How long the tap's one-shot focus scan gets before a tracked subject switches to continuous autofocus (s). */
+    private static let followDelay: TimeInterval = 0.6
+    /** A move from the tapped spot (share of the frame) that switches to continuous autofocus at once. */
+    private static let followEarlyMove = 0.05
+    /** How long a tracked subject may be out of sight before exposure meters the centre instead (s). */
+    private static let hiddenGrace: TimeInterval = 0.25
     /** Smallest move of a tracked subject (share of the frame) that moves the focus point. */
     private static let minFocusMove = 0.004
     /** Most the live develop's exposure moves per update (~3 a second), EV. */
@@ -1200,7 +1233,13 @@ final class CameraViewModel: ObservableObject {
         if abs(clamped - digitalZoom) < 0.001 { return }
         digitalZoom = clamped
         renderer.zoom = clamped
-        if focusPoint != nil { releaseFocus() }
+        guard focusPoint != nil else { return }
+        // A pinch during a take keeps the lock (the lens stays, so the spot on the sensor does too): only the ring moves.
+        if recorder != nil {
+            focusPoint = CGPoint(x: Self.onScreen(rezoom(lockPoint.x)), y: Self.onScreen(rezoom(lockPoint.y)))
+        } else {
+            releaseFocus()
+        }
     }
 
     /** Switches to the lens labelled [label] (UW, W, T) on the current side (Lens switch mode). */

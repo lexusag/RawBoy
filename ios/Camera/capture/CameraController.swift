@@ -965,6 +965,8 @@ final class CameraController: NSObject, @unchecked Sendable {
                 videoOutput.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: pixelFormat]
             }
             if device.isFocusModeSupported(.continuousAutoFocus) { device.focusMode = .continuousAutoFocus }
+            // Video focus changes ease instead of snapping.
+            if device.isSmoothAutoFocusSupported { device.isSmoothAutoFocusEnabled = true }
             device.unlockForConfiguration()
 
             let activeFmt = device.activeFormat
@@ -1005,6 +1007,7 @@ final class CameraController: NSObject, @unchecked Sendable {
             device.isVideoHDREnabled = false
         }
         if device.isFocusModeSupported(.continuousAutoFocus) { device.focusMode = .continuousAutoFocus }
+        if device.isSmoothAutoFocusSupported { device.isSmoothAutoFocusEnabled = false }
         device.unlockForConfiguration()
         clearExposureBias(device)
         applyExposureLock(device)
@@ -1605,6 +1608,11 @@ final class CameraController: NSObject, @unchecked Sendable {
                     device.automaticallyAdjustsFaceDrivenAutoFocusEnabled = false
                     device.isFaceDrivenAutoFocusEnabled = false
                 }
+                // Nor may they pull exposure off it.
+                if device.isExposurePointOfInterestSupported {
+                    device.automaticallyAdjustsFaceDrivenAutoExposureEnabled = false
+                    device.isFaceDrivenAutoExposureEnabled = false
+                }
                 // Setting the mode is also what applies a new point or rectangle of interest.
                 let mode: AVCaptureDevice.FocusMode = follow ? .continuousAutoFocus : .autoFocus
                 if device.isFocusModeSupported(mode) { device.focusMode = mode }
@@ -1670,6 +1678,7 @@ final class CameraController: NSObject, @unchecked Sendable {
             // Also resets a focus rectangle to the default one around the centre.
             if device.isFocusPointOfInterestSupported { device.focusPointOfInterest = centre }
             if Self.canFocus(device) { device.automaticallyAdjustsFaceDrivenAutoFocusEnabled = true }
+            if device.isExposurePointOfInterestSupported { device.automaticallyAdjustsFaceDrivenAutoExposureEnabled = true }
             if device.isExposurePointOfInterestSupported, !exposureLocked {
                 device.exposurePointOfInterest = centre
                 // The point is only taken up when the mode is set again.
