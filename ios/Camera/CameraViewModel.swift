@@ -425,7 +425,6 @@ final class CameraViewModel: ObservableObject {
 
     init() {
         Perf.once("launch.vm")
-        SkinSegmenter.useGpu(true)
         saver = PhotoSaver(gallery: gallery)
         saver.developer = { [weak self] shot in
             guard let self else { throw CameraController.Failure(message: "camera closed") }
@@ -1299,7 +1298,6 @@ final class CameraViewModel: ObservableObject {
         qrSeen(nil)
         guard status == .ready else { return }
         Perf.once("launch.base")
-        prewarmSkin()
         // A slider left off 0 over a camera restart locks here, once the new exposure has been metered.
         if aeLock.isWaiting, !switchingLens, videoMode ? videoBase != nil : live != nil {
             aeLock.frame(adjusting: controller.activeDevice?.isAdjustingExposure ?? false,
@@ -3466,15 +3464,6 @@ final class CameraViewModel: ObservableObject {
         let data = try await load.value
         films[id] = data
         return data
-    }
-
-    private var skinPrewarmed = false
-
-    /** The first time the camera sees a face: the skin models load now, not in that shot's develop. */
-    private func prewarmSkin() {
-        guard !skinPrewarmed, !videoMode, !controller.frames.faces.isEmpty else { return }
-        skinPrewarmed = true
-        Task.detached(priority: .utility) { SkinSegmenter.prewarm() }
     }
 
     /** The current look's LUT or film stock, loaded while the camera starts: the first developed picture needn't wait. */
