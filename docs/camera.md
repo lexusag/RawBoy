@@ -541,6 +541,26 @@ the battery: 25 min on screen, 43 min in the background, with raw viewfinder, ZS
   `DNG rewrite ... onScreen=... in N ms`, `lossy DNG waits for the charger`, `DNG compress job: N compressed`, `preview
   held (covered)`, `idle: ...`; `RawBoyViewfinder`: `raw viewfinder: ... copied N, shared N, dropped N`.
 
+## Heat in photo mode (Android, 2026-12-13)
+
+Photo mode now reacts to heat the way the iPhone does (a recording keeps its own `ThermalLadder`, under Video). The
+camera watches the phone's thermal status and, on Android 11+, its 10-second headroom forecast while it is on screen;
+the hotter of the two sets the level, which goes up at once and comes down only after 10 s lower.
+
+- *Serious* (thermal status SEVERE, or a forecast past 0.95): the screen draws at most 24 frames a second, the photo
+  viewfinder leaves out grain, halation and bloom, and an amber **Phone is hot: simpler viewfinder** pill shows. LIGHT
+  and MODERATE change nothing: a Pixel reaches MODERATE in ordinary use.
+- *Critical* (status CRITICAL): shots wait as DNGs instead of being developed while the camera is on screen (the
+  status line reads **N waiting for the phone to cool**); a shot already decoded still finishes. Leaving the camera or
+  cooling down develops them. The DNGs stay hidden from the gallery until their develop, as during any develop.
+- *Shutdown* (EMERGENCY or SHUTDOWN): as critical, with **Phone is too hot: the camera may stop**.
+- Photos keep full quality: only the viewfinder is lighter. **The phone has cooled down** shows when it is back.
+- How it works: `capture/ThermalPolicy.kt` (pure, a port of iOS's `ThermalPolicy` without its recording rules; JVM
+  tests in `ThermalPolicyTest`), `capture/ThermalMonitor.kt` (status listener + headroom polled every 1 s while warm,
+  5 s otherwise), `ViewfinderRenderer.maxScreenFps` with `gl/FramePacer.kt` (30 → 24 drops every fifth frame),
+  `ShotSaver.setThermalHold`. Debug builds: `thermal-debug.txt` in the app's external files dir with `serious`,
+  `critical` or `shutdown` forces a level (read when the camera comes to the front). Not checked on a phone yet.
+
 ## Idle power saving (iOS, 2026-12-12)
 
 A camera nobody is using winds down (`capture/IdlePolicy.swift`). The time counts from the last touch, key press, move of

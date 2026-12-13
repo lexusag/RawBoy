@@ -11,6 +11,7 @@ import android.media.MediaCodecList
 import android.opengl.EGL14
 import android.os.Build
 import android.util.Log
+import app.rawboy.camera.capture.ThermalLevel
 import app.rawboy.camera.capture.VideoDebug
 import app.rawboy.camera.capture.VideoVariant
 import app.rawboy.gl.PreviewImage
@@ -176,5 +177,18 @@ object DebugProbe {
                 },
             )
         }.onFailure { Log.w(TAG, "video-debug.txt", it) }.getOrNull()?.also { Log.i(TAG, "video debug: $it") }
+    }
+
+    /**
+     * Debug builds only: a heat level forced on top of the real readings (the hotter one wins), so photo mode's heat
+     * reactions can be tried without heating the phone. `thermal-debug.txt` in the app's external files dir holds one
+     * word: `fair`, `serious`, `critical` or `shutdown`; read each time the camera comes to the front.
+     */
+    fun fakeThermal(context: Context): ThermalLevel? {
+        if ((context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) == 0) return null
+        val file = File(context.getExternalFilesDir(null) ?: return null, "thermal-debug.txt")
+        if (!file.exists()) return null
+        return runCatching { ThermalLevel.valueOf(file.readText().trim().uppercase()) }
+            .onFailure { Log.w(TAG, "thermal-debug.txt", it) }.getOrNull()?.also { Log.i(TAG, "thermal debug: $it") }
     }
 }

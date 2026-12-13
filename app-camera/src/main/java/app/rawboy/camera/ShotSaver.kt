@@ -292,6 +292,7 @@ internal object ShotSaver {
                     // Street mode burst pacing: pause heavy CPU decode briefly while the user is actively shooting,
                     // resuming immediately once they pause or lock the phone.
                     awaitStreetPacing()
+                    awaitThermalHold()
                     // A second open shot only when there's memory for it: not while a burst merges, nor when the
                     // system is low on memory. Otherwise wait for the shot in develop, as when shots never overlapped.
                     if (inDevelop.value > 0) {
@@ -428,6 +429,29 @@ internal object ShotSaver {
     fun flushStreetPacing() {
         streetHoldUntil.set(0L)
     }
+
+    /**
+     * The phone is too hot ([app.rawboy.camera.capture.ThermalActions.pauseDevelop]): while the camera is on screen,
+     * queued shots wait as DNGs instead of being decoded and developed. A shot already decoded still finishes.
+     */
+    private val thermalHold = MutableStateFlow(false)
+
+    /** Sets the heat hold (main thread). Lifting it with shots waiting renews [SaveService] while the app is in front. */
+    fun setThermalHold(app: Context, on: Boolean) {
+        if (thermalHold.value == on) return
+        thermalHold.value = on
+        Log.i(TAG, "thermal hold ${if (on) "on" else "off"}, ${_pending.value} pending")
+        // The short service may have timed out while shots waited: started again, the develop keeps its process.
+        if (!on && _pending.value > 0) SaveService.start(app)
+    }
+
+    private suspend fun awaitThermalHold() {
+        while (thermalHold.value && onScreen) {
+            kotlinx.coroutines.withTimeoutOrNull(THERMAL_HOLD_CHECK_MS) { thermalHold.first { !it } }
+        }
+    }
+
+    private const val THERMAL_HOLD_CHECK_MS = 1_000L
 
     private suspend fun awaitStreetPacing() {
         while (true) {

@@ -159,6 +159,27 @@ class ViewfinderRenderer(
     /** True when viewfinder rendering is suppressed (paused and not actively recording video). */
     val isRenderingPaused: Boolean get() = paused && videoSink == null
 
+    /**
+     * At most this many camera frames a second are developed onto the screen (0 = every frame), e.g. 24 while the phone
+     * is hot. The frames in between are only latched, so Camera2's queue never stalls. Ignored while a video sink is
+     * set: every recorded frame is drawn.
+     */
+    @Volatile
+    var maxScreenFps: Int = 0
+
+    /** One pacer per frame source (the SurfaceTexture's and the raw viewfinder's), so they don't share one budget. */
+    private val texturePacer = FramePacer()
+    private val rawPacer = FramePacer()
+
+    /** Whether a camera frame arriving now from [pacer]'s source is drawn under [maxScreenFps]. */
+    private fun admitFrame(pacer: FramePacer): Boolean {
+        if (videoSink != null) return true
+        synchronized(pacer) {
+            pacer.fps = maxScreenFps
+            return pacer.admit(System.nanoTime() / 1e6)
+        }
+    }
+
     private val drainQueued = AtomicBoolean(false)
 
     private fun syncRawPaused() {
@@ -205,7 +226,7 @@ class ViewfinderRenderer(
         set(value) {
             field?.onFrame = null
             field?.paused = false
-            value?.onFrame = { if (!isRenderingPaused) requestRender() }
+            value?.onFrame = { if (!isRenderingPaused && admitFrame(rawPacer)) requestRender() }
             field = value
             syncRawPaused()
         }
@@ -398,7 +419,7 @@ class ViewfinderRenderer(
     }
 
     private fun onCameraFrameAvailable() {
-        if (isRenderingPaused) {
+        if (isRenderingPaused || !admitFrame(texturePacer)) {
             val queue = queueGlEvent ?: return
             if (drainQueued.compareAndSet(false, true)) {
                 queue {
