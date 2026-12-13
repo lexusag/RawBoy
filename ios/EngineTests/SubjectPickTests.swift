@@ -81,12 +81,21 @@ final class SubjectPickTests: XCTestCase {
         follower.glimpse(CGPoint(x: 0.6, y: 0.3), now: 2000)
         // Just seen by the patch: held, not searched for (the frame mustn't flip between the two).
         XCTAssertEqual(follower.update([], now: 2100), .hidden)
-        follower.glimpse(CGPoint(x: 0.6, y: 0.3), now: 9000)
-        XCTAssertEqual(follower.update([], now: 9000 + SubjectPick.Follower.giveUpMs - 100), .searching)
         // Taken up near where the patch last saw it, far from where the detector did.
         let face = box(.face, 0.62, 0.3, 0.1, id: 6)
-        XCTAssertEqual(follower.update([face], now: 9000 + SubjectPick.Follower.giveUpMs - 50), .seen)
+        XCTAssertEqual(follower.update([face], now: 5000), .seen)
         XCTAssertEqual(follower.target, face)
+    }
+
+    /** A patch left on the background sees its picture for ever: without a detector the lock still ends. */
+    func testAPatchAloneDoesNotKeepADetectedSubjectForEver() {
+        var follower = SubjectPick.Follower(box(.face, 0.3, 0.3, 0.1, id: 1), now: 0)
+        for ms in stride(from: Int64(500), through: SubjectPick.Follower.giveUpMs, by: 500) {
+            follower.glimpse(CGPoint(x: 0.3, y: 0.3), now: ms)
+            XCTAssertEqual(follower.update([], now: ms), .hidden)
+        }
+        follower.glimpse(CGPoint(x: 0.3, y: 0.3), now: SubjectPick.Follower.giveUpMs + 500)
+        XCTAssertEqual(follower.update([], now: SubjectPick.Follower.giveUpMs + 500), .lost)
     }
 
     func testReacquireTakesAShrunkBoxsReturnHoldingItsMiddle() {

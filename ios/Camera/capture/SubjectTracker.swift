@@ -43,8 +43,16 @@ final class SubjectTracker: @unchecked Sendable {
     private var tracker = PatternTracker()
     /** The start in progress, on the tracker's queue. */
     private var session: Session?
-    /** The object being looked for, under lock: cancelled by the next tap. */
-    private var finding: Task<Void, Never>?
+    /** A picture to look for the tapped object in. */
+    private struct Look: Sendable {
+        let image: CGImage
+        let point: CGPoint
+        let generation: Int
+    }
+
+    // Under lock: one object is looked for at a time (quick taps would stack the pipelines), the newest tap waits.
+    private var finding = false
+    private var waiting: Look?
     private let context = CIContext(options: [.cacheIntermediates: false])
     private static let log = Logger(subsystem: "app.rawboy.camera", category: "Track")
     /** How long after the tap a detection under it still wins: the body and pet detectors can answer late. */
@@ -55,6 +63,10 @@ final class SubjectTracker: @unchecked Sendable {
     private static let reseedMs: Int64 = 1000
     /** Long side of the picture the object is looked for in. */
     private static let pictureDimension = 1024.0
+    /** How long detections wait for the object at the tap to be known, ms. */
+    private static let maskWaitMs: Int64 = 1500
+    /** How long a tap with nothing else to follow waits for it before giving up, ms. */
+    private static let findWaitMs: Int64 = 5000
     /** The largest patch scale on an object's outline: a larger one is mostly background beside a corner. */
     private static let outlineScale: Float = 1.5
     /** Frames between lines of the tracker's mean time in the log. */
@@ -78,6 +90,8 @@ final class SubjectTracker: @unchecked Sendable {
         var shift = CGVector.zero
         var scale: Float = 1
         var maskPending = false
+        /** When the tap's frame came. */
+        var began: Int64 = 0
         var announced = false
         /** The patch is being searched for. */
         var searching = false
@@ -110,7 +124,7 @@ final class SubjectTracker: @unchecked Sendable {
             tapAt = ProcessInfo.processInfo.systemUptime
             // The tap's first frame doesn't wait out the tracker's pace.
             lastFeed = 0
-            finding?.cancel()
+            waiting = nil
         }
     }
 
@@ -121,8 +135,7 @@ final class SubjectTracker: @unchecked Sendable {
             generation += 1
             start = nil
             running = false
-            finding?.cancel()
-            finding = nil
+            waiting = nil
             return generation
         }
     }
@@ -206,6 +219,7 @@ final class SubjectTracker: @unchecked Sendable {
         }
         if let p = startAt {
             var s = Session(generation: gen, tap: p, point: p, pickUntil: ms + Self.pickWindowMs, lastStep: ms)
+            s.began = ms
             tracker.stop()
             tracker.learns = true
             let d = SubjectPick.pick(p, in: detected)
@@ -219,6 +233,7 @@ final class SubjectTracker: @unchecked Sendable {
             if d.map({ !SubjectPick.isHead($0.kind) }) ?? true {
                 s.tapGrey = frame()
                 s.maskPending = findObject(in: buffer, rotation: rotation, mirror: mirror, at: p, generation: gen)
+                if !s.maskPending { s.tapGrey = nil }
             }
             session = s
             return s.announced ? .started(true) : nil
@@ -239,6 +254,11 @@ final class SubjectTracker: @unchecked Sendable {
             let event = take(answer, &s, frame(), ms)
             s.tapGrey = nil
             if let event { return event }
+        }
+        // A slow answer doesn't hold the detectors back for ever (a late one is still taken).
+        if s.maskPending && ms - s.began >= Self.maskWaitMs {
+            s.maskPending = false
+            s.pickUntil = max(s.pickUntil, ms + 200)
         }
         // A detection under the tap that answers a moment late still wins, and a face over a body; a body only once
         // the object at the tap is known not to be something small in front of it.
@@ -307,7 +327,9 @@ final class SubjectTracker: @unchecked Sendable {
                 return .moved(x: Double(r.x), y: Double(r.y), found: r.found, size: size, shift: shift)
             }
         }
-        if !s.announced && !s.maskPending && !tracker.active && ms >= s.pickUntil { return .started(false) }
+        // Nothing to follow and nothing still coming: the first answer may be slow (the model loading).
+        let looking = s.tapGrey != nil && ms - s.began < Self.findWaitMs
+        if !s.announced && !looking && !tracker.active && ms >= s.pickUntil { return .started(false) }
         return nil
     }
 
@@ -317,12 +339,12 @@ final class SubjectTracker: @unchecked Sendable {
      * when it is about that object, and is dropped when it is much more than it.
      */
     private func take(_ found: ObjectFinder.Found?, _ s: inout Session, _ now: (Int, Int, [UInt8])?, _ ms: Int64) -> Event? {
-        guard let found, let (w, h, grey) = now, let (tw, th, tapped) = s.tapGrey, tw == w, th == h else { return nil }
+        guard let found else { return nil }
         let shape = found.shape
-        if let follower = s.follower, SubjectPick.keeps(follower.target, object: shape.box) {
-            s.object = shape.box
-            return nil
-        }
+        // Known even when nothing below follows it: a body much larger than it is what is behind it.
+        s.object = shape.box
+        if let follower = s.follower, SubjectPick.keeps(follower.target, object: shape.box) { return nil }
+        guard let (w, h, grey) = now, let (tw, th, tapped) = s.tapGrey, tw == w, th == h else { return nil }
         // The tap's patch has moved on or gone since: a late answer mustn't pull it off what it is on.
         if s.follower == nil && tracker.active {
             let moved = shape.box.offsetBy(dx: s.point.x - s.tap.x, dy: s.point.y - s.tap.y)
@@ -374,7 +396,6 @@ final class SubjectTracker: @unchecked Sendable {
             return nil
         }
         s.follower = nil
-        s.object = shape.box
         s.box = shape.box.size
         s.point = at
         s.searching = false
@@ -426,18 +447,41 @@ final class SubjectTracker: @unchecked Sendable {
         image = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
         // A copy of its own: the camera's buffer goes back at once.
         guard let copy = context.createCGImage(image, from: image.extent) else { return false }
-        let task = Task.detached(priority: .userInitiated) { [weak self] in
-            let found = await ObjectFinder.find(in: copy, at: point) { !Task.isCancelled }
-            guard let self, !Task.isCancelled else { return }
-            self.queue.async {
-                guard self.session?.generation == gen else { return }
-                self.session?.answer = .some(found)
+        let look = Look(image: copy, point: point, generation: gen)
+        let now = lock.withLock { () -> Bool in
+            // A newer tap (or a release) may already have passed.
+            guard generation == gen else { return false }
+            if finding {
+                waiting = look
+                return false
+            }
+            finding = true
+            return true
+        }
+        if now { run(look) }
+        return true
+    }
+
+    /** Looks in `first`, then in whatever picture waited meanwhile. */
+    private func run(_ first: Look) {
+        Task.detached(priority: .userInitiated) { [weak self] in
+            var next: Look? = first
+            while let look = next {
+                let found = await ObjectFinder.find(in: look.image, at: look.point) {
+                    self?.currentGeneration == look.generation
+                }
+                guard let self else { return }
+                self.queue.async {
+                    guard self.session?.generation == look.generation else { return }
+                    self.session?.answer = .some(found)
+                }
+                next = self.lock.withLock { () -> Look? in
+                    let waited = self.waiting
+                    self.waiting = nil
+                    self.finding = waited != nil
+                    return waited
+                }
             }
         }
-        lock.withLock {
-            // A newer tap's (or a release's) cancel may already have passed.
-            if generation == gen { finding = task } else { task.cancel() }
-        }
-        return true
     }
 }

@@ -279,6 +279,7 @@ final class CameraViewModel: ObservableObject {
     private let subject = SubjectTracker()
     /** Tracking was asked for by hand, so a spot it can't follow is said out loud. */
     private var trackRequested = false
+    private var manualTrack = false
     /** From the focus point to the followed object's middle, shares of the unzoomed picture. */
     private(set) var subjectShift = CGVector.zero
     /** What is followed is called (English), and the same while it is shown under the brackets. */
@@ -962,6 +963,7 @@ final class CameraViewModel: ObservableObject {
         // Focus first scans at the tap as usual; the tracker takes over from the next frame.
         if settings.trackFocus || track { subject.begin(ux, uy) }
         trackRequested = track
+        if track { setManualTrack(true) }
         controller.focusAt(ux, uy)
     }
 
@@ -972,7 +974,14 @@ final class CameraViewModel: ObservableObject {
     func trackFocusPoint() {
         guard status == .ready, !switchingLens, focusPoint != nil, dragPoint == nil, !tracking else { return }
         trackRequested = true
+        setManualTrack(true)
         subject.begin(lockPoint.x, lockPoint.y)
+    }
+
+    /** A double-tap's tracking, for the detectors video only runs meanwhile. */
+    private func setManualTrack(_ on: Bool) {
+        manualTrack = on
+        controller.setTrackManual(on, apply: recorder == nil)
     }
 
     func releaseFocus() {
@@ -984,6 +993,7 @@ final class CameraViewModel: ObservableObject {
 
     private func stopTracking() {
         subject.end()
+        setManualTrack(false)
         tracking = false
         searching = false
         sentFocus = nil
@@ -1040,6 +1050,7 @@ final class CameraViewModel: ObservableObject {
             showLabel()
         case .started(let ok):
             tracking = ok
+            if !ok { setManualTrack(false) }
             if ok {
                 // The tap's one-shot scan finishes before continuous autofocus takes over (`followDelay`).
                 sentFocus = point
@@ -3020,6 +3031,8 @@ final class CameraViewModel: ObservableObject {
     func stopRecording(failure: String? = nil, about state: NoticeState? = nil) {
         guard let r = recorder else { return }
         recorder = nil
+        // What tracking changed during the take reaches the detectors now.
+        controller.setTrackManual(manualTrack, apply: true)
         thermal.recording = false
         recordingTask?.cancel()
         recordingTask = nil

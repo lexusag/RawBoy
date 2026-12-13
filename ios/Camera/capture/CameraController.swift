@@ -520,6 +520,9 @@ final class CameraController: NSObject, @unchecked Sendable {
     private var idleQuiet = false
     /** Tracking after every tap is on: video detects bodies and animals only then. */
     private var trackWanted = false
+    /** A double-tap's tracking runs (queue), and what the outputs were last set with. */
+    private var trackManual = false
+    private var manualApplied = false
     /** Between pause and resume (queue): the lens smudge timer waits. */
     private var asleep = false
     private var held: Held?
@@ -1184,15 +1187,16 @@ final class CameraController: NSObject, @unchecked Sendable {
     /**
      * Faces, bodies, cats and dogs (tracking picks among them; in photo mode faces also steer the live and the shot's
      * exposure) and QR codes (scanQr), as far as the current camera and format offer them. In video, bodies and animals
-     * only when tracking after a tap is on: each detector costs battery and heat over a long take. Set per
-     * configuration, never per tap: a tap while recording leaves the outputs alone.
+     * only when tracking after a tap is on or a double-tap's tracking runs: each detector costs battery and heat over a
+     * long take. A tap while recording leaves the outputs alone.
      */
     private func updateMetadataTypes() {
         let available = metadataOutput.availableMetadataObjectTypes
         var wanted: [AVMetadataObject.ObjectType] = []
         if !idleQuiet {
             wanted = [.face]
-            if !videoFormat || trackWanted {
+            manualApplied = trackManual
+            if !videoFormat || trackWanted || trackManual {
                 wanted += [.humanBody, .humanFullBody, .catBody, .dogBody]
                 if #available(iOS 26.0, *) { wanted += [.catHead, .dogHead] }
             }
@@ -1262,6 +1266,14 @@ final class CameraController: NSObject, @unchecked Sendable {
             guard self.trackWanted != on else { return }
             self.trackWanted = on
             if apply && self.configured { self.updateMetadataTypes() }
+        }
+    }
+
+    /** A double-tap's tracking is on: video detects bodies and animals meanwhile. `apply` as above. */
+    func setTrackManual(_ on: Bool, apply: Bool) {
+        queue.async {
+            self.trackManual = on
+            if apply && self.configured && self.videoFormat && self.manualApplied != on { self.updateMetadataTypes() }
         }
     }
 

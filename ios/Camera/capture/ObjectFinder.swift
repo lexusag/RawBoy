@@ -19,6 +19,7 @@ enum ObjectFinder {
 
     /** Long side the masks are read at. */
     private static let maskDimension = 256
+    private static let maskFloor: Float = 0.25
     private static let log = Logger(subsystem: "app.rawboy.camera", category: "Track")
     /** The segmentation model's download is asked for once per process. */
     private static let downloadAsked = OSAllocatedUnfairLock(initialState: false)
@@ -81,8 +82,10 @@ enum ObjectFinder {
                                                                        y: 1 - (Double(y) + 0.5) / Double(h)))
                 }
             }
-            // Against the mask's own top value: its range isn't documented.
-            guard let top = values.max(), top > 0 else { return nil }
+            // Against the mask's own top value: its range isn't documented. A top this low is no object, only noise.
+            let top = values.max() ?? 0
+            log.notice("segmentation: mask top \(top, privacy: .public)")
+            guard top >= maskFloor else { return nil }
             return ObjectShape.find(width: w, height: h, bits: values.map { $0 > top / 2 }, at: point)
         } catch {
             log.error("segmentation: \(error.localizedDescription, privacy: .public)")
@@ -104,6 +107,8 @@ enum ObjectFinder {
                 log.notice("segmentation model downloaded")
             } catch {
                 log.error("segmentation model: \(error.localizedDescription, privacy: .public)")
+                // A later tap asks again (no network this time).
+                downloadAsked.withLock { $0 = false }
             }
         }
     }

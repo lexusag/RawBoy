@@ -90,7 +90,10 @@ enum SubjectPick {
      */
     struct Follower {
         enum State: Equatable { case seen, hidden, searching, lost }
-        /** Out of sight (of the detectors and of the patch) this long: lost. */
+        /**
+         * No detector has seen it this long: lost, whatever the patch sees (one left on the background would hold the
+         * lock for ever).
+         */
         static let giveUpMs = PatternTracker.lostAfterMs + PatternTracker.searchForMs
         private(set) var target: Detection
         private let tapped: Detection.Kind
@@ -108,7 +111,7 @@ enum SubjectPick {
         mutating func update(_ detections: [Detection], now: Int64) -> State {
             let unseen = now - lastSeen
             let gone = now - lastAlive
-            if gone > Self.giveUpMs { return .lost }
+            if unseen > Self.giveUpMs { return .lost }
             let here = target.centre
             func distance(_ d: Detection) -> CGFloat { hypot(d.centre.x - here.x, d.centre.y - here.y) }
             if target.kind != tapped, let back = detections.filter({
@@ -139,8 +142,8 @@ enum SubjectPick {
         }
 
         /**
-         * The patch found the subject at `centre` while no detector did: it is still there (the lock holds), and when a
-         * detector sees it again, it is looked for there.
+         * The patch found the subject at `centre` while no detector did: it is still there (no search meanwhile), and
+         * when a detector sees it again, it is looked for there.
          */
         mutating func glimpse(_ centre: CGPoint, now: Int64) {
             target = Detection(kind: target.kind, id: target.id,

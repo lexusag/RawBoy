@@ -22,7 +22,8 @@ followed by that detector, and the brackets take its box; a face, head or body t
 camera keeps it), as the same kind or as another box of the same subject: a covered face is held on its person's body
 box and taken back when it shows again, and a body that comes back only as a face is followed by the face. A followed
 detection also carries a patch: while no detector sees the subject, the patch keeps finding it (learning nothing then,
-so it never takes on a hand in front). A patch followed without a detector that is being looked for is handed to a
+so it never takes on a hand in front), for up to about ten seconds since a detector last saw it; then the lock ends.
+A patch followed without a detector that is being looked for is handed to a
 detector that has something of about its size where it was last seen, and only where the picture still looks like
 the subject (someone walking in front of it holds that place too). Unless the tap was on a face or an animal's head,
 the iPhone also looks once for the object at the tap itself: on iOS 27 with Vision's segmentation seeded at the tap (iOS
@@ -36,7 +37,7 @@ label under the brackets names what is followed for two seconds, and again when 
 a covered face is taken back from its body box (it fades;
 not under Reduce Motion): Face, Person, Cat or Dog from the detectors, else a common household thing (clock, cup,
 figurine, plant and so on) when iOS is sure of it, else nothing. In video the body and animal detectors run only with
-**Track subject after tap** on. Which detectors there are
+**Track subject after tap** on or while a double-tapped track runs (nothing changes during a recording). Which detectors there are
 depends on the phone, the iOS version (cat and dog heads need iOS 26) and the camera format. Either way the ring then follows what you tapped as it (or the phone) moves, the badge
 reads **TRACKING ✕**, and focus keeps adjusting on it (continuous autofocus on the moving square, metering moving
 with it); a subject covered for a moment is held. Once it has been out of sight for about half a second, Android
