@@ -220,6 +220,7 @@ export async function denoiseHere(
   baseUrl: string,
   onProgress?: (p: AiDenoiseProgress) => void,
   isCancelled?: () => boolean,
+  exposureEv?: number,
 ): Promise<AiDenoiseResult> {
   const t0 = performance.now();
   const spec = AI_MODELS[model];
@@ -239,7 +240,13 @@ export async function denoiseHere(
     srcLin[i] = Number.isFinite(v) && v > 0 ? v : 0;
   }
 
-  const gain = spec.domain === 'srgb-gamma' ? computeAutoGain(srcLin) : 1;
+  // Use the photo's actual exposure EV when given so 100% zoom tiles of dark shadows don't get over-boosted +4 stops.
+  const gain =
+    spec.domain === 'srgb-gamma'
+      ? exposureEv != null && Number.isFinite(exposureEv)
+        ? Math.min(16, Math.max(0.5, Math.pow(2, exposureEv)))
+        : computeAutoGain(srcLin)
+      : 1;
   const tile = spec.tile;
   const tilePx = tile * tile;
   const inCh = spec.hasSigma ? 4 : 3;
@@ -417,6 +424,7 @@ class DenoiseWorkerClient {
     model: AiModelId,
     sigma: number,
     onProgress?: (p: AiDenoiseProgress) => void,
+    exposureEv?: number,
   ): { promise: Promise<AiDenoiseResult>; cancel: () => void } {
     const id = this.nextId++;
     // Copy so the caller's original preview/detail buffer stays intact after transfer.
@@ -424,7 +432,7 @@ class DenoiseWorkerClient {
     const baseUrl = typeof document !== 'undefined' ? document.baseURI : '';
     const promise = new Promise<AiDenoiseResult>((resolve, reject) => {
       this.pending.set(id, { resolve, reject, onProgress });
-      this.worker.postMessage({ type: 'run', id, pixels: copy, width, height, model, sigma, baseUrl }, [copy.buffer]);
+      this.worker.postMessage({ type: 'run', id, pixels: copy, width, height, model, sigma, exposureEv, baseUrl }, [copy.buffer]);
     });
     const cancel = () => {
       const job = this.pending.get(id);
@@ -453,11 +461,12 @@ export function runAiDenoise(
   model: AiModelId,
   sigma: number,
   onProgress?: (p: AiDenoiseProgress) => void,
+  exposureEv?: number,
 ): { promise: Promise<AiDenoiseResult>; cancel: () => void } {
   const c = getClient();
-  if (c) return c.run(pixels, width, height, model, sigma, onProgress);
+  if (c) return c.run(pixels, width, height, model, sigma, onProgress, exposureEv);
   let cancelled = false;
   const baseUrl = typeof document !== 'undefined' ? document.baseURI : '';
-  const promise = denoiseHere(pixels, width, height, model, sigma, baseUrl, onProgress, () => cancelled);
+  const promise = denoiseHere(pixels, width, height, model, sigma, baseUrl, onProgress, () => cancelled, exposureEv);
   return { promise, cancel: () => { cancelled = true; } };
 }

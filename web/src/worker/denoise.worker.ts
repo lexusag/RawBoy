@@ -3,7 +3,7 @@
 import { denoiseHere, type AiModelId } from '../engine/retouch/AiDenoiser';
 
 type WorkerIn =
-  | { type: 'run'; id: number; pixels: Uint16Array; width: number; height: number; model: AiModelId; sigma: number; baseUrl: string }
+  | { type: 'run'; id: number; pixels: Uint16Array; width: number; height: number; model: AiModelId; sigma: number; exposureEv?: number; baseUrl: string }
   | { type: 'cancel'; id: number };
 
 const cancelled = new Set<number>();
@@ -15,7 +15,7 @@ self.onmessage = (ev: MessageEvent<WorkerIn>) => {
     cancelled.add(msg.id);
     return;
   }
-  const { id, pixels, width, height, model, sigma, baseUrl } = msg;
+  const { id, pixels, width, height, model, sigma, exposureEv, baseUrl } = msg;
   const run = queue.then(async () => {
     if (cancelled.has(id)) {
       cancelled.delete(id);
@@ -35,6 +35,7 @@ self.onmessage = (ev: MessageEvent<WorkerIn>) => {
           }
         },
         () => cancelled.has(id),
+        exposureEv,
       );
       if (cancelled.has(id)) {
         cancelled.delete(id);

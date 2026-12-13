@@ -75,7 +75,7 @@ const saveBrush = (b: BrushSettings) => {
 export function ProApp({ store, backToAuto, onSendToAuto }: { store: ProStore; backToAuto: boolean; onSendToAuto: () => void }) {
   const state = useSyncExternalStore(store.subscribe, () => store.state);
   const session = useSyncExternalStore(store.session.subscribe, () => store.session.state);
-  const aiDenoise = useAiDenoisePreview(session);
+  const aiDenoise = useAiDenoisePreview(session, state.params);
   // Before/after: press and hold the photo, or latch it with the Compare button or the \ key (as in Lightroom).
   const [comparing, setComparing] = useState(false);
   const [compareLatched, setCompareLatched] = useState(false);
@@ -314,8 +314,8 @@ export function ProApp({ store, backToAuto, onSendToAuto }: { store: ProStore; b
     ? (healMode ? checkViewCode(retouchCheckMode, spotSensitivity) : inInspector ? portraitCheckView : 0)
     : 0;
   const effectiveShown = useMemo(
-    () => (aiDenoise.aiActive && !showOriginal ? { ...shown, denoise: 0, colorDenoise: 0 } : shown),
-    [aiDenoise.aiActive, showOriginal, shown],
+    () => (aiDenoise.bypassShaderDenoise && !showOriginal ? { ...shown, denoise: 0, colorDenoise: 0 } : shown),
+    [aiDenoise.bypassShaderDenoise, showOriginal, shown],
   );
   const shaderParams = useMemo(
     () => (session.preview ? store.session.shaderParams(effectiveShown, state.defaults, session.lutData, maskView, session.filmData, session.retouchMap, checkView) : null),

@@ -326,6 +326,23 @@ export function ControlsPanel({
                 </div>
                 {aiDenoise.model !== 'normal' && (
                   <>
+                    <div className="chips">
+                      {([
+                        ['after', 'After Auto', 'Run Wavelet/Auto denoise first, then AI on top'],
+                        ['before', 'Before Auto', 'Run AI first, then Wavelet/Auto denoise on top'],
+                        ['only', 'AI only', 'Run AI alone (bypasses Wavelet/Auto denoise)'],
+                      ] as const).map(([id, label, tip]) => (
+                        <button
+                          key={id}
+                          type="button"
+                          className={aiDenoise.stack === id ? 'active' : ''}
+                          title={tip}
+                          onClick={() => aiDenoise.setStack(id)}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
                     <ParamSlider
                       key="aiDenoiseStrength"
                       label="AI strength"
@@ -343,7 +360,7 @@ export function ControlsPanel({
                         value={aiDenoise.sigma}
                         min={1}
                         max={60}
-                        defaultValue={20}
+                        defaultValue={15}
                         format={formatPlain}
                         onChange={aiDenoise.setSigma}
                       />
@@ -364,44 +381,40 @@ export function ControlsPanel({
               </>
             )}
             {/* Colour denoise follows luma until set (edits and presets from before the split); moving luma pins it. */}
-            {(!aiDenoise || aiDenoise.model === 'normal') && (
-              <>
-                <div className="slider-with-action">
-                  <ParamSlider
-                    key="denoise"
-                    label="Luma denoise"
-                    value={params.denoise}
-                    min={0}
-                    max={100}
-                    defaultValue={defaults.denoise}
-                    format={formatPlain}
-                    onChange={(v) => onChange({ ...params, denoise: v, colorDenoise: effectiveColorDenoise(params) })}
-                  />
-                  {onToggleAutoDenoise && (
-                    <button
-                      type="button"
-                      className={`slider-action${autoDenoise ? ' active' : ''}`}
-                      aria-pressed={autoDenoise}
-                      disabled={defaults.displaySource}
-                      title={defaults.displaySource ? 'Auto denoise is for RAW files' : 'Auto denoise (follows Exposure and Shadows)'}
-                      onClick={onToggleAutoDenoise}
-                    >
-                      Auto
-                    </button>
-                  )}
-                </div>
-                <ParamSlider
-                  key="colorDenoise"
-                  label="Color denoise"
-                  value={effectiveColorDenoise(params)}
-                  min={0}
-                  max={100}
-                  defaultValue={effectiveColorDenoise(defaults)}
-                  format={formatPlain}
-                  onChange={(v) => onChange({ ...params, colorDenoise: v })}
-                />
-              </>
-            )}
+            <div className="slider-with-action">
+              <ParamSlider
+                key="denoise"
+                label="Luma denoise"
+                value={params.denoise}
+                min={0}
+                max={100}
+                defaultValue={defaults.denoise}
+                format={formatPlain}
+                onChange={(v) => onChange({ ...params, denoise: v, colorDenoise: effectiveColorDenoise(params) })}
+              />
+              {onToggleAutoDenoise && (
+                <button
+                  type="button"
+                  className={`slider-action${autoDenoise ? ' active' : ''}`}
+                  aria-pressed={autoDenoise}
+                  disabled={defaults.displaySource}
+                  title={defaults.displaySource ? 'Auto denoise is for RAW files' : 'Auto denoise (follows Exposure and Shadows)'}
+                  onClick={onToggleAutoDenoise}
+                >
+                  Auto
+                </button>
+              )}
+            </div>
+            <ParamSlider
+              key="colorDenoise"
+              label="Color denoise"
+              value={effectiveColorDenoise(params)}
+              min={0}
+              max={100}
+              defaultValue={effectiveColorDenoise(defaults)}
+              format={formatPlain}
+              onChange={(v) => onChange({ ...params, colorDenoise: v })}
+            />
             {slider('Sharpening', 'sharpening', 0, 100, formatPlain)}
             {slider('Local contrast', 'localContrast', -100, 100)}
             {slider('High-pass contrast', 'highpassContrast', -100, 100)}
