@@ -1748,6 +1748,7 @@ private struct FilterRow: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityAddTraits(on ? .isSelected : [])
+                    .accessibilityIdentifier("tray.filter.\(f.key)")
                 }
             }
         }
@@ -1851,6 +1852,7 @@ private struct StockTray: View {
                             .buttonStyle(.plain)
                             .id(look.id)
                             .accessibilityAddTraits(isSelected ? .isSelected : [])
+                            .accessibilityIdentifier("tray.look.\(look.id)")
                         }
                     }
                 }
