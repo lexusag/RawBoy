@@ -63,24 +63,31 @@ final class AiDenoiserTests: XCTestCase {
     func testRegionWithMarginMatchesWholeImage() throws {
         let W = 1300, H = 900
         var seed: UInt32 = 7
-        let img: [UInt16] = (0..<(W * H * 3)).map { i in
+        var img = [UInt16](repeating: 0, count: W * H * 3)
+        for i in 0..<img.count {
             seed = seed &* 1103515245 &+ 12345
-            return Float16(0.05 + 0.1 * Float(i % 3) + Float(seed) / 4294967296 * 0.02).bitPattern
+            let channel: Float = 0.1 * Float(i % 3)
+            let noise: Float = Float(seed) / 4294967296 * 0.02
+            let value: Float = 0.05 + channel + noise
+            img[i] = Float16(value).bitPattern
         }
         let whole = try AiDenoiser.denoiseTiled(img, width: W, height: H) { fakeNet($0, tile: 512) }
         let rx = 410, ry = 230, rw = 600, rh = 400, m = AiDenoiser.margin
         let sw = rw + 2 * m, sh = rh + 2 * m
         var sub = [UInt16](repeating: 0, count: sw * sh * 3)
         for y in 0..<sh {
-            let from = ((ry - m + y) * W + rx - m) * 3
-            sub.replaceSubrange((y * sw * 3)..<((y + 1) * sw * 3), with: img[from..<(from + sw * 3)])
+            let from: Int = ((ry - m + y) * W + rx - m) * 3
+            let to: Int = y * sw * 3
+            for k in 0..<(sw * 3) { sub[to + k] = img[from + k] }
         }
         let part = try AiDenoiser.denoiseTiled(sub, width: sw, height: sh) { fakeNet($0, tile: 512) }
         var maxDiff: Float = 0
         for y in 0..<rh {
             for x in 0..<(rw * 3) {
-                let a = Float(Float16(bitPattern: whole[((ry + y) * W + rx) * 3 + x]))
-                let b = Float(Float16(bitPattern: part[((m + y) * sw + m) * 3 + x]))
+                let wi: Int = ((ry + y) * W + rx) * 3 + x
+                let pi: Int = ((m + y) * sw + m) * 3 + x
+                let a = Float(Float16(bitPattern: whole[wi]))
+                let b = Float(Float16(bitPattern: part[pi]))
                 maxDiff = max(maxDiff, abs(a - b))
             }
         }
