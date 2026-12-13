@@ -60,6 +60,7 @@ import androidx.compose.runtime.key
 import androidx.compose.ui.zIndex
 import app.rawboy.camera.qr.QrPayload
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.ui.text.style.TextOverflow
 import app.rawboy.view.HistogramView
 import android.content.Intent
@@ -80,6 +81,8 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
@@ -515,37 +518,27 @@ fun CameraScreen(
             vm.setMono(on)
             if (!stockTrayOpen) stockHudSerial++
         }
-        // The Film and B&W toggles side by side in the label's place, each on or off by itself; B&W wins while on.
-        val lookRow = @Composable { toggleWidth: Dp ->
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Row(Modifier.width(toggleWidth), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilmToggle(settings.film, toggleFilm)
-                    if (Edition.monoLooks.isNotEmpty()) MonoToggle(settings.monoMode, toggleMono)
-                }
-                StockPillButton(
-                    name = settings.look.name,
-                    open = stockTrayOpen,
-                    enabled = recordingMs == null,
-                    onClick = { stockTrayOpen = !stockTrayOpen },
-                    modifier = Modifier.weight(1f),
-                )
-                ManualButton(open = manualOpen, held = readoutState.held) { manualOpen = !manualOpen }
-            }
+        // Where the picture runs under the bar or the controls (a tall video picture, short screens): a scrim there.
+        var underBar by remember { mutableStateOf(false) }
+        var underControls by remember { mutableStateOf(false) }
+        // While the focus ring is dragged it shows there, with a loupe; it focuses on release.
+        var viewSize by remember { mutableStateOf(IntSize.Zero) }
+        val shownFocus = dragPoint ?: focusPoint
+        val screenDensity = LocalDensity.current
+        val loupe = dragPoint?.let { (x, y) ->
+            with(screenDensity) { loupeAt(x, y, viewSize, LOUPE_SIZE.toPx(), LOUPE_GAP.toPx()) }
         }
-        // Short portrait screens lay the bar and the controls over the picture (CameraLayout): how much of it they cover,
-        // for the badges over the viewfinder to keep clear of them.
-        var covered by remember { mutableStateOf(0 to 0) }
-        val layoutDensity = LocalDensity.current
-        val vfCoverTop = with(layoutDensity) { covered.first.toDp() }
-        val vfCoverBottom = with(layoutDensity) { covered.second.toDp() }
-        val overlaid = covered.first > 0 || covered.second > 0
-        // The info readout's line at the top of the picture: the chips, histogram and status sit under it.
+        val pictureAspect = uprightAspect.let { if (turns % 2 == 1) 1f / it else it }
+        // The info readout's line at the top of the zone: the chips, histogram and status sit under it.
         val readoutTop = if (!easy && !street) READOUT_HEIGHT else 0.dp
         CameraLayout(
             landscape = landscape,
             controlsWidth = if (easy || street) EASY_LANDSCAPE_CONTROLS_WIDTH else LANDSCAPE_CONTROLS_WIDTH,
-            viewfinderAspect = if (landscape) 0f else uprightAspect.let { if (turns % 2 == 1) 1f / it else it },
-            onOverlap = { top, bottom -> covered = top to bottom },
+            pictureAspect = pictureAspect,
+            onOverlap = { bar, controls ->
+                underBar = bar
+                underControls = controls
+            },
             bar = {
                 if (landscape) {
                     Column(
@@ -557,7 +550,7 @@ fun CameraScreen(
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .then(if (overlaid) Modifier.background(Brush.verticalGradient(listOf(OVERLAY_SCRIM, Color.Transparent))) else Modifier)
+                            .then(if (underBar) Modifier.background(Brush.verticalGradient(listOf(OVERLAY_SCRIM, Color.Transparent))) else Modifier)
                             .padding(horizontal = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -566,22 +559,12 @@ fun CameraScreen(
                     }
                 }
             },
-            viewfinder = {
-                // Viewfinder, at the raw's aspect ratio, in whatever height the controls leave.
-                var viewSize by remember { mutableStateOf(IntSize.Zero) }
-                val density = LocalDensity.current
-                // While the focus ring is dragged it shows there, with a loupe; it focuses on release.
-                val shownFocus = dragPoint ?: focusPoint
-                val loupe = dragPoint?.let { (x, y) ->
-                    with(density) { loupeAt(x, y, viewSize, LOUPE_SIZE.toPx(), LOUPE_GAP.toPx()) }
-                }
-                Box(
-                    Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.Center,
-                ) {
+            picture = {
+                // The camera's picture at its own aspect ratio (CameraLayout gives it its place), with what belongs to
+                // the picture itself: taps and swipes, the focus ring, the grid, the level, the video frame's shade.
                 Box(
                     Modifier
-                        .aspectRatio(uprightAspect.let { if (turns % 2 == 1) 1f / it else it })
+                        .fillMaxSize()
                         .background(Color(0xFF0A0A0A)),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -604,34 +587,6 @@ fun CameraScreen(
                         // A hot phone (ThermalPolicy): a 24 fps screen; a recording draws every frame anyway.
                         maxFps = if (heat.previewFps24) 24 else 0,
                     )
-                    // The self-timer's countdown, big and upright over the picture.
-                    selfTimerLeft?.let { left ->
-                        Text(
-                            left.toString(),
-                            style = MaterialTheme.typography.displayLarge.copy(fontSize = 120.sp, fontWeight = FontWeight.Light),
-                            color = Color.White.copy(alpha = 0.9f),
-                        )
-                    }
-                    // A long exposure's progress along the bottom of the picture.
-                    if (longExposing) {
-                        LinearProgressIndicator(
-                            progress = { longProgress ?: 0f },
-                            modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(bottom = vfCoverBottom).padding(16.dp),
-                        )
-                    }
-                    // A merging burst's progress as a thin line along the top edge of the picture.
-                    if (merging) {
-                        mergeProgress?.let { p ->
-                            Box(
-                                Modifier
-                                    .align(Alignment.TopStart)
-                                    .padding(top = vfCoverTop)
-                                    .fillMaxWidth(p.coerceIn(0f, 1f))
-                                    .height(2.dp)
-                                    .background(MaterialTheme.colorScheme.primary),
-                            )
-                        }
-                    }
                     // Shade what a 16:9 clip will crop off only when the camera streams 4:3 without motion data.
                     if (videoMode && !video16x9Stream && !shown.videoMotionData) VideoFrameMask(if (turns % 2 == 1) 16f / 9f else 9f / 16f)
                     // Taps, swipes, the focus handle, ring and loupe work in the upright picture's coordinates, turned with it.
@@ -814,6 +769,60 @@ fun CameraScreen(
                         // Over the tap area, under the lens selector and the AF LOCK badge.
                         if (!easy && !street && !stockTrayOpen) shownFocus?.let { (x, y) -> FocusHandle(x, y, viewSize, vm::focusAt, vm::dragFocus, vm::endDragFocus) }
                     }
+                    Box(Modifier.matchParentSize().turned(turns)) {
+                        shownFocus?.let { (x, y) -> FocusRing(x, y, if (dragPoint != null) null else afState, focusSize) }
+                        loupe?.let { LoupeFrame(it, focusSize) }
+                    }
+                    if (shown.showGrid) GridOverlay(Modifier.matchParentSize())
+                    if (shown.showLevel) LiveLevelOverlay(vm, Modifier.matchParentSize().turned(turns))
+                    // Shutter blink over the viewfinder.
+                    if (blink.value > 0f) {
+                        Box(
+                            Modifier
+                                .matchParentSize()
+                                .background(Color.Black.copy(alpha = blink.value)),
+                        )
+                    }
+                }
+            },
+            overlay = {
+                // The badges over the viewfinder, in the fixed zone (design page 18): they keep their places whatever
+                // the picture's shape. The empty parts pass touches on to the picture under them.
+                val density = LocalDensity.current
+                var zoneSize by remember { mutableStateOf(IntSize.Zero) }
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .onSizeChanged { zoneSize = it },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    // The self-timer's countdown, big and upright over the picture.
+                    selfTimerLeft?.let { left ->
+                        Text(
+                            left.toString(),
+                            style = MaterialTheme.typography.displayLarge.copy(fontSize = 120.sp, fontWeight = FontWeight.Light),
+                            color = Color.White.copy(alpha = 0.9f),
+                        )
+                    }
+                    // A long exposure's progress along the bottom of the zone.
+                    if (longExposing) {
+                        LinearProgressIndicator(
+                            progress = { longProgress ?: 0f },
+                            modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(16.dp),
+                        )
+                    }
+                    // A merging burst's progress as a thin line along the top edge of the zone.
+                    if (merging) {
+                        mergeProgress?.let { p ->
+                            Box(
+                                Modifier
+                                    .align(Alignment.TopStart)
+                                    .fillMaxWidth(p.coerceIn(0f, 1f))
+                                    .height(2.dp)
+                                    .background(MaterialTheme.colorScheme.primary),
+                            )
+                        }
+                    }
                     when (status) {
                         CameraStatus.NEEDS_PERMISSION -> Button(onClick = requestPermission) { Text(tr("Allow camera")) }
                         CameraStatus.OPENING -> CircularProgressIndicator()
@@ -829,7 +838,7 @@ fun CameraScreen(
                                 onSelect = vm::selectZoomPreset,
                                 modifier = Modifier
                                     .align(Alignment.BottomCenter)
-                                    .padding(bottom = 16.dp + vfCoverBottom),
+                                    .padding(bottom = 16.dp),
                             )
                         } else {
                             LensSelector(
@@ -838,7 +847,7 @@ fun CameraScreen(
                                 onSelect = vm::selectLens,
                                 modifier = Modifier
                                     .align(Alignment.BottomCenter)
-                                    .padding(bottom = 16.dp + vfCoverBottom),
+                                    .padding(bottom = 16.dp),
                             )
                         }
                     }
@@ -850,7 +859,7 @@ fun CameraScreen(
                             color = Color.White.copy(alpha = 0.85f),
                             modifier = Modifier
                                 .align(Alignment.BottomStart)
-                                .padding(start = 10.dp, bottom = 10.dp + vfCoverBottom)
+                                .padding(start = 10.dp, bottom = 10.dp)
                                 .clip(RoundedCornerShape(6.dp))
                                 .background(Color(0x88000000))
                                 .padding(horizontal = 7.dp, vertical = 3.dp),
@@ -863,7 +872,7 @@ fun CameraScreen(
                             onZoom = { vm.setZoom(it, commitLensSwitch = true) },
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
-                                .padding(end = 8.dp, bottom = 16.dp + vfCoverBottom),
+                                .padding(end = 8.dp, bottom = 16.dp),
                         )
                     }
                     // Above the lens selector, out of the way of the focus ring and the top badges.
@@ -875,13 +884,9 @@ fun CameraScreen(
                                 onDismiss = vm::dismissQr,
                                 modifier = Modifier
                                     .align(Alignment.BottomCenter)
-                                    .padding(start = 16.dp, end = 16.dp, bottom = (if (lenses.size > 1 && !landscape) 84.dp else 16.dp) + vfCoverBottom),
+                                    .padding(start = 16.dp, end = 16.dp, bottom = if (lenses.size > 1 && !landscape) 84.dp else 16.dp),
                             )
                         }
-                    }
-                    Box(Modifier.matchParentSize().turned(turns)) {
-                        shownFocus?.let { (x, y) -> FocusRing(x, y, if (dragPoint != null) null else afState, focusSize) }
-                        loupe?.let { LoupeFrame(it, focusSize) }
                     }
                     // Top left: the one lock chip (AF LOCK, AE/AF LOCK or TRACKING); the histogram has the top right, the
                     // info readout the top middle. Held exposure and white balance need no chip: the readout says it.
@@ -889,7 +894,7 @@ fun CameraScreen(
                         LockChip(
                             chip,
                             onRelease = if (chip == InfoReadout.Chip.AE_AF_LOCK) vm::releaseLocks else vm::releaseFocus,
-                            modifier = Modifier.align(Alignment.TopStart).padding(start = 8.dp, top = 4.dp + vfCoverTop + readoutTop),
+                            modifier = Modifier.align(Alignment.TopStart).padding(start = 8.dp, top = 4.dp + readoutTop),
                         )
                     }
                     if (!easy && !street) {
@@ -898,17 +903,7 @@ fun CameraScreen(
                             state = readoutState,
                             onOpen = { manualOpen = true },
                             onAuto = vm::allToAuto,
-                            modifier = Modifier.align(Alignment.TopCenter).padding(top = 4.dp + vfCoverTop),
-                        )
-                    }
-                    if (shown.showGrid) GridOverlay(Modifier.matchParentSize())
-                    if (shown.showLevel) LiveLevelOverlay(vm, Modifier.matchParentSize().turned(turns))
-                    // Shutter blink over the viewfinder.
-                    if (blink.value > 0f) {
-                        Box(
-                            Modifier
-                                .matchParentSize()
-                                .background(Color.Black.copy(alpha = blink.value)),
+                            modifier = Modifier.align(Alignment.TopCenter).padding(top = 4.dp),
                         )
                     }
                     // Top right; the AF lock chip is at the top left.
@@ -917,7 +912,7 @@ fun CameraScreen(
                             vm,
                             Modifier
                                 .align(Alignment.TopEnd)
-                                .padding(top = vfCoverTop + readoutTop)
+                                .padding(top = readoutTop)
                                 .padding(8.dp)
                                 .size(width = 120.dp, height = 48.dp),
                         )
@@ -929,7 +924,7 @@ fun CameraScreen(
                         exit = fadeOut(tween(250)),
                         modifier = Modifier
                             .align(Alignment.CenterEnd)
-                            .padding(top = vfCoverTop + 64.dp, bottom = vfCoverBottom + 88.dp, end = 4.dp),
+                            .padding(top = 64.dp, bottom = 88.dp, end = 4.dp),
                     ) {
                         // The value stays set while it fades out.
                         ruler?.let { SwipeRuler(it) }
@@ -939,7 +934,7 @@ fun CameraScreen(
                         visible = stockHudVisible && !easy && !street && !stockTrayOpen && !compare && (landscape || statusText.isEmpty()),
                         enter = fadeIn(tween(120)),
                         exit = fadeOut(tween(260)),
-                        modifier = Modifier.align(Alignment.TopCenter).padding(top = 12.dp + vfCoverTop + readoutTop, start = 24.dp, end = 24.dp),
+                        modifier = Modifier.align(Alignment.TopCenter).padding(top = 12.dp + readoutTop, start = 24.dp, end = 24.dp),
                     ) {
                         StockSwitchHud(settings.look)
                     }
@@ -948,8 +943,8 @@ fun CameraScreen(
                     // toolbar buttons and collapsing the viewfinder height.
                     // A narrow picture has no room for it beside the lock chips at the top left: it goes under them.
                     val chipCount = if (readoutState.chip != null) 1 else 0
-                    val narrowPicture = with(density) { viewSize.width.toDp() } < NARROW_PICTURE
-                    val statusTop = 8.dp + vfCoverTop + readoutTop + if (narrowPicture) STATUS_UNDER_CHIP * chipCount else 0.dp
+                    val narrowPicture = with(density) { zoneSize.width.toDp() } < NARROW_PICTURE
+                    val statusTop = 8.dp + readoutTop + if (narrowPicture) STATUS_UNDER_CHIP * chipCount else 0.dp
                     if (!landscape && statusText.isNotEmpty()) {
                         Text(
                             statusText,
@@ -975,7 +970,7 @@ fun CameraScreen(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier
                                 .align(Alignment.TopCenter)
-                                .padding(top = if (!landscape && statusText.isNotEmpty()) statusTop + 32.dp else 8.dp + vfCoverTop + readoutTop, start = 12.dp, end = 12.dp)
+                                .padding(top = if (!landscape && statusText.isNotEmpty()) statusTop + 32.dp else 8.dp + readoutTop, start = 12.dp, end = 12.dp)
                                 .clip(RoundedCornerShape(16.dp))
                                 .background(Color(0xCC000000))
                                 .padding(horizontal = 12.dp, vertical = 5.dp),
@@ -986,7 +981,7 @@ fun CameraScreen(
                         visible = stockTrayOpen && !easy && !street && recordingMs == null,
                         enter = slideInVertically(tween(180)) { it } + fadeIn(tween(140)),
                         exit = slideOutVertically(tween(160)) { it } + fadeOut(tween(120)),
-                        modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(bottom = vfCoverBottom),
+                        modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
                     ) {
                         StockTray(
                             looks = looks,
@@ -996,6 +991,23 @@ fun CameraScreen(
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             },
                             onClose = { stockTrayOpen = false },
+                            // Upright, the tray holds what used to sit under the picture (design page 01): Film and
+                            // B&W, and Warmth or the B&W filter. Sideways the column beside the picture has them.
+                            toggles = if (!landscape) {
+                                {
+                                    FilmToggle(settings.film, toggleFilm)
+                                    if (Edition.monoLooks.isNotEmpty()) MonoToggle(settings.monoMode, toggleMono)
+                                }
+                            } else null,
+                            sliders = if (!landscape) {
+                                {
+                                    if (settings.monoMode) {
+                                        FilterRow(settings.filter, vm::setFilter)
+                                    } else {
+                                        LookSlider(tr("Warmth"), settings.warmth, -100f..100f, 0f, vm::setWarmth)
+                                    }
+                                }
+                            } else null,
                         )
                     }
                     // The manual panel over the bottom of the picture: the upper picture stays live while a dial turns.
@@ -1003,7 +1015,7 @@ fun CameraScreen(
                         visible = manualOpen && !easy && !street,
                         enter = slideInVertically(tween(180)) { it } + fadeIn(tween(140)),
                         exit = slideOutVertically(tween(160)) { it } + fadeOut(tween(120)),
-                        modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(bottom = vfCoverBottom),
+                        modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
                     ) {
                         ManualPanel(vm, manualSelected, onSelect = { manualSelected = it })
                     }
@@ -1013,19 +1025,17 @@ fun CameraScreen(
                             style = MaterialTheme.typography.labelMedium,
                             modifier = Modifier
                                 .align(Alignment.BottomStart)
-                                .padding(bottom = vfCoverBottom)
                                 .padding(12.dp)
                                 .background(Color(0x99000000))
                                 .padding(horizontal = 8.dp, vertical = 4.dp),
                         )
                     }
                 }
-                }
             },
             controls = {
-                // Over the picture on short screens: a scrim keeps the sliders readable.
+                // Over the picture on short screens and over a tall video picture: a scrim keeps them readable.
                 Box(
-                    if (overlaid) Modifier.background(OVERLAY_SCRIM) else Modifier,
+                    if (underControls) Modifier.background(OVERLAY_SCRIM) else Modifier,
                     propagateMinConstraints = true,
                 ) {
                 if (street) {
@@ -1169,19 +1179,18 @@ fun CameraScreen(
                         vm = vm,
                     )
                 } else {
-                    // A menu instead of a strip of chips, and one thin row per slider: the viewfinder keeps the screen.
-                    Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp)) {
-                        lookRow(88.dp)
-                        CompactSlider(
-                            tr("Exposure"), settings.exposureEv * EXPOSURE_THIRDS, EXPOSURE_SLIDER_RANGE, 0f, rowHeight = 36.dp,
-                            labelWidth = LOOK_LABEL_WIDTH, valueWidth = LOOK_LABEL_WIDTH,
-                            format = { formatExposure(it / EXPOSURE_THIRDS) + " EV" },
-                            onChange = { vm.setExposure(it / EXPOSURE_THIRDS) },
+                    // A clean screen (design page 01): the stock's name under the picture (a tap opens the stock tray
+                    // with Film, B&W and Warmth or the filter), the manual controls' button at its right.
+                    Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp), contentAlignment = Alignment.Center) {
+                        StockName(
+                            name = settings.look.name,
+                            open = stockTrayOpen,
+                            enabled = recordingMs == null,
+                            onClick = { stockTrayOpen = !stockTrayOpen },
+                            modifier = Modifier.padding(horizontal = 52.dp),
                         )
-                        if (settings.monoMode) {
-                            FilterRow(settings.filter, vm::setFilter)
-                        } else {
-                            LookSlider(tr("Warmth"), settings.warmth, -100f..100f, 0f, vm::setWarmth)
+                        Box(Modifier.align(Alignment.CenterEnd)) {
+                            ManualButton(open = manualOpen, held = readoutState.held) { manualOpen = !manualOpen }
                         }
                     }
                 }
@@ -1874,6 +1883,30 @@ private fun StockPillButton(
     }
 }
 
+/** The stock's name under the picture (portrait): a tap opens the stock tray. */
+@Composable
+private fun StockName(name: String, open: Boolean, enabled: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val accent = MaterialTheme.colorScheme.primary
+    Text(
+        name,
+        style = MaterialTheme.typography.titleSmall,
+        color = if (open) accent else Color.White.copy(alpha = if (enabled) 0.9f else 0.5f),
+        textAlign = TextAlign.Center,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = modifier
+            .heightIn(min = 44.dp)
+            .clip(RoundedCornerShape(22.dp))
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .semantics {
+                contentDescription = tr("Film stock, %s", name)
+                stateDescription = if (open) tr("Open") else tr("Closed")
+            }
+            .wrapContentHeight(Alignment.CenterVertically)
+            .padding(horizontal = 16.dp),
+    )
+}
+
 /** Brief translucent readout over the viewfinder when swiping stocks or toggling Film/B&W. */
 @Composable
 private fun StockSwitchHud(look: Look) {
@@ -1924,6 +1957,8 @@ private fun StockTray(
     selected: Look,
     onSelect: (Look) -> Unit,
     onClose: () -> Unit,
+    toggles: (@Composable RowScope.() -> Unit)? = null,
+    sliders: (@Composable ColumnScope.() -> Unit)? = null,
 ) {
     val accent = MaterialTheme.colorScheme.primary
     val sections = remember(looks) { Looks.pickerSections(looks) }
@@ -1955,8 +1990,10 @@ private fun StockTray(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.fillMaxWidth(),
         ) {
+            toggles?.invoke(this)
             Row(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .weight(1f)
                     .horizontalScroll(rememberScrollState()),
@@ -2044,6 +2081,7 @@ private fun StockTray(
                 )
             }
         }
+        sliders?.let { Column(content = it) }
     }
 }
 
