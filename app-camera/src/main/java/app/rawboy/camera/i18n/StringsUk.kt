@@ -231,6 +231,20 @@ internal val UKRAINIAN: Map<String, String> = mapOf(
         "DNG зі стисненням JPEG XL",
     "Much smaller, visually lossless; saving takes longer" to
         "Набагато менший, візуально без втрат; зберігання триває довше",
+    "Power saving" to
+        "Заощадження заряду",
+    "Left alone, the camera dims, then sleeps to save power (sooner when the phone is warm or in Battery Saver). Touch to go on, or turn on Tripod in Settings. On the charger it stays awake unless you turn off Stay awake on the charger." to
+        "Коли камеру не чіпають, екран темніє, а потім вона засинає, щоб берегти заряд (швидше, коли телефон теплий або увімкнено енергозбереження). Торкніться, щоб продовжити, або увімкніть «Штатив» у налаштуваннях. На зарядці камера не засинає, якщо не вимкнути «Не засинати на зарядці».",
+    "Tripod" to
+        "Штатив",
+    "No dimming or sleep, until you leave the camera" to
+        "Без затемнення й сну, до виходу з камери",
+    "Stay awake on the charger" to
+        "Не засинати на зарядці",
+    "The camera doesn't sleep while charging" to
+        "Поки заряджається, камера не засинає",
+    "The phone is warm: saving power" to
+        "Телефон теплий: заощаджую заряд",
     "Compress while charging" to
         "Стискати під час заряджання",
     "Saves battery: DNGs stay full size until the phone charges" to

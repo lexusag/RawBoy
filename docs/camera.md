@@ -531,11 +531,17 @@ the battery: 25 min on screen, 43 min in the background, with raw viewfinder, ZS
   copied a second time (25 MB a frame).
 - **ZSL burst ring at 15 fps** (`CameraController.RING_STRIDE`, every 2nd streamed frame; Street's 3-frame ring keeps
   every frame): half its copies, and its 8 frames span ~0.5 s. The frames in between go to the raw viewfinder.
-- **Idle** (`IdlePolicy`): no touch, key or movement (the tilt changing by 3°) for 10 s empties the ZSL ring and stops
-  filling it; 60 s dims the screen to a quarter; 90 s stops the camera's stream (the viewfinder keeps its last frame)
-  and lets the screen turn off at the system's timeout. A touch, a key or picking the phone up brings it all back. Never
-  while recording, capturing, counting down the self-timer or in a long exposure. A shot right after the ring was
-  idle falls back to a normal burst, as an empty ring always did.
+- **Idle** (`IdlePolicy`, `IdleClock`): no touch, key or movement (the tilt changing by 3°) for 10 s empties the ZSL
+  ring and stops filling it; 60 s dims the screen to a quarter; 90 s stops the camera's stream (the viewfinder keeps its
+  last frame) and lets the screen turn off at the system's timeout. Half those times (5, 30, 45 s) when the phone is
+  getting warm (thermal status LIGHT or above) or in Battery Saver; a stage once reached holds when the phone cools. A
+  touch, a key, picking the phone up or plugging the charger in or out brings it all back. Never while recording,
+  capturing, counting down the self-timer or in a long exposure; the clock starts over after them. A shot right after
+  the ring was idle falls back to a normal burst, as an empty ring always did.
+  - **Tripod** (Settings › Viewfinder, off by default, not saved): no stages at all, until you leave the camera.
+  - **Stay awake on the charger** (Settings › Viewfinder, on by default): plugged in (charging or held at a battery
+    limit) nothing winds down. If the phone gets warm while it sits idle there, a notice says *The phone is warm:
+    saving power* (once per warm spell) and the stages run from that moment.
 - How to measure: `adb shell dumpsys batterystats --reset`, a session, then `adb shell dumpsys batterystats --charged
   app.rawboy.camera` (wake lock `RawBoyCamera:save`, foreground service and camera time). Logcat `RawBoyCamera`:
   `DNG rewrite ... onScreen=... in N ms`, `lossy DNG waits for the charger`, `DNG compress job: N compressed`, `preview
