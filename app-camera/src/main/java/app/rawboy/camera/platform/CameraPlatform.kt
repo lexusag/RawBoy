@@ -104,7 +104,27 @@ data class PreviewProfile(
      * 3A and its frame rate without a preview stream. Neutral false.
      */
     val rawViewfinderAlone: Boolean = false,
+    /**
+     * How video mode's RAW stream is set up (`VideoCaptureEngine.RAW`). Neutral [RawVideoStream.PROBE]: the raw alone,
+     * the preview stream added if 3A stalls without it.
+     */
+    val rawVideoStream: RawVideoStream = RawVideoStream.PROBE,
 )
+
+/**
+ * How a RAW video session is built on a phone ([PreviewProfile.rawVideoStream]): the stream alone, or next to a small
+ * ISP preview stream that keeps the HAL's 3A running.
+ */
+enum class RawVideoStream {
+    /** The raw alone; if `NeutralWatch` sees 3A stall, the session is made again with the preview stream. */
+    PROBE,
+
+    /** The raw alone, always (the phone keeps 3A without a preview stream). */
+    ALONE,
+
+    /** The raw next to a preview stream from the start (the HAL runs no 3A without one). */
+    WITH_PREVIEW,
+}
 
 /** How a preview frame's brightness relates to the still's raw ([PreviewProfile.level]). */
 enum class PreviewLevel(

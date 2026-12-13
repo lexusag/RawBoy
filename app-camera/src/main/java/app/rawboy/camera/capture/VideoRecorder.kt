@@ -828,6 +828,8 @@ data class VideoDebug(
     val fault: Fault? = null,
     /** 4K spike (`video4k=1`, docs/video-4k30.md): video mode streams 3840 x 2160 without RAW and records 4K. */
     val video4k: Boolean = false,
+    /** `engine=raw|isp`: records through that [VideoCaptureEngine] wherever the lens allows it ([VideoCaptureEngines.choose]). */
+    val engine: VideoCaptureEngine? = null,
 ) {
     enum class Kind { CODEC, EGL, SILENT }
 
