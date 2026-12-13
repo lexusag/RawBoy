@@ -1,5 +1,6 @@
 package app.rawboy.video.raw
 
+import app.rawboy.rawvideo.RawVideoFormat
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.min
@@ -87,10 +88,10 @@ object RbrawFormat {
         val label: String get() = "${fps}p"
 
         /** Sensor frame duration that locks the rate (manual exposure, `SENSOR_FRAME_DURATION`). */
-        val frameDurationNs: Long get() = (1_000_000_000.0 / fps).roundToLong()
+        val frameDurationNs: Long get() = RawVideoFormat.frameDurationNs(fps)
 
         /** Longest exposure that still fits in a frame (with readout margin). */
-        val maxExposureNs: Long get() = frameDurationNs - 600_000L
+        val maxExposureNs: Long get() = RawVideoFormat.maxExposureNs(fps)
     }
 
     /**
@@ -111,7 +112,7 @@ object RbrawFormat {
 
         /** Exposure time at [fps], or null for [AUTO]. */
         fun exposureNs(fps: Int): Long? = when {
-            angle != null -> (angle / 360.0 * 1_000_000_000.0 / fps).roundToLong()
+            angle != null -> RawVideoFormat.exposureForAngle(angle, fps)
             else -> fixedNs
         }
 
@@ -123,19 +124,12 @@ object RbrawFormat {
         }
     }
 
-    /**
-     * The camera's AE frame-rate range for [fps], from the lens's ranges as (lower, upper) pairs: exactly [fps],
-     * else one topping out at it, else one containing it. Null when the lens can't run at [fps].
-     */
-    fun pickFpsRange(ranges: List<Pair<Int, Int>>, fps: Int): Pair<Int, Int>? =
-        ranges.firstOrNull { it.first == fps && it.second == fps }
-            ?: ranges.firstOrNull { it.second == fps }
-            ?: ranges.firstOrNull { it.first <= fps && it.second >= fps }
+    /** The camera's AE frame-rate range for [fps] (the engine's [RawVideoFormat.pickFpsRange]). */
+    fun pickFpsRange(ranges: List<Pair<Int, Int>>, fps: Int): Pair<Int, Int>? = RawVideoFormat.pickFpsRange(ranges, fps)
 
-    /** Whether a lens streams raw at [fps]: its minimum raw frame duration fits and AE offers the rate. */
+    /** Whether a lens streams raw at [fps] (the engine's [RawVideoFormat.supportsFps]). */
     fun supportsFps(ranges: List<Pair<Int, Int>>, minFrameDurationNs: Long, fps: Int): Boolean =
-        pickFpsRange(ranges, fps) != null &&
-            (minFrameDurationNs <= 0L || minFrameDurationNs <= (1_000_000_000.0 / fps).roundToLong() + 1_000L)
+        RawVideoFormat.supportsFps(ranges, minFrameDurationNs, fps)
 
     /**
      * Sensor crop rectangle in sensor pixels. Always guarantees:
@@ -182,13 +176,9 @@ object RbrawFormat {
             }
         }
 
-        // Round width down to multiple of 4, height down to even.
-        val w = (targetW and 3.inv()).coerceAtLeast(4)
-        val h = (targetH and 1.inv()).coerceAtLeast(2)
-        // Centre and snap origin to even coordinates so RGGB/GRBG/GBRG/BGGR phase never shifts.
-        val x = (((sensorW - w) / 2) and 1.inv()).coerceIn(0, (sensorW - w) and 1.inv())
-        val y = (((sensorH - h) / 2) and 1.inv()).coerceIn(0, (sensorH - h) and 1.inv())
-        return CropRect(x, y, w, h)
+        // Bayer-phase snapping and centring are the engine's, shared with RawBoy Camera's RAW video.
+        val c = RawVideoFormat.snapCrop(sensorW, sensorH, targetW, targetH)
+        return CropRect(c.x, c.y, c.width, c.height)
     }
 
     /** Picks a safe ring capacity (slots) that stays within [budgetBytes]: up to 64 slots (~2.7 s) for compressed RAW on 12-16 GB phones. */
