@@ -148,6 +148,21 @@ class DeviceReportTest {
     }
 
     @Test
+    fun rawVideoSectionOnlyWhenRead() {
+        assertFalse("== RAW video ==" in DeviceReport.render(data))
+        val none = DeviceReport.render(data.copy(videoStabilization = "Enhanced"))
+        for (expected in listOf("== RAW video ==", "stabilization: Enhanced", "no lens fell back to the ISP")) {
+            assertTrue(expected, expected in none)
+        }
+        val fell = DeviceReport.render(
+            data.copy(videoStabilization = "Optical", rawVideoFallbacks = listOf("back W: no RAW frames"), rawVideoFallbacksForThisBuild = true),
+        )
+        for (expected in listOf("fallbacks for this build: yes", "fell back: back W: no RAW frames")) {
+            assertTrue(expected, expected in fell)
+        }
+    }
+
+    @Test
     fun numbersReadTheSameInEveryLocale() {
         val before = Locale.getDefault()
         try {

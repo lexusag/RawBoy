@@ -20,7 +20,7 @@ class CameraSettingsTest {
         val pro = CameraSettings(
             exposureEv = 1f, warmth = -20f, keepDng = true, burstMode = BurstMode.ON, selfTimer = 5, longExposure = 10,
             experimental = true, randomLightLeak = true, photoFrame = PhotoFrame.DATE_STAMP, trackFocus = true,
-            flatVideo = true, videoMotionData = true, zslBurst = true, burstHighlightBracket = true, saveDepth = true, depthPortrait = true,
+            flatVideo = true, videoStabilizationMode = VideoStabilizationMode.ENHANCED, zslBurst = true, burstHighlightBracket = true, saveDepth = true, depthPortrait = true,
             showHistogram = true, showGrid = true, showLevel = true,
             showZoomControl = true, smallExport = false, jpegQuality = 90, lens = "T", film = false,
         )
@@ -62,7 +62,7 @@ class CameraSettingsTest {
             flash = app.rawboy.camera.capture.FlashMode.FOCUS_FLASH, maxRes = true,
             selfTimer = 5, longExposure = 10, experimental = true, randomLightLeak = true,
             hdrGainMap = true, scanQr = true, trackFocus = true, flatVideo = true,
-            videoMotionData = true, rawViewfinder = true, zslBurst = true, burstHighlightBracket = true, saveDepth = true,
+            videoStabilizationMode = VideoStabilizationMode.ENHANCED, rawViewfinder = true, zslBurst = true, burstHighlightBracket = true, saveDepth = true,
             depthPortrait = true, showHistogram = true, showGrid = true, showLevel = true,
             showZoomControl = true, lens = "UW", film = false,
         )
@@ -76,6 +76,9 @@ class CameraSettingsTest {
         assertEquals(app.rawboy.camera.capture.FlashMode.OFF, s.flash)
         assertFalse(s.maxRes || s.hdrGainMap || s.scanQr || s.randomLightLeak || s.rawViewfinder || s.zslBurst || s.burstHighlightBracket)
         assertFalse(s.trackFocus || s.flatVideo || s.videoMotionData || s.saveDepth || s.depthPortrait)
+        // Enhanced stabilization (motion data) is off in Street mode: the lens's own stabilization instead.
+        assertEquals(VideoStabilizationMode.OPTICAL, s.videoStabilizationMode)
+        assertTrue(pro.videoMotionData)
         assertFalse(s.showHistogram || s.showZoomControl)
         assertEquals(0, s.activeSelfTimer)
         // Easy-mode look handling: Colour = default film stock; B&W = Film + B&W default mono stock.
@@ -484,6 +487,9 @@ class CameraSettingsTest {
         assertEquals(VideoFps.FPS_30, d.videoFps)
         assertTrue(d.videoTenBit)
         assertFalse(d.videoHorizonLock)
+        assertFalse(d.videoMotionData)
+        assertEquals(StabilizedFiles.BOTH, d.videoSavedFiles)
+        assertTrue(d.copy(videoStabilizationMode = VideoStabilizationMode.ENHANCED).videoMotionData)
         // 1080p bitrates match iOS #559 parity.
         assertEquals(12_000_000, VideoQuality.LOW.bitrate(flat = false))
         assertEquals(22_000_000, VideoQuality.OPTIMAL.bitrate(flat = false))
@@ -496,6 +502,7 @@ class CameraSettingsTest {
             videoFps = VideoFps.FPS_24,
             videoTenBit = false,
             videoHorizonLock = true,
+            videoSavedFiles = StabilizedFiles.STABILIZED_ONLY,
         )
         assertEquals(d, changed.resetToDefaults())
     }

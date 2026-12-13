@@ -378,6 +378,24 @@ internal val UKRAINIAN: Map<String, String> = mapOf(
         "Оптична",
     "Standard" to
         "Стандартна",
+    "Enhanced" to
+        "Посилена",
+    "Enhanced: steadied after recording from the gyroscope, 16:9 from the whole 4:3 frame" to
+        "Посилена: вирівнюється після запису за гіроскопом, 16:9 з усього кадру 4:3",
+    "Saved files" to
+        "Збережені файли",
+    "Stabilized only: the original goes once the steadied video is saved" to
+        "Лише стабілізоване: оригінал видаляється, щойно стабілізоване відео збережено",
+    "Stabilized only" to
+        "Лише стабілізоване",
+    "Original + stabilized" to
+        "Оригінал + стабілізоване",
+    "Resolution" to
+        "Роздільність",
+    "Enhanced stabilization records 1080p" to
+        "Посилена стабілізація записує 1080p",
+    "4K: 3840 × 2160, about 2.5× the storage" to
+        "4K: 3840 × 2160, приблизно в 2,5 раза більше місця",
     "Viewfinder" to
         "Видошукач",
     "Zoom buttons" to
@@ -426,17 +444,10 @@ internal val UKRAINIAN: Map<String, String> = mapOf(
         "Світліше (сліди)",
     "Average (water)" to
         "Усереднення (вода)",
-    "4K video" to "Відео 4K",
-    "3840 × 2160; no RAW meanwhile; with motion data videos stay 1080p" to
-        "3840 × 2160; RAW тим часом недоступний; з даними руху відео лишається 1080p",
     "Highlight bracket in burst merge" to
         "Брекетинг світлих ділянок у серії",
     "2 frames at −2 EV for +2 EV linear highlight headroom in 16-bit DNG; keeps normal look" to
         "2 кадри на −2 EV для +2 EV лінійного запасу у світлих ділянках 16-бітного DNG; природний вигляд",
-    "Save motion data with videos" to
-        "Зберігати дані руху з відео",
-    "Whole 4:3 frame + a gyro file, to stabilize later" to
-        "Увесь кадр 4:3 + файл гіроскопа, щоб стабілізувати пізніше",
     "Show memory-hungry features" to
         "Показувати ресурсомісткі функції",
     "This phone has %s MB of RAM, so merge, 4K, motion data and depth are hidden. Applies after a restart; showing them can close the camera" to
@@ -451,10 +462,6 @@ internal val UKRAINIAN: Map<String, String> = mapOf(
         "Видошукач із RAW",
     "Shows the sensor's raw data developed like the photo" to
         "Показує сирі дані сенсора, оброблені так само, як фото",
-    "Stabilize after recording" to
-        "Стабілізувати після запису",
-    "Saves a steadied 16:9 copy (uses the 4:3 vertical margin) beside each video" to
-        "Зберігає поруч стабілізовану копію 16:9 (використовує вертикальний запас 4:3)",
     "Horizon lock" to
         "Фіксація горизонту",
     "Levels sideways camera tilt using the accelerometer during stabilization" to
@@ -641,10 +648,10 @@ internal val UKRAINIAN: Map<String, String> = mapOf(
         "Що отримає наступне фото: витримку, ISO і баланс білого (і Експозицію, коли вона не 0). Значення, задані вручну чи зафіксовані, жовті, з ✕, що повертає все в авто; дотик до значень відкриває ручне керування.",
     "Manual controls (beside the look)" to
         "Ручне керування (біля стилю)",
-    "ISO, shutter speed, white balance in kelvin and Exposure, over the bottom of the picture. Tap a name to pick it and drag its dial (the pointer stays put, the ticks move), or tap a usual value under it; tap the picked name again or AUTO to go back to auto. Setting ISO or the shutter holds both, and the viewfinder shows the photo's brightness. The lock beside WB holds the white balance as it is; the lock beside EV is AE LOCK. Set values stay when you change lens, switch to the selfie camera or to video (where only WB and EV apply); a lens that can't take them uses the nearest it can. With the flash on, ISO and the shutter go back to the camera's own. A tap on the picture closes them and focuses there; so does a second tap on the info readout (without focusing)." to
-        "ISO, витримка, баланс білого в кельвінах і Експозиція, над нижньою частиною картинки. Торкніться назви, щоб вибрати її, і тягніть шкалу (покажчик стоїть, поділки рухаються) або торкніться звичного значення під нею; ще один дотик до вибраної назви чи АВТО повертає в авто. Задані ISO чи витримка утримують обидва значення, і видошукач показує яскравість фото. Замок біля ББ утримує баланс білого як є; замок біля EV — це AE ФІКС. Задані значення лишаються, коли ви змінюєте об’єктив, перемикаєтеся на селфі чи відео (там діють лише ББ і EV); об’єктив, що їх не може, бере найближчі. З увімкненим спалахом ISO і витримка повертаються до камериних. Дотик до картинки закриває його і наводить там фокус; повторний дотик до рядка параметрів теж закриває (без фокуса).",
-    "The PHOTO and VIDEO pill above the shutter, or swipe sideways on the shutter area (left for video). Switches to video: the shutter becomes a red record button and the picture is recorded with the look on it, 1080p (or 4K in Experimental) at 24 or 30 fps with stereo sound, into Movies/RawBoy Camera. Where supported, 10-bit HLG10 capture and 10-bit HEVC preserve wider dynamic range and cleaner gradients, and Exposure drives the camera's hardware AE directly without auto-exposure pumping. Lens and camera can't change while recording; leaving the app stops it. The manual controls set the white balance and Exposure, and lock the exposure (AE LOCK); a tap on the picture locks focus. Settings › Video quality picks Low, Optimal or High. Settings › Flat video for grading records Apple Log without the look, to grade later. Settings › Video stabilization chooses Standard (hardware optical + electronic), Optical (lens only, no crop) or Off; the round button at the top right of the picture turns it off and back on (not while recording). On long takes the screen dims and preview throttles if the phone warms up, and stops cleanly before overheating or filling storage. The first recordings on a phone may start a moment later while the camera finds a way to record on it; on some phones the viewfinder then restarts once and asks to press record again." to
-        "Перемикач ФОТО і ВІДЕО над затвором або проведіть убік по області затвора (ліворуч — відео). Перемикає на відео: затвор стає червоною кнопкою запису, а картинка записується зі стилем, 1080p (або 4K в Експериментальному) з частотою 24 або 30 к/с зі стереозвуком, у Movies/RawBoy Camera. Де підтримується, захоплення 10-біт HLG10 і 10-біт HEVC зберігають ширший динамічний діапазон і плавніші градієнти, а Експозиція керує апаратною AE камери напряму без стрибків автоекспозиції. Під час запису не можна змінити об’єктив і камеру; вихід із застосунку зупиняє запис. Ручне керування задає баланс білого й Експозицію та фіксує експозицію (AE ФІКС.); дотик до картинки фіксує фокус. Налаштування › Якість відео: низька, оптимальна або висока. Налаштування › Пласке відео для кольорокорекції записує Apple Log без стилю, щоб обробити пізніше. Налаштування › Стабілізація відео обирає Стандартну (апаратна оптична + електронна), Оптичну (лише об’єктив, без обрізання) або Вимк.; кругла кнопка вгорі праворуч на картинці вимикає й знову вмикає її (не під час запису). Під час довгих записів екран приглушується, а прев’ю зменшує частоту при нагріві, і запис акуратно зупиняється перед перегрівом чи заповненням пам’яті. Перші записи на телефоні можуть починатися із затримкою, поки камера шукає спосіб запису; на деяких телефонах видошукач один раз перезапускається і просить знову натиснути запис.",
+    "ISO, shutter speed, white balance in kelvin and Exposure, over the bottom of the picture. Tap a name to pick it and drag its dial (the pointer stays put, the ticks move), or tap a usual value under it; tap the picked name again or AUTO to go back to auto. Setting ISO or the shutter holds both, and the viewfinder shows the photo's brightness. The lock beside WB holds the white balance as it is; the lock beside EV is AE LOCK. Set values stay when you change lens, switch to the selfie camera or to video (RAW video takes ISO and the shutter too, never longer than a frame, with the usual values as shutter angles: 180° is 1/48 s at 24 fps; video from the ISP takes only WB and EV); a lens that can't take them uses the nearest it can. With the flash on, ISO and the shutter go back to the camera's own. A tap on the picture closes them and focuses there; so does a second tap on the info readout (without focusing)." to
+        "ISO, витримка, баланс білого в кельвінах і Експозиція, над нижньою частиною картинки. Торкніться назви, щоб вибрати її, і тягніть шкалу (покажчик стоїть, поділки рухаються) або торкніться звичного значення під нею; ще один дотик до вибраної назви чи АВТО повертає в авто. Задані ISO чи витримка утримують обидва значення, і видошукач показує яскравість фото. Замок біля ББ утримує баланс білого як є; замок біля EV — це AE ФІКС. Задані значення лишаються, коли ви змінюєте об’єктив, перемикаєтеся на селфі чи відео (RAW-відео бере й ISO та витримку, не довшу за кадр, зі звичними значеннями як кутами затвора: 180° — це 1/48 с при 24 к/с; відео з ISP бере лише ББ і EV); об’єктив, що їх не може, бере найближчі. З увімкненим спалахом ISO і витримка повертаються до камериних. Дотик до картинки закриває його і наводить там фокус; повторний дотик до рядка параметрів теж закриває (без фокуса).",
+    "The PHOTO and VIDEO pill above the shutter, or swipe sideways on the shutter area (left for video). Switches to video: the shutter becomes a red record button and the picture is recorded with the look on it, 1080p or 4K (Settings › Resolution) at 24 or 30 fps with stereo sound, into Movies/RawBoy Camera. On lenses that stream RAW, the video is developed from the sensor's raw frames like the photos; others record the camera's own picture. Where supported, 10-bit HLG10 capture and 10-bit HEVC preserve wider dynamic range and cleaner gradients, and Exposure drives the camera's hardware AE directly without auto-exposure pumping. Lens and camera can't change while recording; leaving the app stops it. The manual controls set the white balance and Exposure, and lock the exposure (AE LOCK); a tap on the picture locks focus. Settings › Video quality picks Low, Optimal or High. Settings › Flat video for grading records Apple Log without the look, to grade later. Settings › Video stabilization chooses Optical (lens only, no crop), Standard (optical + electronic, on lenses recording the camera's own picture), Enhanced (records the whole 4:3 frame with the gyroscope and steadies a 16:9 video afterwards; a thin frame shows what it keeps; Saved files picks the steadied video alone or both, and Horizon lock levels sideways tilt) or Off; the round button at the top right of the picture turns it off and back on (not while recording). On long takes the screen dims and preview throttles if the phone warms up, and stops cleanly before overheating or filling storage. The first recordings on a phone may start a moment later while the camera finds a way to record on it; on some phones the viewfinder then restarts once and asks to press record again." to
+        "Перемикач ФОТО і ВІДЕО над затвором або проведіть убік по області затвора (ліворуч — відео). Перемикає на відео: затвор стає червоною кнопкою запису, а картинка записується зі стилем, 1080p або 4K (Налаштування › Роздільність) з частотою 24 або 30 к/с зі стереозвуком, у Movies/RawBoy Camera. На об’єктивах, що передають RAW, відео проявляється з сирих кадрів сенсора, як фото; інші записують власну картинку камери. Де підтримується, захоплення 10-біт HLG10 і 10-біт HEVC зберігають ширший динамічний діапазон і плавніші градієнти, а Експозиція керує апаратною AE камери напряму без стрибків автоекспозиції. Під час запису не можна змінити об’єктив і камеру; вихід із застосунку зупиняє запис. Ручне керування задає баланс білого й Експозицію та фіксує експозицію (AE ФІКС.); дотик до картинки фіксує фокус. Налаштування › Якість відео: низька, оптимальна або висока. Налаштування › Пласке відео для кольорокорекції записує Apple Log без стилю, щоб обробити пізніше. Налаштування › Стабілізація відео обирає Оптичну (лише об’єктив, без обрізання), Стандартну (оптична + електронна, на об’єктивах, що записують власну картинку камери), Посилену (записує весь кадр 4:3 з гіроскопом і потім вирівнює відео 16:9; тонка рамка показує, що лишиться; Збережені файли — лише стабілізоване або обидва, а Фіксація горизонту вирівнює бічний нахил) або Вимк.; кругла кнопка вгорі праворуч на картинці вимикає й знову вмикає її (не під час запису). Під час довгих записів екран приглушується, а прев’ю зменшує частоту при нагріві, і запис акуратно зупиняється перед перегрівом чи заповненням пам’яті. Перші записи на телефоні можуть починатися із затримкою, поки камера шукає спосіб запису; на деяких телефонах видошукач один раз перезапускається і просить знову натиснути запис.",
     "RAW" to
         "RAW",
     "Save raw DNG only by default (lit), with a processed JPEG preview embedded inside the DNG (3000 px at quality 85 by default; 12 MP or Pure RAW in Settings). Enable Settings › Also save JPEG to save a standalone JPEG alongside the DNG. Struck through: JPEG only." to
@@ -721,8 +728,9 @@ internal val UKRAINIAN: Map<String, String> = mapOf(
     "Stabilized copy saved to Movies/%s" to "Стабілізовану копію збережено в Movies/%s",
     "Video saved to Movies/%s; stabilizing a copy…" to
         "Відео збережено в Movies/%s; стабілізація копії…",
-    "Video saved to Movies/%s (motion data saved too)" to
-        "Відео збережено в Movies/%s (дані руху теж)",
+    "Video saved to Movies/%s; stabilizing it…" to
+        "Відео збережено в Movies/%s; стабілізація…",
+    "Stabilized video saved to Movies/%s" to "Стабілізоване відео збережено в Movies/%s",
     "Video saved to Movies/%s" to
         "Відео збережено в Movies/%s",
     "Geotagging turned off: no location access" to

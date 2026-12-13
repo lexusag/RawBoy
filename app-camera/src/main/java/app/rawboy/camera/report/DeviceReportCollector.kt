@@ -14,6 +14,7 @@ import android.opengl.GLES30
 import android.os.Build
 import app.rawboy.camera.CameraSettingsStore
 import app.rawboy.camera.capture.CameraController
+import app.rawboy.camera.capture.PrefsRawVideoFallbackStore
 import app.rawboy.camera.capture.PrefsVideoProbeStore
 import app.rawboy.camera.capture.RecordingVitals
 import app.rawboy.camera.capture.Video4kFacts
@@ -62,7 +63,9 @@ object DeviceReportCollector {
         val calibration = part("calibration", emptyList()) { CameraSettingsStore.calibration(context) }
         val video = part("video probe", null) { PrefsVideoProbeStore(context).read() }
         val video4k = part("4K video", emptyList()) { Video4kFacts.lines(context) }
-        val video4kOn = part("settings", null) { CameraSettingsStore.load(context, "").video4k }
+        val stored = part("settings", null) { CameraSettingsStore.load(context, "") }
+        val video4kOn = stored?.video4k
+        val fallbacks = part("RAW video", null) { PrefsRawVideoFallbackStore(context).read() }
         val vitals = part("recording vitals", emptyList()) { RecordingVitals.history(context) }
         val info = context.packageManager.getPackageInfo(context.packageName, 0)
         val code = info.longVersionCode
@@ -83,6 +86,9 @@ object DeviceReportCollector {
             videoForThisBuild = video?.buildKey == VideoProbe.buildKey(context),
             video4k = video4k,
             video4kOn = video4kOn,
+            videoStabilization = stored?.videoStabilizationMode?.label,
+            rawVideoFallbacks = fallbacks?.describe().orEmpty(),
+            rawVideoFallbacksForThisBuild = fallbacks?.buildKey == VideoProbe.buildKey(context),
             vitals = vitals,
             failures = failures,
         )

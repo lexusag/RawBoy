@@ -719,11 +719,14 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     /** True when [ThermalLadder] asks the activity to dim OLED brightness to protect a long recording. */
     val dimScreen = _dimScreen.asStateFlow()
 
+    /** The video's frame rate on the active lens now (24 or 30): the manual panel's shutter angles count from it. */
+    fun videoFrameRate(): Int = activeVideoFps()
+
     /** Effective video frame rate for the active lens (24 only when selected and offered, else 30). */
     private fun activeVideoFps(): Int =
         if (current.videoFps == VideoFps.FPS_24 && info?.supports24fps == true) 24 else 30
 
-    /** Experimental: 4K video (docs/video-4k30.md). Not in the middle of a recording; video mode restarts the camera. */
+    /** Settings › Video › Resolution: 4K (docs/video-4k30.md). Not in the middle of a recording; video mode restarts the camera. */
     fun setVideo4k(on: Boolean) {
         if (_recordingMs.value != null) return
         change { it.copy(video4k = on) }
@@ -735,6 +738,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         if (_recordingMs.value != null) return
         change { it.copy(videoFps = fps) }
         controller.setVideoFps(activeVideoFps())
+        // RAW video: a new frame rate on the running session left the Pixel's AE converged 3 EV under (a fresh session
+        // meters right), so the session starts again.
+        if (_videoMode.value && controller.rawVideoSession && activeCaptures == 0) restartCamera()
     }
 
     /** Prefer 10-bit HLG10 capture + 10-bit HEVC Main10 encoding where supported. Not in the middle of a recording. */
@@ -747,7 +753,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     /** Updates [video4kAvailable] and [videoTenBitAvailable] from discovered lenses (encoder checks run once off-main). */
     private fun updateVideoCapabilities(vararg extra: CameraController.Info) {
         val lenses = (lensesBySide?.values?.flatten().orEmpty() + _lenses.value + extra)
-        if (!_video4kAvailable.value && lenses.any { it.uhdPreviewSize != null }) {
+        // 4K from the ISP's 4K stream, or from RAW video on a sensor at least 3840 wide.
+        if (!_video4kAvailable.value && lenses.any { it.uhdPreviewSize != null || (it.raw && !it.hiRes && it.rawSize.width >= 3840) }) {
             viewModelScope.launch(Dispatchers.Default) {
                 if (Video4kFacts.hardwareEncoderTakes4k()) _video4kAvailable.value = true
             }
@@ -893,12 +900,26 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private val _readout = MutableStateFlow(Readout())
     val readout = _readout.asStateFlow()
 
-    /** Photo mode on a lens with RAW, no flash, not Street or Easy: where ISO and shutter by hand apply. */
+    /**
+     * Photo mode on a lens with RAW, no flash, not Street or Easy, or RAW video: where ISO and shutter by hand apply.
+     * Video from the ISP has none.
+     */
     private fun manualAllowed(): Boolean {
         val inf = info ?: return false
         val s = _settings.value
+        if (_videoMode.value) return controller.rawVideoSession && !isStreetActive && !s.easy
         val flashOn = s.flash != FlashMode.OFF && (inf.hasFlash || _screenFlashCamera.value)
-        return !_videoMode.value && !isStreetActive && !s.easy && inf.raw && !flashOn
+        return !isStreetActive && !s.easy && inf.raw && !flashOn
+    }
+
+    /**
+     * The shutter speeds ISO and shutter by hand may take on [inf]: in RAW video never longer than a frame
+     * ([RawVideoFormat.maxExposureNs]), so every frame of the video is exposed.
+     */
+    private fun manualExposureRange(inf: CameraController.Info): LongRange? {
+        val r = inf.exposureRangeNs ?: return null
+        if (!(_videoMode.value && controller.rawVideoSession)) return r.lower..r.upper
+        return r.lower..minOf(r.upper, RawVideoFormat.maxExposureNs(activeVideoFps())).coerceAtLeast(r.lower)
     }
 
     /** The held ISO and shutter where they apply now, else null (auto, or held for later). */
@@ -920,13 +941,19 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         if (!manualAllowed()) return null
         val inf = info ?: return null
         val isoR = inf.isoRange ?: return null
-        val expR = inf.exposureRangeNs ?: return null
+        val expR = manualExposureRange(inf) ?: return null
         val frame = controller.frames.value
         val metered = controller.meteredGain(frame) ?: return null
         val ev = current.exposureEv
-        val shown = controller.stillExposure(ev, frame) ?: return null
+        val shown = if (_videoMode.value) {
+            // RAW video: the frame's own time, its digital boost moved into the ISO (the develop makes up the rest).
+            val f = frame?.takeIf { it.exposureNs > 0L && it.iso > 0f } ?: return null
+            ExposureProgram.Exposure(f.exposureNs, (f.iso * f.postRawBoost).toInt())
+        } else {
+            controller.stillExposure(ev, frame) ?: return null
+        }
         val autoEv = live?.auto?.exposure ?: return null
-        return ManualExposure.takeOver(shown, metered, autoEv, ev, isoR.lower..isoR.upper, expR.lower..expR.upper)
+        return ManualExposure.takeOver(shown, metered, autoEv, ev, isoR.lower..isoR.upper, expR)
     }
 
     private fun applyManual(m: ManualExposure) {
@@ -1005,9 +1032,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private fun carryManualTo(inf: CameraController.Info) {
         val m = _manualExposure.value
         val isoR = inf.isoRange
-        val expR = inf.exposureRangeNs
+        val expR = manualExposureRange(inf)
         if (m != null && isoR != null && expR != null) {
-            m.moved(isoR.lower..isoR.upper, expR.lower..expR.upper)?.let { moved ->
+            m.moved(isoR.lower..isoR.upper, expR)?.let { moved ->
                 _manualExposure.value = moved
                 if (moved.isClamped && moved != m && inf.raw && !_videoMode.value) {
                     _message.value = tr("This camera can't do that: ISO %s, %s instead", moved.iso, InfoReadout.shutterText(moved.exposureNs))
@@ -1037,7 +1064,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             iso = exposure?.iso,
             kelvin = _manualWhite.value?.kelvin ?: l.auto.temperature,
             isoRange = inf?.isoRange?.let { it.lower..it.upper },
-            exposureRangeNs = inf?.exposureRangeNs?.let { it.lower..it.upper },
+            exposureRangeNs = inf?.let(::manualExposureRange),
         )
     }
 
@@ -1080,18 +1107,13 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         if (on) motionSensors?.start() else if (motion == null && rawTake?.motion == null) motionSensors?.takeIf { it.running }?.stop()
     }
 
-    /** Experimental: record the whole 4:3 frame plus a `.motion` file. Not in the middle of a recording. */
-    fun setVideoMotionData(on: Boolean) {
-        if (_recordingMs.value != null) return
-        change { it.copy(videoMotionData = on) }
-        applyStabilization()
-        syncVideoSession() // motion data switches between 16:9 and 4:3 1080p stream
-    }
+    /** Enhanced stabilization's Saved files: the steadied video alone, or the original beside it. */
+    fun setVideoSavedFiles(files: StabilizedFiles) = change { it.copy(videoSavedFiles = files) }
 
-    /** Experimental: a stabilized copy after each recording with motion data ([VideoStabilizer]). */
-    fun setVideoStabilizeAfter(on: Boolean) = change { it.copy(videoStabilizeAfter = on) }
+    /** Whether the video stays beside its stabilized copy (Saved files). */
+    private fun keepOriginal(): Boolean = current.videoSavedFiles == StabilizedFiles.BOTH
 
-    /** Experimental: level horizon roll with accelerometer during post-recording stabilization. */
+    /** Level horizon roll with accelerometer during post-recording stabilization (Enhanced). */
     fun setVideoHorizonLock(on: Boolean) = change { it.copy(videoHorizonLock = on) }
 
     /** Rebuilds the camera session when the lens's hardware/dual-pixel depth stream turns on, off or changes. */
@@ -1176,8 +1198,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun setVideoStabilization(mode: VideoStabilizationMode) {
+        if (_recordingMs.value != null) return
         if (mode != VideoStabilizationMode.OFF) lastStabilization = mode
         change { it.copy(videoStabilizationMode = mode) }
+        // Enhanced records the whole 4:3 frame: the session restarts with the new stream when the settings change.
         // Changing it restarts the preview (a visible blink and a new crop): not in the middle of a recording.
         if (_recordingMs.value == null) applyStabilization()
     }
@@ -1469,15 +1493,15 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             applyStabilization() // a switch flipped during the recording takes effect now
             _message.value = when {
                 uri != null && failure != null -> tr("%s. Video saved to Movies/%s", failure, Edition.FOLDER)
-                uri != null && m != null && current.videoStabilizeAfter -> tr("Video saved to Movies/%s; stabilizing a copy…", Edition.FOLDER)
-                uri != null && m != null -> tr("Video saved to Movies/%s (motion data saved too)", Edition.FOLDER)
+                uri != null && m != null && current.videoSavedFiles == StabilizedFiles.STABILIZED_ONLY -> tr("Video saved to Movies/%s; stabilizing it…", Edition.FOLDER)
+                uri != null && m != null -> tr("Video saved to Movies/%s; stabilizing a copy…", Edition.FOLDER)
                 uri != null -> tr("Video saved to Movies/%s", Edition.FOLDER)
                 failure != null -> failure
                 else -> tr("Nothing was recorded")
             }
             // Last, so a quick "can't be stabilized" can't be overwritten by the saved-video message above.
-            if (uri != null && m != null && current.videoStabilizeAfter) {
-                VideoStabilizer.enqueue(app, uri, r.name, m.file, platform.lenses.motionGain) { _message.value = it }
+            if (uri != null && m != null) {
+                VideoStabilizer.enqueue(app, uri, r.name, m.file, platform.lenses.motionGain, keepOriginal()) { _message.value = it }
             }
         }
     }
@@ -1633,14 +1657,14 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             applyStabilization()
             _message.value = when {
                 uri != null && failure != null -> tr("%s. Video saved to Movies/%s", failure, Edition.FOLDER)
-                uri != null && m != null && current.videoStabilizeAfter -> tr("Video saved to Movies/%s; stabilizing a copy…", Edition.FOLDER)
-                uri != null && m != null -> tr("Video saved to Movies/%s (motion data saved too)", Edition.FOLDER)
+                uri != null && m != null && current.videoSavedFiles == StabilizedFiles.STABILIZED_ONLY -> tr("Video saved to Movies/%s; stabilizing it…", Edition.FOLDER)
+                uri != null && m != null -> tr("Video saved to Movies/%s; stabilizing a copy…", Edition.FOLDER)
                 uri != null -> tr("Video saved to Movies/%s", Edition.FOLDER)
                 failure != null -> failure
                 else -> tr("Nothing was recorded")
             }
-            if (uri != null && m != null && current.videoStabilizeAfter) {
-                VideoStabilizer.enqueue(app, uri, take.name, m.file, platform.lenses.motionGain) { _message.value = it }
+            if (uri != null && m != null) {
+                VideoStabilizer.enqueue(app, uri, take.name, m.file, platform.lenses.motionGain, keepOriginal()) { _message.value = it }
             }
         }
     }
@@ -1648,7 +1672,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     /** Gallery's "Stabilize": renders a stabilized copy again from the video and its `.motion` file (after a failure, or on demand). */
     fun stabilizeAgain(displayName: String, video: Uri, motion: java.io.File) {
         _message.value = tr("Stabilizing a copy…")
-        VideoStabilizer.enqueue(app, video, displayName.substringBeforeLast('.'), motion, platform.lenses.motionGain) { _message.value = it }
+        // Asked for by hand: the video always stays.
+        VideoStabilizer.enqueue(app, video, displayName.substringBeforeLast('.'), motion, platform.lenses.motionGain, keepOriginal = true) {
+            _message.value = it
+        }
     }
 
     private val _shutterEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
@@ -3121,9 +3148,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    /** Extra AE raise for 8-bit Flat video (10-bit HLG10 already has scene-linear highlight/shadow headroom). */
+    /**
+     * Extra AE raise for 8-bit Flat video from the ISP (10-bit HLG10 already has scene-linear highlight/shadow
+     * headroom; RAW video encodes Apple Log from the raw itself, named and graded at 0 EV).
+     */
     private fun flatVideoRaiseEv(s: CameraSettings): Float =
-        if (_videoMode.value && s.flatVideo && !controller.hlg10Session) VideoRecorder.FLAT_RAISE_EV else 0f
+        if (_videoMode.value && s.flatVideo && !controller.hlg10Session && !controller.rawVideoSession) VideoRecorder.FLAT_RAISE_EV else 0f
 
     /**
      * AE compensation the preview runs with.
@@ -3449,9 +3479,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             if (recording) it.copy(
                 maxRes = prev.maxRes, front = prev.front, lens = prev.lens,
                 flatVideo = prev.flatVideo, videoQuality = prev.videoQuality,
-                videoMotionData = prev.videoMotionData, video4k = prev.video4k,
+                videoStabilizationMode = prev.videoStabilizationMode, video4k = prev.video4k,
                 videoFps = prev.videoFps, videoTenBit = prev.videoTenBit,
-                videoHorizonLock = prev.videoHorizonLock,
+                videoHorizonLock = prev.videoHorizonLock, videoSavedFiles = prev.videoSavedFiles,
             ) else it
         }
         change { next }

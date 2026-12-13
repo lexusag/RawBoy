@@ -135,7 +135,7 @@ class RawVideoTake private constructor(
             val take = RawVideoTake(recorder, displayName.substringBeforeLast('.'), outW, outH, r.fps, bitrate, realtime, r.flat)
             recorder.onRecordingLive = { take.liveAtMs = SystemClock.uptimeMillis() }
             if (r.motionData && sensors != null && realtime) {
-                take.motion = startMotion(context, take, r, crop, rotation, sensors)
+                take.motion = startMotion(context, take, r, crop, outW, outH, sensors)
                 take.motion?.let { m -> recorder.onPresented = m::onEncoded }
             }
             if (!recorder.start()) {
@@ -153,7 +153,8 @@ class RawVideoTake private constructor(
             take: RawVideoTake,
             r: Request,
             crop: RawVideoFormat.CropRect,
-            rotation: Int,
+            fileWidth: Int,
+            fileHeight: Int,
             sensors: MotionSensors,
         ): MotionRecording? {
             val inf = r.info
@@ -161,7 +162,6 @@ class RawVideoTake private constructor(
             val active = inf.characteristics.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
             // Intrinsics and OIS shifts are in active-array pixels; the raw buffer may be a scaled mode of it.
             val scale = if (active != null && active.width() > 0) inf.rawSize.width.toFloat() / active.width() else 1f
-            val swap = rotation % 180 != 0
             return MotionRecording.start(
                 context, sensors, File(dir, "${take.name}.motion"), take.name,
                 MotionLens(
@@ -169,8 +169,10 @@ class RawVideoTake private constructor(
                     Size(crop.width, crop.height), 1f, 1f, inf.characteristics,
                 ),
                 turns = ((r.deviceDegrees / 90) % 4 + 4) % 4,
-                width = if (swap) crop.height else crop.width,
-                height = if (swap) crop.width else crop.height,
+                // The file's own size (as turned): the stabilized copy is made at it, and the intrinsics (in the crop's
+                // pixels, its active array) are scaled to it.
+                width = fileWidth,
+                height = fileHeight,
                 flat = r.flat,
                 fps = r.fps,
                 bitrate = take.bitrate,

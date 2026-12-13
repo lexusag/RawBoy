@@ -36,8 +36,14 @@ data class DeviceReportData(
     val videoForThisBuild: Boolean = false,
     /** 4K video's capability facts (`Video4kFacts.lines`); empty = not read (the section is left out). */
     val video4k: List<String> = emptyList(),
-    /** Whether Settings › Experimental › 4K video is on (null = not read). */
+    /** Whether Settings › Video › Resolution is 4K (null = not read). */
     val video4kOn: Boolean? = null,
+    /** Settings › Video stabilization's choice (null = not read; the RAW video section is left out). */
+    val videoStabilization: String? = null,
+    /** Lenses RAW video fell back to the ISP on, one `lens: reason` line each ([app.rawboy.camera.capture.RawVideoFallbacks]). */
+    val rawVideoFallbacks: List<String> = emptyList(),
+    /** Whether [rawVideoFallbacks] were stored under this build (another build tries RAW video again). */
+    val rawVideoFallbacksForThisBuild: Boolean = false,
     /** The kept recording vitals lines (`RecordingVitals.history`), oldest first. */
     val vitals: List<String> = emptyList(),
     /** Parts that couldn't be read, one line each ("cameras: SecurityException"). */
@@ -277,6 +283,14 @@ object DeviceReport {
             val entries = value.split(';').filter { it.isNotBlank() }
             if (entries.isEmpty()) field(key, null)
             for (e in entries.sorted()) field(key, e)
+        }
+
+        if (d.videoStabilization != null) {
+            section("RAW video")
+            field("stabilization", d.videoStabilization)
+            if (d.rawVideoFallbacks.isEmpty()) line("no lens fell back to the ISP")
+            else field("fallbacks for this build", yesNo(d.rawVideoFallbacksForThisBuild))
+            for (l in d.rawVideoFallbacks) field("fell back", l)
         }
 
         if (d.video4k.isNotEmpty() || d.vitals.isNotEmpty()) {

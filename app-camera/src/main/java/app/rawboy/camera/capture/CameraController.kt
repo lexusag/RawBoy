@@ -434,6 +434,9 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
     /** RAW video frames streamed since the session's repeating request started. Camera thread. */
     private var rawVideoFrameCount = 0L
 
+    /** The last RAW video result's AE fields, for the frame log. Camera thread. */
+    private var rawVideoAe = ""
+
     /** Bumped by every RAW video repeating request, so a first-frame watchdog of an older one does nothing. */
     @Volatile
     private var rawVideoGeneration = 0
@@ -1582,6 +1585,10 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
         // The same map as last frame: keep the old array, so the renderer sees it unchanged and doesn't upload it again.
         val kept = if (shading != null && old?.shading != null && shading.contentEquals(old.shading)) old.shading else shading
         val boost = r.get(CaptureResult.CONTROL_POST_RAW_SENSITIVITY_BOOST) ?: 100
+        rawVideoAe = "AE mode ${r.get(CaptureResult.CONTROL_AE_MODE)} state ${r.get(CaptureResult.CONTROL_AE_STATE)} " +
+            "lock ${r.get(CaptureResult.CONTROL_AE_LOCK)} comp ${r.get(CaptureResult.CONTROL_AE_EXPOSURE_COMPENSATION)} " +
+            "fps ${r.get(CaptureResult.CONTROL_AE_TARGET_FPS_RANGE)} regions ${r.get(CaptureResult.CONTROL_AE_REGIONS)?.joinToString()} " +
+            "frame ${(r.get(CaptureResult.SENSOR_FRAME_DURATION) ?: 0L) / 1000} µs, scene ${r.get(CaptureResult.CONTROL_SCENE_MODE)}"
         streamLevels = StreamLevels(black, white, neutral, kept, map?.columnCount ?: 0, map?.rowCount ?: 0, boost)
     }
 
@@ -1657,7 +1664,8 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
                 TAG,
                 "RAW video frame $rawVideoFrameCount ${img.width}x${img.height}: levels ${levels != null}, cfa $cfa, " +
                     "colour ${color != null}, viewfinder ${rawFrames != null} gen ${rawFrames?.generation} paused ${rawFrames?.paused} " +
-                    "copied ${rawFrames?.copied} dropped ${rawFrames?.dropped}",
+                    "copied ${rawFrames?.copied} dropped ${rawFrames?.dropped}; fps $videoFps, ISO ${frames.value?.iso}, " +
+                    "${(frames.value?.exposureNs ?: 0L) / 1000} µs, boost ${levels?.boost}; $rawVideoAe",
             )
         }
         if (levels == null || cfa == null || color == null) return
@@ -3506,6 +3514,8 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
      */
     private fun metered(ambient: FrameState): Pair<Long, Float> {
         val atZero = 2.0.pow(-appliedCompensationEv(ambient, ofFrame = true).toDouble())
+        // RAW video: no still; the frame as the viewfinder and the recorder show it, its digital boost included.
+        if (rawVideoSession) return (ambient.exposureNs * ambient.postRawBoost * atZero).toLong() to ambient.iso
         return when (platform.still.compensation) {
             CompensationModel.BOOST_STAYS_DIGITAL -> (ambient.exposureNs * stillGain(ambient) * atZero).toLong() to ambient.iso
             CompensationModel.AE_GAIN_IN_RAW -> (ambient.exposureNs * atZero).toLong() to ambient.iso * ambient.postRawBoost

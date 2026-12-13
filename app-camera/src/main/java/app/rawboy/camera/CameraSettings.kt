@@ -201,11 +201,6 @@ data class CameraSettings(
     /** Street mode: lightweight 3-frame continuous RAW ring buffer (~65 MB RAM) for 0 ms shutter lag on supported phones. */
     val streetZsl: Boolean = true,
     /**
-     * Experimental: videos record the whole 4:3 frame and save a `.motion` file of gyroscope and frame data beside it
-     * (MotionRecording), to stabilize them afterwards.
-     */
-    val videoMotionData: Boolean = false,
-    /**
      * Experimental (Android): video mode records 4K (3840 x 2160) at 30 fps from a 4K viewfinder stream without RAW
      * (docs/video-4k30.md). Offered where a lens streams 4K and a hardware encoder takes it; motion data keeps 1080p.
      */
@@ -229,15 +224,12 @@ data class CameraSettings(
      */
     val burstHighlightBracket: Boolean = false,
     /**
-     * Experimental, with [videoMotionData]: after each recording a stabilized copy is rendered from the motion data and
-     * saved beside the video (`stab/`).
-     */
-    val videoStabilizeAfter: Boolean = true,
-    /**
-     * Experimental, with [videoMotionData] and [videoStabilizeAfter]: level the horizon (roll) using the accelerometer
-     * gravity vector during post-recording stabilization.
+     * With [VideoStabilizationMode.ENHANCED]: level the horizon (roll) using the accelerometer gravity vector during
+     * post-recording stabilization.
      */
     val videoHorizonLock: Boolean = false,
+    /** With [VideoStabilizationMode.ENHANCED]: keep only the stabilized video, or the original beside it. */
+    val videoSavedFiles: StabilizedFiles = StabilizedFiles.BOTH,
     /**
      * Experimental: embed an upright depth map in saved DNG files (`"RBDP"` trailer, [app.rawboy.export.DngDepth]) for
      * portrait post-processing in RawBoy Pro, made the way [depthSource] says.
@@ -249,7 +241,10 @@ data class CameraSettings(
      * Experimental, with [saveDepth]: blur the background of saved JPEGs from the depth map around the focused subject.
      */
     val depthPortrait: Boolean = false,
-    /** Video stabilization mode while recording: Off, Optical (OIS only), or Standard (Camera2 EIS + OIS). */
+    /**
+     * Video stabilization while recording: Off, Optical (OIS only), Standard (Camera2 EIS + OIS; video from the ISP only)
+     * or Enhanced (OIS, the whole 4:3 frame and motion data, steadied after recording).
+     */
     val videoStabilizationMode: VideoStabilizationMode = VideoStabilizationMode.STANDARD,
     /** Video mode frame rate: 30 fps (default) or 24 fps where supported by the lens. */
     val videoFps: VideoFps = VideoFps.FPS_30,
@@ -397,6 +392,16 @@ data class CameraSettings(
         } else null
 
     /**
+     * Videos record the whole 4:3 frame and save a `.motion` file of gyroscope and frame data beside it
+     * (MotionRecording), to stabilize them afterwards: [VideoStabilizationMode.ENHANCED].
+     */
+    val videoMotionData: Boolean get() = videoStabilizationMode == VideoStabilizationMode.ENHANCED
+
+    /** [videoStabilizationMode] without Enhanced (Optical in its place), for modes and phones that can't run it. */
+    private val stabilizationWithoutMotion: VideoStabilizationMode
+        get() = if (videoMotionData) VideoStabilizationMode.OPTICAL else videoStabilizationMode
+
+    /**
      * The settings that take part: these, or in Street mode ([streetActive]) / [easy] mode these with everything the
      * simplified screen has no control for set to fast defaults while keeping stored settings untouched.
      * Street mode takes precedence when active (e.g. an ephemeral power-button double-press launch): Easy-mode Colour /
@@ -416,8 +421,7 @@ data class CameraSettings(
             zslBurst = false,
             burstHighlightBracket = false,
             video4k = false,
-            videoMotionData = false,
-            videoStabilizeAfter = false,
+            videoStabilizationMode = s.stabilizationWithoutMotion,
             videoHorizonLock = false,
             saveDepth = false,
             depthPortrait = false,
@@ -444,7 +448,7 @@ data class CameraSettings(
             scanQr = false,
             trackFocus = false,
             flatVideo = false,
-            videoMotionData = false,
+            videoStabilizationMode = stabilizationWithoutMotion,
             video4k = false,
             rawViewfinder = false,
             zslBurst = false,
@@ -470,7 +474,7 @@ data class CameraSettings(
             randomLightLeak = false,
             trackFocus = false,
             flatVideo = false,
-            videoMotionData = false,
+            videoStabilizationMode = stabilizationWithoutMotion,
             video4k = false,
             zslBurst = false,
             burstHighlightBracket = false,
@@ -591,6 +595,8 @@ object CameraSettingsStore {
     fun load(context: Context, calibrationSlot: String, level: PreviewLevel = PreviewLevel.BOOSTED): CameraSettings {
         val p = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val d = CameraSettings()
+        // Saved before Saved files existed, with the experimental motion data switch on (read once: saving writes both).
+        val legacyMotion = !p.contains("videoSavedFiles") && p.getBoolean("videoMotionData", false)
         val always = CameraSettings(
             jpegQuality = p.getInt("jpegQuality", d.jpegQuality).coerceIn(CameraSettings.MIN_QUALITY, 100),
             saveHeic = p.getBoolean("saveHeic", d.saveHeic),
@@ -657,23 +663,28 @@ object CameraSettingsStore {
             streetShutter = runCatching { app.rawboy.camera.capture.StreetShutter.valueOf(p.getString("streetShutter", null)!!) }.getOrDefault(d.streetShutter),
             streetTapToShoot = p.getBoolean("streetTapToShoot", d.streetTapToShoot),
             streetZsl = p.getBoolean("streetZsl", d.streetZsl),
-            videoMotionData = p.getBoolean("videoMotionData", d.videoMotionData),
             video4k = p.getBoolean("video4k", d.video4k),
             rawViewfinder = p.getBoolean("rawViewfinder", d.rawViewfinder),
             zslBurst = p.getBoolean("zslBurst", d.zslBurst),
             burstHighlightBracket = p.getBoolean("burstHighlightBracket", d.burstHighlightBracket),
-            videoStabilizeAfter = p.getBoolean("videoStabilizeAfter", d.videoStabilizeAfter),
             videoHorizonLock = p.getBoolean("videoHorizonLock", d.videoHorizonLock),
             saveDepth = p.getBoolean("saveDepth", d.saveDepth),
             depthPortrait = p.getBoolean("depthPortrait", d.depthPortrait),
             depthSource = runCatching { DepthSource.valueOf(p.getString("depthSource", null)!!) }.getOrDefault(d.depthSource),
-            videoStabilizationMode = p.getString("videoStabilizationMode", null)
-                ?.let { runCatching { VideoStabilizationMode.valueOf(it) }.getOrNull() }
-                ?: if (p.contains("videoStabilization")) {
-                    if (p.getBoolean("videoStabilization", false)) VideoStabilizationMode.OPTICAL else VideoStabilizationMode.OFF
-                } else {
-                    d.videoStabilizationMode
-                },
+            videoStabilizationMode = when {
+                // Before Saved files: the experimental motion data switch is Enhanced now.
+                legacyMotion -> VideoStabilizationMode.ENHANCED
+                else -> p.getString("videoStabilizationMode", null)
+                    ?.let { runCatching { VideoStabilizationMode.valueOf(it) }.getOrNull() }
+                    ?: if (p.contains("videoStabilization")) {
+                        if (p.getBoolean("videoStabilization", false)) VideoStabilizationMode.OPTICAL else VideoStabilizationMode.OFF
+                    } else {
+                        d.videoStabilizationMode
+                    }
+            },
+            // Those who had motion data on kept their videos beside the stabilized copies.
+            videoSavedFiles = if (legacyMotion) StabilizedFiles.BOTH
+            else runCatching { StabilizedFiles.valueOf(p.getString("videoSavedFiles", null)!!) }.getOrDefault(d.videoSavedFiles),
             videoFps = runCatching { VideoFps.valueOf(p.getString("videoFps", null)!!) }.getOrDefault(d.videoFps),
             videoTenBit = p.getBoolean("videoTenBit", d.videoTenBit),
             flatVideo = p.getBoolean("flatVideo", d.flatVideo),
@@ -802,12 +813,11 @@ object CameraSettingsStore {
             .putString("streetShutter", s.streetShutter.name)
             .putBoolean("streetTapToShoot", s.streetTapToShoot)
             .putBoolean("streetZsl", s.streetZsl)
-            .putBoolean("videoMotionData", s.videoMotionData)
             .putBoolean("video4k", s.video4k)
             .putBoolean("rawViewfinder", s.rawViewfinder)
             .putBoolean("zslBurst", s.zslBurst)
             .putBoolean("burstHighlightBracket", s.burstHighlightBracket)
-            .putBoolean("videoStabilizeAfter", s.videoStabilizeAfter)
+            .putString("videoSavedFiles", s.videoSavedFiles.name)
             .putBoolean("videoHorizonLock", s.videoHorizonLock)
             .putBoolean("saveDepth", s.saveDepth)
             .putBoolean("depthPortrait", s.depthPortrait)
@@ -969,6 +979,18 @@ enum class VideoStabilizationMode(val label: String) {
     OFF("Off"),
     OPTICAL("Optical"),
     STANDARD("Standard"),
+
+    /**
+     * OIS while recording the whole 4:3 frame with motion data, then a steadied 16:9 video rendered from it
+     * ([app.rawboy.camera.stab.VideoStabilizer]); [CameraSettings.videoSavedFiles] says what is kept.
+     */
+    ENHANCED("Enhanced"),
+}
+
+/** What [VideoStabilizationMode.ENHANCED] keeps: the steadied video alone (the original goes once it is saved), or both. */
+enum class StabilizedFiles(val label: String) {
+    STABILIZED_ONLY("Stabilized only"),
+    BOTH("Original + stabilized"),
 }
 
 /**
