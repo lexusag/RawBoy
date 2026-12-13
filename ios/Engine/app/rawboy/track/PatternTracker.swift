@@ -284,6 +284,18 @@ public final class PatternTracker {
         return (score, true, fd.ambiguous)
     }
 
+    /**
+     * How much the frame at (x, y) (fractions) looks like the subject: the best correlation of the patch there, at the
+     * subject's last size, with the tap's view and the later ones. Nil when nothing is followed or the frame's size
+     * changed.
+     */
+    public func likeness(width: Int, height: Int, grey: [UInt8], x: Float, y: Float) -> Float? {
+        guard anchor != nil, width == self.width, height == self.height, grey.count >= width * height else { return nil }
+        var patch = [Float](repeating: 0, count: size * size)
+        Self.sample(grey, width, height, x * Float(width), y * Float(height), scale, size, &patch)
+        return likeness(patch)
+    }
+
     /** The patch's best correlation with what is known to be the subject: the tap's view and the later ones. */
     private func likeness(_ patch: [Float]) -> Float {
         var best = anchor.map { Self.ncc(patch, $0) } ?? 0

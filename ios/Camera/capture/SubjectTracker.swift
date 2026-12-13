@@ -245,7 +245,9 @@ final class SubjectTracker: @unchecked Sendable {
                 if r.searching || r.lost, ms >= s.pickUntil,
                    let d = SubjectPick.takeOver(at: s.point, size: s.box.map {
                        CGSize(width: $0.width * grown, height: $0.height * grown)
-                   }, in: detected) {
+                   }, in: detected, likeness: { p in
+                       self.tracker.likeness(width: w, height: h, grey: grey, x: Float(p.x), y: Float(p.y)) ?? -1
+                   }) {
                     follow(d, &s, (w, h, grey), ms)
                     return .moved(x: d.rect.midX, y: d.rect.midY, found: true, size: d.rect.size)
                 }

@@ -78,6 +78,9 @@ final class SubjectPickTests: XCTestCase {
     func testAGlimpseKeepsTheFollowerAliveAndMovesWhereItIsLookedFor() {
         var follower = SubjectPick.Follower(box(.face, 0.3, 0.3, 0.1, id: 1), now: 0)
         XCTAssertEqual(follower.update([], now: 1000), .searching)
+        follower.glimpse(CGPoint(x: 0.6, y: 0.3), now: 2000)
+        // Just seen by the patch: held, not searched for (the frame mustn't flip between the two).
+        XCTAssertEqual(follower.update([], now: 2100), .hidden)
         follower.glimpse(CGPoint(x: 0.6, y: 0.3), now: 9000)
         XCTAssertEqual(follower.update([], now: 9000 + SubjectPick.Follower.giveUpMs - 100), .searching)
         // Taken up near where the patch last saw it, far from where the detector did.
@@ -97,13 +100,21 @@ final class SubjectPickTests: XCTestCase {
     func testADetectionTakesOverALostPatchOnlyWhereItWas() {
         let person = SubjectPick.Detection(kind: .humanBody, id: 1, rect: CGRect(x: 0.3, y: 0.2, width: 0.3, height: 0.6))
         let face = box(.face, 0.45, 0.3, 0.08, id: 2)
+        let alike: (CGPoint) -> Float = { _ in 0.75 }
         XCTAssertEqual(SubjectPick.takeOver(at: CGPoint(x: 0.45, y: 0.6), size: CGSize(width: 0.25, height: 0.5),
-                                            in: [person, face]), person)
-        XCTAssertEqual(SubjectPick.takeOver(at: CGPoint(x: 0.45, y: 0.3), size: nil, in: [person, face]), face)
-        XCTAssertNil(SubjectPick.takeOver(at: CGPoint(x: 0.8, y: 0.6), size: nil, in: [person, face]))
+                                            in: [person, face], likeness: alike), person)
+        XCTAssertEqual(SubjectPick.takeOver(at: CGPoint(x: 0.45, y: 0.3), size: nil, in: [person, face], likeness: alike),
+                       face)
+        XCTAssertNil(SubjectPick.takeOver(at: CGPoint(x: 0.8, y: 0.6), size: nil, in: [person, face], likeness: alike))
         // A small thing tapped on the body: the whole person is not it.
         XCTAssertNil(SubjectPick.takeOver(at: CGPoint(x: 0.45, y: 0.6), size: CGSize(width: 0.05, height: 0.05),
-                                          in: [person]))
+                                          in: [person], likeness: alike))
+        // Someone walking in front of the subject: there and at their middle the picture isn't the subject.
+        XCTAssertNil(SubjectPick.takeOver(at: CGPoint(x: 0.45, y: 0.6), size: CGSize(width: 0.25, height: 0.5),
+                                          in: [person], likeness: { _ in 0.2 }))
+        // Still the subject at its middle: taken.
+        XCTAssertEqual(SubjectPick.takeOver(at: CGPoint(x: 0.45, y: 0.6), size: nil, in: [person],
+                                            likeness: { $0.y == 0.5 ? 0.7 : 0.1 }), person)
     }
 
     func testReacquireKeepsTheKindAndStaysNearTheLastPlace() {

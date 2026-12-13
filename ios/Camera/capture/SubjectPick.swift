@@ -67,16 +67,21 @@ enum SubjectPick {
 
     /**
      * The detection that takes over a patch being searched for (followed without a detector): one holding the patch's
-     * last place (a face first, then the smallest box, as a tap picks), and, when the object's size is known, of a
-     * like size (within 4x in area), so a person isn't taken for something small that was tapped on them.
+     * last place (a face first, then the smallest box, as a tap picks), when the object's size is known of a like size
+     * (within 4x in area), so a person isn't taken for something small that was tapped on them, and only where the
+     * picture still looks like the subject (`likeness`, the patch's correlation with its known views at a point, at
+     * least PatternTracker.minScore at that place or the detection's middle): someone walking in front of the subject
+     * holds its place too.
      */
-    static func takeOver(at point: CGPoint, size: CGSize?, in detections: [Detection]) -> Detection? {
+    static func takeOver(at point: CGPoint, size: CGSize?, in detections: [Detection],
+                         likeness: (CGPoint) -> Float) -> Detection? {
         let fits = detections.filter { d in
             guard let size else { return true }
             let ratio = d.area / max(size.width * size.height, 1e-6)
             return ratio >= 0.25 && ratio <= 4
         }
-        return pick(point, in: fits)
+        guard let d = pick(point, in: fits) else { return nil }
+        return max(likeness(point), likeness(d.centre)) >= PatternTracker.minScore ? d : nil
     }
 
     /**
@@ -102,7 +107,8 @@ enum SubjectPick {
 
         mutating func update(_ detections: [Detection], now: Int64) -> State {
             let unseen = now - lastSeen
-            if now - lastAlive > Self.giveUpMs { return .lost }
+            let gone = now - lastAlive
+            if gone > Self.giveUpMs { return .lost }
             let here = target.centre
             func distance(_ d: Detection) -> CGFloat { hypot(d.centre.x - here.x, d.centre.y - here.y) }
             if target.kind != tapped, let back = detections.filter({
@@ -115,7 +121,9 @@ enum SubjectPick {
                 see(found, now)
                 return .seen
             }
-            return unseen > PatternTracker.lostAfterMs ? .searching : .hidden
+            // Searching only once neither the detectors nor the patch have seen it for a while: a patch that sees it
+            // now and then mustn't flip the frame between searching and found.
+            return gone > PatternTracker.lostAfterMs ? .searching : .hidden
         }
 
         /**

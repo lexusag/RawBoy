@@ -274,6 +274,18 @@ final class PatternTrackerTests: XCTestCase {
         XCTAssertTrue(t.templateIsAnchor)
     }
 
+    func testLikenessTellsTheSubjectFromSomethingElse() throws {
+        let t = PatternTracker()
+        let seen = frame(100, 80)
+        XCTAssertNil(t.likeness(width: w, height: h, grey: seen, x: 0.5, y: 0.5))
+        XCTAssertTrue(t.start(width: w, height: h, grey: seen, x: 120 / Float(w), y: 100 / Float(h), now: 0))
+        let moved = frame(200, 150)
+        XCTAssertGreaterThan(try XCTUnwrap(t.likeness(width: w, height: h, grey: moved, x: 220 / Float(w),
+                                                      y: 170 / Float(h))), 0.9)
+        XCTAssertLessThan(try XCTUnwrap(t.likeness(width: w, height: h, grey: moved, x: 120 / Float(w),
+                                                   y: 100 / Float(h))), PatternTracker.minScore)
+    }
+
     func testTheSearchGivesUp() throws {
         let t = try searchingTracker()
         var now: Int64 = 500

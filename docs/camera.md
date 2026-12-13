@@ -23,7 +23,8 @@ camera keeps it), as the same kind or as another box of the same subject: a cove
 box and taken back when it shows again, and a body that comes back only as a face is followed by the face. A followed
 detection also carries a patch: while no detector sees the subject, the patch keeps finding it (learning nothing then,
 so it never takes on a hand in front). A patch followed without a detector that is being looked for is handed to a
-detector that has something of about its size where it was last seen. For anything else, iOS's
+detector that has something of about its size where it was last seen, and only where the picture still looks like
+the subject (someone walking in front of it holds that place too). For anything else, iOS's
 foreground mask (Vision) finds the object under the tap once, and the brackets and the followed patch take its size.
 Where neither finds anything, the tapped spot is followed as it is, with 72 pt brackets. Which detectors there are
 depends on the phone, the iOS version (cat and dog heads need iOS 26) and the camera format. Either way the ring then follows what you tapped as it (or the phone) moves, the badge
