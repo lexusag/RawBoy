@@ -23,6 +23,7 @@ private val ENGLISH_HELP = listOf(
             HelpItem("Pinch zoom & lenses", "Pinch the viewfinder or tap the zoom pills (0.5, 1, 2, 5…) to zoom across lenses. Uses the larger main sensor up to telephoto (with automatic 50 MP sensor crop in good light, falling back to 12 MP burst merge in low light) and sticks to the wider-aperture lens in low light; saved DNGs stay full-sensor while the developed JPEG/preview is cropped. Switch on Settings › Zoom buttons for + and − in the bottom right corner. Settings › Zoom mode switches between Zoom (default) and classic discrete Lens switch (UW · W · T). The button next to the shutter switches to the selfie camera."),
             HelpItem("Thumbnail", "Opens your recent photos and videos inside the camera, with pinch-to-zoom, EXIF info, sharing, deletion, a grid view and a button to open in Photos (over the lock screen, only shots from this session)."),
             HelpItem("QR codes", "Point the camera at one: a bar above the lenses shows what it holds. Tap it to open the link, join the Wi-Fi network or copy the text; ✕ hides it. Settings › QR codes turns it off."),
+            HelpItem("Power saving", "Left alone, the camera dims, then sleeps to save power (sooner when the phone is warm or in Battery Saver). Touch to go on, or turn on Tripod in Settings. On the charger it stays awake unless you turn off Stay awake on the charger."),
         ),
     ),
     HelpSection(

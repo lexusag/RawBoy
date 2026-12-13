@@ -2050,6 +2050,7 @@ private fun SettingsContent(settings: CameraSettings, vm: CameraViewModel, recor
     val street by vm.streetActive.collectAsState()
     val focusCalibrated by vm.focusCalibrated.collectAsState()
     val powerLaunchLenses by vm.powerLaunchLenses.collectAsState()
+    val tripod by vm.tripod.collectAsState()
     var lastPickedPowerCamera by remember {
         mutableStateOf((settings.powerLaunchCamera as? PowerLaunchCamera.Lens) ?: PowerLaunchCamera.DEFAULT_LENS)
     }
@@ -2508,6 +2509,18 @@ private fun SettingsContent(settings: CameraSettings, vm: CameraViewModel, recor
                 subtitle = "What the photo will be shot at, in a corner of the viewfinder (always shown in Street mode)",
                 checked = settings.showExposureInfo,
                 onChange = vm::setShowExposureInfo,
+            )
+            SettingSwitch(
+                title = "Tripod",
+                subtitle = "No dimming or sleep, until you leave the camera",
+                checked = tripod,
+                onChange = vm::setTripod,
+            )
+            SettingSwitch(
+                title = "Stay awake on the charger",
+                subtitle = "The camera doesn't sleep while charging",
+                checked = settings.noSavingOnCharger,
+                onChange = vm::setNoSavingOnCharger,
             )
 
             SettingsSection("Opening the camera")
