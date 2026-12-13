@@ -774,7 +774,16 @@ fun CameraScreen(
                                 },
                         )
                         // Over the tap area, under the lens selector and the AF LOCK badge.
-                        if (!easy && !street && !stockTrayOpen) shownFocus?.let { (x, y) -> FocusHandle(x, y, viewSize, vm::tapFocus, vm::dragFocus, vm::endDragFocus) }
+                        if (!easy && !street && !stockTrayOpen) shownFocus?.let { (x, y) -> FocusHandle(
+                                x, y, viewSize,
+                                // As a tap anywhere on the picture: it closes the manual controls too.
+                                onTap = { tx, ty ->
+                                    manualOpen = false
+                                    vm.tapFocus(tx, ty)
+                                },
+                                onDrag = vm::dragFocus,
+                                onDragEnd = vm::endDragFocus,
+                            ) }
                     }
                     Box(Modifier.matchParentSize().turned(turns)) {
                         shownFocus?.let { (x, y) -> FocusRing(x, y, if (dragPoint != null) null else afState, focusSize, searching = trackSearching && dragPoint == null) }

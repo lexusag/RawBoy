@@ -1087,13 +1087,15 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun setVideoStabilization(mode: VideoStabilizationMode) {
+        if (mode != VideoStabilizationMode.OFF) lastStabilization = mode
         change { it.copy(videoStabilizationMode = mode) }
         // Changing it restarts the preview (a visible blink and a new crop): not in the middle of a recording.
         if (_recordingMs.value == null) applyStabilization()
     }
 
     /** What the viewfinder's stabilization button turns back on: the last mode that wasn't Off. */
-    private var lastStabilization = VideoStabilizationMode.STANDARD
+    private var lastStabilization = _settings.value.videoStabilizationMode
+        .takeIf { it != VideoStabilizationMode.OFF } ?: VideoStabilizationMode.STANDARD
 
     /**
      * The viewfinder's stabilization button (video mode): Off, or back to the mode it was in (Standard by default;
@@ -1103,10 +1105,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         if (_recordingMs.value != null) return
         val mode = current.videoStabilizationMode
         val next = when {
-            mode != VideoStabilizationMode.OFF -> {
-                lastStabilization = mode
-                VideoStabilizationMode.OFF
-            }
+            mode != VideoStabilizationMode.OFF -> VideoStabilizationMode.OFF
             lastStabilization == VideoStabilizationMode.STANDARD && !_videoPreviewStabAvailable.value ->
                 VideoStabilizationMode.OPTICAL
             else -> lastStabilization
@@ -1821,6 +1820,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
         if (prev.activeSelfTimer > 0 && next.activeSelfTimer == 0) cancelSelfTimer()
         if (prev.trackFocus && !next.trackFocus && _tracking.value) _focusPoint.value?.let { (x, y) -> focusAt(x, y) }
+        if (nowActive) endTrackingIfNotAllowed()
         if (!next.showHistogram) _histogram.value = null
         if (!next.scanQr) clearQr()
         if (prev.videoMotionData != next.videoMotionData) applyStabilization()
@@ -2332,17 +2332,27 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
      */
     fun focusAt(x: Float, y: Float, track: Boolean = current.trackFocus, asked: Boolean = false) {
         if (_status.value != CameraStatus.READY) return
+        // Easy and Street modes never track (CameraSettings.effective turns the setting off there; a double-tap too).
+        val follow = track && trackingAllowed
         synchronized(tracker) {
             stopTracking()
             _focusPoint.value = x to y
             // Focus first scans at the tap as usual; the tracker takes over from the next grey copy.
-            if (track) {
+            if (follow) {
                 trackStart = x to y
                 trackAsked = asked
             }
-            _trackWanted.value = track
+            _trackWanted.value = follow
         }
         controller.focusAt(unzoom(x), unzoom(y))
+    }
+
+    /** Whether tracking may start at all: not in Easy or Street mode. */
+    private val trackingAllowed: Boolean get() = !_settings.value.easy && !isStreetActive
+
+    /** Entering Easy or Street mode: a subject followed (by the setting or a double-tap) becomes a plain lock. */
+    private fun endTrackingIfNotAllowed() {
+        if (!trackingAllowed && _trackWanted.value) _focusPoint.value?.let { (x, y) -> focusAt(x, y, track = false) }
     }
 
     /**
@@ -3044,6 +3054,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val next = current
         if (prev.activeSelfTimer > 0 && next.activeSelfTimer == 0) cancelSelfTimer()
         if (prev.trackFocus && !next.trackFocus && _tracking.value) _focusPoint.value?.let { (x, y) -> focusAt(x, y) }
+        if (on) endTrackingIfNotAllowed()
         if (!next.showHistogram) _histogram.value = null
         if (!next.showLevel) {
             tiltFilter.reset()

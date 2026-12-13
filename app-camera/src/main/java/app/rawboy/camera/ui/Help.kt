@@ -120,6 +120,7 @@ private val HELP_TOPICS = listOf(
         listOf(
             "Tap the picture to lock focus there; brightness follows that spot.",
             "Drag the focus ring to move it; a loupe shows the detail.",
+            "Double-tap something to follow it with the focus.",
             "Swipe the picture up to make it brighter, down to make it darker.",
             "With ISO and shutter set by hand, that swipe changes the shutter speed.",
             "Tap AF LOCK ✕ or AE/AF LOCK ✕ at the top to unlock. Tap ✕ by the yellow values to go back to auto.",
@@ -152,6 +153,7 @@ private val HELP_TOPICS = listOf(
             "The red button starts and stops recording.",
             "The video is recorded with the film you picked.",
             "Choose quality and frame rate in Settings.",
+            "The round button at the top right turns stabilization off and on.",
         ),
     ),
     HelpTopic(

@@ -727,6 +727,10 @@ internal val UKRAINIAN: Map<String, String> = mapOf(
         "Камера: %s",
     "Subject lost: autofocus" to
         "Об’єкт втрачено: автофокус",
+    "Double-tap something to follow it with the focus." to
+        "Двічі торкніться чогось, щоб фокус стежив за ним.",
+    "The round button at the top right turns stabilization off and on." to
+        "Кругла кнопка вгорі праворуч вимикає і вмикає стабілізацію.",
     "Not enough detail to track" to
         "Замало деталей для стеження",
     "Stabilization: on" to
