@@ -54,6 +54,7 @@ private var helpTopics: [HelpTopic] {
             tr("Tap VIDEO by the shutter."),
             tr("The red button starts and stops recording."),
             tr("The video is recorded with the film you picked."),
+            tr("The round button at the viewfinder's edge turns stabilization on or off, not while recording."),
             tr("Choose quality and frame rate in Settings."),
         ]),
         HelpTopic(tr("RAW and flash"), tr("Photo format and light"), [

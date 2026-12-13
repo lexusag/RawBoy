@@ -242,6 +242,9 @@ final class CameraViewModel: ObservableObject {
     private var pendingSwitchZoom: Float?
     /** True while a lens switch is reconfiguring the session: the picture stays up but capture and mode changes wait. */
     @Published private(set) var switchingLens = false
+    /** The open lens can stabilize video: the viewfinder shows its button then. */
+    @Published private(set) var stabilizationAvailable = false
+    private var activeFormatStabilizes = false
     @Published private(set) var frontAvailable = false
     @Published private(set) var flashAvailable = false
     /** The shutter sound can't be turned off here (the law, or before iOS 18): it plays whatever the setting says. */
@@ -924,6 +927,7 @@ final class CameraViewModel: ObservableObject {
                     let tier = controller.activeVideoTier
                     activeVideoTier = tier
                     activeVideoSummary = controller.activeVideoSummary
+                    (stabilizationAvailable, activeFormatStabilizes) = controller.videoStabilizationSupport
                     let transfer: ViewfinderRenderer.Frame.InputTransfer
                     let scale: Float
                     switch tier {
@@ -1930,10 +1934,12 @@ final class CameraViewModel: ObservableObject {
         probing = true
         notices = []
         videoMode = what.contains("video")
+        stabilizationAvailable = true
         aspect = videoMode ? 9.0 / 16.0 : 3.0 / 4.0
         change {
             $0.showGrid = true
             $0.showHistogram = true
+            $0.videoStabilization = !what.contains("nostab")
             $0.exposureEv = what.contains("ev") ? 2.0 / 3 : 0
         }
         manualExposure = what.contains("manual")
@@ -3057,7 +3063,12 @@ final class CameraViewModel: ObservableObject {
     func setVideoStabilization(_ on: Bool) {
         change { $0.videoStabilization = on }
         // Changing it moves the viewfinder's framing: not in the middle of a recording.
-        if recorder == nil, videoMode { controller.setVideoStabilization(on) }
+        guard recorder == nil, videoMode else { return }
+        controller.setVideoStabilization(on)
+        // The running format was chosen with it off and can't: a restart picks one that can.
+        if on, stabilizationAvailable, !activeFormatStabilizes, status == .ready, !switchingLens, let info {
+            switchTo(info)
+        }
     }
 
     /** Seconds between two free space and battery readings during a recording. */

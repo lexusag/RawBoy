@@ -48,6 +48,7 @@ lenses, burst merge), iOS drives AVFoundation (**ProRAW at 12 MP by default**, o
 | Self-timer (2 / 5 / 10 s), experimental | 1.14.3 | ✓ | — | Behind Settings › Experimental |
 | Long exposure (5–60 s), experimental | 1.14.3 | ✓ | — | Gathers light in dark scenes 1.14.5 |
 | **Video** (PHOTO / VIDEO pill; HEVC; look baked in; AE/WB LOCK; quality Low / Optimal / High; 24 / 30 fps; 10-bit) | 1.10.1 prototype; 1.14.7 not experimental; 10-bit / 24 fps / thermal ladder unreleased | ✓ | ✓ | Android: dedicated `TEMPLATE_RECORD` 16:9 session, 10-bit HLG10 → 10-bit HEVC Main10 (12 / 22 / 35 Mbit/s, SDR/8-bit fallback), 24 or 30 fps, real-camera `VideoDevelopPolicy` (no AutoTone pumping, hardware AE bias), 3-way Video stabilization (`Off` / `Optical` / `Standard` EIS+OIS), zero-GC muxing & `ThermalLadder` long-take protection. iOS: tiered 10-bit Apple Log (Pro) → 10-bit HLG BT.2020 (iPhone 12+) → SDR DisplayInverse, 24 or 30 fps, 10-bit HEVC Main10 BT.709 (12 / 22 / 35 Mbit/s), camera-driven GPU pipeline |
+| **Stabilization button** on the video viewfinder (the Settings switch in one tap) | unreleased | — | ✓ | `ui/CameraScreen.swift`: top right upright, bottom corner sideways, off while recording, hidden where the format can't stabilize, a pill says on / off |
 | Video: flat video for grading (Apple Log) | 1.10.8 | ✓ | — | 0 EV on 10-bit HLG10 (`-flat.mp4`), +1.0 EV on 8-bit SDR (`-flat+1.0ev.mp4`); not planned for iOS |
 | Volume buttons take a photo | ≤1.1.1 | ✓ | ✓ volume + Camera Control click | Launching from Camera Control would need a LockedCameraCapture extension: not done |
 | Shutter sound (optional) | 1.3.0 | ✓ | ✓ 1.4.7 | iOS 18: `isShutterSoundSuppressionEnabled`; always on where the law requires |
@@ -143,7 +144,7 @@ Random light leak and video recording are no longer on this list (ported 2026-11
 ## Other platform gaps worth knowing
 
 - Android's clean screen (2026-12-13) keeps Frames, Portrait, Burst and Help in the top bar, and its Settings and Help are not split into pages yet.
-- iOS-only in Camera: ProRAW as the default raw, Camera Control click, the whole-picture search for a lost tracked subject, double-tap to track, finding and naming the tapped object (detectors, tap-seeded segmentation, foreground mask), LiDAR depth in tracking, and 10-bit Apple Log capture tier (Android uses 10-bit HLG10 BT.2020 → 10-bit HEVC Main10 at 24/30 fps).
+- iOS-only in Camera: ProRAW as the default raw, Camera Control click, the whole-picture search for a lost tracked subject, double-tap to track, finding and naming the tapped object (detectors, tap-seeded segmentation, foreground mask), LiDAR depth in tracking, the video stabilization button on the viewfinder, and 10-bit Apple Log capture tier (Android uses 10-bit HLG10 BT.2020 → 10-bit HEVC Main10 at 24/30 fps).
 - Android has no Lensfun port (Pro on web, Desktop and iOS have it) and no `healStroke` JNI binding (healing brush on web and Desktop).
 - Android's Pro light leak overlay has no outline dots (web, iOS and Desktop do). Camera's random leaks are not shown in the viewfinder on either platform.
 - There is no web or Desktop camera (see top).

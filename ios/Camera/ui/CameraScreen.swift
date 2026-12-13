@@ -28,6 +28,9 @@ struct CameraScreen: View {
     @State private var manual = ManualControl.ev
     @State private var stockHudVisible = false
     @State private var stockHudTask: Task<Void, Never>?
+    /** What the stabilization button's pill says for a moment after a tap (on or off), nil without one. */
+    @State private var stabilizationPill: Bool?
+    @State private var stabilizationPillTask: Task<Void, Never>?
     /** Which way the film's name slides in: 1 for one further down the list, -1 for one back, 0 for a plain fade. */
     @State private var stockSlide = 0
     /** The name the last change replaced, how far the new one has come in (1 = there), and the count that starts it. */
@@ -268,7 +271,7 @@ struct CameraScreen: View {
 
     #if DEBUG
     /**
-     * RAWBOY_PROBE=video,ev,manual,ruler,film,tray,panel,iso,shutter,wb,rec,unsaved: the Simulator's screenshots of states a camera
+     * RAWBOY_PROBE=video,ev,manual,ruler,film,tray,panel,iso,shutter,wb,rec,unsaved,nostab,pill: the Simulator's screenshots of states a camera
      * would make. `panel` opens the manual panel, on the value named (EV without one).
      */
     private func probe() async {
@@ -286,6 +289,7 @@ struct CameraScreen: View {
                 : SwipeValue(kind: .ev, index: 2, range: -9...9)
         }
         if what.contains("film") { flashStockHud(for: 3_600_000_000_000) }
+        if what.contains("pill") { stabilizationPill = vm.settings.videoStabilization }
     }
     #endif
 
@@ -318,7 +322,8 @@ struct CameraScreen: View {
                     }
                 }
                 .opacity(1 - vm.idleStage.dim)
-                overlays(landscape: landscape, narrow: narrow, bottomInset: landscape ? safe.bottom : 0)
+                overlays(landscape: landscape, mirrored: mirrored, narrow: narrow,
+                         bottomInset: landscape ? safe.bottom : 0)
                 ZStack {
                     if landscape {
                         Color.clear.allowsHitTesting(false)
@@ -758,7 +763,9 @@ struct CameraScreen: View {
                 .frame(width: width, height: 36)
                 .background(Color.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 12))
                 .allowsHitTesting(false)
-                .padding(.top, landscape ? Self.sidewaysInset : Self.rowCenter - 18)
+                // Upright in video, a row lower: the stabilization button has the corner.
+                .padding(.top, landscape ? Self.sidewaysInset
+                    : Self.rowCenter - 18 + (stabilizationShown ? cameraHitSize : 0))
                 .padding(.trailing, landscape ? Self.sidewaysInset : Self.rowInset)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
         }
@@ -852,6 +859,8 @@ struct CameraScreen: View {
                             .padding(.top, landscape ? 8 : 0)
                             .padding(.bottom, landscape ? max(bottomInset - 5, 0) : 0)
                             .background(Color.black.opacity(landscape ? 0.65 : 0))
+                            // Narrow screens: the panel stays clear of the stabilization button at the corner.
+                            .padding(.horizontal, landscape && stabilizationShown ? Self.stabilizationColumn : 0)
                             .frame(maxWidth: .infinity)
                     } else if landscape {
                         sidewaysFilmName
@@ -1064,7 +1073,7 @@ struct CameraScreen: View {
      portrait the zone keeps its place whatever the picture is (design page 18); in landscape it is the picture between
      the columns. Its empty parts pass touches on to the picture.
      */
-    private func overlays(landscape: Bool, narrow: Bool, bottomInset: CGFloat) -> some View {
+    private func overlays(landscape: Bool, mirrored: Bool, narrow: Bool, bottomInset: CGFloat) -> some View {
         ZStack {
             switch vm.status {
             case .needsPermission:
@@ -1110,7 +1119,7 @@ struct CameraScreen: View {
                 infoWidget(landscape: landscape, narrow: narrow)
                 if landscape { readoutPill(narrow: narrow) }
                 topStack(landscape: landscape)
-                rulerLayer(landscape: landscape, bottomInset: bottomInset)
+                rulerLayer(landscape: landscape, mirrored: mirrored, bottomInset: bottomInset)
             }
             .opacity(1 - vm.idleStage.dim)
             if vm.idleStage == .asleep {
@@ -1122,19 +1131,111 @@ struct CameraScreen: View {
                     .accessibilityIdentifier("cam.tapToContinue")
             }
             bottomStack(landscape: landscape, bottomInset: bottomInset)
+            // Over the bottom stack: sideways it stands at the foot, and stays when the columns hide in a recording.
+            // Not under the tray sideways, where the tray takes the whole foot.
+            if !(landscape && stockTrayOpen) {
+                Group {
+                    if stabilizationShown { stabilizationButton(landscape: landscape, mirrored: mirrored) }
+                    stabilizationPillView(landscape: landscape)
+                }
+                .opacity(1 - vm.idleStage.dim)
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
+    // MARK: - Stabilization button
+
+    /** Video mode on a lens that can stabilize. */
+    private var stabilizationShown: Bool { vm.videoMode && vm.stabilizationAvailable }
+
+    /**
+     * Settings › Video stabilization on the viewfinder, one tap: top right upright, under the gear; sideways at the
+     * foot, left, or right when the island is there. A take keeps its framing, so it is off while recording.
+     */
+    private func stabilizationButton(landscape: Bool, mirrored: Bool) -> some View {
+        let on = vm.settings.videoStabilization
+        let recording = vm.recordingSeconds != nil
+        let corner: Alignment = !landscape ? .topTrailing : mirrored ? .bottomTrailing : .bottomLeading
+        return Button(action: toggleStabilization) {
+            StabilizationGlyph(on: on)
+                .frame(width: 36, height: 36)
+                .background(Circle().fill(on ? Color.white : Color.black.opacity(0.4)))
+                // Dimmed as one picture: layer by layer the glyph would fade into the white circle.
+                .compositingGroup()
+                .opacity(recording ? 0.4 : 1)
+                .barHitArea()
+        }
+        // Not `.plain`: it dims a disabled label again, on top of the 40%.
+        .buttonStyle(UndimmedButtonStyle())
+        .disabled(recording)
+        .accessibilityLabel(tr("Stabilization"))
+        .accessibilityValue(on ? tr("Turned on") : tr("Turned off"))
+        .accessibilityIdentifier("cam.stabilization")
+        .padding(.horizontal, 8)
+        .padding(.top, landscape ? 0 : 8)
+        .padding(.bottom, landscape ? Self.stabilizationBottomSideways : 0)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: corner)
+    }
+
+    private func toggleStabilization() {
+        let on = !vm.settings.videoStabilization
+        vm.setVideoStabilization(on)
+        UISelectionFeedbackGenerator().selectionChanged()
+        stabilizationPillTask?.cancel()
+        withAnimation(.easeOut(duration: 0.12)) { stabilizationPill = on }
+        stabilizationPillTask = Task {
+            try? await Task.sleep(nanoseconds: Self.stockHudDurationNs)
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.25)) { stabilizationPill = nil }
+        }
+    }
+
+    /** What the tap did, under the lock chip's row. VoiceOver reads the button's value instead. */
+    @ViewBuilder private func stabilizationPillView(landscape: Bool) -> some View {
+        if let on = stabilizationPill, vm.videoMode {
+            Text(on ? tr("Stabilization: on") : tr("Stabilization: off"))
+                .font(.caption)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .padding(.horizontal, 12)
+                .frame(height: 24)
+                .background(Color.black.opacity(0.65), in: Capsule())
+                // Between the histogram and as much on the other side, as the lock chip.
+                .padding(.horizontal, Self.histogramWidth + Self.rowInset + 4)
+                .padding(.top, landscape ? Self.pillTopSideways : Self.pillTop)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+                .transition(.opacity)
+        }
+    }
+
+    /** The pill's top, under the lock chip: upright and sideways. */
+    private static let pillTop: CGFloat = 58
+    private static let pillTopSideways: CGFloat = 72
+    /**
+     Sideways: the button's 44 pt box over the foot, just above the gear's level and under the B&W button, which hangs
+     over the picture's edge from 68 pt up; and the width it keeps at its side.
+     */
+    private static let stabilizationBottomSideways: CGFloat = 20
+    private static let stabilizationColumn: CGFloat = 52
+
     /** The swipe's ruler at the right edge: from under the histogram down the zone. Its mark
      * is at the middle of that. */
-    @ViewBuilder private func rulerLayer(landscape: Bool, bottomInset: CGFloat) -> some View {
+    @ViewBuilder private func rulerLayer(landscape: Bool, mirrored: Bool, bottomInset: CGFloat) -> some View {
         if let ruler {
             // A GeometryReader takes what the zone offers: a fixed height alone would hold the zone at the size it had.
+            // Upright, under the histogram, which video moves a row down; sideways with the island on the right,
+            // above the stabilization button.
+            let top = Self.rulerTop
+                + (!landscape && stabilizationShown && vm.settings.showHistogram ? cameraHitSize : 0)
+            let button = landscape && mirrored && stabilizationShown
+                ? Self.stabilizationBottomSideways + cameraHitSize + 4 : 0
             GeometryReader { geo in
                 SwipeRuler(value: ruler, text: rulerText(ruler), label: { rulerLabel(ruler.kind, $0) })
-                    .frame(height: rulerSpan(zone: geo.size.height, bottomInset: bottomInset))
-                    .padding(.top, Self.rulerTop)
+                    .frame(height: rulerSpan(zone: geo.size.height, top: top, bottomInset: bottomInset, button: button))
+                    .padding(.top, top)
                     .padding(.trailing, Self.rowInset)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
             }
@@ -1145,10 +1246,12 @@ struct CameraScreen: View {
     }
 
     /** The ruler's height in the zone. Over the manual panel it stops above the panel. */
-    private func rulerSpan(zone: CGFloat, bottomInset: CGFloat) -> CGFloat {
-        // Above the home indicator sideways (`bottomInset`), and never past the zone, even where the minimum doesn't fit.
-        let room = max(0, zone - Self.rulerTop - bottomInset)  // the zone may be 0 on a first layout pass
-        let panel = panelShown ? Self.rulerBottomOverPanel : 0
+    private func rulerSpan(zone: CGFloat, top: CGFloat, bottomInset: CGFloat, button: CGFloat) -> CGFloat {
+        // Above the home indicator sideways (`bottomInset`) and a `button` under it, and never past the zone, even where
+        // the minimum doesn't fit.
+        let foot = max(bottomInset, button)
+        let room = max(0, zone - top - foot)  // the zone may be 0 on a first layout pass
+        let panel = panelShown ? max(Self.rulerBottomOverPanel - (foot - bottomInset), 0) : 0
         return min(max(Self.rulerMinHeight, room - panel), room)
     }
 
@@ -1675,6 +1778,35 @@ private struct LoupeFrame: View {
             Rectangle().stroke(Color.white, lineWidth: 1).frame(width: box, height: box)
         }
         .allowsHitTesting(false)
+    }
+}
+
+/** The label as it is, disabled or not: the button dims itself. */
+private struct UndimmedButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.opacity(configuration.isPressed ? 0.6 : 1)
+    }
+}
+
+/** The stabilization button's glyph; off, a slash across it (the symbol has no slashed variant). */
+private struct StabilizationGlyph: View {
+    let on: Bool
+
+    var body: some View {
+        Image(systemName: "iphone.radiowaves.left.and.right")
+            .font(.system(size: 15, weight: .semibold))
+            // Its own rendering greys the phone's screen.
+            .symbolRenderingMode(.monochrome)
+            .foregroundStyle(on ? Color.black : Color.white)
+            .overlay {
+                if !on {
+                    // A dark edge parts the slash from the glyph's own strokes.
+                    Capsule().fill(Color.white).frame(width: 2, height: 25)
+                        .padding(.horizontal, 1.5)
+                        .background(Color.black.opacity(0.7))
+                        .rotationEffect(.degrees(-45))
+                }
+            }
     }
 }
 

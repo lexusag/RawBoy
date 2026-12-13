@@ -112,6 +112,12 @@ final class CameraController: NSObject, @unchecked Sendable {
     var activeVideoFps: Int { stateLock.withLock { activeVideoFpsValue } }
     /** Human-readable active video format summary for diagnostics and debug settings. */
     var activeVideoSummary: String { stateLock.withLock { videoSummaryValue } }
+    /**
+     * Video stabilization on the open lens: `lens` = a format chosen with it on would stabilize, `active` = the
+     * running format does (one chosen with it off needn't, and then only a restart turns it on).
+     */
+    var videoStabilizationSupport: (lens: Bool, active: Bool) { stateLock.withLock { stabilizationSupportValue } }
+    private var stabilizationSupportValue = (lens: false, active: false)
 
     /**
      * The frames and the photo are Display P3: a lens without RAW (or Tier 3 SDR video) keeps the phone's colours past
@@ -1293,6 +1299,12 @@ final class CameraController: NSObject, @unchecked Sendable {
             let dims = CMVideoFormatDescriptionGetDimensions(activeFmt.formatDescription)
             let fourcc = DeviceReport.fourcc(CMFormatDescriptionGetMediaSubType(activeFmt.formatDescription))
             let resolvedTier = choice?.tier ?? .sdr
+            // Whatever the switch says now: the viewfinder's button must not go once it has turned stabilization off.
+            let stabilized = VideoFormatSelection.choose(candidates: candidates, preferredTier: videoTierPreference,
+                                                         wantStabilization: true)
+            let lensStabilizes = candidates.first { $0.index == stabilized?.formatIndex }?.supportsStabilization ?? false
+            let activeStabilizes = activeFmt.isVideoStabilizationModeSupported(.standard)
+                || activeFmt.isVideoStabilizationModeSupported(.auto)
             let isP3 = device.activeColorSpace == .P3_D65
             let summary = "\(resolvedTier.label) · \(dims.width)×\(dims.height) \(fourcc) @ \(videoFps) fps"
             stateLock.withLock {
@@ -1300,6 +1312,7 @@ final class CameraController: NSObject, @unchecked Sendable {
                 videoTierValue = resolvedTier
                 activeVideoFpsValue = videoFps
                 videoSummaryValue = summary
+                stabilizationSupportValue = (lensStabilizes, activeStabilizes)
             }
             clearExposureBias(device)
             applyExposureLock(device)
@@ -1732,7 +1745,7 @@ final class CameraController: NSObject, @unchecked Sendable {
         }
     }
 
-    /** Stabilization on or off now (a Settings switch in video mode). */
+    /** Stabilization on or off now (the Settings switch or the viewfinder button in video mode). */
     func setVideoStabilization(_ on: Bool) {
         queue.async {
             self.videoStabilizationOn = on

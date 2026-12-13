@@ -364,6 +364,18 @@ let ukrainian: [String: String] = [
         "Без стилю: Apple Log, для кольорокорекції на веб-сторінці відео",
     "Video stabilization":
         "Стабілізація відео",
+    "Stabilization":
+        "Стабілізація",
+    "Turned on":
+        "увімкнено",
+    "Turned off":
+        "вимкнено",
+    "Stabilization: on":
+        "Стабілізація: увімкнено",
+    "Stabilization: off":
+        "Стабілізація: вимкнено",
+    "The round button at the viewfinder's edge turns stabilization on or off, not while recording.":
+        "Кругла кнопка на краю видошукача вмикає й вимикає стабілізацію, але не під час запису.",
     "Standard: optical + electronic; Optical: lens only, no crop":
         "Стандартна: оптична + електронна; Оптична: лише об’єктив, без обрізання",
     "Optical: the lens's own, no crop; Off: tripod or gimbal":
