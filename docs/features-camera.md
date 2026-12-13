@@ -37,7 +37,7 @@ lenses, burst merge), iOS drives AVFoundation (**ProRAW at 12 MP by default**, o
 | Shutter speed and ISO readout over the viewfinder (Android: Settings, off by default, always in Street mode; iOS: always shown) | unreleased | ✓ | ✓ | Shows the program's exposure for the next photo. iOS: in the top bar with kelvin (landscape: at the top of the picture), photo and video, never hidden (timer, Saving and Retry stand next to the flash); a tap on a value opens the manual controls at it |
 | **Held values in the info readout + one lock chip**: yellow values, ✕ = auto; chip AE/AF LOCK, AF LOCK or TRACKING on one row with the eye and histogram | unreleased | — | ✓ | `capture/InfoReadout.swift`; Android still shows separate lock pills |
 | **Manual values stay over a lens, selfie or photo/video switch** (ISO, shutter, WB, EV, AE LOCK); out of range: the nearest with a note, the wanted one comes back. A second tap on the selected name in the panel = auto | unreleased | — | ✓ | ISO and shutter set aside in video, on lenses without them and where the flash fires; `ManualExposure.moved`, `AeLock.cameraRestarts`, `CameraViewModel.carryManualValues` |
-| **Vertical swipe on the viewfinder**: Exposure in thirds with a ruler (mark fixed at the middle, ticks follow the finger) and haptics; the shutter while ISO and shutter are set by hand | unreleased | — | ✓ | `ViewfinderSwipe` (`capture/CameraOrientation.swift`), `ui/SwipeRuler.swift` |
+| **Vertical swipe on the viewfinder**: Exposure in thirds with a ruler (mark fixed at the middle, ticks follow the finger) and haptics; the shutter while ISO and shutter are set by hand (iOS only: Android has no manual ISO/shutter) | unreleased | ✓ | ✓ | iOS `ViewfinderSwipe` (`capture/CameraOrientation.swift`), `ui/SwipeRuler.swift`; Android `ui/ViewfinderSwipe.kt` (port, same numbers, `ViewfinderSwipeTest`), `ui/SwipeRuler.kt` |
 | **Fixed viewfinder zone**: controls over the picture don't move between photo and video; the frame letterboxes inside | unreleased | — | ✓ | `CameraLayout` |
 | Active format line under Video settings | unreleased | — | ✓ | `1080p · 30 fps · HEVC 10-bit` |
 | Warmth slider | ≤1.1.1 | ✓ | ✓ | Becomes the filter in B&W mode |
@@ -139,7 +139,7 @@ Random light leak and video recording are no longer on this list (ported 2026-11
 
 ## Other platform gaps worth knowing
 
-- Android lacks the iPhone's clean screen and manual controls panel (2026-12-12): it keeps the Exposure and Warmth sliders. It also lacks the vertical Exposure swipe and the fixed viewfinder zone.
+- Android lacks the iPhone's clean screen and manual controls panel (2026-12-12): it keeps the Exposure and Warmth sliders. It also lacks the fixed viewfinder zone and the swipe's shutter mode (its vertical swipe steps Exposure only).
 - iOS-only in Camera: ProRAW as the default raw, Camera Control click, and 10-bit Apple Log capture tier (Android uses 10-bit HLG10 BT.2020 → 10-bit HEVC Main10 at 24/30 fps).
 - Android has no Lensfun port (Pro on web, Desktop and iOS have it) and no `healStroke` JNI binding (healing brush on web and Desktop).
 - Android's Pro light leak overlay has no outline dots (web, iOS and Desktop do). Camera's random leaks are not shown in the viewfinder on either platform.
