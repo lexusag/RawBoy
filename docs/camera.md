@@ -560,7 +560,7 @@ the battery: 25 min on screen, 43 min in the background, with raw viewfinder, ZS
   capturing, counting down the self-timer or in a long exposure; the clock starts over after them. A shot right after
   the ring was idle falls back to a normal burst, as an empty ring always did.
   - **Tripod** (Settings › Viewfinder, off by default, not saved): no stages at all, until you leave the camera.
-  - **Stay awake on the charger** (Settings › Viewfinder, on by default): plugged in (charging or held at a battery
+  - **Stay awake on the charger** (Settings › General, on by default): plugged in (charging or held at a battery
     limit) nothing winds down. If the phone gets hot (SEVERE) while it sits idle there, the stages run from that
     moment, with no message (as on iOS).
 - How to measure: `adb shell dumpsys batterystats --reset`, a session, then `adb shell dumpsys batterystats --charged

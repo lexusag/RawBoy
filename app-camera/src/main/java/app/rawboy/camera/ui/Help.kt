@@ -1,5 +1,7 @@
 package app.rawboy.camera.ui
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -174,14 +176,15 @@ internal fun CameraHelpButton(onOpenChange: (Boolean) -> Unit) {
     }
     if (shown) {
         ModalBottomSheet(onDismissRequest = { shown = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+            val scroll = rememberScrollState()
             Column(
                 Modifier
-                    .verticalScroll(rememberScrollState())
+                    .verticalScroll(scroll)
                     .navigationBarsPadding()
                     .padding(horizontal = 24.dp)
                     .padding(bottom = 32.dp),
             ) {
-                CameraHelpTopics(title = true)
+                CameraHelpTopics(scroll)
             }
         }
     }
@@ -189,12 +192,15 @@ internal fun CameraHelpButton(onOpenChange: (Boolean) -> Unit) {
 
 /**
  * Help as a list of topics, each opening its own page, and "All controls" (every button and setting in detail) after
- * them. Used by the "?" sheet ([title] on) and by Settings' Help page, which has its own title.
+ * them. Used by the "?" sheet and by Settings' Help page, whose [onBack] (← Help on the list) goes back to Settings.
+ * [scroll] is the enclosing column's: each page starts at its top. The system back steps back from a topic.
  */
 @Composable
-internal fun CameraHelpTopics(title: Boolean = false) {
+internal fun CameraHelpTopics(scroll: ScrollState, onBack: (() -> Unit)? = null) {
     // -1: the topic list; 0 until the topics' count: a topic; the count: All controls.
     var open by remember { mutableStateOf(-1) }
+    LaunchedEffect(open) { scroll.scrollTo(0) }
+    BackHandler(enabled = open >= 0) { open = -1 }
     if (open >= 0) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = 4.dp)) {
             IconButton(onClick = { open = -1 }, modifier = Modifier.padding(end = 4.dp)) {
@@ -229,7 +235,16 @@ internal fun CameraHelpTopics(title: Boolean = false) {
         }
         return
     }
-    if (title) Text(tr("Help"), style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(bottom = 8.dp))
+    if (onBack == null) {
+        Text(tr("Help"), style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(bottom = 8.dp))
+    } else {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = 4.dp)) {
+            IconButton(onClick = onBack, modifier = Modifier.padding(end = 4.dp)) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = tr("Back"))
+            }
+            Text(tr("Help"), style = MaterialTheme.typography.titleMedium)
+        }
+    }
     HELP_TOPICS.forEachIndexed { i, topic -> HelpTopicRow(tr(topic.title), tr(topic.summary)) { open = i } }
     HorizontalDivider(Modifier.padding(vertical = 8.dp))
     HelpTopicRow(tr("All controls"), tr("Every button and setting in detail")) { open = HELP_TOPICS.size }

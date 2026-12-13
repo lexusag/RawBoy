@@ -1,5 +1,6 @@
 package app.rawboy.camera.ui
 
+import androidx.activity.compose.BackHandler
 import app.rawboy.device.DeviceMemory
 import app.rawboy.camera.RawPreview
 import app.rawboy.camera.i18n.AppLanguage
@@ -2238,17 +2239,22 @@ private fun SettingsContent(settings: CameraSettings, vm: CameraViewModel, recor
     // Street and Easy modes keep their short single list; the full camera has a root list and a page per topic.
     val full = !street && !settings.easy
     val open = page.takeIf { full }
+    // Each page starts at its top; the system back steps back a page before it closes the sheet.
+    val scroll = rememberScrollState()
+    LaunchedEffect(open) { scroll.scrollTo(0) }
+    BackHandler(enabled = open != null) { page = null }
     Column(
         Modifier
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(scroll)
             .navigationBarsPadding()
             .padding(horizontal = 24.dp)
             .padding(bottom = 32.dp),
     ) {
-        if (open == null) {
-            Text(tr("Settings"), style = MaterialTheme.typography.titleMedium)
-        } else {
-            SettingsPageHeader(tr(open.title)) { page = null }
+        when (open) {
+            null -> Text(tr("Settings"), style = MaterialTheme.typography.titleMedium)
+            // Help draws its own header: ← Help on its list, ← the topic on a topic's page.
+            SettingsPage.HELP -> {}
+            else -> SettingsPageHeader(tr(open.title)) { page = null }
         }
         if (!full) {
         SettingsSection("Language", first = true)
@@ -2461,7 +2467,8 @@ private fun SettingsContent(settings: CameraSettings, vm: CameraViewModel, recor
                 )
             }
 
-            SettingsSection("Capture")
+            // Both capture settings need 6 GB or more (DeviceMemory): no empty heading without them.
+            if (DeviceMemory.heavyFeatures) SettingsSection("Capture")
             if (DeviceMemory.heavyFeatures) {
                 SettingChoice(
                     title = tr("Merge %s frames", CameraSettings.BURST_FRAMES),
@@ -2953,7 +2960,7 @@ private fun SettingsContent(settings: CameraSettings, vm: CameraViewModel, recor
             }
             }
             }
-            SettingsPage.HELP -> CameraHelpTopics()
+            SettingsPage.HELP -> CameraHelpTopics(scroll, onBack = { page = null })
             SettingsPage.ABOUT -> SettingsAbout()
         }
     }
