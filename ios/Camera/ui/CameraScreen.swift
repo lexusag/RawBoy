@@ -56,9 +56,11 @@ struct CameraScreen: View {
     @GestureState private var ringHeld = false
     /** When a tap last placed the focus point: a second one on the ring right after it starts tracking. */
     @State private var lastFocusTap = Date.distantPast
+    /** Where it was, normalised in the viewfinder. */
+    @State private var lastFocusPoint = CGPoint.zero
     /** The followed thing's name label as last measured (unturned), to keep it inside the picture. */
     @State private var labelSize = CGSize(width: 88, height: 18)
-    private static let doubleTapSeconds: TimeInterval = 0.35
+    private static let doubleTapSeconds = FocusTap.doubleSeconds
     /** Unified zoom factor at the start of a two-finger pinch gesture, nil when not pinching. */
     @State private var pinchBaseZoom: Float?
     /** When a pinch last moved or ended: the swipe that two fingers leaving the glass can end must not step the stock. */
@@ -616,6 +618,7 @@ struct CameraScreen: View {
     /** A tap that places (or re-places) the focus point. */
     private func tapFocus(_ x: Double, _ y: Double) {
         lastFocusTap = Date()
+        lastFocusPoint = CGPoint(x: x, y: y)
         vm.focusAt(x, y)
     }
 
@@ -944,6 +947,14 @@ struct CameraScreen: View {
                                         .exclusively(before: SpatialTapGesture().onEnded { tap in
                                             if stockTrayOpen {
                                                 withAnimation(.easeOut(duration: 0.16)) { stockTrayOpen = false }
+                                            } else if FocusTap.isSecond(
+                                                sinceLast: Date().timeIntervalSince(lastFocusTap),
+                                                last: CGPoint(x: lastFocusPoint.x * geo.size.width,
+                                                              y: lastFocusPoint.y * geo.size.height),
+                                                tap: tap.location, radius: Self.focusHandleSize / 2) {
+                                                // Too quick for the ring to be there yet: it lands here.
+                                                lastFocusTap = Date()
+                                                vm.trackFocusPoint()
                                             } else {
                                                 tapFocus(tap.location.x / geo.size.width, tap.location.y / geo.size.height)
                                             }

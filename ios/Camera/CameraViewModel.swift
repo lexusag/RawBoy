@@ -388,6 +388,12 @@ final class CameraViewModel: ObservableObject {
 
     private var info: CameraController.Info?
     private var startTask: Task<Void, Never>?
+    /** A start is under way (`startTask` itself stays set after it). */
+    private var cameraStarting = false
+    /** Stabilization was switched while the camera was restarting: checked once when it is up. */
+    private var stabilizationUnchecked = false
+    /** The frame size the renderer was last told. */
+    private var frameSize = CGSize.zero
     /** A lens or mode switch waiting for the shots still being captured before it restarts the session (switchTo). */
     private var switchTask: Task<Void, Never>?
     /** The full-screen gallery is up (CameraScreen: galleryOpened / galleryClosed). */
@@ -819,6 +825,7 @@ final class CameraViewModel: ObservableObject {
             // The interruption may have left the device on auto exposure.
             if let manualExposure { controller.setManualExposure(manualExposure) }
             syncLocks()
+            updateLidar()
         }
         // The session restarted by itself under a sleeping screen: back to sleep.
         if idleStage == .asleep {
@@ -878,6 +885,7 @@ final class CameraViewModel: ObservableObject {
     private func startIfReady() {
         guard active, startTask == nil, AVCaptureDevice.authorizationStatus(for: .video) == .authorized else { return }
         if !hasOpenedCamera { status = .opening }
+        cameraStarting = true
         startTask = Task {
             do {
                 let back = CameraController.lenses(front: false, nonRaw: settings.nonRawLenses)
@@ -925,6 +933,7 @@ final class CameraViewModel: ObservableObject {
                 shutterSoundRequired = controller.shutterSoundRequired
                 thermal.attach(device: controller.activeDevice)
                 let size = controller.rawSize
+                frameSize = size
                 aspect = size.width / size.height
                 frameGeneration &+= 1
                 let committedZoom = pendingSwitchZoom ?? targetDigitalZoom
@@ -988,6 +997,15 @@ final class CameraViewModel: ObservableObject {
                 if lens.label != settings.lens { change { $0.lens = lens.label } }
                 if videoMode { publish() }
                 scheduleNeighborPreload()
+                cameraStarting = false
+                if stabilizationUnchecked {
+                    stabilizationUnchecked = false
+                    if videoMode, settings.videoStabilization, stabilizationAvailable, !activeFormatStabilizes {
+                        switchTo(lens)
+                        return
+                    }
+                }
+                updateLidar()
             } catch let failure as CameraController.Failure where failure.noRaw && info.map({ $0.isFront || $0.label != "W" }) == true {
                 // A newer switch replaced this start: it owns info, switchingLens and startTask now.
                 guard !Task.isCancelled else { return }
@@ -1117,7 +1135,7 @@ final class CameraViewModel: ObservableObject {
     private func updateLidar() {
         lidarCheck?.cancel()
         lidarCheck = nil
-        guard status == .ready, !switchingLens, startTask == nil, !lidarSwapping, let lens = info else { return }
+        guard status == .ready, !switchingLens, !cameraStarting, !lidarSwapping, let lens = info else { return }
         let now = ProcessInfo.processInfo.systemUptime
         var i = LidarSwap.Inputs()
         i.tracking = tracking
@@ -1138,8 +1156,14 @@ final class CameraViewModel: ObservableObject {
             let on = !i.onLidar
             lidarSwapping = true
             Task {
-                let done = await controller.setLidar(on, lensId: lens.deviceId)
+                let result = await controller.setLidar(on, lensId: lens.deviceId)
                 lidarSwapping = false
+                // Neither camera opened: start again from scratch, which also says so if that fails.
+                if result == .failed {
+                    if !switchingLens, let info { switchTo(info) }
+                    return
+                }
+                let done = result == .done
                 lidarSwapped()
                 // A still in flight refused it: tried again shortly. Otherwise what changed meanwhile.
                 if done { updateLidar() } else if controller.lidarPossible || controller.lidarInUse { checkLidar(after: 0.5) }
@@ -1163,6 +1187,17 @@ final class CameraViewModel: ObservableObject {
      */
     private func lidarSwapped() {
         thermal.attach(device: controller.activeDevice)
+        if videoMode, !switchingLens, let info {
+            (stabilizationAvailable, activeFormatStabilizes) = controller.videoStabilizationSupport
+            // The renderer is told of a frame's size and transfer only at a start.
+            if LidarSwap.needsRestart(sizeChanged: controller.rawSize != frameSize,
+                                      tierChanged: controller.activeVideoTier != activeVideoTier,
+                                      wantsStabilization: settings.videoStabilization,
+                                      available: stabilizationAvailable, stabilizes: activeFormatStabilizes) {
+                switchTo(info)
+                return
+            }
+        }
         guard focusPoint != nil, dragPoint == nil else { return }
         // The camera's own tracking ended with the old camera; it starts again with the next move.
         if systemTracking {
@@ -3156,7 +3191,11 @@ final class CameraViewModel: ObservableObject {
         change { $0.videoStabilization = on }
         // Changing it moves the viewfinder's framing: not in the middle of a recording.
         guard recorder == nil, videoMode else { return }
-        controller.setVideoStabilization(on)
+        if status != .ready || switchingLens || cameraStarting { stabilizationUnchecked = true }
+        controller.setVideoStabilization(on) { [weak self] in
+            // Whether the LiDAR camera may stand in changed with it.
+            Task { @MainActor in self?.updateLidar() }
+        }
         // The running format was chosen with it off and can't: a restart picks one that can.
         if on, stabilizationAvailable, !activeFormatStabilizes, status == .ready, !switchingLens, let info {
             switchTo(info)

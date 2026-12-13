@@ -1007,7 +1007,7 @@ final class CameraController: NSObject, @unchecked Sendable {
 
     /** Notes whether the LiDAR camera may stand in for the open one now, and whether it does. On the queue. */
     private func noteLidar() {
-        let possible = standIn || (current.map { lidarDevice(for: $0, format: askedFormat) != nil } ?? false)
+        let possible = current.map { lidarDevice(for: $0, format: askedFormat) != nil } ?? false
         stateLock.withLock { lidarState = (possible, standIn) }
     }
 
@@ -1015,22 +1015,23 @@ final class CameraController: NSObject, @unchecked Sendable {
      * Swaps the open W for the LiDAR camera ([on]) or back, keeping everything the session has: the lens, its format,
      * the outputs and what they detect, frame rate, stabilization, ISO and shutter by hand, the frames' history. AE and
      * the white balance carry on from the old camera's values (seedExposure). The viewfinder gets no frames for the
-     * moment it takes; what tracking set on the camera (focus point, system tracking) the caller sets again. Refused
-     * (false) when [lensId] is no longer open, a still is in flight, or the LiDAR camera can't stand in.
+     * moment it takes; what tracking set on the camera (focus point, system tracking) the caller sets again.
+     * `.refused` when [lensId] is no longer open, a still is in flight, or the LiDAR camera can't stand in; `.failed`
+     * when neither camera could be configured: the session needs a new start.
      */
-    func setLidar(_ on: Bool, lensId: String) async -> Bool {
-        await withCheckedContinuation { (c: CheckedContinuation<Bool, Never>) in
+    func setLidar(_ on: Bool, lensId: String) async -> LidarResult {
+        await withCheckedContinuation { (c: CheckedContinuation<LidarResult, Never>) in
             queue.async { c.resume(returning: self.swapLidar(on, lensId: lensId)) }
         }
     }
 
-    private func swapLidar(_ on: Bool, lensId: String) -> Bool {
+    private func swapLidar(_ on: Bool, lensId: String) -> LidarResult {
         guard configured, wantRunning, !asleep, let lens = current, lens.deviceId == lensId, standIn != on,
-              captures.isEmpty, manual == nil, let old = input?.device else { return false }
+              captures.isEmpty, manual == nil, let old = input?.device else { return .refused }
         let lidar = on ? lidarDevice(for: lens, format: askedFormat) : nil
         if on && lidar == nil {
             noteLidar()
-            return false
+            return .refused
         }
         let began = ProcessInfo.processInfo.systemUptime
         let seed = ExposureSeed(duration: old.exposureDuration, iso: old.iso, gains: old.deviceWhiteBalanceGains)
@@ -1045,6 +1046,9 @@ final class CameraController: NSObject, @unchecked Sendable {
                 }
             } catch {
                 Self.log.error("lidar swap: \(error.localizedDescription, privacy: .public)")
+                ObjectFinder.record("lidar swap failed: \(error.localizedDescription)")
+                noteStandIn(false)
+                return .failed
             }
         }
         // As start does after its configuration.
@@ -1062,8 +1066,10 @@ final class CameraController: NSObject, @unchecked Sendable {
         let format = input.map { String(describing: $0.device.activeFormat) } ?? ""
         Self.log.notice("lidar \(on ? "on" : "off", privacy: .public): \(self.standIn ? "LiDAR camera" : "plain camera", privacy: .public) (\(name, privacy: .public)) in \(ms) ms, format \(format, privacy: .public), colorSpace \(self.input?.device.activeColorSpace.rawValue ?? -1), video HDR \(self.input?.device.isVideoHDREnabled ?? false)")
         ObjectFinder.record("lidar \(on ? "on" : "off"): \(standIn ? "LiDAR camera" : "plain camera") in \(ms) ms")
-        return standIn == on
+        return standIn == on ? .done : .refused
     }
+
+    enum LidarResult { case done, refused, failed }
 
     /** The old camera's exposure and white balance, for the camera a swap opens. */
     private struct ExposureSeed {
@@ -1900,13 +1906,14 @@ final class CameraController: NSObject, @unchecked Sendable {
     }
 
     /** Stabilization on or off now (the Settings switch or the viewfinder button in video mode). */
-    func setVideoStabilization(_ on: Bool) {
+    func setVideoStabilization(_ on: Bool, done: @escaping () -> Void = {}) {
         queue.async {
             self.videoStabilizationOn = on
             self.applyVideoStabilization()
             self.applyDepth()
             // The LiDAR camera's depth isn't stabilized: it doesn't stand in meanwhile (LidarChoice.wanted).
             if self.configured { self.noteLidar() }
+            done()
         }
     }
 

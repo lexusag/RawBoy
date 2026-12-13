@@ -462,6 +462,7 @@ targets:
       - path: Camera/capture/CameraGeometry.swift
       # Camera's tap-to-track rules: which object a tap means, its box and frame (pure, on the engine's PatternTracker).
       - path: Camera/capture/SubjectPick.swift
+      - path: Camera/capture/LidarChoice.swift
       # Camera's Exposure program line (pure Foundation).
       - path: Camera/capture/ExposureProgram.swift
       # Camera's exposure-only lock (pure Foundation).

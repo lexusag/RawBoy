@@ -123,8 +123,6 @@ enum LidarSwap {
         var onLidar = false
         /** A video is being recorded (or about to start). */
         var recording = false
-        /** Stills are in flight (a manual exposure waiting to fire counts too), or the lens is being switched. */
-        var busy = false
         /**
          * ISO and shutter or white balance set by hand, or AE / WB LOCK: the other camera would meter afresh, so it
          * would lose them.
@@ -143,9 +141,18 @@ enum LidarSwap {
     /** How long the LiDAR camera stays after tracking ends, s. */
     static let holdSeconds = 4.0
 
+    /**
+     * In video, whether the camera a swap opened needs a full start: its frames differ from what the renderer was
+     * told, or it can't stabilize though stabilization is on.
+     */
+    static func needsRestart(sizeChanged: Bool, tierChanged: Bool, wantsStabilization: Bool, available: Bool,
+                             stabilizes: Bool) -> Bool {
+        sizeChanged || tierChanged || (wantsStabilization && available && !stabilizes)
+    }
+
     static func decide(_ i: Inputs) -> Action {
-        // A reopened camera drops frames of a recording and fails a still being taken.
-        if i.recording || i.busy { return .stay }
+        // A reopened camera drops frames of a recording (the controller refuses while a still is in flight).
+        if i.recording { return .stay }
         if i.onLidar {
             // What is held by hand stays where it is: the LiDAR camera does all W does.
             if i.held { return .stay }

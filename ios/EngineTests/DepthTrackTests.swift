@@ -221,7 +221,7 @@ final class DepthTrackTests: XCTestCase {
         i.eligible = false
         XCTAssertEqual(LidarSwap.decide(i), .stay, "UW, T, selfie, refused or unfit")
         i.eligible = true
-        for block in [\LidarSwap.Inputs.recording, \.busy, \.held, \.hot] {
+        for block in [\LidarSwap.Inputs.recording, \.held, \.hot] {
             var b = i
             b[keyPath: block] = true
             XCTAssertEqual(LidarSwap.decide(b), .stay)
@@ -258,11 +258,28 @@ final class DepthTrackTests: XCTestCase {
         b.recording = true
         XCTAssertEqual(LidarSwap.decide(b), .stay, "never during a recording")
         b = i
-        b.busy = true
-        XCTAssertEqual(LidarSwap.decide(b), .stay, "never with a still in flight")
-        b = i
         b.held = true
         XCTAssertEqual(LidarSwap.decide(b), .stay, "what is held by hand would be lost")
+    }
+
+    func testLidarSwapNeedsARestart() {
+        func needs(size: Bool = false, tier: Bool = false, wants: Bool = false, stabilizes: Bool = true) -> Bool {
+            LidarSwap.needsRestart(sizeChanged: size, tierChanged: tier, wantsStabilization: wants, available: true,
+                                   stabilizes: stabilizes)
+        }
+        XCTAssertFalse(needs())
+        XCTAssertFalse(needs(wants: true))
+        XCTAssertFalse(needs(stabilizes: false))
+        XCTAssertTrue(needs(size: true))
+        XCTAssertTrue(needs(tier: true))
+        XCTAssertTrue(needs(wants: true, stabilizes: false))
+    }
+
+    func testSecondTapOnTheSameSpot() {
+        let at = CGPoint(x: 100, y: 200)
+        XCTAssertTrue(FocusTap.isSecond(sinceLast: 0.05, last: at, tap: at, radius: 40))
+        XCTAssertFalse(FocusTap.isSecond(sinceLast: 0.4, last: at, tap: at, radius: 40))
+        XCTAssertFalse(FocusTap.isSecond(sinceLast: 0.1, last: at, tap: CGPoint(x: 160, y: 200), radius: 40))
     }
 
     func testWideScalesLearnedWithLidarDroppedOnDevelopmentBuildsOnly() {
