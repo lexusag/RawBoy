@@ -97,8 +97,6 @@ data class CameraSettings(
     val rememberLast: Boolean = false,
     /** While charging the camera doesn't wind down ([IdlePolicy]), unless the phone gets warm. On by default. */
     val noSavingOnCharger: Boolean = true,
-    /** The shutter speed and ISO the camera is metering, over the viewfinder (always on in Street mode). Off by default. */
-    val showExposureInfo: Boolean = false,
     /** A live RGB histogram in a corner of the viewfinder. */
     val showHistogram: Boolean = false,
     /** A 3 x 3 grid over the viewfinder (rule of thirds). Off by default. */
@@ -466,7 +464,6 @@ data class CameraSettings(
             saveDepth = false,
             depthPortrait = false,
             showHistogram = false,
-            showExposureInfo = false,
             showGrid = false,
             showLevel = false,
             showZoomControl = false,
@@ -595,7 +592,6 @@ object CameraSettingsStore {
             rememberLast = p.getBoolean("rememberLast", d.rememberLast),
             noSavingOnCharger = p.getBoolean("noSavingOnCharger", d.noSavingOnCharger),
             showHistogram = p.getBoolean("showHistogram", d.showHistogram),
-            showExposureInfo = p.getBoolean("showExposureInfo", d.showExposureInfo),
             showGrid = p.getBoolean("showGrid", d.showGrid),
             language = AppLanguage.of(p.getString("language", null)),
             showLevel = p.getBoolean("showLevel", d.showLevel),
@@ -750,7 +746,6 @@ object CameraSettingsStore {
             .putBoolean("rememberLast", s.rememberLast)
             .putBoolean("noSavingOnCharger", s.noSavingOnCharger)
             .putBoolean("showHistogram", s.showHistogram)
-            .putBoolean("showExposureInfo", s.showExposureInfo)
             .putBoolean("showGrid", s.showGrid)
             .putString("language", s.language.name)
             .putBoolean("showLevel", s.showLevel)

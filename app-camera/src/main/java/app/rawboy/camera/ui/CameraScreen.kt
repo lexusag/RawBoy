@@ -43,6 +43,9 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.addPathNodes
 import app.rawboy.camera.capture.FlashMode
+import app.rawboy.camera.capture.InfoReadout
+import app.rawboy.camera.capture.ManualExposure
+import app.rawboy.camera.capture.ManualControl
 import app.rawboy.camera.capture.SnapFocus
 import app.rawboy.camera.capture.StreetExposure
 import app.rawboy.camera.capture.StreetShutter
@@ -276,22 +279,28 @@ fun CameraScreen(
     // Only the AF state of the camera's per-frame metadata, so the screen doesn't recompose 30 times a second.
     val afState by remember(vm) { vm.controller.frames.map { it?.afState }.distinctUntilChanged() }
         .collectAsStateWithLifecycle(null)
-    // Compact exposure readout, always in Street mode, else when Settings › Shutter speed and ISO is on (rounded
-    // shutter + ISO to avoid high-frequency recomposition). Outside Street mode it is what the photo will get: the
-    // metered exposure moved by Exposure's program.
-    val readout = street || shown.showExposureInfo
-    val exposureEv = shown.exposureEv
-    val streetExposureText by remember(vm, readout, street, exposureEv, videoMode) {
+    // Street mode's compact exposure readout in a corner (rounded shutter + ISO to avoid high-frequency recomposition).
+    // Elsewhere the info readout at the top of the picture says it (InfoReadoutBar).
+    val streetExposureText by remember(vm, street) {
         vm.controller.frames.map { f ->
-            if (!readout || f == null || f.exposureNs <= 0L || f.iso <= 0f) ""
-            else {
-                val e = if (street || videoMode) null else vm.controller.stillExposure(exposureEv, f)
-                val t = e?.exposureNs ?: f.exposureNs
-                val iso = e?.iso?.toFloat() ?: f.iso
-                "${StreetExposure.formatShutter(t)} · ISO ${((iso / 10f).roundToInt() * 10).coerceAtLeast(10)}"
-            }
+            if (!street || f == null || f.exposureNs <= 0L || f.iso <= 0f) ""
+            else "${StreetExposure.formatShutter(f.exposureNs)} · ISO ${((f.iso / 10f).roundToInt() * 10).coerceAtLeast(10)}"
         }.distinctUntilChanged()
     }.collectAsStateWithLifecycle("")
+    val manualExposure by vm.manualExposure.collectAsStateWithLifecycle()
+    val manualWhite by vm.manualWhite.collectAsStateWithLifecycle()
+    val canSetExposure by vm.canSetExposure.collectAsStateWithLifecycle()
+    val aeLocked by vm.exposureLocked.collectAsStateWithLifecycle()
+    val infoReadout by vm.readout.collectAsStateWithLifecycle()
+    // ISO and shutter by hand count where they apply now (with the flash on they wait, and the values are AE's).
+    val readoutState = InfoReadout(
+        focusLocked = focusPoint != null,
+        tracking = tracking,
+        aeLocked = aeLocked,
+        manualExposure = manualExposure != null && canSetExposure,
+        whiteBalanceHeld = manualWhite != null,
+        exposureEv = shown.exposureEv,
+    )
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -300,6 +309,9 @@ fun CameraScreen(
     var showHelp by remember { mutableStateOf(false) }
     var showGallery by remember { mutableStateOf(false) }
     var stockTrayOpen by remember { mutableStateOf(false) }
+    // The manual panel (ISO, shutter, WB, EV) over the bottom of the picture, and the value its dial turns.
+    var manualOpen by rememberSaveable { mutableStateOf(false) }
+    var manualSelected by rememberSaveable { mutableStateOf(ManualControl.EV) }
     var stockHudSerial by remember { mutableIntStateOf(0) }
     /** The Exposure swipe's ruler while a finger drags it up or down (and a second after), and the job that hides it. */
     var ruler by remember { mutableStateOf<SwipeValue?>(null) }
@@ -315,7 +327,11 @@ fun CameraScreen(
     }
     LaunchedEffect(easy, street, recordingMs != null) {
         if (easy || street || recordingMs != null) stockTrayOpen = false
+        if (easy || street) manualOpen = false
     }
+    // One panel over the picture at a time.
+    LaunchedEffect(stockTrayOpen) { if (stockTrayOpen) manualOpen = false }
+    LaunchedEffect(manualOpen) { if (manualOpen) stockTrayOpen = false }
     // Landscape: what the tall slider changes (E, W/F); Exposure first.
     var adjust by rememberSaveable { mutableStateOf(Adjust.EXPOSURE) }
     // Turned sideways the UI turns with the window, the viewfinder picture stays put on the glass.
@@ -513,6 +529,7 @@ fun CameraScreen(
                     onClick = { stockTrayOpen = !stockTrayOpen },
                     modifier = Modifier.weight(1f),
                 )
+                ManualButton(open = manualOpen, held = readoutState.held) { manualOpen = !manualOpen }
             }
         }
         // Short portrait screens lay the bar and the controls over the picture (CameraLayout): how much of it they cover,
@@ -522,6 +539,8 @@ fun CameraScreen(
         val vfCoverTop = with(layoutDensity) { covered.first.toDp() }
         val vfCoverBottom = with(layoutDensity) { covered.second.toDp() }
         val overlaid = covered.first > 0 || covered.second > 0
+        // The info readout's line at the top of the picture: the chips, histogram and status sit under it.
+        val readoutTop = if (!easy && !street) READOUT_HEIGHT else 0.dp
         CameraLayout(
             landscape = landscape,
             controlsWidth = if (easy || street) EASY_LANDSCAPE_CONTROLS_WIDTH else LANDSCAPE_CONTROLS_WIDTH,
@@ -655,7 +674,7 @@ fun CameraScreen(
                                         if (pinched) vm.setZoom(vm.displayZoom.value, commitLensSwitch = true)
                                     }
                                 }
-                                .pointerInput(simpleTouch, tapToShoot, canSwipeStock, canSwipeExposure, turns, stockTrayOpen) {
+                                .pointerInput(simpleTouch, tapToShoot, canSwipeStock, canSwipeExposure, turns, stockTrayOpen, manualOpen) {
                                     val touchSlop = viewConfiguration.touchSlop
                                     val swipeThreshold = STOCK_SWIPE_THRESHOLD.toPx()
                                     val lockDistance = ViewfinderSwipe.LOCK_DISTANCE_DP.dp.toPx()
@@ -674,6 +693,10 @@ fun CameraScreen(
                                         var evDrag = false
                                         var evStart = 0
                                         var evIndex = 0
+                                        // With ISO and shutter set by hand the drag steps the shutter instead (stops of
+                                        // ManualExposure.SHUTTER_STOPS_NS, up = longer), as on the iPhone.
+                                        var shutterDrag = false
+                                        var dragRange = evRange
                                         var travelAtLock = 0f
                                         val holdJob = if (!simpleTouch && !stockTrayOpen) {
                                             scope.launch {
@@ -710,7 +733,10 @@ fun CameraScreen(
                                                 if (multiTouch && evDrag) {
                                                     // A second finger makes it a pinch: put back what the drag changed.
                                                     evDrag = false
-                                                    if (evIndex != evStart) vm.setExposure(evStart / EXPOSURE_THIRDS)
+                                                    if (evIndex != evStart) {
+                                                        if (shutterDrag) vm.setManualShutter(ManualExposure.SHUTTER_STOPS_NS[evStart])
+                                                        else vm.setExposure(evStart / EXPOSURE_THIRDS)
+                                                    }
                                                     ruler = ruler?.copy(index = evStart, position = null)
                                                 }
                                                 val (sx, sy) = ViewfinderSwipe.screenTranslation(lastPos.x - start.x, lastPos.y - start.y, turns)
@@ -718,25 +744,38 @@ fun CameraScreen(
                                                     axis = ViewfinderSwipe.axis(sx, sy, lockDistance)
                                                     if (axis == ViewfinderSwipe.Axis.VERTICAL && canSwipeExposure && !stockTrayOpen) {
                                                         evDrag = true
-                                                        evStart = kotlin.math.round(vm.settings.value.exposureEv * EXPOSURE_THIRDS).toInt()
-                                                            .coerceIn(evRange)
+                                                        val held = vm.manualExposure.value?.takeIf { vm.canSetExposure.value }
+                                                        shutterDrag = held != null
+                                                        if (held != null) {
+                                                            dragRange = ManualExposure.shutterIndices(held.exposureRangeNs.first, held.exposureRangeNs.last)
+                                                            evStart = ManualExposure.nearestShutterStop(held.exposureNs).coerceIn(dragRange)
+                                                        } else {
+                                                            dragRange = evRange
+                                                            evStart = kotlin.math.round(vm.settings.value.exposureEv * EXPOSURE_THIRDS).toInt()
+                                                                .coerceIn(evRange)
+                                                        }
                                                         evIndex = evStart
                                                         travelAtLock = sy
                                                         rulerJob?.cancel()
-                                                        ruler = SwipeValue(evStart, evRange)
+                                                        ruler = SwipeValue(evStart, dragRange, shutter = shutterDrag)
                                                         rulerShown = true
                                                     }
                                                 }
                                                 if (evDrag) {
                                                     // The ticks move with the finger, so a pixel of travel is a pixel of the ruler.
-                                                    val position = ViewfinderSwipe.position(evStart.toFloat(), sy - travelAtLock, stepPx, evRange)
-                                                    val index = ViewfinderSwipe.snap(position, evRange)
+                                                    val position = ViewfinderSwipe.position(evStart.toFloat(), sy - travelAtLock, stepPx, dragRange)
+                                                    val index = ViewfinderSwipe.snap(position, dragRange)
                                                     if (index != evIndex) {
-                                                        vm.setExposure(index / EXPOSURE_THIRDS)
-                                                        swipeTick(ViewfinderSwipe.tick(evIndex, index, detent = 0))
+                                                        if (shutterDrag) {
+                                                            vm.setManualShutter(ManualExposure.SHUTTER_STOPS_NS[index])
+                                                        } else {
+                                                            vm.setExposure(index / EXPOSURE_THIRDS)
+                                                        }
+                                                        val detent = if (shutterDrag) null else 0
+                                                        swipeTick(ViewfinderSwipe.tick(evIndex, index, detent))
                                                         evIndex = index
                                                     }
-                                                    ruler = SwipeValue(evIndex, evRange, position)
+                                                    ruler = SwipeValue(evIndex, dragRange, position, shutterDrag)
                                                 }
                                                 if (event.changes.none { it.pressed }) break
                                             }
@@ -758,6 +797,8 @@ fun CameraScreen(
                                             // Tap closes the stock tray if open, otherwise shoots (Street tap-to-shoot) or locks focus.
                                             if (stockTrayOpen) {
                                                 stockTrayOpen = false
+                                            } else if (manualOpen) {
+                                                manualOpen = false
                                             } else if (tapToShoot) {
                                                 vm.shutter()
                                             } else {
@@ -780,7 +821,7 @@ fun CameraScreen(
                         CameraStatus.READY -> Unit // live passthrough draws on frame 0 before params arrives
                     }
                     // Landscape has them beside the S/B/W buttons, under the thumb. Hidden while the stock tray is open.
-                    if ((showZoomPills || showLensPills) && !landscape && !stockTrayOpen) {
+                    if ((showZoomPills || showLensPills) && !landscape && !stockTrayOpen && !manualOpen) {
                         if (showZoomPills) {
                             ZoomSelector(
                                 presets = zoomPresets,
@@ -816,46 +857,17 @@ fun CameraScreen(
                         )
                     }
                     // A narrow column in the bottom right corner, beside the lens selector.
-                    // The AE/WB lock chip has the bottom right corner (level with the lens selector);
-                    // the zoom column sits just above it.
-                    val lockChipShown = !easy && !street
-                    val lockChipBottom = 16.dp
-                    if (shown.zoomMode == ZoomMode.ZOOM && shown.showZoomControl && !stockTrayOpen) {
+                    if (shown.zoomMode == ZoomMode.ZOOM && shown.showZoomControl && !stockTrayOpen && !manualOpen) {
                         ZoomControl(
                             zoom = displayZoom,
                             onZoom = { vm.setZoom(it, commitLensSwitch = true) },
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
-                                .padding(
-                                    end = 8.dp,
-                                    bottom = (if (lockChipShown) lockChipBottom + 64.dp else 16.dp) + vfCoverBottom,
-                                ),
+                                .padding(end = 8.dp, bottom = 16.dp + vfCoverBottom),
                         )
                     }
-                    if (lockChipShown) {
-                        val aeLocked by vm.exposureLocked.collectAsStateWithLifecycle()
-                        // 56 dp round, the lens selector's height, on its line.
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .align(Alignment.BottomEnd)
-                                .padding(end = 8.dp, bottom = lockChipBottom + vfCoverBottom)
-                                .size(56.dp)
-                                .clip(CircleShape)
-                                .background(if (aeLocked) Color(0xFFFFD54F) else Color(0x99000000))
-                                .clickable(role = Role.Button, onClickLabel = tr("AE/WB LOCK")) { vm.setExposureLock(!aeLocked) }
-                                .semantics { stateDescription = if (aeLocked) tr("AE/WB LOCK  ✕") else tr("AE/WB LOCK") },
-                        ) {
-                            Icon(
-                                Icons.Filled.Lock,
-                                contentDescription = null,
-                                tint = if (aeLocked) Color.Black else Color.White,
-                                modifier = Modifier.size(24.dp),
-                            )
-                        }
-                    }
                     // Above the lens selector, out of the way of the focus ring and the top badges.
-                    if (!stockTrayOpen) {
+                    if (!stockTrayOpen && !manualOpen) {
                         qrCode?.let { code ->
                             QrChip(
                                 code,
@@ -871,23 +883,23 @@ fun CameraScreen(
                         shownFocus?.let { (x, y) -> FocusRing(x, y, if (dragPoint != null) null else afState, focusSize) }
                         loupe?.let { LoupeFrame(it, focusSize) }
                     }
-                    // Top left, stacked: the histogram has the top right, and the chips are wider than they look.
-                    Column(
-                        Modifier.align(Alignment.TopStart).padding(start = 8.dp, top = 4.dp + vfCoverTop),
-                        horizontalAlignment = Alignment.Start,
-                    ) {
-                        if (focusPoint != null) {
-                            Text(
-                                if (tracking) tr("TRACKING  ✕") else tr("AF LOCK  ✕"),
-                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                                color = Color.Black,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .background(Color(0xFFFFD54F))
-                                    .clickable { vm.releaseFocus() }
-                                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                            )
-                        }
+                    // Top left: the one lock chip (AF LOCK, AE/AF LOCK or TRACKING); the histogram has the top right, the
+                    // info readout the top middle. Held exposure and white balance need no chip: the readout says it.
+                    readoutState.chip?.let { chip ->
+                        LockChip(
+                            chip,
+                            onRelease = if (chip == InfoReadout.Chip.AE_AF_LOCK) vm::releaseLocks else vm::releaseFocus,
+                            modifier = Modifier.align(Alignment.TopStart).padding(start = 8.dp, top = 4.dp + vfCoverTop + readoutTop),
+                        )
+                    }
+                    if (!easy && !street) {
+                        InfoReadoutBar(
+                            readout = infoReadout,
+                            state = readoutState,
+                            onOpen = { manualOpen = true },
+                            onAuto = vm::allToAuto,
+                            modifier = Modifier.align(Alignment.TopCenter).padding(top = 4.dp + vfCoverTop),
+                        )
                     }
                     if (shown.showGrid) GridOverlay(Modifier.matchParentSize())
                     if (shown.showLevel) LiveLevelOverlay(vm, Modifier.matchParentSize().turned(turns))
@@ -905,7 +917,7 @@ fun CameraScreen(
                             vm,
                             Modifier
                                 .align(Alignment.TopEnd)
-                                .padding(top = vfCoverTop)
+                                .padding(top = vfCoverTop + readoutTop)
                                 .padding(8.dp)
                                 .size(width = 120.dp, height = 48.dp),
                         )
@@ -927,7 +939,7 @@ fun CameraScreen(
                         visible = stockHudVisible && !easy && !street && !stockTrayOpen && !compare && (landscape || statusText.isEmpty()),
                         enter = fadeIn(tween(120)),
                         exit = fadeOut(tween(260)),
-                        modifier = Modifier.align(Alignment.TopCenter).padding(top = 12.dp + vfCoverTop, start = 24.dp, end = 24.dp),
+                        modifier = Modifier.align(Alignment.TopCenter).padding(top = 12.dp + vfCoverTop + readoutTop, start = 24.dp, end = 24.dp),
                     ) {
                         StockSwitchHud(settings.look)
                     }
@@ -935,9 +947,9 @@ fun CameraScreen(
                     // out of the top toolbar row prevents long localized strings from wrapping vertically beside the
                     // toolbar buttons and collapsing the viewfinder height.
                     // A narrow picture has no room for it beside the lock chips at the top left: it goes under them.
-                    val chipCount = (if (focusPoint != null) 1 else 0) + (if (!easy && !street) 1 else 0)
+                    val chipCount = if (readoutState.chip != null) 1 else 0
                     val narrowPicture = with(density) { viewSize.width.toDp() } < NARROW_PICTURE
-                    val statusTop = 8.dp + vfCoverTop + if (narrowPicture) STATUS_UNDER_CHIP * chipCount else 0.dp
+                    val statusTop = 8.dp + vfCoverTop + readoutTop + if (narrowPicture) STATUS_UNDER_CHIP * chipCount else 0.dp
                     if (!landscape && statusText.isNotEmpty()) {
                         Text(
                             statusText,
@@ -963,7 +975,7 @@ fun CameraScreen(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier
                                 .align(Alignment.TopCenter)
-                                .padding(top = if (!landscape && statusText.isNotEmpty()) statusTop + 32.dp else 8.dp + vfCoverTop, start = 12.dp, end = 12.dp)
+                                .padding(top = if (!landscape && statusText.isNotEmpty()) statusTop + 32.dp else 8.dp + vfCoverTop + readoutTop, start = 12.dp, end = 12.dp)
                                 .clip(RoundedCornerShape(16.dp))
                                 .background(Color(0xCC000000))
                                 .padding(horizontal = 12.dp, vertical = 5.dp),
@@ -985,6 +997,15 @@ fun CameraScreen(
                             },
                             onClose = { stockTrayOpen = false },
                         )
+                    }
+                    // The manual panel over the bottom of the picture: the upper picture stays live while a dial turns.
+                    AnimatedVisibility(
+                        visible = manualOpen && !easy && !street,
+                        enter = slideInVertically(tween(180)) { it } + fadeIn(tween(140)),
+                        exit = slideOutVertically(tween(160)) { it } + fadeOut(tween(120)),
+                        modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(bottom = vfCoverBottom),
+                    ) {
+                        ManualPanel(vm, manualSelected, onSelect = { manualSelected = it })
                     }
                     if (compare) {
                         Text(
@@ -2599,12 +2620,6 @@ private fun SettingsContent(settings: CameraSettings, vm: CameraViewModel, recor
             SettingSwitch("Level", null, settings.showLevel, onChange = vm::setShowLevel)
             SettingSwitch("Histogram", null, settings.showHistogram, onChange = vm::setShowHistogram)
             SettingSwitch(
-                title = "Shutter speed and ISO",
-                subtitle = "What the photo will be shot at, in a corner of the viewfinder (always shown in Street mode)",
-                checked = settings.showExposureInfo,
-                onChange = vm::setShowExposureInfo,
-            )
-            SettingSwitch(
                 title = "Tripod",
                 subtitle = "No dimming or sleep, until you leave the camera",
                 checked = tripod,
@@ -3537,6 +3552,9 @@ private val OVERLAY_SCRIM = Color.Black.copy(alpha = 0.6f)
 
 /** A portrait picture narrower than this puts the status pill under the lock chips, not beside them. */
 private val NARROW_PICTURE = 360.dp
+
+/** The info readout's line at the top of the picture (its pill and gap). */
+private val READOUT_HEIGHT = 30.dp
 
 /** One lock chip's height and gap, for the status pill under them on a [NARROW_PICTURE]. */
 private val STATUS_UNDER_CHIP = 42.dp

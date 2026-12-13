@@ -3,6 +3,7 @@ package app.rawboy.camera
 import app.rawboy.auto.analysis.SceneLight
 import app.rawboy.auto.analysis.SceneRecognition
 import app.rawboy.auto.analysis.SceneStats
+import app.rawboy.camera.capture.ManualWhite
 import app.rawboy.camera.platform.CameraPlatform
 import app.rawboy.camera.platform.NoiseProfile
 import app.rawboy.camera.platform.StillProfile
@@ -32,6 +33,10 @@ internal object ShotDevelop {
         lockedExposureEv != null -> base.copy(exposure = lockedExposureEv)
         else -> SceneRecognition.apply(base, stats, light)
     }
+
+    /** [base] at the white balance held by hand or locked ([white]; as shot when null), as the viewfinder showed it. */
+    fun withWhite(base: DevelopParams, white: ManualWhite?): DevelopParams =
+        if (white == null) base else base.copy(temperature = white.kelvin, tint = white.tint)
 
     /**
      * ISO multiplier for picking the shot's denoise from the ISO table: the phone's sensor noise ([NoiseProfile]),
