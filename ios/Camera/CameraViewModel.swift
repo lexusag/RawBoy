@@ -725,7 +725,7 @@ final class CameraViewModel: ObservableObject {
         if active, hasOpenedCamera, status == .opening {
             status = .ready
             // A slider moved during the interruption (not ready then) locks once AE has settled, as after a start.
-            aeLock.cameraStarted(settings.exposureEv, now: ProcessInfo.processInfo.systemUptime)
+            aeLock.cameraStarted(now: ProcessInfo.processInfo.systemUptime)
             // The interruption may have left the device on auto exposure.
             if let manualExposure { controller.setManualExposure(manualExposure) }
             syncLocks()
@@ -750,7 +750,7 @@ final class CameraViewModel: ObservableObject {
             aeLock.release()
             setWhiteBalanceLock(false)
             releaseFocus()
-            aeLock.cameraStarted(settings.exposureEv, now: ProcessInfo.processInfo.systemUptime)
+            aeLock.cameraStarted(now: ProcessInfo.processInfo.systemUptime)
             message = tr("The camera restarted")
             return
         }
@@ -893,7 +893,7 @@ final class CameraViewModel: ObservableObject {
                 status = .ready
                 clearNotice(.camera)
                 carryManualValues()
-                aeLock.cameraStarted(settings.exposureEv, now: ProcessInfo.processInfo.systemUptime)
+                aeLock.cameraStarted(now: ProcessInfo.processInfo.systemUptime)
                 if lens.label != settings.lens { change { $0.lens = lens.label } }
                 if videoMode { publish() }
                 scheduleNeighborPreload()
@@ -2594,17 +2594,11 @@ final class CameraViewModel: ObservableObject {
     private func change(_ edit: (inout CameraSettings) -> Void) {
         var s = settings
         edit(&s)
-        // A lens without RAW and video mode both take Exposure as hardware AE target bias.
-        let exposureChanged = s.exposureEv != settings.exposureEv
-        if exposureChanged {
-            aeLock.sliderChanged(s.exposureEv, buttonLocked: false, ready: status == .ready && !switchingLens,
-                                 now: ProcessInfo.processInfo.systemUptime)
-            // Lock before the new bias reaches the camera (video then takes the whole Exposure in the develop),
-            // release after it.
-            if aeLock.isOn { syncLocks() }
+        // A lens without RAW and video mode both take Exposure as hardware AE target bias. It never locks AE: only a
+        // press and hold or the lock button does.
+        if s.exposureEv != settings.exposureEv {
             controller.setJpegExposure(s.exposureEv)
             controller.setVideoExposure(s.exposureEv)
-            if !aeLock.isOn { syncLocks() }
         }
         let flashChanged = s.flash != settings.flash
         // The motion queue reads the level's switch off its own copy (MotionFeed).

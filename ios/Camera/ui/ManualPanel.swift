@@ -97,7 +97,7 @@ struct ManualPanel: View {
     /** Held by hand or locked, against automatic. */
     private func isManual(_ control: ManualControl) -> Bool {
         switch control {
-        case .iso, .shutter: return vm.manualExposure != nil || vm.aeLock.isOn || vm.settings.exposureEv != 0
+        case .iso, .shutter: return vm.manualExposure != nil || vm.aeLock.isOn
         case .wb: return vm.whiteBalanceShownLocked
         case .ev: return vm.settings.exposureEv != 0 || vm.aeLock.isOn
         }

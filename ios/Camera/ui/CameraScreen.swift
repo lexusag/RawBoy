@@ -52,6 +52,9 @@ struct CameraScreen: View {
     @State private var ringTouch: RingTouch?
     @GestureState private var ringHeld = false
     /** Unified zoom factor at the start of a two-finger pinch gesture, nil when not pinching. */
+    /** Where the current touch on the picture went down, and the lock square it left. */
+    @State private var pressAt: CGPoint?
+    @State private var lockPulse: LockPulse?
     @State private var pinchBaseZoom: Float?
     /** When a pinch last moved or ended: the swipe that two fingers leaving the glass can end must not step the stock. */
     @State private var lastPinch = Date.distantPast
@@ -868,6 +871,8 @@ struct CameraScreen: View {
                                             guard !stockTrayOpen, pinchBaseZoom == nil else { return }
                                             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                                             vm.lockExposure()
+                                            // Only when the lock engaged: not with ISO and shutter set by hand.
+                                            if vm.aeLock.isOn, let at = pressAt { lockPulse = LockPulse(at: at) }
                                         }
                                         .exclusively(before: SpatialTapGesture().onEnded { tap in
                                             if stockTrayOpen {
@@ -876,6 +881,10 @@ struct CameraScreen: View {
                                                 vm.focusAt(tap.location.x / geo.size.width, tap.location.y / geo.size.height)
                                             }
                                         })
+                                )
+                                // Where the finger went down: the long press itself reports no location.
+                                .simultaneousGesture(
+                                    DragGesture(minimumDistance: 0).onChanged { pressAt = $0.startLocation }
                                 )
                                 // A drag: sideways steps the active mode's stocks/looks, up and down the
                                 // exposure (the shutter while set by hand). Directions are as on the screen.
@@ -905,6 +914,15 @@ struct CameraScreen: View {
                                     }
                                 }
                                 if !stockTrayOpen { focusHandle(p, geo.size, turns: turns) }
+                            }
+                            if let pulse = lockPulse {
+                                LockSquare()
+                                    .id(pulse.id)
+                                    .position(pulse.at)
+                                    .task(id: pulse.id) {
+                                        try? await Task.sleep(nanoseconds: LockSquare.lifetime)
+                                        if !Task.isCancelled { lockPulse = nil }
+                                    }
                             }
                           }
                           // Two-finger pinch: continuous multi-lens zoom when Zoom mode is active. On the picture and
@@ -1509,6 +1527,56 @@ private struct ZoomSelector: View {
  * Focus lock ring: pulsing while focusing. The ring is about the metered spot; the square inside it is the AF box
  * (`box` points: the focus rectangle on iOS 26); a dot when AF uses about the ring's area.
  */
+/** One press and hold that locked the exposure: where the finger was. */
+private struct LockPulse {
+    let id = UUID()
+    let at: CGPoint
+}
+
+/**
+ * The yellow square of a press and hold: it closes in on the finger, blinks three times and fades. Reduce Motion: it
+ * only appears and fades.
+ */
+private struct LockSquare: View {
+    /** How long the square is on screen (ns): the whole animation. */
+    static let lifetime: UInt64 = 1_800_000_000
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var scale: CGFloat = 1
+    @State private var opacity: Double = 0
+
+    var body: some View {
+        Rectangle()
+            .stroke(NoticeColors.lock, lineWidth: 1.5)
+            .frame(width: 88, height: 88)
+            .scaleEffect(scale)
+            .opacity(opacity)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .task { await run() }
+    }
+
+    private func run() async {
+        if !reduceMotion { scale = 1.5 }
+        withAnimation(.easeOut(duration: 0.25)) { scale = 1; opacity = 1 }
+        guard await rest(0.3) else { return }
+        if !reduceMotion {
+            for _ in 0..<3 {
+                withAnimation(.easeInOut(duration: 0.14)) { opacity = 0.25; scale = 0.92 }
+                guard await rest(0.14) else { return }
+                withAnimation(.easeInOut(duration: 0.14)) { opacity = 1; scale = 1 }
+                guard await rest(0.14) else { return }
+            }
+        }
+        guard await rest(0.3) else { return }
+        withAnimation(.easeIn(duration: 0.3)) { opacity = 0 }
+    }
+
+    private func rest(_ seconds: Double) async -> Bool {
+        (try? await Task.sleep(nanoseconds: UInt64(seconds * 1e9))) != nil
+    }
+}
+
 private struct FocusRing: View {
     let scanning: Bool
     let box: CGFloat
