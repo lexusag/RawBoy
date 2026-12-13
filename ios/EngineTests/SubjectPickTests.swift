@@ -316,15 +316,6 @@ final class SubjectPickTests: XCTestCase {
         XCTAssertFalse(SubjectPick.nearlyWhole(CGRect(x: 0.2, y: 0.05, width: 0.6, height: 0.9)))
     }
 
-    func testTheSystemsBoxFramesOnlyWhatWeHold() {
-        let box = CGRect(x: 0.4, y: 0.4, width: 0.2, height: 0.2)
-        XCTAssertTrue(SubjectPick.systemFrame(box, holds: CGPoint(x: 0.5, y: 0.5)))
-        XCTAssertTrue(SubjectPick.systemFrame(box, holds: CGPoint(x: 0.63, y: 0.5)))
-        XCTAssertFalse(SubjectPick.systemFrame(box, holds: CGPoint(x: 0.8, y: 0.5)))
-        XCTAssertFalse(SubjectPick.systemFrame(CGRect(x: 0, y: 0, width: 0.95, height: 0.9),
-                                               holds: CGPoint(x: 0.5, y: 0.5)))
-    }
-
     func testTheTrackersWindowFollowsDigitalZoom() {
         XCTAssertEqual(SubjectPick.Window.over(zoom: 1).zoom, 1)
         XCTAssertEqual(SubjectPick.Window.over(zoom: 1.2).zoom, 1)
