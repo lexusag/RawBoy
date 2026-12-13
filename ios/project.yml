@@ -246,6 +246,8 @@ targets:
       - path: Camera/capture/CameraOrientation.swift
       # Camera's picture and column rects (pure, CoreGraphics).
       - path: Camera/capture/CameraGeometry.swift
+      # Camera's tap-to-track rules: which object a tap means, its box and frame (pure, on the engine's PatternTracker).
+      - path: Camera/capture/SubjectPick.swift
       # Camera's Exposure program line (pure Foundation).
       - path: Camera/capture/ExposureProgram.swift
       # Camera's exposure-only lock (pure Foundation).
@@ -453,6 +455,8 @@ targets:
       - path: Camera/capture/CameraOrientation.swift
       # Camera's picture and column rects (pure, CoreGraphics).
       - path: Camera/capture/CameraGeometry.swift
+      # Camera's tap-to-track rules: which object a tap means, its box and frame (pure, on the engine's PatternTracker).
+      - path: Camera/capture/SubjectPick.swift
       # Camera's Exposure program line (pure Foundation).
       - path: Camera/capture/ExposureProgram.swift
       # Camera's exposure-only lock (pure Foundation).

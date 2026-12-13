@@ -157,17 +157,19 @@ public final class PatternTracker {
 
     /**
      * Starts following the patch around (x, y) of this frame at `now` (ms, any monotonic clock). Returns false, and
-     * follows nothing, when the patch has too little detail to be found again (a plain wall, the sky).
+     * follows nothing, when the patch has too little detail to be found again (a plain wall, the sky). `scale`: frame
+     * px per template px, above 1 to take a patch sized to a larger object (iOS only).
      */
     @discardableResult
-    public func start(width: Int, height: Int, grey: [UInt8], x: Float, y: Float, now: Int64) -> Bool {
+    public func start(width: Int, height: Int, grey: [UInt8], x: Float, y: Float, now: Int64, scale: Float = 1) -> Bool {
         stop()
         guard width >= size * 2, height >= size * 2, grey.count >= width * height else { return false }
-        let s = Float(size)
+        let patchScale = min(max(scale, Self.minScale), maxScale(width, height))
+        let s = Float(size) * patchScale
         let px = min(max(x * Float(width), s / 2), Float(width) - s / 2)
         let py = min(max(y * Float(height), s / 2), Float(height) - s / 2)
         var f = [Float](repeating: 0, count: size * size)
-        Self.sample(grey, width, height, px, py, 1, size, &f)
+        Self.sample(grey, width, height, px, py, patchScale, size, &f)
         guard Self.std(f) >= Self.minStd else { return false }
         self.width = width
         self.height = height
@@ -177,7 +179,7 @@ public final class PatternTracker {
         cy = py
         vx = 0
         vy = 0
-        scale = 1
+        self.scale = patchScale
         lastGood = now
         lastView = now
         return true

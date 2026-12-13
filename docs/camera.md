@@ -16,7 +16,13 @@ changes the exposure or the film as anywhere else): a 3× loupe shows what's und
 iPhone **double-tap** a subject to track it, whatever the setting says (the second tap lands on the ring; a single tap
 is not delayed, and a slower second tap just focuses again; dragging a tracked point tracks from where you leave it;
 VoiceOver has **Track subject** on the focus point). With
-**Settings → Track subject after tap** on, every tap tracks. Either way the ring then follows what you tapped as it (or the phone) moves, the badge
+**Settings → Track subject after tap** on, every tap tracks. The iPhone then finds the object itself, with nothing to
+draw: a face, person, cat or dog the camera's detectors have under the tap (a face wins, then the smallest box) is
+followed by that detector, and the brackets take its box; a face, head or body that leaves is looked for again as the
+same kind near where it was (the same face by its number, while the camera keeps it). For anything else, iOS's
+foreground mask (Vision) finds the object under the tap once, and the brackets and the followed patch take its size.
+Where neither finds anything, the tapped spot is followed as it is, with 72 pt brackets. Which detectors there are
+depends on the phone, the iOS version (cat and dog heads need iOS 26) and the camera format. Either way the ring then follows what you tapped as it (or the phone) moves, the badge
 reads **TRACKING ✕**, and focus keeps adjusting on it (continuous autofocus on the moving square, metering moving
 with it); a subject covered for a moment is held. Once it has been out of sight for about half a second, Android
 ends the lock and the camera goes back to autofocus ("Subject lost"). The iPhone first looks for it over the whole

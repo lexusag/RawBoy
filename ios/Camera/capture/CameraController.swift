@@ -535,6 +535,9 @@ final class CameraController: NSObject, @unchecked Sendable {
     private var frameCallback: ((CVPixelBuffer, CMTime) -> Void)?
     private var audioCallback: ((CMSampleBuffer) -> Void)?
     private var qrCallback: ((String) -> Void)?
+    private var detectionCallback: (([SubjectPick.Detection]) -> Void)?
+    /** Under stateLock: the detected faces don't steer exposure now. */
+    private var facesOff = false
     private var lensSmudgeCallback: ((String, LensSmudgeReading) -> Void)?
     private var interruptedCallback: ((AVCaptureSession.InterruptionReason?) -> Void)?
     private var interruptionEndedCallback: (() -> Void)?
@@ -556,6 +559,12 @@ final class CameraController: NSObject, @unchecked Sendable {
     var onQr: ((String) -> Void)? {
         get { callbackLock.withLock { qrCallback } }
         set { callbackLock.withLock { qrCallback = newValue } }
+    }
+
+    /** The faces, bodies, cats and dogs the camera sees (frame queue), for tracking. */
+    var onDetections: (([SubjectPick.Detection]) -> Void)? {
+        get { callbackLock.withLock { detectionCallback } }
+        set { callbackLock.withLock { detectionCallback = newValue } }
     }
 
     /** The lens smudge detection's latest result for the device with this unique ID (camera queue), every `smudgePollSeconds`. */
@@ -769,6 +778,8 @@ final class CameraController: NSObject, @unchecked Sendable {
                     // (the selfie camera came out sideways and stretched).
                     self.orientConnection(front: lens.isFront)
                     self.applyFrameRate()
+                    // Again, now that the format is the session's: the detectors it offers depend on it.
+                    self.updateMetadataTypes()
                     // Only once the configuration is committed: startRunning inside it throws.
                     self.wantRunning = true
                     if !self.session.isRunning { self.session.startRunning() }
@@ -1167,16 +1178,27 @@ final class CameraController: NSObject, @unchecked Sendable {
     }
 
     /**
-     * Faces (in photo mode: they steer the live and the shot's exposure; video mode uses neither, so the face detector
-     * stays off there) and QR codes (scanQr), as far as the current camera offers them.
+     * Faces, bodies, cats and dogs (tracking picks among them; in photo mode faces also steer the live and the shot's
+     * exposure) and QR codes (scanQr), as far as the current camera and format offer them. Set per configuration, never
+     * per tap: a tap while recording leaves the outputs alone.
      */
     private func updateMetadataTypes() {
         let available = metadataOutput.availableMetadataObjectTypes
-        var wanted: [AVMetadataObject.ObjectType] = videoFormat || idleQuiet ? [] : [.face]
-        if scanQr && !idleQuiet { wanted.append(.qr) }
+        var wanted: [AVMetadataObject.ObjectType] = []
+        if !idleQuiet {
+            wanted = [.face, .humanBody, .humanFullBody, .catBody, .dogBody]
+            if #available(iOS 26.0, *) { wanted += [.catHead, .dogHead] }
+            if scanQr { wanted.append(.qr) }
+        }
         metadataOutput.metadataObjectTypes = wanted.filter { available.contains($0) }
-        // No stale boxes to come back to when photo mode resumes.
-        if videoFormat || idleQuiet { stateLock.withLock { state.faces = [] } }
+        let missing = wanted.filter { !available.contains($0) }.map(\.rawValue)
+        Self.log.notice("metadata types (\(self.videoFormat ? "video" : "photo", privacy: .public)): missing \(missing, privacy: .public), on \(self.metadataOutput.metadataObjectTypes.map(\.rawValue), privacy: .public)")
+        // Video exposure doesn't follow faces, and no stale boxes to come back to when photo mode resumes.
+        let facesOff = videoFormat || idleQuiet
+        stateLock.withLock {
+            self.facesOff = facesOff
+            if facesOff { state.faces = [] }
+        }
     }
 
     /** Clockwise quarter turns from a sensor-oriented buffer to the portrait UI: the 90° AVFoundation uses. */
@@ -1983,11 +2005,30 @@ extension CameraController: AVCaptureVideoDataOutputSampleBufferDelegate, AVCapt
         if let qr = objects.lazy.compactMap({ ($0 as? AVMetadataMachineReadableCodeObject)?.stringValue }).first {
             onQr?(qr)
         }
-        // Face bounds are in the sensor's landscape frame (0..1); turn them upright as shown.
-        let faces = objects.compactMap { ($0 as? AVMetadataFaceObject)?.bounds }.map { b -> CGRect in
-            let x = 1 - b.maxY
-            return CGRect(x: front ? 1 - x - b.height : x, y: b.minX, width: b.height, height: b.width)
+        // Bounds are in the sensor's landscape frame (0..1); turn them upright as shown.
+        let detections = objects.compactMap { Self.detection($0, front: front) }
+        onDetections?(detections)
+        let faces = detections.filter { $0.kind == .face }.map(\.rect)
+        stateLock.withLock { if !facesOff { state.faces = faces } }
+    }
+
+    private static func detection(_ object: AVMetadataObject, front: Bool) -> SubjectPick.Detection? {
+        let kind: SubjectPick.Detection.Kind
+        var id: Int?
+        switch object.type {
+        case .face:
+            kind = .face
+            id = (object as? AVMetadataFaceObject)?.faceID
+        case .humanBody: kind = .humanBody
+        case .humanFullBody: kind = .humanFullBody
+        case .catBody: kind = .catBody
+        case .dogBody: kind = .dogBody
+        default:
+            guard #available(iOS 26.0, *), object.type == .catHead || object.type == .dogHead else { return nil }
+            kind = object.type == .catHead ? .catHead : .dogHead
+            id = object.objectID >= 0 ? object.objectID : nil
         }
-        stateLock.withLock { state.faces = faces }
+        if let body = object as? AVMetadataBodyObject { id = body.bodyID }
+        return SubjectPick.Detection(kind: kind, id: id, rect: SubjectPick.upright(object.bounds, front: front))
     }
 }

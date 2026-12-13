@@ -89,6 +89,18 @@ final class PatternTrackerTests: XCTestCase {
         XCTAssertEqual(r.y, 102 / Float(h), accuracy: 2 / Float(h))
     }
 
+    /** A patch sized to a larger object is followed at that size. */
+    func testFollowsAPatchStartedAtALargerScale() throws {
+        let tracker = PatternTracker()
+        XCTAssertTrue(tracker.start(width: w, height: h, grey: frame(100, 100), x: Float(120) / Float(w),
+                                    y: Float(120) / Float(h), now: 0, scale: 1.6))
+        let r = try XCTUnwrap(tracker.update(width: w, height: h, grey: frame(106, 103), now: 66))
+        XCTAssertTrue(r.found)
+        XCTAssertEqual(r.scale, 1.6, accuracy: 0.2)
+        XCTAssertEqual(r.x * Float(w), 126, accuracy: 3)
+        XCTAssertEqual(r.y * Float(h), 123, accuracy: 3)
+    }
+
     func testAPlainPatchIsNotFollowed() {
         let t = PatternTracker()
         XCTAssertFalse(t.start(width: w, height: h, grey: [UInt8](repeating: 90, count: w * h), x: 0.5, y: 0.5, now: 0))

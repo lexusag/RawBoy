@@ -585,6 +585,15 @@ struct CameraScreen: View {
             .accessibilityLabel(tr("Settings"))
     }
 
+    /** Where the focus mark stands: the followed object's frame, else 72 points around the point. */
+    private func focusMark(_ p: CGPoint, _ picture: CGSize) -> CGRect {
+        let centre = CGPoint(x: p.x * picture.width, y: p.y * picture.height)
+        guard vm.tracking, vm.dragPoint == nil, let size = vm.subjectSize else {
+            return CGRect(x: centre.x - 36, y: centre.y - 36, width: 72, height: 72)
+        }
+        return SubjectPick.frame(size: size, zoom: CGFloat(vm.digitalZoom), centre: centre, picture: picture)
+    }
+
     /** A tap that places (or re-places) the focus point. */
     private func tapFocus(_ x: Double, _ y: Double) {
         lastFocusTap = Date()
@@ -917,14 +926,16 @@ struct CameraScreen: View {
                                 TimelineView(.periodic(from: .now, by: 0.1)) { _ in
                                     let state = vm.controller.frames
                                     ZStack {
+                                        let mark = focusMark(p, geo.size)
                                         FocusRing(scanning: vm.dragPoint == nil && state.focusing,
                                                   box: CGFloat(state.focusBox) * min(geo.size.width, geo.size.height),
                                                   tracking: vm.dragPoint == nil && vm.tracking,
-                                                  searching: vm.dragPoint == nil && vm.searching)
-                                            .position(x: p.x * geo.size.width, y: p.y * geo.size.height)
+                                                  searching: vm.dragPoint == nil && vm.searching,
+                                                  frame: mark.size)
+                                            .position(x: mark.midX, y: mark.midY)
                                             // Glides after a followed subject; a tap or a drag jumps.
                                             .animation(vm.tracking && vm.dragPoint == nil ? .linear(duration: 0.1) : nil,
-                                                       value: p)
+                                                       value: mark)
                                         if vm.dragPoint != nil, let l = Self.loupe(at: p, in: geo.size) {
                                             let side = CGFloat(l.size) * geo.size.width
                                             LoupeFrame(box: CGFloat(state.focusBox) * min(geo.size.width, geo.size.height) * CGFloat(l.zoom))
@@ -1519,6 +1530,8 @@ private struct FocusRing: View {
     let box: CGFloat
     let tracking: Bool
     let searching: Bool
+    /** The brackets' size: the followed object's, else the ring's. */
+    let frame: CGSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var pulse = false
 
@@ -1531,7 +1544,7 @@ private struct FocusRing: View {
                 CornerBrackets()
                     .stroke(Color.yellow, style: StrokeStyle(lineWidth: 2.5, dash: searching ? [6, 4] : []))
                     .shadow(color: .black.opacity(0.5), radius: 1)
-                    .frame(width: 72, height: 72)
+                    .frame(width: frame.width, height: frame.height)
                     .opacity(searching ? 0.65 : 1)
                     .transition(.scale(scale: 1.25).combined(with: .opacity))
             } else {
@@ -1559,7 +1572,7 @@ private struct FocusRing: View {
 /** The four corners of a square: what a followed subject is framed with. */
 private struct CornerBrackets: Shape {
     func path(in rect: CGRect) -> Path {
-        let arm = rect.width / 4
+        let arm = min(18, min(rect.width, rect.height) / 4)
         var path = Path()
         for (x, dx) in [(rect.minX, arm), (rect.maxX, -arm)] {
             for (y, dy) in [(rect.minY, arm), (rect.maxY, -arm)] {

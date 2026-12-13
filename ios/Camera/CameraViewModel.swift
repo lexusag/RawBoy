@@ -270,6 +270,12 @@ final class CameraViewModel: ObservableObject {
     @Published private(set) var tracking = false
     /** The tracked subject was lost and the whole frame is being searched for it (`tracking` stays on). */
     @Published private(set) var searching = false
+    /**
+     * The followed object's size (share of the unzoomed picture, eased), for the tracking frame; nil while only the
+     * tapped patch is followed, and the frame keeps its own size.
+     */
+    @Published private(set) var subjectSize: CGSize?
+    private var sizeSmoother = SubjectPick.SizeSmoother()
     private let subject = SubjectTracker()
     /** Tracking was asked for by hand, so a spot it can't follow is said out loud. */
     private var trackRequested = false
@@ -459,6 +465,7 @@ final class CameraViewModel: ObservableObject {
             subject.feed(buffer, rotation: frame?.rotation ?? CameraController.viewfinderRotation,
                          mirror: frame?.mirror ?? false)
         }
+        controller.onDetections = { [subject] found in subject.detections(found) }
         subject.onResult = { [weak self] generation, event in
             Task { @MainActor in self?.subjectTracked(generation, event) }
         }
@@ -973,6 +980,8 @@ final class CameraViewModel: ObservableObject {
         hiddenSince = nil
         following = false
         trackRequested = false
+        subjectSize = nil
+        sizeSmoother = SubjectPick.SizeSmoother()
     }
 
     /** A ring position, kept inside the viewfinder (digital zoom can put the locked spot past its edge). */
@@ -999,8 +1008,12 @@ final class CameraViewModel: ObservableObject {
                 message = tr("Not enough detail to track")
             }
             trackRequested = false
-        case .moved(let x, let y, let found):
+        case .moved(let x, let y, let found, let size):
             guard tracking else { return }
+            if found, let size {
+                let eased = sizeSmoother.update(size)
+                if eased != subjectSize { subjectSize = eased }
+            }
             // Found again by the search: the ring and focus jump there at once.
             let relocked = searching
             if relocked { searching = false }
