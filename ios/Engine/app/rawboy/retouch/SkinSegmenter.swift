@@ -153,8 +153,32 @@ public enum SkinSegmenter {
         return l
     }
 
+    nonisolated(unsafe) private static var warmed = false
+
+    /**
+     * Loads both models ahead of the first photo with a face (the first GPU load after an install takes 1.6 s). Once per
+     * process; blocking, so call it off the main thread.
+     */
+    public static func prewarm() {
+        lock.lock()
+        defer { lock.unlock() }
+        if warmed { return }
+        warmed = true
+        // A black image in the same pixel format as [toDisplayImage]'s.
+        if let provider = CGDataProvider(data: Data(count: 256 * 256 * 4) as CFData),
+           let blank = CGImage(width: 256, height: 256, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: 256 * 4,
+                               space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                               bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
+                               provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent),
+           let image = try? MPImage(uiImage: UIImage(cgImage: blank)) {
+            _ = try? runSegmenter(image)
+        }
+        _ = try? getLandmarker()
+    }
+
     /** [image]: the small linear Rec.2020 copy of the photo; [fullWidth]/[fullHeight]: full-resolution size. */
-    public static func segment(_ image: PreviewImage, fullWidth: Int, fullHeight: Int) throws -> SkinMask {
+    /** [features] false skips the face landmarks: nothing retouches the skin, so eyes and lips need not be cut out. */
+    public static func segment(_ image: PreviewImage, fullWidth: Int, fullHeight: Int, features: Bool = true) throws -> SkinMask {
         lock.lock()
         defer { lock.unlock() }
         let start = Date()
@@ -197,7 +221,7 @@ public enum SkinSegmenter {
 
         // Detect 478-point face meshes for anatomical Portrait retouch regions, optional 512x512 face parsing,
         // and cutting eyes, brows, lips and nostrils out of the mask.
-        let (faceShapes, faceMeshes, crops, softKeep) = detectFacialFeatures(mpImage, w, h)
+        let (faceShapes, faceMeshes, crops, softKeep) = features ? detectFacialFeatures(mpImage, w, h) : ([], [], [], nil)
         let tLandmarks = Date()
 
         // Optional 512x512 Core ML semantic face parser (when FaceParsing.mlmodelc is bundled).

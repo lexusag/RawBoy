@@ -227,6 +227,8 @@ final class CameraViewModel: ObservableObject {
     /** The photo viewfinder leaves out grain, halation and bloom while the phone is hot (video keeps what it records). */
     private var thermalLight = false
     private var frameGeneration = 0
+    /** The skin models are loaded once a face shows in the viewfinder (SkinSegmenter.prewarm). */
+    private var skinWarmed = false
     private var pendingSwitchZoom: Float?
     /** True while a lens switch is reconfiguring the session: the picture stays up but capture and mode changes wait. */
     @Published private(set) var switchingLens = false
@@ -1360,6 +1362,10 @@ final class CameraViewModel: ObservableObject {
         // A held exposure (by hand or AE LOCK): the photo skips SceneRecognition (developShot's lockedExposureEv), so
         // the viewfinder does too. Its sunlight guess reads ISO and time, which the hand moves.
         let heldAtStart = handAtStart != nil || exposureHeld
+        if !state.faces.isEmpty && !skinWarmed {
+            skinWarmed = true
+            Task.detached(priority: .utility) { SkinSegmenter.prewarm() }
+        }
         Task.detached(priority: .userInitiated) { [weak self] in
             var defaults = DevelopParams()
             if let xy = state.whiteXY {
@@ -3154,10 +3160,12 @@ final class CameraViewModel: ObservableObject {
                     // the phone's camera. Flash shots too: unlike the Pixel's manual flash, the iPhone's flash is
                     // exposed by its own AE.
                     let analysisStart = Date()
+                    // The face landmarks (eyes and lips out of the mask) are only for skin retouch.
+                    let retouches = s.develop(DevelopParams(), hasFace: true).skinRetouch > 0
                     var captureEv = shot.compensationEv
                     var a = AutoAnalysis.analyze(img, label: shot.name, noiseIsoScale: lumaScale, fallbackIso: shot.iso,
                                                  detectSkin: shot.mayHaveFace, meter: shot.meter, phoneAe: true,
-                                                 captureEv: captureEv, splitLuma: false)
+                                                 captureEv: captureEv, splitLuma: false, skinFeatures: retouches)
                     // ProRAW at .speed (a manual exposure): the raw's brightness over AE's metering isn't what previewScale
                     // learned from balanced captures (iPhone 15 Pro Max, ISO 3200 1/15 s: raw key 0.015 against the
                     // viewfinder's 0.040, -1.4 EV). The difference is read as extra compensation, so the photo develops as
