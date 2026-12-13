@@ -18,15 +18,19 @@ is not delayed, and a slower second tap just focuses again; dragging a tracked p
 VoiceOver has **Track subject** on the focus point). With
 **Settings → Track subject after tap** on, every tap tracks. The iPhone then finds the object itself, with nothing to
 draw: a face, person, cat or dog the camera's detectors have under the tap (a face wins, then the smallest box) is
-followed by that detector, and the brackets take its box; a face, head or body that leaves is looked for again as the
-same kind near where it was (the same face by its number, while the camera keeps it). For anything else, iOS's
+followed by that detector, and the brackets take its box; a face, head or body that leaves is looked for again near where it was (the same face by its number, while the
+camera keeps it), as the same kind or as another box of the same subject: a covered face is held on its person's body
+box and taken back when it shows again, and a body that comes back only as a face is followed by the face. A followed
+detection also carries a patch: while no detector sees the subject, the patch keeps finding it (learning nothing then,
+so it never takes on a hand in front). A patch followed without a detector that is being looked for is handed to a
+detector that has something of about its size where it was last seen. For anything else, iOS's
 foreground mask (Vision) finds the object under the tap once, and the brackets and the followed patch take its size.
 Where neither finds anything, the tapped spot is followed as it is, with 72 pt brackets. Which detectors there are
 depends on the phone, the iOS version (cat and dog heads need iOS 26) and the camera format. Either way the ring then follows what you tapped as it (or the phone) moves, the badge
 reads **TRACKING ✕**, and focus keeps adjusting on it (continuous autofocus on the moving square, metering moving
 with it); a subject covered for a moment is held. Once it has been out of sight for about half a second, Android
 ends the lock and the camera goes back to autofocus ("Subject lost"). The iPhone first looks for it over the whole
-picture for about two and a half seconds (the brackets dim, turn dashed and pulse gently, without the pulse under Reduce
+picture for about ten seconds, long enough for a hand held in front of a person (the brackets dim, turn dashed and pulse gently, without the pulse under Reduce
 Motion; focus is held and exposure meters the centre) and follows it again if it is clearly there; only then does it
 give up the same way. It would rather give up than take the wrong thing: of two things alike in the picture it picks
 neither. On the iPhone the tap's own focus scan
@@ -87,7 +91,7 @@ correctly); **Settings › Mirror selfies** (Android, off by default) saves them
   focus region moves with it at most ten times a second. iPhone video autofocus eases between distances (smooth
   autofocus). The iPhone's tracker also learns nothing from a match that has a second peak nearly as strong (a
   repeating pattern, a straight edge), keeps up to three later views of the subject beside the tapped one, and after a
-  loss searches the whole copy five times a second against them: it takes the subject up again only for a match of 0.88
+  loss searches the whole copy five times a second against them, for about ten seconds: it takes the subject up again only for a match of 0.88
   or better with no rival within 0.08 elsewhere that still holds in the next frame. Android has none of this yet.
 - **Selfie flash (Android):** the selfie camera has no flash unit, so the bolt button there turns on a **screen flash**: on the
   shutter the screen goes to full brightness with a wide warm-white frame around the picture, and the shot is taken

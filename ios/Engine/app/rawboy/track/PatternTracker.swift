@@ -55,9 +55,15 @@ public final class PatternTracker {
     static let velocityKeep: Float = 0.5
     /** How long the patch may stay unfound (a hand passing in front) before the whole frame is searched, ms. */
     public static let lostAfterMs: Int64 = 400
-    /** How long the whole frame is then searched before the patch counts as lost, ms. */
-    public static let searchForMs: Int64 = 2500
-    /** Time between whole-frame searches, ms: each costs tens of times a tracked frame. */
+    /**
+     * How long the whole frame is then searched before the patch counts as lost, ms: a hand held in front of a person
+     * for several seconds (2.5 s gave up while it was still there).
+     */
+    public static let searchForMs: Int64 = 9600
+    /**
+     * Time between whole-frame searches, ms: each costs tens of times a tracked frame (still only ~2.5 ms on a Mac, so
+     * the longer search stays at this pace: the subject is taken up soon after the hand goes).
+     */
     static let searchEveryMs: Int64 = 200
     /**
      * Correlation with a stored view that takes the patch up again. Well above minScore: a thing sharing three fifths
@@ -154,6 +160,16 @@ public final class PatternTracker {
     }
 
     public var active: Bool { template != nil }
+
+    /**
+     * False while something else says the subject is out of sight (a detector lost it behind a hand): a match is still
+     * followed, but neither the template nor the stored views learn from it, so they never take on the occluder.
+     */
+    public var learns = true
+
+    /** For tests: the stored views, and whether the template is still the tap's. */
+    var viewCount: Int { views.count }
+    var templateIsAnchor: Bool { template != nil && template == anchor }
 
     /**
      * Starts following the patch around (x, y) of this frame at `now` (ms, any monotonic clock). Returns false, and
@@ -259,7 +275,7 @@ public final class PatternTracker {
         cy = fd.y
         scale = fd.scale
         lastGood = now
-        if score >= Self.updateScore && !fd.ambiguous {
+        if learns && score >= Self.updateScore && !fd.ambiguous {
             let view = Self.zeroMean(patch)
             keep(view, patch, now)
             Self.blend(&t, view)

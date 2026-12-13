@@ -147,7 +147,7 @@ final class PatternTrackerTests: XCTestCase {
                               y: Float(sy + 20) / Float(h), now: 0))
         var lost = false
         // Long enough for the search after the loss too: it must not take the look-alike.
-        for i in 1...60 {
+        for i in 1...170 {
             sx -= 6
             let r = try XCTUnwrap(t.update(width: w, height: h, grey: room(sx, sy), now: Int64(i) * 66))
             if r.lost {
@@ -238,10 +238,46 @@ final class PatternTrackerTests: XCTestCase {
         XCTAssertEqual(next.x, 255 / Float(w), accuracy: 2 / Float(w))
     }
 
+    /** A hand held in front for seconds: the subject is still taken up when it shows again. */
+    func testASubjectCoveredForSecondsIsFoundAgain() throws {
+        let t = try searchingTracker()
+        var now: Int64 = 500
+        while now < 7000 {
+            now += 66
+            let r = try XCTUnwrap(t.update(width: w, height: h, grey: frame(100, 80, covered: true), now: now))
+            XCTAssertFalse(r.lost, "lost at \(now) ms")
+            XCTAssertTrue(r.searching)
+        }
+        var back: PatternTracker.Result?
+        for _ in 1...12 where back == nil {
+            now += 66
+            let r = try XCTUnwrap(t.update(width: w, height: h, grey: frame(102, 81), now: now))
+            XCTAssertFalse(r.lost)
+            if r.found { back = r }
+        }
+        XCTAssertEqual(try XCTUnwrap(back).x, 122 / Float(w), accuracy: 2 / Float(w))
+    }
+
+    /** While a detector says the subject is hidden, nothing in view is learned (a hand coming in front). */
+    func testNothingIsLearnedWhileLearningIsHeld() throws {
+        let other = texture(seed: 7, 40, 40)
+        // The subject half covered by something else: still matched, and with learning on it would be learned.
+        var half = frame(100, 80)
+        for y in 0..<40 {
+            for x in 0..<40 { half[(80 + y) * w + 100 + x] = UInt8((subject[y * 40 + x] * 4 + other[y * 40 + x]) / 5) }
+        }
+        let t = PatternTracker()
+        XCTAssertTrue(t.start(width: w, height: h, grey: frame(100, 80), x: 120 / Float(w), y: 100 / Float(h), now: 0))
+        t.learns = false
+        for i in 1...30 { _ = t.update(width: w, height: h, grey: half, now: Int64(i) * 66) }
+        XCTAssertEqual(t.viewCount, 0)
+        XCTAssertTrue(t.templateIsAnchor)
+    }
+
     func testTheSearchGivesUp() throws {
         let t = try searchingTracker()
         var now: Int64 = 500
-        while t.active && now < 5000 {
+        while t.active && now < 15000 {
             now += 66
             XCTAssertFalse(try XCTUnwrap(t.update(width: w, height: h, grey: frame(100, 80, covered: true),
                                                   now: now)).found)
@@ -258,7 +294,7 @@ final class PatternTrackerTests: XCTestCase {
             for x in 0..<40 { two[(160 + y) * w + 230 + x] = UInt8(subject[y * 40 + x]) }
         }
         var now: Int64 = 500
-        while t.active && now < 5000 {
+        while t.active && now < 15000 {
             now += 66
             XCTAssertFalse(try XCTUnwrap(t.update(width: w, height: h, grey: two, now: now)).found)
         }

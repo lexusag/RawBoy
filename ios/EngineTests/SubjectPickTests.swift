@@ -31,7 +31,79 @@ final class SubjectPickTests: XCTestCase {
         XCTAssertEqual(follower.update([], now: 700), .searching)
         // Long enough to have come back under a new ID, near where it was.
         XCTAssertEqual(follower.update([box(.face, 0.72, 0.5, 0.2, id: 3)], now: 900), .seen)
-        XCTAssertEqual(follower.update([], now: 900 + PatternTracker.lostAfterMs + PatternTracker.searchForMs + 1), .lost)
+        XCTAssertEqual(follower.update([], now: 900 + SubjectPick.Follower.giveUpMs - 1), .searching)
+        XCTAssertEqual(follower.update([], now: 900 + SubjectPick.Follower.giveUpMs + 1), .lost)
+    }
+
+    /** A hand in front of a followed face for seconds: held on the person's body box, the face taken back after. */
+    func testAFaceCoveredForSecondsIsHeldOnItsBodyAndTakenBack() {
+        var follower = SubjectPick.Follower(box(.face, 0.5, 0.3, 0.1, id: 1), now: 0)
+        let body = SubjectPick.Detection(kind: .humanBody, id: 7, rect: CGRect(x: 0.3, y: 0.2, width: 0.4, height: 0.7))
+        // Only a moment gone: the face may be back any frame.
+        XCTAssertEqual(follower.update([body], now: 100), .hidden)
+        // Gone longer: the same person's body, which holds where the face was, is followed.
+        XCTAssertEqual(follower.update([body], now: 600), .seen)
+        XCTAssertEqual(follower.target.kind, .humanBody)
+        // The hand covers the body too, for five seconds.
+        XCTAssertEqual(follower.update([], now: 1100), .searching)
+        XCTAssertEqual(follower.update([], now: 6000), .searching)
+        // The hand goes: the face (new number) inside the body wins back over the body.
+        let face = box(.face, 0.52, 0.32, 0.1, id: 2)
+        XCTAssertEqual(follower.update([SubjectPick.Detection(kind: .humanBody, id: 8, rect: body.rect), face],
+                                       now: 6100), .seen)
+        XCTAssertEqual(follower.target, face)
+    }
+
+    func testABodyThatComesBackOnlyAsAFaceIsTakenUp() {
+        var follower = SubjectPick.Follower(
+            SubjectPick.Detection(kind: .humanBody, id: 3, rect: CGRect(x: 0.3, y: 0.2, width: 0.3, height: 0.6)), now: 0)
+        XCTAssertEqual(follower.update([], now: 3000), .searching)
+        let face = box(.face, 0.45, 0.3, 0.08, id: 9)
+        XCTAssertEqual(follower.update([face], now: 3100), .seen)
+        XCTAssertEqual(follower.target, face)
+    }
+
+    func testSomeoneElseIsNotTakenUp() {
+        var follower = SubjectPick.Follower(box(.face, 0.3, 0.3, 0.1, id: 1), now: 0)
+        // A body that doesn't hold where the face was, a face far off, a cat where it was.
+        let elsewhere = [SubjectPick.Detection(kind: .humanBody, id: 4, rect: CGRect(x: 0.6, y: 0.1, width: 0.3, height: 0.8)),
+                         box(.face, 0.75, 0.3, 0.1, id: 5), box(.catHead, 0.3, 0.3, 0.1)]
+        XCTAssertEqual(follower.update(elsewhere, now: 1000), .searching)
+        XCTAssertEqual(follower.update(elsewhere, now: 5000), .searching)
+        XCTAssertEqual(follower.target.kind, .face)
+        XCTAssertEqual(follower.target.rect.midX, 0.3, accuracy: 1e-9)
+    }
+
+    /** The patch sees the subject while the detector doesn't: the lock holds and moves with it. */
+    func testAGlimpseKeepsTheFollowerAliveAndMovesWhereItIsLookedFor() {
+        var follower = SubjectPick.Follower(box(.face, 0.3, 0.3, 0.1, id: 1), now: 0)
+        XCTAssertEqual(follower.update([], now: 1000), .searching)
+        follower.glimpse(CGPoint(x: 0.6, y: 0.3), now: 9000)
+        XCTAssertEqual(follower.update([], now: 9000 + SubjectPick.Follower.giveUpMs - 100), .searching)
+        // Taken up near where the patch last saw it, far from where the detector did.
+        let face = box(.face, 0.62, 0.3, 0.1, id: 6)
+        XCTAssertEqual(follower.update([face], now: 9000 + SubjectPick.Follower.giveUpMs - 50), .seen)
+        XCTAssertEqual(follower.target, face)
+    }
+
+    func testReacquireTakesAShrunkBoxsReturnHoldingItsMiddle() {
+        // The box shrank to the part a hand left visible (top of a body), then the whole body came back.
+        let last = SubjectPick.Detection(kind: .humanBody, id: 1, rect: CGRect(x: 0.4, y: 0.1, width: 0.1, height: 0.1))
+        let whole = SubjectPick.Detection(kind: .humanBody, id: 2, rect: CGRect(x: 0.3, y: 0.05, width: 0.35, height: 0.9))
+        XCTAssertEqual(SubjectPick.reacquire(last, in: [whole], otherId: true), whole)
+    }
+
+    /** A patch being searched for is handed to a detection only where the subject was, at a likely size. */
+    func testADetectionTakesOverALostPatchOnlyWhereItWas() {
+        let person = SubjectPick.Detection(kind: .humanBody, id: 1, rect: CGRect(x: 0.3, y: 0.2, width: 0.3, height: 0.6))
+        let face = box(.face, 0.45, 0.3, 0.08, id: 2)
+        XCTAssertEqual(SubjectPick.takeOver(at: CGPoint(x: 0.45, y: 0.6), size: CGSize(width: 0.25, height: 0.5),
+                                            in: [person, face]), person)
+        XCTAssertEqual(SubjectPick.takeOver(at: CGPoint(x: 0.45, y: 0.3), size: nil, in: [person, face]), face)
+        XCTAssertNil(SubjectPick.takeOver(at: CGPoint(x: 0.8, y: 0.6), size: nil, in: [person, face]))
+        // A small thing tapped on the body: the whole person is not it.
+        XCTAssertNil(SubjectPick.takeOver(at: CGPoint(x: 0.45, y: 0.6), size: CGSize(width: 0.05, height: 0.05),
+                                          in: [person]))
     }
 
     func testReacquireKeepsTheKindAndStaysNearTheLastPlace() {

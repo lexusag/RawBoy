@@ -48,6 +48,8 @@ final class SubjectTracker: @unchecked Sendable {
     private static let pickWindowMs: Int64 = 600
     /** A detection older than this is gone: the detectors report what they see, never that something left. */
     private static let freshSeconds: TimeInterval = 0.3
+    /** Least time between restarts of the patch on a detection it has strayed from (each throws its views away). */
+    private static let reseedMs: Int64 = 1000
     /** Long side of the picture Vision masks. */
     private static let maskDimension = 640.0
 
@@ -64,6 +66,8 @@ final class SubjectTracker: @unchecked Sendable {
         var scale: Float = 1
         var maskPending = false
         var announced = false
+        /** When the patch was last started on a followed detection's box. */
+        var seeded: Int64 = 0
     }
 
     // Under lock: each kind's latest detections and when they came.
@@ -150,14 +154,20 @@ final class SubjectTracker: @unchecked Sendable {
     private func step(generation gen: Int, startAt: CGPoint?, buffer: CVPixelBuffer, rotation: Int, mirror: Bool,
                       now: TimeInterval, ms: Int64) -> Event? {
         let detected = fresh(now)
+        // The grey copy, made at most once a frame and only when something needs it.
+        var copy: (Int, Int, [UInt8])??
+        func frame() -> (Int, Int, [UInt8])? {
+            if copy == nil { copy = .some(Self.grey(buffer, rotation: rotation, mirror: mirror)) }
+            return copy!
+        }
         if let p = startAt {
             var s = Session(generation: gen, tap: p, point: p, pickUntil: ms + Self.pickWindowMs)
             tracker.stop()
+            tracker.learns = true
             if let d = SubjectPick.pick(p, in: detected) {
-                s.follower = SubjectPick.Follower(d, now: ms)
+                follow(d, &s, frame(), ms)
                 s.announced = true
-                Self.log.notice("following a detected \(String(describing: d.kind), privacy: .public)")
-            } else if case let (w, h, grey)? = Self.grey(buffer, rotation: rotation, mirror: mirror) {
+            } else if case let (w, h, grey)? = frame() {
                 s.announced = tracker.start(width: w, height: h, grey: grey, x: Float(p.x), y: Float(p.y), now: ms)
                 s.maskPending = findObject(in: buffer, rotation: rotation, mirror: mirror, at: p, generation: gen)
             }
@@ -169,9 +179,7 @@ final class SubjectTracker: @unchecked Sendable {
         // A detection under the tap that answers a moment late still wins, and a face over a body.
         if ms < s.pickUntil, s.follower?.target.kind != .face, let d = SubjectPick.pick(s.point, in: detected),
            s.follower == nil || d.kind == .face {
-            s.follower = SubjectPick.Follower(d, now: ms)
-            tracker.stop()
-            Self.log.notice("following a detected \(String(describing: d.kind), privacy: .public)")
+            follow(d, &s, frame(), ms)
             if !s.announced {
                 s.announced = true
                 return .started(true)
@@ -179,8 +187,29 @@ final class SubjectTracker: @unchecked Sendable {
         }
         if var follower = s.follower {
             let state = follower.update(detected, now: ms)
+            if state == .lost {
+                s.follower = follower
+                return .lost
+            }
+            // The patch on the object goes along: kept on the detection while it is seen, and the subject's place
+            // while the detectors don't see it (a hand in front, a turned head), learning nothing meanwhile.
+            var glimpsed: PatternTracker.Result?
+            if case let (w, h, grey)? = frame() {
+                tracker.learns = state == .seen
+                let r = tracker.update(width: w, height: h, grey: grey, now: ms)
+                let box = follower.target.rect
+                if state == .seen {
+                    let off = r.map { hypot(CGFloat($0.x) - box.midX, CGFloat($0.y) - box.midY) } ?? .infinity
+                    let astray = r == nil || r!.lost || !r!.found || off > max(box.width, box.height) / 2
+                    if astray && ms - s.seeded >= Self.reseedMs { seed(box, &s, (w, h, grey), ms) }
+                } else if let r, r.found, !r.searching {
+                    glimpsed = r
+                    follower.glimpse(CGPoint(x: Double(r.x), y: Double(r.y)), now: ms)
+                }
+            }
             s.follower = follower
             let r = follower.target.rect
+            if let g = glimpsed { return .moved(x: Double(g.x), y: Double(g.y), found: true, size: r.size) }
             switch state {
             case .lost: return .lost
             case .searching: return .searching
@@ -188,7 +217,7 @@ final class SubjectTracker: @unchecked Sendable {
             }
         }
         // Nothing to copy the frame for: no patch followed, no box to size one from.
-        if tracker.active || s.maskBox != nil, case let (w, h, grey)? = Self.grey(buffer, rotation: rotation, mirror: mirror) {
+        if tracker.active || s.maskBox != nil, case let (w, h, grey)? = frame() {
             if var box = s.maskBox {
                 s.maskBox = nil
                 // The mask is of the tap's frame: the patch has moved on since, and the object with it.
@@ -210,16 +239,42 @@ final class SubjectTracker: @unchecked Sendable {
                 }
             }
             if let r = tracker.update(width: w, height: h, grey: grey, now: ms) {
+                let grown = CGFloat(r.scale / s.scale)
+                // Looked for without a detector: one that now has something where the subject was last seen, of
+                // about its size, takes over (the patch alone may not know a person that turned while hidden).
+                if r.searching || r.lost, ms >= s.pickUntil,
+                   let d = SubjectPick.takeOver(at: s.point, size: s.box.map {
+                       CGSize(width: $0.width * grown, height: $0.height * grown)
+                   }, in: detected) {
+                    follow(d, &s, (w, h, grey), ms)
+                    return .moved(x: d.rect.midX, y: d.rect.midY, found: true, size: d.rect.size)
+                }
                 if r.lost { return .lost }
                 if r.searching { return .searching }
                 if r.found { s.point = CGPoint(x: Double(r.x), y: Double(r.y)) }
-                let grown = CGFloat(r.scale / s.scale)
                 return .moved(x: Double(r.x), y: Double(r.y), found: r.found,
                               size: s.box.map { CGSize(width: $0.width * grown, height: $0.height * grown) })
             }
         }
         if !s.announced && !s.maskPending && !tracker.active && ms >= s.pickUntil { return .started(false) }
         return nil
+    }
+
+    /** Follows detection `d` from now on, with a patch on its box beside it. */
+    private func follow(_ d: SubjectPick.Detection, _ s: inout Session, _ grey: (Int, Int, [UInt8])?, _ ms: Int64) {
+        s.follower = SubjectPick.Follower(d, now: ms)
+        tracker.stop()
+        if let grey { seed(d.rect, &s, grey, ms) }
+        Self.log.notice("following a detected \(String(describing: d.kind), privacy: .public)")
+    }
+
+    /** (Re)starts the patch on a detection's box, so it can stand in while the detectors lose the object. */
+    private func seed(_ box: CGRect, _ s: inout Session, _ grey: (Int, Int, [UInt8]), _ ms: Int64) {
+        let (w, h, g) = grey
+        s.seeded = ms
+        tracker.learns = true
+        tracker.start(width: w, height: h, grey: g, x: Float(box.midX), y: Float(box.midY), now: ms,
+                      scale: SubjectPick.patchScale(box, width: w, height: h))
     }
 
     /**

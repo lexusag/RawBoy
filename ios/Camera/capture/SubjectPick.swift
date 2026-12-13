@@ -17,6 +17,19 @@ enum SubjectPick {
         let rect: CGRect
 
         fileprivate var area: CGFloat { rect.width * rect.height }
+        fileprivate var centre: CGPoint { CGPoint(x: rect.midX, y: rect.midY) }
+    }
+
+    /** Kinds that can be boxes of one subject: a person's face and body, a cat's or a dog's head and body. */
+    static func related(_ a: Detection.Kind, _ b: Detection.Kind) -> Bool {
+        func family(_ k: Detection.Kind) -> Int {
+            switch k {
+            case .face, .humanBody, .humanFullBody: return 0
+            case .catHead, .catBody: return 1
+            case .dogHead, .dogBody: return 2
+            }
+        }
+        return family(a) == family(b)
     }
 
     /** A metadata rectangle (the sensor's landscape frame) upright as shown; mirrored for the selfie camera. */
@@ -34,7 +47,9 @@ enum SubjectPick {
 
     /**
      * The followed object `last` among `detections`: the one with its ID, else (the detector gave none, or `otherId`:
-     * it has been gone long enough to come back under a new one) the nearest of its kind close to where it was.
+     * it has been gone long enough to come back under a new one) the nearest of its kind close to where it was or
+     * holding its middle (a box that shrank to what a hand left visible), else another box of the same subject: a
+     * related kind that holds its middle, or whose middle it holds (a face inside the body that was followed).
      */
     static func reacquire(_ last: Detection, in detections: [Detection], otherId: Bool) -> Detection? {
         let same = detections.filter { $0.kind == last.kind }
@@ -42,29 +57,81 @@ enum SubjectPick {
         guard last.id == nil || otherId else { return nil }
         let reach = max(0.2, last.rect.width, last.rect.height)
         func distance(_ d: Detection) -> CGFloat { hypot(d.rect.midX - last.rect.midX, d.rect.midY - last.rect.midY) }
-        return same.filter { distance($0) <= reach }.min { distance($0) < distance($1) }
+        if let near = same.filter({ distance($0) <= reach || $0.rect.contains(last.centre) })
+            .min(by: { distance($0) < distance($1) }) { return near }
+        return detections.filter {
+            $0.kind != last.kind && related($0.kind, last.kind)
+                && ($0.rect.contains(last.centre) || last.rect.contains($0.centre))
+        }.min { distance($0) < distance($1) }
     }
 
-    /** Follows one detected object, on PatternTracker's clock for searching and giving up. */
+    /**
+     * The detection that takes over a patch being searched for (followed without a detector): one holding the patch's
+     * last place (a face first, then the smallest box, as a tap picks), and, when the object's size is known, of a
+     * like size (within 4x in area), so a person isn't taken for something small that was tapped on them.
+     */
+    static func takeOver(at point: CGPoint, size: CGSize?, in detections: [Detection]) -> Detection? {
+        let fits = detections.filter { d in
+            guard let size else { return true }
+            let ratio = d.area / max(size.width * size.height, 1e-6)
+            return ratio >= 0.25 && ratio <= 4
+        }
+        return pick(point, in: fits)
+    }
+
+    /**
+     * Follows one detected object, on PatternTracker's clock for searching and giving up. While it is followed under a
+     * related kind (a face behind a hand, held on its body), the tapped kind is taken back as soon as one shows inside.
+     */
     struct Follower {
         enum State: Equatable { case seen, hidden, searching, lost }
+        /** Out of sight (of the detectors and of the patch) this long: lost. */
+        static let giveUpMs = PatternTracker.lostAfterMs + PatternTracker.searchForMs
         private(set) var target: Detection
+        private let tapped: Detection.Kind
+        /** When a detector last saw it, and when it or the patch last did. */
         private var lastSeen: Int64
+        private var lastAlive: Int64
 
         init(_ target: Detection, now: Int64) {
             self.target = target
+            tapped = target.kind
             lastSeen = now
+            lastAlive = now
         }
 
         mutating func update(_ detections: [Detection], now: Int64) -> State {
             let unseen = now - lastSeen
-            if unseen > PatternTracker.lostAfterMs + PatternTracker.searchForMs { return .lost }
+            if now - lastAlive > Self.giveUpMs { return .lost }
+            let here = target.centre
+            func distance(_ d: Detection) -> CGFloat { hypot(d.centre.x - here.x, d.centre.y - here.y) }
+            if target.kind != tapped, let back = detections.filter({
+                $0.kind == tapped && (target.rect.contains($0.centre) || $0.rect.contains(here))
+            }).min(by: { distance($0) < distance($1) }) {
+                see(back, now)
+                return .seen
+            }
             if let found = SubjectPick.reacquire(target, in: detections, otherId: unseen > PatternTracker.lostAfterMs) {
-                target = found
-                lastSeen = now
+                see(found, now)
                 return .seen
             }
             return unseen > PatternTracker.lostAfterMs ? .searching : .hidden
+        }
+
+        /**
+         * The patch found the subject at `centre` while no detector did: it is still there (the lock holds), and when a
+         * detector sees it again, it is looked for there.
+         */
+        mutating func glimpse(_ centre: CGPoint, now: Int64) {
+            target = Detection(kind: target.kind, id: target.id,
+                               rect: target.rect.offsetBy(dx: centre.x - target.rect.midX, dy: centre.y - target.rect.midY))
+            lastAlive = now
+        }
+
+        private mutating func see(_ d: Detection, _ now: Int64) {
+            target = d
+            lastSeen = now
+            lastAlive = now
         }
     }
 
