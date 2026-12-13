@@ -868,6 +868,10 @@ internal val UKRAINIAN: Map<String, String> = mapOf(
         "Вибір плівки",
     "Tap the stock button under the picture to open a live stock tray along the bottom of the viewfinder with family filters and a short note per stock, leaving the frame visible while you preview." to
         "Торкніться кнопки плівки під кадром, щоб відкрити панель плівок унизу видошукача з фільтрами груп і коротким описом кожної плівки — кадр залишається видимим під час перегляду.",
+    "Swipe up or down" to
+        "Проведіть угору чи вниз",
+    "Drag up or down on the picture to change Exposure in thirds of a stop (up is brighter), as you see the screen however the phone is held. A ruler at the right edge shows the value while your finger is down and a second longer, with a light tap at each step and a stronger one at 0. Off while recording, while the stock tray is open and in Easy and Street modes." to
+        "Проведіть угору чи вниз по кадру, щоб змінити Експозицію третинами ступеня (угору — світліше), як ви бачите екран, хоч би як тримали телефон. Шкала біля правого краю показує значення, поки палець на екрані, і ще секунду, з легким поштовхом на кожному кроці й сильнішим на 0. Не діє під час запису, коли відкрита панель плівок, і в Простому та Вуличному режимах.",
     "Swipe the viewfinder" to
         "Жест по видошукачу",
     "Swipe left or right across the viewfinder to step through the active mode's stocks or looks without opening the tray; the loaded stock name and note appear briefly over the frame." to

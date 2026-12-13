@@ -204,6 +204,10 @@ import app.rawboy.view.CompactSlider
 import app.rawboy.view.HelpButton
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Job
+import androidx.compose.ui.platform.LocalView
+import android.view.HapticFeedbackConstants
+import android.os.Build
 import kotlin.math.roundToInt
 
 /** Viewfinder with the look controls, shutter and the last photo. */
@@ -295,6 +299,10 @@ fun CameraScreen(
     var showGallery by remember { mutableStateOf(false) }
     var stockTrayOpen by remember { mutableStateOf(false) }
     var stockHudSerial by remember { mutableIntStateOf(0) }
+    /** The Exposure swipe's ruler while a finger drags it up or down (and a second after), and the job that hides it. */
+    var ruler by remember { mutableStateOf<SwipeValue?>(null) }
+    var rulerShown by remember { mutableStateOf(false) }
+    var rulerJob by remember { mutableStateOf<Job?>(null) }
     var stockHudVisible by remember { mutableStateOf(false) }
     LaunchedEffect(stockHudSerial) {
         if (stockHudSerial > 0) {
@@ -454,6 +462,19 @@ fun CameraScreen(
         // B&W mode lists only the mono stocks (Film on or not) and has Filter where Warmth is. Film mode lists the film stocks.
         val looks = settings.activeLooks
         val canSwipeStock = !easy && !street && recordingMs == null && looks.size > 1
+        // Up or down on the picture steps Exposure in thirds, with a ruler at the right edge (as iOS).
+        val canSwipeExposure = !easy && !street && recordingMs == null && status == CameraStatus.READY
+        val view = LocalView.current
+        val swipeTick = { tick: ViewfinderSwipe.Tick ->
+            when (tick) {
+                ViewfinderSwipe.Tick.NONE -> Unit
+                ViewfinderSwipe.Tick.LIGHT -> view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                ViewfinderSwipe.Tick.STRONG -> view.performHapticFeedback(
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) HapticFeedbackConstants.CONFIRM
+                    else HapticFeedbackConstants.LONG_PRESS,
+                )
+            }
+        }
         val stepStock = { delta: Int ->
             if (vm.stepLook(delta) != null) {
                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -625,9 +646,12 @@ fun CameraScreen(
                                         if (pinched) vm.setZoom(vm.displayZoom.value, commitLensSwitch = true)
                                     }
                                 }
-                                .pointerInput(simpleTouch, tapToShoot, canSwipeStock, turns, stockTrayOpen) {
+                                .pointerInput(simpleTouch, tapToShoot, canSwipeStock, canSwipeExposure, turns, stockTrayOpen) {
                                     val touchSlop = viewConfiguration.touchSlop
                                     val swipeThreshold = STOCK_SWIPE_THRESHOLD.toPx()
+                                    val lockDistance = ViewfinderSwipe.LOCK_DISTANCE_DP.dp.toPx()
+                                    val stepPx = ViewfinderSwipe.DP_PER_STEP.dp.toPx()
+                                    val evRange = -EXPOSURE_SLIDER_RANGE.endInclusive.toInt()..EXPOSURE_SLIDER_RANGE.endInclusive.toInt()
                                     awaitEachGesture {
                                         val down = awaitFirstDown(requireUnconsumed = true)
                                         val start = down.position
@@ -635,6 +659,13 @@ fun CameraScreen(
                                         var moved = false
                                         var multiTouch = false
                                         var compared = false
+                                        var axis: ViewfinderSwipe.Axis? = null
+                                        // A vertical drag moving Exposure: the thirds it began at and stands on, and
+                                        // the screen travel when the direction locked.
+                                        var evDrag = false
+                                        var evStart = 0
+                                        var evIndex = 0
+                                        var travelAtLock = 0f
                                         val holdJob = if (!simpleTouch && !stockTrayOpen) {
                                             scope.launch {
                                                 delay(COMPARE_DELAY_MS)
@@ -667,13 +698,53 @@ fun CameraScreen(
                                                         }
                                                     }
                                                 }
+                                                if (multiTouch && evDrag) {
+                                                    // A second finger makes it a pinch: put back what the drag changed.
+                                                    evDrag = false
+                                                    if (evIndex != evStart) vm.setExposure(evStart / EXPOSURE_THIRDS)
+                                                    ruler = ruler?.copy(index = evStart, position = null)
+                                                }
+                                                val (sx, sy) = ViewfinderSwipe.screenTranslation(lastPos.x - start.x, lastPos.y - start.y, turns)
+                                                if (axis == null && !multiTouch && !compared) {
+                                                    axis = ViewfinderSwipe.axis(sx, sy, lockDistance)
+                                                    if (axis == ViewfinderSwipe.Axis.VERTICAL && canSwipeExposure && !stockTrayOpen) {
+                                                        evDrag = true
+                                                        evStart = kotlin.math.round(vm.settings.value.exposureEv * EXPOSURE_THIRDS).toInt()
+                                                            .coerceIn(evRange)
+                                                        evIndex = evStart
+                                                        travelAtLock = sy
+                                                        rulerJob?.cancel()
+                                                        ruler = SwipeValue(evStart, evRange)
+                                                        rulerShown = true
+                                                    }
+                                                }
+                                                if (evDrag) {
+                                                    // The ticks move with the finger, so a pixel of travel is a pixel of the ruler.
+                                                    val position = ViewfinderSwipe.position(evStart.toFloat(), sy - travelAtLock, stepPx, evRange)
+                                                    val index = ViewfinderSwipe.snap(position, evRange)
+                                                    if (index != evIndex) {
+                                                        vm.setExposure(index / EXPOSURE_THIRDS)
+                                                        swipeTick(ViewfinderSwipe.tick(evIndex, index, detent = 0))
+                                                        evIndex = index
+                                                    }
+                                                    ruler = SwipeValue(evIndex, evRange, position)
+                                                }
                                                 if (event.changes.none { it.pressed }) break
                                             }
                                         } finally {
                                             holdJob?.cancel()
                                             if (vm.compare.value) vm.setCompare(false)
+                                            if (evDrag || (axis == ViewfinderSwipe.Axis.VERTICAL && rulerShown)) {
+                                                // The ticks settle on the value the finger left; the ruler stays a second.
+                                                ruler = ruler?.copy(position = null)
+                                                rulerJob?.cancel()
+                                                rulerJob = scope.launch {
+                                                    delay(RULER_LINGER_MS)
+                                                    rulerShown = false
+                                                }
+                                            }
                                         }
-                                        if (multiTouch || compared) return@awaitEachGesture
+                                        if (multiTouch || compared || axis == ViewfinderSwipe.Axis.VERTICAL) return@awaitEachGesture
                                         if (!moved) {
                                             // Tap closes the stock tray if open, otherwise shoots (Street tap-to-shoot) or locks focus.
                                             if (stockTrayOpen) {
@@ -829,6 +900,18 @@ fun CameraScreen(
                                 .padding(8.dp)
                                 .size(width = 120.dp, height = 48.dp),
                         )
+                    }
+                    // The Exposure swipe's ruler down the right edge, under the histogram, clear of the lock chip.
+                    AnimatedVisibility(
+                        visible = rulerShown && ruler != null,
+                        enter = fadeIn(tween(120)),
+                        exit = fadeOut(tween(250)),
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .padding(top = vfCoverTop + 64.dp, bottom = vfCoverBottom + 88.dp, end = 4.dp),
+                    ) {
+                        // The value stays set while it fades out.
+                        ruler?.let { SwipeRuler(it) }
                     }
                     // Transient HUD over the frame when swiping stocks or toggling Film/B&W.
                     AnimatedVisibility(
@@ -3420,6 +3503,9 @@ private val EXPERIMENTAL_ORANGE = Color(0xFFFF9100)
 private const val COMPARE_DELAY_MS = 250L
 private val STOCK_SWIPE_THRESHOLD = 48.dp
 private const val STOCK_HUD_MS = 1350L
+
+/** How long the Exposure swipe's ruler stays after the finger lifts. */
+private const val RULER_LINGER_MS = 1000L
 
 /** Grab area around the focus ring (the ring is 72 dp). */
 private val FOCUS_HANDLE_SIZE = 96.dp
