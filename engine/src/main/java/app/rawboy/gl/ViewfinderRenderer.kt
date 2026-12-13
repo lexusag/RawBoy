@@ -192,6 +192,10 @@ class ViewfinderRenderer(
     }
 
     /** Grain moves with the frame counter on the screen too (video mode, so the viewfinder grain looks as the file's). */
+    /** Generations already logged by the raw handoff (once each). */
+    private var staleLogged = Int.MIN_VALUE
+    private var handoffLogged = Int.MIN_VALUE
+
     @Volatile
     var animateGrain: Boolean = false
 
@@ -480,6 +484,14 @@ class ViewfinderRenderer(
         // old lens is never drawn at the new lens's digital zoom (no FOV snap-back/snap-in).
         var preUploadedRaw = false
         val prevActive = activeFrame
+        if (targetF.raw && handoffLogged != targetF.generation) {
+            handoffLogged = targetF.generation
+            Log.d(
+                "RawBoyViewfinder",
+                "raw frame ${targetF.bufferWidth}x${targetF.bufferHeight} generation ${targetF.generation}, active " +
+                    "${prevActive?.generation} raw ${prevActive?.raw}, source ${rawFrames != null}",
+            )
+        }
         if (prevActive == null || prevActive.generation == targetF.generation) {
             activeFrame = targetF
             activeZoom = targetZoom
@@ -510,6 +522,10 @@ class ViewfinderRenderer(
                     }
                 } else {
                     // Stale frame from the previous generation still in flight: discard.
+                    if (staleLogged != targetF.generation) {
+                        staleLogged = targetF.generation
+                        Log.d("RawBoyViewfinder", "raw handoff: frame of generation ${next.generation}, waiting for ${targetF.generation}")
+                    }
                     source.recycle(next)
                 }
             }

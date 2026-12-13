@@ -1649,9 +1649,18 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
     private fun offerRawVideoFrame(inf: Info, img: Image) {
         if (img.format != ImageFormat.RAW_SENSOR) return
         rawVideoFrameCount++
-        val levels = streamLevels ?: return
-        val cfa = inf.characteristics.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT) ?: return
-        val color = inf.cameraToSrgb ?: return
+        val levels = streamLevels
+        val cfa = inf.characteristics.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT)
+        val color = inf.cameraToSrgb
+        if (rawVideoFrameCount == 1L || rawVideoFrameCount % 150 == 0L) {
+            Log.d(
+                TAG,
+                "RAW video frame $rawVideoFrameCount ${img.width}x${img.height}: levels ${levels != null}, cfa $cfa, " +
+                    "colour ${color != null}, viewfinder ${rawFrames != null} gen ${rawFrames?.generation} paused ${rawFrames?.paused} " +
+                    "copied ${rawFrames?.copied} dropped ${rawFrames?.dropped}",
+            )
+        }
+        if (levels == null || cfa == null || color == null) return
         val plane = img.planes[0]
         val extraBlack = platform.still.extraBlack
         rawVideoRecorder?.submitFrame(
