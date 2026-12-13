@@ -2,6 +2,7 @@ package app.rawboy.camera.capture
 
 import android.content.Context
 import app.rawboy.camera.platform.RawVideoStream
+import app.rawboy.rawvideo.RawVideoFormat
 
 /**
  * How video mode records on a lens: [RAW] streams RAW_SENSOR and develops each frame itself (the engine's
@@ -145,6 +146,24 @@ object VideoCaptureEngines {
         if (failure != null) return isp(IspReason.FELL_BACK)
         return VideoEngineChoice(VideoCaptureEngine.RAW)
     }
+
+    /**
+     * The RAW video's framing: the whole 4:3 sensor when motion data is recorded (the stabilizer crops 16:9 out of
+     * it later), else 16:9 at 4K or 1080p.
+     */
+    fun framing(motionData: Boolean, uhd: Boolean): RawVideoFormat.Framing = when {
+        motionData -> RawVideoFormat.Framing.OPEN_GATE_4_3
+        uhd -> RawVideoFormat.Framing.UHD_16_9
+        else -> RawVideoFormat.Framing.HD_16_9
+    }
+
+    /**
+     * Clockwise degrees that turn a sensor frame upright as the phone is held ([deviceDegrees] clockwise from
+     * portrait), as the photos' EXIF orientation does: the selfie camera's file is the true image, not mirrored.
+     */
+    fun rotation(sensorOrientation: Int, isFront: Boolean, deviceDegrees: Int): Int =
+        if (isFront) ((sensorOrientation - deviceDegrees) % 360 + 360) % 360
+        else ((sensorOrientation + deviceDegrees) % 360 + 360) % 360
 
     /** Widest preview stream next to RAW video, enough for 3A (the picture comes from the raw). */
     const val SMALL_PREVIEW_WIDTH = 1280

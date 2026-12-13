@@ -84,6 +84,11 @@ class ViewfinderRenderer(
         /** With [raw]: share of the sensor's width / height shown (the preview's aspect), as `Info.previewCropX/Y`. */
         val rawCropX: Float = 1f,
         val rawCropY: Float = 1f,
+        /**
+         * With [raw]: each frame is also multiplied by its own post-raw boost ([RawPreviewFrame.postRawBoost], 1-8), as
+         * a RAW video recording develops it (`LiveRawVideoRecorder.Config.gainOf`), so the viewfinder shows the file.
+         */
+        val rawBoost: Boolean = false,
         /** True when Camera2 streams 10-bit HLG10 BT.2020 video frames (decoded via inverse HLG OETF). */
         val hlg10: Boolean = false,
         /**
@@ -795,7 +800,8 @@ class ViewfinderRenderer(
         }
         val shown = rawShown ?: return null
         if (!program.ready) return null
-        program.draw(quad!!, shown, f.rotation, f.mirror, drawnZoom, f.rawCropX, f.rawCropY, f.scale)
+        val boost = if (f.rawBoost) (shown.postRawBoost / 100f).coerceIn(1f, 8f) else 1f
+        program.draw(quad!!, shown, f.rotation, f.mirror, drawnZoom, f.rawCropX, f.rawCropY, f.scale * boost)
         val now = SystemClock.uptimeMillis()
         if (now - rawStatsAt >= 5000L) {
             if (rawUploads > 0 && source != null) {

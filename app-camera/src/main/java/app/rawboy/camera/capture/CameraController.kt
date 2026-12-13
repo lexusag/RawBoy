@@ -1660,7 +1660,7 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
         )
         rawFrames?.offer(
             plane.buffer, img.width, img.height, plane.rowStride, cfa, levels.black, levels.white, levels.neutral, color,
-            extraBlack, levels.shading, levels.shadingCols, levels.shadingRows, img.timestamp,
+            extraBlack, levels.shading, levels.shadingCols, levels.shadingRows, img.timestamp, levels.boost,
         )
     }
 

@@ -103,4 +103,22 @@ class VideoCaptureEngineTest {
         assertNull(VideoCaptureEngines.smallPreviewSize(sizes, 3440, 2448)) // 1.40: no such preview
         assertNull(VideoCaptureEngines.smallPreviewSize(emptyList(), 4000, 3000))
     }
+
+    @Test
+    fun framingFollowsMotionDataAnd4k() {
+        assertEquals(app.rawboy.rawvideo.RawVideoFormat.Framing.HD_16_9, VideoCaptureEngines.framing(motionData = false, uhd = false))
+        assertEquals(app.rawboy.rawvideo.RawVideoFormat.Framing.UHD_16_9, VideoCaptureEngines.framing(motionData = false, uhd = true))
+        assertEquals(app.rawboy.rawvideo.RawVideoFormat.Framing.OPEN_GATE_4_3, VideoCaptureEngines.framing(motionData = true, uhd = true))
+    }
+
+    @Test
+    fun rotationAsThePhotosOrientation() {
+        // Back camera, sensor at 90: portrait 90, landscape (device 90) 180, other landscape (270) 0.
+        assertEquals(90, VideoCaptureEngines.rotation(90, isFront = false, deviceDegrees = 0))
+        assertEquals(180, VideoCaptureEngines.rotation(90, isFront = false, deviceDegrees = 90))
+        assertEquals(0, VideoCaptureEngines.rotation(90, isFront = false, deviceDegrees = 270))
+        // Selfie camera, sensor at 270: portrait 270, device 90 -> 180.
+        assertEquals(270, VideoCaptureEngines.rotation(270, isFront = true, deviceDegrees = 0))
+        assertEquals(180, VideoCaptureEngines.rotation(270, isFront = true, deviceDegrees = 90))
+    }
 }
