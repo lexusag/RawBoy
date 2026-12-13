@@ -145,12 +145,22 @@ final class SubjectPickTests: XCTestCase {
         XCTAssertEqual(follower.update([body], now: 600), .seen)
         XCTAssertTrue(follower.standingIn)
         XCTAssertFalse(cue.moved(found: false, hidden: true, standIn: true))
-        XCTAssertTrue(cue.moved(found: true, hidden: false, standIn: true))
+        // The body takes over with no search shown: the hand is still there, nothing to say yet.
+        XCTAssertFalse(cue.moved(found: true, hidden: false, standIn: true))
         XCTAssertFalse(cue.moved(found: true, hidden: false, standIn: true))
         XCTAssertEqual(follower.update([body, box(.face, 0.52, 0.32, 0.1, id: 2)], now: 3000), .seen)
         XCTAssertFalse(follower.standingIn)
         XCTAssertTrue(cue.moved(found: true, hidden: false, standIn: follower.standingIn))
         XCTAssertFalse(cue.moved(found: true, hidden: false, standIn: false))
+    }
+
+    /** Searched for (the dashed brackets showed), then found on the body: said at once. */
+    func testAStandInFoundAfterSearchingIsNamed() {
+        var cue = SubjectPick.NameCue()
+        cue.searched()
+        XCTAssertTrue(cue.moved(found: true, hidden: false, standIn: true))
+        XCTAssertFalse(cue.moved(found: true, hidden: false, standIn: true))
+        XCTAssertTrue(cue.moved(found: true, hidden: false, standIn: false))
     }
 
     /** Searched for, then a frame without it (frames paused): the next sighting still names it. */

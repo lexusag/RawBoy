@@ -160,13 +160,18 @@ enum SubjectPick {
 
     /**
      * When the followed thing's name is said again: on the first sighting after it was visibly gone (hidden or searched
-     * for), and when the tapped kind is back after another box of the subject stood in for it.
+     * for), and when the tapped kind is back after another box of the subject stood in for it. A stand-in taking over
+     * with no search shown says nothing: the subject is still covered.
      */
     struct NameCue {
         private var away = false
+        private var searching = false
         private var stoodIn = false
 
-        mutating func searched() { away = true }
+        mutating func searched() {
+            away = true
+            searching = true
+        }
 
         /** One frame's answer; `hidden`: unseen long enough to show. True: say the name. */
         mutating func moved(found: Bool, hidden: Bool, standIn: Bool) -> Bool {
@@ -174,8 +179,13 @@ enum SubjectPick {
                 if hidden { away = true }
                 return false
             }
+            if standIn && !searching {
+                stoodIn = true
+                return false
+            }
             let say = away || (stoodIn && !standIn)
             away = false
+            searching = false
             stoodIn = standIn
             return say
         }
