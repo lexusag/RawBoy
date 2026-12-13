@@ -22,6 +22,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.Measurable
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -122,35 +123,41 @@ fun Modifier.turned(turns: Int): Modifier {
 }
 
 /**
- * The camera screen's parts in one layout, so the viewfinder's GL view stays when the phone turns. Portrait: [bar]
- * on top, then the [viewfinder] in the height the others leave, [controls] and [shutter] under it. Landscape: [bar]
- * a column at the left edge, the viewfinder, [controls] a [controlsWidth] column and [shutter] a column at the right
- * edge, where the right thumb is.
+ * The camera screen's parts in one layout, so the viewfinder's GL view stays when the phone turns.
  *
- * Short portrait screens (a 16:9 phone such as the Pixel 2): stacked, a picture of [viewfinderAspect] (width / height
- * as the portrait screen shows it) would be narrower than [COMPACT_PICTURE_SHARE] of the screen, so the viewfinder
- * takes all the height above [shutter] and [bar] and [controls] lie over its top and bottom. [onOverlap] gets how many
- * pixels of the picture they cover (top, bottom; 0, 0 when stacked), for the viewfinder's own badges to keep clear.
+ * Portrait ([PortraitGeometry], design page 18): [bar] on top, the viewfinder zone at full width right under it, the
+ * stock name ([controls]) in the space under the zone and [shutter] at the bottom. [overlay] (the badges over the
+ * viewfinder) takes the zone, so it keeps its place whatever the picture's shape; [picture] (the camera's picture with
+ * its taps and swipes) fills the zone, or runs on under the controls when it is taller (upright video).
+ *
+ * Landscape: [bar] a column at the left edge, the picture between, [controls] a [controlsWidth] column and [shutter] a
+ * column at the right edge, where the right thumb is; [overlay] takes the picture's place.
+ *
+ * [pictureAspect] is the picture's width over height as the screen shows it (0 = not known yet). [onOverlap] tells
+ * whether the picture lies under the bar and under the controls, for their scrims.
  */
 @Composable
 fun CameraLayout(
     landscape: Boolean,
     controlsWidth: Dp,
     modifier: Modifier = Modifier,
-    viewfinderAspect: Float = 0f,
-    onOverlap: (top: Int, bottom: Int) -> Unit = { _, _ -> },
+    pictureAspect: Float = 0f,
+    onOverlap: (underBar: Boolean, underControls: Boolean) -> Unit = { _, _ -> },
     bar: @Composable () -> Unit,
-    viewfinder: @Composable () -> Unit,
+    picture: @Composable () -> Unit,
+    overlay: @Composable () -> Unit,
     controls: @Composable () -> Unit,
     shutter: @Composable () -> Unit,
 ) {
-    Layout(contents = listOf(bar, viewfinder, controls, shutter), modifier) { (b, v, c, s), constraints ->
+    Layout(contents = listOf(bar, picture, overlay, controls, shutter), modifier) { (b, p, o, c, s), constraints ->
         val w = constraints.maxWidth
         val h = constraints.maxHeight
         val barM = b.firstOrNull()
-        val vfM = v.firstOrNull()
+        val picM = p.firstOrNull()
+        val ovM = o.firstOrNull()
         val ctlM = c.firstOrNull()
         val shM = s.firstOrNull()
+        fun Measurable.at(r: PixelRect) = measure(Constraints.fixed(r.width.coerceAtLeast(0), r.height.coerceAtLeast(0)))
         if (landscape) {
             val column = Constraints(maxWidth = w, minHeight = h, maxHeight = h)
             val barP = barM?.measure(column)
@@ -159,11 +166,15 @@ fun CameraLayout(
             val ctlP = ctlM?.measure(Constraints.fixed(cw, h))
             val left = barP?.width ?: 0
             val right = (shP?.width ?: 0) + (ctlP?.width ?: 0)
-            val vfP = vfM?.measure(Constraints.fixed((w - left - right).coerceAtLeast(0), h))
+            val area = PixelRect(left, 0, (w - left - right).coerceAtLeast(0), h)
+            val pic = if (pictureAspect > 0f) PortraitGeometry.fit(pictureAspect, area) else area
+            val picP = picM?.at(pic)
+            val ovP = ovM?.at(pic)
             layout(w, h) {
-                onOverlap(0, 0)
-                // The viewfinder first, so nothing drawn before it can be wiped by its hole (see Viewfinder).
-                vfP?.place(left, 0)
+                onOverlap(false, false)
+                // The picture first, so nothing drawn before it can be wiped by its hole (see Viewfinder).
+                picP?.place(pic.left, pic.top)
+                ovP?.place(pic.left, pic.top)
                 barP?.place(0, 0)
                 ctlP?.place(w - right, 0)
                 shP?.place(w - (shP.width), 0)
@@ -171,51 +182,25 @@ fun CameraLayout(
         } else {
             val row = Constraints(minWidth = w, maxWidth = w, maxHeight = h)
             val barP = barM?.measure(row)
-            val shP = shM?.measure(row.copy(maxHeight = (h - (barP?.height ?: 0)).coerceAtLeast(0)))
-            val top = barP?.height ?: 0
-            val ctlP = ctlM?.measure(row.copy(maxHeight = (h - top - (shP?.height ?: 0)).coerceAtLeast(0)))
+            val barH = barP?.height ?: 0
+            val shP = shM?.measure(row.copy(maxHeight = (h - barH).coerceAtLeast(0)))
             val shH = shP?.height ?: 0
-            val ctlH = ctlP?.height ?: 0
-            val bottom = ctlH + shH
-            val stackedH = (h - top - bottom).coerceAtLeast(0)
-            val compact = viewfinderAspect > 0f && stackedH * viewfinderAspect < w * COMPACT_PICTURE_SHARE
-            if (!compact) {
-                val vfP = vfM?.measure(Constraints.fixed(w, stackedH))
-                layout(w, h) {
-                    onOverlap(0, 0)
-                    vfP?.place(0, top)
-                    barP?.place(0, 0)
-                    ctlP?.place(0, h - bottom)
-                    shP?.place(0, h - shH)
-                }
-            } else {
-                // The viewfinder from the top to the shutter row, the picture centred in it as usual.
-                val slotH = (h - shH).coerceAtLeast(0)
-                val vfP = vfM?.measure(Constraints.fixed(w, slotH))
-                val pictureH = min(slotH.toFloat(), w / viewfinderAspect)
-                val pictureTop = (slotH - pictureH) / 2
-                val pictureBottom = pictureTop + pictureH
-                val coveredTop = (top - pictureTop).roundToInt().coerceAtLeast(0)
-                val coveredBottom = (pictureBottom - (slotH - ctlH)).roundToInt().coerceAtLeast(0)
-                layout(w, h) {
-                    onOverlap(coveredTop, coveredBottom)
-                    // The viewfinder first: the bar and the controls draw over it.
-                    vfP?.place(0, 0)
-                    barP?.place(0, 0)
-                    ctlP?.place(0, slotH - ctlH)
-                    shP?.place(0, h - shH)
-                }
+            val ctlP = ctlM?.measure(row.copy(maxHeight = (h - barH - shH).coerceAtLeast(0)))
+            val g = PortraitGeometry.portrait(w, h, barH, ctlP?.height ?: 0, shH, pictureAspect)
+            val picP = picM?.at(g.picture)
+            val ovP = ovM?.at(g.zone)
+            layout(w, h) {
+                onOverlap(g.pictureUnderBar, g.pictureUnderControls)
+                // The picture first: everything else draws over it (a tall picture runs on under the controls).
+                picP?.place(g.picture.left, g.picture.top)
+                ovP?.place(g.zone.left, g.zone.top)
+                barP?.place(0, 0)
+                ctlP?.place(g.controls.left, g.controls.top)
+                shP?.place(0, g.shutterTop)
             }
         }
     }
 }
-
-/**
- * Portrait: below this share of the screen's width, the stacked viewfinder is too narrow and [CameraLayout] lays the
- * bar and controls over it instead (Pixel 2, 411 x 659 dp: the picture was 266 dp wide, 64%; now 395 dp). Phones of
- * 19.5:9 and taller stay stacked (the Pixel 9 Pro's picture is the full width).
- */
-const val COMPACT_PICTURE_SHARE = 0.9f
 
 /**
  * A tall slider for the thumb: dragging moves the value by the distance dragged (it doesn't jump to where the finger
