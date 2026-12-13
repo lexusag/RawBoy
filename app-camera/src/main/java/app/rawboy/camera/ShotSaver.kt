@@ -736,7 +736,7 @@ internal object ShotSaver {
             }
             val shader = ShaderParams.from(
                 params, a.defaults, lut, LensTransform(img.lens, params), a.base, a.bloom, a.skin,
-                CameraViewModel.GRAIN_SIZE_SCALE, CameraViewModel.grainStrength(s), film = film,
+                CameraViewModel.grainSizeScale(s), CameraViewModel.grainStrength(s), film = film,
                 bokehSource = bokehSource, depthMap = depthMap, depthBlurPx = depthBlurPx,
                 depthFocus = depthMap?.focusDepth ?: 0.2f, depthFalloff = 0.5f, depthEdge = PORTRAIT_EDGE,
             )

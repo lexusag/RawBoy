@@ -432,8 +432,8 @@ let ukrainian: [String: String] = [
         "Працює на заблокованому телефоні",
     "Remember camera & settings":
         "Пам’ятати камеру й налаштування",
-    "Off: each start uses W, Yellow Portrait 400, default sliders":
-        "Вимкнено: щоразу W, Yellow Portrait 400, типові повзунки",
+    "Off: each start uses W, Yellow Portrait 400 (B&W is kept), default sliders":
+        "Вимкнено: щоразу W, Yellow Portrait 400 (Ч/Б зберігається), типові повзунки",
     "Easy mode":
         "Простий режим",
     "COLOUR":
@@ -1180,8 +1180,8 @@ let ukrainian: [String: String] = [
         "Щоб змінити плівку, торкніться її назви або проведіть по кадру вбік.",
     "Warmth, in the film list, makes colours warmer or cooler.":
         "Теплота у списку плівок робить кольори теплішими чи холоднішими.",
-    "The B&W button there switches to black and white films.":
-        "Кнопка Ч/Б там само вмикає чорно-білі плівки.",
+    "The B&W button beside the shutter switches black and white on and off; the film list has it too.":
+        "Кнопка Ч/Б біля затвора вмикає й вимикає чорно-білий режим; вона є і в списку плівок.",
     "Hold the eye button to see the picture without the film.":
         "Утримуйте кнопку з оком, щоб побачити кадр без плівки.",
     "Record with a film look":

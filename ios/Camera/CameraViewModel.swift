@@ -449,7 +449,12 @@ final class CameraViewModel: ObservableObject {
     private static let frameSaturation: Float = 0.58
 
     /** Camera grain is twice as fine as the film-scaled default (owner's preference). */
-    private static let grainSizeScale: Float = 0.5
+    private nonisolated static let grainSizeScale: Float = 0.5
+    /** The soft B&W stocks have finer grain. */
+    private nonisolated static func grainSizeScale(_ s: CameraSettings) -> Float {
+        let soft = s.monoMode && [Looks.trixSoft.id, Looks.doubleXSoft.id].contains(s.look.id)
+        return soft ? grainSizeScale * 0.7 : grainSizeScale
+    }
 
     init() {
         saver = PhotoSaver(gallery: gallery)
@@ -1659,6 +1664,7 @@ final class CameraViewModel: ObservableObject {
                 let film = await filmId.asyncMap { try? await loadFilm($0) } ?? nil
                 guard !Task.isCancelled else { return }
                 let lens = LensTransform(info: LensInfo.none(width: f.fullWidth, height: f.fullHeight), params: params)
+                // Video keeps 1.0 (even for soft B&W stocks) to avoid sub-pixel grain aliasing at 1080p.
                 let shader = ShaderParams.from(params, asShot: asShot, lut: lut, lens: lens, base: histBase,
                                                bloomSources: nil, skinMask: nil,
                                                grainSizeScale: VideoDevelopPolicy.grainSizeScale,
@@ -1694,7 +1700,7 @@ final class CameraViewModel: ObservableObject {
             guard !Task.isCancelled else { return }
             let lens = LensTransform(info: LensInfo.none(width: f.fullWidth, height: f.fullHeight), params: params)
             let shader = ShaderParams.from(params, asShot: l.defaults, lut: lut, lens: lens, base: l.base,
-                                           bloomSources: nil, skinMask: nil, grainSizeScale: Self.grainSizeScale,
+                                           bloomSources: nil, skinMask: nil, grainSizeScale: Self.grainSizeScale(s),
                                            grainStrength: Self.grainStrength(s), film: film)
             renderer.params = shader
             updateHistogram(shader, l.base)
@@ -3451,7 +3457,7 @@ final class CameraViewModel: ObservableObject {
                     let shader = ShaderParams.from(params, asShot: a.defaults, lut: lut,
                                                    lens: LensTransform(info: img.lens, params: params), base: a.base,
                                                    bloomSources: a.bloom, skinMask: a.skin,
-                                                   grainSizeScale: Self.grainSizeScale, grainStrength: Self.grainStrength(s),
+                                                   grainSizeScale: Self.grainSizeScale(s), grainStrength: Self.grainStrength(s),
                                                    film: film)
                     let pentax645: Pentax645Info? = (s.photoFrame == .pentax645 || s.photoFrame == .contax645) ? {
                         let info = img.shotInfo

@@ -47,7 +47,7 @@ private var helpTopics: [HelpTopic] {
         HelpTopic(tr("Film looks"), tr("Pick a film, warmth, black and white"), [
             tr("Tap the film name, or swipe the picture sideways, to change it."),
             tr("Warmth, in the film list, makes colours warmer or cooler."),
-            tr("The B&W button there switches to black and white films."),
+            tr("The B&W button beside the shutter switches black and white on and off; the film list has it too."),
             tr("Hold the eye button to see the picture without the film."),
         ]),
         HelpTopic(tr("Video"), tr("Record with a film look"), [

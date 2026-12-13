@@ -40,6 +40,7 @@ class ShotDevelopParityTest {
             for (look in Edition.monoLooks) {
                 add(CameraSettings(monoLookId = look.id, film = false, mono = true))
                 add(CameraSettings(monoLookId = look.id, film = true, mono = true))
+                add(CameraSettings(monoLookId = look.id, film = false, mono = true, filter = app.rawboy.color.BwFilter.YELLOW))
             }
         }
         return modes.flatMap {
@@ -105,7 +106,13 @@ class ShotDevelopParityTest {
             contrast = if (s.filmMono) CameraSettings.FILM_MONO_CONTRAST else 0f,
         )
         val p = LookApplier.apply(base, s.look, s.strength, adjust, hasFace)
-        if (bw) return p.copy(saturation = -100f, bwFilter = s.filter, monoFx = true)
+        if (bw) {
+            return if (s.filter == app.rawboy.color.BwFilter.NONE) {
+                p.copy(bwFilter = s.filter, colorDenoise = maxOf(p.colorDenoise ?: p.denoise, 70f /* LUT_COLOR_DENOISE */), monoFx = true)
+            } else {
+                p.copy(saturation = -100f, bwFilter = s.filter, monoFx = true)
+            }
+        }
         if (s.look.film != null) return p
         val experimental = s.look.experimental
         val luma = if (experimental) 22f /* LUT_LUMA_DENOISE_EXPERIMENTAL */ else 12f /* LUT_LUMA_DENOISE */
@@ -123,7 +130,7 @@ class ShotDevelopParityTest {
         if (!make.equals("samsung", ignoreCase = true)) return p
         return p.copy(
             contrast = (p.contrast + 25f /* SAMSUNG_CONTRAST */).coerceAtMost(100f),
-            saturation = if (p.saturation <= -100f) p.saturation else (p.saturation + 25f /* SAMSUNG_SATURATION */).coerceAtMost(100f),
+            saturation = if (p.saturation <= -100f || p.monoFx) p.saturation else (p.saturation + 25f /* SAMSUNG_SATURATION */).coerceAtMost(100f),
         )
     }
 

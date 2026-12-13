@@ -18,6 +18,16 @@ public enum LutRepository {
     private final class BundleToken {}
     public static var resourceBundle: Bundle { Bundle(for: BundleToken.self) }
 
+    /**
+     * The folder holding `luts/`: the app's bundle when it has its own copy (RawBoy Camera ships them packed,
+     * luts/camera_resources.sh), else the engine's.
+     */
+    static let lutRoot: URL? = {
+        if let app = Bundle.main.resourceURL,
+           FileManager.default.fileExists(atPath: app.appendingPathComponent(assetDir).path) { return app }
+        return resourceBundle.resourceURL
+    }()
+
     /** Documents/LUTs (macOS: the chosen folder, else Application Support/RawBoy Desktop/LUTs), created on first use. */
     public static var userFolder: URL {
         #if os(macOS)
@@ -119,10 +129,12 @@ public enum LutRepository {
         LutLibrary(bundled: bundled(), user: scanUserFolder(), userFolderGranted: true, folder: userFolder)
     }
 
+    static func isBundled(_ id: String) -> Bool { id.hasPrefix(assetPrefix) }
+
     public static func open(_ id: String) throws -> Data {
         let url: URL
         if id.hasPrefix(assetPrefix) {
-            guard let base = resourceBundle.resourceURL else { throw LutError(message: "No bundled LUTs") }
+            guard let base = lutRoot else { throw LutError(message: "No bundled LUTs") }
             url = base.appendingPathComponent(String(RetiredLooks.lut(id).dropFirst(assetPrefix.count)))
         } else if id.hasPrefix(filePrefix) {
             guard let file = userFile(String(id.dropFirst(filePrefix.count)), in: userFolder) else {
@@ -157,7 +169,7 @@ public enum LutRepository {
     }
 
     private static func bundled() -> [LutEntry] {
-        guard let dir = resourceBundle.resourceURL?.appendingPathComponent(assetDir),
+        guard let dir = lutRoot?.appendingPathComponent(assetDir),
               let names = try? FileManager.default.contentsOfDirectory(atPath: dir.path) else { return [] }
         return names
             .filter { extensions.contains(($0 as NSString).pathExtension.lowercased()) }
