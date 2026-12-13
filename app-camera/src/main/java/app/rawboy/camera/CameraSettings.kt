@@ -55,8 +55,8 @@ data class CameraSettings(
      */
     val film: Boolean = true,
     val filmLookId: String = Edition.defaultFilmLookId,
-    /** B&W mode's colour filter; Yellow, the classic default (it also keeps the noisy blue channel out of night shots). */
-    val filter: BwFilter = BwFilter.YELLOW,
+    /** B&W mode's colour filter; None by default, so the stock's own colour response sets how colours turn grey. */
+    val filter: BwFilter = BwFilter.NONE,
     /** JPEG quality, [MIN_QUALITY]..100. */
     val jpegQuality: Int = 95,
     /**
@@ -324,9 +324,10 @@ data class CameraSettings(
 
     /**
      * [base] (the auto develop) with the look and the sliders, as the viewfinder shows it and the shot is saved. B&W mode:
-     * the filter, then grey (Saturation -100 makes the scene grey before the stock and keeps the stock's output grey, see
-     * `applyLut`), so Strength blends the stock's tones with plain AgX grey and the picture stays black and white;
-     * Warmth isn't shown there and doesn't apply. With Film on too ([filmMono]) it has [FILM_MONO_CONTRAST] more contrast.
+     * with filter None ([BwFilter.NONE]), the stock sees the picture in colour so its own response sets how colours turn
+     * grey, `monoFx` greys the result, and colour denoise gets the LUT floor; with a filter, the scene is made grey
+     * (Saturation -100) before the stock. Warmth isn't shown there and doesn't apply. With Film on too ([filmMono]) it
+     * has [FILM_MONO_CONTRAST] more contrast.
      * [noise] gives the denoise floors of the non-Film colour looks (the phone's platform profile).
      */
     fun develop(base: DevelopParams, hasFace: Boolean, noise: NoiseProfile): DevelopParams {
@@ -343,7 +344,19 @@ data class CameraSettings(
             contrast = if (filmMono) FILM_MONO_CONTRAST else 0f,
         )
         val p = LookApplier.apply(base, look, strength, adjust, hasFace)
-        if (bw) return p.copy(saturation = -100f, bwFilter = filter)
+        if (bw) {
+            return if (filter == BwFilter.NONE) {
+                // The stock sees the colour, so its own response (Tri-X, Double-X) sets how colours turn grey; monoFx
+                // greys the result. The colour's noise would print as grain: clean it as for the LUT looks.
+                p.copy(
+                    bwFilter = filter,
+                    colorDenoise = maxOf(p.colorDenoise ?: p.denoise, noise.lutColorFloor),
+                )
+            } else {
+                // A filter alone sets the response: grey before the stock (with colour it also darkened the picture).
+                p.copy(saturation = -100f, bwFilter = filter)
+            }
+        }
         if (look.film != null) return p
         // LUT and neutral looks have no film grain and scatter to hide shadow noise, and a LUT steepens the shadows
         // (Redscale ~4x): clean the shadows more than the ISO table does. Mirrors iOS CameraSettings.develop.
@@ -416,7 +429,7 @@ data class CameraSettings(
             filmLookId = Edition.defaultFilmLookId,
             mono = streetMono,
             monoLookId = Edition.defaultMonoLookId,
-            filter = BwFilter.YELLOW,
+            filter = BwFilter.NONE,
             strength = LookApplier.DEFAULT_STRENGTH,
             exposureEv = 0f,
             warmth = 0f,
@@ -446,7 +459,7 @@ data class CameraSettings(
             filmLookId = Edition.defaultFilmLookId,
             mono = easyMono,
             monoLookId = Edition.defaultMonoLookId,
-            filter = BwFilter.YELLOW,
+            filter = BwFilter.NONE,
             strength = LookApplier.DEFAULT_STRENGTH,
             exposureEv = 0f,
             warmth = 0f,
@@ -672,6 +685,10 @@ object CameraSettingsStore {
                 "FLASH" -> FlashMode.FOCUS_FLASH
                 else -> runCatching { FlashMode.valueOf(f!!) }.getOrDefault(d.flash)
             },
+            // The B&W button, its stock and its filter come back with or without rememberLast.
+            mono = p.getBoolean("mono", d.mono),
+            monoLookId = p.getString("monoLook", d.monoLookId) ?: d.monoLookId,
+            filter = BwFilter.fromKey(p.getString("filter", null)) ?: d.filter,
         )
         if (!always.rememberLast) return always
         val remembered = always.copy(
@@ -683,11 +700,8 @@ object CameraSettingsStore {
                 else p.getFloat("brightness", 0f) / 100f * LookApplier.BRIGHTNESS_EV,
             ),
             warmth = p.getFloat("warmth", d.warmth).coerceIn(-100f, 100f),
-            mono = p.getBoolean("mono", d.mono),
-            monoLookId = p.getString("monoLook", d.monoLookId) ?: d.monoLookId,
             film = p.getBoolean("film", d.film),
             filmLookId = p.getString("filmLook", d.filmLookId) ?: d.filmLookId,
-            filter = BwFilter.fromKey(p.getString("filter", null)) ?: d.filter,
             front = p.getBoolean("front", d.front),
             lens = p.getString("lens", d.lens) ?: d.lens,
         )

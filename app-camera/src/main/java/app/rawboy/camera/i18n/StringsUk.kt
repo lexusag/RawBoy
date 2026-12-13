@@ -406,8 +406,8 @@ internal val UKRAINIAN: Map<String, String> = mapOf(
         "Працює на заблокованому телефоні",
     "Remember camera & settings" to
         "Пам’ятати камеру й налаштування",
-    "Off: each start uses W, Yellow Portrait 400, default sliders" to
-        "Вимкнено: щоразу W, Yellow Portrait 400, типові повзунки",
+    "Off: each start uses W, Yellow Portrait 400 (B&W is kept), default sliders" to
+        "Вимкнено: щоразу W, Yellow Portrait 400 (Ч/Б зберігається), типові повзунки",
     "Easy mode" to
         "Простий режим",
     "COLOUR" to
@@ -933,8 +933,8 @@ internal val UKRAINIAN: Map<String, String> = mapOf(
         "Жест по видошукачу",
     "Swipe left or right across the viewfinder to step through the active mode's stocks or looks without opening the tray; the loaded stock name and note appear briefly over the frame." to
         "Проведіть ліворуч або праворуч по видошукачу, щоб перемикати плівки чи стилі поточного режиму без відкриття панелі; назва й короткий опис ненадовго з’являться поверх кадру.",
-    "The B&W button in the stock tray (held sideways: left of the stock picker) switches to black and white: the picker lists the black and white films, and Filter (Yellow, Orange, Red, Green) takes Warmth's place. Like a coloured filter on the lens, it lightens its own colour and darkens the others: Red gives dark skies and smooth skin, Green darker skin and lighter leaves. The DNG stays in colour." to
-        "Кнопка Ч/Б у панелі плівок (боком — зліва від вибору плівки) вмикає чорно-біле: у виборі чорно-білі плівки, а Фільтр (жовтий, помаранчевий, червоний, зелений) заступає Теплоту. Як кольоровий фільтр на об’єктиві, він освітлює свій колір і затемнює інші: червоний дає темне небо й гладку шкіру, зелений — темнішу шкіру й світліше листя. DNG залишається кольоровим.",
+    "The B&W button beside the shutter (also in the stock tray; held sideways: under the stock picker) switches to black and white: the picker lists the black and white films, and Filter (None, Yellow, Orange, Red, Green) takes Warmth's place. With None (the default), each film's own colour response sets how colours turn grey; a coloured filter lightens its own colour and darkens the others: Red gives dark skies and smooth skin, Green darker skin and lighter leaves. The DNG stays in colour." to
+        "Кнопка Ч/Б біля затвора (а також у панелі плівок; боком — під вибором плівки) вмикає чорно-біле: у виборі чорно-білі плівки, а Фільтр (без фільтра, жовтий, помаранчевий, червоний, зелений) заступає Теплоту. Без фільтра (типово) власна кольорова передача плівки визначає, як кольори стають сірими; кольоровий фільтр освітлює свій колір і затемнює інші: червоний дає темне небо й гладку шкіру, зелений — темнішу шкіру й світліше листя. DNG залишається кольоровим.",
     "No photos yet" to
         "Поки що немає фото",
     "Share" to
