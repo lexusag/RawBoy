@@ -5,6 +5,9 @@ import Foundation
  * frame's GPU time (`ViewfinderRenderer`). Older iPhones (an iPhone 11's A13) ran the full develop late, so the
  * viewfinder stuttered; nobody here has one, so the phone measures it itself.
  *
+ * The photo viewfinder starts at, and stays no finer than, `scale75` (the full develop on every screen pixel heats
+ * the phone); the governor still steps down from there.
+ *
  * Levels, cheapest change first: `full`; `noColorDenoise` (the viewfinder drops the colour denoise, as video already
  * does: its coarse stages are the most taps per pixel); `scale75` and `scale50` (the develop is drawn into a smaller
  * drawable, which Core Animation scales up). Photos are never affected: they are developed off screen.
@@ -66,7 +69,11 @@ public struct ViewfinderQuality: Sendable, Equatable {
     private var lastChange: TimeInterval = -.infinity
     private var lastUp: TimeInterval = -.infinity
 
-    public init() {}
+    /** Starts at [floor] and never draws finer: a level picked for the phone's heat and battery, not its GPU. */
+    public init(floor: Level = .full) {
+        level = floor
+        self.floor = floor
+    }
 
     /**
      * How much dearer one step up from [level] makes a frame: the colour denoise roughly doubles the develop (a guess

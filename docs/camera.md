@@ -638,13 +638,13 @@ How RawBoy Camera on iPhone keeps a photo it has already taken.
 - **Smoother viewfinder, less work:** the screen pass runs only when a camera frame, setting, loupe, zoom or size changed (and at least four times a second), the 512 px base readback reads a copy made in the same GPU pass (no more mixed frames and AE flicker), the gallery keeps only the last 24 session pictures in memory, and the subject tracker's grey copy is made off the camera queue.
 - **Video survives a crash:** the recording is a fragmented MP4 (an index every 2 s) in `Unsaved/recording`; if the app is killed or the battery dies mid-recording, the next start saves what plays ("Recovered a video from last time") and drops what doesn't. Not yet checked on a phone with 10-bit HEVC.
 - **Heat (iOS):** at *serious* (the phone's thermal state, or camera system pressure from temperature) a
-  thermometer shows by the shutter, and the photo camera and viewfinder slow to 24 fps (Apple's advice); the picture
-  stays as it is and there is no message. At *critical* the photo viewfinder also drops grain, halation and bloom, a red
+  thermometer shows by the shutter and the video viewfinder slows to 24 fps; the picture stays as it is and there is
+  no message. (The photo camera and viewfinder always run at 24 fps, drawn at 75% of the screen's pixels and without
+  the viewfinder's colour denoise, to stay cool; photos are not affected.) At *critical* the photo viewfinder also drops grain, halation and bloom, a red
   warning shows and shots wait to be developed; at *shutdown* a recording is finished and saved (also one that runs 20 s
   while critical), and a new one won't start. Video keeps its chosen frame rate; photos and recordings keep full
   quality. Levels come up at once and go down after 10 s. Camera pressure from the battery is not treated as heat at
-  *serious*, nor from peak power alone at *critical* (battery stress there keeps the full protection): the camera only
-  slows to 24 fps. Every change of the level or its source is logged.
+  *serious*, nor from peak power alone at *critical* (battery stress there keeps the full protection). Every change of the level or its source is logged.
   When the camera can't run at all on an overheated phone (iOS stops it, or it fails to start at *critical*), a red
   card says so instead of an error, and the camera starts again by itself once the phone cools.
 - Not yet checked on a phone: the background and interruption behaviour, a denied Photos permission, 48 MP ProRAW memory and disk use, the viewfinder cadence in low light and in video.

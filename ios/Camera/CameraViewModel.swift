@@ -689,7 +689,6 @@ final class CameraViewModel: ObservableObject {
         updateLensSmudge()
         thermalCritical = actions.pauseDevelop
         renderer.thermalLimited = actions.throttleFps24
-        controller.setThermalFps(actions.throttleFps24 ? 24 : nil)
         saver.setThermalHold(actions.pauseDevelop)
         // From the level, not only from the events: a phone that cooled down in the background reports none.
         if !actions.pauseDevelop { notices.clear(key: Self.refusalKey(.thermal)) }
@@ -1059,6 +1058,12 @@ final class CameraViewModel: ObservableObject {
     private static let minFocusMove = 0.004
     /** Most the live develop's exposure moves per update (~3 a second), EV. */
     private static let maxEvStep: Float = 0.3
+    /**
+     * After a start the exposure follows each metering at once: the first frames are dark (AE not there yet), and easing
+     * down from their lift left the picture too bright for a second or two.
+     */
+    private static let exposureSettleSeconds: TimeInterval = 2
+    private var liveSince: TimeInterval = 0
     /** Time constants (seconds) of the live as-shot white's ease: the phone's AWB swings faster than a picture should. */
     private static let photoWhiteTau: Float = 1.5
     private static let videoWhiteTau: Float = 3
@@ -1461,8 +1466,11 @@ final class CameraViewModel: ObservableObject {
                     if self.lockedExposureEv == nil { self.lockedExposureEv = held }
                     eased.exposure = held - captureEv
                 } else {
+                    let now = ProcessInfo.processInfo.systemUptime
+                    if self.live == nil { self.liveSince = now }
+                    let settling = now - self.liveSince < Self.exposureSettleSeconds
                     eased.exposure = Self.easedExposure(
-                        last: self.live?.auto.exposure, lastCaptureEv: self.live?.captureEv ?? 0,
+                        last: settling ? nil : self.live?.auto.exposure, lastCaptureEv: self.live?.captureEv ?? 0,
                         exposure: eased.exposure, captureEv: captureEv,
                         step: Self.maxEvStep)
                 }
