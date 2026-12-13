@@ -99,8 +99,6 @@ final class CameraController: NSObject, @unchecked Sendable {
      * The queue's own.
      */
     private var jpegExposureEv: Float = 0
-    /** Hardware AE target bias for video mode (same mechanism as JPEG lenses: exposes the sensor instead of pushing digitally). */
-    private var videoExposureEv: Float = 0
     /** Guarded by stateLock; written on the queue. */
     private var videoTierValue = VideoTier.sdr
     private var activeVideoFpsValue = VideoFrameRate.fps30.rawValue
@@ -143,14 +141,6 @@ final class CameraController: NSObject, @unchecked Sendable {
         }
     }
 
-    /** Sets the Exposure for video mode via hardware AE target bias (exposes the sensor cleanly, protecting highlights). */
-    func setVideoExposure(_ ev: Float) {
-        queue.async {
-            self.videoExposureEv = ev
-            self.applyVideoBias()
-        }
-    }
-
     /** AE's target bias = the Exposure on a JPEG lens. Call on the queue. */
     private func applyJpegBias() {
         guard stateLock.withLock({ jpegOnly }), let device = input?.device else { return }
@@ -172,30 +162,6 @@ final class CameraController: NSObject, @unchecked Sendable {
             Self.log.notice("JPEG lens exposure bias \(target) EV")
         } catch {
             Self.log.error("exposure bias: \(error.localizedDescription)")
-        }
-    }
-
-    /** AE's target bias = the Exposure in video mode while unlocked. Call on the queue. */
-    private func applyVideoBias() {
-        guard videoFormat, !exposureLocked, let device = input?.device else { return }
-        let target = min(max(videoExposureEv, device.minExposureTargetBias), device.maxExposureTargetBias)
-        if abs(device.exposureTargetBias - target) < 0.01 {
-            stateLock.withLock { state.compensationEv = target }
-            return
-        }
-        do {
-            try device.lockForConfiguration()
-            device.setExposureTargetBias(target) { [weak self] _ in
-                guard let self else { return }
-                self.queue.async {
-                    guard self.videoFormat, !self.exposureLocked else { return }
-                    self.stateLock.withLock { self.state.compensationEv = target }
-                }
-            }
-            device.unlockForConfiguration()
-            Self.log.notice("video exposure bias \(target) EV")
-        } catch {
-            Self.log.error("video exposure bias: \(error.localizedDescription)")
         }
     }
 
@@ -981,7 +947,6 @@ final class CameraController: NSObject, @unchecked Sendable {
             }
             clearExposureBias(device)
             applyExposureLock(device)
-            applyVideoBias()
 
             applyLensSmudgeDetection(device)
             rawType = nil
@@ -1531,7 +1496,6 @@ final class CameraController: NSObject, @unchecked Sendable {
             self.manualWhite = whiteBalance ? white : nil
             if let device = self.input?.device {
                 self.applyExposureLock(device)
-                if !exposure && self.videoFormat { self.applyVideoBias() }
             }
         }
     }

@@ -816,7 +816,6 @@ final class CameraViewModel: ObservableObject {
                 flashAvailable = lens.hasFlash
                 if !hasOpenedCamera { prewarmLook() }
                 controller.setJpegExposure(settings.exposureEv)
-                controller.setVideoExposure(settings.exposureEv)
                 recording = try await controller.start(lens, format: settings.rawFormat, video: videoMode,
                                                        videoFps: settings.videoFrameRate.rawValue,
                                                        videoTier: settings.effectiveVideoTier,
@@ -2607,12 +2606,9 @@ final class CameraViewModel: ObservableObject {
     private func change(_ edit: (inout CameraSettings) -> Void) {
         var s = settings
         edit(&s)
-        // A lens without RAW and video mode both take Exposure as hardware AE target bias. It never locks AE: only a
-        // press and hold or the lock button does.
-        if s.exposureEv != settings.exposureEv {
-            controller.setJpegExposure(s.exposureEv)
-            controller.setVideoExposure(s.exposureEv)
-        }
+        // A lens without RAW takes Exposure as hardware AE target bias; video takes it in the develop, which also works
+        // where AE is at its limit (a dark scene). It never locks AE: only a press and hold or the lock button does.
+        if s.exposureEv != settings.exposureEv { controller.setJpegExposure(s.exposureEv) }
         let flashChanged = s.flash != settings.flash
         // The motion queue reads the level's switch off its own copy (MotionFeed).
         if s.showLevel != settings.showLevel { motionFeed.setShowLevel(s.showLevel) }
