@@ -214,7 +214,13 @@ Gradle modules: `:engine` (Android library, namespace `app.rawboy.engine`; Kotli
   restores AE or the lock's exposure when the last is done; `FrameState.compensationEv` = the manual EV meanwhile, so the
   live develop takes it out), flash shots keep the flash AE (develop only), a locked AE shot develops at
   `lockedExposureEv − compensationEv`; any old target bias is cleared. ProRAW's fusion under a custom exposure is unchecked
-  on the phone. Before that (history):
+  on the phone.
+  **Manual ISO/shutter/WB** (Android, 2026-12-13, port of iOS `ManualPanel`): `capture/ManualExposure.kt` (takeover keeps
+  the picture: the develop holds `developEv`, passed as `lockedExposureEv` to the live develop and the shot),
+  `CameraController.setManualExposure` (AE off on the repeating request in `setCommon`, a time over 1/15 s streamed shorter
+  with more ISO, the rest × `manualPreviewShortfall` in the viewfinder gain; stills/bursts via `captureDng(manual)`),
+  `ManualWhite` = the develop's temperature/tint (AWB keeps running; `ShotDevelop.withWhite`), `ui/ManualPanel.kt` (panel,
+  `InfoReadoutBar`, `LockChip`). AE LOCK no longer sets `CONTROL_AWB_LOCK`. Before that (history):
   Brightness (2026-10-31) also goes into the capture as AE compensation (`CameraController.setExposureBias`: Camera2
   `CONTROL_AE_EXPOSURE_COMPENSATION` in `setCommon`, rounded to the step and range; iOS `setExposureTargetBias`), and
   `AutoTone.exposure(captureEv)` meters as if uncompensated, then subtracts it, so the picture equals the old

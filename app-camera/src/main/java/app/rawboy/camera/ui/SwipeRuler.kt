@@ -31,15 +31,25 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.rawboy.camera.capture.InfoReadout
+import app.rawboy.camera.capture.ManualExposure
 import kotlin.math.abs
 
-/** Where the viewfinder's vertical swipe stands: Exposure in thirds, and the ticks' position while a finger holds them. */
+/**
+ * Where the viewfinder's vertical swipe stands: Exposure in thirds (or, with [shutter], a stop of
+ * `ManualExposure.SHUTTER_STOPS_NS`), and the ticks' position while a finger holds them.
+ */
 data class SwipeValue(
     val index: Int,
     val range: IntRange,
     /** Between two steps too while the finger holds the ticks; null = at [index]. */
     val position: Float? = null,
+    /** The shutter, set by hand, instead of Exposure. */
+    val shutter: Boolean = false,
 )
+
+private fun SwipeValue.label(i: Int): String =
+    if (shutter) InfoReadout.shutterText(ManualExposure.SHUTTER_STOPS_NS[i]) else formatExposure(i / 3f)
 
 /**
  * The swipe's ruler at the viewfinder's right edge (port of iOS `SwipeRuler`): a yellow mark and its value stay at the
@@ -90,7 +100,7 @@ fun SwipeRuler(value: SwipeValue, modifier: Modifier = Modifier) {
                     Size(length, thick))
                 // The number beside the bubble is the bubble's.
                 if (major && abs(y - middle) > 18.dp.toPx()) {
-                    val text = measurer.measure(formatExposure(i / 3f), labelStyle)
+                    val text = measurer.measure(value.label(i), labelStyle)
                     drawText(text, topLeft = Offset(size.width - long - 4.dp.toPx() - text.size.width,
                         y - text.size.height / 2f))
                 }
@@ -98,7 +108,7 @@ fun SwipeRuler(value: SwipeValue, modifier: Modifier = Modifier) {
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(
-                formatExposure(value.index / 3f) + " EV",
+                if (value.shutter) value.label(value.index) else value.label(value.index) + " EV",
                 style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
                 fontWeight = FontWeight.SemiBold,
                 color = Color.Black,

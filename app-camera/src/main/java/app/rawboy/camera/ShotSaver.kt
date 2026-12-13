@@ -145,6 +145,8 @@ internal data class Shot(
     val pureRawThumbnail: Bitmap? = null,
     /** Auto-develop exposure (EV) held while AE/WB lock is active; null when unlocked (normal auto metering). */
     val lockedExposureEv: Float? = null,
+    /** White balance held by hand or locked at the shutter (the develop's white in place of the as-shot one); null = auto. */
+    val manualWhite: app.rawboy.camera.capture.ManualWhite? = null,
     /** Per-lens digital zoom factor at the shutter (>= 1): crops the developed JPEG/preview while keeping DNG full-sensor. */
     val digitalZoom: Float = 1f,
 )
@@ -660,7 +662,10 @@ internal object ShotSaver {
             // A lens without RAW: the phone's JPEG, already exposed and cleaned by the phone (ShotDevelop.lookedDisplaySource).
             val displaySource = img.displayReferred
             val autoBase = if (displaySource) a.autoBase
-            else ShotDevelop.autoBase(a.autoBase, a.stats, sceneLight, shot.flashGuide != null, shot.lockedExposureEv)
+            else ShotDevelop.withWhite(
+                ShotDevelop.autoBase(a.autoBase, a.stats, sceneLight, shot.flashGuide != null, shot.lockedExposureEv),
+                shot.manualWhite,
+            )
             val looked = if (displaySource) ShotDevelop.lookedDisplaySource(s, autoBase, a.stats.hasFace, shot.platform, shot.compensationEv)
             else ShotDevelop.looked(s, autoBase, a.stats.hasFace, shot.platform)
             // High ISO: more denoise than the auto develop's table, up to the coarse stage (denoise > 65).

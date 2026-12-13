@@ -1801,6 +1801,11 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
          */
         exposureEv: Float = 0f,
         /**
+         * ISO and shutter set by hand ([ManualExposure]): a fresh single still or burst without flash is exposed at them,
+         * in place of Exposure's program. The view model leaves out the ring buffer, Street mode and long exposures then.
+         */
+        manual: Program? = null,
+        /**
          * Experimental: include 2 underexposed (-2 EV) frames in burst merges (and right after a ZSL ring drain)
          * to recover clipped highlights into a 16-bit linear DNG with extended BaselineExposure.
          */
@@ -1848,7 +1853,7 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
                     if (preferRing && rawRingWanted) {
                         zslBurstDng(s, inf, burstFrames, exifOrientation, location, note, out, shutterEv, highlightBracket, onSubmitted)?.let { return@withLock it }
                     }
-                    val program = programFor(inf, _frames.value, exposureEv)
+                    val program = manual ?: programFor(inf, _frames.value, exposureEv)
                     return@withLock burstDng(s, inf, burstFrames, exifOrientation, location, note, out, shutterEv, program, highlightBracket, onSubmitted)
                 }
                 // Ambient exposure before any light comes on: the flash still never needs more.
@@ -1886,7 +1891,7 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
                             )
                         } else null
                     } else null
-                    val program = if (mode == FlashMode.OFF && !streetMode) programFor(inf, ambient, exposureEv) else null
+                    val program = if (mode == FlashMode.OFF && !streetMode) manual ?: programFor(inf, ambient, exposureEv) else null
                     val manualExposure = flashExp?.first ?: streetManual ?: program?.exposure?.let { it.exposureNs to it.iso }
                     if (cameraAe) flashMetering(s, inf)
                     val why = when {
@@ -3290,16 +3295,60 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
         if (ev == 0f || ambient == null || ambient.exposureNs <= 0L || ambient.iso <= 0f) return null
         val isoR = inf.isoRange ?: return null
         val expR = inf.exposureRangeNs ?: return null
-        val atZero = 2.0.pow(-appliedCompensationEv(ambient, ofFrame = true).toDouble())
-        val (t0, iso0) = when (platform.still.compensation) {
-            CompensationModel.BOOST_STAYS_DIGITAL -> (ambient.exposureNs * stillGain(ambient) * atZero).toLong() to ambient.iso
-            CompensationModel.AE_GAIN_IN_RAW -> (ambient.exposureNs * atZero).toLong() to ambient.iso * ambient.postRawBoost
-        }
+        val (t0, iso0) = metered(ambient)
         val e = ExposureProgram.compute(ev, t0, iso0, isoR.lower, isoR.upper, expR.lower, expR.upper, platform.still.maxStillExposureNs)
         if (log) Log.d(TAG, "exposure program: $ev EV over ${ambient.exposureNs / 1000} µs ISO ${ambient.iso.toInt()} boost ${ambient.postRawBoost} " +
             "(metered ${t0 / 1000} µs ISO ${iso0.toInt()}) -> ${e.exposureNs / 1000} µs ISO ${e.iso}")
         return Program(e, t0 / 1e9 * iso0)
     }
+
+    /**
+     * What AE would give a still's raw at 0 EV from [ambient]: on phones whose boost stays digital the preview's time x
+     * ISO with the boost moved into time as the still request does ([stillGain]); where the boost reaches the raw
+     * ([CompensationModel.AE_GAIN_IN_RAW]) the boost counts as ISO. Any AE compensation of the frame is taken out.
+     */
+    private fun metered(ambient: FrameState): Pair<Long, Float> {
+        val atZero = 2.0.pow(-appliedCompensationEv(ambient, ofFrame = true).toDouble())
+        return when (platform.still.compensation) {
+            CompensationModel.BOOST_STAYS_DIGITAL -> (ambient.exposureNs * stillGain(ambient) * atZero).toLong() to ambient.iso
+            CompensationModel.AE_GAIN_IN_RAW -> (ambient.exposureNs * atZero).toLong() to ambient.iso * ambient.postRawBoost
+        }
+    }
+
+    /**
+     * AE's metered exposure (s x ISO) a still would get now from [frame] at 0 EV ([metered]): what ISO and shutter by
+     * hand count their EV from ([ManualExposure.meteredGain]). null before a frame with an exposure, or while the frames
+     * are by hand themselves (they say nothing about the scene then).
+     */
+    fun meteredGain(frame: FrameState? = _frames.value): Double? {
+        if (manualExposure != null) return null
+        val f = frame?.takeIf { it.exposureNs > 0L && it.iso > 0f } ?: return null
+        val (t0, iso0) = metered(f)
+        return (t0 / 1e9 * iso0).takeIf { it > 0.0 }
+    }
+
+    /**
+     * ISO and shutter by hand for the viewfinder's frames (photo mode), or null for AE. The frames stream at
+     * [ManualExposure.preview] of it; the viewfinder makes up [manualPreviewShortfall] digitally.
+     */
+    fun setManualExposure(exposure: ExposureProgram.Exposure?) {
+        handler.post {
+            if (manualExposure == exposure) return@post
+            manualExposure = exposure
+            if (exposure == null) manualPreviewShortfall = 1f
+            clearRawRingOnHandler()
+            runCatching { repeatPreview() }
+        }
+    }
+
+    /** ISO and shutter by hand ([setManualExposure]); camera thread writes, any thread reads. */
+    @Volatile
+    private var manualExposure: ExposureProgram.Exposure? = null
+
+    /** How much brighter the manual still's raw is than the viewfinder's frames (>= 1, 1 without manual exposure). */
+    @Volatile
+    var manualPreviewShortfall: Float = 1f
+        private set
 
     /**
      * Exposure's manual exposure for a lens without RAW at [ev] over [ambient], or null at 0 EV or before anything was
@@ -3509,7 +3558,16 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
             else CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF,
         )
         set(CaptureRequest.CONTROL_AE_LOCK, exposureLocked)
-        set(CaptureRequest.CONTROL_AWB_LOCK, exposureLocked)
+        // AE LOCK holds the exposure only: a held white balance is the develop's (ManualWhite), so AWB keeps running.
+        set(CaptureRequest.CONTROL_AWB_LOCK, false)
+        // ISO and shutter by hand (photo mode, no flash): the viewfinder's frames at them, a long time shortened.
+        val manual = manualExposure
+        if (manual != null && !videoSession && aeMode == CameraMetadata.CONTROL_AE_MODE_ON) {
+            val isoR = inf.isoRange
+            val preview = ManualExposure.preview(manual, isoR?.lower ?: manual.iso, isoR?.upper ?: manual.iso, MAX_MANUAL_PREVIEW_NS)
+            manualPreviewShortfall = ManualExposure.previewShortfall(manual, preview)
+            setManual(preview.exposureNs, preview.iso)
+        }
         // The Pixel's preview template already has OIS on, so video mode with OFF must say OFF explicitly.
         // Photos (null) leave the template's default alone.
         stabilizeVideo?.let { mode ->
@@ -3759,6 +3817,9 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
         /** Underexposed frames in a highlight-bracketed burst (and after a ZSL ring drain), at [HIGHLIGHT_BRACKET_EV]. */
         private const val HIGHLIGHT_BRACKET_FRAMES = 2
         private const val HIGHLIGHT_BRACKET_EV = -2.0f
+
+        /** Longest viewfinder frame under a manual shutter (1/15 s): the picture keeps moving, the ISO makes up the light. */
+        private const val MAX_MANUAL_PREVIEW_NS = 66_666_667L
 
         /** Share of the merge progress line the arriving frames fill; the final pass and the DNG write take the rest. */
         private const val BURST_PROGRESS_FRAMES = 0.9f

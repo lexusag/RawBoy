@@ -37,6 +37,10 @@ import app.rawboy.auto.looks.Look
 import app.rawboy.auto.looks.Looks
 import app.rawboy.camera.depth.DualPixelCalibrations
 import app.rawboy.camera.capture.CameraController
+import app.rawboy.camera.capture.ExposureProgram
+import app.rawboy.camera.capture.InfoReadout
+import app.rawboy.camera.capture.ManualExposure
+import app.rawboy.camera.capture.ManualWhite
 import app.rawboy.camera.capture.FastLensCache
 import app.rawboy.camera.capture.FastLensEntry
 import app.rawboy.camera.capture.RecordingVitals
@@ -571,7 +575,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         controller.setVideoFps(activeVideoFps())
         applyStabilization()
         syncRawRing()
-        republish()
+        syncManual()
         syncVideoSession()
     }
 
@@ -727,7 +731,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private var lockedVideoBiasEv: Float = 0f
 
     fun setExposureLock(locked: Boolean) {
-        if (locked && (isStreetActive || _settings.value.easy)) return
+        if (locked && (isStreetActive || _settings.value.easy || activeManual() != null)) return
+        // Locked or released by hand: no lock waits for a new lens any more.
+        if (!relocking) relockFrames = null
         _exposureLocked.value = locked
         lockedExposureEv = if (locked) live?.auto?.exposure else null
         lockedVideoBiasEv = if (locked && _videoMode.value) {
@@ -735,6 +741,206 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         } else 0f
         controller.setExposureLock(locked)
         if (_videoMode.value) republish()
+    }
+
+    // ---- Manual ISO, shutter and white balance (the manual panel; port of iOS ManualPanel) ----
+
+    private val _manualExposure = MutableStateFlow<ManualExposure?>(null)
+
+    /**
+     * ISO and shutter set by hand, or null for auto. Kept across lens, selfie and photo/video switches (clamped to each
+     * lens's range, [carryManualTo]); applied only where [manualAllowed].
+     */
+    val manualExposure = _manualExposure.asStateFlow()
+
+    private val _manualWhite = MutableStateFlow<ManualWhite?>(null)
+
+    /** White balance set by hand or locked (the develop's white), kept across every switch; null = the camera's own. */
+    val manualWhite = _manualWhite.asStateFlow()
+
+    private val _canSetExposure = MutableStateFlow(false)
+
+    /** ISO and shutter can be set now ([manualAllowed]); otherwise the panel only shows them. */
+    val canSetExposure = _canSetExposure.asStateFlow()
+
+    /** What the readout and the manual panel show: the next photo's (or frame's) shutter and ISO, the white's kelvin. */
+    data class Readout(
+        val exposureNs: Long? = null,
+        val iso: Int? = null,
+        val kelvin: Float? = null,
+        val isoRange: IntRange? = null,
+        val exposureRangeNs: LongRange? = null,
+    )
+
+    private val _readout = MutableStateFlow(Readout())
+    val readout = _readout.asStateFlow()
+
+    /** Photo mode on a lens with RAW, no flash, not Street or Easy: where ISO and shutter by hand apply. */
+    private fun manualAllowed(): Boolean {
+        val inf = info ?: return false
+        val s = _settings.value
+        val flashOn = s.flash != FlashMode.OFF && (inf.hasFlash || _screenFlashCamera.value)
+        return !_videoMode.value && !isStreetActive && !s.easy && inf.raw && !flashOn
+    }
+
+    /** The held ISO and shutter where they apply now, else null (auto, or held for later). */
+    private fun activeManual(): ManualExposure? = _manualExposure.value?.takeIf { manualAllowed() }
+
+    /** Hands the held values to the camera and the develop after anything that changes whether they apply. */
+    private fun syncManual() {
+        _canSetExposure.value = manualAllowed()
+        controller.setManualExposure(activeManual()?.exposure)
+        republish()
+    }
+
+    /**
+     * Takes ISO and shutter over from AE without changing the picture: the readout's values, the live develop's
+     * exposure held ([ManualExposure.takeOver]); the Exposure setting ends (it is in the held values).
+     */
+    private fun takeOverExposure(): ManualExposure? {
+        _manualExposure.value?.let { return it }
+        if (!manualAllowed()) return null
+        val inf = info ?: return null
+        val isoR = inf.isoRange ?: return null
+        val expR = inf.exposureRangeNs ?: return null
+        val frame = controller.frames.value
+        val metered = controller.meteredGain(frame) ?: return null
+        val ev = current.exposureEv
+        val shown = controller.stillExposure(ev, frame) ?: return null
+        val autoEv = live?.auto?.exposure ?: return null
+        return ManualExposure.takeOver(shown, metered, autoEv, ev, isoR.lower..isoR.upper, expR.lower..expR.upper)
+    }
+
+    private fun applyManual(m: ManualExposure) {
+        if (_manualExposure.value == null) {
+            if (_exposureLocked.value) setExposureLock(false)
+            if (_settings.value.exposureEv != 0f) change { it.copy(exposureEv = 0f) }
+        }
+        if (_manualExposure.value == m) return
+        _manualExposure.value = m
+        syncManual()
+        publishReadoutNow()
+    }
+
+    /** The ISO scale or a usual value: the shutter holds where it is. */
+    fun setManualIso(iso: Int) {
+        val m = takeOverExposure() ?: return
+        applyManual(m.withIso(iso))
+    }
+
+    /** The shutter scale or a usual value: the ISO holds where it is. */
+    fun setManualShutter(exposureNs: Long) {
+        val m = takeOverExposure() ?: return
+        applyManual(m.withShutter(exposureNs))
+    }
+
+    /** ISO and shutter back to AE. */
+    fun releaseManualExposure() {
+        if (_manualExposure.value == null) return
+        _manualExposure.value = null
+        syncManual()
+        publishReadoutNow()
+    }
+
+    /** The WB scale: [kelvin] with the tint the white had (the auto one when the hand takes over). */
+    fun setWhiteBalanceKelvin(kelvin: Float) {
+        val tint = _manualWhite.value?.tint ?: live?.auto?.tint ?: return
+        val white = ManualWhite(kelvin, tint)
+        if (white == _manualWhite.value) return
+        _manualWhite.value = white
+        republish()
+        publishReadoutNow()
+    }
+
+    /** WB LOCK: holds the white the develop shows now ([on]), or goes back to the camera's own. */
+    fun setWhiteBalanceLock(on: Boolean) {
+        if (!on) {
+            if (_manualWhite.value == null) return
+            _manualWhite.value = null
+        } else {
+            if (_manualWhite.value != null) return
+            val auto = live?.auto ?: return
+            _manualWhite.value = ManualWhite(auto.temperature, auto.tint)
+        }
+        republish()
+        publishReadoutNow()
+    }
+
+    /** The readout's ✕: ISO, shutter, Exposure, AE LOCK and white balance all back to auto. */
+    fun allToAuto() {
+        releaseManualExposure()
+        if (_settings.value.exposureEv != 0f) setExposure(0f)
+        setExposureLock(false)
+        setWhiteBalanceLock(false)
+    }
+
+    /** The lock chip's ✕: the focus lock, and AE LOCK with it (AE/AF LOCK). */
+    fun releaseLocks() {
+        releaseFocus()
+        setExposureLock(false)
+    }
+
+    /**
+     * A new lens or side: the wanted ISO and shutter at the nearest it takes, with a note when it can't take them. The
+     * white needs nothing (it is the develop's).
+     */
+    private fun carryManualTo(inf: CameraController.Info) {
+        val m = _manualExposure.value
+        val isoR = inf.isoRange
+        val expR = inf.exposureRangeNs
+        if (m != null && isoR != null && expR != null) {
+            m.moved(isoR.lower..isoR.upper, expR.lower..expR.upper)?.let { moved ->
+                _manualExposure.value = moved
+                if (moved.isClamped && moved != m && inf.raw && !_videoMode.value) {
+                    _message.value = tr("This camera can't do that: ISO %s, %s instead", moved.iso, InfoReadout.shutterText(moved.exposureNs))
+                }
+            }
+        }
+        syncManual()
+    }
+
+    private fun publishReadoutNow() {
+        live?.let(::publishReadout)
+    }
+
+    /** The readout's values for the live develop [l] (photo mode: what the next photo gets). */
+    private fun publishReadout(l: Live) {
+        val inf = info
+        val frame = controller.frames.value
+        val manual = activeManual()
+        val exposure = when {
+            manual != null -> manual.exposure
+            frame == null || frame.exposureNs <= 0L || frame.iso <= 0f -> null
+            _videoMode.value -> ExposureProgram.Exposure(frame.exposureNs, frame.iso.toInt())
+            else -> controller.stillExposure(current.exposureEv, frame)
+        }
+        _readout.value = Readout(
+            exposureNs = exposure?.exposureNs,
+            iso = exposure?.iso,
+            kelvin = _manualWhite.value?.kelvin ?: l.auto.temperature,
+            isoRange = inf?.isoRange?.let { it.lower..it.upper },
+            exposureRangeNs = inf?.exposureRangeNs?.let { it.lower..it.upper },
+        )
+    }
+
+    /** Analysed frames on a new lens before a carried AE LOCK locks again, or null when none waits. */
+    private var relockFrames: Int? = null
+    private var relocking = false
+
+    /** AE LOCK carried over a lens or side switch: locks again once the new lens has metered a few frames. */
+    private fun relockIfSettled() {
+        val left = relockFrames ?: return
+        if (left > 1) {
+            relockFrames = left - 1
+            return
+        }
+        relockFrames = null
+        relocking = true
+        try {
+            setExposureLock(true)
+        } finally {
+            relocking = false
+        }
     }
 
     /** Stabilization mode and OIS-sample stream are video mode's; photos leave the lens at its template default. */
@@ -1805,6 +2011,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         _dualPixelAvailable.value = controller.dualPixelUsable(inf)
         _canSnapFocus.value = inf.canFocus
         _focusCalibrated.value = inf.focusCalibrated
+        carryManualTo(inf)
     }
 
     /**
@@ -2161,7 +2368,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         info = lens
         publishLensCapabilities(lens)
         if (!lens.raw) _message.value = tr(NON_RAW_LENS_NOTE, lens.label)
-        setExposureLock(false) // a new lens must converge AE/AWB fresh
+        // A new lens must converge AE fresh; a lock comes back once it has (relockIfSettled).
+        val relock = _exposureLocked.value || relockFrames != null
+        setExposureLock(false)
+        relockFrames = if (relock) RELOCK_AFTER_FRAMES else null
         stopTracking(clearPoint = true) // the restart ends any focus lock
         _dragPoint.value = null
         // The live develop belongs to the old lens: start the new one fresh, but keep the last graded ShaderParams on
@@ -2197,8 +2407,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             } else null
             // Raw viewfinder: the frames are the sensor's own data, so only what the still (or Long exposure) gains over the
             // preview frame's exposure remains; no learned calibration, no boost.
-            val target = if (f.raw) longGain ?: stillGain
-            else ViewfinderGain.target(platform.preview.level, settings.previewScale(info?.hiRes == true), boost, stillGain, longGain, neutralFloor(state))
+            // ISO and shutter by hand: a long time streams shortened, and what the ISO can't make up is digital here.
+            val manualGain = if (activeManual() != null) controller.manualPreviewShortfall else 1f
+            val target = manualGain * (
+                if (f.raw) longGain ?: stillGain
+                else ViewfinderGain.target(platform.preview.level, settings.previewScale(info?.hiRes == true), boost, stillGain, longGain, neutralFloor(state))
+            )
             // The gain eases to its target (a fade) instead of jumping: a long exposure starts and ends with the viewfinder
             // changing exposure under the preview, and a step there reads as a flash. (Live.scale keeps the key honest.)
             // Under STILL_WHITE_BALANCED a lens starts at the bare calibration, about twice its first target (the neutral
@@ -2245,7 +2459,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             // stop within the frame or two between them.
             val shot = controller.frameAt(frameNs)
             val frame = shot ?: state
-            val captureEv = controller.appliedCompensationEv(frame, ofFrame = true)
+            // By hand the frames carry the set light over the metered one: that, not AE's compensation, is taken out.
+            val manual = activeManual()
+            val captureEv = manual?.capturedEv ?: controller.appliedCompensationEv(frame, ofFrame = true)
             val sceneLight = SceneLight(
                 exposureSeconds = (frame?.exposureNs ?: 0L) / 1e9f,
                 postRawBoost = frame?.postRawBoost ?: 1f,
@@ -2261,7 +2477,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             // (see LiveExposure): it would overshoot by over a stop and sink back.
             // Video eases much slower: a 0.3 EV step every 300 ms would pump visibly in a recording.
             // While AE/WB lock is active, hold the locked exposure without re-metering or easing.
-            val lockedEv = if (_exposureLocked.value) {
+            // ISO and shutter by hand hold the develop's exposure as AE LOCK does: the frames' own light shows the change.
+            val lockedEv = manual?.developEv ?: if (_exposureLocked.value) {
                 lockedExposureEv ?: auto.exposure.also { lockedExposureEv = it }
             } else {
                 null
@@ -2277,7 +2494,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             live = Live(base, stats, defaults, eased, f.scale, neutralFloor(state), easedLift, captureEv)
             if (activeCaptures == 0 && SystemClock.uptimeMillis() - captureEndedAt > SCENE_KEY_SETTLE_MS && f.scale > 0f) sceneKeyHeld = stats.key / f.scale
             publish()
-            withContext(Dispatchers.Main) { meterRawIfUncalibrated() }
+            withContext(Dispatchers.Main) {
+                meterRawIfUncalibrated()
+                relockIfSettled()
+            }
         }
     }
 
@@ -2335,7 +2555,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         rawMetered += key
         meterJob = viewModelScope.launch {
             delay(RAW_METER_DELAY_MS)
-            if (info !== lens || activeCaptures > 0 || meterArea() != METER_CENTRE || _exposureLocked.value) {
+            if (info !== lens || activeCaptures > 0 || meterArea() != METER_CENTRE || _exposureLocked.value || activeManual() != null) {
                 rawMetered -= key
                 return@launch
             }
@@ -2412,7 +2632,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val f = _frame.value ?: return
         val s = current
         val inVideo = _videoMode.value
-        val base = if (inVideo) {
+        val based = if (inVideo) {
             val tier = if (f.hlg10) VideoTier.HLG10 else VideoTier.SDR
             val appliedBias = if (_exposureLocked.value) lockedVideoBiasEv
             else controller.compensationEv() - flatVideoRaiseEv(s)
@@ -2423,6 +2643,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 appliedHardwareBiasEv = appliedBias,
             )
         } else l.auto
+        // White balance held by hand or locked: the develop's white, in place of the as-shot one (frames and shot alike).
+        val white = _manualWhite.value
+        val base = if (white != null) based.copy(temperature = white.kelvin, tint = white.tint) else based
+        publishReadout(l)
         val developed = if (_compare.value) base else s.develop(base, l.stats.hasFace, platform.noise).let { d ->
             if (l.shadowLift > 0f && !inVideo) d.copy(shadows = maxOf(d.shadows, l.shadowLift)) else d
         }
@@ -2528,7 +2752,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
     fun setFilter(f: BwFilter) = change { it.copy(filter = f) }
     fun setStrength(v: Float) = change { it.copy(strength = v) }
-    fun setExposure(ev: Float) = change { it.copy(exposureEv = CameraSettings.snapExposure(ev)) }
+    /** Exposure: off (held at 0) while ISO and shutter are set by hand, whose values hold it themselves. */
+    fun setExposure(ev: Float) {
+        if (activeManual() != null && ev != 0f) return
+        change { it.copy(exposureEv = CameraSettings.snapExposure(ev)) }
+    }
     fun setWarmth(v: Float) = change { it.copy(warmth = v) }
     fun setJpegQuality(q: Int) = change { it.copy(jpegQuality = q.coerceIn(CameraSettings.MIN_QUALITY, 100)) }
     fun setSaveHeic(on: Boolean) = change { it.copy(saveHeic = on) }
@@ -2575,7 +2803,6 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         change { it.copy(showHistogram = on) }
     }
     fun setShowZoomControl(on: Boolean) = change { it.copy(showZoomControl = on) }
-    fun setShowExposureInfo(on: Boolean) = change { it.copy(showExposureInfo = on) }
     fun setLanguage(language: AppLanguage) = change { it.copy(language = language) }
     fun setShowGrid(on: Boolean) = change { it.copy(showGrid = on) }
     fun setShowLevel(on: Boolean) {
@@ -2865,6 +3092,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         Strings.choose(s.language)
         controller.setExposureBias(exposureBias(s.effectiveFor(isStreetActive)))
         syncRawRing()
+        _canSetExposure.value = manualAllowed()
+        controller.setManualExposure(activeManual()?.exposure)
         // A slider drag changes settings every frame: save once it rests.
         saveJob?.cancel()
         saveJob = viewModelScope.launch {
@@ -2967,11 +3196,13 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         // The selfie camera: the screen's frame is the light, the shot itself is an ordinary one exposed by AE.
         val screenFlash = settings.flash != FlashMode.OFF && _screenFlashCamera.value
         // Flash and maximum-resolution shots are single frames (CameraController.captureDng).
-        val longExposure = settings.longExposureSpec(sceneKey(), platform.preview.level, neutralFloor(controller.frames.value)).takeIf { !hiRes && !screenFlash && flash == FlashMode.OFF && !jpegLens }
+        // ISO and shutter by hand: a fresh still at them (no long exposure, no ring buffer frames, no calibration).
+        val manual = activeManual()
+        val longExposure = settings.longExposureSpec(sceneKey(), platform.preview.level, neutralFloor(controller.frames.value)).takeIf { !hiRes && !screenFlash && flash == FlashMode.OFF && !jpegLens && manual == null }
         val burstFrames = if (hiRes || screenFlash || longExposure != null || jpegLens) 1 else settings.burstFrames(lowLight.value)
         // A long exposure holds the shutter like a merging burst does (the stack and its DNG write).
         val burst = (burstFrames > 1 || longExposure != null) && flash == FlashMode.OFF
-        val preferRing = !jpegLens && if (street) {
+        val preferRing = !jpegLens && manual == null && if (street) {
             streetZslOn(_settings.value) && flash == FlashMode.OFF && !screenFlash && !hiRes && longExposure == null
         } else {
             zslBurstOn(settings, lowLight.value) && burstFrames > 1 && flash == FlashMode.OFF && !screenFlash && !hiRes && longExposure == null
@@ -2997,7 +3228,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         // A shot at Exposure != 0 is exposed by hand away from the metered exposure the viewfinder shows: no calibration.
         // A JPEG lens's photo is the phone's render taken back to light, not a raw: it doesn't calibrate either.
         val viewfinderKey = if (!jpegLens && flash == FlashMode.OFF && !screenFlash && longExposure == null && !preferRing && _frame.value?.raw != true &&
-            settings.exposureEv == 0f) live?.let { calibrationKey(it, settings.previewScale(hiRes)) } else null
+            settings.exposureEv == 0f && manual == null) live?.let { calibrationKey(it, settings.previewScale(hiRes)) } else null
         val mayHaveFace = info?.hasFaceDetection != true || controller.frames.value?.faces?.isNotEmpty() != false
         controller.frames.value?.let { f ->
             Log.d(TAG, "shutter ${settings.lensKey(hiRes)}: preview ISO ${f.iso.toInt()}, ${f.exposureNs / 1000} µs, boost ${f.postRawBoost}, " +
@@ -3035,11 +3266,13 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     delay(SCREEN_FLASH_SETTLE_MS)
                 }
                 val pureRawThumb = if (settings.pureRaw && !jpegLens) live?.let { viewfinderThumbnail(it.base.base, it.auto.exposure) } else null
-                val lockedEv = if (_exposureLocked.value && flash == FlashMode.OFF && !screenFlash && longExposure == null) lockedExposureEv else null
+                val lockedEv = manual?.developEv
+                    ?: if (_exposureLocked.value && flash == FlashMode.OFF && !screenFlash && longExposure == null) lockedExposureEv else null
                 val shot = capture(
                     shotId, settings, hiRes, viewfinderKey, flash, burstFrames, preferRing, screenFlash,
                     mergeNote, longExposure, streetMode = street, streetShutter = streetShutter, shutterStartMs = shutterStartMs,
-                ).copy(mayHaveFace = mayHaveFace, pureRawThumbnail = pureRawThumb, lockedExposureEv = lockedEv)
+                    manual = manual?.let { CameraController.Program(it.exposure, it.meteredGain) },
+                ).copy(mayHaveFace = mayHaveFace, pureRawThumbnail = pureRawThumb, lockedExposureEv = lockedEv, manualWhite = _manualWhite.value)
                 ShotSaver.enqueue(app, shot)
             } catch (e: Throwable) {
                 Log.w(TAG, "capture", e)
@@ -3098,6 +3331,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         streetMode: Boolean = false,
         streetShutter: StreetShutter = StreetShutter.AUTO,
         shutterStartMs: Long = 0L,
+        manual: CameraController.Program? = null,
     ): Shot {
         val resolver = app.contentResolver
         val baseName = "IMG_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.ROOT).format(Date())
@@ -3149,7 +3383,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                             controller.captureDng(
                                 orientation, it, flash, settings.flashGuide(hiRes), burstFrames, preferRing, fix,
                                 longExposure, mergeNote, streetMode = streetMode, streetShutter = streetShutter,
-                                exposureEv = settings.exposureEv, highlightBracket = settings.burstHighlightBracket,
+                                exposureEv = settings.exposureEv, manual = manual, highlightBracket = settings.burstHighlightBracket,
                                 useMaxRes = hiRes && info?.hiRes != true,
                                 onExposed = { exposed.complete(Unit); _longExposing.value = false },
                             ) { onShutter(screenFlash, exposed, shutterStartMs) }
@@ -3175,7 +3409,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                             controller.captureDng(
                                 orientation, it, flash, settings.flashGuide(hiRes), burstFrames, preferRing, fix,
                                 longExposure, mergeNote, streetMode = streetMode, streetShutter = streetShutter,
-                                exposureEv = settings.exposureEv, highlightBracket = settings.burstHighlightBracket,
+                                exposureEv = settings.exposureEv, manual = manual, highlightBracket = settings.burstHighlightBracket,
                                 useMaxRes = hiRes && info?.hiRes != true,
                                 onExposed = { exposed.complete(Unit); _longExposing.value = false },
                             ) { onShutter(screenFlash, exposed, shutterStartMs) }
@@ -3329,6 +3563,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         private const val SCREEN_FLASH_MAX_WAIT_MS = 2000L
         /** After a lens's first analysed viewfinder frame, how long AE gets to settle before its raw is metered. */
         private const val RAW_METER_DELAY_MS = 300L
+
+        /** Analysed frames (~300 ms each) a new lens meters before a carried AE LOCK locks again. */
+        private const val RELOCK_AFTER_FRAMES = 4
         /** Smallest move of a tracked subject (share of the frame) that moves the focus point. */
         private const val MIN_FOCUS_MOVE = 0.004f
         /** At most this often a tracked subject's move goes to the camera as a new AF region. */
