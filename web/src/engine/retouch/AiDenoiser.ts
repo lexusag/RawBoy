@@ -305,9 +305,10 @@ export async function denoiseHere(
           const g = outData[tilePx + ti];
           const b = outData[2 * tilePx + ti];
           if (spec.domain === 'linear-rec2020') {
-            acc[di * 3] += Math.max(0, r) * w;
-            acc[di * 3 + 1] += Math.max(0, g) * w;
-            acc[di * 3 + 2] += Math.max(0, b) * w;
+            // RawNIND UtNet2 outputs at an arbitrary signed learned scale; keep raw signed values until global gain match.
+            acc[di * 3] += r * w;
+            acc[di * 3 + 1] += g * w;
+            acc[di * 3 + 2] += b * w;
           } else {
             acc[di * 3] += (srgbToLinear(r) / gain) * w;
             acc[di * 3 + 1] += (srgbToLinear(g) / gain) * w;
@@ -333,7 +334,7 @@ export async function denoiseHere(
   }
 
   // Model-specific post-processing:
-  // - RawNIND UtNet2 outputs at an arbitrary learned scalar gain -> match global mean to input.
+  // - RawNIND UtNet2 outputs at an arbitrary signed learned scalar gain (can be ~-5e8) -> match global mean to input.
   // - sRGB-gamma models clip above 1/gain -> smoothly preserve original linear highlights near/above clip.
   const outHalf = new Uint16Array(nPx * 3);
   if (spec.domain === 'linear-rec2020') {
@@ -343,8 +344,8 @@ export async function denoiseHere(
       inSum += srcLin[i];
       outSum += acc[i];
     }
-    const scale = outSum > 1e-6 ? Math.min(4, Math.max(0.25, inSum / outSum)) : 1;
-    for (let i = 0; i < nPx * 3; i++) outHalf[i] = floatToHalf(acc[i] * scale);
+    const scale = Math.abs(outSum) > 1e-12 ? inSum / outSum : 1;
+    for (let i = 0; i < nPx * 3; i++) outHalf[i] = floatToHalf(Math.max(0, acc[i] * scale));
   } else {
     for (let i = 0; i < nPx; i++) {
       const r0 = srcLin[i * 3];
