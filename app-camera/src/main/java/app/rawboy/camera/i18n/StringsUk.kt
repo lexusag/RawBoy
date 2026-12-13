@@ -290,8 +290,6 @@ internal val UKRAINIAN: Map<String, String> = mapOf(
         "Не засинати на зарядці",
     "The camera doesn't sleep while charging" to
         "Поки заряджається, камера не засинає",
-    "The phone is warm: saving power" to
-        "Телефон теплий: заощаджую заряд",
     "Compress while charging" to
         "Стискати під час заряджання",
     "Saves battery: DNGs stay full size until the phone charges" to
@@ -673,8 +671,6 @@ internal val UKRAINIAN: Map<String, String> = mapOf(
         "Телефон нагрівся",
     "Phone is too hot: recording stopped" to
         "Телефон перегрівся: запис зупинено",
-    "Phone is hot: simpler viewfinder" to
-        "Телефон нагрівся: простіший видошукач",
     "Phone is very hot: photos wait to be developed" to
         "Телефон дуже гарячий: фото чекають на проявлення",
     "Phone is too hot: the camera may stop" to
@@ -977,4 +973,111 @@ internal val UKRAINIAN: Map<String, String> = mapOf(
         "Місце",
     "Play" to
         "Відтворити",
+    // Settings pages and Help by topic (design pages 14 and 16).
+    "Saving" to
+        "Збереження",
+    "General" to
+        "Загальні",
+    "Help" to
+        "Довідка",
+    "About" to
+        "Про застосунок",
+    "On screen" to
+        "На екрані",
+    "Controls" to
+        "Керування",
+    "Look strength, grain, light leaks, frames, merging" to
+        "Сила стилю, зерно, засвічення, рамки, об’єднання",
+    "Quality, frame rate, stabilization" to
+        "Якість, частота кадрів, стабілізація",
+    "Grid, level, histogram, zoom" to
+        "Сітка, рівень, гістограма, масштаб",
+    "JPEG, HEIC, RAW, geotag" to
+        "JPEG, HEIC, RAW, геотег",
+    "Language, shutter sound, Easy and Street modes, opening the camera" to
+        "Мова, звук затвора, простий і вуличний режими, відкриття камери",
+    "Timer, long exposure, 4K, depth, motion data" to
+        "Таймер, довга витримка, 4K, глибина, дані руху",
+    "Version %s" to
+        "Версія %s",
+    "Support me on Ko-fi" to
+        "Підтримати на Ko-fi",
+    "All controls" to
+        "Усі елементи керування",
+    "Every button and setting in detail" to
+        "Кожна кнопка й налаштування докладно",
+    "Shooting, zoom, your pictures" to
+        "Зйомка, зум, перегляд",
+    "Press the shutter or a volume button to take a photo." to
+        "Зніміть фото великою кнопкою або кнопками гучності.",
+    "Pinch, or tap a number such as 1 or 2, to zoom." to
+        "Щоб змінити зум, зведіть чи розведіть пальці або торкніться числа, наприклад 1 чи 2.",
+    "The camera button by the shutter switches to selfie." to
+        "Кнопка з камерою біля затвора вмикає селфі.",
+    "The small picture at the bottom opens your photos and videos." to
+        "Мініатюра внизу відкриває ваші фото й відео.",
+    "Left alone, the camera dims, then sleeps to save power. Touch to go on, or turn on Tripod in Settings." to
+        "Коли камеру не чіпають, екран темніє, а потім вона засинає, щоб берегти заряд. Торкніться, щоб продовжити, або увімкніть «Штатив» у налаштуваннях.",
+    "Focus and brightness" to
+        "Фокус і яскравість",
+    "Tap, drag and swipe the picture" to
+        "Дотик, перетягування й жести на кадрі",
+    "Tap the picture to lock focus there; brightness follows that spot." to
+        "Торкніться кадру, щоб зафіксувати тут фокус; яскравість підлаштується під це місце.",
+    "Drag the focus ring to move it; a loupe shows the detail." to
+        "Перетягніть кільце фокуса, щоб пересунути його; лупа покаже деталі.",
+    "Swipe the picture up to make it brighter, down to make it darker." to
+        "Проведіть по картинці вгору, щоб зробити світлішою, вниз — темнішою.",
+    "With ISO and shutter set by hand, that swipe changes the shutter speed." to
+        "Коли ISO й витримку задано вручну, цей жест змінює витримку.",
+    "Tap AF LOCK ✕ or AE/AF LOCK ✕ at the top to unlock. Tap ✕ by the yellow values to go back to auto." to
+        "Щоб зняти фіксацію, торкніться AF ФІКС. ✕ або AE/AF ФІКС. ✕ угорі. Щоб повернути авто, торкніться ✕ біля жовтих значень.",
+    "EV, ISO, shutter, white balance" to
+        "EV, ISO, витримка, баланс білого",
+    "Tap the values at the top, or the sliders button beside the film name, to set them yourself." to
+        "Торкніться значень угорі або кнопки з повзунками біля назви плівки, щоб задати їх самому.",
+    "Drag the dial, or tap one of the values below it." to
+        "Крутіть шкалу або торкніться одного зі значень під нею.",
+    "EV makes the photo brighter (+) or darker (−)." to
+        "EV робить фото світлішим (+) або темнішим (−).",
+    "You set the white values, the camera picks the gray ones marked A. The yellow one is on the dial." to
+        "Білі значення задаєте ви, сірі з позначкою A вибирає камера. Жовте зараз на шкалі.",
+    "AUTO, or a second tap on the chosen name, gives a value back to the camera." to
+        "AUTO або повторний дотик до вибраної назви повертає значення камері.",
+    "Your values stay when you change the lens, camera or photo and video." to
+        "Ваші значення лишаються, коли ви міняєте об’єктив, камеру чи фото та відео.",
+    "Film looks" to
+        "Плівки",
+    "Pick a film, warmth, black and white" to
+        "Вибір плівки, теплота, чорно-біле",
+    "Tap the film name, or swipe the picture sideways, to change it." to
+        "Щоб змінити плівку, торкніться її назви або проведіть по кадру вбік.",
+    "Warmth, in the film list, makes colours warmer or cooler." to
+        "Теплота у списку плівок робить кольори теплішими чи холоднішими.",
+    "The B&W button beside the shutter switches black and white on and off; the film list has it too." to
+        "Кнопка Ч/Б біля затвора вмикає й вимикає чорно-біле; у списку плівок вона теж є.",
+    "Press and hold the picture to see it without the film." to
+        "Утримуйте палець на кадрі, щоб побачити його без плівки.",
+    "Record with a film look" to
+        "Запис із плівкою",
+    "Tap VIDEO above the shutter." to
+        "Торкніться ВІДЕО над затвором.",
+    "The red button starts and stops recording." to
+        "Червона кнопка починає й зупиняє запис.",
+    "The video is recorded with the film you picked." to
+        "Відео записується з обраною плівкою.",
+    "Choose quality and frame rate in Settings." to
+        "Якість і частоту кадрів обирайте в Налаштуваннях.",
+    "RAW and flash" to
+        "RAW і спалах",
+    "Photo format and light" to
+        "Формат фото і світло",
+    "The flash button at the top turns the flash on and off." to
+        "Кнопка спалаху вгорі вмикає та вимикає його.",
+    "With RAW crossed out, the camera saves a finished photo." to
+        "Коли RAW перекреслений, камера зберігає готове фото.",
+    "With RAW on, it saves a DNG file for your own editing." to
+        "З увімкненим RAW зберігається файл DNG для власної обробки.",
+    "To get a finished photo too, turn on Also save JPEG in Settings." to
+        "Щоб разом із DNG було й готове фото, увімкніть «Також зберігати JPEG» у Налаштуваннях.",
 )

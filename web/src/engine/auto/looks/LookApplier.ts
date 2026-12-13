@@ -25,13 +25,14 @@ export interface Adjustments {
   saturation: number;
   grain: number;
   denoise: number;
+  aiDenoise: number;
   retouch: number;
   rotation: number;
   straighten: number;
   crop: CropRect | null;
 }
 
-export const NO_ADJUSTMENTS: Adjustments = { brightness: 0, warmth: 0, tint: 0, contrast: 0, lumaContrast: 0, saturation: 0, grain: 0, denoise: 0, retouch: 0, rotation: 0, straighten: 0, crop: null };
+export const NO_ADJUSTMENTS: Adjustments = { brightness: 0, warmth: 0, tint: 0, contrast: 0, lumaContrast: 0, saturation: 0, grain: 0, denoise: 0, aiDenoise: 0, retouch: 0, rotation: 0, straighten: 0, crop: null };
 
 function sameCrop(a: CropRect | null, b: CropRect | null): boolean {
   if (!a || !b) return a === b;
@@ -48,7 +49,7 @@ function framed(p: DevelopParams, adjust: Adjustments): DevelopParams {
 export function sameAdjustments(a: Adjustments, b: Adjustments): boolean {
   return a.brightness === b.brightness && a.warmth === b.warmth && a.tint === b.tint
     && a.contrast === b.contrast && a.lumaContrast === b.lumaContrast && a.saturation === b.saturation && a.grain === b.grain && a.denoise === b.denoise
-    && a.retouch === b.retouch && a.rotation === b.rotation && a.straighten === b.straighten && sameCrop(a.crop, b.crop);
+    && a.aiDenoise === b.aiDenoise && a.retouch === b.retouch && a.rotation === b.rotation && a.straighten === b.straighten && sameCrop(a.crop, b.crop);
 }
 
 /** Combines the auto develop with a look and the user's [Adjustments] (port of LookApplier.kt). */
@@ -115,6 +116,7 @@ export function applyLook(
     saturation: saturation(base.saturation + look.saturation * k, adjust.saturation),
     denoise,
     colorDenoise,
+    aiDenoise: clamp((base.aiDenoise ?? 0) + adjust.aiDenoise, 0, 100),
     highlights: add(base.highlights, look.highlights),
     blacks: add(base.blacks, look.blacks),
     whites: add(base.whites, look.whites),
@@ -193,6 +195,7 @@ function adjustDevelop(p: DevelopParams, adjust: Adjustments, noise: NoiseLevel 
     saturation: saturation(p.saturation, adjust.saturation),
     denoise,
     colorDenoise,
+    aiDenoise: clamp((p.aiDenoise ?? 0) + adjust.aiDenoise, 0, 100),
     // With a film stock its grain is the one rendered, so Grain scales that one, as in Film mode.
     grain: p.film != null ? p.grain : clamp(p.grain + adjust.grain, 0, 100),
     filmGrain: p.film != null ? clamp(p.filmGrain * (1 + adjust.grain / 50), 0, 200) : p.filmGrain,

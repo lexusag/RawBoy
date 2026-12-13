@@ -187,7 +187,7 @@ correctly); **Settings › Mirror selfies** (Android, off by default) saves them
   moved, fewer frames go in; those parts get extra noise reduction so they don't stand out as a noisier border. Hold still while the burst runs. The frames are merged while the burst is
   still coming in, so the DNG follows soon after the last frame; the JPEG comes out about as fast as from one frame
   (less denoise work). It needs ~200 MB of memory at its peak, so Android may close other apps to make room. The
-  shutter greys out ("Merging frames…") until the merged DNG is written, so bursts never overlap. A thin amber line along the top of the viewfinder fills as the burst's frames arrive and merge (Android). **Settings › Capture › Continuous RAW ring buffer** (off by default, Android, phones that stream raw, 6 GB or more of RAM) keeps recent raw frames so the shutter merges the frames from just before the press (zero shutter lag, ~200 MB more RAM); the same line shows while it merges.
+  shutter greys out ("Merging frames…") until the merged DNG is written, so bursts never overlap. A thin amber line along the top of the viewfinder fills as the burst's frames arrive and merge (Android). **Settings › Photo › Continuous RAW ring buffer** (off by default, Android, phones that stream raw, 6 GB or more of RAM) keeps recent raw frames so the shutter merges the frames from just before the press (zero shutter lag, ~200 MB more RAM); the same line shows while it merges.
   The button cycles **On → Auto → Off**. **Auto** (small "A") merges only in low light; the icon is coloured when the
   next shot will merge and gray when it won't (On is always coloured, Off always gray).
   - *Low-light criteria (Auto), for tuning* (`LowLight` in `CameraSettings.kt`): the measure is the preview's
@@ -204,7 +204,7 @@ correctly); **Settings › Mirror selfies** (Android, off by default) saves them
 - **RAW:** the **RAW** button in the top bar saves RAW DNG only by default (lit, with an embedded processed JPEG
   preview), or JPEG only (struck through); the same setting as in Settings (where **Also save JPEG** and **Embedded
   preview** / **Pure RAW** live).
-- **Language** (**Settings → Language → Interface language** on Android, **Settings → General → Interface language** on iOS): *Phone* (default) follows the phone's language, *English* and *Українська* (Ukrainian) override it, and the screen changes at once. The viewfinder, Settings, the help sheet, accessibility labels and messages are translated; look and film stock names, QR code contents and the device report stay as they are. Code: the text in the source stays English and goes through `tr("…")` (`i18n/Strings.kt`); `i18n/StringsUk.kt` maps each English string to Ukrainian, `%s` marking values; a string with no entry shows in English, so a new feature needs its Ukrainian line added there.
+- **Language** (**Settings → General → Interface language**): *Phone* (default) follows the phone's language, *English* and *Українська* (Ukrainian) override it, and the screen changes at once. The viewfinder, Settings, the help sheet, accessibility labels and messages are translated; look and film stock names, QR code contents and the device report stay as they are. Code: the text in the source stays English and goes through `tr("…")` (`i18n/Strings.kt`); `i18n/StringsUk.kt` maps each English string to Ukrainian, `%s` marking values; a string with no entry shows in English, so a new feature needs its Ukrainian line added there.
   iOS: `ios/Camera/i18n/Strings.swift` + `StringsUk.swift` (the same keys; Android's table plus the iPhone's own lines), `tools/ios_camera_strings/check.mjs` checks the table against the `tr(…)` calls and Help text, `StringsTests` the rest; the permission prompts follow the phone's language (`Camera/uk.lproj/InfoPlist.strings`). A new iOS string needs its Ukrainian line there.
 - **Settings:** JPEG quality; **Look strength** (0-100, how much of the look the photo gets; it used to be a slider under the look menu); **Keep raw (DNG)** (off by default: only the JPEG is saved; when on, saves **RAW only** into `Pictures/<Folder>/RAW` on Android / `Photos › RawBoy Camera RAW` on iOS, with **Also save JPEG** off by default to save a standalone JPEG alongside each DNG, and **Embedded preview** writing a developed JPEG preview into the DNG via the Adobe DNG SDK — **3000 px** at quality 85 by default, optional **12 MP** (4000 px cap) at quality 85, or **Pure RAW** with no embedded preview, bypassing decode and GPU develop when JPEG is off); **Lossy JPEG XL DNG** (Android, shown while the DNG
   is kept; off by default: re-saves the DNG as a DNG 1.7.1 with lossy JPEG XL in the same pass as the embedded preview, preserving any `RBDP` depth trailer;
@@ -343,11 +343,25 @@ correctly); **Settings › Mirror selfies** (Android, off by default) saves them
   half the look's (`DISPLAY_SOURCE_GRAIN` / `displaySourceGrain`): the ISP's denoise leaves texture of its own. Their
   white sky no longer glows: bloom, halation and flare count a JPEG's or HEIC's light only up to a raw's clip
   (`kDisplayScatterWhite` / `DISPLAY_SCATTER_WHITE`, 2.5 in decoded units, also for Auto and Pro on any JPEG/HEIC).
-- **Save as HEIC** (Settings › Photo on Android, Saving on iOS; off by default): the developed photo is saved as HEIC instead of JPEG, about half
+- **Save as HEIC** (Settings › Saving; off by default): the developed photo is saved as HEIC instead of JPEG, about half
   the size, 8-bit, with the same EXIF; JPEG quality becomes HEIC quality. iOS: ImageIO (`ExportFormat.heic`). Android:
   androidx HeifWriter, and the setting only shows on phones with a hardware HEIC encoder or a hardware HEVC encoder with
   constant-quality mode (`HeicSupport`, logged as `HEIC encoder:`); no HDR gain map in HEIC. The DNG's embedded preview
   stays JPEG.
+
+## Settings and Help (Android, 2026-12-13)
+
+Settings opens on a short list, as on the iPhone (design page 16): **Photo** (Look strength, Grain, Random light leak,
+Frames, Merge frames, Continuous RAW ring buffer), **Video**, **Viewfinder** (Viewfinder from RAW, Grid, Level, Histogram,
+Zoom mode, Track subject, QR codes, Tripod), **Saving** (HEIC, quality, Smaller photos, full sensor size, HDR gain map,
+Mirror selfies, RAW and its preview, Geotag), **General** (Language, Shutter sound, Stay awake on the charger, Remember
+camera & settings, Cameras without RAW, Easy mode, Street mode, Opening the camera, Reset, the phone profile and device
+report) and **Experimental**, then **Help** and **About** (version, credits, licences, Ko-fi). Each opens its own page
+with ← back. Easy and Street modes keep their short single list.
+
+Help (the **?** in the top bar, or Settings › Help) is a list of six topics (design page 14): Photos, Focus and
+brightness, Manual controls, Film looks, Video, RAW and flash, each a few short sentences on its own page. **All
+controls** after them keeps the full description of every button and setting.
 
 ## Screen layout (iOS)
 
@@ -550,7 +564,7 @@ and colours, with no per-lens calibration against the ISP's preview.
 
 ## Easy mode (Android prototype)
 
-**Settings › Easy mode** (off by default, the first switch under Language) turns RawBoy Camera into a plain point-and-shoot,
+**Settings › General › Easy mode** (off by default) turns RawBoy Camera into a plain point-and-shoot,
 for handing the phone to someone who just wants photos.
 
 - **Shown:** the viewfinder (tap to focus, pinch to zoom, AF LOCK ✕ to let go), the lens buttons, RAW and Frames, the flash button
@@ -612,14 +626,14 @@ the battery: 25 min on screen, 43 min in the background, with raw viewfinder, ZS
 - **Idle** (`IdlePolicy`, `IdleClock`): no touch, key or movement (the tilt changing by 3°) for 10 s empties the ZSL
   ring and stops filling it; 60 s dims the screen to a quarter; 90 s stops the camera's stream (the viewfinder keeps its
   last frame) and lets the screen turn off at the system's timeout. Half those times (5, 30, 45 s) when the phone is
-  getting warm (thermal status LIGHT or above) or in Battery Saver; a stage once reached holds when the phone cools. A
+  getting hot (thermal status SEVERE or above; LIGHT until 2026-12-13) or in Battery Saver; a stage once reached holds when the phone cools. A
   touch, a key, picking the phone up or plugging the charger in or out brings it all back. Never while recording,
   capturing, counting down the self-timer or in a long exposure; the clock starts over after them. A shot right after
   the ring was idle falls back to a normal burst, as an empty ring always did.
   - **Tripod** (Settings › Viewfinder, off by default, not saved): no stages at all, until you leave the camera.
-  - **Stay awake on the charger** (Settings › Viewfinder, on by default): plugged in (charging or held at a battery
-    limit) nothing winds down. If the phone gets warm while it sits idle there, a notice says *The phone is warm:
-    saving power* (once per warm spell) and the stages run from that moment.
+  - **Stay awake on the charger** (Settings › General, on by default): plugged in (charging or held at a battery
+    limit) nothing winds down. If the phone gets hot (SEVERE) while it sits idle there, the stages run from that
+    moment, with no message (as on iOS).
 - How to measure: `adb shell dumpsys batterystats --reset`, a session, then `adb shell dumpsys batterystats --charged
   app.rawboy.camera` (wake lock `RawBoyCamera:save`, foreground service and camera time). Logcat `RawBoyCamera`:
   `DNG rewrite ... onScreen=... in N ms`, `lossy DNG waits for the charger`, `DNG compress job: N compressed`, `preview
@@ -631,10 +645,10 @@ Photo mode now reacts to heat the way the iPhone does (a recording keeps its own
 camera watches the phone's thermal status and, on Android 11+, its 10-second headroom forecast while it is on screen;
 the hotter of the two sets the level, which goes up at once and comes down only after 10 s lower.
 
-- *Serious* (thermal status SEVERE, or a forecast past 0.95): the screen draws at most 24 frames a second, the photo
-  viewfinder leaves out grain, halation and bloom, and an amber **Phone is hot: simpler viewfinder** pill shows. LIGHT
-  and MODERATE change nothing: a Pixel reaches MODERATE in ordinary use.
-- *Critical* (status CRITICAL): shots wait as DNGs instead of being developed while the camera is on screen (the
+- *Serious* (thermal status SEVERE, or a forecast past 0.95): nothing shows and the picture stays as it is (since
+  2026-12-13, as on iOS: a warm phone is ordinary use). LIGHT and MODERATE change nothing either.
+- *Critical* (status CRITICAL): the screen draws at most 24 frames a second, the photo viewfinder leaves out grain,
+  halation and bloom, and shots wait as DNGs instead of being developed while the camera is on screen (the
   status line reads **N waiting for the phone to cool**); a shot already decoded still finishes. Leaving the camera or
   cooling down develops them. The DNGs stay hidden from the gallery until their develop, as during any develop.
 - *Shutdown* (EMERGENCY or SHUTDOWN): as critical, with **Phone is too hot: the camera may stop**.
@@ -666,8 +680,8 @@ the phone (tilt changing by 3°), charger plug or unplug, or new QR code.
 - **Tripod** (Settings › Viewfinder, off by default): no dimming or sleep, until you leave the camera. A white
   **Tripod** pill under the eye button shows it is on.
 - **On the charger** (power bank too) nothing winds down while **Stay awake on the charger** (Settings › General, on
-  by default) is on. If the phone gets warm while it sits idle there, an orange notice says *The phone is warm: saving power* and the stages run from
-  that moment.
+  by default) is on. If the phone gets hot (*serious*) while it sits idle there, the stages run from that moment,
+  with no message.
 - **Auto-Lock:** the phone doesn't lock while recording or saving, on the charger with that switch, or with **Keep screen
   on**. Otherwise, and in the gallery after 90 s, the phone's own Auto-Lock applies, even if it is shorter.
 
@@ -694,7 +708,11 @@ How RawBoy Camera on iPhone keeps a photo it has already taken.
 - **Interruptions:** a call, Siri, another app using the camera or a media-services reset stops a recording, shows "Opening camera…" while interrupted and restarts the session when it ends; other runtime errors show the failed state.
 - **Smoother viewfinder, less work:** the screen pass runs only when a camera frame, setting, loupe, zoom or size changed (and at least four times a second), the 512 px base readback reads a copy made in the same GPU pass (no more mixed frames and AE flicker), the gallery keeps only the last 24 session pictures in memory, and the subject tracker's grey copy is made off the camera queue.
 - **Video survives a crash:** the recording is a fragmented MP4 (an index every 2 s) in `Unsaved/recording`; if the app is killed or the battery dies mid-recording, the next start saves what plays ("Recovered a video from last time") and drops what doesn't. Not yet checked on a phone with 10-bit HEVC.
-- **Heat (iOS):** at *serious* (camera system pressure or the phone's thermal state) the screen draws at 24 fps, the photo viewfinder drops grain, halation and bloom and a thermometer shows by the shutter; at *critical* a warning shows and shots wait on disk undeveloped until it cools down (a recording that runs 20 s while critical is finished and saved); at *shutdown* a recording is finished and saved at once and a new one won't start. Photos and recordings keep full quality. Levels come up at once and go down after 10 s.
+- **Heat (iOS):** at *serious* (the phone's thermal state, or camera system pressure from temperature) only a
+  thermometer shows by the shutter; the picture stays as it is. At *critical* the screen draws at 24 fps, the photo
+  viewfinder drops grain, halation and bloom, a red warning shows and shots wait to be developed; at *shutdown* a
+  recording is finished and saved (also one that runs 20 s while critical), and a new one won't start. Photos and
+  recordings keep full quality. Levels come up at once and go down after 10 s. Camera pressure from power alone is not treated as heat below *critical*.
 - Not yet checked on a phone: the background and interruption behaviour, a denied Photos permission, 48 MP ProRAW memory and disk use, the viewfinder cadence in low light and in video.
 - **Second round (2026-12-12):**
   - Shots taken within the same second get distinct names (`IMG_…_2`).
@@ -719,14 +737,12 @@ Each message is a dark card; its level shows as a thin bar on the left, and its 
 
 - **Info** (no bar): "Copied", "Video saved", "Recovered a video". It goes by itself after 2.5 s; a tap hides it
   sooner. A newer info replaces it.
-- **Warning** (orange bar): the phone getting hot, the camera paused by another app or a call, little free space or a low
-  battery for recording, no microphone or location access. It stays while the state lasts (the heat warning goes when
-  the phone cools down) or until tapped away.
+- **Warning** (orange bar): the camera paused by another app or a call, little free space or a low
+  battery for recording, no microphone or location access. It stays while the state lasts or until tapped away.
 - **Critical** (red bar, with a vibration): the phone very hot, a recording stopped, a photo or video not saved, a camera
   error. It stays until its ✕; a photo or video Photos refused has **Retry** on it.
 
-A message about a state with its own indicator repeats that indicator's icon: the thermometer on the shutter's badge
-(orange for a warning, red once critical). Two cards show at most, critical above warning above info; the rest wait
+A message about a state with its own indicator repeats that indicator's icon: the thermometer on the shutter's badge. Two cards show at most, critical above warning above info; the rest wait
 their turn. A newer message about the same state replaces the older. The lock chip stays yellow.
 
 **Manual controls on Android** (2026-12-13, a port of the iPhone's panel; `ui/ManualPanel.kt`). The button with

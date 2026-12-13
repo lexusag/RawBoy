@@ -79,6 +79,8 @@ public struct DevelopParams: Equatable, Sendable {
     public var monoFx = false
     public var denoise: Float = 0
     public var colorDenoise: Float? = nil
+    /** 0..100 AI denoise (RawNIND Linear Rec.2020) after the wavelet (Luma/Colour) denoise, blended in by strength; 0 = off. */
+    public var aiDenoise: Float = 0
     public var grain: Float = 0
     public var grainSize: Float = 25
     public var grainRoughness: Float = 0

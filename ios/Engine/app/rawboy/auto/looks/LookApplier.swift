@@ -19,13 +19,14 @@ public struct Adjustments: Equatable, Sendable {
     public var saturation: Float = 0
     public var grain: Float = 0
     public var denoise: Float = 0
+    public var aiDenoise: Float = 0
     public var retouch: Float = 0
     public var rotation: Int = 0
     public var straighten: Float = 0
     public var crop: CropRect?
 
     public init(brightness: Float = 0, warmth: Float = 0, tint: Float = 0, contrast: Float = 0, lumaContrast: Float = 0, saturation: Float = 0,
-                grain: Float = 0, denoise: Float = 0, retouch: Float = 0, rotation: Int = 0, straighten: Float = 0, crop: CropRect? = nil) {
+                grain: Float = 0, denoise: Float = 0, aiDenoise: Float = 0, retouch: Float = 0, rotation: Int = 0, straighten: Float = 0, crop: CropRect? = nil) {
         self.brightness = brightness
         self.warmth = warmth
         self.tint = tint
@@ -34,6 +35,7 @@ public struct Adjustments: Equatable, Sendable {
         self.saturation = saturation
         self.grain = grain
         self.denoise = denoise
+        self.aiDenoise = aiDenoise
         self.retouch = retouch
         self.rotation = rotation
         self.straighten = straighten
@@ -98,6 +100,7 @@ public enum LookApplier {
         d.lumaContrast = (base.lumaContrast + adjust.lumaContrast).clamped(-100, 100)
         d.saturation = saturation(base.saturation + look.saturation * k, adjust.saturation)
         (d.denoise, d.colorDenoise) = denoise(denoiseBase(base, exposure: exposure, shadows: base.shadows, noise: noise, iso: iso), adjust: adjust.denoise)
+        d.aiDenoise = (base.aiDenoise + adjust.aiDenoise).clamped(0, 100)
         d.highlights = add(base.highlights, look.highlights)
         d.blacks = add(base.blacks, look.blacks)
         d.whites = add(base.whites, look.whites)
@@ -148,6 +151,7 @@ public enum LookApplier {
         d.saturation = saturation(p.saturation, adjust.saturation)
         let denoiseSrc = preset.groups.contains(.denoise) ? p : denoiseBase(p, exposure: exposure, shadows: p.shadows, noise: noise, iso: iso)
         (d.denoise, d.colorDenoise) = denoise(denoiseSrc, adjust: adjust.denoise)
+        d.aiDenoise = (p.aiDenoise + adjust.aiDenoise).clamped(0, 100)
         d.portraitRetouch = (p.portraitRetouch + adjust.retouch).clamped(0, 100)
         // With a film stock its grain is the one rendered, so Grain scales that one, as in Film mode.
         if p.film != nil {
@@ -172,6 +176,7 @@ public enum LookApplier {
         d.lumaContrast = (edits.lumaContrast + adjust.lumaContrast).clamped(-100, 100)
         d.saturation = saturation(edits.saturation, adjust.saturation)
         (d.denoise, d.colorDenoise) = denoise(edits, adjust: adjust.denoise)
+        d.aiDenoise = (edits.aiDenoise + adjust.aiDenoise).clamped(0, 100)
         d.portraitRetouch = (edits.portraitRetouch + adjust.retouch).clamped(0, 100)
         if edits.film != nil {
             d.filmGrain = (edits.filmGrain * (1 + adjust.grain / 50)).clamped(0, 200)

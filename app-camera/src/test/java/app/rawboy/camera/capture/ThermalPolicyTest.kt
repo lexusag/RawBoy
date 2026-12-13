@@ -26,19 +26,19 @@ class ThermalPolicyTest {
     }
 
     @Test
-    fun seriousLightensTheViewfinderAndShowsThePill() {
+    fun seriousChangesNothingVisible() {
         val p = ThermalPolicy()
         assertEquals(listOf(ThermalEvent.Raised(SERIOUS)), p.run(status = SERIOUS, at = 0))
         val a = p.actions
-        assertTrue(a.previewFps24 && a.lightPreview && a.indicator)
-        assertFalse(a.pauseDevelop)
+        assertFalse(a.previewFps24 || a.lightPreview || a.indicator || a.pauseDevelop)
     }
 
     @Test
     fun criticalPausesTheDevelop() {
         val p = ThermalPolicy()
         p.run(status = CRITICAL, at = 0)
-        assertTrue(p.actions.pauseDevelop)
+        val a = p.actions
+        assertTrue(a.pauseDevelop && a.previewFps24 && a.lightPreview && a.indicator)
         p.run(status = SHUTDOWN, at = 1)
         assertTrue(p.actions.pauseDevelop)
     }

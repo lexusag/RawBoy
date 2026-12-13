@@ -9,7 +9,7 @@ final class IdlePolicyTests: XCTestCase {
 
     private func stages(at times: [TimeInterval], _ i: IdleInputs) -> [IdleStage] {
         var policy = IdlePolicy(now: 0)
-        return times.map { policy.evaluate(now: $0, i).stage }
+        return times.map { policy.evaluate(now: $0, i) }
     }
 
     func testSlowsAt30DimsAt60SleepsAt90() {
@@ -17,27 +17,27 @@ final class IdlePolicyTests: XCTestCase {
                        [.awake, .slow, .slow, .dimmed, .dimmed, .asleep, .asleep])
     }
 
-    func testHalfTheTimeWhenWarmOrInLowPowerMode() {
-        for i in [inputs { $0.thermal = .fair }, inputs { $0.thermal = .serious }, inputs { $0.lowPower = true }] {
+    func testHalfTheTimeWhenHotOrInLowPowerMode() {
+        for i in [inputs { $0.thermal = .serious }, inputs { $0.lowPower = true }] {
             XCTAssertEqual(stages(at: [14, 15, 30, 45], i), [.awake, .slow, .dimmed, .asleep])
         }
     }
 
     func testSomethingGoingOnStartsTheClockOver() {
         var policy = IdlePolicy(now: 0)
-        XCTAssertEqual(policy.evaluate(now: 70, inputs()).stage, .dimmed)
-        XCTAssertEqual(policy.evaluate(now: 71, inputs { $0.busy = true }).stage, .awake)
-        XCTAssertEqual(policy.evaluate(now: 100, inputs()).stage, .awake)
-        XCTAssertEqual(policy.evaluate(now: 101, inputs()).stage, .slow)
+        XCTAssertEqual(policy.evaluate(now: 70, inputs()), .dimmed)
+        XCTAssertEqual(policy.evaluate(now: 71, inputs { $0.busy = true }), .awake)
+        XCTAssertEqual(policy.evaluate(now: 100, inputs()), .awake)
+        XCTAssertEqual(policy.evaluate(now: 101, inputs()), .slow)
     }
 
     func testActivityWakes() {
         var policy = IdlePolicy(now: 0)
-        XCTAssertEqual(policy.evaluate(now: 95, inputs()).stage, .asleep)
+        XCTAssertEqual(policy.evaluate(now: 95, inputs()), .asleep)
         policy.activity(now: 96)
         XCTAssertEqual(policy.stage, .awake)
-        XCTAssertEqual(policy.evaluate(now: 125, inputs()).stage, .awake)
-        XCTAssertEqual(policy.evaluate(now: 126, inputs()).stage, .slow)
+        XCTAssertEqual(policy.evaluate(now: 125, inputs()), .awake)
+        XCTAssertEqual(policy.evaluate(now: 126, inputs()), .slow)
     }
 
     func testTripodHasNoStages() {
@@ -50,58 +50,29 @@ final class IdlePolicyTests: XCTestCase {
         XCTAssertEqual(stages(at: [30, 90], inputs { $0.charging = true; $0.noSavingOnCharger = false }), [.slow, .asleep])
     }
 
-    func testHeatOnTheChargerWarnsOnceThenStepsDownFromThere() {
+    func testHeatOnTheChargerStepsDownFromThere() {
         var policy = IdlePolicy(now: 0)
         let cool = inputs { $0.charging = true }
-        let warm = inputs { $0.charging = true; $0.thermal = .fair }
-        XCTAssertEqual(policy.evaluate(now: 600, cool).stage, .awake)
-        // Idle for ten minutes: the warning first, not straight to sleep.
-        let first = policy.evaluate(now: 601, warm)
-        XCTAssertTrue(first.warnHeat)
-        XCTAssertEqual(first.stage, .awake)
-        let rest = [615, 616, 631, 646].map { policy.evaluate(now: $0, warm) }
-        XCTAssertEqual(rest.map(\.stage), [.awake, .slow, .dimmed, .asleep])
-        XCTAssertEqual(rest.map(\.warnHeat), [false, false, false, false])
+        let hot = inputs { $0.charging = true; $0.thermal = .serious }
+        XCTAssertEqual(policy.evaluate(now: 600, cool), .awake)
+        // Idle for ten minutes: not straight to sleep.
+        XCTAssertEqual([601, 615, 616, 631, 646].map { policy.evaluate(now: $0, hot) },
+                       [.awake, .awake, .slow, .dimmed, .asleep])
         // Cooling doesn't wake it; a touch does, and the charger holds again.
-        XCTAssertEqual(policy.evaluate(now: 700, cool).stage, .asleep)
+        XCTAssertEqual(policy.evaluate(now: 700, cool), .asleep)
         policy.activity(now: 701)
-        XCTAssertEqual(policy.evaluate(now: 900, cool).stage, .awake)
+        XCTAssertEqual(policy.evaluate(now: 900, cool), .awake)
     }
 
-    func testHeatOnTheChargerNeedsSomeIdleTimeFirst() {
-        var policy = IdlePolicy(now: 0)
-        let warm = inputs { $0.charging = true; $0.thermal = .serious }
-        XCTAssertFalse(policy.evaluate(now: 14, warm).warnHeat)
-        XCTAssertTrue(policy.evaluate(now: 15, warm).warnHeat)
-    }
-
-    func testATouchDoesNotBringTheHeatWarningBack() {
-        var policy = IdlePolicy(now: 0)
-        let warm = inputs { $0.charging = true; $0.thermal = .fair }
-        XCTAssertTrue(policy.evaluate(now: 15, warm).warnHeat)
-        policy.activity(now: 16)
-        // No second warning, but the stages still step down.
-        let after = [31.0, 46, 61, 76].map { policy.evaluate(now: $0, warm) }
-        XCTAssertEqual(after.map(\.warnHeat), [false, false, false, false])
-        XCTAssertEqual(after.map(\.stage), [.awake, .slow, .dimmed, .asleep])
-    }
-
-    func testANewWarmSpellOnTheChargerWarnsAgain() {
-        let warm = inputs { $0.charging = true; $0.thermal = .fair }
-        for over in [inputs { $0.charging = true }, inputs { $0.thermal = .fair },
-                     inputs { $0.charging = true; $0.thermal = .fair; $0.noSavingOnCharger = false }] {
-            var policy = IdlePolicy(now: 0)
-            XCTAssertTrue(policy.evaluate(now: 15, warm).warnHeat)
-            _ = policy.evaluate(now: 16, over)
-            policy.activity(now: 17)
-            XCTAssertTrue(policy.evaluate(now: 32, warm).warnHeat)
-        }
+    func testAWarmPhoneChangesNothing() {
+        XCTAssertEqual(stages(at: [30, 90], inputs { $0.thermal = .fair }), [.slow, .asleep])
+        XCTAssertEqual(stages(at: [30, 900], inputs { $0.charging = true; $0.thermal = .fair }), [.awake, .awake])
     }
 
     func testCoolingDownDoesNotWake() {
         var policy = IdlePolicy(now: 0)
-        XCTAssertEqual(policy.evaluate(now: 30, inputs { $0.thermal = .fair }).stage, .dimmed)
-        XCTAssertEqual(policy.evaluate(now: 31, inputs()).stage, .dimmed)
+        XCTAssertEqual(policy.evaluate(now: 30, inputs { $0.thermal = .serious }), .dimmed)
+        XCTAssertEqual(policy.evaluate(now: 31, inputs()), .dimmed)
     }
 
     func testVoiceOverNeverDimsOrSleeps() {

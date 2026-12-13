@@ -1313,7 +1313,7 @@ export class AutoStore {
     for (const p of this._state.photos) {
       if (ids && !ids.has(p.id)) continue;
       const noise = p.edits && p.analysis ? editsNoiseOf(p.analysis, p.plain, p.edits) : null;
-      const edits = p.edits && noise && DENOISE_FIELDS.some((f) => p.edits![f] !== noise[f as keyof typeof noise]) ? { ...p.edits, ...noise } : p.edits;
+      const edits = p.edits && noise && (Object.keys(noise) as (keyof typeof noise)[]).some((f) => p.edits![f] !== noise[f]) ? { ...p.edits, ...noise } : p.edits;
       const preset = strip(p.preset);
       // "As is" skipped the auto develop: the photo keeps the ISO table's denoise from now on (autoBaseOf).
       const autoDenoise = p.autoDenoise || p.plain;

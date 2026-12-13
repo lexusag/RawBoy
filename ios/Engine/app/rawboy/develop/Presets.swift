@@ -39,7 +39,7 @@ public enum PresetGroup: String, CaseIterable, Sendable {
                        "anamorphic", "anamorphicColor", "anamorphicGhosts", "depthBlur", "depthFalloff", "depthEdge"]
         // Its own group, off by default: RawBoy Auto measures denoise and sharpening on each photo (its ISO and noise),
         // and a preset overrides that only when it holds this group.
-        case .denoise: ["denoise", "colorDenoise", "sharpening"]
+        case .denoise: ["denoise", "colorDenoise", "aiDenoise", "sharpening"]
         case .retouch: ["skinRetouch", "portraitRetouch", "retouchBlemishes", "retouchSkinEven", "retouchRedness", "retouchUnderEye", "retouchLines", "retouchShine"]
         case .healing: ["blemishRemoval", "bumpRemoval"]
         case .lut: ["lut", "lutAmount"]
@@ -311,7 +311,7 @@ public enum Presets {
         "whites": \.whites, "blacks": \.blacks, "temperature": \.temperature, "tint": \.tint,
         "saturation": \.saturation, "redHue": \.redHue, "redPurity": \.redPurity, "greenHue": \.greenHue,
         "greenPurity": \.greenPurity, "blueHue": \.blueHue, "bluePurity": \.bluePurity, "tintHue": \.tintHue,
-        "tintPurity": \.tintPurity, "denoise": \.denoise, "sharpening": \.sharpening, "localContrast": \.localContrast,
+        "tintPurity": \.tintPurity, "denoise": \.denoise, "aiDenoise": \.aiDenoise, "sharpening": \.sharpening, "localContrast": \.localContrast,
         "highpassContrast": \.highpassContrast, "grain": \.grain, "grainSize": \.grainSize,
         "grainRoughness": \.grainRoughness, "grainColor": \.grainColor, "bloom": \.bloom,
         "anamorphic": \.anamorphic, "depthBlur": \.depthBlur, "depthFocus": \.depthFocus, "depthFalloff": \.depthFalloff,

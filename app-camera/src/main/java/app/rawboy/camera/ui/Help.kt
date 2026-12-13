@@ -1,10 +1,46 @@
 package app.rawboy.camera.ui
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import app.rawboy.camera.i18n.tr
+import app.rawboy.view.HelpIcon
 import app.rawboy.view.HelpItem
 import app.rawboy.view.HelpSection
 
-/** RawBoy Camera's "?" sheet. Keep it in step with the Readme's RawBoy Camera section. */
+/** Every control in detail ("All controls" at the end of Help). Keep it in step with the Readme's RawBoy Camera section. */
 internal val CAMERA_HELP: List<HelpSection>
     get() = ENGLISH_HELP.map { section ->
         HelpSection(tr(section.title), section.items.map { HelpItem(tr(it.how), tr(it.text)) })
@@ -59,3 +95,176 @@ private val ENGLISH_HELP = listOf(
         ),
     ),
 )
+
+/** One Help topic (design page 14): a row of the list (title and one line under it) and the sentences on its page. */
+private class HelpTopic(val title: String, val summary: String, val sentences: List<String>)
+
+/**
+ * The six topics, as iOS's `Help.swift` has them, worded for this camera (hold the picture to see it without the film;
+ * the sliders button sits beside the film name). Three to six short sentences each, true held upright or sideways.
+ * English here; [tr] at use, so a language change shows at once.
+ */
+private val HELP_TOPICS = listOf(
+    HelpTopic(
+        "Photos", "Shooting, zoom, your pictures",
+        listOf(
+            "Press the shutter or a volume button to take a photo.",
+            "Pinch, or tap a number such as 1 or 2, to zoom.",
+            "The camera button by the shutter switches to selfie.",
+            "The small picture at the bottom opens your photos and videos.",
+            "Left alone, the camera dims, then sleeps to save power. Touch to go on, or turn on Tripod in Settings.",
+        ),
+    ),
+    HelpTopic(
+        "Focus and brightness", "Tap, drag and swipe the picture",
+        listOf(
+            "Tap the picture to lock focus there; brightness follows that spot.",
+            "Drag the focus ring to move it; a loupe shows the detail.",
+            "Swipe the picture up to make it brighter, down to make it darker.",
+            "With ISO and shutter set by hand, that swipe changes the shutter speed.",
+            "Tap AF LOCK ✕ or AE/AF LOCK ✕ at the top to unlock. Tap ✕ by the yellow values to go back to auto.",
+        ),
+    ),
+    HelpTopic(
+        "Manual controls", "EV, ISO, shutter, white balance",
+        listOf(
+            "Tap the values at the top, or the sliders button beside the film name, to set them yourself.",
+            "Drag the dial, or tap one of the values below it.",
+            "EV makes the photo brighter (+) or darker (−).",
+            "You set the white values, the camera picks the gray ones marked A. The yellow one is on the dial.",
+            "AUTO, or a second tap on the chosen name, gives a value back to the camera.",
+            "Your values stay when you change the lens, camera or photo and video.",
+        ),
+    ),
+    HelpTopic(
+        "Film looks", "Pick a film, warmth, black and white",
+        listOf(
+            "Tap the film name, or swipe the picture sideways, to change it.",
+            "Warmth, in the film list, makes colours warmer or cooler.",
+            "The B&W button beside the shutter switches black and white on and off; the film list has it too.",
+            "Press and hold the picture to see it without the film.",
+        ),
+    ),
+    HelpTopic(
+        "Video", "Record with a film look",
+        listOf(
+            "Tap VIDEO above the shutter.",
+            "The red button starts and stops recording.",
+            "The video is recorded with the film you picked.",
+            "Choose quality and frame rate in Settings.",
+        ),
+    ),
+    HelpTopic(
+        "RAW and flash", "Photo format and light",
+        listOf(
+            "The flash button at the top turns the flash on and off.",
+            "With RAW crossed out, the camera saves a finished photo.",
+            "With RAW on, it saves a DNG file for your own editing.",
+            "To get a finished photo too, turn on Also save JPEG in Settings.",
+        ),
+    ),
+)
+
+/** The top bar's "?" button: Help by topic in a sheet. [onOpenChange] reports it opening and closing (volume keys pause). */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun CameraHelpButton(onOpenChange: (Boolean) -> Unit) {
+    var shown by remember { mutableStateOf(false) }
+    LaunchedEffect(shown) { onOpenChange(shown) }
+    IconButton(onClick = { shown = true }) {
+        Icon(HelpIcon, contentDescription = tr("Help"))
+    }
+    if (shown) {
+        ModalBottomSheet(onDismissRequest = { shown = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+            val scroll = rememberScrollState()
+            Column(
+                Modifier
+                    .verticalScroll(scroll)
+                    .navigationBarsPadding()
+                    .padding(horizontal = 24.dp)
+                    .padding(bottom = 32.dp),
+            ) {
+                CameraHelpTopics(scroll)
+            }
+        }
+    }
+}
+
+/**
+ * Help as a list of topics, each opening its own page, and "All controls" (every button and setting in detail) after
+ * them. Used by the "?" sheet and by Settings' Help page, whose [onBack] (← Help on the list) goes back to Settings.
+ * [scroll] is the enclosing column's: each page starts at its top. The system back steps back from a topic.
+ */
+@Composable
+internal fun CameraHelpTopics(scroll: ScrollState, onBack: (() -> Unit)? = null) {
+    // -1: the topic list; 0 until the topics' count: a topic; the count: All controls.
+    var open by remember { mutableStateOf(-1) }
+    LaunchedEffect(open) { scroll.scrollTo(0) }
+    BackHandler(enabled = open >= 0) { open = -1 }
+    if (open >= 0) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = 4.dp)) {
+            IconButton(onClick = { open = -1 }, modifier = Modifier.padding(end = 4.dp)) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = tr("Back"))
+            }
+            Text(
+                tr(if (open < HELP_TOPICS.size) HELP_TOPICS[open].title else "All controls"),
+                style = MaterialTheme.typography.titleMedium,
+            )
+        }
+        if (open < HELP_TOPICS.size) {
+            HELP_TOPICS[open].sentences.forEachIndexed { i, sentence ->
+                if (i > 0) HorizontalDivider()
+                Text(tr(sentence), style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(vertical = 10.dp))
+            }
+        } else {
+            for (section in CAMERA_HELP) {
+                Text(
+                    section.title.uppercase(),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(top = 16.dp, bottom = 4.dp),
+                )
+                for (item in section.items) {
+                    Column(Modifier.padding(vertical = 6.dp)) {
+                        Text(item.how, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                        Text(item.text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    HorizontalDivider()
+                }
+            }
+        }
+        return
+    }
+    if (onBack == null) {
+        Text(tr("Help"), style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(bottom = 8.dp))
+    } else {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = 4.dp)) {
+            IconButton(onClick = onBack, modifier = Modifier.padding(end = 4.dp)) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = tr("Back"))
+            }
+            Text(tr("Help"), style = MaterialTheme.typography.titleMedium)
+        }
+    }
+    HELP_TOPICS.forEachIndexed { i, topic -> HelpTopicRow(tr(topic.title), tr(topic.summary)) { open = i } }
+    HorizontalDivider(Modifier.padding(vertical = 8.dp))
+    HelpTopicRow(tr("All controls"), tr("Every button and setting in detail")) { open = HELP_TOPICS.size }
+    Spacer(Modifier.height(8.dp))
+}
+
+@Composable
+private fun HelpTopicRow(title: String, summary: String, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
+            Text(summary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}

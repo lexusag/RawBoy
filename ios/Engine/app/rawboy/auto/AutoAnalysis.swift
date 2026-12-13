@@ -98,10 +98,11 @@ public enum AutoAnalysis {
      * [meter]: see SceneAnalyzer.analyze. [phoneAe]: RawBoy Camera's raw, exposed by the phone's auto exposure (see
      * AutoTone.exposure); [captureEv]: the AE compensation it was shot with (see AutoTone.exposure).
      * [splitLuma]: see AutoTone.noiseSettings (Camera turns it off).
+     * [skinFeatures]: see SkinSegmenter.segment.
      */
     public static func analyze(_ image: RawImage, label: String, noiseIsoScale: Float = 1, fallbackIso: Float = 0,
                                detectSkin: Bool = true, meter: MeterArea? = nil, phoneAe: Bool = false,
-                               captureEv: Float = 0, splitLuma: Bool = true) -> Analysis {
+                               captureEv: Float = 0, splitLuma: Bool = true, skinFeatures: Bool = true) -> Analysis {
         let start = Date()
         let (base, bloom) = copiesOf(image)
         log.notice("small copies: \(Int(Date().timeIntervalSince(start) * 1000)) ms")
@@ -109,7 +110,19 @@ public enum AutoAnalysis {
         if info.iso <= 0 { info = Info(lens: info.lens, iso: fallbackIso, defaults: info.defaults, focalLength: info.focalLength) }
         info.phoneAe = phoneAe
         info.captureEv = captureEv
-        return analyze(base, bloom, info, label, noiseIsoScale, detectSkin, meter, splitLuma)
+        return analyze(base, bloom, info, label, noiseIsoScale, detectSkin, meter, splitLuma, skinFeatures)
+    }
+
+    /**
+     * [a], one of the [phoneAe] analyses of a decoded image, developed again with another [captureEv] from its own small
+     * copies and skin mask: what analyzing the image again gives, without making them again.
+     */
+    public static func redevelop(_ a: Analysis, label: String, noiseIsoScale: Float = 1, meter: MeterArea? = nil,
+                                 captureEv: Float, splitLuma: Bool = true) -> Analysis {
+        var info = Info(lens: a.lens, iso: a.stats.iso, defaults: a.defaults, focalLength: a.focalLength, noise: a.noise)
+        info.phoneAe = true
+        info.captureEv = captureEv
+        return finish(a.base, a.bloom, info, label, a.skin, noiseIsoScale, meter, splitLuma)
     }
 
     /**
@@ -161,17 +174,23 @@ public enum AutoAnalysis {
     }
 
     /** Skin detection on the 512 px copy; it can fail, and the photo is then just treated as having no face. */
-    private static func segment(_ base: PreviewImage, _ detectSkin: Bool) -> SkinMask? {
+    private static func segment(_ base: PreviewImage, _ detectSkin: Bool, _ features: Bool = true) -> SkinMask? {
         let start = Date()
+        #if canImport(MediaPipeTasksVision)
+        let skin = detectSkin ? try? SkinSegmenter.segment(base, fullWidth: base.fullWidth, fullHeight: base.fullHeight,
+                                                           features: features) : nil
+        #else
         let skin = detectSkin ? try? SkinSegmenter.segment(base, fullWidth: base.fullWidth, fullHeight: base.fullHeight) : nil
+        #endif
         log.notice("skin detection: \(Int(Date().timeIntervalSince(start) * 1000)) ms")
         return skin
     }
 
     private static func analyze(_ base: PreviewImage, _ bloom: BloomSources, _ info: Info, _ label: String,
                                 _ noiseIsoScale: Float = 1, _ detectSkin: Bool = true,
-                                _ meter: MeterArea? = nil, _ splitLuma: Bool = true) -> Analysis {
-        finish(base, bloom, info, label, segment(base, detectSkin), noiseIsoScale, meter, splitLuma)
+                                _ meter: MeterArea? = nil, _ splitLuma: Bool = true,
+                                _ skinFeatures: Bool = true) -> Analysis {
+        finish(base, bloom, info, label, segment(base, detectSkin, skinFeatures), noiseIsoScale, meter, splitLuma)
     }
 
     private static func finish(_ base: PreviewImage, _ bloom: BloomSources, _ info: Info, _ label: String, _ skin: SkinMask?,

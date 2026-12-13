@@ -1417,7 +1417,6 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         _heatWarning.value = when (actions.level) {
             ThermalLevel.SHUTDOWN -> tr("Phone is too hot: the camera may stop")
             ThermalLevel.CRITICAL -> tr("Phone is very hot: photos wait to be developed")
-            ThermalLevel.SERIOUS -> tr("Phone is hot: simpler viewfinder")
             else -> null
         }
         ShotSaver.setThermalHold(app, actions.pauseDevelop)
@@ -1518,11 +1517,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             tripod = _tripod.value,
             charging = charging,
             noSavingOnCharger = _settings.value.noSavingOnCharger,
-            warm = runCatching { power.currentThermalStatus >= PowerManager.THERMAL_STATUS_LIGHT }.getOrDefault(false),
+            // SEVERE (iOS's serious), as iOS since #671: a Pixel reaches LIGHT and MODERATE in ordinary use.
+            warm = runCatching { power.currentThermalStatus >= PowerManager.THERMAL_STATUS_SEVERE }.getOrDefault(false),
             powerSave = runCatching { power.isPowerSaveMode }.getOrDefault(false),
         )
         val result = idleClock.evaluate(SystemClock.uptimeMillis(), inputs)
-        if (result.warnHeat) _message.value = tr("The phone is warm: saving power")
+        // No message when heat lifts the charger's exemption (as on iOS): a warm phone is ordinary use.
         val stage = result.stage
         controller.setRawRingIdle(stage >= IdlePolicy.Stage.RING_IDLE)
         if (stage != _idleStage.value) {

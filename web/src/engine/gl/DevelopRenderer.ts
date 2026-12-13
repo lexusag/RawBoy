@@ -321,7 +321,7 @@ export class DevelopRenderer {
       ((scale === 1 && !this.staging) || contains(tile.rect, p.lens.sourceBounds(view, 0)));
     let geometry: SampleGeometry;
     if (useTile) {
-      const input = this.prepared(p, this.detailTexture, `d${this.detailVersion}`, tile.rect.width, tile.rect.height, 1, 'tile', { x: tile.rect.x, y: tile.rect.y, scaleX: 1, scaleY: 1 });
+      const input = this.prepared(p, this.detailTexture, `d${this.detailVersion}`, tile.rect.width, tile.rect.height, 1, 'tile', { x: tile.rect.x, y: tile.rect.y, scaleX: 1, scaleY: 1 }, tile.preDenoised === true);
       gl.bindTexture(gl.TEXTURE_2D, input);
       if (input === this.detailTexture) {
         // Pixels stay crisp from 100% up; below it, smooth. (The denoise output, shared with the fit view, stays linear.)
@@ -426,18 +426,21 @@ export class DevelopRenderer {
    * [texture] through the pre-passes: the wavelet denoise when denoise is on, then the censor layers (CensorPass), so
    * the develop shader never reads a censored area's original pixels. [at]: where the texture sits in the image.
    */
-  private prepared(p: ShaderParams, texture: WebGLTexture, key: string, width: number, height: number, pixelScale: number, role: string, at: InputPlacement): WebGLTexture {
-    const denoised = this.denoised(p, texture, key, width, height, pixelScale);
+  private prepared(p: ShaderParams, texture: WebGLTexture, key: string, width: number, height: number, pixelScale: number, role: string, at: InputPlacement, preDenoised = false): WebGLTexture {
+    const denoised = this.denoised(p, texture, key, width, height, pixelScale, preDenoised);
     if (!this.inputs.censor.active(p.censor)) return denoised;
     const out = this.inputs.censor.apply(p.censor, role, denoised, `${key}|${this.denoisedInput ? `${p.denoise},${p.colorDenoise}` : ''}`, width, height, at);
     this.bindTarget();
     return out;
   }
 
-  /** [texture], or its copy through the wavelet denoise pre-pass when denoise is on (see WaveletDenoise). */
-  private denoised(p: ShaderParams, texture: WebGLTexture, key: string, width: number, height: number, pixelScale: number): WebGLTexture {
+  /**
+   * [texture], or its copy through the wavelet denoise pre-pass when denoise is on (see WaveletDenoise).
+   * [preDenoised]: the pixels went through it already (AI denoise's tile), so only the shader is told.
+   */
+  private denoised(p: ShaderParams, texture: WebGLTexture, key: string, width: number, height: number, pixelScale: number, preDenoised = false): WebGLTexture {
     this.denoisedInput = this.denoiser.active(p.denoise, p.colorDenoise);
-    if (!this.denoisedInput) return texture;
+    if (!this.denoisedInput || preDenoised) return texture;
     const out = this.denoiser.apply(texture, key, width, height, pixelScale, p.denoise, p.colorDenoise);
     this.bindTarget();
     return out;

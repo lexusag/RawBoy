@@ -239,6 +239,8 @@ final class CameraViewModel: ObservableObject {
     /** The photo viewfinder leaves out grain, halation and bloom while the phone is hot (video keeps what it records). */
     private var thermalLight = false
     private var frameGeneration = 0
+    /** The skin models are loaded once a face shows in the viewfinder (SkinSegmenter.prewarm). */
+    private var skinWarmed = false
     private var pendingSwitchZoom: Float?
     /** True while a lens switch is reconfiguring the session: the picture stays up but capture and mode changes wait. */
     @Published private(set) var switchingLens = false
@@ -410,7 +412,6 @@ final class CameraViewModel: ObservableObject {
     private var wasCharging = false
     private var cameraAsleep = false
     /** The idle rules' "warm, saving power" warning is up: the next activity takes it away. */
-    private var idleHeatWarning = false
     private var fingersDown = false
     private var settingsOpen = false
     private var panelOpen = false
@@ -464,6 +465,9 @@ final class CameraViewModel: ObservableObject {
     private var analysing = false
     private var luts: [String: LutData] = [:]
     private var films: [String: FilmData] = [:]
+    /** Loads under way, so that one file is read once. */
+    private var lutLoads: [String: Task<LutData, Error>] = [:]
+    private var filmLoads: [String: Task<FilmData, Error>] = [:]
     private var saveTask: Task<Void, Never>?
     /** Develops the viewfinder's base copy small for the histogram, one at a time. */
     private let histogramRenderer = ThumbnailRenderer()
@@ -509,12 +513,16 @@ final class CameraViewModel: ObservableObject {
     }
 
     init() {
+        Perf.once("launch.vm")
         saver = PhotoSaver(gallery: gallery)
         saver.developer = { [weak self] shot in
             guard let self else { throw CameraController.Failure(message: "camera closed") }
             return try await self.developShot(shot)
         }
-        saver.onFinished = { [weak self] in self?.pending -= 1 }
+        saver.onFinished = { [weak self] in
+            Perf.mark("shot.done")
+            self?.pending -= 1
+        }
         saver.onThumbnail = { [weak self] in self?.setLastShotFromSave($0) }
         saver.onMessage = { [weak self] in self?.message = $0 }
         saver.onFailure = { [weak self] text in self?.fail(text) }
@@ -768,6 +776,7 @@ final class CameraViewModel: ObservableObject {
      * (nothing is developed) and a warning shows; a recording is finished and saved when the camera is about to go.
      */
     private func thermalChanged(_ actions: ThermalActions, _ events: [ThermalEvent]) {
+        let wasCritical = thermalCritical
         thermalHot = actions.indicator
         updateLensSmudge()
         thermalCritical = actions.pauseDevelop
@@ -786,15 +795,12 @@ final class CameraViewModel: ObservableObject {
         }
         for event in events {
             switch event {
-            case .raised(.serious): warn(tr("The phone is getting hot: the viewfinder is simplified"), about: .thermal)
             case .raised(.critical): fail(tr("The phone is very hot: photos are not developed until it cools down"), about: .thermal)
             case .raised(.shutdown): fail(tr("The phone is too hot: the camera is about to stop"), about: .thermal)
             case .cooled(.serious):
-                // Down from critical (or worse): photos are developed again, so the red card goes; still warm enough
-                // for the simpler viewfinder, which the warning says.
+                // Down from critical (or worse): photos are developed again, so the red cards go.
                 clearNotice(.thermal)
                 notices.clear(key: Self.refusalKey(.thermal))
-                warn(tr("The phone is getting hot: the viewfinder is simplified"), about: .thermal)
             case .cooled(.critical):
                 // Down from "about to stop": still too hot to develop.
                 notices.clear(key: Self.refusalKey(.thermal))
@@ -803,7 +809,6 @@ final class CameraViewModel: ObservableObject {
                 // A "Recording stopped" card has a key of its own and stays until dismissed.
                 clearNotice(.thermal)
                 notices.clear(key: Self.refusalKey(.thermal))
-                message = tr("The phone has cooled down")
             case .stopRecording(let shutdown):
                 if recorder != nil {
                     stopRecording(failure: shutdown ? tr("Recording stopped: the phone is too hot, the camera is about to stop")
@@ -812,6 +817,8 @@ final class CameraViewModel: ObservableObject {
             default: break
             }
         }
+        // Said only after a red card: a merely warm phone never said anything.
+        if wasCritical, !actions.pauseDevelop { message = tr("The phone has cooled down") }
     }
 
     /** The interruption is over; the session runs again by itself. */
@@ -912,6 +919,7 @@ final class CameraViewModel: ObservableObject {
                     renderer.zoom = targetDigitalZoom
                 }
                 flashAvailable = lens.hasFlash
+                if !hasOpenedCamera { prewarmLook() }
                 controller.setJpegExposure(settings.exposureEv)
                 controller.setVideoExposure(settings.exposureEv)
                 recording = try await controller.start(lens, format: settings.rawFormat, video: videoMode,
@@ -919,6 +927,7 @@ final class CameraViewModel: ObservableObject {
                                                        videoTier: settings.effectiveVideoTier,
                                                        nonRaw: settings.nonRawLenses)
                 guard !Task.isCancelled else { return }
+                Perf.once("launch.camera")
                 if controller.shootsJpeg && !videoMode {
                     // Remembered, so it is known without RAW if the setting goes off again (and then left out).
                     CameraController.markWithoutRaw(lens)
@@ -1697,6 +1706,7 @@ final class CameraViewModel: ObservableObject {
         // The QR detector reports only codes it sees: these few frames a second let a code that left the view go.
         qrSeen(nil)
         guard status == .ready else { return }
+        Perf.once("launch.base")
         // A slider left off 0 over a camera restart locks here, once the new exposure has been metered.
         if aeLock.isWaiting, !switchingLens, videoMode ? videoBase != nil : live != nil {
             aeLock.frame(adjusting: controller.activeDevice?.isAdjustingExposure ?? false,
@@ -1761,6 +1771,10 @@ final class CameraViewModel: ObservableObject {
         // A held exposure (by hand or AE LOCK): the photo skips SceneRecognition (developShot's lockedExposureEv), so
         // the viewfinder does too. Its sunlight guess reads ISO and time, which the hand moves.
         let heldAtStart = handAtStart != nil || exposureHeld
+        if !state.faces.isEmpty && !skinWarmed {
+            skinWarmed = true
+            Task.detached(priority: .utility) { SkinSegmenter.prewarm() }
+        }
         Task.detached(priority: .userInitiated) { [weak self] in
             var defaults = DevelopParams()
             if let xy = state.whiteXY {
@@ -1912,6 +1926,7 @@ final class CameraViewModel: ObservableObject {
                                            bloomSources: nil, skinMask: nil, grainSizeScale: Self.grainSizeScale(s),
                                            grainStrength: Self.grainStrength(s), film: film)
             renderer.params = shader
+            Perf.once("launch.picture")
             updateHistogram(shader, l.base)
         }
     }
@@ -2345,16 +2360,8 @@ final class CameraViewModel: ObservableObject {
         #if DEBUG
         debugWake()
         #endif
-        let result = idle.evaluate(now: idleNow, inputs)
-        // Only warm: the viewfinder is still full, so the text doesn't say otherwise. From serious on the thermal
-        // monitor's own notice stands, and this one mustn't replace it (the critical card above all).
-        // Cooled down or off the charger: what the warning said is over.
-        if inputs.thermal < .fair || !inputs.charging || !inputs.noSavingOnCharger { clearIdleHeatWarning() }
-        if result.warnHeat, thermal.policy.level < .serious {
-            warn(tr("The phone is warm: saving power"), about: .thermal)
-            idleHeatWarning = true
-        }
-        setIdleStage(result.stage)
+        let stage = idle.evaluate(now: idleNow, inputs)
+        setIdleStage(stage)
         updateIdleTimer()
     }
 
@@ -2375,15 +2382,7 @@ final class CameraViewModel: ObservableObject {
     func userActivity() {
         idle.activity(now: idleNow)
         // Posted while still at full rate, so no change of stage may follow to take it away.
-        clearIdleHeatWarning()
         setIdleStage(.awake)
-    }
-
-    private func clearIdleHeatWarning() {
-        guard idleHeatWarning else { return }
-        idleHeatWarning = false
-        // From serious on the notice under this key is the thermal monitor's.
-        if thermal.policy.level < .serious { clearNotice(.thermal) }
     }
 
     private func setIdleStage(_ stage: IdleStage) {
@@ -3519,6 +3518,7 @@ final class CameraViewModel: ObservableObject {
                 + "gpu \(String(format: "%.1f", renderer.meanGpuMs)) quality \(renderer.quality)"
             tuning = TuningData.state()
         }
+        Perf.mark("shot.press")
         pending += 1
         saver.reserve()
         Task {
@@ -3533,6 +3533,7 @@ final class CameraViewModel: ObservableObject {
                 let data = result.dng
                 let file = try await Task.detached(priority: .userInitiated) { try UnsavedStore.store(data, name: name) }.value
                 saver.release()
+                Perf.mark("shot.captured")
                 // The LiDAR camera's frames don't calibrate W's viewfinder: its scale is learned on W's own.
                 saver.enqueue(CapturedShot(file: file, name: name, settings: s, viewfinderKey: result.lidar ? nil : viewfinderKey,
                                            iso: result.iso, exposureSeconds: result.exposureSeconds, compensationEv: result.compensationEv, mayHaveFace: mayHaveFace, viewfinder: live?.base, viewfinderExposure: live?.auto.exposure ?? 0, meter: meter, date: Date(), frameNumber: frameNumber, spotMetered: spotMetered, lockedExposureEv: manual?.lockedEv(compensationEv: result.compensationEv) ?? lockedEv,
@@ -3565,6 +3566,7 @@ final class CameraViewModel: ObservableObject {
      * Photos, what to do when this throws).
      */
     private func developShot(_ shot: CapturedShot) async throws -> ShotOutcome {
+        Perf.mark("shot.develop")
         let s = shot.settings
         let look = s.look
         // LUT first, on the main actor (it's cached there).
@@ -3594,10 +3596,12 @@ final class CameraViewModel: ObservableObject {
                     // the phone's camera. Flash shots too: unlike the Pixel's manual flash, the iPhone's flash is
                     // exposed by its own AE.
                     let analysisStart = Date()
+                    // The face landmarks (eyes and lips out of the mask) are only for skin retouch.
+                    let retouches = s.develop(DevelopParams(), hasFace: true).skinRetouch > 0
                     var captureEv = shot.compensationEv
                     var a = AutoAnalysis.analyze(img, label: shot.name, noiseIsoScale: lumaScale, fallbackIso: shot.iso,
                                                  detectSkin: shot.mayHaveFace, meter: shot.meter, phoneAe: true,
-                                                 captureEv: captureEv, splitLuma: false)
+                                                 captureEv: captureEv, splitLuma: false, skinFeatures: retouches)
                     // ProRAW at .speed (a manual exposure): the raw's brightness over AE's metering isn't what previewScale
                     // learned from balanced captures (iPhone 15 Pro Max, ISO 3200 1/15 s: raw key 0.015 against the
                     // viewfinder's 0.040, -1.4 EV). The difference is read as extra compensation, so the photo develops as
@@ -3607,9 +3611,8 @@ final class CameraViewModel: ObservableObject {
                         Self.log.notice("\(shot.name, privacy: .public): matched to the viewfinder by \(offset) EV")
                         if abs(offset) > 0.05 {
                             captureEv -= offset
-                            a = AutoAnalysis.analyze(img, label: shot.name, noiseIsoScale: lumaScale, fallbackIso: shot.iso,
-                                                     detectSkin: shot.mayHaveFace, meter: shot.meter, phoneAe: true,
-                                                     captureEv: captureEv, splitLuma: false)
+                            a = AutoAnalysis.redevelop(a, label: shot.name, noiseIsoScale: lumaScale, meter: shot.meter,
+                                                       captureEv: captureEv, splitLuma: false)
                         }
                     }
                     let analysisMs = Int(Date().timeIntervalSince(analysisStart) * 1000)
@@ -3762,6 +3765,9 @@ final class CameraViewModel: ObservableObject {
                         ].joined(separator: "\n") + "\n")
                     }
 
+                    // The full frame (~73 MB at 12 MP) isn't needed past here: freed before the DNG is assembled.
+                    img.close()
+
                     // The DNG with the developed preview embedded, beside the folder Photos saves from (PhotoSaver moves it
                     // in: written straight into `ready`, Retry could save and delete it before the shot's own save).
                     // Without one (no preview, or the embed failed) the original raw goes in as it was captured.
@@ -3863,7 +3869,11 @@ final class CameraViewModel: ObservableObject {
 
     private func loadLut(_ id: String) async throws -> LutData {
         if let l = luts[id] { return l }
-        let data = try await Task.detached(priority: .userInitiated) { try LutLoader.load(id) }.value
+        // One load however many ask while it runs (the launch prewarm and the first publish).
+        let load = lutLoads[id] ?? Task.detached(priority: .userInitiated) { try LutLoader.load(id) }
+        lutLoads[id] = load
+        defer { lutLoads[id] = nil }
+        let data = try await load.value
         luts[id] = data
         return data
     }
@@ -3871,12 +3881,25 @@ final class CameraViewModel: ObservableObject {
     /** A film stock's two LUTs, loaded once (Film mode). */
     private func loadFilm(_ id: String) async throws -> FilmData {
         if let f = films[id] { return f }
-        let data = try await Task.detached(priority: .userInitiated) {
+        let load = filmLoads[id] ?? Task.detached(priority: .userInitiated) {
             guard let stock = try FilmStocks.byId(id) else { throw LutError(message: "Unknown film stock \(id)") }
             return try FilmStocks.load(stock)
-        }.value
+        }
+        filmLoads[id] = load
+        defer { filmLoads[id] = nil }
+        let data = try await load.value
         films[id] = data
         return data
+    }
+
+    /** The current look's LUT or film stock, loaded while the camera starts: the first developed picture needn't wait. */
+    private func prewarmLook() {
+        let s = settings
+        let p = LookApplier.apply(DevelopParams(), look: s.look, strength: s.strength, adjust: .none, hasFace: false)
+        Task {
+            if let id = p.lut { _ = try? await loadLut(id) }
+            if let id = p.film { _ = try? await loadFilm(id) }
+        }
     }
 
     /**

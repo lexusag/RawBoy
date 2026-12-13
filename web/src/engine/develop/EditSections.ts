@@ -13,7 +13,7 @@ export const EDIT_SECTION_FIELDS: Record<EditSectionId, readonly (keyof DevelopP
   curve: ['curves'],
   colour: ['temperature', 'tint', 'saturation'],
   primaries: ['redHue', 'redPurity', 'greenHue', 'greenPurity', 'blueHue', 'bluePurity', 'tintHue', 'tintPurity'],
-  detail: ['denoise', 'colorDenoise', 'sharpening', 'localContrast', 'highpassContrast'],
+  detail: ['denoise', 'colorDenoise', 'aiDenoise', 'sharpening', 'localContrast', 'highpassContrast'],
   portrait: [
     'depthBlur', 'depthFocus', 'depthFalloff', 'depthEdge', 'skinRetouch', 'blemishRemoval', 'bumpRemoval', 'portraitRetouch',
     'retouchBlemishes', 'retouchSkinEven', 'retouchRedness', 'retouchUnderEye', 'retouchLines', 'retouchShine',

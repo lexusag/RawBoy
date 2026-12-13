@@ -210,4 +210,42 @@ final class WaveletDenoise {
                 chromaKeep: fineChroma ? 1 : chromaKeep)
         }
     }
+
+    /**
+     * Runs the Metal wavelet denoise pre-pass on a linear Rec.2020 half-float RGB buffer and reads back the denoised
+     * half-float RGB pixels. Used before AI denoise so coarse colour blotches are removed first.
+     * [denoise]/[colorDenoise]: 0..1 sliders. Returns [pixels] unchanged when both are 0.
+     */
+    nonisolated(unsafe) private static let shared = WaveletDenoise()
+    private static let sharedLock = NSLock()
+    nonisolated(unsafe) private static var sharedCalls = 0
+
+    public static func denoiseHalfRgb(_ pixels: [UInt16], width: Int, height: Int, pixelScale: Float,
+                                      denoise: Float, colorDenoise: Float) -> [UInt16] {
+        guard active(denoise, colorDenoise), width > 0, height > 0 else { return pixels }
+        let ctx = MetalContext.shared
+        guard let commands = ctx.queue.makeCommandBuffer() else { return pixels }
+        let srcTex: MTLTexture = pixels.withUnsafeBufferPointer {
+            DevelopTextures.halfRgbTexture(width, height, $0.baseAddress!)
+        }
+        // One shared denoiser (pipelines and work textures made once), used by one caller at a time; a fresh source key
+        // per call, since its cache is keyed by the source.
+        sharedLock.lock()
+        defer { sharedLock.unlock() }
+        sharedCalls &+= 1
+        let outTex = shared.encode(commands, src: srcTex, srcKey: sharedCalls, pixelScale: pixelScale,
+                                   denoise: denoise, colorDenoise: colorDenoise)
+        commands.commit()
+        commands.waitUntilCompleted()
+        var rgba = [UInt16](repeating: 0, count: width * height * 4)
+        outTex.getBytes(&rgba, bytesPerRow: width * 8, from: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0)
+        var out = [UInt16](repeating: 0, count: width * height * 3)
+        for i in 0..<(width * height) {
+            out[i * 3] = rgba[i * 4]
+            out[i * 3 + 1] = rgba[i * 4 + 1]
+            out[i * 3 + 2] = rgba[i * 4 + 2]
+        }
+        return out
+    }
 }
+

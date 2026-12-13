@@ -115,7 +115,9 @@ public final class DevelopRenderer: NSObject, MTKViewDelegate {
             let zoomed = tile != nil
             let texture = zoomed ? tile!.texture : preview
             source = texture
-            if WaveletDenoise.active(p.denoise, p.colorDenoise) {
+            if WaveletDenoise.active(p.denoise, p.colorDenoise) && zoomed && tile!.preDenoised {
+                denoised = true  // AI denoise's tile: the pre-pass ran before the network
+            } else if WaveletDenoise.active(p.denoise, p.colorDenoise) {
                 let key: AnyHashable = zoomed ? "tile" : AnyHashable(previewVersion)
                 let scale = zoomed ? 1 : Float(preview.width) / Float(image!.fullWidth)
                 source = denoiser.encode(commands, src: texture, srcKey: key, pixelScale: scale,

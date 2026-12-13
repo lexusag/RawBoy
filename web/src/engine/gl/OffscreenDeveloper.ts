@@ -60,14 +60,15 @@ export class OffscreenDeveloper {
    * [scale] > 1 (film scan export): [out] is in output pixels, [scale] times the photo's; the input is first upscaled by
    * [scale] (ScanUpscaler) and [inRect] must have even edges, so the upscaled grid is whole pixels that line up with the
    * output's (an integer number of output pixels from the photo's origin).
+   * [preDenoised]: [input] already went through the wavelet denoise pre-pass (AI denoise), so only the shader is told.
    */
-  render(params: ShaderParams, input: Uint16Array, inRect: PixelRect, out: PixelRect, scale = 1): Uint16Array | Uint32Array {
+  render(params: ShaderParams, input: Uint16Array, inRect: PixelRect, out: PixelRect, scale = 1, preDenoised = false): Uint16Array | Uint32Array {
     const gl = this.gl;
     this.regionSource = null;
     this.inputs.bind(params);
     gl.bindTexture(gl.TEXTURE_2D, this.inputTexture);
     uploadHalfRgb(gl, inRect.width, inRect.height, input);
-    let texture = this.censored(params, this.denoised(params, inRect.width, inRect.height, 1), inRect.width, inRect.height, { x: inRect.x, y: inRect.y, scaleX: 1, scaleY: 1 });
+    let texture = this.censored(params, this.denoised(params, inRect.width, inRect.height, 1, preDenoised), inRect.width, inRect.height, { x: inRect.x, y: inRect.y, scaleX: 1, scaleY: 1 });
     let texW = inRect.width;
     let texH = inRect.height;
     if (scale > 1) {
@@ -122,10 +123,10 @@ export class OffscreenDeveloper {
   }
 
   /** The input texture, or its copy through the wavelet denoise pre-pass when denoise is on (see WaveletDenoise). */
-  private denoised(p: ShaderParams, width: number, height: number, pixelScale: number): WebGLTexture {
+  private denoised(p: ShaderParams, width: number, height: number, pixelScale: number, preDenoised = false): WebGLTexture {
     this.uploads++; // every render uploads new pixels
     this.denoisedInput = this.denoiser.active(p.denoise, p.colorDenoise);
-    if (!this.denoisedInput) return this.inputTexture;
+    if (!this.denoisedInput || preDenoised) return this.inputTexture;
     return this.denoiser.apply(this.inputTexture, `u${this.uploads}`, width, height, pixelScale, p.denoise, p.colorDenoise);
   }
 
