@@ -123,22 +123,8 @@ correctly); **Settings › Mirror selfies** (Android, off by default) saves them
   The iPhone eases the tracking frame's place and size (a One-Euro
   filter: still when the subject is, close behind when it moves) and glides between answers; while a detector's box is
   an old report, the patch carries it along. Android has none of this yet.
-  **LiDAR** (iPhones that have it; automatic, no setting): the back wide lens (1x) opens as the plain camera. Once a
-  subject is followed, the camera swaps to the iPhone's LiDAR camera, the same lens with a depth picture beside it, and
-  back to the plain camera 4 s after tracking ends (a re-tap meanwhile doesn't swap twice). The swap holds the last
-  frame for a moment, keeps the tracking frame, focus, zoom, stabilization and detectors, and starts exposure and white
-  balance from the plain camera's; depth is used from its first picture (the first tap's object cut has none). No swap
-  during a recording, with a photo in flight, with ISO / shutter / white balance by hand or AE / WB LOCK, or while the
-  phone is hot (serious or worse: an open LiDAR camera goes back to the plain one). Photos taken on the LiDAR camera
-  don't calibrate the viewfinder (W learns it on its own frames; development builds drop W's scale once, since it was
-  learned on the LiDAR camera). It cuts the tapped object from what is behind or in front of it (a thin thing held before
-  a bottle gets its own frame), finds the object when no mask has it, and refuses a patch match clearly nearer
-  (something covering the subject) or farther than the subject. Wherever depth doesn't read, tracking goes as without
-  it. The wide lens is used as before when the LiDAR camera would lack anything it offers (checked at the first swap: exposure,
-  focus, white balance, ISO and shutter ranges, field of view, photo size, raw format), in video with Apple Log or with
-  stabilization on (depth isn't stabilized; switched on later, depth just stops), and on the other lenses. Settings (under Video stabilization) and Help say that
-  stabilization turns LiDAR off; switching it on while a subject is followed shows the same line as a notice. No depth
-  while the phone is hot (serious or worse).
+  Tracking doesn't use LiDAR: the back wide lens stays the plain camera, since swapping to the LiDAR camera restarted
+  the viewfinder and shifted its colour and brightness.
 - **Selfie flash (Android):** the selfie camera has no flash unit, so the bolt button there turns on a **screen flash**: on the
   shutter the screen goes to full brightness with a wide warm-white frame around the picture, and the shot is taken
   about half a second later, exposed by the camera's AE under that light (single frame, no burst merging). On phones

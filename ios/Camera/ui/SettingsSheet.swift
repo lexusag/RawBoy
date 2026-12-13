@@ -150,9 +150,6 @@ private struct VideoSettingsPage: View {
                     Binding(get: { vm.settings.videoStabilization }, set: vm.setVideoStabilization))
             } footer: {
                 VStack(alignment: .leading) {
-                    if CameraController.hasLidar {
-                        Text(tr("In stabilized video LiDAR is off; tracking works without depth."))
-                    }
                     // What a recording is: always 1080p, in the codec the recorder would pick now.
                     Text(tr("Active format: %s", "\(VideoRecorder.size.short)p · \(tr(vm.settings.videoFrameRate.label))"
                             + " · \(VideoRecorder.expectedCodecLabel)"))

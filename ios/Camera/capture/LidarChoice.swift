@@ -8,6 +8,12 @@ import Foundation
  */
 enum LidarChoice {
     /**
+     * Off: swapping cameras under a followed subject restarted the viewfinder, and colour and brightness jumped.
+     * Nothing opens the LiDAR camera while this is false; the rest of the depth path stays unused.
+     */
+    static let swapsCamera = false
+
+    /**
      * Whether to try it at all: the back W, and in video mode no Apple Log (it has no depth with it), at
      * most 30 fps (depth comes no faster), and no stabilization (its frames are cropped and moved, the depth isn't).
      */

@@ -461,8 +461,6 @@ final class CameraController: NSObject, @unchecked Sendable {
     private var seedingExposure = false
     /** Under stateLock: whether the LiDAR camera may stand in for the open one now, and whether it does. */
     private var lidarState = (possible: false, inUse: false)
-    /** The iPhone has LiDAR: what the app says about it is shown only then. */
-    static let hasLidar = AVCaptureDevice.default(.builtInLiDARDepthCamera, for: .video, position: .back) != nil
 
     /** The LiDAR camera may stand in for the open camera (the back W, LidarChoice, not refused). */
     var lidarPossible: Bool { stateLock.withLock { lidarState.possible } }
@@ -869,7 +867,7 @@ final class CameraController: NSObject, @unchecked Sendable {
 
     /** The LiDAR camera to open for [lens], or nil to open the lens itself. On the queue. */
     private func lidarDevice(for lens: Info, format: RawFormat) -> AVCaptureDevice? {
-        guard !lens.isFront, lens.label == "W", !lidarRefused.contains(lidarKey(format)),
+        guard LidarChoice.swapsCamera, !lens.isFront, lens.label == "W", !lidarRefused.contains(lidarKey(format)),
               let lidar = AVCaptureDevice.default(.builtInLiDARDepthCamera, for: .video, position: .back),
               let wide = AVCaptureDevice(uniqueID: lens.deviceId) else { return nil }
         guard videoFormat else {
