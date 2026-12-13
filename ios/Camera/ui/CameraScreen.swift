@@ -1075,7 +1075,10 @@ struct CameraScreen: View {
 
     /** The B&W switch beside the shutter. The stock tray has its own, so this one steps aside while it is open. */
     private var monoButton: some View {
-        MonoToggle(on: vm.settings.monoMode) { on in changeList { vm.setMono(on) } }
+        // The new stock is announced under the picture as after a swipe (as Android's toggleMono): no list shows it.
+        MonoToggle(on: vm.settings.monoMode) { on in
+            changeStock(slide: 0) { vm.setMono(on); return true }
+        }
             .accessibilityIdentifier("cam.mono")
             .hidden(when: stockTrayOpen || vm.recordingSeconds != nil)
     }
