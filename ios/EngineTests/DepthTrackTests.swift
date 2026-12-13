@@ -275,6 +275,17 @@ final class DepthTrackTests: XCTestCase {
         XCTAssertTrue(needs(wants: true, stabilizes: false))
     }
 
+    func testSwapErrorWaitsAndNeedsFramesToCountAsRecovered() {
+        XCTAssertTrue(LidarSwap.defersError(swapping: true, sinceSwap: nil))
+        XCTAssertTrue(LidarSwap.defersError(swapping: false, sinceSwap: 0.3))
+        XCTAssertFalse(LidarSwap.defersError(swapping: false, sinceSwap: 5))
+        XCTAssertFalse(LidarSwap.defersError(swapping: false, sinceSwap: nil))
+        XCTAssertTrue(LidarSwap.recovered(running: true, lastFrame: 11, errorAt: 10, now: 11.1))
+        XCTAssertFalse(LidarSwap.recovered(running: false, lastFrame: 11, errorAt: 10, now: 11.1), "stopped")
+        XCTAssertFalse(LidarSwap.recovered(running: true, lastFrame: 9, errorAt: 10, now: 11), "no frame since")
+        XCTAssertFalse(LidarSwap.recovered(running: true, lastFrame: 10.1, errorAt: 10, now: 11), "frames stopped")
+    }
+
     func testSecondTapOnTheSameSpot() {
         let at = CGPoint(x: 100, y: 200)
         XCTAssertTrue(FocusTap.isSecond(sinceLast: 0.05, last: at, tap: at, radius: 40))

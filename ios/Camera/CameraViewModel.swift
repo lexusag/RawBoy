@@ -350,6 +350,9 @@ final class CameraViewModel: ObservableObject {
      * last subject stopped being followed; the next check (the hold after tracking, a refused swap's retry).
      */
     private var lidarSwapping = false
+    private var lidarSwappedAt: TimeInterval?
+    /** A run time error around a swap, waiting to see whether the session got over it. */
+    private var lidarErrorCheck: Task<Void, Never>?
     private var trackingEndedAt: TimeInterval?
     private var lidarCheck: Task<Void, Never>?
     private var systemSmoother = SubjectPick.MarkSmoother()
@@ -842,9 +845,17 @@ final class CameraViewModel: ObservableObject {
     }
 
     /** The session failed at run time. A media services reset was already restarted by the controller. */
-    private func sessionFailed(_ error: AVError?) {
+    private func sessionFailed(_ error: AVError?, rechecked: Bool = false) {
         // Stopped under the gallery by us: whatever the stopping raised, the restart on closing starts afresh.
         guard active, !suspendedForGallery else { return }
+        let sinceSwap = lidarSwappedAt.map { ProcessInfo.processInfo.systemUptime - $0 }
+        // Reopening the camera for a LiDAR swap raises an error the session gets over by itself: restarting at once
+        // would drop the tracking just started.
+        if !rechecked, error?.code != .mediaServicesWereReset,
+           LidarSwap.defersError(swapping: lidarSwapping, sinceSwap: sinceSwap) {
+            recheckSession(error)
+            return
+        }
         if recorder != nil { stopRecording(failure: tr("Recording stopped: the camera stopped")) }
         // A restarted session is back on auto exposure.
         releaseManualExposure()
@@ -883,6 +894,24 @@ final class CameraViewModel: ObservableObject {
         pendingSwitchZoom = nil
         status = .failed
         fail(tr("Camera error: %s", error?.localizedDescription ?? ""), about: .camera)
+    }
+
+    /** A second after the swap is over, restart as for any error unless the session runs and frames come again. */
+    private func recheckSession(_ error: AVError?) {
+        guard lidarErrorCheck == nil else { return }
+        let errorAt = ProcessInfo.processInfo.systemUptime
+        Self.log.notice("session error around a lidar swap: \(error?.localizedDescription ?? "unknown", privacy: .public)")
+        lidarErrorCheck = Task { [weak self] in
+            repeat {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+            } while self?.lidarSwapping == true
+            guard let self else { return }
+            let recovered = await controller.recovered(since: errorAt)
+            lidarErrorCheck = nil
+            ObjectFinder.record("lidar swap error: \(recovered ? "session recovered" : "restart")")
+            // A start under way replaces the session anyway.
+            if !recovered, !switchingLens, !cameraStarting { sessionFailed(error, rechecked: true) }
+        }
     }
 
     func openSettingsApp() {
@@ -1167,6 +1196,7 @@ final class CameraViewModel: ObservableObject {
             Task {
                 let result = await controller.setLidar(on, lensId: lens.deviceId)
                 lidarSwapping = false
+                lidarSwappedAt = ProcessInfo.processInfo.systemUptime
                 // Neither camera opened: start again from scratch, which also says so if that fails.
                 if result == .failed {
                     if !switchingLens, let info { switchTo(info) }

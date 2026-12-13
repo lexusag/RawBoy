@@ -150,6 +150,19 @@ enum LidarSwap {
         sizeChanged || tierChanged || (wantsStabilization && available && !stabilizes)
     }
 
+    /** A run time error this soon after a swap may be the swap's own. */
+    static let errorGraceSeconds = 2.0
+
+    /** Whether a run time error waits to be checked again instead of restarting the camera at once. */
+    static func defersError(swapping: Bool, sinceSwap: Double?) -> Bool {
+        swapping || (sinceSwap.map { $0 <= errorGraceSeconds } ?? false)
+    }
+
+    /** Whether the session got over an error at `errorAt`: running, with a frame after it and in the last half second. */
+    static func recovered(running: Bool, lastFrame: Double, errorAt: Double, now: Double) -> Bool {
+        running && lastFrame > errorAt && now - lastFrame < 0.5
+    }
+
     static func decide(_ i: Inputs) -> Action {
         // A reopened camera drops frames of a recording (the controller refuses while a still is in flight).
         if i.recording { return .stay }

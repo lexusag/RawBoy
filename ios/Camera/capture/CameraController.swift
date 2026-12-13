@@ -502,6 +502,20 @@ final class CameraController: NSObject, @unchecked Sendable {
     var lidarPossible: Bool { stateLock.withLock { lidarState.possible } }
     /** The LiDAR camera is the open one. */
     var lidarInUse: Bool { stateLock.withLock { lidarState.inUse } }
+
+    /** When the last viewfinder frame came (system uptime). Under stateLock. */
+    private var lastVideoFrame: TimeInterval = 0
+
+    /** Whether the session runs and delivers frames since `errorAt`. Asked on the queue, so after a swap under way. */
+    func recovered(since errorAt: TimeInterval) async -> Bool {
+        await withCheckedContinuation { (c: CheckedContinuation<Bool, Never>) in
+            queue.async {
+                let frame = self.stateLock.withLock { self.lastVideoFrame }
+                c.resume(returning: LidarSwap.recovered(running: self.session.isRunning, lastFrame: frame, errorAt: errorAt,
+                                                        now: ProcessInfo.processInfo.systemUptime))
+            }
+        }
+    }
     /**
      * Modes (photo per raw format, video per rate and tier) in which the LiDAR camera was found not to do all W does:
      * not tried again, so the camera doesn't open twice at each launch. Kept for this app and iOS build: an update
@@ -2601,7 +2615,10 @@ extension CameraController: AVCaptureVideoDataOutputSampleBufferDelegate, AVCapt
             return
         }
         guard let buffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
-        let context = stateLock.withLock { frameContext }
+        let context = stateLock.withLock {
+            lastVideoFrame = ProcessInfo.processInfo.systemUptime
+            return frameContext
+        }
         if let device = context.device {
             // As-shot white for the live develop, from the camera's current white balance.
             let gains = device.deviceWhiteBalanceGains
