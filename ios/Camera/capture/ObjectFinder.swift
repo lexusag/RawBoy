@@ -6,9 +6,10 @@ import RawBoyEngine
 import Vision
 
 /**
- * The object under a tap in one upright picture, and its name. iOS 27's segmentation seeded at the tap when its model is
- * on the phone; else (older iOS, model not there yet, nothing found) the foreground mask of a square around the tap, so
- * a small thing stands out, then of the whole picture.
+ * The object under a tap in one upright picture, and its name. In a square around the tap first, so a small thing stands
+ * out: iOS 27's segmentation seeded at the tap when its model is on the phone, else (older iOS, model not there yet,
+ * nothing found) the foreground mask. A square whose side cuts the object (a tall thing tapped near one end) is searched
+ * again around the part it saw; then the whole picture; then the part the square saw; then Vision's objectness boxes.
  */
 enum ObjectFinder {
     /** Long side the masks are read at. */
@@ -39,6 +40,8 @@ enum ObjectFinder {
             let middle = CGPoint(x: 0.5, y: 0.5)
             if #available(iOS 27.0, *) { _ = await segmented(blank, at: middle) }
             _ = foreground(blank, at: middle)
+            _ = objectness(blank, at: middle, crop: CGRect(x: 0, y: 0, width: 256, height: 256),
+                           of: CGSize(width: 256, height: 256))
             _ = name(blank, CGRect(x: 0, y: 0, width: 1, height: 1))
             log.notice("tracking models warmed in \(Int((ProcessInfo.processInfo.systemUptime - started) * 1000)) ms")
         }
@@ -58,51 +61,129 @@ enum ObjectFinder {
      * whole picture. `current` false: the tap has been superseded, so the next, costlier step isn't started.
      */
     static func find(in image: CGImage, part: CGImage, rect: CGRect, of size: CGSize, at point: CGPoint,
-                     current: () -> Bool) async -> ObjectShape? {
+                     current: () -> Bool) async -> (shape: ObjectShape?, trace: String) {
         let started = ProcessInfo.processInfo.systemUptime
-        let inside = CGPoint(x: (point.x * size.width - rect.minX) / rect.width,
-                             y: (point.y * size.height - rect.minY) / rect.height)
-        // The square's mask when its side cuts the object, and a whole picture's mask of nearly everything.
+        // What each step saw, for the log (no names, no pictures).
+        var steps: [String] = []
+        func ms() -> Int { Int((ProcessInfo.processInfo.systemUptime - started) * 1000) }
+        func percent(_ b: CGRect) -> String { "\(Int((b.width * 100).rounded()))x\(Int((b.height * 100).rounded()))%" }
+        func inSquare(_ square: CGRect) -> CGPoint {
+            CGPoint(x: (point.x * size.width - square.minX) / square.width,
+                    y: (point.y * size.height - square.minY) / square.height)
+        }
+        // The largest part of the object a square's side cut, and a whole picture's mask of nearly everything.
         var cut: ObjectShape?
         var everything: ObjectShape?
-        func uncut(_ mask: ObjectShape?) -> ObjectShape? {
-            guard let mask else { return nil }
-            cut = cut ?? SubjectPick.uncrop(mask, crop: rect, in: size, allowCut: true)
-            return SubjectPick.uncrop(mask, crop: rect, in: size)
-        }
-        func object(_ mask: ObjectShape?) -> ObjectShape? {
-            guard let mask, SubjectPick.nearlyWhole(mask.box) else { return mask }
-            everything = everything ?? mask
+        /** A square's mask as a shape of the picture: nil when the square's side cuts it (then kept in `cut`). */
+        func uncut(_ found: Found, square: CGRect, step: String) -> ObjectShape? {
+            guard let mask = found.shape else {
+                steps.append("\(step): \(found.note) none@\(ms())ms")
+                return nil
+            }
+            if let shape = SubjectPick.uncrop(mask, crop: square, in: size) {
+                steps.append("\(step): \(found.note) ok \(percent(shape.box))@\(ms())ms")
+                return shape
+            }
+            let part = SubjectPick.uncrop(mask, crop: square, in: size, allowCut: true)
+            if let part, part.box.width * part.box.height > cut.map({ $0.box.width * $0.box.height }) ?? 0 { cut = part }
+            steps.append("\(step): \(found.note) cut \(part.map { percent($0.box) } ?? "?")@\(ms())ms")
             return nil
         }
-        var method = "segmentation, crop"
-        var shape: ObjectShape?
-        if #available(iOS 27.0, *) {
-            shape = uncut(await segmented(part, at: inside))
-            if shape == nil, current() {
-                method = "segmentation, picture"
-                shape = object(await segmented(image, at: point))
+        func object(_ found: Found, step: String) -> ObjectShape? {
+            guard let mask = found.shape else {
+                steps.append("\(step): \(found.note) none@\(ms())ms")
+                return nil
             }
+            guard SubjectPick.nearlyWhole(mask.box) else {
+                steps.append("\(step): \(found.note) ok \(percent(mask.box))@\(ms())ms")
+                return mask
+            }
+            everything = everything ?? mask
+            steps.append("\(step): \(found.note) nearly whole@\(ms())ms")
+            return nil
+        }
+        /** The square `square` of the picture, cut from the whole picture's copy. */
+        func copy(_ square: CGRect) -> CGImage? {
+            let k = CGFloat(image.width) / size.width
+            return image.cropping(to: CGRect(x: square.minX * k, y: square.minY * k, width: square.width * k,
+                                             height: square.height * k).integral)
+        }
+        var segReady = false
+        if #available(iOS 27.0, *) { segReady = true }
+        /** The segmentation (when its model is there) then the foreground mask of `square`, seeded at the tap. */
+        func search(_ picture: CGImage, _ square: CGRect, _ name: String) async -> ObjectShape? {
+            let at = inSquare(square)
+            if segReady, #available(iOS 27.0, *) {
+                let found = await segmented(picture, at: at)
+                if found.note == "model not ready" || found.note == "model unavailable" { segReady = false }
+                if let shape = uncut(found, square: square, step: "seg \(name)") { return shape }
+            }
+            guard current() else { return nil }
+            return uncut(foreground(picture, at: at), square: square, step: "fg \(name)")
+        }
+        var shape = await search(part, rect, "crop")
+        // The square cut the object (a tall thing tapped near one end): searched again in one around what was seen.
+        var square = rect
+        for round in 1...2 where shape == nil && current() {
+            guard let seen = cut else { break }
+            let grown = SubjectPick.grownSquare(around: seen.box, in: size, least: square.width)
+            guard grown != square, let picture = copy(grown) else { break }
+            square = grown
+            shape = await search(picture, grown, "regrown\(round)")
+        }
+        if shape == nil, segReady, current(), #available(iOS 27.0, *) {
+            shape = object(await segmented(image, at: point), step: "seg picture")
         }
         if shape == nil, current() {
-            method = "foreground, crop"
-            shape = uncut(foreground(part, at: inside))
+            shape = object(foreground(image, at: point), step: "fg picture")
+        }
+        // The part a square holds is better than nothing: the frame hugs what is seen of the object.
+        if shape == nil, let cut {
+            steps.append("use cut")
+            shape = cut
         }
         if shape == nil, current() {
-            method = "foreground, picture"
-            shape = object(foreground(image, at: point))
+            let found = objectness(part, at: inSquare(rect), crop: rect, of: size)
+            steps.append("objectness: \(found.note)\(found.shape.map { " ok \(percent($0.box))" } ?? " none")@\(ms())ms")
+            shape = found.shape
         }
         if shape == nil, let everything {
-            method = cut == nil ? "nearly everything" : "crop, cut"
-            shape = cut ?? everything
+            steps.append("use nearly whole")
+            shape = everything
         }
-        let ms = Int((ProcessInfo.processInfo.systemUptime - started) * 1000)
+        let trace = steps.joined(separator: "; ") + "; total \(ms())ms"
         guard let shape, current() else {
-            log.notice("object: none under the tap, \(ms) ms")
-            return nil
+            log.notice("object: none under the tap: \(trace, privacy: .public)")
+            return (nil, trace)
         }
-        log.notice("object: \(method, privacy: .public) in \(ms) ms, box \(Int(shape.box.width * 100))x\(Int(shape.box.height * 100))%")
-        return shape
+        log.notice("object: box \(percent(shape.box), privacy: .public): \(trace, privacy: .public)")
+        return (shape, trace)
+    }
+
+    /** A mask's object under the tap, and what the request saw, for the log. */
+    private struct Found {
+        var shape: ObjectShape?
+        var note: String
+    }
+
+    /**
+     * Vision's objectness boxes in the square around the tap: the smallest holding the tap, a box without a mask's
+     * outline. Cheap (no model to download); the last resort.
+     */
+    private static func objectness(_ part: CGImage, at point: CGPoint, crop: CGRect, of size: CGSize) -> Found {
+        let request = VNGenerateObjectnessBasedSaliencyImageRequest()
+        do {
+            try VNImageRequestHandler(cgImage: part).perform([request])
+        } catch {
+            return Found(note: "error")
+        }
+        // Vision's boxes have their origin at the bottom left.
+        let boxes = (request.results?.first?.salientObjects ?? []).map {
+            CGRect(x: $0.boundingBox.minX, y: 1 - $0.boundingBox.maxY, width: $0.boundingBox.width,
+                   height: $0.boundingBox.height)
+        }
+        return Found(shape: SubjectPick.smallestBox(boxes, holding: point, crop: crop, in: size),
+                     note: "\(boxes.count) boxes")
     }
 
     /**
@@ -110,7 +191,7 @@ enum ObjectFinder {
      * doesn't wait for it). Vision's points have their origin at the bottom left.
      */
     @available(iOS 27.0, *)
-    private static func segmented(_ image: CGImage, at point: CGPoint) async -> ObjectShape? {
+    private static func segmented(_ image: CGImage, at point: CGPoint) async -> Found {
         let request = GenerateIterativeSegmentationRequest(seedPoint: NormalizedPoint(x: point.x, y: 1 - point.y))
         request.qualityLevel = .balanced
         switch await request.assetStatus {
@@ -118,22 +199,24 @@ enum ObjectFinder {
             break
         case .notReady:
             download(at: point)
-            return nil
+            return Found(note: "model not ready")
         default:
-            return nil
+            return Found(note: "model unavailable")
         }
         do {
-            guard let mask = try await request.perform(on: image) else { return nil }
+            guard let mask = try await request.perform(on: image) else { return Found(note: "no mask") }
             let long = max(image.width, image.height)
             let w = max(1, image.width * maskDimension / long), h = max(1, image.height * maskDimension / long)
             // Against the mask's own top value: its range isn't documented. A top this low is no object, only noise.
             let (top, bits) = TrackPixels.upperHalf(values(mask, width: w, height: h), floor: maskFloor)
-            log.notice("segmentation: mask top \(top, privacy: .public)")
-            guard let bits else { return nil }
-            return ObjectShape.find(width: w, height: h, bits: bits, at: point)
+            let note = String(format: "top %.2f", top)
+            guard let bits else { return Found(note: note + " (under floor)") }
+            let on = bits.reduce(0) { $1 ? $0 + 1 : $0 }
+            return Found(shape: ObjectShape.find(width: w, height: h, bits: bits, at: point),
+                         note: note + String(format: " on %.1f%%", 100 * Double(on) / Double(w * h)))
         } catch {
             log.error("segmentation: \(error.localizedDescription, privacy: .public)")
-            return nil
+            return Found(note: "error")
         }
     }
 
@@ -193,28 +276,68 @@ enum ObjectFinder {
     }
 
     /** The smallest foreground instance under `point`, or nil. */
-    private static func foreground(_ image: CGImage, at point: CGPoint) -> ObjectShape? {
+    private static func foreground(_ image: CGImage, at point: CGPoint) -> Found {
         let request = VNGenerateForegroundInstanceMaskRequest()
         let handler = VNImageRequestHandler(cgImage: image)
         do {
             try handler.perform([request])
-            guard let result = request.results?.first else { return nil }
+            guard let result = request.results?.first else { return Found(note: "0 instances") }
             var best: ObjectShape?
+            var under = 0
             for instance in result.allInstances {
                 // Scaled to the picture's own size: the raw instance mask's geometry isn't the picture's.
                 let mask = try result.generateScaledMaskForImage(forInstances: [instance], from: handler)
                 guard let (w, h, bits) = TrackPixels.bits(mask, maxDimension: maskDimension),
                       let shape = ObjectShape.find(width: w, height: h, bits: bits, at: point) else { continue }
+                under += 1
                 if shape.box.width * shape.box.height < best.map({ $0.box.width * $0.box.height }) ?? .infinity {
                     best = shape
                 }
             }
-            return best
+            return Found(shape: best, note: "\(result.allInstances.count) instances, \(under) under tap")
         } catch {
             log.error("object mask: \(error.localizedDescription, privacy: .public)")
-            return nil
+            return Found(note: "error")
         }
     }
+
+    /**
+     * Debug builds: one line per tracking tap appended to Documents/debug/track.log (pulled with devicectl), what the
+     * finder tried and what became of its answer. Numbers only: no pictures, no names.
+     */
+    static func record(_ line: @autoclosure () -> String) {
+        #if DEBUG
+        let text = line()
+        let stamp = ISO8601DateFormatter().string(from: Date())
+        let thermal: String
+        switch ProcessInfo.processInfo.thermalState {
+        case .nominal: thermal = "nominal"
+        case .fair: thermal = "fair"
+        case .serious: thermal = "serious"
+        case .critical: thermal = "critical"
+        @unknown default: thermal = "unknown"
+        }
+        recordQueue.async {
+            let fm = FileManager.default
+            guard let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first else { return }
+            let dir = docs.appendingPathComponent("debug", isDirectory: true)
+            try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            let url = dir.appendingPathComponent("track.log")
+            guard let data = "\(stamp) thermal=\(thermal) \(text)\n".data(using: .utf8) else { return }
+            if let handle = try? FileHandle(forWritingTo: url) {
+                defer { try? handle.close() }
+                _ = try? handle.seekToEnd()
+                try? handle.write(contentsOf: data)
+            } else {
+                try? data.write(to: url)
+            }
+        }
+        #endif
+    }
+
+    #if DEBUG
+    private static let recordQueue = DispatchQueue(label: "RawBoy-tracklog", qos: .utility)
+    #endif
 
     /** The object's name from a classification of its box, with a little around it; English, nil when unsure. */
     static func name(_ image: CGImage, _ box: CGRect) -> String? {

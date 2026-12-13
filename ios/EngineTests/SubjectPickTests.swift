@@ -259,6 +259,57 @@ final class SubjectPickTests: XCTestCase {
         XCTAssertNotNil(SubjectPick.uncrop(cut, crop: left, in: size))
     }
 
+    func testATallThingCutByTheSquareIsSearchedAgainAroundWhatWasSeen() throws {
+        // The phone's case: a vape standing on a desk, tapped near its foot; the square around the tap cut its top.
+        let size = CGSize(width: 1181, height: 1574)
+        let tap = CGPoint(x: 0.3726, y: 0.5604)
+        let square = SubjectPick.cropRect(around: tap, in: size)
+        let mask = ObjectShape(box: CGRect(x: 0.27, y: 0, width: 0.28, height: 0.72), seed: CGPoint(x: 0.4, y: 0.5))
+        XCTAssertNil(SubjectPick.uncrop(mask, crop: square, in: size))
+        let seen = try XCTUnwrap(SubjectPick.uncrop(mask, crop: square, in: size, allowCut: true))
+        let grown = SubjectPick.grownSquare(around: seen.box, in: size, least: square.width)
+        // Larger, reaching up past the cut side, holding what was seen with room, and inside the picture.
+        XCTAssertGreaterThan(grown.width, square.width)
+        XCTAssertEqual(grown.width, grown.height)
+        XCTAssertLessThan(grown.minY, square.minY)
+        let seenPx = CGRect(x: seen.box.minX * size.width, y: seen.box.minY * size.height,
+                            width: seen.box.width * size.width, height: seen.box.height * size.height)
+        XCTAssertTrue(grown.insetBy(dx: 20, dy: 20).contains(seenPx))
+        XCTAssertTrue(CGRect(origin: .zero, size: size).contains(grown))
+        // The vape's top (y 585 px) is inside now.
+        XCTAssertLessThan(grown.minY, 585)
+    }
+
+    func testTheGrownSquareStaysInsideAtThePicturesEdge() {
+        let size = CGSize(width: 1000, height: 750)
+        // Cut part along the picture's top edge, and one taller than the picture's short side.
+        let top = SubjectPick.grownSquare(around: CGRect(x: 0.4, y: 0, width: 0.1, height: 0.3), in: size, least: 300)
+        XCTAssertEqual(top.minY, 0)
+        XCTAssertTrue(CGRect(origin: .zero, size: size).contains(top))
+        let tall = SubjectPick.grownSquare(around: CGRect(x: 0.9, y: 0, width: 0.1, height: 1), in: size, least: 300)
+        XCTAssertEqual(tall.width, 750)
+        XCTAssertEqual(tall.maxX, 1000)
+        // Never smaller than the square before.
+        let tiny = SubjectPick.grownSquare(around: CGRect(x: 0.5, y: 0.5, width: 0.01, height: 0.01), in: size, least: 300)
+        XCTAssertEqual(tiny.width, 300)
+    }
+
+    func testTheSmallestObjectnessBoxHoldingTheTapFramesIt() throws {
+        let size = CGSize(width: 1000, height: 1000)
+        let crop = CGRect(x: 300, y: 300, width: 400, height: 400)
+        let tap = CGPoint(x: 0.5, y: 0.5)
+        let boxes = [CGRect(x: 0.1, y: 0.1, width: 0.8, height: 0.8), CGRect(x: 0.4, y: 0.2, width: 0.2, height: 0.6),
+                     CGRect(x: 0.7, y: 0.7, width: 0.1, height: 0.1)]
+        let shape = try XCTUnwrap(SubjectPick.smallestBox(boxes, holding: tap, crop: crop, in: size))
+        XCTAssertEqual(shape.box.width, 0.08, accuracy: 1e-6)
+        XCTAssertEqual(shape.box.height, 0.24, accuracy: 1e-6)
+        // Cut by the square's side, or nearly all of it: nothing.
+        XCTAssertNil(SubjectPick.smallestBox([CGRect(x: 0, y: 0.2, width: 0.6, height: 0.5)], holding: tap, crop: crop,
+                                             in: size))
+        XCTAssertNil(SubjectPick.smallestBox([CGRect(x: 0.02, y: 0.02, width: 0.96, height: 0.96)], holding: tap,
+                                             crop: crop, in: size))
+    }
+
     func testAMaskOfNearlyEverythingIsNotTheTappedThing() {
         XCTAssertTrue(SubjectPick.nearlyWhole(CGRect(x: 0, y: 0.1, width: 0.95, height: 0.8)))
         // A person filling most of the height.

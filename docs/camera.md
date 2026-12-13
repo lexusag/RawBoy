@@ -28,7 +28,9 @@ detector that has something of about its size where it was last seen, and only w
 the subject (someone walking in front of it holds that place too). Unless the tap was on a face or an animal's head,
 the iPhone also looks once for the object at the tap itself: on iOS 27 with Vision's segmentation seeded at the tap (iOS
 downloads its model the first time; until then, and on older iOS, the foreground mask of a square around the tap, so a
-small thing stands out, then of the whole picture). The brackets and the followed patch move onto that object and take
+small thing stands out, then of the whole picture). A tall, thin thing tapped near one end, which that square cuts, is
+looked for again in a larger square around the part it saw; failing all that, the part the square saw, or Vision's
+objectness box under the tap, still sizes the brackets. The brackets and the followed patch move onto that object and take
 its size, and a body the detectors have under the tap that is more than four times as large as it (a cup held in front
 of a person) is dropped. An object with a plain middle (a black TV) is followed by a corner or another detailed place
 on its outline, the brackets still around the whole of it. Where nothing is found, the tapped spot is followed as it

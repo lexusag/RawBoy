@@ -100,6 +100,8 @@ final class SubjectTracker: @unchecked Sendable {
         var window = SubjectPick.Window()
         /** The finder's answer, waiting for a frame: the inner value nil when it found nothing. */
         var answer: ObjectShape??
+        /** What the finder tried for that answer, for the debug log (ObjectFinder.record). */
+        var answerTrace: String?
         /** The found object's name, when known, and whether the frame stands on that object and waits for it. */
         var objectName: String?
         var awaitsName = false
@@ -290,7 +292,12 @@ final class SubjectTracker: @unchecked Sendable {
                 s.tapGrey = frame()
                 s.maskPending = findObject(in: buffer, rotation: rotation, mirror: mirror, at: p, zoom: zoom,
                                            generation: gen)
-                if !s.maskPending { s.tapGrey = nil }
+                if !s.maskPending {
+                    s.tapGrey = nil
+                    ObjectFinder.record(String(format: "tap %.3f,%.3f: frame not copied, no search", p.x, p.y))
+                }
+            } else if let d {
+                ObjectFinder.record(String(format: "tap %.3f,%.3f: detected ", p.x, p.y) + "\(d.kind), no search")
             }
             session = s
             return s.announced ? .started(true) : nil
@@ -426,15 +433,32 @@ final class SubjectTracker: @unchecked Sendable {
      * when it is about that object, and is dropped when it is much more than it.
      */
     private func take(_ found: ObjectShape?, _ s: inout Session, _ now: Grey?, _ ms: Int64) -> Event? {
+        // What became of the answer, for the debug log.
+        var outcome = "nothing found"
+        defer {
+            if let trace = s.answerTrace {
+                ObjectFinder.record("\(trace) -> \(outcome) after \(ms - s.began) ms")
+                s.answerTrace = nil
+            }
+        }
         guard let shape = found else { return nil }
         // Known even when nothing below follows it: a body much larger than it is what is behind it.
         s.object = shape.box
-        if let follower = s.follower, SubjectPick.keeps(follower.target, object: shape.box) { return nil }
-        guard let now, let tapped = s.tapGrey, tapped.width == now.width, tapped.height == now.height else { return nil }
+        if let follower = s.follower, SubjectPick.keeps(follower.target, object: shape.box) {
+            outcome = "kept detected \(follower.target.kind)"
+            return nil
+        }
+        guard let now, let tapped = s.tapGrey, tapped.width == now.width, tapped.height == now.height else {
+            outcome = "rejected: grey copy changed size"
+            return nil
+        }
         // The tap's patch has moved on or gone since: a late answer mustn't pull it off what it is on.
         if s.follower == nil && tracker.active {
             let moved = shape.box.offsetBy(dx: s.point.x - s.tap.x, dy: s.point.y - s.tap.y)
-            guard !s.searching, moved.insetBy(dx: -0.03, dy: -0.03).contains(s.point) else { return nil }
+            guard !s.searching, moved.insetBy(dx: -0.03, dy: -0.03).contains(s.point) else {
+                outcome = s.searching ? "rejected: patch searching" : "rejected: patch moved off the object"
+                return nil
+            }
         }
         // A patch on the object, taken from the tap's picture (the mask is of it) and found again in this one: where it
         // is now, and the patch is followed from then on. `spot` is where on the object it was taken.
@@ -477,8 +501,10 @@ final class SubjectTracker: @unchecked Sendable {
         }
         guard let at else {
             Self.log.notice("the object at the tap has nothing to follow")
+            outcome = "rejected: nothing to follow on it"
             return nil
         }
+        outcome = String(format: "framed %.0fx%.0f%%", shape.box.width * 100, shape.box.height * 100)
         s.follower = nil
         s.box = shape.box.size
         s.point = at
@@ -609,14 +635,20 @@ final class SubjectTracker: @unchecked Sendable {
         Task.detached(priority: .userInitiated) { [weak self] in
             var next: Look? = first
             while let look = next {
-                let found = await ObjectFinder.find(in: look.image, part: look.part, rect: look.rect, of: look.size,
-                                                    at: look.point) {
+                let (found, steps) = await ObjectFinder.find(in: look.image, part: look.part, rect: look.rect,
+                                                              of: look.size, at: look.point) {
                     self?.currentGeneration == look.generation
                 }
                 guard let self else { return }
+                let trace = String(format: "tap %.3f,%.3f frame %.0fx%.0f square %.0f: ", look.point.x, look.point.y,
+                                   look.size.width, look.size.height, look.rect.width) + steps
                 self.queue.async {
-                    guard self.session?.generation == look.generation else { return }
+                    guard self.session?.generation == look.generation else {
+                        ObjectFinder.record(trace + " -> superseded by a new tap")
+                        return
+                    }
                     self.session?.answer = .some(found)
+                    self.session?.answerTrace = trace
                 }
                 if let box = found?.box { self.nameObject(box, look) }
                 next = self.lock.withLock { () -> Look? in

@@ -237,11 +237,43 @@ enum SubjectPick {
                            outline: shape.outline.map { CGPoint(x: x($0.x), y: y($0.y)) })
     }
 
+    /** How much larger than the cut part of an object the square searched again around it is. */
+    static let regrowth: CGFloat = 1.6
+
+    /**
+     * The square (pixels of a picture of `size`) to search again around the part of an object a square's side cut
+     * (`cut`, shares of the picture): centred on that part, `regrowth` times its long side and never smaller than the
+     * square before (`least`, pixels), inside the picture. A tall thing tapped near one end reaches past a square
+     * centred on the tap; one centred on what was seen of it holds it whole.
+     */
+    static func grownSquare(around cut: CGRect, in size: CGSize, least: CGFloat) -> CGRect {
+        let long = max(cut.width * size.width, cut.height * size.height)
+        let side = min(max(long * regrowth, least), min(size.width, size.height)).rounded()
+        let x = min(max(cut.midX * size.width - side / 2, 0), size.width - side).rounded()
+        let y = min(max(cut.midY * size.height - side / 2, 0), size.height - side).rounded()
+        return CGRect(x: x, y: y, width: side, height: side)
+    }
+
     /**
      * A mask of the whole picture covering this much of it is more likely what is behind a small thing (the table, the
      * wall) than what was tapped: the mask of the square around the tap stands then.
      */
     static func nearlyWhole(_ box: CGRect) -> Bool { box.width * box.height >= 0.7 }
+
+    /**
+     * The smallest of `boxes` (shares of the square around the tap, top left origin) holding `point`, as a box of the
+     * picture; nil when none does, or it reaches a side of the square (cut) or covers nearly all of it. For Vision's
+     * objectness boxes, the last resort when no mask has the object.
+     */
+    static func smallestBox(_ boxes: [CGRect], holding point: CGPoint, crop: CGRect, in size: CGSize) -> ObjectShape? {
+        let held = boxes.filter { $0.contains(point) && !nearlyWhole($0) }.sorted { $0.width * $0.height < $1.width * $1.height }
+        for b in held {
+            if let shape = uncrop(ObjectShape(box: b, seed: CGPoint(x: b.midX, y: b.midY)), crop: crop, in: size) {
+                return shape
+            }
+        }
+        return nil
+    }
 
     /**
      * The part of the picture the tracker's grey copy shows: the middle 1 / zoom of it, a little more than digital zoom
