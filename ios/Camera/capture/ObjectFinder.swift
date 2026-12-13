@@ -58,9 +58,12 @@ enum ObjectFinder {
      * The object's shape, without its name (`name` takes longer than the tracking frame should wait). `part` is the
      * square `rect` of the camera's full picture of `size` around the tap, `image` the whole picture: the square is
      * searched first, so a small thing is seen with all its pixels; an object its side cuts is searched for in the
-     * whole picture. `current` false: the tap has been superseded, so the next, costlier step isn't started.
+     * whole picture. `current` false: the tap has been superseded, so the next, costlier step isn't started. `depth`
+     * (LiDAR, nil without): the depth picture of the tap, which cuts each mask apart where it jumps and, when no mask
+     * has the object, finds it by itself.
      */
     static func find(in image: CGImage, part: CGImage, rect: CGRect, of size: CGSize, at point: CGPoint,
+                     depth: @escaping @Sendable () -> SceneDepth? = { nil },
                      current: () -> Bool) async -> (shape: ObjectShape?, trace: String) {
         let started = ProcessInfo.processInfo.systemUptime
         // What each step saw, for the log (no names, no pictures).
@@ -116,18 +119,25 @@ enum ObjectFinder {
             return image.cropping(to: CGRect(x: square.minX * k, y: square.minY * k, width: square.width * k,
                                              height: square.height * k).integral)
         }
+        /** The part of the picture `square` (pixels) is, as shares of it. */
+        func place(_ square: CGRect) -> CGRect {
+            CGRect(x: square.minX / size.width, y: square.minY / size.height, width: square.width / size.width,
+                   height: square.height / size.height)
+        }
+        let whole = CGRect(x: 0, y: 0, width: 1, height: 1)
         var segReady = false
         if #available(iOS 27.0, *) { segReady = true }
         /** The segmentation (when its model is there) then the foreground mask of `square`, seeded at the tap. */
         func search(_ picture: CGImage, _ square: CGRect, _ name: String) async -> ObjectShape? {
             let at = inSquare(square)
             if segReady, #available(iOS 27.0, *) {
-                let found = await segmented(picture, at: at)
+                let found = await segmented(picture, at: at, depth: depth, over: place(square))
                 if found.note == "model not ready" || found.note == "model unavailable" { segReady = false }
                 if let shape = uncut(found, square: square, step: "seg \(name)") { return shape }
             }
             guard current() else { return nil }
-            return uncut(foreground(picture, at: at), square: square, step: "fg \(name)")
+            return uncut(foreground(picture, at: at, depth: depth, over: place(square)), square: square,
+                         step: "fg \(name)")
         }
         var shape = await search(part, rect, "crop")
         // The square cut the object (a tall thing tapped near one end): searched again in one around what was seen.
@@ -140,15 +150,19 @@ enum ObjectFinder {
             shape = await search(picture, grown, "regrown\(round)")
         }
         if shape == nil, segReady, current(), #available(iOS 27.0, *) {
-            shape = object(await segmented(image, at: point), step: "seg picture")
+            shape = object(await segmented(image, at: point, depth: depth, over: whole), step: "seg picture")
         }
         if shape == nil, current() {
-            shape = object(foreground(image, at: point), step: "fg picture")
+            shape = object(foreground(image, at: point, depth: depth, over: whole), step: "fg picture")
         }
         // The part a square holds is better than nothing: the frame hugs what is seen of the object.
         if shape == nil, let tapCut {
             steps.append("use cut")
             shape = tapCut
+        }
+        if shape == nil, current(), let map = depth() {
+            shape = map.region(at: point)
+            steps.append("depth region\(shape.map { " ok \(percent($0.box))" } ?? " none")@\(ms())ms")
         }
         if shape == nil, current() {
             let found = objectness(part, at: inSquare(rect), crop: rect, of: size)
@@ -199,7 +213,9 @@ enum ObjectFinder {
      * doesn't wait for it). Vision's points have their origin at the bottom left.
      */
     @available(iOS 27.0, *)
-    private static func segmented(_ image: CGImage, at point: CGPoint) async -> Found {
+    private static func segmented(_ image: CGImage, at point: CGPoint,
+                                  depth: @Sendable () -> SceneDepth? = { nil },
+                                  over place: CGRect = CGRect(x: 0, y: 0, width: 1, height: 1)) async -> Found {
         let request = GenerateIterativeSegmentationRequest(seedPoint: NormalizedPoint(x: point.x, y: 1 - point.y))
         request.qualityLevel = .balanced
         switch await request.assetStatus {
@@ -220,12 +236,23 @@ enum ObjectFinder {
             let note = String(format: "top %.2f", top)
             guard let bits else { return Found(note: note + " (under floor)") }
             let on = bits.reduce(0) { $1 ? $0 + 1 : $0 }
-            return Found(shape: ObjectShape.find(width: w, height: h, bits: bits, at: point),
-                         note: note + String(format: " on %.1f%%", 100 * Double(on) / Double(w * h)))
+            let (kept, cut) = byDepth(bits, width: w, height: h, at: point, depth: depth, over: place)
+            return Found(shape: ObjectShape.find(width: w, height: h, bits: kept, at: point),
+                         note: note + String(format: " on %.1f%%", 100 * Double(on) / Double(w * h)) + cut)
         } catch {
             log.error("segmentation: \(error.localizedDescription, privacy: .public)")
             return Found(note: "error")
         }
+    }
+
+    /** The mask cut by depth (SceneDepth.cut), and what that took off, for the log. */
+    private static func byDepth(_ bits: [Bool], width: Int, height: Int, at point: CGPoint,
+                                depth: @Sendable () -> SceneDepth?, over place: CGRect) -> ([Bool], String) {
+        // Asked only once there is a mask: LiDAR's first picture after the tap has had its time to come.
+        guard let depth = depth() else { return (bits, "") }
+        let kept = depth.cut(bits, width: width, height: height, over: place, at: point)
+        let before = bits.reduce(0) { $1 ? $0 + 1 : $0 }, after = kept.reduce(0) { $1 ? $0 + 1 : $0 }
+        return (kept, after == before ? "" : " depth cut \(before)>\(after)")
     }
 
     /**
@@ -284,7 +311,9 @@ enum ObjectFinder {
     }
 
     /** The smallest foreground instance under `point`, or nil. */
-    private static func foreground(_ image: CGImage, at point: CGPoint) -> Found {
+    private static func foreground(_ image: CGImage, at point: CGPoint,
+                                   depth: @Sendable () -> SceneDepth? = { nil },
+                                   over place: CGRect = CGRect(x: 0, y: 0, width: 1, height: 1)) -> Found {
         let request = VNGenerateForegroundInstanceMaskRequest()
         let handler = VNImageRequestHandler(cgImage: image)
         do {
@@ -292,17 +321,20 @@ enum ObjectFinder {
             guard let result = request.results?.first else { return Found(note: "0 instances") }
             var best: ObjectShape?
             var under = 0
+            var cutNote = ""
             for instance in result.allInstances {
                 // Scaled to the picture's own size: the raw instance mask's geometry isn't the picture's.
                 let mask = try result.generateScaledMaskForImage(forInstances: [instance], from: handler)
-                guard let (w, h, bits) = TrackPixels.bits(mask, maxDimension: maskDimension),
-                      let shape = ObjectShape.find(width: w, height: h, bits: bits, at: point) else { continue }
+                guard let (w, h, bits) = TrackPixels.bits(mask, maxDimension: maskDimension) else { continue }
+                let (kept, cut) = byDepth(bits, width: w, height: h, at: point, depth: depth, over: place)
+                guard let shape = ObjectShape.find(width: w, height: h, bits: kept, at: point) else { continue }
                 under += 1
                 if shape.box.width * shape.box.height < best.map({ $0.box.width * $0.box.height }) ?? .infinity {
                     best = shape
+                    cutNote = cut
                 }
             }
-            return Found(shape: best, note: "\(result.allInstances.count) instances, \(under) under tap")
+            return Found(shape: best, note: "\(result.allInstances.count) instances, \(under) under tap" + cutNote)
         } catch {
             log.error("object mask: \(error.localizedDescription, privacy: .public)")
             return Found(note: "error")

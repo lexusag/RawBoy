@@ -525,6 +525,12 @@ final class CameraViewModel: ObservableObject {
                          mirror: frame?.mirror ?? false, zoom: renderer.zoom)
         }
         controller.onDetections = { [subject] found in subject.detections(found) }
+        // LiDAR's depth, for the tracker: turned as the frames it follows.
+        controller.onDepth = { [subject, renderer] buffer, time in
+            let frame = renderer.frame
+            subject.feedDepth(buffer, time: time, rotation: frame?.rotation ?? CameraController.viewfinderRotation,
+                              mirror: frame?.mirror ?? false)
+        }
         controller.onFocusTracked = { [weak self] box in
             Task { @MainActor in self?.systemBox = (box, ProcessInfo.processInfo.systemUptime) }
         }
@@ -753,6 +759,7 @@ final class CameraViewModel: ObservableObject {
         saver.setThermalHold(actions.pauseDevelop)
         // A followed subject costs less: fewer tracked frames, no whole-frame search after a loss.
         subject.setHot(thermal.policy.level >= .serious)
+        controller.setDepthHot(thermal.policy.level >= .serious)
         // From the level, not only from the events: a phone that cooled down in the background reports none.
         if !actions.pauseDevelop { notices.clear(key: Self.refusalKey(.thermal)) }
         if !actions.indicator { clearNotice(.thermal) }
@@ -891,7 +898,8 @@ final class CameraViewModel: ObservableObject {
                 recording = try await controller.start(lens, format: settings.rawFormat, video: videoMode,
                                                        videoFps: settings.videoFrameRate.rawValue,
                                                        videoTier: settings.effectiveVideoTier,
-                                                       nonRaw: settings.nonRawLenses)
+                                                       nonRaw: settings.nonRawLenses,
+                                                       lidar: settings.lidarTracking)
                 guard !Task.isCancelled else { return }
                 if controller.shootsJpeg && !videoMode {
                     // Remembered, so it is known without RAW if the setting goes off again (and then left out).
@@ -1016,7 +1024,10 @@ final class CameraViewModel: ObservableObject {
         lockPoint = CGPoint(x: ux, y: uy)
         // Focus first scans at the tap as usual; the tracker takes over from the next frame.
         trackStarting = settings.trackFocus || track
-        if trackStarting { subject.begin(ux, uy) }
+        if trackStarting {
+            controller.setDepthWanted(true)
+            subject.begin(ux, uy)
+        }
         trackRequested = track
         if track { setManualTrack(true) }
         controller.focusAt(ux, uy)
@@ -1035,6 +1046,7 @@ final class CameraViewModel: ObservableObject {
         // away the object being looked for.
         if trackStarting { return }
         trackStarting = true
+        controller.setDepthWanted(true)
         subject.begin(lockPoint.x, lockPoint.y)
     }
 
@@ -1053,6 +1065,7 @@ final class CameraViewModel: ObservableObject {
 
     private func stopTracking() {
         subject.end()
+        controller.setDepthWanted(false)
         setManualTrack(false)
         trackStarting = false
         tracking = false
@@ -1115,7 +1128,10 @@ final class CameraViewModel: ObservableObject {
         case .started(let ok):
             trackStarting = false
             tracking = ok
-            if !ok { setManualTrack(false) }
+            if !ok {
+                setManualTrack(false)
+                controller.setDepthWanted(false)
+            }
             if ok {
                 // The tap's one-shot scan finishes before continuous autofocus takes over (`followDelay`).
                 sentFocus = point
@@ -1232,6 +1248,13 @@ final class CameraViewModel: ObservableObject {
             message = tr("Subject lost: autofocus")
             UINotificationFeedbackGenerator().notificationOccurred(.warning)
         }
+    }
+
+    /** Depth helps tracking at 1x (LiDAR phones): the camera opens anew, as the LiDAR camera or as W. */
+    func setLidarTracking(_ on: Bool) {
+        guard recorder == nil, on != settings.lidarTracking else { return }
+        change { $0.lidarTracking = on }
+        if let info, !info.isFront, info.label == "W" { switchTo(info) }
     }
 
     func setTrackFocus(_ on: Bool) {

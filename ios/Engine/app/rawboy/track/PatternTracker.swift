@@ -183,6 +183,12 @@ public final class PatternTracker {
      */
     public var searchesFrame = true
 
+    /**
+     * Refuses a match by what the picture doesn't say (its distance): at (x, y) (fractions of the frame), `relock` when
+     * the patch would be taken up again after a loss. A refused match counts as not found: nothing moves or is learned.
+     */
+    public var refuses: ((Float, Float, Bool) -> Bool)?
+
     /** For tests: the stored views, and whether the template is still the tap's. */
     var viewCount: Int { views.count }
     var templateIsAnchor: Bool { template != nil && template == anchor }
@@ -355,7 +361,8 @@ public final class PatternTracker {
         Self.sample(grey, width, height, fd.x, fd.y, fd.scale, size, &patch)
         let known = likeness(patch)
         let score = known < Self.anchorScore ? min(fd.score, known) : fd.score
-        guard score >= Self.minScore else {
+        let refused = score >= Self.minScore && refuses?(fd.x / Float(width), fd.y / Float(height), false) == true
+        guard score >= Self.minScore, !refused else {
             // Not found where it should be: look around where it was. Expected past the edge, it keeps going out.
             vx = 0
             vy = 0
@@ -423,7 +430,8 @@ public final class PatternTracker {
                 let score = likeness(patch)
                 if best == nil || score > best!.score { best = Match(x: m.x, y: m.y, scale: s, score: score, view: p.view) }
             }
-            if let b = best, b.score >= Self.relockScore {
+            if let b = best, b.score >= Self.relockScore,
+               refuses?(b.x / Float(width), b.y / Float(height), true) != true {
                 cx = b.x
                 cy = b.y
                 scale = b.scale

@@ -197,6 +197,10 @@ private struct ViewfinderSettingsPage: View {
                 }
                 row("Track subject after tap", "Focus follows what you tapped",
                     Binding(get: { vm.settings.trackFocus }, set: vm.setTrackFocus))
+                if CameraController.hasLidar {
+                    row("Use LiDAR for tracking", "At 1x, distance helps tell the subject from what is behind it",
+                        Binding(get: { vm.settings.lidarTracking }, set: vm.setLidarTracking))
+                }
                 row("QR codes", "Tap to open a link or copy the text or Wi-Fi password",
                     Binding(get: { vm.settings.scanQr }, set: vm.setScanQr))
             }
