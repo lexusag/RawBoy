@@ -354,8 +354,13 @@ enum CameraSettingsStore {
         s.nonRawLenses = d.object(forKey: "camera.nonRawLenses") as? Bool ?? def.nonRawLenses
         s.zoomMode = d.string(forKey: "camera.zoomMode").flatMap(ZoomMode.init(rawValue:)) ?? def.zoomMode
         s.language = AppLanguage.of(d.string(forKey: "camera.language"))
-        // On unless the user chose otherwise: no saved value = on (before 2026-12-13 the default was off).
+        // On by default (before 2026-12-13 the default was off).
         s.rememberLast = d.object(forKey: "camera.rememberLast") as? Bool ?? def.rememberLast
+        // save() wrote the old default (off) for everyone, so a saved false is rarely a choice: turn it on once.
+        if !d.bool(forKey: "camera.rememberLastOnMigrated") {
+            d.set(true, forKey: "camera.rememberLastOnMigrated")
+            s.rememberLast = true
+        }
         s.showHistogram = d.object(forKey: "camera.showHistogram") as? Bool ?? def.showHistogram
         s.showGrid = d.object(forKey: "camera.showGrid") as? Bool ?? def.showGrid
         s.keepScreenOn = d.object(forKey: "camera.keepScreenOn") as? Bool ?? def.keepScreenOn
