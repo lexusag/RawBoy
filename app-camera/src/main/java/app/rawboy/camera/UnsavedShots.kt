@@ -102,7 +102,7 @@ internal object UnsavedShots {
         app.cacheDir.listFiles()?.forEach { f ->
             val name = leftoverName(f.name) ?: return@forEach
             if (f.lastModified() >= processStart) return@forEach
-            if (keepFile(app, f, name) != null) n++ else f.delete()
+            if (keepFile(app, f, name) != null) n++ else if (f.length() == 0L) f.delete()
         }
         if (n > 0) Log.i(TAG, "took in $n unsaved shots left by an earlier process")
         refreshCount(app)
