@@ -2,6 +2,7 @@ package app.rawboy.camera.capture
 
 import android.content.Context
 import app.rawboy.camera.platform.RawVideoStream
+import app.rawboy.rawvideo.RawVideoFormat
 
 /**
  * How video mode records on a lens: [RAW] streams RAW_SENSOR and develops each frame itself (the engine's
@@ -144,6 +145,50 @@ object VideoCaptureEngines {
         if (facts.totalMemoryBytes in 1 until MIN_MEMORY_BYTES) return isp(IspReason.LOW_MEMORY)
         if (failure != null) return isp(IspReason.FELL_BACK)
         return VideoEngineChoice(VideoCaptureEngine.RAW)
+    }
+
+    /**
+     * The RAW video's framing: the whole 4:3 sensor when motion data is recorded (the stabilizer crops 16:9 out of
+     * it later), else 16:9 at 4K or 1080p.
+     */
+    fun framing(motionData: Boolean, uhd: Boolean): RawVideoFormat.Framing = when {
+        motionData -> RawVideoFormat.Framing.OPEN_GATE_4_3
+        uhd -> RawVideoFormat.Framing.UHD_16_9
+        else -> RawVideoFormat.Framing.HD_16_9
+    }
+
+    /**
+     * Clockwise degrees that turn a sensor frame upright as the phone is held ([deviceDegrees] clockwise from
+     * portrait), as the photos' EXIF orientation does: the selfie camera's file is the true image, not mirrored.
+     */
+    fun rotation(sensorOrientation: Int, isFront: Boolean, deviceDegrees: Int): Int =
+        if (isFront) ((sensorOrientation - deviceDegrees) % 360 + 360) % 360
+        else ((sensorOrientation + deviceDegrees) % 360 + 360) % 360
+
+    /** The viewfinder never draws fewer frames a second than this while RAW video records. */
+    const val MIN_SCREEN_FPS = 12
+
+    /**
+     * How far the viewfinder steps back while a RAW take records, so the recorder's GPU work comes first: 0 = as
+     * usual, 1 = half the frames, 2 = [MIN_SCREEN_FPS]. [thermalStride] is `ThermalLadder.Action.screenStride` (1-3);
+     * [queued] frames waiting for the recorder and [droppedSinceLastTick] frames it dropped tell that the GPU is
+     * behind.
+     */
+    fun sheddingLevel(thermalStride: Int, queued: Int, droppedSinceLastTick: Int): Int {
+        val thermal = (thermalStride - 1).coerceIn(0, 2)
+        val backlog = when {
+            droppedSinceLastTick > 0 -> 2
+            queued >= 2 -> 1
+            else -> 0
+        }
+        return maxOf(thermal, backlog)
+    }
+
+    /** The viewfinder's frame cap at [level] ([sheddingLevel]) for a take at [videoFps]; 0 = no cap. */
+    fun screenFps(level: Int, videoFps: Int): Int = when {
+        level <= 0 -> 0
+        level == 1 -> maxOf(MIN_SCREEN_FPS, videoFps / 2)
+        else -> MIN_SCREEN_FPS
     }
 
     /** Widest preview stream next to RAW video, enough for 3A (the picture comes from the raw). */

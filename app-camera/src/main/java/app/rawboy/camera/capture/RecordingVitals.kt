@@ -12,6 +12,29 @@ import java.io.File
 import java.util.Locale
 import java.util.concurrent.Executors
 
+/** What [RecordingVitals] reads from a recording, whichever path records it. */
+interface VitalsSource {
+    val name: String
+    /** The first line's description: size, rate, depth, path. */
+    val header: String
+    /** Frames drawn into (or queued for) the encoder so far. */
+    val framesSent: Int
+    val framesEncoded: Int
+    val bytesWritten: Long
+    val elapsedMs: Long
+}
+
+/** The ISP path's [VideoRecorder]. */
+private class IspVitals(private val r: VideoRecorder) : VitalsSource {
+    override val name: String get() = r.name
+    override val header: String
+        get() = "${r.sink.width}x${r.sink.height}@${r.fps}fps ${if (r.isTenBit) "10-bit" else "8-bit"} turns ${r.sink.turns}, ${r.variant}"
+    override val framesSent: Int get() = r.sink.framesSent
+    override val framesEncoded: Int get() = r.videoFrames
+    override val bytesWritten: Long get() = r.videoBytes
+    override val elapsedMs: Long get() = r.elapsedMs
+}
+
 /**
  * Logs how a recording holds up every [INTERVAL_MS] (tag `RawBoyVideo`, line `vitals`): frames drawn into the encoder
  * and encoded per second, the encoded bitrate, the thermal status and headroom, the battery, dropped frames, and GPU ms
@@ -19,7 +42,9 @@ import java.util.concurrent.Executors
  * thread never blocks on disk I/O, and included in the device report. Also evaluates [ThermalLadder] every
  * [THERMAL_CHECK_MS] so long takes shed display heat or stop cleanly before the OS kills the camera.
  */
-class RecordingVitals(private val context: Context, private val recorder: VideoRecorder) {
+class RecordingVitals(private val context: Context, private val recorder: VitalsSource) {
+    constructor(context: Context, recorder: VideoRecorder) : this(context, IspVitals(recorder))
+
     private val file = fileOf(context)
     private val power = context.getSystemService(PowerManager::class.java)
     private val battery = context.getSystemService(BatteryManager::class.java)
@@ -36,11 +61,7 @@ class RecordingVitals(private val context: Context, private val recorder: VideoR
     init {
         GpuStats.last = null
         VideoDropStats.last = null
-        val depth = if (recorder.isTenBit) "10-bit" else "8-bit"
-        record(
-            "vitals ${recorder.name}: ${recorder.sink.width}x${recorder.sink.height}@${recorder.fps}fps $depth " +
-                "turns ${recorder.sink.turns}, ${recorder.variant}, ${statusText()}",
-        )
+        record("vitals ${recorder.name}: ${recorder.header}, ${statusText()}")
     }
 
     /** Evaluates [ThermalLadder] at most every [THERMAL_CHECK_MS] and logs vitals every [INTERVAL_MS]. */
@@ -60,9 +81,9 @@ class RecordingVitals(private val context: Context, private val recorder: VideoR
         }
         val ms = now - lastAt
         if (ms >= INTERVAL_MS) {
-            val sent = recorder.sink.framesSent
-            val encoded = recorder.videoFrames
-            val bytes = recorder.videoBytes
+            val sent = recorder.framesSent
+            val encoded = recorder.framesEncoded
+            val bytes = recorder.bytesWritten
             val s = ms / 1000f
             val drops = VideoDropStats.last?.let { "; drops: $it" } ?: ""
             val gpu = GpuStats.last?.let { "; $it" } ?: ""

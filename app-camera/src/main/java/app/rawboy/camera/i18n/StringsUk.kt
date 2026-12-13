@@ -703,6 +703,10 @@ internal val UKRAINIAN: Map<String, String> = mapOf(
         "збій відеокодера",
     "Recording stopped: %s" to
         "Запис зупинено: %s",
+    "Using standard video on this lens" to
+        "На цьому об'єктиві записується звичайне відео",
+    "RAW video failed on this lens" to
+        "RAW-відео не вдалося на цьому об'єктиві",
     "4K isn't available on this lens: recording 1080p" to
         "4K недоступне на цьому об'єктиві: запис у 1080p",
     "%s. Video saved to Movies/%s" to

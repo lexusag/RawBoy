@@ -108,6 +108,15 @@ import app.rawboy.camera.capture.VideoProbe
 import app.rawboy.camera.capture.VideoProgress
 import app.rawboy.camera.capture.VideoRecorder
 import app.rawboy.camera.capture.VideoVariant
+import app.rawboy.camera.capture.IspReason
+import app.rawboy.camera.capture.PrefsRawVideoFallbackStore
+import app.rawboy.camera.capture.RawVideoFacts
+import app.rawboy.camera.capture.RawVideoFailure
+import app.rawboy.camera.capture.RawVideoTake
+import app.rawboy.camera.capture.VideoCaptureEngines
+import app.rawboy.camera.capture.VideoEngineChoice
+import app.rawboy.rawvideo.LiveRawVideoRecorder
+import app.rawboy.rawvideo.RawVideoFormat
 import app.rawboy.gl.VideoSink
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -580,6 +589,71 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private var recordingJob: Job? = null
     private var audioGranted = false
 
+    // ---- RAW video (VideoCaptureEngine.RAW): the RAW_SENSOR stream developed and recorded by the engine ----
+
+    private val rawFallbackStore = PrefsRawVideoFallbackStore(application)
+    private val videoBuildKey by lazy { VideoProbe.buildKey(app) }
+
+    private val _recordingScreenFps = MutableStateFlow(0)
+
+    /**
+     * While a RAW take records: the viewfinder's frame cap ([VideoCaptureEngines.screenFps], never under 12), so the
+     * recorder's GPU work comes first; 0 = no cap.
+     */
+    val recordingScreenFps = _recordingScreenFps.asStateFlow()
+
+    /** The RAW video take being recorded, or null (the ISP path's is [recorder]). */
+    private var rawTake: RawVideoTake? = null
+
+    private val _videoEngine = MutableStateFlow<VideoEngineChoice?>(null)
+
+    /** How video mode records on the current lens (RAW or the ISP, and why); null outside video mode. */
+    val videoEngine = _videoEngine.asStateFlow()
+
+    /** Lenses told this process that they fell back to the ISP (the note is shown once per lens). */
+    private val toldFallback = mutableSetOf<String>()
+
+    /** The key RAW video failures are remembered under: side and lens label. */
+    private fun rawLensKey(inf: CameraController.Info) = "${if (inf.isFront) "front" else "back"} ${inf.label}"
+
+    /** RAW or ISP for [inf] ([VideoCaptureEngines.choose]). */
+    private fun rawVideoChoice(inf: CameraController.Info): VideoEngineChoice {
+        val c = inf.characteristics
+        val ranges = c.get(android.hardware.camera2.CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
+            ?.map { it.lower to it.upper }.orEmpty()
+        val minFrameNs = if (inf.raw && !inf.hiRes) runCatching {
+            c.get(android.hardware.camera2.CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+                ?.getOutputMinFrameDuration(android.graphics.ImageFormat.RAW_SENSOR, inf.rawSize)
+        }.getOrNull() ?: 0L else 0L
+        val memory = android.app.ActivityManager.MemoryInfo().also { info ->
+            app.getSystemService(android.app.ActivityManager::class.java)?.getMemoryInfo(info)
+        }.totalMem
+        val facts = RawVideoFacts(
+            raw = inf.raw,
+            hiRes = inf.hiRes,
+            fps30 = RawVideoFormat.supportsFps(ranges, minFrameNs, 30),
+            fps24 = RawVideoFormat.supportsFps(ranges, minFrameNs, 24),
+            hardwareEncoder = LiveRawVideoRecorder.queryHardwareEncoders().any,
+            totalMemoryBytes = memory,
+        )
+        val failure = rawFallbackStore.read().failureOf(videoBuildKey, rawLensKey(inf))
+        return VideoCaptureEngines.choose(facts, failure, DebugProbe.videoDebug(app)?.engine)
+    }
+
+    /**
+     * RAW video failed on the current lens (camera thread or the camera start): remembered for this build and lens,
+     * a recording in progress is stopped and kept, and video restarts through the ISP. Said once per lens.
+     */
+    private fun onRawVideoFailed(failure: RawVideoFailure) {
+        val inf = info ?: return
+        val key = rawLensKey(inf)
+        rawFallbackStore.write(rawFallbackStore.read().with(videoBuildKey, key, failure))
+        Log.w(TAG, "RawBoyVideo: RAW video on $key falls back to the ISP (${failure.label})")
+        if (toldFallback.add(key)) _message.value = tr("Using standard video on this lens")
+        if (rawTake != null) stopRecording(failure = tr("Recording stopped: %s", tr("RAW video failed on this lens")))
+        if (_videoMode.value) syncVideoSession()
+    }
+
     private var stopRequested = false
 
     fun onAudioPermission(granted: Boolean) {
@@ -713,10 +787,23 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
      * in video mode returns a dedicated video session (`TEMPLATE_RECORD`, no RAW/depth) with 4K 16:9, native 1080p 16:9,
      * or 4:3 full-frame (when motion data is on).
      */
-    private data class SessionSpec(val stream: CameraController.Info, val video: Boolean, val uhd: Boolean, val hlg10: Boolean)
+    private data class SessionSpec(
+        val stream: CameraController.Info,
+        val video: Boolean,
+        val uhd: Boolean,
+        val hlg10: Boolean,
+        /** RAW video ([VideoCaptureEngines]): the raw stream at the sensor's size; 4K is the take's output size. */
+        val raw: Boolean = false,
+    )
 
     private fun sessionSpecOf(inf: CameraController.Info): SessionSpec {
-        if (!_videoMode.value) return SessionSpec(inf, video = false, uhd = false, hlg10 = false)
+        if (!_videoMode.value) {
+            _videoEngine.value = null
+            return SessionSpec(inf, video = false, uhd = false, hlg10 = false)
+        }
+        val choice = rawVideoChoice(inf)
+        _videoEngine.value = choice
+        if (choice.raw) return SessionSpec(inf, video = true, uhd = false, hlg10 = false, raw = true)
         val hlg = hlg10Wanted(inf)
         if (uhdWanted()) {
             val size4k = inf.uhdPreviewSize
@@ -736,8 +823,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         if (surfaceTexture == null || _status.value != CameraStatus.READY) return
         val spec = sessionSpecOf(inf)
         val frameSize = _frame.value?.let { it.bufferWidth to it.bufferHeight }
-        val targetSize = spec.stream.previewSize.width to spec.stream.previewSize.height
+        val targetSize = if (spec.raw) rawVideoFrame(inf, 0).let { it.bufferWidth to it.bufferHeight }
+        else spec.stream.previewSize.width to spec.stream.previewSize.height
         val needsRestart = spec.video != controller.videoSession ||
+            spec.raw != controller.rawVideoSession ||
             spec.uhd != controller.uhdSession ||
             (spec.video && spec.hlg10 != controller.hlg10Session && inf.supportsHlg10) ||
             (spec.video && frameSize != null && frameSize != targetSize)
@@ -988,7 +1077,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
      */
     private fun updateMotionSensors() {
         val on = resumed && _videoMode.value && current.videoMotionData
-        if (on) motionSensors?.start() else if (motion == null) motionSensors?.takeIf { it.running }?.stop()
+        if (on) motionSensors?.start() else if (motion == null && rawTake?.motion == null) motionSensors?.takeIf { it.running }?.stop()
     }
 
     /** Experimental: record the whole 4:3 frame plus a `.motion` file. Not in the middle of a recording. */
@@ -1123,7 +1212,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private var probing = false
 
     private fun startRecording() {
-        if (recorder != null || _recordingMs.value != null) return
+        if (recorder != null || rawTake != null || _recordingMs.value != null) return
+        if (controller.rawVideoSession) {
+            startRawRecording()
+            return
+        }
         val debug = DebugProbe.videoDebug(app)
         // As photos do: the phone's own rotation, so a phone held sideways with auto-rotate off still records upright.
         val turns = debug?.turns ?: ((deviceDegrees / 90) % 4)
@@ -1335,6 +1428,14 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
      * its own, shown instead of the usual message.
      */
     fun stopRecording(failure: String? = null) {
+        rawTake?.let { take ->
+            stopRawRecording(take, failure)
+            return
+        }
+        if (rawStarting) {
+            if (_recordingMs.value != null) stopRequested = true
+            return
+        }
         val r = recorder
         if (probing || r == null) {
             // Still starting up or finding the way to record: the start stops as soon as it has a recorder.
@@ -1377,6 +1478,169 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             // Last, so a quick "can't be stabilized" can't be overwritten by the saved-video message above.
             if (uri != null && m != null && current.videoStabilizeAfter) {
                 VideoStabilizer.enqueue(app, uri, r.name, m.file, platform.lenses.motionGain) { _message.value = it }
+            }
+        }
+    }
+
+    /** The viewfinder's frame while video mode records RAW: the binned raw, cropped to what the take records. */
+    private fun rawVideoFrame(inf: CameraController.Info, gen: Int): ViewfinderRenderer.Frame {
+        val crop = RawVideoTake.cropOf(inf, current.videoMotionData, uhd = false)
+        val (cx, cy) = RawVideoFormat.cropFractions(crop, inf.rawSize.width, inf.rawSize.height, 0)
+        val turned = inf.sensorOrientation % 180 != 0
+        return ViewfinderRenderer.Frame(
+            bufferWidth = (inf.rawSize.width * cx / 2f).toInt().coerceAtLeast(1),
+            bufferHeight = (inf.rawSize.height * cy / 2f).toInt().coerceAtLeast(1),
+            rotation = inf.sensorOrientation,
+            // Upright size in raw pixels, as Info.viewfinderWidth/Height for the preview's crop.
+            fullWidth = (if (turned) crop.height else crop.width).coerceAtLeast(1),
+            fullHeight = (if (turned) crop.width else crop.height).coerceAtLeast(1),
+            mirror = inf.isFront,
+            raw = true,
+            rawCropX = cx,
+            rawCropY = cy,
+            rawBoost = true,
+            generation = gen,
+        )
+    }
+
+    /** True while a RAW take's encoder comes up ([startRawRecording]); a stop then waits for it. */
+    private var rawStarting = false
+
+    /**
+     * Starts a RAW video take ([RawVideoTake]): the encoder and its GL thread come up off the main thread, then the
+     * camera's frames go to it. If none of the encoders starts, RAW video falls back to the ISP on this lens.
+     */
+    private fun startRawRecording() {
+        val inf = info ?: return
+        val s = current
+        val uhd = (s.video4k || DebugProbe.videoDebug(app)?.video4k == true) && !s.videoMotionData
+        val minFree = if (uhd) ThermalLadder.START_FREE_BYTES_4K else ThermalLadder.START_FREE_BYTES_1080P
+        val freeBytes = VideoRecorder.availableStorageBytes(app)
+        if (freeBytes != null && freeBytes < minFree) {
+            _message.value = tr("Not enough storage space to record video")
+            return
+        }
+        val request = RawVideoTake.Request(
+            info = inf,
+            deviceDegrees = DebugProbe.videoDebug(app)?.turns?.let { it * 90 } ?: deviceDegrees,
+            fps = activeVideoFps(),
+            uhd = uhd,
+            motionData = s.videoMotionData,
+            flat = s.flatVideo,
+            quality = s.videoQuality,
+            withAudio = audioGranted,
+            horizonLock = s.videoHorizonLock,
+        )
+        stopRequested = false
+        rawStarting = true
+        _thermalWarning.value = null
+        _dimScreen.value = false
+        _recordingMs.value = 0
+        recordingJob = viewModelScope.launch {
+            val take = try {
+                withContext(Dispatchers.IO) {
+                    RawVideoTake.start(app, request, { _shaderParams.value }, motionSensors.takeIf { request.motionData })
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "RAW video did not start", e)
+                null
+            } finally {
+                rawStarting = false
+            }
+            if (take == null) {
+                _recordingMs.value = null
+                stopRequested = false
+                onRawVideoFailed(RawVideoFailure.RECORDER_FAILED)
+                return@launch
+            }
+            rawTake = take
+            take.motion?.let { m -> controller.motionListener = m::onFrame }
+            controller.rawVideoRecorder = take.recorder
+            if (stopRequested) {
+                stopRawRecording(take, null)
+                return@launch
+            }
+            watchRawRecording(take)
+        }
+    }
+
+    /** The timer, thermal/battery/storage watch and the recorder's health while a RAW take runs. */
+    private suspend fun watchRawRecording(take: RawVideoTake) {
+        val vitals = RecordingVitals(app, take)
+        var dropped = 0
+        var level = 0
+        var calmTicks = 0
+        while (rawTake === take) {
+            _recordingMs.value = take.elapsedMs
+            val action = vitals.tick()
+            val stats = take.recorder.stats()
+            val wanted = VideoCaptureEngines.sheddingLevel(action.screenStride, stats.queuedFrames, stats.droppedFrames - dropped)
+            dropped = stats.droppedFrames
+            // Steps back at once, forward only after ~3 s without trouble, so the screen doesn't flicker between rates.
+            if (wanted >= level) {
+                if (wanted > level) Log.i(TAG, "RAW video: viewfinder steps back to level $wanted (queued ${stats.queuedFrames}, dropped $dropped)")
+                level = wanted
+                calmTicks = 0
+            } else if (++calmTicks >= 15) {
+                level--
+                calmTicks = 0
+            }
+            _recordingScreenFps.value = VideoCaptureEngines.screenFps(level, take.fps)
+            _dimScreen.value = action.dimScreen
+            _thermalWarning.value = action.warning?.let { tr(it) }
+            if (action.stopReason != null) {
+                val reason = tr(action.stopReason)
+                _message.value = reason
+                Log.w(TAG, "video: safety stop (${action.stopReason})")
+                stopRawRecording(take, reason)
+                return
+            }
+            if (take.failed) {
+                val why = tr("Recording stopped: %s", tr("the video encoder failed"))
+                _message.value = why
+                stopRawRecording(take, why)
+                return
+            }
+            delay(200)
+        }
+    }
+
+    /** Ends a RAW take, saves it (on a worker thread) and says where it went, as [stopRecording] does for the ISP's. */
+    private fun stopRawRecording(take: RawVideoTake, failure: String?) {
+        if (rawTake !== take) return
+        rawTake = null
+        recordingJob = null
+        _recordingScreenFps.value = 0
+        controller.rawVideoRecorder = null
+        if (take.motion != null) controller.motionListener = null
+        _thermalWarning.value = null
+        _dimScreen.value = false
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO + NonCancellable) { take.stop() }
+            val uri = result.uri?.takeIf { result.saved }
+            val m = take.motion?.takeIf { uri != null && it.encodedFrames > 3 }
+            if (uri != null) {
+                _sessionGalleryUris.update { it + uri }
+                gallery.refresh(if (_sessionOnlyGallery.value) _sessionGalleryUris.value else null)
+                gallery.items.value.firstOrNull { it.primary.id == uri.toString() }?.let { item ->
+                    gallery.loadThumbnail(item, sizePx = 160)?.let { bmp -> _lastShot.value = LastShot(uri, bmp) }
+                }
+            }
+            _recordingMs.value = null
+            updateMotionSensors()
+            applyStabilization()
+            _message.value = when {
+                uri != null && failure != null -> tr("%s. Video saved to Movies/%s", failure, Edition.FOLDER)
+                uri != null && m != null && current.videoStabilizeAfter -> tr("Video saved to Movies/%s; stabilizing a copy…", Edition.FOLDER)
+                uri != null && m != null -> tr("Video saved to Movies/%s (motion data saved too)", Edition.FOLDER)
+                uri != null -> tr("Video saved to Movies/%s", Edition.FOLDER)
+                failure != null -> failure
+                else -> tr("Nothing was recorded")
+            }
+            if (uri != null && m != null && current.videoStabilizeAfter) {
+                VideoStabilizer.enqueue(app, uri, take.name, m.file, platform.lenses.motionGain) { _message.value = it }
             }
         }
     }
@@ -1642,6 +1906,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         // DNGs still waiting for the charger (a job lost with an app update or cleared data gets scheduled again).
         viewModelScope.launch(Dispatchers.IO) { DngCompressQueue.schedule(app) }
         controller.rawFrames = rawFrames
+        controller.onRawVideoFallback = { failure -> viewModelScope.launch(Dispatchers.Main) { onRawVideoFailed(failure) } }
         controller.setRawViewfinder(rawViewfinderOn(_settings.value))
         syncRawRing()
         syncSnapFocus()
@@ -1981,7 +2246,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     controller.start(
                         spec.stream, st,
                         knownPhysicalFromLogical = usedFastCache?.physicalFromLogical,
-                        uhd = spec.uhd, video = spec.video, hlg10 = spec.hlg10,
+                        uhd = spec.uhd, video = spec.video, hlg10 = spec.hlg10, rawVideo = spec.raw,
                     )
                 } catch (e: CancellationException) {
                     throw e
@@ -1998,7 +2263,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     controller.setCaptureDepth(depthStream(_settings.value))
                     controller.setVideoFps(activeVideoFps())
                     spec = sessionSpecOf(discovered)
-                    controller.start(spec.stream, st, uhd = spec.uhd, video = spec.video, hlg10 = spec.hlg10)
+                    controller.start(spec.stream, st, uhd = spec.uhd, video = spec.video, hlg10 = spec.hlg10, rawVideo = spec.raw)
                 }
                 if (inf.physicalId != null) {
                     FastLensCache.updatePhysicalStream(app, inf, maxRes, physicalFromLogical, nonRaw)
@@ -2011,8 +2276,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 // The viewfinder follows the stream actually started (4K 16:9, 1080p 16:9, or 4:3).
                 val streamed = if (controller.videoSession) spec.stream else inf
                 val hlg10 = controller.hlg10Session
-                _video16x9Stream.value = controller.videoSession && streamed.previewSize.width * 9 == streamed.previewSize.height * 16
-                _frame.value = if (controller.rawViewfinderStreams(inf)) ViewfinderRenderer.Frame(
+                _video16x9Stream.value = controller.videoSession && (
+                    if (controller.rawVideoSession) !current.videoMotionData
+                    else streamed.previewSize.width * 9 == streamed.previewSize.height * 16
+                    )
+                _frame.value = if (controller.rawVideoSession) rawVideoFrame(inf, gen)
+                else if (controller.rawViewfinderStreams(inf)) ViewfinderRenderer.Frame(
                     // Prototype: the raw stream, binned 2x2 and cropped to the preview's aspect as the ISP's preview is.
                     bufferWidth = (inf.rawSize.width * inf.previewCropX / 2f).toInt().coerceAtLeast(1),
                     bufferHeight = (inf.rawSize.height * inf.previewCropY / 2f).toInt().coerceAtLeast(1),
@@ -3691,7 +3960,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         location.stop()
         thermal.stop()
         shutterSound.release()
-        // Normally ended by stopRecording; never leave the sensors running.
+        // Normally ended by stopRecording; never leave a take or the sensors running.
+        rawTake?.let { take ->
+            controller.rawVideoRecorder = null
+            controller.motionListener = null
+            runCatching { take.stop() }
+        }
         motionFor?.let { r -> endMotion(r)?.finish(r.startNs, r.clockOffsetNs.takeIf { it != Long.MIN_VALUE } ?: 0L) }
         motionSensors?.stop()
         controller.close()
