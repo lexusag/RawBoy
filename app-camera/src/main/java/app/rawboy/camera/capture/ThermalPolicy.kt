@@ -9,13 +9,13 @@ enum class ThermalLevel { NOMINAL, FAIR, SERIOUS, CRITICAL, SHUTDOWN }
 /** What photo mode does at the current level (a recording has its own rules: [ThermalLadder]). */
 data class ThermalActions(val level: ThermalLevel = ThermalLevel.NOMINAL) {
     /** The screen draws the viewfinder at most 24 times a second; capture is untouched. */
-    val previewFps24: Boolean get() = level >= ThermalLevel.SERIOUS
+    val previewFps24: Boolean get() = level >= ThermalLevel.CRITICAL
 
     /** The photo viewfinder leaves out grain, halation and bloom (photos are developed with all of them). */
-    val lightPreview: Boolean get() = level >= ThermalLevel.SERIOUS
+    val lightPreview: Boolean get() = level >= ThermalLevel.CRITICAL
 
     /** The heat pill over the viewfinder. */
-    val indicator: Boolean get() = level >= ThermalLevel.SERIOUS
+    val indicator: Boolean get() = level >= ThermalLevel.CRITICAL
 
     /** Shots wait as DNGs instead of being developed, while the camera is on screen: the GPU and CPU get to cool. */
     val pauseDevelop: Boolean get() = level >= ThermalLevel.CRITICAL
@@ -35,8 +35,8 @@ sealed interface ThermalEvent {
  *
  * - The level follows the hotter of the two readings up at once, and comes down only after the readings have stayed
  *   lower for [COOLDOWN_MS] (so a phone hovering around a threshold doesn't flip the viewfinder back and forth).
- * - `SERIOUS`: lighter, slower viewfinder and the pill. `CRITICAL`: shots stop being developed while the camera is on
- *   screen; the DNGs are safe and develop once it cools down or the camera is left.
+ * - `SERIOUS`: nothing shows, the picture stays as it is (a warm phone is normal use; iOS the same since #671).
+ *   `CRITICAL`: lighter, slower viewfinder, the pill, and shots stop being developed while the camera is on screen; the DNGs are safe and develop once it cools down or the camera is left.
  */
 class ThermalPolicy {
     var level = ThermalLevel.NOMINAL

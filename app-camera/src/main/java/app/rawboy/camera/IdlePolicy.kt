@@ -39,7 +39,7 @@ object IdlePolicy {
         val charging: Boolean = false,
         /** The "Stay awake on the charger" setting. */
         val noSavingOnCharger: Boolean = true,
-        /** `PowerManager.currentThermalStatus` at LIGHT or above. */
+        /** `PowerManager.currentThermalStatus` at SEVERE or above (iOS's `serious`). */
         val warm: Boolean = false,
         /** Battery Saver. */
         val powerSave: Boolean = false,
@@ -61,9 +61,8 @@ object IdlePolicy {
  *
  * - A stage once reached holds until [activity] or something busy: cooling down or leaving Battery Saver doesn't wake
  *   the camera.
- * - On the charger (with the setting on) there are no stages, unless the phone gets warm while nobody is using it: then
- *   the caller shows the heat warning and the stages count from that moment, one after another. The warning is asked
- *   for once while it stays warm on the charger: a touch starts the wait over without a new one.
+ * - On the charger (with the setting on) there are no stages, unless the phone gets hot while nobody is using it: then
+ *   the stages count from that moment, one after another, with no message (as on iOS).
  */
 class IdleClock(now: Long) {
     var stage = IdlePolicy.Stage.ACTIVE
@@ -71,10 +70,7 @@ class IdleClock(now: Long) {
     private var since = now
     /** The charger's exemption was lifted by heat: stays so until [activity]. */
     private var heating = false
-    /** The heat warning was asked for in this warm spell on the charger: [activity] keeps it. */
-    private var warnedHeat = false
-
-    data class Result(val stage: IdlePolicy.Stage, val warnHeat: Boolean)
+    data class Result(val stage: IdlePolicy.Stage)
 
     fun activity(now: Long) {
         since = now
@@ -82,27 +78,24 @@ class IdleClock(now: Long) {
         stage = IdlePolicy.Stage.ACTIVE
     }
 
-    /** The stage at [now] (ms, a monotonic clock). `warnHeat`: the heat has just overruled the charger, first time this warm spell. */
+    /** The stage at [now] (ms, a monotonic clock). */
     fun evaluate(now: Long, inputs: IdlePolicy.Inputs): Result {
-        if (!inputs.warm || !inputs.chargerExempt) warnedHeat = false
         if (inputs.busy || inputs.tripod) {
             activity(now)
-            return Result(stage, false)
+            return Result(stage)
         }
         val steps = IdlePolicy.steps(inputs.hurried)
         if (!inputs.chargerExempt) {
             heating = false
         } else if (!heating) {
             stage = IdlePolicy.Stage.ACTIVE
-            if (!inputs.warm || now - since < steps[0]) return Result(stage, false)
+            if (!inputs.warm || now - since < steps[0]) return Result(stage)
             heating = true
             since = now
-            val warn = !warnedHeat
-            warnedHeat = true
-            return Result(stage, warn)
+            return Result(stage)
         }
         val reached = IdlePolicy.stage(now - since, inputs.hurried)
         if (reached > stage) stage = reached
-        return Result(stage, false)
+        return Result(stage)
     }
 }
