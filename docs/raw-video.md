@@ -295,6 +295,36 @@ Since 2026-12-13 the recording itself is the engine's `rawvideo/LiveRawVideoReco
 RAW video, which records the graded look through the same path); `LiveHwVideoRecorder` keeps RawBoy Video's codec and
 bitrate presets, file names and stats on top of it. The warm-up rule is `RecorderRules.WarmUp`, tested on the JVM.
 
+## 6h. Phone / chipset onboarding probe (2026-12-13)
+
+**Probe › Run Onboarding Probe** (`diagnostics/OnboardingProbeRunner.kt` + `diagnostics/OnboardingReport.kt`, UI in
+`ui/DiagnosticsSheet.kt`) runs a ~20 s automated active probe while the live viewfinder is paused and writes a single
+shareable `.zip` (`cache/reports/rawboy-video-onboard-<model>-<date>.zip`):
+
+1. **Identity & full Camera2 topology:** `Build.*` / `SOC_*`, RAM, thermal headroom API, battery temp, and every
+   logical + physical camera ID (including skipped cameras with reasons, `RAW_SENSOR`/`RAW10` min frame & stall
+   durations, `HLG10`, AE FPS ranges, session keys + vendor key count).
+2. **Live Camera2 session & 3A matrix** (per back RAW lens): opens both `RAW_SENSOR`-only and `RAW_SENSOR` + preview
+   sessions to detect OnePlus-style HALs where RAW-only freezes 3A or outputs black frames; verifies `SENSOR_NEUTRAL_COLOR_POINT`,
+   lens shading map, dynamic vs static fractional black diff, 24p/30p actual cadence + p95 delta + drops, +1 EV boost
+   behavior (`BOOST_STAYS_DIGITAL` vs `AE_GAIN_IN_RAW`), `RAW10` bus delivery, `STATISTICS_OIS_SAMPLES`, and per-channel
+   Bayer pixel stats (plus an optional single-frame sample DNG when toggled on).
+3. **GPU / EGL & hardware encoder surface smoke tests:** queries GL/EGL capabilities (`EGL_IMG_context_priority`,
+   `EGL_ANDROID_recordable`, `RGBA16F`, `RGB10_A2`, `GL_EXT_YUV_target`), inventories H.264/HEVC/AV1 encoders, and
+   actively renders 8 frames through an offscreen EGL context into each encoder's `createInputSurface()` to verify
+   time-to-first-frame and surface acceptance.
+4. **Audio & motion clocks:** tests `AudioRecord` (`UNPROCESSED` → `CAMCORDER` → `MIC`) with `TIMEBASE_BOOTTIME` and
+   samples `TYPE_GYROSCOPE_UNCALIBRATED` + `TYPE_ACCELEROMETER` to measure actual Hz and clock domain (`BOOTTIME` vs
+   `MONOTONIC`).
+5. **Storage sustained write:** splits a 128 MB direct `/data` write into two fsynced halves (initial vs tail MB/s to
+   expose SLC cache cliffs) with `fstatfs` filesystem type, plus FUSE and remembered SSD rates.
+6. **Optional covered-lens Dark Frame (+ Dark Frame):** captures base ISO and high ISO (up to 3200) dark frames on the
+   active lens to measure true black offsets, read noise, and black clipping, and updates the `.zip` bundle.
+
+The `.zip` holds `report.txt` (fixed-order `Locale.ROOT` `key: value`, diffable against Pixel 9 Pro / OnePlus 11
+baselines, zero PII), `summary.json`, `verdict.txt`, `probe.log`, and optional `samples/*.dng`. JVM tests:
+`OnboardingReportTest`.
+
 ## 7. Phased Roadmap
 
 | Phase | Scope | Status |

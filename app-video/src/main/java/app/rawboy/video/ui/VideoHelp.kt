@@ -46,6 +46,7 @@ val VIDEO_HELP_SECTIONS: List<HelpSection> = listOf(
         items = listOf(
             HelpItem("USB-C SSD", "Choose a folder on an exFAT drive in Clips or Probe to stream `.rbraw` directly to the SSD."),
             HelpItem("Probe", "Inspects camera RAW capabilities, hardware HEVC/AV1 encoders, and benchmarks internal `/data` vs FUSE and external SSD sustained write speed."),
+            HelpItem("Onboarding Probe", "Runs a ~20 s active check of RAW-only vs preview 3A, 24p/30p cadence, EGL/HEVC/AV1 surface encoding, audio/gyro clocks, and storage speed (plus an optional covered-lens dark frame) and bundles a shareable `.zip` for onboarding a new phone or chipset."),
         ),
     ),
     HelpSection(

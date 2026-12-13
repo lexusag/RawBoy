@@ -30,6 +30,8 @@ import app.rawboy.video.capture.SsdStore
 import app.rawboy.video.capture.TakeStore
 import app.rawboy.video.capture.TakeSummary
 import app.rawboy.video.capture.ThermalMonitor
+import app.rawboy.video.diagnostics.OnboardingProbeRunner
+import app.rawboy.video.diagnostics.VerdictItem
 import app.rawboy.video.playback.ExportResolution
 import app.rawboy.video.playback.MotionGains
 import app.rawboy.video.playback.ExportSettings
@@ -58,6 +60,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.ConcurrentHashMap
 
 import kotlin.math.pow
@@ -177,12 +180,19 @@ data class VideoUiState(
     val clipFrame: ViewfinderRenderer.Frame? = null,
     /** The clip whose MP4 export options are showing. */
     val exportDialogClip: VideoClip? = null,
-    // Diagnostics / Phase 0
+    // Diagnostics / Phase 0 & Phone Onboarding Probe
     val showDiagnostics: Boolean = false,
     val diagnosticsText: String = "",
     val benchmarkRunning: Boolean = false,
     val benchmarkMBps: Double? = null,
     val fuseBenchmarkMBps: Double? = null,
+    val probeRunning: Boolean = false,
+    val darkProbeRunning: Boolean = false,
+    val probeProgress: Float = 0f,
+    val probeStatus: String? = null,
+    val probeVerdicts: List<VerdictItem> = emptyList(),
+    val probeBundleReady: Boolean = false,
+    val probeIncludeSampleDng: Boolean = false,
     val toastMessage: String? = null,
 ) {
     val isCaptureFastActive: Boolean
@@ -220,6 +230,9 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
 
     private val takeStore = TakeStore(app)
     private val ssdStore = SsdStore(app)
+    private val onboardingProbe = OnboardingProbeRunner(app, takeStore, ssdStore)
+    private var probeCancelFlag = AtomicBoolean(false)
+    private var lastProbeOutcome: OnboardingProbeRunner.Outcome? = null
     /** The drive take being recorded, or null when recording to the phone. */
     private var activeSsd: SsdStore.Recording? = null
     private val camera = RawVideoCameraController(app, captureRawFrames)
@@ -325,6 +338,7 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     fun onActivityPause() {
+        probeCancelFlag.set(true)
         if (_ui.value.recording) {
             stopRecording(reason = "Recording finalized on pause")
         }
@@ -1597,6 +1611,150 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
                 type = "text/plain"
                 putExtra(Intent.EXTRA_STREAM, uri)
                 putExtra(Intent.EXTRA_SUBJECT, "RawBoy Video Diagnostics")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        }.getOrNull()
+    }
+
+    fun setProbeIncludeSampleDng(include: Boolean) {
+        _ui.update { it.copy(probeIncludeSampleDng = include) }
+    }
+
+    fun cancelOnboardingProbe() {
+        probeCancelFlag.set(true)
+    }
+
+    /**
+     * Pauses the live viewfinder camera, runs the 5-phase active phone/chipset onboarding probe,
+     * bundles `report.txt`, `summary.json`, `verdict.txt`, `probe.log` (and optional sample DNGs)
+     * into a shareable `.zip`, and resumes the camera when done.
+     */
+    fun runOnboardingProbe() {
+        val st = _ui.value
+        if (st.probeRunning || st.darkProbeRunning || st.recording) return
+        val cancel = AtomicBoolean(false)
+        probeCancelFlag = cancel
+        _ui.update {
+            it.copy(
+                probeRunning = true,
+                probeProgress = 0.02f,
+                probeStatus = "Pausing live camera…",
+            )
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val shouldResume = _ui.value.screen == AppScreen.CAPTURE
+            try {
+                camera.stop()
+                // Give the HAL a brief beat to release the camera device before the probe opens it.
+                delay(180L)
+                val outcome = onboardingProbe.runFullProbe(
+                    discoveredLenses = camera.lenses,
+                    includeSampleDng = st.probeIncludeSampleDng,
+                    cancelled = cancel,
+                    onProgress = { p ->
+                        _ui.update { it.copy(probeProgress = p.progress, probeStatus = p.status) }
+                    },
+                )
+                lastProbeOutcome = outcome
+                withContext(Dispatchers.Main) {
+                    _ui.update {
+                        it.copy(
+                            probeRunning = false,
+                            probeProgress = 1f,
+                            probeStatus = if (outcome.cancelled) "Cancelled (partial bundle ready)" else "Onboarding bundle ready (${outcome.zipFile.name})",
+                            probeVerdicts = outcome.verdicts,
+                            probeBundleReady = outcome.zipFile.exists(),
+                            diagnosticsText = outcome.reportText,
+                            benchmarkMBps = outcome.data.storage?.internalDirectMBps ?: it.benchmarkMBps,
+                            fuseBenchmarkMBps = outcome.data.storage?.fuseMBps ?: it.fuseBenchmarkMBps,
+                        )
+                    }
+                }
+            } catch (t: Throwable) {
+                Log.e(TAG, "Onboarding probe failed", t)
+                withContext(Dispatchers.Main) {
+                    _ui.update {
+                        it.copy(
+                            probeRunning = false,
+                            probeStatus = "Probe failed: ${t.message ?: t.javaClass.simpleName}",
+                        )
+                    }
+                }
+            } finally {
+                if (shouldResume && _ui.value.screen == AppScreen.CAPTURE) {
+                    withContext(Dispatchers.Main) { camera.start() }
+                }
+            }
+        }
+    }
+
+    /** Optional Phase 6: captures covered-lens dark frames (base + high ISO) and updates the `.zip` bundle. */
+    fun runDarkFrameProbe() {
+        val st = _ui.value
+        val prev = lastProbeOutcome ?: return
+        val lens = camera.activeLens ?: camera.lenses.firstOrNull() ?: return
+        if (st.probeRunning || st.darkProbeRunning || st.recording) return
+        val cancel = AtomicBoolean(false)
+        probeCancelFlag = cancel
+        _ui.update {
+            it.copy(
+                darkProbeRunning = true,
+                probeProgress = 0.05f,
+                probeStatus = "Keep lens covered · Capturing dark frames on ${lens.label}…",
+            )
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val shouldResume = _ui.value.screen == AppScreen.CAPTURE
+            try {
+                camera.stop()
+                delay(180L)
+                val updated = onboardingProbe.runDarkFrameProbe(
+                    previous = prev,
+                    lens = lens,
+                    cancelled = cancel,
+                    onProgress = { p ->
+                        _ui.update { it.copy(probeProgress = p.progress, probeStatus = p.status) }
+                    },
+                )
+                lastProbeOutcome = updated
+                withContext(Dispatchers.Main) {
+                    _ui.update {
+                        it.copy(
+                            darkProbeRunning = false,
+                            probeProgress = 1f,
+                            probeStatus = "Dark frames added to ${updated.zipFile.name}",
+                            probeVerdicts = updated.verdicts,
+                            probeBundleReady = updated.zipFile.exists(),
+                            diagnosticsText = updated.reportText,
+                        )
+                    }
+                }
+            } catch (t: Throwable) {
+                Log.e(TAG, "Dark frame probe failed", t)
+                withContext(Dispatchers.Main) {
+                    _ui.update {
+                        it.copy(
+                            darkProbeRunning = false,
+                            probeStatus = "Dark frame failed: ${t.message ?: t.javaClass.simpleName}",
+                        )
+                    }
+                }
+            } finally {
+                if (shouldResume && _ui.value.screen == AppScreen.CAPTURE) {
+                    withContext(Dispatchers.Main) { camera.start() }
+                }
+            }
+        }
+    }
+
+    fun shareOnboardingBundleIntent(): Intent? {
+        val zip = lastProbeOutcome?.zipFile?.takeIf { it.exists() } ?: return null
+        return runCatching {
+            val uri: Uri = FileProvider.getUriForFile(app, "${app.packageName}.files", zip)
+            Intent(Intent.ACTION_SEND).apply {
+                type = "application/zip"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                putExtra(Intent.EXTRA_SUBJECT, "RawBoy Video Onboarding Bundle (${zip.name})")
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
         }.getOrNull()
