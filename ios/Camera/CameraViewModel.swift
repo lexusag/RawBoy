@@ -271,17 +271,14 @@ final class CameraViewModel: ObservableObject {
     /** The tracked subject was lost and the whole frame is being searched for it (`tracking` stays on). */
     @Published private(set) var searching = false
     /**
-     * The followed object's size (share of the unzoomed picture, eased), for the tracking frame; nil while only the
-     * tapped patch is followed, and the frame keeps its own size.
+     * The tracking frame's eased middle and size (shares of the unzoomed picture); size nil while only the tapped patch
+     * is followed, and the frame keeps its own size. Nil before the first answer: the frame stands at the focus point.
      */
-    @Published private(set) var subjectSize: CGSize?
-    private var sizeSmoother = SubjectPick.SizeSmoother()
+    @Published private(set) var trackMark: SubjectPick.Mark?
     private let subject = SubjectTracker()
     /** Tracking was asked for by hand, so a spot it can't follow is said out loud. */
     private var trackRequested = false
     private var manualTrack = false
-    /** From the focus point to the followed object's middle, shares of the unzoomed picture. */
-    private(set) var subjectShift = CGVector.zero
     /** What is followed is called (English), and the same while it is shown under the brackets. */
     @Published private(set) var subjectName: String?
     @Published private(set) var subjectLabel: String?
@@ -474,7 +471,7 @@ final class CameraViewModel: ObservableObject {
             guard !renderer.isRenderingPaused else { return }
             renderer.enqueue(buffer, time: time)
             let frame = renderer.frame
-            subject.feed(buffer, rotation: frame?.rotation ?? CameraController.viewfinderRotation,
+            subject.feed(buffer, time: time, rotation: frame?.rotation ?? CameraController.viewfinderRotation,
                          mirror: frame?.mirror ?? false)
         }
         controller.onDetections = { [subject] found in subject.detections(found) }
@@ -1002,9 +999,7 @@ final class CameraViewModel: ObservableObject {
         hiddenSince = nil
         following = false
         trackRequested = false
-        subjectSize = nil
-        subjectShift = .zero
-        sizeSmoother = SubjectPick.SizeSmoother()
+        trackMark = nil
         subjectName = nil
         nameCue = SubjectPick.NameCue()
         hideLabel()
@@ -1063,14 +1058,9 @@ final class CameraViewModel: ObservableObject {
                 message = tr("Not enough detail to track")
             }
             trackRequested = false
-        case .moved(let x, let y, let found, let size, let shift, let standIn):
+        case .moved(let x, let y, let found, _, _, let standIn, let mark):
             guard tracking else { return }
-            if found, let size {
-                // The frame's offset changes with its size: both are picked up on the screen's next pass.
-                subjectShift = shift
-                let eased = sizeSmoother.update(size)
-                if eased != subjectSize { subjectSize = eased }
-            }
+            if let mark, mark != trackMark { trackMark = mark }
             // Found again by the search: the ring and focus jump there at once.
             let relocked = found && searching
             if relocked { searching = false }

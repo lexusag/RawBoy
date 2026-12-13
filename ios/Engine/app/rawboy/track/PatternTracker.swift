@@ -555,7 +555,26 @@ public final class PatternTracker {
                 }
             }
         }
-        return (ex + Float(bestX - reach) * s, ey + Float(bestY - reach) * s, bestScore, ambiguous)
+        // Between pixels: a parabola through the best score and its neighbours, along each axis. Without it the place
+        // steps by whole template pixels and the frame around the subject shakes.
+        var subX: Float = 0
+        var subY: Float = 0
+        if bestX > 0 && bestX < 2 * reach {
+            subX = Self.peak(Self.nccAt(region, rs, bestX - 1, bestY, t, tNorm), bestScore,
+                             Self.nccAt(region, rs, bestX + 1, bestY, t, tNorm))
+        }
+        if bestY > 0 && bestY < 2 * reach {
+            subY = Self.peak(Self.nccAt(region, rs, bestX, bestY - 1, t, tNorm), bestScore,
+                             Self.nccAt(region, rs, bestX, bestY + 1, t, tNorm))
+        }
+        return (ex + (Float(bestX - reach) + subX) * s, ey + (Float(bestY - reach) + subY) * s, bestScore, ambiguous)
+    }
+
+    /** Where the top of a parabola through (-1, l), (0, c), (1, r) is, within half a step; 0 when c is no peak. */
+    static func peak(_ l: Float, _ c: Float, _ r: Float) -> Float {
+        let curve = l - 2 * c + r
+        guard curve < -1e-6 else { return 0 }
+        return min(max(0.5 * (l - r) / curve, -0.5), 0.5)
     }
 
     private static func sample(_ img: [UInt8], _ w: Int, _ h: Int, _ cx: Float, _ cy: Float, _ s: Float, _ n: Int,

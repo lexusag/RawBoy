@@ -281,26 +281,69 @@ enum SubjectPick {
         return Float(min(max(short * 0.6 / CGFloat(PatternTracker.templateSize), 1), 3))
     }
 
-    /** Eases the tracking frame's size and holds it still against a detector's small changes. */
-    struct SizeSmoother {
-        private var eased: CGSize?
-        private var shown: CGSize?
+    /**
+     * The One-Euro filter (Casiez et al.): a low-pass whose cutoff rises with speed, so a still value doesn't shake and
+     * a moving one doesn't trail behind.
+     */
+    struct OneEuro {
+        /** Hz at rest, and Hz added per unit a second of speed. */
+        let minCutoff: Double
+        let beta: Double
+        private var value: Double?
+        private var speed = 0.0
 
-        mutating func update(_ size: CGSize) -> CGSize {
-            guard let last = eased, let held = shown else {
-                eased = size
-                shown = size
-                return size
-            }
-            let next = CGSize(width: last.width + (size.width - last.width) * 0.35,
-                              height: last.height + (size.height - last.height) * 0.35)
-            eased = next
-            if abs(next.width - held.width) > held.width * 0.06 || abs(next.height - held.height) > held.height * 0.06 {
-                shown = next
-                return next
-            }
-            return held
+        init(minCutoff: Double, beta: Double) {
+            self.minCutoff = minCutoff
+            self.beta = beta
         }
+
+        mutating func update(_ x: Double, dt: Double) -> Double {
+            guard let last = value, dt > 0 else {
+                value = x
+                speed = 0
+                return x
+            }
+            func share(_ cutoff: Double) -> Double { 1 / (1 + 1 / (2 * .pi * cutoff * dt)) }
+            speed += share(1) * ((x - last) / dt - speed)
+            let next = last + share(minCutoff + beta * abs(speed)) * (x - last)
+            value = next
+            return next
+        }
+    }
+
+    /** Where the tracking frame stands: its middle and size, shares of the unzoomed picture (size nil: not known). */
+    struct Mark: Equatable {
+        var centre: CGPoint
+        var size: CGSize?
+    }
+
+    /** Eases the tracking frame: its middle follows closely, its size slowly (detectors' boxes breathe). */
+    struct MarkSmoother {
+        private var x = OneEuro(minCutoff: 1.2, beta: 8)
+        private var y = OneEuro(minCutoff: 1.2, beta: 8)
+        private var w = OneEuro(minCutoff: 0.5, beta: 4)
+        private var h = OneEuro(minCutoff: 0.5, beta: 4)
+        private var last: Double?
+
+        /** `time`: the frame's, seconds. */
+        mutating func update(_ mark: Mark, time: Double) -> Mark {
+            let dt = last.map { min(max(time - $0, 0), 0.5) } ?? 0
+            last = time
+            let centre = CGPoint(x: x.update(mark.centre.x, dt: dt), y: y.update(mark.centre.y, dt: dt))
+            let size = mark.size.map { CGSize(width: w.update($0.width, dt: dt), height: h.update($0.height, dt: dt)) }
+            return Mark(centre: centre, size: size)
+        }
+    }
+
+    /**
+     * The middle of a detected `box` that hasn't been reported anew: moved as far as the patch on the object has since
+     * that report (`then` to `now`), so the frame doesn't wait for the detector. A patch that went further than the
+     * box's long side is on something else: the box stays.
+     */
+    static func carried(_ box: CGRect, patchThen then: CGPoint, patchNow now: CGPoint) -> CGPoint {
+        let dx = now.x - then.x, dy = now.y - then.y
+        guard hypot(dx, dy) <= max(box.width, box.height) else { return CGPoint(x: box.midX, y: box.midY) }
+        return CGPoint(x: box.midX + dx, y: box.midY + dy)
     }
 
     /** The smallest side of the tracking frame, points. */

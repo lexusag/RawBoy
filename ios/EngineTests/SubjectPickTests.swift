@@ -280,14 +280,34 @@ final class SubjectPickTests: XCTestCase {
         XCTAssertEqual(scale(0.9), 3)
     }
 
-    func testSizeHoldsStillForSmallChangesAndEasesLargeOnes() {
-        var smoother = SubjectPick.SizeSmoother()
-        let first = CGSize(width: 0.2, height: 0.3)
-        XCTAssertEqual(smoother.update(first), first)
-        XCTAssertEqual(smoother.update(CGSize(width: 0.205, height: 0.295)), first)
-        var shown = first
-        for _ in 0..<20 { shown = smoother.update(CGSize(width: 0.4, height: 0.3)) }
-        XCTAssertEqual(shown.width, 0.4, accuracy: 0.03)
+    func testTheMarkHoldsStillAgainstShakeAndKeepsUpWithAMove() {
+        var smoother = SubjectPick.MarkSmoother()
+        let size = CGSize(width: 0.2, height: 0.3)
+        var shaken: [CGFloat] = []
+        for i in 0..<30 {
+            let c = CGPoint(x: 0.5 + (i % 2 == 0 ? 0.004 : -0.004), y: 0.5)
+            shaken.append(smoother.update(SubjectPick.Mark(centre: c, size: size), time: Double(i) / 15).centre.x)
+        }
+        let tail = shaken.suffix(10)
+        XCTAssertLessThan(tail.max()! - tail.min()!, 0.004)
+        // A steady move of 0.3 frame widths a second is followed closely.
+        var last = SubjectPick.Mark(centre: .zero)
+        for i in 30..<60 {
+            let c = CGPoint(x: 0.5 + 0.02 * Double(i - 30), y: 0.5)
+            last = smoother.update(SubjectPick.Mark(centre: c, size: size), time: Double(i) / 15)
+        }
+        XCTAssertEqual(last.centre.x, 0.5 + 0.02 * 29, accuracy: 0.03)
+        XCTAssertEqual(last.size?.width ?? 0, 0.2, accuracy: 0.001)
+    }
+
+    func testAnOldBoxIsCarriedByThePatch() {
+        let box = CGRect(x: 0.4, y: 0.4, width: 0.2, height: 0.2)
+        let moved = SubjectPick.carried(box, patchThen: CGPoint(x: 0.5, y: 0.45), patchNow: CGPoint(x: 0.56, y: 0.44))
+        XCTAssertEqual(moved.x, 0.56, accuracy: 1e-9)
+        XCTAssertEqual(moved.y, 0.49, accuracy: 1e-9)
+        // A patch that ran off isn't the subject.
+        let stayed = SubjectPick.carried(box, patchThen: CGPoint(x: 0.5, y: 0.5), patchNow: CGPoint(x: 0.9, y: 0.5))
+        XCTAssertEqual(stayed, CGPoint(x: 0.5, y: 0.5))
     }
 
     func testFrameIsNeverTooSmallAndStaysInsideThePicture() {

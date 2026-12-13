@@ -1,4 +1,5 @@
 import CoreImage
+import CoreMedia
 import CoreVideo
 import Foundation
 import os
@@ -25,9 +26,11 @@ final class SubjectTracker: @unchecked Sendable {
         /**
          * Where the subject is; found false: out of sight this frame, its last position held. size: the object's, as
          * a share of the frame, nil while only a patch is followed; shift: from (x, y), a place on the object, to the
-         * middle of its box; standIn: another box of the subject than the tapped kind holds the lock.
+         * middle of its box; standIn: another box of the subject than the tapped kind holds the lock; mark: the
+         * tracking frame, eased, set while found.
          */
-        case moved(x: Double, y: Double, found: Bool, size: CGSize?, shift: CGVector = .zero, standIn: Bool = false)
+        case moved(x: Double, y: Double, found: Bool, size: CGSize?, shift: CGVector = .zero, standIn: Bool = false,
+                   mark: SubjectPick.Mark? = nil)
         /** What is followed is called this (English), nil: nothing sure. */
         case named(String?)
         /** Out of sight for too long to hold: the whole frame is being searched. */
@@ -98,6 +101,9 @@ final class SubjectTracker: @unchecked Sendable {
         var lastStep: Int64
         /** When the patch was last started on a followed detection's box. */
         var seeded: Int64 = 0
+        /** The followed detection as last reported (when) and where the patch was then. */
+        var report: (at: TimeInterval, patch: CGPoint)?
+        var smoother = SubjectPick.MarkSmoother()
     }
 
     // Under lock: each kind's latest detections and when they came.
@@ -107,13 +113,17 @@ final class SubjectTracker: @unchecked Sendable {
     private var running = false
     private var generation = 0
     private var busy = false
-    private var lastFeed: TimeInterval = 0
+    /** The last tracked frame's time, seconds on the frames' clock. */
+    private var lastFeed = -Double.infinity
     private var tapAt: TimeInterval = 0
     // On the tracker's queue: time spent per frame, for the log.
     private var spent = 0.0
     private var frames = 0
-    /** About 15 frames a second: plenty to follow a subject, and the copy costs a few ms of CPU each. */
-    private static let interval: TimeInterval = 1.0 / 15
+    /**
+     * Least time between tracked frames, on the frames' own clock: every other frame at 30 fps. Under 1/15 s, or
+     * frames' jitter would make it every second or third one in turns.
+     */
+    private static let interval: TimeInterval = 0.06
 
     /** Starts following the subject at (x, y) (upright normalised, as shown) from the next frame. */
     func begin(_ x: Double, _ y: Double) {
@@ -123,7 +133,7 @@ final class SubjectTracker: @unchecked Sendable {
             running = true
             tapAt = ProcessInfo.processInfo.systemUptime
             // The tap's first frame doesn't wait out the tracker's pace.
-            lastFeed = 0
+            lastFeed = -.infinity
             waiting = nil
         }
     }
@@ -150,20 +160,28 @@ final class SubjectTracker: @unchecked Sendable {
         }
     }
 
+    /** When `kind` was last reported. */
+    private func reportedAt(_ kind: SubjectPick.Detection.Kind) -> TimeInterval {
+        lock.withLock { seen[kind]?.at ?? 0 }
+    }
+
     private func fresh(_ now: TimeInterval) -> [SubjectPick.Detection] {
         lock.withLock { seen.values.filter { now - $0.at <= Self.freshSeconds }.flatMap(\.list) }
     }
 
     /**
      * A camera frame (BGRA): `rotation` clockwise quarter turns from a landscape buffer to upright (portrait buffers,
-     * the selfie camera's, aren't turned), `mirror` for the selfie camera, as the viewfinder's Frame says.
+     * the selfie camera's, aren't turned), `mirror` for the selfie camera, as the viewfinder's Frame says. `time`: the
+     * frame's presentation time.
      */
-    func feed(_ buffer: CVPixelBuffer, rotation: Int, mirror: Bool) {
+    func feed(_ buffer: CVPixelBuffer, time: CMTime, rotation: Int, mirror: Bool) {
         let now = ProcessInfo.processInfo.systemUptime
+        let stamp = time.seconds.isFinite ? time.seconds : now
         let job: (Int, CGPoint?)? = lock.withLock {
-            guard running, !busy, now - lastFeed >= Self.interval else { return nil }
+            // A clock that went back (the session restarted) doesn't hold frames off.
+            guard running, !busy, stamp < lastFeed || stamp - lastFeed >= Self.interval else { return nil }
             busy = true
-            lastFeed = now
+            lastFeed = stamp
             let s = start
             start = nil
             return (generation, s)
@@ -178,8 +196,9 @@ final class SubjectTracker: @unchecked Sendable {
             defer { lock.withLock { busy = false } }
             let ms = Int64(now * 1000)
             let began = ProcessInfo.processInfo.systemUptime
-            let event = step(generation: gen, startAt: startAt, buffer: buffer, rotation: turn, mirror: mirror,
+            var event = step(generation: gen, startAt: startAt, buffer: buffer, rotation: turn, mirror: mirror,
                              now: now, ms: ms)
+            if let e = event { event = marked(e, at: stamp) }
             measure(began)
             if case .started(true)? = event {
                 let waited = Int((ProcessInfo.processInfo.systemUptime - lock.withLock { tapAt }) * 1000)
@@ -192,6 +211,23 @@ final class SubjectTracker: @unchecked Sendable {
             default: break
             }
             onResult?(gen, event)
+        }
+    }
+
+    /** The event with the tracking frame's eased place; after a search it starts where the subject is found. */
+    private func marked(_ event: Event, at time: Double) -> Event {
+        switch event {
+        case .moved(let x, let y, let found, let size, let shift, let standIn, _):
+            guard found, var s = session else { return event }
+            let raw = SubjectPick.Mark(centre: CGPoint(x: x + shift.dx, y: y + shift.dy), size: size)
+            let mark = s.smoother.update(raw, time: time)
+            session = s
+            return .moved(x: x, y: y, found: found, size: size, shift: shift, standIn: standIn, mark: mark)
+        case .searching:
+            session?.smoother = SubjectPick.MarkSmoother()
+            return event
+        default:
+            return event
         }
     }
 
@@ -280,14 +316,29 @@ final class SubjectTracker: @unchecked Sendable {
             // The patch on the object goes along: kept on the detection while it is seen, and the subject's place
             // while the detectors don't see it (a hand in front, a turned head), learning nothing meanwhile.
             var glimpsed: PatternTracker.Result?
+            // Where a seen subject is shown: the detector's box, carried by the patch while the box is an old report.
+            var carried: CGPoint?
             if case let (w, h, grey)? = frame() {
                 tracker.learns = state == .seen
                 let r = tracker.update(width: w, height: h, grey: grey, now: ms)
                 let box = follower.target.rect
                 if state == .seen {
-                    let off = r.map { hypot(CGFloat($0.x) - box.midX, CGFloat($0.y) - box.midY) } ?? .infinity
-                    let astray = r == nil || r!.lost || !r!.found || off > max(box.width, box.height) / 2
-                    if astray && ms - s.seeded >= Self.reseedMs { seed(box, &s, (w, h, grey), ms) }
+                    let at = reportedAt(follower.target.kind)
+                    let fresh = at != s.report?.at
+                    let patch = r.flatMap { $0.found && !$0.searching ? CGPoint(x: Double($0.x), y: Double($0.y)) : nil }
+                    if fresh {
+                        let off = r.map { hypot(CGFloat($0.x) - box.midX, CGFloat($0.y) - box.midY) } ?? .infinity
+                        let astray = r == nil || r!.lost || !r!.found || off > max(box.width, box.height) / 2
+                        // Only on a new report: an old box is where the subject was, not where to put the patch.
+                        if astray && ms - s.seeded >= Self.reseedMs {
+                            seed(box, &s, (w, h, grey), ms)
+                            s.report = (at, CGPoint(x: box.midX, y: box.midY))
+                        } else {
+                            s.report = astray ? nil : patch.map { (at, $0) }
+                        }
+                    } else if let patch, let report = s.report, r?.ambiguous == false {
+                        carried = SubjectPick.carried(box, patchThen: report.patch, patchNow: patch)
+                    }
                 } else if let r, r.found, !r.searching {
                     glimpsed = r
                     follower.glimpse(CGPoint(x: Double(r.x), y: Double(r.y)), now: ms)
@@ -302,7 +353,9 @@ final class SubjectTracker: @unchecked Sendable {
             case .lost: return .lost
             case .searching: return .searching
             case .seen, .hidden:
-                return .moved(x: r.midX, y: r.midY, found: state == .seen, size: r.size, standIn: follower.standingIn)
+                let middle = carried ?? CGPoint(x: r.midX, y: r.midY)
+                return .moved(x: middle.x, y: middle.y, found: state == .seen, size: r.size,
+                              standIn: follower.standingIn)
             }
         }
         // Nothing to copy the frame for: no patch followed.
@@ -411,6 +464,7 @@ final class SubjectTracker: @unchecked Sendable {
     /** Follows detection `d` from now on, with a patch on its box beside it. */
     private func follow(_ d: SubjectPick.Detection, _ s: inout Session, _ grey: (Int, Int, [UInt8])?, _ ms: Int64) {
         s.follower = SubjectPick.Follower(d, now: ms)
+        s.report = nil
         s.box = nil
         s.shift = .zero
         tracker.stop()

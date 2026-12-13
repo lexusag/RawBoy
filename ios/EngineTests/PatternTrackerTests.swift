@@ -89,6 +89,24 @@ final class PatternTrackerTests: XCTestCase {
         XCTAssertEqual(r.y, 102 / Float(h), accuracy: 2 / Float(h))
     }
 
+    /** A move of half a pixel is measured between pixels, not rounded to one. */
+    func testAHalfPixelMoveIsMeasuredBetweenPixels() throws {
+        let t = PatternTracker()
+        let a = frame(100, 80), b = frame(101, 80)
+        let half = zip(a, b).map { UInt8((Int($0.0) + Int($0.1)) / 2) }
+        XCTAssertTrue(t.start(width: w, height: h, grey: a, x: 120 / Float(w), y: 100 / Float(h), now: 0))
+        let r = try XCTUnwrap(t.update(width: w, height: h, grey: half, now: 66))
+        XCTAssertEqual(r.x * Float(w), 120.5, accuracy: 0.25)
+        XCTAssertEqual(r.y * Float(h), 100, accuracy: 0.25)
+    }
+
+    func testTheParabolasTopStaysWithinHalfAStep() {
+        XCTAssertEqual(PatternTracker.peak(0.5, 0.9, 0.5), 0)
+        XCTAssertEqual(PatternTracker.peak(0.5, 0.9, 0.7), 1.0 / 6, accuracy: 1e-6)
+        XCTAssertEqual(PatternTracker.peak(0.9, 0.5, 0.9), 0)
+        XCTAssertEqual(PatternTracker.peak(0.1, 0.9, 0.95), 0.5)
+    }
+
     /** A patch sized to a larger object is followed at that size. */
     func testFollowsAPatchStartedAtALargerScale() throws {
         let tracker = PatternTracker()

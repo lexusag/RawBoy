@@ -585,16 +585,24 @@ struct CameraScreen: View {
             .accessibilityLabel(tr("Settings"))
     }
 
+    /**
+     * The tracking frame between the tracker's answers (~15 a second): a spring keeps its speed when the next place
+     * comes, where a timed animation would start again from rest each time and move in steps.
+     */
+    private static let trackGlide = Animation.interactiveSpring(response: 0.18, dampingFraction: 1)
+
     /** Where the focus mark stands: the followed object's frame, else 72 points around the point. */
     private func focusMark(_ p: CGPoint, _ picture: CGSize) -> CGRect {
         let centre = CGPoint(x: p.x * picture.width, y: p.y * picture.height)
-        guard vm.tracking, vm.dragPoint == nil, let size = vm.subjectSize else {
-            return CGRect(x: centre.x - 36, y: centre.y - 36, width: 72, height: 72)
-        }
-        // The object's middle, beside the place on it that is followed.
+        func around(_ c: CGPoint) -> CGRect { CGRect(x: c.x - 36, y: c.y - 36, width: 72, height: 72) }
+        guard vm.tracking, vm.dragPoint == nil, let mark = vm.trackMark else { return around(centre) }
+        // The followed thing's middle (beside the place on it that is focused), as the zoomed picture shows it.
         let zoom = CGFloat(vm.digitalZoom)
-        let middle = CGPoint(x: centre.x + vm.subjectShift.dx * zoom * picture.width,
-                             y: centre.y + vm.subjectShift.dy * zoom * picture.height)
+        func shown(_ v: CGFloat) -> CGFloat { 0.5 + (v - 0.5) * max(1, zoom) }
+        let middle = CGPoint(x: shown(mark.centre.x) * picture.width, y: shown(mark.centre.y) * picture.height)
+        guard let size = mark.size else {
+            return around(CGPoint(x: min(max(middle.x, 0), picture.width), y: min(max(middle.y, 0), picture.height)))
+        }
         return SubjectPick.frame(size: size, zoom: zoom, centre: middle, picture: picture)
     }
 
@@ -968,7 +976,7 @@ struct CameraScreen: View {
                                                   frame: mark.size)
                                             .position(x: mark.midX, y: mark.midY)
                                             // Glides after a followed subject; a tap or a drag jumps.
-                                            .animation(vm.tracking && vm.dragPoint == nil ? .linear(duration: 0.1) : nil,
+                                            .animation(vm.tracking && vm.dragPoint == nil ? Self.trackGlide : nil,
                                                        value: mark)
                                         ZStack {
                                             if let name = vm.subjectLabel, vm.tracking, vm.dragPoint == nil {
@@ -980,6 +988,7 @@ struct CameraScreen: View {
                                         }
                                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                                         .animation(reduceMotion ? nil : .easeOut(duration: 0.3), value: vm.subjectLabel)
+                                        .animation(vm.tracking ? Self.trackGlide : nil, value: mark)
                                         .allowsHitTesting(false)
                                         // Read as the focus point's value.
                                         .accessibilityHidden(true)

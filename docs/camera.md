@@ -98,15 +98,18 @@ correctly); **Settings › Mirror selfies** (Android, off by default) saves them
   iOS 26, and on cameras whose format has no detection nothing shows). Android has no equivalent.
 - **Subject tracking** (Track subject after tap, off by default): a 320 px greyscale copy of each viewfinder frame
   (Android: drawn on the GPU and read back asynchronously; iPhone: made from the video frame on the CPU, about 15 a
-  second) is searched for the tapped patch by normalised cross-correlation (`PatternTracker`, shared engine code:
-  half resolution near where it should be, then refined; the template slowly learns the patch's new look). The camera's
+  second, every other frame at 30 fps) is searched for the tapped patch by normalised cross-correlation
+  (`PatternTracker`, shared engine code: half resolution near where it should be, then refined, on the iPhone to between
+  pixels; the template slowly learns the patch's new look). The camera's
   focus region moves with it at most ten times a second. iPhone video autofocus eases between distances (smooth
   autofocus). The iPhone's tracker also learns nothing from a match that has a second peak nearly as strong (a
   repeating pattern, a straight edge), keeps up to three later views of the subject beside the tapped one, and after a
   loss searches the whole copy five times a second against them, for about ten seconds: it takes the subject up again only for a match of 0.88
   or better with no rival within 0.08 elsewhere that still holds in the next frame. Time without viewfinder frames
   (Settings, the gallery, sleep) doesn't count as the subject being gone. The camera's focus and exposure points are set
-  again only for a move of 2% of the picture or more. Android has none of this yet.
+  again only for a move of 2% of the picture or more. The iPhone eases the tracking frame's place and size (a One-Euro
+  filter: still when the subject is, close behind when it moves) and glides between answers; while a detector's box is
+  an old report, the patch carries it along. Android has none of this yet.
 - **Selfie flash (Android):** the selfie camera has no flash unit, so the bolt button there turns on a **screen flash**: on the
   shutter the screen goes to full brightness with a wide warm-white frame around the picture, and the shot is taken
   about half a second later, exposed by the camera's AE under that light (single frame, no burst merging). On phones
