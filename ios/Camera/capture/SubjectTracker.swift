@@ -80,7 +80,7 @@ final class SubjectTracker: @unchecked Sendable {
     /** More of it when the body and animal detectors start with the tap (they only run while tracking): first sightings come late. */
     private static let coldPickMs: Int64 = 500
     /** A detection older than this is gone: the detectors report what they see, never that something left. */
-    private static let freshSeconds: TimeInterval = 0.3
+    private static let freshSeconds: TimeInterval = 0.6
     /** Least time between restarts of the patch on a detection it has strayed from (each throws its views away). */
     private static let reseedMs: Int64 = 1000
     /** Long side of the picture the object is looked for in, and of the square around the tap. */
@@ -144,6 +144,10 @@ final class SubjectTracker: @unchecked Sendable {
     private var running = false
     private var generation = 0
     private var busy = false
+    /** Under lock: Vision is looking at a frame, and when (the frames' clock) it last started to. */
+    private var looking = false
+    private var lastLook = -Double.infinity
+    private let visionQueue = DispatchQueue(label: "RawBoy-track-vision", qos: .userInitiated)
     /** The last tracked frame's time, seconds on the frames' clock. */
     private var lastFeed = -Double.infinity
     private var tapAt: TimeInterval = 0
@@ -160,6 +164,9 @@ final class SubjectTracker: @unchecked Sendable {
     private static let interval: TimeInterval = 0.06
     /** The same while the phone is hot (ThermalLevel serious or worse): about every fourth frame at 30 fps. */
     private static let hotInterval: TimeInterval = 0.12
+    /** Least time between the frames Vision looks at (bodies, animals): ~4 a second, ~2 while hot. */
+    private static let visionInterval: TimeInterval = 0.23
+    private static let hotVisionInterval: TimeInterval = 0.48
     /** Under lock: the phone is hot, so frames are tracked less often and the whole frame is never searched. */
     private var hot = false
     /** Under lock: the latest depth pictures (empty without LiDAR, and while hot). */
@@ -209,15 +216,14 @@ final class SubjectTracker: @unchecked Sendable {
         lock.withLock { depths.nearest(time) }
     }
 
-    /**
-     * Starts following the subject at (x, y) (upright normalised, as shown) from the next frame. `detectorsCold`: the
-     * body and animal detectors start with this tap, so a detection under it may win a little later.
-     */
-    func begin(_ x: Double, _ y: Double, detectorsCold: Bool = false) {
+    /** Starts following the subject at (x, y) (upright normalised, as shown) from the next frame. */
+    func begin(_ x: Double, _ y: Double) {
         lock.withLock {
             generation += 1
             start = CGPoint(x: x, y: y)
-            pickWindow = Self.pickWindowMs + (detectorsCold ? Self.coldPickMs : 0)
+            // Vision starts with the tap, so a detection under it may win a little later.
+            pickWindow = Self.pickWindowMs + Self.coldPickMs
+            lastLook = -.infinity
             running = true
             tapAt = ProcessInfo.processInfo.systemUptime
             tapPoint = CGPoint(x: x, y: y)
@@ -251,6 +257,28 @@ final class SubjectTracker: @unchecked Sendable {
         }
     }
 
+    /** While following, gives Vision a frame now and then, one at a time, off the tracker's queue. */
+    private func look(_ buffer: CVPixelBuffer, stamp: TimeInterval, rotation: Int, mirror: Bool, held: Int,
+                      faces: Bool) {
+        let gen: Int? = lock.withLock {
+            let pace = hot ? Self.hotVisionInterval : Self.visionInterval
+            guard running, !looking, stamp < lastLook || stamp - lastLook >= pace else { return nil }
+            looking = true
+            lastLook = stamp
+            return generation
+        }
+        guard let gen else { return }
+        let turn = CVPixelBufferGetWidth(buffer) > CVPixelBufferGetHeight(buffer) ? rotation : 0
+        visionQueue.async { [self] in
+            let found = VisionSubjects.detect(buffer, turn: turn, mirror: mirror, held: held, faces: faces)
+            let current = lock.withLock {
+                looking = false
+                return running && generation == gen
+            }
+            if current { detections(found) }
+        }
+    }
+
     /** When `kind` was last reported. */
     private func reportedAt(_ kind: SubjectPick.Detection.Kind) -> TimeInterval {
         lock.withLock { seen[kind]?.at ?? 0 }
@@ -263,11 +291,14 @@ final class SubjectTracker: @unchecked Sendable {
     /**
      * A camera frame (BGRA): `rotation` clockwise quarter turns from a landscape buffer to upright (portrait buffers,
      * the selfie camera's, aren't turned), `mirror` for the selfie camera, as the viewfinder's Frame says. `time`: the
-     * frame's presentation time; `zoom`: the digital zoom the viewfinder shows.
+     * frame's presentation time; `zoom`: the digital zoom the viewfinder shows; `held`: the phone's quarter turns from
+     * portrait; `faces`: Vision looks for faces too (the camera's own face detector is off).
      */
-    func feed(_ buffer: CVPixelBuffer, time: CMTime, rotation: Int, mirror: Bool, zoom: Float) {
+    func feed(_ buffer: CVPixelBuffer, time: CMTime, rotation: Int, mirror: Bool, zoom: Float, held: Int = 0,
+              faces: Bool = false) {
         let now = ProcessInfo.processInfo.systemUptime
         let stamp = time.seconds.isFinite ? time.seconds : now
+        look(buffer, stamp: stamp, rotation: rotation, mirror: mirror, held: held, faces: faces)
         let job: (Int, CGPoint?, Bool, Int64)? = lock.withLock {
             // A clock that went back (the session restarted) doesn't hold frames off.
             let pace = hot ? Self.hotInterval : Self.interval

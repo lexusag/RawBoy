@@ -315,7 +315,6 @@ final class CameraViewModel: ObservableObject {
     private let subject = SubjectTracker()
     /** Tracking was asked for by hand, so a spot it can't follow is said out loud. */
     private var trackRequested = false
-    private var manualTrack = false
     /** The tracker was started for this lock and hasn't answered `.started` yet. */
     private var trackStarting = false
     /** What is followed is called (English), and the same while it is shown under the brackets. */
@@ -533,12 +532,14 @@ final class CameraViewModel: ObservableObject {
         // UIDevice's orientation notifications are switched on with the tracking (startOrientationTracking) and off
         // with it again; here the scene's orientation seeds the tracker until then.
         seedOrientationFromSystem()
-        controller.onFrame = { [renderer, subject] buffer, time in
+        controller.onFrame = { [renderer, subject, motionFeed, weak controller] buffer, time in
             guard !renderer.isRenderingPaused else { return }
             renderer.enqueue(buffer, time: time)
             let frame = renderer.frame
             subject.feed(buffer, time: time, rotation: frame?.rotation ?? CameraController.viewfinderRotation,
-                         mirror: frame?.mirror ?? false, zoom: renderer.zoom)
+                         mirror: frame?.mirror ?? false, zoom: renderer.zoom,
+                         held: motionFeed.withTracker { $0.degrees } / 90,
+                         faces: !(controller?.metadataFaces ?? true))
         }
         controller.onDetections = { [subject] found in subject.detections(found) }
         // LiDAR's depth, for the tracker: turned as the frames it follows.
@@ -573,7 +574,6 @@ final class CameraViewModel: ObservableObject {
             Task { @MainActor in self?.sessionFailed(error) }
         }
         controller.setScanQr(settings.scanQr)
-        controller.setTrackWanted(settings.trackFocus, apply: true)
         controller.setInstantCapture(settings.instantCapture)
         updateLensSmudge()
         Task { [weak self] in
@@ -1140,17 +1140,14 @@ final class CameraViewModel: ObservableObject {
         if aeLock.fromPress { releaseExposure() }
         focusPoint = CGPoint(x: x, y: y)
         let willTrack = track || (autoTrack && settings.trackFocus)
-        // A re-tap that tracks again keeps the detectors running: turned off and on they start cold.
-        stopTracking(keepDetectors: willTrack)
+        stopTracking()
         let ux = unzoom(x), uy = unzoom(y)
         lockPoint = CGPoint(x: ux, y: uy)
         // Focus first scans at the tap as usual; the tracker takes over from the next frame.
         trackStarting = willTrack
         if trackStarting {
             controller.setDepthWanted(true)
-            subject.begin(ux, uy, detectorsCold: detectorsCold)
-            // Bodies and animals are detected only while something is tracked (heat).
-            setManualTrack(true)
+            subject.begin(ux, uy)
         }
         trackRequested = track
         controller.focusAt(ux, uy)
@@ -1163,27 +1160,13 @@ final class CameraViewModel: ObservableObject {
     func trackFocusPoint() {
         guard status == .ready, !switchingLens, focusPoint != nil, dragPoint == nil, !tracking else { return }
         trackRequested = true
-        let cold = detectorsCold
-        setManualTrack(true)
         UserDefaults.standard.set(true, forKey: Self.hasTrackedKey)
         // The tap already started it (Track subject after tap) and its answer is coming: starting again would throw
         // away the object being looked for.
         if trackStarting { return }
         trackStarting = true
         controller.setDepthWanted(true)
-        subject.begin(lockPoint.x, lockPoint.y, detectorsCold: cold)
-    }
-
-    /**
-     * The body and animal detectors are off now (photo mode runs them only while something is tracked; video also
-     * while Track subject after tap is on): their first sightings after a tap come late.
-     */
-    private var detectorsCold: Bool { !manualTrack && !(videoMode && settings.trackFocus) }
-
-    /** Tracking runs (a tap's or a double-tap's): the body and animal detectors run meanwhile. */
-    private func setManualTrack(_ on: Bool) {
-        manualTrack = on
-        controller.setTrackManual(on, apply: recorder == nil)
+        subject.begin(lockPoint.x, lockPoint.y)
     }
 
     func releaseFocus() {
@@ -1193,12 +1176,11 @@ final class CameraViewModel: ObservableObject {
         controller.releaseFocus()
     }
 
-    private func stopTracking(keepDetectors: Bool = false) {
+    private func stopTracking() {
         if tracking { trackingEndedAt = ProcessInfo.processInfo.systemUptime }
         defer { updateLidar() }
         subject.end()
         controller.setDepthWanted(false)
-        if !keepDetectors { setManualTrack(false) }
         trackStarting = false
         tracking = false
         searching = false
@@ -1336,7 +1318,6 @@ final class CameraViewModel: ObservableObject {
             tracking = ok
             defer { updateLidar() }
             if !ok {
-                setManualTrack(false)
                 controller.setDepthWanted(false)
             }
             if ok {
@@ -2906,9 +2887,6 @@ final class CameraViewModel: ObservableObject {
         if prev.geotag != next.geotag {
             updateLocation()
         }
-        if prev.trackFocus != next.trackFocus {
-            controller.setTrackWanted(next.trackFocus, apply: recorder == nil)
-        }
         if prev.trackFocus && !next.trackFocus, tracking, let p = focusPoint {
             focusAt(p.x, p.y)
         }
@@ -3354,8 +3332,6 @@ final class CameraViewModel: ObservableObject {
     func stopRecording(failure: String? = nil, about state: NoticeState? = nil) {
         guard let r = recorder else { return }
         recorder = nil
-        // What tracking changed during the take reaches the detectors now.
-        controller.setTrackManual(manualTrack, apply: true)
         thermal.recording = false
         // A subject followed through the take may have the LiDAR camera now.
         defer { updateLidar() }
