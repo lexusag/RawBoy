@@ -285,6 +285,7 @@ final class CameraViewModel: ObservableObject {
     @Published private(set) var subjectName: String?
     @Published private(set) var subjectLabel: String?
     private var labelTask: Task<Void, Never>?
+    private var nameCue = SubjectPick.NameCue()
     /** How long the name stays under the brackets (s). */
     private static let labelSeconds: TimeInterval = 2
     /** Smallest move of a followed subject that sets the camera's focus and exposure points again. */
@@ -995,6 +996,7 @@ final class CameraViewModel: ObservableObject {
         subjectShift = .zero
         sizeSmoother = SubjectPick.SizeSmoother()
         subjectName = nil
+        nameCue = SubjectPick.NameCue()
         hideLabel()
     }
 
@@ -1050,7 +1052,7 @@ final class CameraViewModel: ObservableObject {
                 message = tr("Not enough detail to track")
             }
             trackRequested = false
-        case .moved(let x, let y, let found, let size, let shift):
+        case .moved(let x, let y, let found, let size, let shift, let standIn):
             guard tracking else { return }
             if found, let size {
                 // The frame's offset changes with its size: both are picked up on the screen's next pass.
@@ -1059,7 +1061,7 @@ final class CameraViewModel: ObservableObject {
                 if eased != subjectSize { subjectSize = eased }
             }
             // Found again by the search: the ring and focus jump there at once.
-            let relocked = searching
+            let relocked = found && searching
             if relocked { searching = false }
             lockPoint = CGPoint(x: x, y: y)
             let vx = Self.onScreen(rezoom(x)), vy = Self.onScreen(rezoom(y))
@@ -1069,9 +1071,9 @@ final class CameraViewModel: ObservableObject {
             // A brief miss keeps metering on the subject: jumping to the centre and back flickered the exposure.
             let now = ProcessInfo.processInfo.systemUptime
             hiddenSince = found ? nil : (hiddenSince ?? now)
+            subjectHidden = searching || (hiddenSince.map { now - $0 >= Self.hiddenGrace } ?? false)
             // Back after being gone: say again what is followed.
-            if found && (relocked || subjectHidden) { showLabel() }
-            subjectHidden = hiddenSince.map { now - $0 >= Self.hiddenGrace } ?? false
+            if nameCue.moved(found: found, hidden: subjectHidden, standIn: standIn) { showLabel() }
             // Each move reconfigures the device: a few a second keep the AF box on the subject, and the last one
             // still goes out once the subject stops. Hiding or reappearing goes out at once (metering follows it).
             guard let shown = focusPoint else { return }
@@ -1093,6 +1095,7 @@ final class CameraViewModel: ObservableObject {
                 controller.focusAt(lockPoint.x, lockPoint.y, follow: true, meter: !subjectHidden)
             }
         case .searching:
+            nameCue.searched()
             guard tracking, !searching else { return }
             searching = true
             subjectHidden = true

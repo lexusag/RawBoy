@@ -126,6 +126,53 @@ final class SubjectPickTests: XCTestCase {
     }
 
     /** The same spot as focusAt's device point: back (y, 1 - x), selfie (y, x). */
+    /** A hand passes: the body holds the lock, then the face is back. Its name is said again. */
+    func testAFaceTakenBackFromTheBodyIsNamedAgain() {
+        var follower = SubjectPick.Follower(box(.face, 0.5, 0.3, 0.1, id: 1), now: 0)
+        var cue = SubjectPick.NameCue()
+        let body = SubjectPick.Detection(kind: .humanBody, id: 7, rect: CGRect(x: 0.3, y: 0.2, width: 0.4, height: 0.7))
+        XCTAssertEqual(follower.update([body], now: 100), .hidden)
+        XCTAssertFalse(cue.moved(found: false, hidden: false, standIn: follower.standingIn))
+        XCTAssertEqual(follower.update([body], now: 600), .seen)
+        XCTAssertTrue(follower.standingIn)
+        XCTAssertFalse(cue.moved(found: false, hidden: true, standIn: true))
+        XCTAssertTrue(cue.moved(found: true, hidden: false, standIn: true))
+        XCTAssertFalse(cue.moved(found: true, hidden: false, standIn: true))
+        XCTAssertEqual(follower.update([body, box(.face, 0.52, 0.32, 0.1, id: 2)], now: 3000), .seen)
+        XCTAssertFalse(follower.standingIn)
+        XCTAssertTrue(cue.moved(found: true, hidden: false, standIn: follower.standingIn))
+        XCTAssertFalse(cue.moved(found: true, hidden: false, standIn: false))
+    }
+
+    /** Searched for, then a frame without it (frames paused): the next sighting still names it. */
+    func testASightingAfterSearchingIsNamedOnce() {
+        var cue = SubjectPick.NameCue()
+        XCTAssertFalse(cue.moved(found: true, hidden: false, standIn: false))
+        cue.searched()
+        XCTAssertFalse(cue.moved(found: false, hidden: false, standIn: false))
+        XCTAssertTrue(cue.moved(found: true, hidden: false, standIn: false))
+        XCTAssertFalse(cue.moved(found: true, hidden: false, standIn: false))
+        // A miss too short to show says nothing.
+        XCTAssertFalse(cue.moved(found: false, hidden: false, standIn: false))
+        XCTAssertFalse(cue.moved(found: true, hidden: false, standIn: false))
+    }
+
+    func testAMaskPartsOutlineRunsAlongItsEdge() throws {
+        let shape = try XCTUnwrap(ObjectShape.find(width: 40, height: 30, bits: bits(40, 30) { x, y in
+            x >= 2 && x < 38 && y >= 3 && y < 24
+        }, at: CGPoint(x: 0.5, y: 0.5)))
+        XCTAssertEqual(shape.box.width, 0.9, accuracy: 1e-9)
+        XCTAssertTrue(shape.outline.contains(CGPoint(x: 2.5 / 40, y: 3.5 / 30)))
+        XCTAssertTrue(shape.outline.allSatisfy { p in
+            let x = Int(p.x * 40), y = Int(p.y * 30)
+            return x == 2 || x == 37 || y == 3 || y == 23
+        })
+        // Carried from a crop to the picture with the box.
+        let out = try XCTUnwrap(SubjectPick.uncrop(shape, crop: CGRect(x: 100, y: 100, width: 200, height: 150),
+                                                   in: CGSize(width: 1000, height: 1000)))
+        XCTAssertTrue(out.outline.contains(CGPoint(x: (100 + 2.5 / 40 * 200) / 1000, y: (100 + 3.5 / 30 * 150) / 1000)))
+    }
+
     func testSensorBoxesTurnUpright() {
         let sensor = CGRect(x: 0.2, y: 0.1, width: 0.3, height: 0.4)
         let back = SubjectPick.upright(sensor, front: false)

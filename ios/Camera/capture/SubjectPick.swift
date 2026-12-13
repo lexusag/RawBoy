@@ -126,6 +126,12 @@ enum SubjectPick {
             return gone > PatternTracker.lostAfterMs ? .searching : .hidden
         }
 
+        /** Held on another box of the subject than the tapped kind (the body while the face is covered). */
+        var standingIn: Bool {
+            func kind(_ k: Detection.Kind) -> Detection.Kind { k == .humanFullBody ? .humanBody : k }
+            return kind(target.kind) != kind(tapped)
+        }
+
         /** Frames stopped coming for a while: the time without them doesn't count as out of sight. */
         mutating func rebase(now: Int64) {
             lastSeen = now
@@ -146,6 +152,29 @@ enum SubjectPick {
             target = d
             lastSeen = now
             lastAlive = now
+        }
+    }
+
+    /**
+     * When the followed thing's name is said again: on the first sighting after it was visibly gone (hidden or searched
+     * for), and when the tapped kind is back after another box of the subject stood in for it.
+     */
+    struct NameCue {
+        private var away = false
+        private var stoodIn = false
+
+        mutating func searched() { away = true }
+
+        /** One frame's answer; `hidden`: unseen long enough to show. True: say the name. */
+        mutating func moved(found: Bool, hidden: Bool, standIn: Bool) -> Bool {
+            guard found else {
+                if hidden { away = true }
+                return false
+            }
+            let say = away || (stoodIn && !standIn)
+            away = false
+            stoodIn = standIn
+            return say
         }
     }
 
@@ -190,7 +219,8 @@ enum SubjectPick {
         func y(_ v: CGFloat) -> CGFloat { (crop.minY + v * crop.height) / size.height }
         return ObjectShape(box: CGRect(x: x(b.minX), y: y(b.minY), width: b.width * crop.width / size.width,
                                        height: b.height * crop.height / size.height),
-                           seed: CGPoint(x: x(shape.seed.x), y: y(shape.seed.y)))
+                           seed: CGPoint(x: x(shape.seed.x), y: y(shape.seed.y)),
+                           outline: shape.outline.map { CGPoint(x: x($0.x), y: y($0.y)) })
     }
 
     /** What a detector's kind is called under the brackets (English, translated by the screen). */

@@ -206,6 +206,52 @@ public final class PatternTracker {
         return true
     }
 
+    /**
+     * Where on an object a patch can be followed when its middle is plain (a black screen): the `candidates` (shares of
+     * the frame, its outline) whose patch at `scale` has detail, those with detail in two directions first (a corner: a
+     * patch on a straight edge slides along it), no two on the same patch. Each is the centre `start` takes (kept inside
+     * the frame). Empty: nothing there to follow.
+     */
+    public static func texturedSpots(width: Int, height: Int, grey: [UInt8], candidates: [CGPoint], scale: Float,
+                                     limit: Int = 4) -> [CGPoint] {
+        let n = templateSize
+        guard width >= n * 2, height >= n * 2, grey.count >= width * height else { return [] }
+        let patchScale = min(max(scale, minScale), maxScale(width, height, n))
+        let side = Float(n) * patchScale
+        var f = [Float](repeating: 0, count: n * n)
+        var found: [(x: Float, y: Float, corner: Float)] = []
+        for c in candidates {
+            let x = min(max(Float(c.x) * Float(width), side / 2), Float(width) - side / 2)
+            let y = min(max(Float(c.y) * Float(height), side / 2), Float(height) - side / 2)
+            sample(grey, width, height, x, y, patchScale, n, &f)
+            if std(f) >= minStd { found.append((x, y, cornerness(f, n))) }
+        }
+        var spots: [(x: Float, y: Float)] = []
+        for c in found.sorted(by: { $0.corner > $1.corner }) where spots.count < limit {
+            if spots.allSatisfy({ abs($0.x - c.x) >= side / 2 || abs($0.y - c.y) >= side / 2 }) {
+                spots.append((c.x, c.y))
+            }
+        }
+        return spots.map { CGPoint(x: Double($0.x) / Double(width), y: Double($0.y) / Double(height)) }
+    }
+
+    /** The smaller eigenvalue of an n x n patch's gradient structure tensor: high only with edges two ways. */
+    private static func cornerness(_ f: [Float], _ n: Int) -> Float {
+        var xx: Float = 0
+        var yy: Float = 0
+        var xy: Float = 0
+        for y in 1..<(n - 1) {
+            for x in 1..<(n - 1) {
+                let gx = f[y * n + x + 1] - f[y * n + x - 1]
+                let gy = f[(y + 1) * n + x] - f[(y - 1) * n + x]
+                xx += gx * gx
+                yy += gy * gy
+                xy += gx * gy
+            }
+        }
+        return (xx + yy) / 2 - ((xx - yy) * (xx - yy) / 4 + xy * xy).squareRoot()
+    }
+
     /** Finds the patch in the next frame; nil when nothing is being followed. */
     public func update(width: Int, height: Int, grey: [UInt8], now: Int64) -> Result? {
         guard template != nil else { return nil }
@@ -441,7 +487,9 @@ public final class PatternTracker {
     }
 
     /** Largest patch scale: the patch may grow to 60% of the frame's short side. */
-    private func maxScale(_ width: Int, _ height: Int) -> Float {
+    private func maxScale(_ width: Int, _ height: Int) -> Float { Self.maxScale(width, height, size) }
+
+    private static func maxScale(_ width: Int, _ height: Int, _ size: Int) -> Float {
         max(1, Float(min(width, height)) * 0.6 / Float(size))
     }
 

@@ -29,8 +29,11 @@ the iPhone also looks once for the object at the tap itself: on iOS 27 with Visi
 downloads its model the first time; until then, and on older iOS, the foreground mask of a square around the tap, so a
 small thing stands out, then of the whole picture). The brackets and the followed patch move onto that object and take
 its size, and a body the detectors have under the tap that is more than four times as large as it (a cup held in front
-of a person) is dropped. Where nothing is found, the tapped spot is followed as it is, with 72 pt brackets. A small
-label under the brackets names what is followed for two seconds, and again when it is found after being gone (it fades;
+of a person) is dropped. An object with a plain middle (a black TV) is followed by a corner or another detailed place
+on its outline, the brackets still around the whole of it. Where nothing is found, the tapped spot is followed as it
+is, with 72 pt brackets. A small
+label under the brackets names what is followed for two seconds, and again when it is found after being gone, or when
+a covered face is taken back from its body box (it fades;
 not under Reduce Motion): Face, Person, Cat or Dog from the detectors, else a common household thing (clock, cup,
 figurine, plant and so on) when iOS is sure of it, else nothing. In video the body and animal detectors run only with
 **Track subject after tap** on. Which detectors there are
@@ -45,8 +48,8 @@ neither. On the iPhone the tap's own focus scan
 finishes before the following starts (about half a second, sooner if the subject is already moving), a miss shorter
 than a quarter of a second doesn't move the metering, faces don't pull the exposure off the locked spot, and a pinch
 while recording video keeps the lock. A followed subject on the iPhone is framed by yellow corner brackets, with a
-light tick as tracking starts and a warning one when it is lost. A spot with too little detail to follow (a
-plain wall) stays a plain lock; after a double-tap the iPhone says "Not enough detail to track". Neither phone has a lock button on the picture (Android's **AE/WB LOCK** button went with the manual controls, 2026-12-13): the exposure locks with the lock button under **EV** in the manual controls, with EV off 0 or a press and hold (**AE LOCK**, below), and the white balance with **LOCK** under **WB** there (the kelvin in the info readout turns yellow; a tap on the readout releases it; it stays over a lens or mode switch). Press and hold to see the photo without the look (on iOS: hold the eye button, top left). The
+light tick as tracking starts and a warning one when it is lost. A spot with too little detail to follow, with no
+object found there (a plain wall), stays a plain lock; after a double-tap the iPhone says "Not enough detail to track". Neither phone has a lock button on the picture (Android's **AE/WB LOCK** button went with the manual controls, 2026-12-13): the exposure locks with the lock button under **EV** in the manual controls, with EV off 0 or a press and hold (**AE LOCK**, below), and the white balance with **LOCK** under **WB** there (the kelvin in the info readout turns yellow; a tap on the readout releases it; it stays over a lens or mode switch). Press and hold to see the photo without the look (on iOS: hold the eye button, top left). The
 **volume buttons** take a photo too; the viewfinder blinks and the phone ticks on each shot.
 **Power button double press** (Android): RawBoy Camera can be the phone's default camera, so pressing the power
 button twice opens it, also on a locked phone. Turn on *Settings → System → Gestures → Quickly open camera*. Android

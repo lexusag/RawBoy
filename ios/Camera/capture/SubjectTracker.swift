@@ -25,9 +25,9 @@ final class SubjectTracker: @unchecked Sendable {
         /**
          * Where the subject is; found false: out of sight this frame, its last position held. size: the object's, as
          * a share of the frame, nil while only a patch is followed; shift: from (x, y), a place on the object, to the
-         * middle of its box.
+         * middle of its box; standIn: another box of the subject than the tapped kind holds the lock.
          */
-        case moved(x: Double, y: Double, found: Bool, size: CGSize?, shift: CGVector = .zero)
+        case moved(x: Double, y: Double, found: Bool, size: CGSize?, shift: CGVector = .zero, standIn: Bool = false)
         /** What is followed is called this (English), nil: nothing sure. */
         case named(String?)
         /** Out of sight for too long to hold: the whole frame is being searched. */
@@ -55,6 +55,8 @@ final class SubjectTracker: @unchecked Sendable {
     private static let reseedMs: Int64 = 1000
     /** Long side of the picture the object is looked for in. */
     private static let pictureDimension = 1024.0
+    /** The largest patch scale on an object's outline: a larger one is mostly background beside a corner. */
+    private static let outlineScale: Float = 1.5
     /** Frames between lines of the tracker's mean time in the log. */
     private static let logEvery = 150
 
@@ -273,11 +275,14 @@ final class SubjectTracker: @unchecked Sendable {
             }
             s.follower = follower
             let r = follower.target.rect
-            if let g = glimpsed { return .moved(x: Double(g.x), y: Double(g.y), found: true, size: r.size) }
+            if let g = glimpsed {
+                return .moved(x: Double(g.x), y: Double(g.y), found: true, size: r.size, standIn: follower.standingIn)
+            }
             switch state {
             case .lost: return .lost
             case .searching: return .searching
-            case .seen, .hidden: return .moved(x: r.midX, y: r.midY, found: state == .seen, size: r.size)
+            case .seen, .hidden:
+                return .moved(x: r.midX, y: r.midY, found: state == .seen, size: r.size, standIn: follower.standingIn)
             }
         }
         // Nothing to copy the frame for: no patch followed.
@@ -307,8 +312,9 @@ final class SubjectTracker: @unchecked Sendable {
     }
 
     /**
-     * The finder's answer for the tap: the patch moves onto the object found there and takes its size. A detection
-     * followed meanwhile stays when it is about that object, and is dropped when it is much more than it.
+     * The finder's answer for the tap: the patch moves onto the object found there and takes its size. An object too
+     * plain in the middle (a black screen) is followed by a place on its outline. A detection followed meanwhile stays
+     * when it is about that object, and is dropped when it is much more than it.
      */
     private func take(_ found: ObjectFinder.Found?, _ s: inout Session, _ now: (Int, Int, [UInt8])?, _ ms: Int64) -> Event? {
         guard let found, let (w, h, grey) = now, let (tw, th, tapped) = s.tapGrey, tw == w, th == h else { return nil }
@@ -348,7 +354,25 @@ final class SubjectTracker: @unchecked Sendable {
             s.scale = 1
             s.shift = CGVector(dx: shape.box.midX - s.tap.x, dy: shape.box.midY - s.tap.y)
         }
-        guard let at else { return nil }
+        if at == nil {
+            let spotScale = min(scale, Self.outlineScale)
+            for spot in PatternTracker.texturedSpots(width: w, height: h, grey: tapped, candidates: shape.outline,
+                                                     scale: spotScale) {
+                guard sized.start(width: w, height: h, grey: tapped, x: Float(spot.x), y: Float(spot.y), now: ms,
+                                  scale: spotScale),
+                      let r = sized.update(width: w, height: h, grey: grey, now: ms), r.found else { continue }
+                at = CGPoint(x: Double(r.x), y: Double(r.y))
+                tracker = sized
+                s.scale = spotScale
+                s.shift = CGVector(dx: shape.box.midX - spot.x, dy: shape.box.midY - spot.y)
+                Self.log.notice("the object's middle is plain: followed by its outline")
+                break
+            }
+        }
+        guard let at else {
+            Self.log.notice("the object at the tap has nothing to follow")
+            return nil
+        }
         s.follower = nil
         s.object = shape.box
         s.box = shape.box.size

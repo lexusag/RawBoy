@@ -101,6 +101,60 @@ final class PatternTrackerTests: XCTestCase {
         XCTAssertEqual(r.y * Float(h), 123, accuracy: 3)
     }
 
+    /** A flat black screen with a lighter bezel on a plain wall: `dx`, `dy` move the camera. */
+    private func screen(_ dx: Int, _ dy: Int) -> [UInt8] {
+        var g = [UInt8](repeating: 150, count: w * h)
+        for y in 0..<h {
+            for x in 0..<w {
+                let u = x + dx, v = y + dy
+                if u >= 60 && u < 260 && v >= 60 && v < 180 { g[y * w + x] = 60 }
+                if u >= 66 && u < 254 && v >= 66 && v < 174 { g[y * w + x] = 15 }
+            }
+        }
+        return g
+    }
+
+    /** The outline of that screen's mask, as shares of the frame. */
+    private var screenOutline: [CGPoint] {
+        let across = stride(from: 60, through: 260, by: 10).flatMap { [($0, 60), ($0, 180)] }
+        let down = stride(from: 60, through: 180, by: 10).flatMap { [(60, $0), (260, $0)] }
+        return (across + down).map { CGPoint(x: Double($0.0) / Double(w), y: Double($0.1) / Double(h)) }
+    }
+
+    /** A large plain object is followed by a corner of its outline, not refused for its plain middle. */
+    func testAPlainScreenIsFollowedByACornerOfItsOutline() throws {
+        let tracker = PatternTracker()
+        XCTAssertFalse(tracker.start(width: w, height: h, grey: screen(0, 0), x: 0.5, y: 0.5, now: 0, scale: 3))
+        let spots = PatternTracker.texturedSpots(width: w, height: h, grey: screen(0, 0), candidates: screenOutline,
+                                                 scale: 1.5)
+        let spot = try XCTUnwrap(spots.first)
+        let x = spot.x * Double(w), y = spot.y * Double(h)
+        XCTAssertLessThan(min(abs(x - 60), abs(x - 260)), 12)
+        XCTAssertLessThan(min(abs(y - 60), abs(y - 180)), 12)
+        XCTAssertTrue(tracker.start(width: w, height: h, grey: screen(0, 0), x: Float(spot.x), y: Float(spot.y), now: 0,
+                                    scale: 1.5))
+        let r = try XCTUnwrap(tracker.update(width: w, height: h, grey: screen(-8, -5), now: 66))
+        XCTAssertTrue(r.found)
+        XCTAssertEqual(Double(r.x) * Double(w), x + 8, accuracy: 3)
+        XCTAssertEqual(Double(r.y) * Double(h), y + 5, accuracy: 3)
+    }
+
+    func testNothingPlainOffersNoSpot() {
+        let grey = [UInt8](repeating: 90, count: w * h)
+        XCTAssertEqual(PatternTracker.texturedSpots(width: w, height: h, grey: grey, candidates: screenOutline,
+                                                    scale: 1.5), [])
+    }
+
+    /** A spot at the frame's edge is the centre `start` takes, so the object's box is placed from the right point. */
+    func testASpotIsKeptInsideTheFrame() throws {
+        var grey = [UInt8](repeating: 150, count: w * h)
+        for y in 0..<12 { for x in 0..<12 { grey[y * w + x] = 20 } }
+        let spot = try XCTUnwrap(PatternTracker.texturedSpots(width: w, height: h, grey: grey,
+                                                              candidates: [CGPoint(x: 0, y: 0)], scale: 1.5).first)
+        XCTAssertEqual(spot.x * Double(w), 18, accuracy: 1e-3)
+        XCTAssertEqual(spot.y * Double(h), 18, accuracy: 1e-3)
+    }
+
     func testAPlainPatchIsNotFollowed() {
         let t = PatternTracker()
         XCTAssertFalse(t.start(width: w, height: h, grey: [UInt8](repeating: 90, count: w * h), x: 0.5, y: 0.5, now: 0))

@@ -106,10 +106,14 @@ public struct ObjectShape: Equatable {
     public let box: CGRect
     /** The object's centroid, or its nearest pixel where the centroid is off it (a ring, a bent arm). */
     public let seed: CGPoint
+    /** Places along the object's edge, at most about `outlineLimit`. */
+    public let outline: [CGPoint]
+    static let outlineLimit = 200
 
-    public init(box: CGRect, seed: CGPoint) {
+    public init(box: CGRect, seed: CGPoint, outline: [CGPoint] = []) {
         self.box = box
         self.seed = seed
+        self.outline = outline
     }
 
     /**
@@ -171,7 +175,17 @@ public struct ObjectShape: Equatable {
         }
         let middle = Int(cy.rounded()) * width + Int(cx.rounded())
         let seed = seen[middle] ? middle : part.min { distance($0) < distance($1) }!
-        return ObjectShape(box: box, seed: CGPoint(x: (CGFloat(seed % width) + 0.5) / CGFloat(width),
-                                                   y: (CGFloat(seed / width) + 0.5) / CGFloat(height)))
+        func place(_ i: Int) -> CGPoint {
+            CGPoint(x: (CGFloat(i % width) + 0.5) / CGFloat(width), y: (CGFloat(i / width) + 0.5) / CGFloat(height))
+        }
+        // The part's pixels beside one that isn't the object's, in row order so that a share of them spreads round it.
+        let edge = part.sorted().filter { i in
+            let x = i % width, y = i / width
+            return (x > 0 && !bits[i - 1]) || (x < width - 1 && !bits[i + 1])
+                || (y > 0 && !bits[i - width]) || (y < height - 1 && !bits[i + width])
+        }
+        let every = max(1, (edge.count + outlineLimit - 1) / outlineLimit)
+        return ObjectShape(box: box, seed: place(seed),
+                           outline: stride(from: 0, to: edge.count, by: every).map { place(edge[$0]) })
     }
 }
