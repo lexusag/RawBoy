@@ -211,4 +211,66 @@ final class DepthTrackTests: XCTestCase {
         XCTAssertEqual(LidarChoice.depthFormat(sizes, video: .init(width: 1920, height: 1080)), 1)
         XCTAssertNil(LidarChoice.depthFormat(sizes, video: .init(width: 1000, height: 1000)))
     }
+
+    func testLidarOnlyWhileTracking() {
+        var i = LidarSwap.Inputs()
+        i.eligible = true
+        XCTAssertEqual(LidarSwap.decide(i), .stay, "the plain camera is the normal one")
+        i.tracking = true
+        XCTAssertEqual(LidarSwap.decide(i), .toLidar)
+        i.eligible = false
+        XCTAssertEqual(LidarSwap.decide(i), .stay, "UW, T, selfie, refused or unfit")
+        i.eligible = true
+        for block in [\LidarSwap.Inputs.recording, \.busy, \.held, \.hot] {
+            var b = i
+            b[keyPath: block] = true
+            XCTAssertEqual(LidarSwap.decide(b), .stay)
+        }
+    }
+
+    func testLidarHeldForAMomentAfterTracking() {
+        var i = LidarSwap.Inputs()
+        i.eligible = true
+        i.onLidar = true
+        i.tracking = true
+        XCTAssertEqual(LidarSwap.decide(i), .stay)
+        i.tracking = false
+        i.sinceTracking = 1
+        XCTAssertEqual(LidarSwap.decide(i), .stay, "a re-tap soon after doesn't swap twice")
+        i.sinceTracking = LidarSwap.holdSeconds
+        XCTAssertEqual(LidarSwap.decide(i), .toPlain)
+        i.sinceTracking = .infinity
+        XCTAssertEqual(LidarSwap.decide(i), .toPlain)
+    }
+
+    func testLidarLeftWhenHotOrUnfitButNotMidWay() {
+        var i = LidarSwap.Inputs()
+        i.eligible = true
+        i.onLidar = true
+        i.tracking = true
+        i.hot = true
+        XCTAssertEqual(LidarSwap.decide(i), .toPlain, "hot: back to the plain camera even while tracking")
+        i.hot = false
+        i.eligible = false
+        XCTAssertEqual(LidarSwap.decide(i), .toPlain, "stabilization turned on in video")
+        i.hot = true
+        var b = i
+        b.recording = true
+        XCTAssertEqual(LidarSwap.decide(b), .stay, "never during a recording")
+        b = i
+        b.busy = true
+        XCTAssertEqual(LidarSwap.decide(b), .stay, "never with a still in flight")
+        b = i
+        b.held = true
+        XCTAssertEqual(LidarSwap.decide(b), .stay, "what is held by hand would be lost")
+    }
+
+    func testWideScalesLearnedWithLidarDroppedOnDevelopmentBuildsOnly() {
+        let scales: [String: Float] = ["W": 3.5, "PW": 2.1, "UW": 0.4, "FW": 0.5, "PT": 4]
+        XCTAssertEqual(LidarChoice.scalesWithoutLidarLearning(scales, bundleId: "app.rawboy.camera.dev"),
+                       ["UW": 0.4, "FW": 0.5, "PT": 4])
+        XCTAssertNil(LidarChoice.scalesWithoutLidarLearning(scales, bundleId: "app.rawboy.camera"))
+        XCTAssertNil(LidarChoice.scalesWithoutLidarLearning(["UW": 0.4], bundleId: "app.rawboy.camera.dev"))
+        XCTAssertNil(LidarChoice.scalesWithoutLidarLearning(scales, bundleId: nil))
+    }
 }

@@ -38,8 +38,9 @@ is, with 72 pt brackets. A small
 label under the brackets names what is followed for two seconds, and again when it is found after being gone, or when
 a covered face is taken back from its body box (it fades;
 not under Reduce Motion): Face, Person, Cat or Dog from the detectors, else a common household thing (clock, cup,
-figurine, plant and so on) when iOS is sure of it, else nothing. In video the face, body and animal detectors run only with
-**Track subject after tap** on or while a double-tapped track runs (nothing changes during a recording). Which detectors there are
+figurine, plant and so on) when iOS is sure of it, else nothing. The body and animal detectors run only while something
+is tracked (they start with the tap; photo mode keeps only the face detector otherwise, for exposure); in video the face,
+body and animal detectors also run while **Track subject after tap** is on (nothing changes during a recording). Which detectors there are
 depends on the phone, the iOS version (cat and dog heads need iOS 26) and the camera format. Either way the ring then follows what you tapped as it (or the phone) moves, the badge
 reads **TRACKING ✕**, and focus keeps adjusting on it (continuous autofocus on the moving square, metering moving
 with it); a subject covered for a moment is held. Once it has been out of sight for about half a second, Android
@@ -122,12 +123,18 @@ correctly); **Settings › Mirror selfies** (Android, off by default) saves them
   The iPhone eases the tracking frame's place and size (a One-Euro
   filter: still when the subject is, close behind when it moves) and glides between answers; while a detector's box is
   an old report, the patch carries it along. Android has none of this yet.
-  **LiDAR** (iPhones that have it; automatic, no setting): on the back wide lens (1x) the
-  camera is opened as the iPhone's LiDAR camera, the same lens with a depth picture beside it, and depth is read only
-  while a subject is followed. It cuts the tapped object from what is behind or in front of it (a thin thing held before
+  **LiDAR** (iPhones that have it; automatic, no setting): the back wide lens (1x) opens as the plain camera. Once a
+  subject is followed, the camera swaps to the iPhone's LiDAR camera, the same lens with a depth picture beside it, and
+  back to the plain camera 4 s after tracking ends (a re-tap meanwhile doesn't swap twice). The swap holds the last
+  frame for a moment, keeps the tracking frame, focus, zoom, stabilization and detectors, and starts exposure and white
+  balance from the plain camera's; depth is used from its first picture (the first tap's object cut has none). No swap
+  during a recording, with a photo in flight, with ISO / shutter / white balance by hand or AE / WB LOCK, or while the
+  phone is hot (serious or worse: an open LiDAR camera goes back to the plain one). Photos taken on the LiDAR camera
+  don't calibrate the viewfinder (W learns it on its own frames; development builds drop W's scale once, since it was
+  learned on the LiDAR camera). It cuts the tapped object from what is behind or in front of it (a thin thing held before
   a bottle gets its own frame), finds the object when no mask has it, and refuses a patch match clearly nearer
   (something covering the subject) or farther than the subject. Wherever depth doesn't read, tracking goes as without
-  it. The wide lens is used as before when the LiDAR camera would lack anything it offers (checked at start: exposure,
+  it. The wide lens is used as before when the LiDAR camera would lack anything it offers (checked at the first swap: exposure,
   focus, white balance, ISO and shutter ranges, field of view, photo size, raw format), in video with Apple Log or with
   stabilization on (depth isn't stabilized; switched on later, depth just stops), and on the other lenses. No depth
   while the phone is hot (serious or worse).

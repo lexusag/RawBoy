@@ -70,6 +70,8 @@ final class CameraController: NSObject, @unchecked Sendable {
          * metered exposure): the develop takes it back out (AutoTone captureEv) and adds the Exposure setting.
          */
         let compensationEv: Float
+        /** Taken with the LiDAR camera standing in for W: its raw doesn't calibrate W's viewfinder. */
+        var lidar = false
     }
 
     /**
@@ -482,6 +484,21 @@ final class CameraController: NSObject, @unchecked Sendable {
     private var depthAttached = false
     private var depthWanted = false
     private var depthHot = false
+    /** The LiDAR camera is the open one, standing in for W (setLidar). The camera queue's own. */
+    private var standIn = false
+    /** The raw format `start` was asked for, which a swap (setLidar) opens again. The camera queue's own. */
+    private var askedFormat = RawFormat.proRaw
+    /**
+     * A swap set the old camera's exposure on the new one and waits for it to take (seedExposure): nothing else sets
+     * automatic exposure meanwhile, so AE carries on from there instead of from the new camera's own. The queue's own.
+     */
+    private var seedingExposure = false
+    /** Under stateLock: whether the LiDAR camera may stand in for the open one now, and whether it does. */
+    private var lidarState = (possible: false, inUse: false)
+    /** The LiDAR camera may stand in for the open camera (the back W, LidarChoice, not refused). */
+    var lidarPossible: Bool { stateLock.withLock { lidarState.possible } }
+    /** The LiDAR camera is the open one. */
+    var lidarInUse: Bool { stateLock.withLock { lidarState.inUse } }
     /**
      * Modes (photo per raw format, video per rate and tier) in which the LiDAR camera was found not to do all W does:
      * not tried again, so the camera doesn't open twice at each launch. Kept for this app and iOS build: an update
@@ -805,8 +822,8 @@ final class CameraController: NSObject, @unchecked Sendable {
 
     /**
      * Starts (or switches to) [lens], recording [format] (falling back to the other raw format, then failing; with
-     * [nonRaw], a lens without any raw format shoots JPEG instead: shootsJpeg). On a LiDAR iPhone the back W opens
-     * as the LiDAR camera where that costs nothing (LidarChoice).
+     * [nonRaw], a lens without any raw format shoots JPEG instead: shootsJpeg). Always the lens itself: the LiDAR
+     * camera stands in for W only while a subject is followed (setLidar).
      */
     func start(_ lens: Info, format: RawFormat, video: Bool = false,
                videoFps: Int = VideoFrameRate.fps30.rawValue,
@@ -822,23 +839,19 @@ final class CameraController: NSObject, @unchecked Sendable {
                     self.videoFormat = video
                     self.videoFps = videoFps
                     self.videoTierPreference = videoTier
+                    self.askedFormat = format
                     var used: RawFormat?
-                    if let lidar = self.lidarDevice(for: lens, format: format) {
-                        used = self.configureLidar(lidar, lens, format)
-                    }
-                    if used == nil {
+                    do {
+                        used = try self.configure(lens, format)
+                    } catch let failure as Failure where failure.noRaw {
+                        // Once more, with the session's configuration committed: the photo output lists its raw
+                        // formats only once it is part of a committed session, which on the first start it isn't
+                        // yet.
                         do {
                             used = try self.configure(lens, format)
-                        } catch let failure as Failure where failure.noRaw {
-                            // Once more, with the session's configuration committed: the photo output lists its raw
-                            // formats only once it is part of a committed session, which on the first start it isn't
-                            // yet.
-                            do {
-                                used = try self.configure(lens, format)
-                            } catch let again as Failure where again.noRaw && nonRaw {
-                                // Really none (Settings › Cameras without RAW): the phone's JPEG.
-                                used = try self.configure(lens, format, jpeg: true)
-                            }
+                        } catch let again as Failure where again.noRaw && nonRaw {
+                            // Really none (Settings › Cameras without RAW): the phone's JPEG.
+                            used = try self.configure(lens, format, jpeg: true)
                         }
                     }
                     guard let used else { throw Failure(message: "camera not ready") }
@@ -853,6 +866,7 @@ final class CameraController: NSObject, @unchecked Sendable {
                     // Only once the configuration is committed: startRunning inside it throws.
                     self.wantRunning = true
                     if !self.session.isRunning { self.session.startRunning() }
+                    self.noteLidar()
                     c.resume(returning: used)
                 } catch {
                     c.resume(throwing: error)
@@ -932,13 +946,15 @@ final class CameraController: NSObject, @unchecked Sendable {
      * caller configures the lens, which takes the LiDAR camera out again).
      */
     private func configureLidar(_ lidar: AVCaptureDevice, _ lens: Info, _ format: RawFormat) -> RawFormat? {
+        // What W shoots, for the comparison below (the plain W is the open camera when this is called).
+        let photoSize = (defaultPhotoDimensions, hiResPhotoDimensions)
         do {
             let used: RawFormat
             do {
-                used = try configure(lens, format, lidar: lidar)
+                used = try configure(lens, format, lidar: lidar, keep: true)
             } catch let failure as Failure where failure.noRaw {
                 // As for the lens itself: raw formats are listed only once the session has the output.
-                used = try configure(lens, format, lidar: lidar)
+                used = try configure(lens, format, lidar: lidar, keep: true)
             }
             guard videoFormat || used == format else {
                 refuseLidar("no \(format.rawValue)", format)
@@ -953,6 +969,14 @@ final class CameraController: NSObject, @unchecked Sendable {
                                            lidar: Self.abilities(lidar, lidar.activeFormat)) + lidarLacksOutputs()
             guard lost.isEmpty else {
                 refuseLidar("lacks " + lost.joined(separator: ", "), format)
+                return nil
+            }
+            // The photos taken while tracking must be W's: the same size, and a 48 MP crop where W has one.
+            func same(_ a: CMVideoDimensions?, _ b: CMVideoDimensions?) -> Bool {
+                a?.width == b?.width && a?.height == b?.height
+            }
+            guard videoFormat || (same(photoSize.0, defaultPhotoDimensions) && same(photoSize.1, hiResPhotoDimensions)) else {
+                refuseLidar("lacks photo size", format)
                 return nil
             }
             guard depthAttached else {
@@ -970,6 +994,118 @@ final class CameraController: NSObject, @unchecked Sendable {
         } catch {
             refuseLidar(error.localizedDescription, format, lasting: false)
             return nil
+        }
+    }
+
+    private func noteStandIn(_ on: Bool) {
+        standIn = on
+        stateLock.withLock { lidarState.inUse = on }
+    }
+
+    /** Notes whether the LiDAR camera may stand in for the open one now, and whether it does. On the queue. */
+    private func noteLidar() {
+        let possible = standIn || (current.map { lidarDevice(for: $0, format: askedFormat) != nil } ?? false)
+        stateLock.withLock { lidarState = (possible, standIn) }
+    }
+
+    /**
+     * Swaps the open W for the LiDAR camera ([on]) or back, keeping everything the session has: the lens, its format,
+     * the outputs and what they detect, frame rate, stabilization, ISO and shutter by hand, the frames' history. AE and
+     * the white balance carry on from the old camera's values (seedExposure). The viewfinder gets no frames for the
+     * moment it takes; what tracking set on the camera (focus point, system tracking) the caller sets again. Refused
+     * (false) when [lensId] is no longer open, a still is in flight, or the LiDAR camera can't stand in.
+     */
+    func setLidar(_ on: Bool, lensId: String) async -> Bool {
+        await withCheckedContinuation { (c: CheckedContinuation<Bool, Never>) in
+            queue.async { c.resume(returning: self.swapLidar(on, lensId: lensId)) }
+        }
+    }
+
+    private func swapLidar(_ on: Bool, lensId: String) -> Bool {
+        guard configured, wantRunning, !asleep, let lens = current, lens.deviceId == lensId, standIn != on,
+              captures.isEmpty, manual == nil, let old = input?.device else { return false }
+        let lidar = on ? lidarDevice(for: lens, format: askedFormat) : nil
+        if on && lidar == nil {
+            noteLidar()
+            return false
+        }
+        let began = ProcessInfo.processInfo.systemUptime
+        let seed = ExposureSeed(duration: old.exposureDuration, iso: old.iso, gains: old.deviceWhiteBalanceGains)
+        var used: RawFormat?
+        if let lidar { used = configureLidar(lidar, lens, askedFormat) }
+        if used == nil {
+            do {
+                do {
+                    used = try configure(lens, askedFormat, keep: true)
+                } catch let failure as Failure where failure.noRaw {
+                    used = try configure(lens, askedFormat, keep: true)
+                }
+            } catch {
+                Self.log.error("lidar swap: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+        // As start does after its configuration.
+        orientConnection(front: lens.isFront)
+        orientDepth()
+        applyFrameRate()
+        updateMetadataTypes()
+        noteSystemTracking(used ?? askedFormat)
+        if let device = input?.device, device !== old { seedExposure(device, seed) }
+        if hand != nil { applyManualExposure() }
+        if !session.isRunning { session.startRunning() }
+        noteLidar()
+        let ms = Int((ProcessInfo.processInfo.systemUptime - began) * 1000)
+        let name = input?.device.localizedName ?? "none"
+        let format = input.map { String(describing: $0.device.activeFormat) } ?? ""
+        Self.log.notice("lidar \(on ? "on" : "off", privacy: .public): \(self.standIn ? "LiDAR camera" : "plain camera", privacy: .public) (\(name, privacy: .public)) in \(ms) ms, format \(format, privacy: .public), colorSpace \(self.input?.device.activeColorSpace.rawValue ?? -1), video HDR \(self.input?.device.isVideoHDREnabled ?? false)")
+        ObjectFinder.record("lidar \(on ? "on" : "off"): \(standIn ? "LiDAR camera" : "plain camera") in \(ms) ms")
+        return standIn == on
+    }
+
+    /** The old camera's exposure and white balance, for the camera a swap opens. */
+    private struct ExposureSeed {
+        let duration: CMTime
+        let iso: Float
+        let gains: AVCaptureDevice.WhiteBalanceGains
+    }
+
+    /**
+     * Starts [device]'s automatic exposure and white balance from [seed] (the camera it replaced): set by hand first,
+     * then automatic again once the frames are at them, so the picture doesn't jump to the new camera's own idea and
+     * back. What is held (ISO and shutter by hand, AE / WB LOCK) is left alone. On the queue.
+     */
+    private func seedExposure(_ device: AVCaptureDevice, _ seed: ExposureSeed) {
+        guard (try? device.lockForConfiguration()) != nil else { return }
+        defer { device.unlockForConfiguration() }
+        if hand == nil, manual == nil, !exposureLocked, device.isExposureModeSupported(.custom),
+           device.isExposureModeSupported(.continuousAutoExposure), seed.duration.isNumeric, seed.duration.seconds > 0,
+           seed.iso.isFinite, seed.iso > 0 {
+            seedingExposure = true
+            let once = Once()
+            let resume = { [weak self, weak device] in
+                guard let self, let device, once.first() else { return }
+                self.seedingExposure = false
+                guard self.input?.device === device, self.hand == nil, self.manual == nil, !self.exposureLocked,
+                      device.exposureMode == .custom, (try? device.lockForConfiguration()) != nil else { return }
+                device.exposureMode = .continuousAutoExposure
+                device.unlockForConfiguration()
+            }
+            setCustomExposure(device, ns: Int64((seed.duration.seconds * 1e9).rounded()), iso: seed.iso) { resume() }
+            queue.asyncAfter(deadline: .now() + 0.5) { resume() }
+        }
+        if !whiteBalanceLocked, device.isLockingWhiteBalanceWithCustomDeviceGainsSupported,
+           device.isWhiteBalanceModeSupported(.continuousAutoWhiteBalance), seed.gains.redGain.isFinite {
+            let safe = ManualWhite.lockable(red: seed.gains.redGain, green: seed.gains.greenGain, blue: seed.gains.blueGain,
+                                            maxGain: device.maxWhiteBalanceGain)
+            device.setWhiteBalanceModeLocked(with: AVCaptureDevice.WhiteBalanceGains(
+                redGain: safe.red, greenGain: safe.green, blueGain: safe.blue)) { [weak self, weak device] _ in
+                self?.queue.async {
+                    guard let self, let device, self.input?.device === device, !self.whiteBalanceLocked,
+                          device.whiteBalanceMode == .locked, (try? device.lockForConfiguration()) != nil else { return }
+                    device.whiteBalanceMode = .continuousAutoWhiteBalance
+                    device.unlockForConfiguration()
+                }
+            }
         }
     }
 
@@ -1150,14 +1286,18 @@ final class CameraController: NSObject, @unchecked Sendable {
     /**
      * [jpeg]: the lens has no raw format; shoot the phone's JPEG (shootsJpeg). [lidar]: the LiDAR camera that stands in
      * for the lens (the same optics, with depth); `current` stays the lens, so everything kept by lens is unchanged.
+     * [keep]: the same lens opened as the other camera (setLidar), not a new lens: what is held (ISO and shutter by
+     * hand, the frames' history, depth asked for, the tracked object asked for) stays.
      */
     private func configure(_ lens: Info, _ format: RawFormat, jpeg: Bool = false,
-                           lidar: AVCaptureDevice? = nil) throws -> RawFormat {
+                           lidar: AVCaptureDevice? = nil, keep: Bool = false) throws -> RawFormat {
         guard let device = lidar ?? AVCaptureDevice(uniqueID: lens.deviceId) else {
             throw Failure(message: "camera not found")
         }
         // A new input follows nothing yet: the view model asks for depth again with the next track.
-        depthWanted = false
+        if !keep { depthWanted = false }
+        noteStandIn(false)
+        seedingExposure = false
         session.beginConfiguration()
         defer { session.commitConfiguration() }
         // Take the old input out first, handing its device back in a state every preset accepts. Setting the preset
@@ -1177,8 +1317,9 @@ final class CameraController: NSObject, @unchecked Sendable {
             resetToPhotoState(of: input.device)
             // A tapped focus point stays on the device otherwise, and is there again when the lens returns.
             releaseFocusArea(of: input.device)
-            // The lock is gone with it: the next metadata update leaves the tracked object out (photo).
-            trackedObjectApplied = false
+            // The lock is gone with it: the next metadata update leaves the tracked object out (photo). A swap keeps
+            // the lock.
+            if !keep { trackedObjectApplied = false }
             self.input = nil
         }
         // The old input goes first (above), so a new one that can't be made or added would leave the session without any:
@@ -1251,15 +1392,18 @@ final class CameraController: NSObject, @unchecked Sendable {
         }
 
         // A new lens meters afresh: a manual exposure in flight belonged to the old one, and so do ISO and shutter by hand.
-        manual = nil
-        manualEpoch += 1
-        hand = nil
-        stateLock.withLock {
-            state.compensationEv = 0
-            stillMeteredGain = nil
-            history.removeAll()
-            jpegOnly = false
+        // A swap (keep) happens with no still in flight, and keeps ISO and shutter by hand.
+        if !keep {
+            manual = nil
+            manualEpoch += 1
+            hand = nil
+            stateLock.withLock {
+                state.compensationEv = 0
+                stillMeteredGain = nil
+                history.removeAll()
+            }
         }
+        stateLock.withLock { jpegOnly = false }
 
         if videoFormat {
             let candidates = Self.videoCandidates(for: device, targetFps: videoFps)
@@ -1322,6 +1466,7 @@ final class CameraController: NSObject, @unchecked Sendable {
             rawType = nil
             rawSize = CGSize(width: 1080, height: 1920)
             current = lens
+            noteStandIn(lidar != nil)
             logNextFrame = true
             applyDepth()
             Self.log.notice("camera \(lens.label, privacy: .public) (\(device.localizedName, privacy: .public)): video \(summary, privacy: .public), colorSpace \(device.activeColorSpace.rawValue), requested \(self.videoTierPreference.rawValue, privacy: .public)")
@@ -1397,6 +1542,7 @@ final class CameraController: NSObject, @unchecked Sendable {
         }
         applyLensSmudgeDetection(device, lensId: lens.deviceId)
         current = lens
+        noteStandIn(lidar != nil)
         logNextFrame = true
         applyDepth()
         Self.log.notice("camera \(lens.label, privacy: .public) (\(device.localizedName, privacy: .public)): \(self.rawType == nil ? "JPEG" : used.rawValue, privacy: .public), raw \(Int(self.rawSize.width))x\(Int(self.rawSize.height))")
@@ -1513,9 +1659,9 @@ final class CameraController: NSObject, @unchecked Sendable {
 
     /**
      * Faces, bodies, cats and dogs (tracking picks among them; in photo mode faces also steer the live and the shot's
-     * exposure) and QR codes (scanQr), as far as the current camera and format offer them. In video, faces, bodies and
-     * animals only when tracking after a tap is on or a double-tap's tracking runs: each detector costs battery and heat over a
-     * long take. A tap while recording leaves the outputs alone.
+     * exposure) and QR codes (scanQr), as far as the current camera and format offer them. Bodies and animals (and in
+     * video faces) only while something is tracked, and in video also while tracking after a tap is on: each detector
+     * costs battery and heat. A tap while recording leaves the outputs alone.
      */
     private func updateMetadataTypes(systemTracked: Bool? = nil) {
         let available = metadataOutput.availableMetadataObjectTypes
@@ -1523,11 +1669,16 @@ final class CameraController: NSObject, @unchecked Sendable {
         var trackedObject = false
         if !idleQuiet {
             manualApplied = trackManual
-            let tracks = !videoFormat || trackWanted || trackManual
-            // Video exposure doesn't follow faces: there they are only for tracking, like the rest.
+            // Photo: only while something is tracked (a tap's tracking turns them on). Video: also while tracking after
+            // a tap is on, since a tap while recording leaves the outputs alone.
+            let tracks = trackManual || (videoFormat && trackWanted)
             if tracks {
                 wanted = [.face, .humanBody, .humanFullBody, .catBody, .dogBody]
                 if #available(iOS 26.0, *) { wanted += [.catHead, .dogHead] }
+            } else if !videoFormat {
+                // Faces steer the photo's exposure. Video exposure doesn't follow them: there they are only for
+                // tracking, like the rest.
+                wanted = [.face]
             }
             if scanQr { wanted.append(.qr) }
             // Without it the system's focus tracking never takes a subject; offered only by formats that have it.
@@ -1604,11 +1755,11 @@ final class CameraController: NSObject, @unchecked Sendable {
         }
     }
 
-    /** A double-tap's tracking is on: video detects bodies and animals meanwhile. `apply` as above. */
+    /** Tracking runs (a tap's or a double-tap's): bodies and animals are detected meanwhile. `apply` as above. */
     func setTrackManual(_ on: Bool, apply: Bool) {
         queue.async {
             self.trackManual = on
-            if apply && self.configured && self.videoFormat && self.manualApplied != on { self.updateMetadataTypes() }
+            if apply && self.configured && self.manualApplied != on { self.updateMetadataTypes() }
         }
     }
 
@@ -1751,6 +1902,8 @@ final class CameraController: NSObject, @unchecked Sendable {
             self.videoStabilizationOn = on
             self.applyVideoStabilization()
             self.applyDepth()
+            // The LiDAR camera's depth isn't stabilized: it doesn't stand in meanwhile (LidarChoice.wanted).
+            if self.configured { self.noteLidar() }
         }
     }
 
@@ -2034,7 +2187,10 @@ final class CameraController: NSObject, @unchecked Sendable {
                     // A manual still (Exposure off 0) is being captured: its custom exposure must hold until the frame
                     // is taken (tracking calls this ~15 times a second). endManualExposure brings AE back afterwards.
                     // ISO and shutter by hand stay too.
-                    if self.manual == nil && self.hand == nil { device.exposureMode = .continuousAutoExposure }
+                    // A swap's seeded exposure goes automatic by itself once the frames are at it (seedExposure).
+                    if self.manual == nil && self.hand == nil && !self.seedingExposure {
+                        device.exposureMode = .continuousAutoExposure
+                    }
                 }
                 device.unlockForConfiguration()
                 if !system { self.stateLock.withLock { self.state.focusBox = box } }
@@ -2204,7 +2360,7 @@ final class CameraController: NSObject, @unchecked Sendable {
             if device.isExposurePointOfInterestSupported, !exposureLocked {
                 device.exposurePointOfInterest = centre
                 // The point is only taken up when the mode is set again.
-                if manual == nil, hand == nil, device.isExposureModeSupported(.continuousAutoExposure) {
+                if manual == nil, hand == nil, !seedingExposure, device.isExposureModeSupported(.continuousAutoExposure) {
                     device.exposureMode = .continuousAutoExposure
                 }
             }
@@ -2335,6 +2491,7 @@ final class CameraController: NSObject, @unchecked Sendable {
         let exposureSeconds: Float = rawDur.isFinite && rawDur > 0 ? Float(rawDur) : 0
         // What the photo carries over AE's metering: a raw's manual exposure, or a JPEG lens's AE bias.
         let compensation = manualEv ?? (jpeg ? stateLock.withLock { state.compensationEv } : 0)
+        let onLidar = self.standIn
         let delegate = PhotoDelegate(gps: gps, processed: jpeg, onShutter: onShutter) { [weak self] result in
             self?.queue.async {
                 self?.captures[settings.uniqueID] = nil
@@ -2344,7 +2501,8 @@ final class CameraController: NSObject, @unchecked Sendable {
             }
             switch result {
             case let .success(data):
-                c.resume(returning: CaptureResult(dng: data, iso: iso, exposureSeconds: exposureSeconds, compensationEv: compensation))
+                c.resume(returning: CaptureResult(dng: data, iso: iso, exposureSeconds: exposureSeconds, compensationEv: compensation,
+                                                 lidar: onLidar))
             case let .failure(error): c.resume(throwing: error)
             }
         }

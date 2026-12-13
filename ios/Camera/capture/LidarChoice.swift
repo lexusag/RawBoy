@@ -1,7 +1,8 @@
 import Foundation
 
 /**
- * When the back wide camera is opened as the LiDAR depth camera (the same lens, with depth beside it), for tracking.
+ * When the back wide camera is opened as the LiDAR depth camera (the same lens, with depth beside it), for tracking:
+ * only while a subject is followed (LidarSwap), the plain camera otherwise.
  * Only where it can do all the wide camera does: anything it lacks keeps the plain camera, so photos, video, exposure
  * and focus never change for the sake of tracking.
  */
@@ -68,6 +69,25 @@ enum LidarChoice {
         return out
     }
 
+    /**
+     * The viewfinder calibration keys (CameraSettings.previewScales) of the back W, Bayer and ProRAW. Before the LiDAR
+     * camera was opened only while tracking, it stood in for W all the time, and W's preview scale was learned on its
+     * frames.
+     */
+    static let wideScaleKeys = ["W", "PW"]
+
+    /**
+     * The preview scales with W's learned values dropped, once, on a development build (`bundleId` ending in `.dev`,
+     * which has data of its own and is the only build that opened the LiDAR camera all the time); nil when nothing is
+     * to change. W then learns its scale again from its next shot (the first takes the full correction).
+     */
+    static func scalesWithoutLidarLearning(_ scales: [String: Float], bundleId: String?) -> [String: Float]? {
+        guard bundleId?.hasSuffix(".dev") == true, wideScaleKeys.contains(where: { scales[$0] != nil }) else {
+            return nil
+        }
+        return scales.filter { !wideScaleKeys.contains($0.key) }
+    }
+
     /** A depth format's size, for `depthFormat`. */
     struct Size: Equatable {
         let width: Int
@@ -85,5 +105,54 @@ enum LidarChoice {
             let s = sizes[i]
             return s.width > 0 && s.height > 0 && abs(Double(s.width) / Double(s.height) / aspect - 1) < 0.02
         }.min { abs(sizes[$0].width - 320) < abs(sizes[$1].width - 320) }
+    }
+}
+
+/**
+ * When the session swaps the plain W camera for the LiDAR camera (the same lens, with depth) and back. The plain camera
+ * is the normal one; the LiDAR camera only while a subject is followed, and for `holdSeconds` after, so a re-tap
+ * doesn't swap twice. A swap reopens the camera (a short gap in the frames), so never while it would cost something.
+ */
+enum LidarSwap {
+    struct Inputs: Equatable {
+        /** A subject is followed (the tracker started on it). */
+        var tracking = false
+        /** The open camera is the back W and the LiDAR camera may stand in for it now (LidarChoice, not refused). */
+        var eligible = false
+        /** The LiDAR camera is the one open. */
+        var onLidar = false
+        /** A video is being recorded (or about to start). */
+        var recording = false
+        /** Stills are in flight (a manual exposure waiting to fire counts too), or the lens is being switched. */
+        var busy = false
+        /**
+         * ISO and shutter or white balance set by hand, or AE / WB LOCK: the other camera would meter afresh, so it
+         * would lose them.
+         */
+        var held = false
+        /** The phone is hot (serious or worse). */
+        var hot = false
+        /** Seconds since the subject was last followed (0 while it is). */
+        var sinceTracking: Double = .infinity
+    }
+
+    enum Action: Equatable {
+        case toLidar, toPlain, stay
+    }
+
+    /** How long the LiDAR camera stays after tracking ends, s. */
+    static let holdSeconds = 4.0
+
+    static func decide(_ i: Inputs) -> Action {
+        // A reopened camera drops frames of a recording and fails a still being taken.
+        if i.recording || i.busy { return .stay }
+        if i.onLidar {
+            // What is held by hand stays where it is: the LiDAR camera does all W does.
+            if i.held { return .stay }
+            if !i.eligible || i.hot { return .toPlain }
+            if i.tracking { return .stay }
+            return i.sinceTracking >= holdSeconds ? .toPlain : .stay
+        }
+        return i.tracking && i.eligible && !i.hot && !i.held ? .toLidar : .stay
     }
 }

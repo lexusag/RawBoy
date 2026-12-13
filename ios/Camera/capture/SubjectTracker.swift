@@ -77,6 +77,8 @@ final class SubjectTracker: @unchecked Sendable {
     private static let log = Logger(subsystem: "app.rawboy.camera", category: "Track")
     /** How long after the tap a detection under it still wins: the body and pet detectors can answer late. */
     private static let pickWindowMs: Int64 = 600
+    /** More of it when the body and animal detectors start with the tap (they only run while tracking): first sightings come late. */
+    private static let coldPickMs: Int64 = 500
     /** A detection older than this is gone: the detectors report what they see, never that something left. */
     private static let freshSeconds: TimeInterval = 0.3
     /** Least time between restarts of the patch on a detection it has strayed from (each throws its views away). */
@@ -145,6 +147,8 @@ final class SubjectTracker: @unchecked Sendable {
     /** The last tracked frame's time, seconds on the frames' clock. */
     private var lastFeed = -Double.infinity
     private var tapAt: TimeInterval = 0
+    /** Under lock: how long after the tap's frame a detection under it still wins, ms. */
+    private var pickWindow = SubjectTracker.pickWindowMs
     private var tapPoint = CGPoint.zero
     // On the tracker's queue: time spent per frame, for the log.
     private var spent = 0.0
@@ -205,11 +209,15 @@ final class SubjectTracker: @unchecked Sendable {
         lock.withLock { depths.nearest(time) }
     }
 
-    /** Starts following the subject at (x, y) (upright normalised, as shown) from the next frame. */
-    func begin(_ x: Double, _ y: Double) {
+    /**
+     * Starts following the subject at (x, y) (upright normalised, as shown) from the next frame. `detectorsCold`: the
+     * body and animal detectors start with this tap, so a detection under it may win a little later.
+     */
+    func begin(_ x: Double, _ y: Double, detectorsCold: Bool = false) {
         lock.withLock {
             generation += 1
             start = CGPoint(x: x, y: y)
+            pickWindow = Self.pickWindowMs + (detectorsCold ? Self.coldPickMs : 0)
             running = true
             tapAt = ProcessInfo.processInfo.systemUptime
             tapPoint = CGPoint(x: x, y: y)
@@ -260,7 +268,7 @@ final class SubjectTracker: @unchecked Sendable {
     func feed(_ buffer: CVPixelBuffer, time: CMTime, rotation: Int, mirror: Bool, zoom: Float) {
         let now = ProcessInfo.processInfo.systemUptime
         let stamp = time.seconds.isFinite ? time.seconds : now
-        let job: (Int, CGPoint?, Bool)? = lock.withLock {
+        let job: (Int, CGPoint?, Bool, Int64)? = lock.withLock {
             // A clock that went back (the session restarted) doesn't hold frames off.
             let pace = hot ? Self.hotInterval : Self.interval
             guard running, !busy, stamp < lastFeed || stamp - lastFeed >= pace else { return nil }
@@ -272,9 +280,9 @@ final class SubjectTracker: @unchecked Sendable {
                 tapTime = stamp
                 tapDepth = hot ? nil : depths.nearest(stamp)
             }
-            return (generation, s, hot)
+            return (generation, s, hot, pickWindow)
         }
-        guard case let (gen, startAt, isHot)? = job else { return }
+        guard case let (gen, startAt, isHot, window)? = job else { return }
         let width = CVPixelBufferGetWidth(buffer)
         let height = CVPixelBufferGetHeight(buffer)
         let turn = width > height ? rotation : 0
@@ -285,7 +293,7 @@ final class SubjectTracker: @unchecked Sendable {
             let ms = Int64(now * 1000)
             let began = ProcessInfo.processInfo.systemUptime
             var event = step(generation: gen, startAt: startAt, buffer: buffer, rotation: turn, mirror: mirror,
-                             zoom: zoom, hot: isHot, now: now, ms: ms, stamp: stamp)
+                             zoom: zoom, hot: isHot, now: now, ms: ms, stamp: stamp, pickWindow: window)
             if let e = event { event = marked(e, at: stamp) }
             measure(began)
             if case .started(true)? = event {
@@ -330,7 +338,8 @@ final class SubjectTracker: @unchecked Sendable {
 
     /** One frame on the tracker's queue: at most one event, and a name before it. */
     private func step(generation gen: Int, startAt: CGPoint?, buffer: CVPixelBuffer, rotation: Int, mirror: Bool,
-                      zoom: Float, hot: Bool, now: TimeInterval, ms: Int64, stamp: Double) -> Event? {
+                      zoom: Float, hot: Bool, now: TimeInterval, ms: Int64, stamp: Double,
+                      pickWindow: Int64) -> Event? {
         let detected = fresh(now)
         // Searching the whole frame costs tens of tracked frames: not while hot.
         tracker.searchesFrame = !hot
@@ -348,7 +357,7 @@ final class SubjectTracker: @unchecked Sendable {
             return copy!
         }
         if let p = startAt {
-            var s = Session(generation: gen, tap: p, point: p, pickUntil: ms + Self.pickWindowMs, lastStep: ms)
+            var s = Session(generation: gen, tap: p, point: p, pickUntil: ms + pickWindow, lastStep: ms)
             s.began = ms
             s.window = window
             tracker.stop()

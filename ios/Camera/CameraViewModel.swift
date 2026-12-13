@@ -343,6 +343,13 @@ final class CameraViewModel: ObservableObject {
     private var systemHiddenAt: TimeInterval?
     private static let systemRestartDelay: TimeInterval = 0.5
     private var systemBox: (box: CGRect, at: TimeInterval)?
+    /**
+     * The LiDAR camera stands in for W only while a subject is followed (LidarSwap): a swap is under way; when the
+     * last subject stopped being followed; the next check (the hold after tracking, a refused swap's retry).
+     */
+    private var lidarSwapping = false
+    private var trackingEndedAt: TimeInterval?
+    private var lidarCheck: Task<Void, Never>?
     private var systemSmoother = SubjectPick.MarkSmoother()
     private var following = false
     /** Since when the tracked subject has been out of sight. */
@@ -763,6 +770,7 @@ final class CameraViewModel: ObservableObject {
         // A followed subject costs less: fewer tracked frames, no whole-frame search after a loss.
         subject.setHot(thermal.policy.level >= .serious)
         controller.setDepthHot(thermal.policy.level >= .serious)
+        updateLidar()
         // From the level, not only from the events: a phone that cooled down in the background reports none.
         if !actions.pauseDevelop { notices.clear(key: Self.refusalKey(.thermal)) }
         if !actions.indicator { clearNotice(.thermal) }
@@ -1022,17 +1030,20 @@ final class CameraViewModel: ObservableObject {
     func focusAt(_ x: Double, _ y: Double, track: Bool = false) {
         guard status == .ready, !switchingLens else { return }
         focusPoint = CGPoint(x: x, y: y)
-        stopTracking()
+        let willTrack = settings.trackFocus || track
+        // A re-tap that tracks again keeps the detectors running: turned off and on they start cold.
+        stopTracking(keepDetectors: willTrack)
         let ux = unzoom(x), uy = unzoom(y)
         lockPoint = CGPoint(x: ux, y: uy)
         // Focus first scans at the tap as usual; the tracker takes over from the next frame.
-        trackStarting = settings.trackFocus || track
+        trackStarting = willTrack
         if trackStarting {
             controller.setDepthWanted(true)
-            subject.begin(ux, uy)
+            subject.begin(ux, uy, detectorsCold: detectorsCold)
+            // Bodies and animals are detected only while something is tracked (heat).
+            setManualTrack(true)
         }
         trackRequested = track
-        if track { setManualTrack(true) }
         controller.focusAt(ux, uy)
     }
 
@@ -1043,6 +1054,7 @@ final class CameraViewModel: ObservableObject {
     func trackFocusPoint() {
         guard status == .ready, !switchingLens, focusPoint != nil, dragPoint == nil, !tracking else { return }
         trackRequested = true
+        let cold = detectorsCold
         setManualTrack(true)
         UserDefaults.standard.set(true, forKey: Self.hasTrackedKey)
         // The tap already started it (Track subject after tap) and its answer is coming: starting again would throw
@@ -1050,10 +1062,16 @@ final class CameraViewModel: ObservableObject {
         if trackStarting { return }
         trackStarting = true
         controller.setDepthWanted(true)
-        subject.begin(lockPoint.x, lockPoint.y)
+        subject.begin(lockPoint.x, lockPoint.y, detectorsCold: cold)
     }
 
-    /** A double-tap's tracking, for the detectors video only runs meanwhile. */
+    /**
+     * The body and animal detectors are off now (photo mode runs them only while something is tracked; video also
+     * while Track subject after tap is on): their first sightings after a tap come late.
+     */
+    private var detectorsCold: Bool { !manualTrack && !(videoMode && settings.trackFocus) }
+
+    /** Tracking runs (a tap's or a double-tap's): the body and animal detectors run meanwhile. */
     private func setManualTrack(_ on: Bool) {
         manualTrack = on
         controller.setTrackManual(on, apply: recorder == nil)
@@ -1066,10 +1084,12 @@ final class CameraViewModel: ObservableObject {
         controller.releaseFocus()
     }
 
-    private func stopTracking() {
+    private func stopTracking(keepDetectors: Bool = false) {
+        if tracking { trackingEndedAt = ProcessInfo.processInfo.systemUptime }
+        defer { updateLidar() }
         subject.end()
         controller.setDepthWanted(false)
-        setManualTrack(false)
+        if !keepDetectors { setManualTrack(false) }
         trackStarting = false
         tracking = false
         searching = false
@@ -1088,6 +1108,72 @@ final class CameraViewModel: ObservableObject {
         subjectName = nil
         nameCue = SubjectPick.NameCue()
         hideLabel()
+    }
+
+    /**
+     * Opens the LiDAR camera for W while a subject is followed, and the plain W again `LidarSwap.holdSeconds` after
+     * (LidarSwap decides; the controller refuses while a still is in flight, and this tries again).
+     */
+    private func updateLidar() {
+        lidarCheck?.cancel()
+        lidarCheck = nil
+        guard status == .ready, !switchingLens, startTask == nil, !lidarSwapping, let lens = info else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        var i = LidarSwap.Inputs()
+        i.tracking = tracking
+        i.eligible = controller.lidarPossible
+        i.onLidar = controller.lidarInUse
+        i.recording = recorder != nil || pendingVideoStart != nil
+        i.held = manualExposure != nil || manualWhite != nil || whiteBalanceLocked || exposureHeld
+        i.hot = thermal.policy.level >= .serious
+        i.sinceTracking = tracking ? 0 : trackingEndedAt.map { now - $0 } ?? .infinity
+        switch LidarSwap.decide(i) {
+        case .stay:
+            // On the LiDAR camera with nothing followed: back to the plain one once the hold is over (or whatever
+            // holds it now has gone).
+            if i.onLidar && !i.tracking {
+                checkLidar(after: max(0.25, min(1, LidarSwap.holdSeconds - i.sinceTracking)))
+            }
+        case .toLidar, .toPlain:
+            let on = !i.onLidar
+            lidarSwapping = true
+            Task {
+                let done = await controller.setLidar(on, lensId: lens.deviceId)
+                lidarSwapping = false
+                lidarSwapped()
+                // A still in flight refused it: tried again shortly. Otherwise what changed meanwhile.
+                if done { updateLidar() } else if controller.lidarPossible || controller.lidarInUse { checkLidar(after: 0.5) }
+            }
+        }
+    }
+
+    private func checkLidar(after seconds: Double) {
+        lidarCheck?.cancel()
+        lidarCheck = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(seconds * 1e9))
+            guard !Task.isCancelled else { return }
+            self?.updateLidar()
+        }
+    }
+
+    /**
+     * The other camera is open (or the swap was undone): the heat is read from it, and what tracking had set on the
+     * old one is set again. The viewfinder isn't told: the frames keep their size and calibration, and the last one
+     * stays up meanwhile.
+     */
+    private func lidarSwapped() {
+        thermal.attach(device: controller.activeDevice)
+        guard focusPoint != nil, dragPoint == nil else { return }
+        // The camera's own tracking ended with the old camera; it starts again with the next move.
+        if systemTracking {
+            systemTracking = false
+            systemHiddenAt = nil
+        }
+        let now = ProcessInfo.processInfo.systemUptime
+        lastFocusMove = now
+        sentFocus = focusPoint
+        sentHidden = subjectHidden
+        controller.focusAt(lockPoint.x, lockPoint.y, follow: tracking, meter: !subjectHidden)
     }
 
     private func showLabel() {
@@ -1131,6 +1217,7 @@ final class CameraViewModel: ObservableObject {
         case .started(let ok):
             trackStarting = false
             tracking = ok
+            defer { updateLidar() }
             if !ok {
                 setManualTrack(false)
                 controller.setDepthWanted(false)
@@ -3187,6 +3274,8 @@ final class CameraViewModel: ObservableObject {
         // What tracking changed during the take reaches the detectors now.
         controller.setTrackManual(manualTrack, apply: true)
         thermal.recording = false
+        // A subject followed through the take may have the LiDAR camera now.
+        defer { updateLidar() }
         recordingTask?.cancel()
         recordingTask = nil
         let gpuDropped = renderer.videoGpuDropped
@@ -3402,7 +3491,8 @@ final class CameraViewModel: ObservableObject {
                 let data = result.dng
                 let file = try await Task.detached(priority: .userInitiated) { try UnsavedStore.store(data, name: name) }.value
                 saver.release()
-                saver.enqueue(CapturedShot(file: file, name: name, settings: s, viewfinderKey: viewfinderKey,
+                // The LiDAR camera's frames don't calibrate W's viewfinder: its scale is learned on W's own.
+                saver.enqueue(CapturedShot(file: file, name: name, settings: s, viewfinderKey: result.lidar ? nil : viewfinderKey,
                                            iso: result.iso, exposureSeconds: result.exposureSeconds, compensationEv: result.compensationEv, mayHaveFace: mayHaveFace, viewfinder: live?.base, viewfinderExposure: live?.auto.exposure ?? 0, meter: meter, date: Date(), frameNumber: frameNumber, spotMetered: spotMetered, lockedExposureEv: manual?.lockedEv(compensationEv: result.compensationEv) ?? lockedEv,
                                            rawFormat: rawFormat, tuning: tuningNumber, tuningNote: tuningNote, digitalZoom: shotZoom,
                                            setKelvin: setKelvin, byHand: manual != nil, matchKey: matchKey))
