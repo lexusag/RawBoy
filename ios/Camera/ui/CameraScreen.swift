@@ -466,6 +466,7 @@ struct CameraScreen: View {
                 .frame(minWidth: width, minHeight: cameraHitSize)
                 .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
         // Without the separator VoiceOver reads.
         .accessibilityLabel(spoken)
         .accessibilityValue(state)
@@ -481,6 +482,7 @@ struct CameraScreen: View {
                 .frame(width: width, height: cameraHitSize)
                 .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
         .accessibilityLabel(tr("Goes back to auto"))
     }
 
@@ -523,6 +525,7 @@ struct CameraScreen: View {
                         .contentShape(Rectangle())
                 }
             }
+            .buttonStyle(.plain)
             .accessibilityLabel(tr("%s unsaved · Retry", vm.unsaved))
             .accessibilityHint(tr("Saves the kept photos to Photos again"))
         } else {
@@ -551,6 +554,7 @@ struct CameraScreen: View {
                     .foregroundStyle((rawMismatch && vm.settings.keepDng ? NoticeColors.warning : Color.white).opacity(vm.settings.keepDng ? 1 : 0.45))
                     .barHitArea()
             }
+            .buttonStyle(.plain)
             .accessibilityLabel(tr("Keep RAW (DNG)"))
             .accessibilityValue((vm.settings.keepDng ? tr("On") : tr("Off"))
                 + (rawMismatch ? ", " + (vm.recording == .proRaw ? "ProRAW" : "RAW") : ""))
@@ -565,6 +569,7 @@ struct CameraScreen: View {
                 Image(systemName: vm.settings.flash == .on ? "bolt.fill" : "bolt.slash")
                     .barHitArea()
             }
+            .buttonStyle(.plain)
             .accessibilityLabel(vm.settings.flash == .on ? tr("Flash on") : tr("Flash off"))
         } else {
             Color.clear.frame(width: cameraHitSize, height: cameraHitSize)
@@ -573,6 +578,7 @@ struct CameraScreen: View {
 
     private var settingsButton: some View {
         Button { showSettings = true } label: { Image(systemName: "gearshape").barHitArea() }
+            .buttonStyle(.plain)
             .accessibilityLabel(tr("Settings"))
     }
 
@@ -1253,6 +1259,7 @@ struct CameraScreen: View {
             }
             .frame(width: 76, height: 76)
         }
+        .buttonStyle(.plain)
         .overlay(alignment: .topTrailing) {
             if vm.thermalHot {
                 // The phone is hot: the camera holds back (a simpler viewfinder, shots developed later). The same
@@ -1311,6 +1318,7 @@ struct CameraScreen: View {
                         .frame(width: 56, height: 56)
                         .background(Circle().fill(Color(white: 0.16)).padding(4))
                 }
+                .buttonStyle(.plain)
                 .disabled(vm.status == .opening || vm.switchingLens || vm.recordingSeconds != nil)
                 .accessibilityLabel(vm.settings.front ? tr("Back camera") : tr("Selfie camera"))
             } else {
