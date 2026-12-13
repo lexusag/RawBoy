@@ -116,7 +116,7 @@ lenses, burst merge), iOS drives AVFoundation (**ProRAW at 12 MP by default**, o
 | Frames: Pentax 645 / Contax 645 rebate with shoot info | 1.15.16 | ✓ | ✓ | |
 | **Frames keep the photo's size** (Pentax / Contax 645 rebates cover its edges instead of extending it) | unreleased | ✓ | ✓ | 4:3 stays 4:3, 3:2 stays 3:2; the strips are as wide as before, drawn over the photo, which is not scaled |
 | **Auto frame colour** (Pentax / Contax 645 imprint in the complement of, or matching, the photo's main colour; Settings › Frames › Auto colour, off by default, then Complementary / Matching) | unreleased | ✓ | ✓ | `FrameColorPicker` (Oklab hue histogram, any hue, Amber-family fallback for low colour), picked in the export from a 128 px develop with the shot's own look; Date stamp unchanged. Not tried on a phone yet |
-| Remember camera & settings | ≤1.1.1 | ✓ (off by default) | ✓ (on by default since 2026-12-13) | On the iPhone it also holds B&W, the light leak on/off and the frame; Android keeps its B&W button either way |
+| Remember camera & settings | ≤1.1.1 | ✓ (off by default) | ✓ (on by default since 2026-12-13) | On the iPhone it also holds B&W (with its stock and filter), the light leak on/off and the frame; Android keeps its B&W button either way |
 | Reset settings to defaults | 1.16.11 | ✓ | ✓ | |
 | Settings regrouped, one line per setting | 1.15.0 | ✓ | ? | |
 | Settings as a short list (Photo, Video, Viewfinder, Saving, General, Help, About), one page each | unreleased | ✓ | ✓ | `ui/SettingsSheet.swift` (design page 16). Android (2026-12-13): `SettingsPage` in `ui/CameraScreen.kt`, with an Experimental page too; Easy and Street modes keep their short single list |

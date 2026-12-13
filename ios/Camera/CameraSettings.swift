@@ -399,12 +399,12 @@ enum CameraSettingsStore {
         s.previewScales = parseScales(d.string(forKey: "camera.previewScales"))
         s.flash = d.string(forKey: "camera.flash").flatMap(FlashMode.init(rawValue:)) ?? def.flash
         s.rawFormat = d.string(forKey: "camera.rawFormat").flatMap(RawFormat.init(rawValue:)) ?? def.rawFormat
-        // B&W's stock and filter come back with or without rememberLast; whether B&W, the light leak and the frame are
-        // on do only with it (below), like the film.
-        s.monoLookId = d.string(forKey: "camera.monoLook") ?? def.monoLookId
-        s.filter = BwFilter.fromKey(d.string(forKey: "camera.filter")) ?? def.filter
+        // Whether B&W, its stock and filter, the light leak and the frame are on come back only with rememberLast, like
+        // the film; the leak's frequency, sprockets and the effects button always do.
         if !s.rememberLast { return s }
         s.mono = d.bool(forKey: "camera.mono")
+        s.monoLookId = d.string(forKey: "camera.monoLook") ?? def.monoLookId
+        s.filter = BwFilter.fromKey(d.string(forKey: "camera.filter")) ?? def.filter
         s.randomLightLeak = d.object(forKey: "camera.randomLightLeak") as? Bool ?? def.randomLightLeak
         s.photoFrame = savedFrame
         s.lookId = d.string(forKey: "camera.look") ?? def.lookId
