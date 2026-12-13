@@ -8,6 +8,7 @@ import app.rawboy.camera.platform.MotionGain
 import app.rawboy.camera.platform.PlatformLayer
 import app.rawboy.camera.platform.PlatformPatch
 import app.rawboy.camera.platform.PreviewLevel
+import app.rawboy.camera.platform.RawVideoStream
 import app.rawboy.camera.platform.traits.ispBlackAsPixel9Pro
 import app.rawboy.camera.platform.traits.previewColorFromResult
 
@@ -47,6 +48,8 @@ val tensorLayer = PlatformLayer(
                 rawViewfinder = true,
                 // The raw stream alone, without the ISP preview (2026-11-22, to be confirmed on the Pixel 9 Pro).
                 rawViewfinderAlone = true,
+                // RAW video streams the raw alone, as RawBoy Video does on the Pixel 9 Pro (3A keeps running).
+                rawVideoStream = RawVideoStream.ALONE,
             ),
             still = p.still.copy(
                 // Preview 1/30 s, ISO 1410, boost 2.39 -> still 1/15 s, ISO 1410, boost 1.2.

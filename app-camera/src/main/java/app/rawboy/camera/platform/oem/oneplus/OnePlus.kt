@@ -6,6 +6,7 @@ import app.rawboy.camera.platform.LayerLevel
 import app.rawboy.camera.platform.PlatformLayer
 import app.rawboy.camera.platform.PlatformPatch
 import app.rawboy.camera.platform.PreviewLevel
+import app.rawboy.camera.platform.RawVideoStream
 
 /**
  * OnePlus phones: the camera HAL's behaviour, measured on a OnePlus 11 (CPH2447, Snapdragon 8 Gen 2, Android 16,
@@ -61,6 +62,9 @@ import app.rawboy.camera.platform.PreviewLevel
  * 0.112-0.119 with the frame kept lit to 0.7 s (a face-height subject at ~0.5 m, a lamp behind the phone), so it stays
  * lit until the still's result has come ([app.rawboy.camera.platform.FlashProfile.screenFlashUntilExposed]).
  *
+ * RAW video ([RawVideoStream.WITH_PREVIEW]): RawBoy Video found the HAL runs no 3A for a RAW_SENSOR stream alone (no
+ * as-shot white in the results), so a 1280 x 960 preview stream goes with it from the start.
+ *
  * Brightness ([CompensationModel.AE_GAIN_IN_RAW]): DngCreator writes the still's post-raw boost into the DNG as
  * BaselineExposure (0.99 EV at boost 2.0), which the decoder applies, so the developed raw gets AE's whole gain
  * (exposure x ISO x boost), digital part included. In a dark room (main camera, 2026-11-17) AE topped out at that gain
@@ -80,7 +84,10 @@ val onePlusLayer = PlatformLayer(
     patch = PlatformPatch { p ->
         p.copy(
             lenses = p.lenses.copy(standaloneOverLogical = true),
-            preview = p.preview.copy(curveAtEvenPoints = true, level = PreviewLevel.STILL_WHITE_BALANCED, liftsShadows = false),
+            preview = p.preview.copy(
+                curveAtEvenPoints = true, level = PreviewLevel.STILL_WHITE_BALANCED, liftsShadows = false,
+                rawVideoStream = RawVideoStream.WITH_PREVIEW,
+            ),
             still = p.still.copy(exactBlack = true, blackPedestal = 32f, compensation = CompensationModel.AE_GAIN_IN_RAW),
             flash = p.flash.copy(metering = FlashMetering.CAMERA_AE, screenFlashUntilExposed = true),
         )

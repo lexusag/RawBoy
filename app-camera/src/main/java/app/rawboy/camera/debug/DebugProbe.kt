@@ -12,6 +12,7 @@ import android.opengl.EGL14
 import android.os.Build
 import android.util.Log
 import app.rawboy.camera.capture.ThermalLevel
+import app.rawboy.camera.capture.VideoCaptureEngine
 import app.rawboy.camera.capture.VideoDebug
 import app.rawboy.camera.capture.VideoVariant
 import app.rawboy.gl.PreviewImage
@@ -152,8 +153,9 @@ object DebugProbe {
      * (`/sdcard/Android/data/<package>/files`, pushed with adb), read at each recording's start, `key=value` lines:
      * `variants=OWN_CONTEXT,SOFTWARE_AVC` (the probe's list), `avc=1` (hardware H.264), `turns=1` (landscape file),
      * `fail=codec|egl|silent`, `failVariant=STANDARD`, `failAfterMs=2000` (an injected encoder failure),
-     * `video4k=1` (the 4K spike: video mode streams 3840 x 2160 without RAW and records 4K, docs/video-4k30.md). Null in
-     * release builds or without the file.
+     * `video4k=1` (the 4K spike: video mode streams 3840 x 2160 without RAW and records 4K, docs/video-4k30.md),
+     * `engine=raw|isp` (records through the RAW or the ISP video path where the lens allows it). Null in release builds
+     * or without the file.
      */
     fun videoDebug(context: Context): VideoDebug? {
         if ((context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) == 0) return null
@@ -168,6 +170,7 @@ object DebugProbe {
                 forceAvc = v["avc"] == "1",
                 turns = v["turns"]?.toInt(),
                 video4k = v["video4k"] == "1",
+                engine = v["engine"]?.let { e -> VideoCaptureEngine.entries.firstOrNull { it.name.equals(e, ignoreCase = true) } },
                 fault = v["fail"]?.let { kind ->
                     VideoDebug.Fault(
                         VideoDebug.Kind.valueOf(kind.uppercase()),
