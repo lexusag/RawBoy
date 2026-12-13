@@ -41,9 +41,12 @@ struct ManualPanel: View {
         }
         .padding(.top, 2)
         .padding(.bottom, 4)
-        // A card of its own, so it reads over any scene and is as small as its contents.
-        .background(RoundedRectangle(cornerRadius: 22, style: .continuous).fill(Color.cameraSurface))
-        .padding(.horizontal, 8)
+        // A light shade, fading out sideways, so it has no card edges over the picture.
+        .background(LinearGradient(stops: [.init(color: .clear, location: 0),
+                                           .init(color: .black.opacity(0.45), location: 0.22),
+                                           .init(color: .black.opacity(0.45), location: 0.78),
+                                           .init(color: .clear, location: 1)],
+                                   startPoint: .leading, endPoint: .trailing))
     }
 
     /** The dial, with the lock at its left end and AUTO at its right, on the ticks' line. */

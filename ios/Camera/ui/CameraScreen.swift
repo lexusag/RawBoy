@@ -18,7 +18,7 @@ private extension View {
 }
 
 extension Color {
-    /** The one surface behind the controls on the picture: the lens buttons and the manual panel. */
+    /** The one surface behind the controls on the picture: the lens buttons. */
     static let cameraSurface = Color.black.opacity(0.6)
 }
 
