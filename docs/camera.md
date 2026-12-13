@@ -110,7 +110,11 @@ correctly); **Settings › Mirror selfies** (Android, off by default) saves them
   again only for a move of 2% of the picture or more. The square around the tap (40% of the short side, smaller with
   digital zoom) is cut from the full camera frame and searched first; a mask of the whole picture covering 70% of it
   or more gives way to the square's. The patch may be as small as 0.6 of its usual size, and with digital zoom the grey
-  copy shows the zoomed part (with a quarter's margin) instead of the whole frame. Continuous autofocus takes over from the tap's one-shot scan
+  copy shows the zoomed part (with a quarter's margin) instead of the whole frame. On iOS 27, where the active format
+  offers the system's focus tracking, it is switched on when tracking takes over: the system keeps focus on the subject
+  (the app's tracker still moves the ring and the exposure point), and the brackets take its bounds while they are on
+  what the tracker holds and aren't most of the picture. Not on it for a second, the app's own focus following takes
+  back over for that lock. Whether a format offers it goes to the log once (category Track). Continuous autofocus takes over from the tap's one-shot scan
   when that ends (0.6 s at the latest). The frame takes the found object's shape at once and its name when classification
   is done; with the setting on, or once a double-tap has tracked, the iPhone loads the recognition models with the camera.
   The iPhone eases the tracking frame's place and size (a One-Euro

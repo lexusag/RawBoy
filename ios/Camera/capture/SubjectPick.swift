@@ -280,6 +280,14 @@ enum SubjectPick {
         }
     }
 
+    /**
+     * The system's tracked object, as the frame for what our tracker holds at `point`: it must be about there and not
+     * be nearly the whole picture.
+     */
+    static func systemFrame(_ box: CGRect, holds point: CGPoint) -> Bool {
+        !nearlyWhole(box) && box.insetBy(dx: -0.05, dy: -0.05).contains(point)
+    }
+
     /** What a detector's kind is called under the brackets (English, translated by the screen). */
     static func name(_ kind: Detection.Kind) -> String {
         switch kind {

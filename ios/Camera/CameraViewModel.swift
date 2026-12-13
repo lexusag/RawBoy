@@ -296,6 +296,15 @@ final class CameraViewModel: ObservableObject {
     /** Where the tracked subject was tapped, when continuous autofocus may take over, and whether it has. */
     private var tappedPoint = CGPoint.zero
     private var followFrom: TimeInterval = 0
+    /**
+     * The system's focus tracking (iOS 27) for the tracked subject: on; given up for this lock; since when its subject
+     * hasn't been where ours is; its latest box.
+     */
+    private var systemTracking = false
+    private var systemFailed = false
+    private var systemSeen: TimeInterval = 0
+    private var systemBox: (box: CGRect, at: TimeInterval)?
+    private var systemSmoother = SubjectPick.MarkSmoother()
     private var following = false
     /** Since when the tracked subject has been out of sight. */
     private var hiddenSince: TimeInterval?
@@ -475,6 +484,9 @@ final class CameraViewModel: ObservableObject {
                          mirror: frame?.mirror ?? false, zoom: renderer.zoom)
         }
         controller.onDetections = { [subject] found in subject.detections(found) }
+        controller.onFocusTracked = { [weak self] box in
+            Task { @MainActor in self?.systemBox = (box, ProcessInfo.processInfo.systemUptime) }
+        }
         subject.onResult = { [weak self] generation, event in
             Task { @MainActor in self?.subjectTracked(generation, event) }
         }
@@ -1003,6 +1015,10 @@ final class CameraViewModel: ObservableObject {
         following = false
         trackRequested = false
         trackMark = nil
+        // The camera's side ends with the focus call that comes with this.
+        systemTracking = false
+        systemFailed = false
+        systemBox = nil
         subjectName = nil
         nameCue = SubjectPick.NameCue()
         hideLabel()
@@ -1063,7 +1079,17 @@ final class CameraViewModel: ObservableObject {
             trackRequested = false
         case .moved(let x, let y, let found, _, _, let standIn, let mark):
             guard tracking else { return }
-            if let mark, mark != trackMark { trackMark = mark }
+            // The frame is the system's tracked object while that is on what we hold, else our own.
+            let time = ProcessInfo.processInfo.systemUptime
+            let held = mark?.centre ?? CGPoint(x: x, y: y)
+            var system: SubjectPick.Mark?
+            if systemTracking, found, let s = systemBox, time - s.at < Self.systemBoxLasts,
+               SubjectPick.systemFrame(s.box, holds: held) {
+                systemSeen = time
+                system = systemSmoother.update(SubjectPick.Mark(centre: CGPoint(x: s.box.midX, y: s.box.midY),
+                                                                size: s.box.size), time: time)
+            }
+            if let shown = system ?? mark, shown != trackMark { trackMark = shown }
             // Found again by the search: the ring and focus jump there at once.
             let relocked = found && searching
             if relocked { searching = false }
@@ -1090,6 +1116,25 @@ final class CameraViewModel: ObservableObject {
                         || (now >= followFrom - Self.followDelay + Self.scanStart && !controller.frames.focusing)
                         || hypot(shown.x - tappedPoint.x, shown.y - tappedPoint.y) >= Self.followEarlyMove else { return }
                 following = true
+                takeOver = true
+            }
+            if systemTracking {
+                if relocked || !found { systemSeen = now }
+                // It hasn't taken the subject, or has taken something else: our own focus for the rest of this lock.
+                if now - systemSeen > Self.systemPatience {
+                    systemTracking = false
+                    systemFailed = true
+                    controller.stopSystemTracking()
+                    takeOver = true
+                }
+            }
+            if following, found, !subjectHidden, !systemFailed, !systemTracking || relocked,
+               controller.systemTrackingSupported {
+                systemTracking = true
+                systemSeen = now
+                systemBox = nil
+                systemSmoother = SubjectPick.MarkSmoother()
+                controller.startSystemTracking(lockPoint.x, lockPoint.y)
                 takeOver = true
             }
             let farEnough = sentFocus.map { hypot(shown.x - $0.x, shown.y - $0.y) >= Self.minRefocusMove } ?? true
@@ -1127,6 +1172,10 @@ final class CameraViewModel: ObservableObject {
     private static let followDelay: TimeInterval = 0.6
     /** It switches sooner once the scan has ended, but not before the camera has had this long to start it (s). */
     private static let scanStart: TimeInterval = 0.2
+    /** How long the system's focus tracking may not be on the subject before our own focus takes it back (s). */
+    private static let systemPatience: TimeInterval = 1
+    /** Its box is used for the frame only this soon after it was reported (s). */
+    private static let systemBoxLasts: TimeInterval = 0.3
     /** Set once a double-tap has tracked: its models are then warmed with the camera. */
     private static let hasTrackedKey = "camera.hasTracked"
     /** A move from the tapped spot (share of the frame) that switches to continuous autofocus at once. */
