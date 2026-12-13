@@ -408,7 +408,8 @@ beside the shutter, and the sideways layout described above.
   frequency (50 or 60 Hz; 172.8° at 24 fps under 50 Hz). Setting the shutter first leaves ISO **automatic** under it
   (iOS has no shutter priority, so the app steps the ISO itself after the metering); setting ISO holds both, **AUTO** on
   ISO gives it back to automatic, **AUTO** on the shutter releases both. EV stays usable in video: it is applied in the
-  develop. Like photo's, they are not kept after leaving the app.
+  develop: a vertical swipe on the picture changes only EV in video, never the shutter. The info readout shows
+  video's shutter as an angle and always shows EV. Like photo's, they are not kept after leaving the app.
   In ProRAW, a shot by hand (and an Exposure ≠ 0 shot) asks the iPhone for speed over quality, so the DNG is shot at
   the ISO and time set: at the default the iPhone merged frames of its own choosing in low light (ISO 2500 1/125 s set,
   ISO 800 1/44 s in the DNG). Such a raw is about 1.3-1.4 EV darker than the default ProRAW capture at the same ISO

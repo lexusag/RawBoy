@@ -259,11 +259,11 @@ struct CameraScreen: View {
     }
 
     /**
-     * What a vertical drag moves now: the shutter while ISO and shutter are set by hand (ISO stays), else EV. nil where
-     * neither can change.
+     * What a vertical drag moves now: in photo the shutter while ISO and shutter are set by hand (ISO stays), else EV.
+     * In video always EV: a shutter set there stays where it was put. nil where neither can change.
      */
     private func swipeValue() -> SwipeValue? {
-        if let manual = vm.manualExposure {
+        if !vm.videoMode, let manual = vm.manualExposure {
             guard vm.canSetExposure else { return nil }
             let stops = ManualExposure.shutterStopsNs
             let reach = vm.manualReadout().exposureRangeNs
@@ -474,11 +474,20 @@ struct CameraScreen: View {
         // The camera's exposure and white balance aren't published: read a few times a second, as the panel does.
         TimelineView(.periodic(from: .now, by: 0.25)) { _ in
             let values = vm.manualReadout()
-            let shutter = values.exposure.map { Self.formatShutter($0.exposureNs) } ?? "—"
+            // Video's shutter is an angle, as in the panel.
+            let shutter = values.exposure.map { exposure in
+                vm.videoMode ? ShutterAngle.label(vm.manualExposure?.angle
+                    ?? ShutterAngle.angle(ns: exposure.exposureNs, fps: vm.videoFps))
+                    : Self.formatShutter(exposure.exposureNs)
+            } ?? "—"
             let iso = values.exposure.map { "ISO \($0.iso)" } ?? "ISO —"
             let kelvin = values.kelvin.map(InfoReadout.kelvinText) ?? "—"
-            let ev = info.evHeld ? evLabel : nil
+            // Video always says its EV: it is what a swipe on the picture changes there.
+            let ev = info.evHeld || vm.videoMode ? evLabel : nil
             let exposureColor = info.exposureHeld ? NoticeColors.lock : Color.white
+            // Video's auto ISO under a held shutter is not held.
+            let autoIso = vm.manualExposure?.autoIso == true
+            let isoColor = autoIso ? Color.white : exposureColor
             let wbColor = info.whiteBalanceHeld ? NoticeColors.lock : Color.white
             let font = Font.system(size: narrow ? 11 : 12).monospacedDigit()
             let shutterSpoken = "\(tr("Shutter speed")) \(shutter)"
@@ -487,12 +496,13 @@ struct CameraScreen: View {
             let width = tight ? nil : Optional(cameraHitSize)
             HStack(spacing: 0) {
                 if let ev {
-                    readoutValue(ev + " ·", NoticeColors.lock, font, "\(tr("Exposure")) \(ev)", tr("Set by hand"), width) {
+                    readoutValue(ev + " ·", info.evHeld ? NoticeColors.lock : .white, font, "\(tr("Exposure")) \(ev)",
+                                 info.evHeld ? tr("Set by hand") : tr("Auto"), width) {
                         openPanel(.ev)
                     }
                 }
                 readoutValue(shutter + " ·", exposureColor, font, shutterSpoken, exposureState, width) { openPanel(.shutter) }
-                readoutValue(iso + " ·", exposureColor, font, iso, exposureState, width) { openPanel(.iso) }
+                readoutValue(iso + " ·", isoColor, font, iso, autoIso ? tr("Auto") : exposureState, width) { openPanel(.iso) }
                 readoutValue(kelvin, wbColor, font, "\(tr("White balance")) \(kelvin)", wbState, width) { openPanel(.wb) }
                 if info.held { releaseButton(font, width: tight ? 28 : cameraHitSize) }
             }
