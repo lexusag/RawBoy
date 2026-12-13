@@ -463,6 +463,27 @@ final class SubjectPickTests: XCTestCase {
         XCTAssertTrue(SubjectPick.refocuses(from: at, to: CGPoint(x: 0.5, y: 0.46)))
     }
 
+    func testVideoMovesTheFocusBoxOnlyForALargerMove() {
+        let at = CGPoint(x: 0.5, y: 0.5)
+        XCTAssertFalse(SubjectPick.refocuses(from: at, to: CGPoint(x: 0.54, y: 0.5), video: true))
+        XCTAssertTrue(SubjectPick.refocuses(from: at, to: CGPoint(x: 0.56, y: 0.5), video: true))
+    }
+
+    func testAFollowedSubjectNeverReMetersInVideoAndSeldomInPhoto() {
+        let at = CGPoint(x: 0.5, y: 0.5), far = CGPoint(x: 0.8, y: 0.2), near = CGPoint(x: 0.53, y: 0.52)
+        // A tap or release always meters, in both modes.
+        XCTAssertTrue(SubjectPick.remeters(follow: false, video: true, from: at, to: far, sinceLast: 0))
+        XCTAssertTrue(SubjectPick.remeters(follow: false, video: false, from: at, to: at, sinceLast: 0))
+        // Video: the exposure stays where the tap metered, however far and however long.
+        XCTAssertFalse(SubjectPick.remeters(follow: true, video: true, from: at, to: far, sinceLast: 60))
+        // Photo: only a real move, and not more often than the interval.
+        XCTAssertFalse(SubjectPick.remeters(follow: true, video: false, from: at, to: near, sinceLast: 60))
+        XCTAssertFalse(SubjectPick.remeters(follow: true, video: false, from: at, to: far,
+                                            sinceLast: SubjectPick.remeterInterval / 2))
+        XCTAssertTrue(SubjectPick.remeters(follow: true, video: false, from: at, to: far,
+                                           sinceLast: SubjectPick.remeterInterval))
+    }
+
     /** The grey copy as before the offsets were worked out once: each pixel the mean of a 4 x 4 grid of samples. */
     private func referenceGrey(_ px: [UInt8], _ bw: Int, _ bh: Int, rotation: Int, mirror: Bool, maxDimension: Int,
                                zoom: Double) -> (Int, Int, [UInt8]) {

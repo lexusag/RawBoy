@@ -518,6 +518,8 @@ final class CameraController: NSObject, @unchecked Sendable {
      * restarts on each switch of mode. The camera queue's own.
      */
     private var videoFormat = false
+    /** When focusAt last set the exposure point (uptime; the camera queue's own): a followed subject re-meters seldom. */
+    private var followMeteredAt: TimeInterval = 0
     private var videoFps: Int = VideoFrameRate.fps30.rawValue
     private var videoTierPreference: VideoTierPreference = .auto
     private var photoOutputAttached = false
@@ -2137,12 +2139,13 @@ final class CameraController: NSObject, @unchecked Sendable {
                     let rect = Self.focusRect(around: point, device: device)
                     let old = device.focusRectOfInterest
                     unchanged = follow && device.focusMode == mode && !SubjectPick.refocuses(
-                        from: CGPoint(x: old.midX, y: old.midY), to: CGPoint(x: rect.midX, y: rect.midY))
+                        from: CGPoint(x: old.midX, y: old.midY), to: CGPoint(x: rect.midX, y: rect.midY),
+                        video: self.videoFormat)
                     if !unchanged { device.focusRectOfInterest = rect }
                     box = Self.shortSideShare(rect, device: device)
                 } else if device.isFocusPointOfInterestSupported {
                     unchanged = follow && device.focusMode == mode
-                        && !SubjectPick.refocuses(from: device.focusPointOfInterest, to: point)
+                        && !SubjectPick.refocuses(from: device.focusPointOfInterest, to: point, video: self.videoFormat)
                     if !unchanged { device.focusPointOfInterest = point }
                 }
                 // Faces would pull focus away from the tapped point (iOS 15.4+); back to automatic on release.
@@ -2166,12 +2169,15 @@ final class CameraController: NSObject, @unchecked Sendable {
                     if !scanning, device.isFocusModeSupported(mode) { device.focusMode = mode }
                 }
                 let metered = meter ? point : CGPoint(x: 0.5, y: 0.5)
-                // A followed subject barely moved: setting the point and mode again restarts AE, which pumps.
-                let held = follow && device.exposureMode == .continuousAutoExposure
-                    && abs(device.exposurePointOfInterest.x - metered.x) < 0.03
-                    && abs(device.exposurePointOfInterest.y - metered.y) < 0.03
+                // Setting the point and mode again restarts AE, which pumps: a followed subject re-meters only in photo,
+                // after a real move, and not too often (SubjectPick.remeters).
+                let now = ProcessInfo.processInfo.systemUptime
+                let held = device.exposureMode == .continuousAutoExposure
+                    && !SubjectPick.remeters(follow: follow, video: self.videoFormat, from: device.exposurePointOfInterest,
+                                             to: metered, sinceLast: now - self.followMeteredAt)
                 if !held, device.isExposurePointOfInterestSupported, device.isExposureModeSupported(.continuousAutoExposure), !self.exposureLocked {
                     device.exposurePointOfInterest = metered
+                    self.followMeteredAt = now
                     // A manual still (Exposure off 0) is being captured: its custom exposure must hold until the frame
                     // is taken (tracking calls this ~15 times a second). endManualExposure brings AE back afterwards.
                     // ISO and shutter by hand stay too.
