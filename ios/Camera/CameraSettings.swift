@@ -131,7 +131,7 @@ struct CameraSettings: Equatable {
      * Keep the camera (facing, lens), look and sliders between launches. Off: each launch starts on the back
      * W lens with the default look and sliders. Output settings and calibration are always kept.
      */
-    var rememberLast = false
+    var rememberLast = true
     /** The interface language: the phone's by default, or one picked in Settings. Kept when settings are reset. */
     var language = AppLanguage.system
     /** A live RGB histogram in a corner of the viewfinder. */
@@ -202,6 +202,8 @@ struct CameraSettings: Equatable {
     var randomLightLeakRate = CameraSettings.lightLeakSequenceSize
     /** Also allow sprocket holes on the short edges (off: long edges only). */
     var shortSideSprockets = false
+    /** The FX button (or chip, sideways) on the main screen: a quick panel for the light leak and the frame. Off = no button; the effects still apply from Settings. */
+    var showEffectsButton = true
     /** After a tap, keep focus on what was tapped as it moves (CameraViewModel's tracker); off = the focus stays put. */
     var trackFocus = false
     /**
@@ -354,18 +356,25 @@ enum CameraSettingsStore {
         s.nonRawLenses = d.object(forKey: "camera.nonRawLenses") as? Bool ?? def.nonRawLenses
         s.zoomMode = d.string(forKey: "camera.zoomMode").flatMap(ZoomMode.init(rawValue:)) ?? def.zoomMode
         s.language = AppLanguage.of(d.string(forKey: "camera.language"))
-        s.rememberLast = d.bool(forKey: "camera.rememberLast")
+        // On by default (before 2026-12-13 the default was off).
+        s.rememberLast = d.object(forKey: "camera.rememberLast") as? Bool ?? def.rememberLast
+        // save() wrote the old default (off) for everyone, so a saved false is rarely a choice: turn it on once.
+        if !d.bool(forKey: "camera.rememberLastOnMigrated") {
+            d.set(true, forKey: "camera.rememberLastOnMigrated")
+            s.rememberLast = true
+        }
         s.showHistogram = d.object(forKey: "camera.showHistogram") as? Bool ?? def.showHistogram
         s.showGrid = d.object(forKey: "camera.showGrid") as? Bool ?? def.showGrid
         s.keepScreenOn = d.object(forKey: "camera.keepScreenOn") as? Bool ?? def.keepScreenOn
         s.noSavingOnCharger = d.object(forKey: "camera.noSavingOnCharger") as? Bool ?? def.noSavingOnCharger
         s.showLevel = d.object(forKey: "camera.showLevel") as? Bool ?? def.showLevel
         s.geotag = d.object(forKey: "camera.geotag") as? Bool ?? def.geotag
-        s.photoFrame = d.string(forKey: "camera.photoFrame").flatMap(PhotoFrame.init(rawValue:))
+        // The frame in force comes back only with rememberLast (below); the last one used always does.
+        let savedFrame = d.string(forKey: "camera.photoFrame").flatMap(PhotoFrame.init(rawValue:))
             ?? ((d.object(forKey: "camera.dateStamp") as? Bool ?? false) ? .dateStamp : def.photoFrame)
         let savedLastFrame = d.string(forKey: "camera.lastPhotoFrame").flatMap(PhotoFrame.init(rawValue:))
         s.lastPhotoFrame = (savedLastFrame != nil && savedLastFrame != .none) ? savedLastFrame!
-            : (s.photoFrame != .none ? s.photoFrame : def.lastPhotoFrame)
+            : (savedFrame != .none ? savedFrame : def.lastPhotoFrame)
         s.dateStampFormat = d.string(forKey: "camera.dateStampFormat").flatMap(DateStampFormat.init(rawValue:)) ?? def.dateStampFormat
         s.dateStampStyle = d.string(forKey: "camera.dateStampStyle").flatMap(DateStampStyle.init(rawValue:)) ?? def.dateStampStyle
         s.timeStampFormat = d.string(forKey: "camera.timeStampFormat").flatMap(TimeStampFormat.init(rawValue:)) ?? def.timeStampFormat
@@ -390,10 +399,10 @@ enum CameraSettingsStore {
         #endif
         s.grain = d.object(forKey: "camera.grain") as? Bool ?? def.grain
         s.trackFocus = d.object(forKey: "camera.trackFocus") as? Bool ?? def.trackFocus
-        s.randomLightLeak = d.object(forKey: "camera.randomLightLeak") as? Bool ?? def.randomLightLeak
         let savedRate = d.object(forKey: "camera.randomLightLeakRate") as? Int ?? def.randomLightLeakRate
         s.randomLightLeakRate = CameraSettings.lightLeakRates.contains(savedRate) ? savedRate : def.randomLightLeakRate
         s.shortSideSprockets = d.object(forKey: "camera.shortSideSprockets") as? Bool ?? def.shortSideSprockets
+        s.showEffectsButton = d.object(forKey: "camera.showEffectsButton") as? Bool ?? def.showEffectsButton
         s.previewScales = parseScales(d.string(forKey: "camera.previewScales"))
         // Development builds opened W as the LiDAR camera all the time for a while, and learned W's scale on its frames:
         // dropped once, so W learns it again on its own frames.
@@ -409,11 +418,14 @@ enum CameraSettingsStore {
         }
         s.flash = d.string(forKey: "camera.flash").flatMap(FlashMode.init(rawValue:)) ?? def.flash
         s.rawFormat = d.string(forKey: "camera.rawFormat").flatMap(RawFormat.init(rawValue:)) ?? def.rawFormat
-        // The B&W button, its stock and its filter come back with or without rememberLast.
+        // Whether B&W, its stock and filter, the light leak and the frame are on come back only with rememberLast, like
+        // the film; the leak's frequency, sprockets and the effects button always do.
+        if !s.rememberLast { return s }
         s.mono = d.bool(forKey: "camera.mono")
         s.monoLookId = d.string(forKey: "camera.monoLook") ?? def.monoLookId
         s.filter = BwFilter.fromKey(d.string(forKey: "camera.filter")) ?? def.filter
-        if !s.rememberLast { return s }
+        s.randomLightLeak = d.object(forKey: "camera.randomLightLeak") as? Bool ?? def.randomLightLeak
+        s.photoFrame = savedFrame
         s.lookId = d.string(forKey: "camera.look") ?? def.lookId
         s.strength = min(max(d.object(forKey: "camera.strength") as? Float ?? def.strength, 0), 100)
         // Exposure replaced Brightness (-100...100 = -3...+3 EV) on 2026-11-28.
@@ -490,6 +502,7 @@ enum CameraSettingsStore {
         d.set(s.randomLightLeak, forKey: "camera.randomLightLeak")
         d.set(s.randomLightLeakRate, forKey: "camera.randomLightLeakRate")
         d.set(s.shortSideSprockets, forKey: "camera.shortSideSprockets")
+        d.set(s.showEffectsButton, forKey: "camera.showEffectsButton")
         d.set(s.front, forKey: "camera.front")
         d.set(s.lens, forKey: "camera.lens")
         d.set(s.flash.rawValue, forKey: "camera.flash")

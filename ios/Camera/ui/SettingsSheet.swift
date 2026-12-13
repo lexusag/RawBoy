@@ -17,7 +17,7 @@ struct SettingsSheet: View {
         NavigationStack(path: $path) {
             Form {
                 Section {
-                    link(.photo, tr("Photo"), tr("Look strength, grain, light leak, frames"))
+                    link(.photo, tr("Photo"), tr("Look strength, grain, effects"))
                     link(.video, tr("Video"), tr("Frame rate, quality, stabilization"))
                     link(.viewfinder, tr("Viewfinder"), tr("Grid, level, histogram, zoom"))
                     link(.saving, tr("Saving"), tr("JPEG, HEIC, RAW, geotag"))
@@ -32,7 +32,7 @@ struct SettingsSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             // Sideways a sheet covers the screen and can't be swiped away.
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button(tr("Done")) { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) { Button(tr("Done")) { dismiss() }.accessibilityIdentifier("settings.done") }
             }
             .navigationDestination(for: SettingsPage.self) { page in
                 switch page {
@@ -56,6 +56,7 @@ struct SettingsSheet: View {
             .frame(minHeight: 44)
             .accessibilityElement(children: .combine)
         }
+        .accessibilityIdentifier("settings.\(page)")
     }
 }
 
@@ -93,6 +94,11 @@ private struct PhotoSettingsPage: View {
                 slider("Look strength", value: Double(vm.settings.strength), range: 0...100) { vm.setStrength(Float($0)) }
                 row("Grain", "Film grain on the viewfinder and photos",
                     Binding(get: { vm.settings.grain }, set: vm.setGrain))
+            }
+            Section(tr("Effects")) {
+                row("Effects button on main screen", "Light leak and frame switch next to the shutter",
+                    Binding(get: { vm.settings.showEffectsButton }, set: vm.setShowEffectsButton))
+                    .accessibilityIdentifier("settings.effectsButton")
                 row("Random light leak", "Adds a random film light leak to saved photos",
                     Binding(get: { vm.settings.randomLightLeak }, set: vm.setRandomLightLeak))
                 if vm.settings.randomLightLeak {
@@ -275,8 +281,9 @@ private struct GeneralSettingsPage: View {
                     Binding(get: { vm.settings.keepScreenOn }, set: vm.setKeepScreenOn))
                 row("Stay awake on the charger", "The camera doesn't sleep while charging",
                     Binding(get: { vm.settings.noSavingOnCharger }, set: vm.setNoSavingOnCharger))
-                row("Remember camera & settings", "Off: each start uses W, Yellow Portrait 400 (B&W is kept), default sliders",
+                row("Remember camera & settings", "Off: each start uses W, Yellow Portrait 400, default B&W stock and filter, no B&W, light leak or frame, default sliders",
                     Binding(get: { vm.settings.rememberLast }, set: vm.setRememberLast))
+                    .accessibilityIdentifier("settings.remember")
                 row("Show cameras without RAW",
                     vm.settings.nonRawLenses ? "Shown; photos from them are lower quality" : "Hidden; only cameras with RAW are listed",
                     Binding(get: { vm.settings.nonRawLenses }, set: { on in

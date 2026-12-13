@@ -2901,6 +2901,9 @@ final class CameraViewModel: ObservableObject {
     }
 
     func setShortSideSprockets(_ on: Bool) { change { $0.shortSideSprockets = on } }
+    func setShowEffectsButton(_ on: Bool) { change { $0.showEffectsButton = on } }
+    /** The FX panel's frame chips: a tap selects that frame, a tap on the selected one turns the frame off. */
+    func tapPhotoFrame(_ frame: PhotoFrame) { setPhotoFrame(settings.photoFrame == frame ? .none : frame) }
 
     func setInstantCapture(_ on: Bool) {
         change { $0.instantCapture = on }
