@@ -32,7 +32,7 @@ export const PRESET_GROUPS: readonly { key: PresetGroup; label: string; fields: 
   },
   // Its own group, off by default: RawBoy Auto measures denoise and sharpening on each photo (its ISO and noise), and
   // a preset overrides that only when it holds this group.
-  { key: 'denoise', label: 'Denoise & sharpening', fields: ['denoise', 'colorDenoise', 'sharpening'] },
+  { key: 'denoise', label: 'Denoise & sharpening', fields: ['denoise', 'colorDenoise', 'aiDenoise', 'sharpening'] },
   {
     key: 'retouch',
     label: 'Retouch',

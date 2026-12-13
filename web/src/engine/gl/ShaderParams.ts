@@ -243,7 +243,19 @@ export class ShaderParams {
     readonly depthEdge = 0.3,
     /** Censor layers for the censor pre-pass (CensorPass), or null: nothing censored. */
     readonly censor: CensorUniforms | null = null,
+    /** 0..1 AI denoise strength (RawNIND Linear Rec.2020 stacked after wavelet denoise); 0 = off. */
+    readonly aiDenoise = 0,
   ) {}
+
+  /** Copy with wavelet and shader denoise zeroed (used after AI denoise has already run on top of wavelet). */
+  withoutDenoise(): ShaderParams {
+    return Object.assign(Object.create(ShaderParams.prototype), this, {
+      denoise: 0,
+      denoiseWide: 0,
+      colorDenoise: 0,
+      colorDenoiseWide: 0,
+    });
+  }
 
   /** Extra source pixels needed around an output region for the spatial effects, so tiles join seamlessly. */
   get spatialMargin(): number {
@@ -251,7 +263,7 @@ export class ShaderParams {
     const retouch = this.skinRetouch > 0 && skin?.hasSkin ? Math.trunc(skin.sigmaPx * 2.4) + 4 : 0;
     const wide = this.denoiseWide > 0 || this.colorDenoiseWide > 0 ? WIDE_DENOISE_MARGIN : 0;
     // The wavelet denoise pre-pass runs before the shader, so its reach adds to the shader's.
-    const prePass = this.denoise > 0 || this.colorDenoise > 0 ? WAVELET_DENOISE_MARGIN : 0;
+    const prePass = this.denoise > 0 || this.colorDenoise > 0 || this.aiDenoise > 0 ? WAVELET_DENOISE_MARGIN : 0;
     return Math.max(ZoomMath.HALO, retouch, wide) + prePass;
   }
 
@@ -372,6 +384,7 @@ export class ShaderParams {
       depthFalloff,
       depthEdge,
       packCensor(p.censor ?? [], lens.width, lens.height, censorFor, censorSource, whiteBalance, exposure, contrast),
+      Math.min(1, Math.max(0, (p.aiDenoise ?? 0) / 100)),
     );
   }
 

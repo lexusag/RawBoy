@@ -16,6 +16,8 @@ public final class ShaderParams: @unchecked Sendable {
     /** Colour (chroma) denoise and its coarse stage, as denoise and denoiseWide. */
     public let colorDenoise: Float
     public let colorDenoiseWide: Float
+    /** 0..1 AI denoise strength (RawNIND Linear Rec.2020 stacked after wavelet denoise); 0 = off. */
+    public let aiDenoise: Float
     public let grain: Float
     /** 0..1 clumping and 0..1 per-channel colour of the grain (`uGrainRoughness`, `uGrainColor`). */
     public let grainRoughness: Float
@@ -88,7 +90,7 @@ public final class ShaderParams: @unchecked Sendable {
 
     public init(whiteBalance: [Float], exposure: Float, contrast: Float, saturation: Float, shadows: Float,
                 highlights: Float, blacks: Float, whites: Float, denoise: Float, denoiseWide: Float,
-                colorDenoise: Float, colorDenoiseWide: Float, grain: Float, grainRoughness: Float = 0, grainColor: Float = 0.15,
+                colorDenoise: Float, colorDenoiseWide: Float, aiDenoise: Float = 0, grain: Float, grainRoughness: Float = 0, grainColor: Float = 0.15,
                 lut: LutData?, lutAmount: Float, lens: LensTransform, sharpening: Float, localContrast: Float = 0,
                 highpassContrast: Float,
                 base: PreviewImage?, bloom: Float, bloomHalo: PreviewImage?, bloomTail: PreviewImage?,
@@ -115,6 +117,7 @@ public final class ShaderParams: @unchecked Sendable {
         self.denoiseWide = denoiseWide
         self.colorDenoise = colorDenoise
         self.colorDenoiseWide = colorDenoiseWide
+        self.aiDenoise = aiDenoise
         self.grain = grain
         self.grainRoughness = grainRoughness
         self.grainColor = grainColor
@@ -170,7 +173,7 @@ public final class ShaderParams: @unchecked Sendable {
         if skinRetouch > 0, let skinMask, skinMask.hasSkin { retouch = Int(skinMask.sigmaPx * 2.4) + 4 }
         let wide = denoiseWide > 0 || colorDenoiseWide > 0 ? Self.wideDenoiseMargin : 0
         // The wavelet denoise pre-pass runs before the shader, so its reach adds to the shader's.
-        let prePass = denoise > 0 || colorDenoise > 0 ? WaveletDenoise.margin : 0
+        let prePass = denoise > 0 || colorDenoise > 0 || aiDenoise > 0 ? WaveletDenoise.margin : 0
         return max(ZoomMath.halo, retouch, wide) + prePass
     }
 
@@ -232,6 +235,7 @@ public final class ShaderParams: @unchecked Sendable {
             denoiseWide: wideDenoise(p.denoise),
             colorDenoise: p.effectiveColorDenoise / 100,
             colorDenoiseWide: wideDenoise(p.effectiveColorDenoise),
+            aiDenoise: min(1, max(0, p.aiDenoise / 100)),
             grain: p.grain / 100 * grainStrength,
             grainRoughness: p.grainRoughness / 100,
             grainColor: p.grainColor / 100,

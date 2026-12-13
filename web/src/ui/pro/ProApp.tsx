@@ -28,7 +28,6 @@ import { PresetsPanel, type PresetActions } from './PresetsPanel';
 import { ExportDialog } from './ExportDialog';
 import { SourceMenu } from '../common/SourceMenu';
 import { driveConfigured, openFromDrive, pickDriveFolder } from '../../drive/Drive';
-import { AI_MODELS } from '../../engine/retouch/AiDenoiser';
 import { useAiDenoisePreview } from './useAiDenoisePreview';
 import type { ProStore } from './ProStore';
 import { UndoIcon } from '../common/UndoIcon';
@@ -1068,19 +1067,15 @@ export function ProApp({ store, backToAuto, onSendToAuto }: { store: ProStore; b
               {[
                 zoomLabel(session.zoomScale),
                 maskView ? 'Mask' : null,
-                aiDenoise.model !== 'normal'
-                  ? aiDenoise.status.kind === 'running'
-                    ? `${AI_MODELS[aiDenoise.model].label} ${aiDenoise.status.done}/${aiDenoise.status.total}`
-                    : AI_MODELS[aiDenoise.model].label
-                  : null,
+                aiDenoise.status.kind === 'running' ? `AI denoise ${aiDenoise.status.done}/${aiDenoise.status.total}` : null,
               ].filter(Boolean).join(' · ')}
             </PreviewLabel>
           )}
-          {!session.zoomCenter && !showOriginal && aiDenoise.model !== 'normal' && aiDenoise.status.kind === 'running' && (
+          {!session.zoomCenter && !showOriginal && aiDenoise.status.kind === 'running' && (
             <PreviewLabel>
               {aiDenoise.status.provider === 'loading'
-                ? `Loading ${AI_MODELS[aiDenoise.model].label}…`
-                : `${AI_MODELS[aiDenoise.model].label} ${aiDenoise.status.done}/${aiDenoise.status.total}`}
+                ? 'Loading AI denoise…'
+                : `AI denoise ${aiDenoise.status.done}/${aiDenoise.status.total}`}
             </PreviewLabel>
           )}
           {showOriginal && session.preview && <PreviewLabel>Original</PreviewLabel>}
@@ -1302,7 +1297,7 @@ export function ProApp({ store, backToAuto, onSendToAuto }: { store: ProStore; b
                   }}
                   autoDenoise={state.autoDenoise}
                   onToggleAutoDenoise={() => void store.toggleAutoDenoise()}
-                  aiDenoise={aiDenoise}
+                  aiDenoiseStatus={aiDenoise.status}
                   onSaveLensPreset={store.saveLensPreset}
                   chosenTab={state.controlsTab}
                   onTab={store.setControlsTab}

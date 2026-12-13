@@ -77,6 +77,16 @@ public final class PhotoSession: ObservableObject {
     public var onDepthEstimated: ((Float) -> Void)?
     private var depthTask: Task<Void, Never>?
     @Published public private(set) var retouchWorking = false
+    /** AI denoise (RawNIND Linear Rec.2020 stacked after wavelet denoise) on Desktop. */
+    @Published public private(set) var aiDenoiseWorking = false
+    @Published public private(set) var aiPreview: PreviewImage?
+    @Published public private(set) var aiDetail: DetailTile?
+    public var displayPreview: PreviewImage? { aiPreview ?? preview }
+    public var displayDetail: DetailTile? { aiDetail ?? detail }
+    public var aiDenoiseActive: Bool { detail != nil ? aiDetail != nil : aiPreview != nil }
+    private var aiDenoiseTask: Task<Void, Never>?
+    private var aiPreviewCache: (key: String, base: [UInt16], ai: [UInt16])?
+    private var aiDetailCache: (key: String, base: [UInt16], ai: [UInt16])?
     /** Centre of the zoomed view in full-resolution pixels; nil = fit to view. */
     @Published public private(set) var zoomCenter: (Float, Float)?
     /** View pixels per full-resolution pixel while zoomed: 1 = 100% (double tap), others from a pinch. */
@@ -233,12 +243,20 @@ public final class PhotoSession: ObservableObject {
         brushes.removeAll()
         guide = nil
         guideSource = nil
+        aiDenoiseTask?.cancel()
+        aiDenoiseTask = nil
+        aiDenoiseWorking = false
+        aiPreview = nil
+        aiDetail = nil
+        aiPreviewCache = nil
+        aiDetailCache = nil
         params = initialParams(defaults)
         ensureSkinMask()
         if !params.healSpots.isEmpty { scheduleBlemishes(wait: 0) } // restored from a sidecar
         ensureDepthMap() // Portrait blur restored from a sidecar
         ensureBokehSource()
         ensureFlareSource()
+        scheduleAiDenoise(debounceMs: 0)
         // Camera and exposure (ISO, shutter, aperture, focal length); the decoder's summary if none of it is known.
         let line = loaded.image.shotInfo.line()
         return Opened(description: line.isEmpty ? loaded.image.description : line, defaults: defaults, params: params)
@@ -257,6 +275,9 @@ public final class PhotoSession: ObservableObject {
         ensureFlareSource()
         ensureDepthMap()
         ensureBokehSource()
+        if newParams.aiDenoise != before.aiDenoise || newParams.denoise != before.denoise || newParams.effectiveColorDenoise != before.effectiveColorDenoise {
+            scheduleAiDenoise()
+        }
         // A 90 degree turn or a new crop changes the output shape, and a flip moves the content, so the zoom position
         // no longer applies.
         let flipChanged = newParams.flipHorizontal != before.flipHorizontal || newParams.flipVertical != before.flipVertical
@@ -321,13 +342,117 @@ public final class PhotoSession: ObservableObject {
     /** Uniforms for [p] with this photo's current textures; [maskView]: the layer whose mask is shown in red. */
     public func shaderParams(_ p: DevelopParams, defaults: DevelopParams, lut: LutData? = nil, useSelectedLut: Bool = true,
                              maskView: String? = nil, film: FilmData? = nil, retouch: RetouchMap? = nil,
-                             checkView: Int = 0) -> ShaderParams {
-        let p = EditSections.effective(p, defaults: defaults)
+                             checkView: Int = 0, forExport: Bool = false) -> ShaderParams {
+        var p = EditSections.effective(p, defaults: defaults)
+        if !forExport && p.aiDenoise > 0 && aiDenoiseActive {
+            p.denoise = 0
+            p.colorDenoise = 0
+        }
         return ShaderParams.from(p, asShot: defaults, lut: lut ?? (useSelectedLut ? lutData : nil), lens: lensFor(p), base: base,
                           bloomSources: bloomSources, skinMask: skin.mask, maskView: maskView,
                           brushFor: { [unowned self] in self.brushRaster($0) }, film: film ?? (useSelectedLut ? filmData : nil),
                           flareSource: flareSource, bokehSource: bokehSource, retouchMap: retouch ?? retouchMap,
                           depthMap: depthMap, checkView: checkView)
+    }
+
+    /** Runs RawNIND AI denoise (stacked after WaveletDenoise) on the active 100% zoom tile or fit preview, with caching. */
+    private func scheduleAiDenoise(debounceMs: UInt64 = 180) {
+        guard AiDenoiser.isAvailable, params.aiDenoise > 0 else {
+            aiDenoiseTask?.cancel()
+            aiDenoiseTask = nil
+            aiDenoiseWorking = false
+            aiPreview = nil
+            aiDetail = nil
+            return
+        }
+        let luma = Int(params.denoise.rounded())
+        let color = Int(params.effectiveColorDenoise.rounded())
+        let strength = params.aiDenoise
+
+        if let tile = detail {
+            let ptr = tile.pixels.withUnsafeBufferPointer { UInt(bitPattern: $0.baseAddress) }
+            let key = "d|\(ptr)|\(tile.rect.width)x\(tile.rect.height)|\(luma)|\(color)"
+            if let hit = aiDetailCache, hit.key == key {
+                aiDenoiseTask?.cancel()
+                aiDenoiseTask = nil
+                aiDenoiseWorking = false
+                aiDetail = DetailTile(rect: tile.rect, pixels: AiDenoiser.blendHalfRgb(hit.base, hit.ai, strength: strength))
+                return
+            }
+            aiDetail = nil
+            aiDenoiseTask?.cancel()
+            aiDenoiseWorking = true
+            let img = image
+            aiDenoiseTask = Task {
+                if debounceMs > 0 { try? await Task.sleep(nanoseconds: debounceMs * 1_000_000) }
+                guard !Task.isCancelled, image === img, let cur = detail,
+                      cur.pixels.withUnsafeBufferPointer({ UInt(bitPattern: $0.baseAddress) }) == ptr else { return }
+                let result = await Task.detached(priority: .userInitiated) {
+                    Result {
+                        try AiDenoiser.denoiseAfterWavelet(
+                            cur.pixels, width: cur.rect.width, height: cur.rect.height, pixelScale: 1,
+                            denoise: Float(luma) / 100, colorDenoise: Float(color) / 100)
+                    }
+                }.value
+                guard !Task.isCancelled, image === img, let latest = detail,
+                      latest.pixels.withUnsafeBufferPointer({ UInt(bitPattern: $0.baseAddress) }) == ptr else { return }
+                aiDenoiseWorking = false
+                switch result {
+                case .success(let pair):
+                    aiDetailCache = (key, pair.base, pair.ai)
+                    if params.aiDenoise > 0 {
+                        aiDetail = DetailTile(rect: latest.rect, pixels: AiDenoiser.blendHalfRgb(pair.base, pair.ai, strength: params.aiDenoise))
+                    }
+                case .failure(let error):
+                    if !(error is CancellationError) { onMessage("AI denoise failed: \(error.localizedDescription)") }
+                }
+            }
+            return
+        }
+
+        guard let prev = preview else { return }
+        let ptr = prev.pixels.withUnsafeBufferPointer { UInt(bitPattern: $0.baseAddress) }
+        let key = "p|\(ptr)|\(prev.width)x\(prev.height)|\(luma)|\(color)"
+        if let hit = aiPreviewCache, hit.key == key {
+            aiDenoiseTask?.cancel()
+            aiDenoiseTask = nil
+            aiDenoiseWorking = false
+            aiPreview = PreviewImage(width: prev.width, height: prev.height,
+                                     pixels: AiDenoiser.blendHalfRgb(hit.base, hit.ai, strength: strength),
+                                     fullWidth: prev.fullWidth, fullHeight: prev.fullHeight)
+            return
+        }
+        aiPreview = nil
+        aiDenoiseTask?.cancel()
+        aiDenoiseWorking = true
+        let img = image
+        let pixelScale = Float(prev.width) / Float(max(1, prev.fullWidth))
+        aiDenoiseTask = Task {
+            if debounceMs > 0 { try? await Task.sleep(nanoseconds: debounceMs * 1_000_000) }
+            guard !Task.isCancelled, image === img, detail == nil, let cur = preview,
+                  cur.pixels.withUnsafeBufferPointer({ UInt(bitPattern: $0.baseAddress) }) == ptr else { return }
+            let result = await Task.detached(priority: .userInitiated) {
+                Result {
+                    try AiDenoiser.denoiseAfterWavelet(
+                        cur.pixels, width: cur.width, height: cur.height, pixelScale: pixelScale,
+                        denoise: Float(luma) / 100, colorDenoise: Float(color) / 100)
+                }
+            }.value
+            guard !Task.isCancelled, image === img, let latest = preview,
+                  latest.pixels.withUnsafeBufferPointer({ UInt(bitPattern: $0.baseAddress) }) == ptr else { return }
+            aiDenoiseWorking = false
+            switch result {
+            case .success(let pair):
+                aiPreviewCache = (key, pair.base, pair.ai)
+                if params.aiDenoise > 0 {
+                    aiPreview = PreviewImage(width: latest.width, height: latest.height,
+                                             pixels: AiDenoiser.blendHalfRgb(pair.base, pair.ai, strength: params.aiDenoise),
+                                             fullWidth: latest.fullWidth, fullHeight: latest.fullHeight)
+                }
+            case .failure(let error):
+                if !(error is CancellationError) { onMessage("AI denoise failed: \(error.localizedDescription)") }
+            }
+        }
     }
 
     /** The photo's portrait depth map (RawBoy Camera DNG), or nil: the Portrait blur controls need one. */
@@ -484,6 +609,8 @@ public final class PhotoSession: ObservableObject {
         zoomCenter = nil
         zoomScale = 1
         detail = nil
+        aiDetail = nil
+        scheduleAiDenoise(debounceMs: 0)
     }
 
     private func setZoomCenter(_ cx: Float, _ cy: Float, scale: Float? = nil) {
@@ -516,6 +643,7 @@ public final class PhotoSession: ObservableObject {
             tileTask = nil
             guard !Task.isCancelled, image === img, zoomCenter != nil, let tile else { return }
             detail = tile
+            scheduleAiDenoise(debounceMs: 0)
             // The user may have panned past this tile while it loaded.
             if let c = zoomCenter { ensureDetail(img, c) }
         }
@@ -781,7 +909,7 @@ public final class PhotoSession: ObservableObject {
         var retouch = 0
         if params.skinRetouch > 0, let mask = skin.mask, mask.hasSkin { retouch = Int(mask.sigmaPx * 2.4) + 4 }
         let wide = ShaderParams.wideDenoise(max(params.denoise, params.effectiveColorDenoise)) > 0 ? ShaderParams.wideDenoiseMargin : 0
-        let prePass = max(params.denoise, params.effectiveColorDenoise) > 0 ? WaveletDenoise.margin : 0
+        let prePass = max(params.denoise, params.effectiveColorDenoise, params.aiDenoise) > 0 ? WaveletDenoise.margin : 0
         return max(ZoomMath.halo, retouch, wide) + prePass
     }
 
@@ -889,7 +1017,7 @@ public final class PhotoSession: ObservableObject {
         var film: FilmData?
         if let id = p.film, let filmLoader { film = try await filmLoader(id) }
         let retouch = await retouchMapFor(p)
-        let params = shaderParams(p, defaults: defaults, lut: lut, useSelectedLut: false, film: film, retouch: retouch)
+        let params = shaderParams(p, defaults: defaults, lut: lut, useSelectedLut: false, film: film, retouch: retouch, forExport: true)
         return try await Task.detached(priority: .userInitiated) {
             try Exporter().export(img, sourceName: sourceName, params: params, settings: settings, naming: naming,
                                   directory: directory, onProgress: onProgress)
@@ -898,6 +1026,7 @@ public final class PhotoSession: ObservableObject {
 
     public func close() {
         depthTask?.cancel()
+        aiDenoiseTask?.cancel()
         image?.close()
         image = nil
         cachedNoise = nil

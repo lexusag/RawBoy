@@ -2755,3 +2755,17 @@ licensed material. For the avoidance of doubt, this paragraph does not form
 part of the public licenses.
 
 Creative Commons may be contacted at creativecommons.org.
+
+=======================================================================
+RawNIND Linear Rec.2020 Denoiser Weights
+=======================================================================
+Pretrained weights for the Linear Rec.2020 raw image denoiser (UtNet2),
+from "Learning Joint Denoising, Demosaicing, and Compression from the
+Raw Natural Image Noise Dataset" (arXiv:2501.08924, 2025) by Benoit
+Brummer and Christophe De Vleeschouwer.
+
+Source: https://github.com/trougnouf/rawnind_jddc
+License: Creative Commons Attribution 4.0 International (CC BY 4.0)
+         (dual-licensed GPL-3.0 + CC BY 4.0; used under CC BY 4.0).
+Full CC BY 4.0 text: https://creativecommons.org/licenses/by/4.0/legalcode
+

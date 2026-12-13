@@ -3,6 +3,8 @@ import type { ShaderParams } from '../gl/ShaderParams';
 import { sharedDeveloper } from '../gl/ThumbnailRenderer';
 import { SCAN_MARGIN, SCAN_SCALE, filmScanApplies, scanSize } from '../gl/ScanScale';
 import { rect, type PixelRect } from '../gl/Zoom';
+import { waveletDenoiseHalfRgb } from '../gl/WaveletDenoise';
+import { blendHalfRgb, runAiDenoise } from '../retouch/AiDenoiser';
 import type { RawImage } from '../raw/RawImage';
 import { rawWorker } from '../raw/RawWorker';
 import { BandDownscaler } from './BandDownscaler';
@@ -203,7 +205,15 @@ async function renderBands(image: RawImage, params: ShaderParams, minGrainPx: nu
     const { src, pixels } = await next!;
     next = i + 1 < tiles.length ? fetch(i + 1) : null;
     const out = tiles[i].out;
-    const developed = developer.render(params, pixels, src, out, scale);
+    let tilePixels = pixels;
+    let renderParams = params;
+    if (params.aiDenoise > 0) {
+      const base = waveletDenoiseHalfRgb(pixels, src.width, src.height, 1, params.denoise, params.colorDenoise);
+      const { pixels: aiPixels } = await runAiDenoise(base, src.width, src.height).promise;
+      tilePixels = blendHalfRgb(base, aiPixels, params.aiDenoise * 100);
+      renderParams = params.withoutDenoise();
+    }
+    const developed = developer.render(renderParams, tilePixels, src, out, scale);
     pack(developed, out.width, out.height, band, w, out.x);
     done++;
     onProgress(done / tiles.length);

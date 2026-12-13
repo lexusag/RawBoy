@@ -952,7 +952,7 @@ export class PhotoSession {
     const mask = s.kind === 'ready' ? s.mask : null;
     const retouch = params.skinRetouch > 0 && mask?.hasSkin ? Math.trunc(mask.sigmaPx * 2.4) + 4 : 0;
     const wide = wideDenoise(Math.max(params.denoise, effectiveColorDenoise(params))) > 0 ? WIDE_DENOISE_MARGIN : 0;
-    const prePass = Math.max(params.denoise, effectiveColorDenoise(params)) > 0 ? WAVELET_DENOISE_MARGIN : 0;
+    const prePass = Math.max(params.denoise, effectiveColorDenoise(params), params.aiDenoise ?? 0) > 0 ? WAVELET_DENOISE_MARGIN : 0;
     return Math.max(ZoomMath.HALO, retouch, wide) + prePass;
   }
 

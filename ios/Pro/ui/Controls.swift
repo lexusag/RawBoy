@@ -36,6 +36,8 @@ struct ControlsPanel: View {
     /** Exposure- and shadows-aware auto denoise is active. */
     var autoDenoise = false
     var onToggleAutoDenoise: () -> Void = {}
+    /** AI denoise is currently running on the preview or 100% zoom tile. */
+    var aiDenoiseWorking = false
     /** Lens tab: lens corrections from the Lensfun database (nil = not offered). */
     var lensfun: LensfunStore? = nil
     /** The photo's depth map from RawBoy Camera (Portrait blur); the sliders are offered only when there is one. */
@@ -267,6 +269,17 @@ struct ControlsPanel: View {
         }
         ParamSlider(label: "Colour denoise", value: params.effectiveColorDenoise, range: 0...100,
                     defaultValue: defaults.effectiveColorDenoise, format: formatPlain) { v in set { $0.colorDenoise = v } }
+        if AiDenoiser.isAvailable {
+            ParamSlider(label: "AI denoise", value: params.aiDenoise, range: 0...100, defaultValue: defaults.aiDenoise,
+                        format: formatPlain) { v in
+                let needsAuto = v > 0 && params.denoise == 0 && params.effectiveColorDenoise == 0 && !autoDenoise && !defaults.displaySource
+                set { $0.aiDenoise = v }
+                if needsAuto { onToggleAutoDenoise() }
+            }
+            if aiDenoiseWorking {
+                Note("AI denoise running…")
+            }
+        }
         slider("Sharpening", \.sharpening, 0...100, format: formatPlain)
         slider("Local contrast", \.localContrast, -100...100)
         slider("High-pass contrast", \.highpassContrast, -100...100)

@@ -7,6 +7,7 @@ import type { ShaderParams } from '../../engine/gl/ShaderParams';
 import { canPickOutputFolder, intoSubfolder, localFolder, PHOTO_ACCEPT, pickFiles, pickOutputFolder, savesToPhotos, type OutputFolder } from '../common/files';
 import { SourceMenu } from '../common/SourceMenu';
 import { useExportDestination, type ExportDestination } from '../common/ExportDestination';
+import { useAiDenoisePreview } from '../pro/useAiDenoisePreview';
 import { canUseSubfolder, useExportSubfolder } from '../common/ExportSubfolder';
 import { cleanSubfolder } from '../../engine/export/Subfolder';
 import { driveConfigured, openFromDrive, pickDriveFolder } from '../../drive/Drive';
@@ -889,12 +890,17 @@ function DetailView({ store, id, onEditInRawBoy }: { store: AutoStore; id: strin
   const sidesKey = `${+sidesNow.left}${+sidesNow.top}${+sidesNow.right}${+sidesNow.bottom}`;
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const shown = useMemo(() => (cropMode && shownUncropped ? withCrop(shownUncropped, extendedView(sidesNow)) : shownUncropped), [cropMode, shownUncropped, sidesKey]);
+  const aiDenoise = useAiDenoisePreview(session, loaded && !showAuto ? shown : null);
+  const effectiveShown = useMemo(
+    () => (aiDenoise.bypassShaderDenoise && shown ? { ...shown, denoise: 0, colorDenoise: 0 } : shown),
+    [aiDenoise.bypassShaderDenoise, shown],
+  );
   const shaderParams = useMemo(
-    () => (loaded && shown && analysis && session.preview
-      ? store.session.shaderParams(shown, analysis.defaults, shown.lut != null ? session.lutData : null, null, shown.film != null ? session.filmData : null)
+    () => (loaded && effectiveShown && analysis && session.preview
+      ? store.session.shaderParams(effectiveShown, analysis.defaults, effectiveShown.lut != null ? session.lutData : null, null, effectiveShown.film != null ? session.filmData : null)
       : null),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [loaded, shown, analysis, session.lutData, session.filmData, session.lensInfo, session.base, session.bloomSources, session.bokehSource, session.flareSource, skinMask, session.retouchMap, session.preview],
+    [loaded, effectiveShown, analysis, session.lutData, session.filmData, session.lensInfo, session.base, session.bloomSources, session.bokehSource, session.flareSource, skinMask, session.retouchMap, session.preview],
   );
   // Until the raw is decoded, the photo's cached preview shows its develop (no 100% view yet).
   const cached = !loaded && state.cachedPreview?.id === id ? state.cachedPreview.image : null;
@@ -931,8 +937,8 @@ function DetailView({ store, id, onEditInRawBoy }: { store: AutoStore; id: strin
   };
   const quick = cached && cachedParams?.image === cached ? cachedParams : null;
   const previewSession = useMemo(
-    () => (loaded || !quick ? session : { ...session, preview: quick.image, zoomCenter: null, detail: null }),
-    [loaded, quick, session],
+    () => (loaded || !quick ? aiDenoise.displaySession : { ...session, preview: quick.image, zoomCenter: null, detail: null }),
+    [loaded, quick, session, aiDenoise.displaySession],
   );
   // The thumbnail shown until the raw is decoded, by its size: the frame goes around it (Preview's placeholderSize).
   const [thumbSize, setThumbSize] = useState<{ src: string; size: [number, number] } | null>(null);
@@ -1309,6 +1315,14 @@ function DetailView({ store, id, onEditInRawBoy }: { store: AutoStore; id: strin
                 {adjustSlider('Saturation', 'saturation', 100)}
                 {adjustSlider('Grain', 'grain', 50)}
                 {adjustSlider('Denoise', 'denoise', 100)}
+                <ParamSlider label="AI denoise" value={photo.adjust.aiDenoise} min={0} max={100} defaultValue={0} format={formatPlain} onChange={(v) => store.setAdjust(id, { aiDenoise: v })} />
+                {photo.adjust.aiDenoise > 0 && aiDenoise.status.kind === 'running' && (
+                  <div className="note">
+                    {aiDenoise.status.provider === 'loading'
+                      ? 'Loading AI denoise model…'
+                      : `AI denoise (${aiDenoise.status.provider}): ${aiDenoise.status.done}/${aiDenoise.status.total} tiles…`}
+                  </div>
+                )}
                 <ParamSlider label="Retouch" value={photo.adjust.retouch} min={0} max={100} defaultValue={0} format={formatPlain} onChange={(v) => store.setAdjust(id, { retouch: v })} />
                 {photo.adjust.retouch > 0 && session.retouchWorking && <div className="note">Retouching…</div>}
               </>

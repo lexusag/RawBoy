@@ -61,6 +61,7 @@ public enum AutoSidecar {
             "denoise": number(s.adjust.denoise), "rotation": s.adjust.rotation, "straighten": number(s.adjust.straighten),
             "lumaContrast": number(s.adjust.lumaContrast), "retouch": number(s.adjust.retouch),
         ]
+        if s.adjust.aiDenoise > 0 { adjust["aiDenoise"] = number(s.adjust.aiDenoise) }
         if let c = s.adjust.crop {
             adjust["crop"] = ["left": number(c.left), "top": number(c.top), "right": number(c.right), "bottom": number(c.bottom)]
         } else {
@@ -130,6 +131,7 @@ public enum AutoSidecar {
         adjust.saturation = num(a["saturation"], -100, 100, 0)
         adjust.grain = num(a["grain"], -100, 100, 0)
         adjust.denoise = num(a["denoise"], -100, 100, 0)
+        adjust.aiDenoise = num(a["aiDenoise"], 0, 100, 0)
         adjust.straighten = num(a["straighten"], -45, 45, 0)
         adjust.rotation = Int(num(a["rotation"], 0, 3, 0).rounded())
         adjust.retouch = num(a["retouch"], 0, 100, 0)

@@ -349,9 +349,9 @@ struct EditorScreen: View {
                     },
                     onPan: { d in if session.zoomCenter != nil { vm.pan(Float(d.width * scale), Float(d.height * scale)) } })
                 #endif
-                DevelopPreview(image: showOriginal ? (session.unhealedPreview ?? session.preview) : session.preview,
+                DevelopPreview(image: showOriginal ? (session.unhealedPreview ?? session.preview) : session.displayPreview,
                                params: shader, zoomCenter: session.zoomCenter,
-                               detail: showOriginal ? nil : session.detail, frameWidth: framePx, frameColor: vm.frameColor, margin: marginPx,
+                               detail: showOriginal ? nil : session.displayDetail, frameWidth: framePx, frameColor: vm.frameColor, margin: marginPx,
                                clipWarning: vm.clipWarning && !showOriginal && maskView == nil && checkView == 0,
                                zoomScale: session.zoomScale)
                     .gesture(previewGestures)
@@ -803,6 +803,7 @@ struct EditorScreen: View {
                     },
                     autoDenoise: state.autoDenoise,
                     onToggleAutoDenoise: vm.toggleAutoDenoise,
+                    aiDenoiseWorking: session.aiDenoiseWorking,
                     lensfun: vm.lensfun, depthMap: session.depthMap, depthState: session.depthState,
                     portraitCheckView: portraitCheckView,
                     onPortraitCheckView: { code in

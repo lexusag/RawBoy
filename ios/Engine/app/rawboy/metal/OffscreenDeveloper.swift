@@ -49,7 +49,21 @@ final class OffscreenDeveloper {
     func render(_ params: ShaderParams, input: UnsafePointer<UInt16>, inRect: PixelRect, out: PixelRect,
                 output: UnsafeMutablePointer<UInt16>, scale: Float = 1) throws {
         textures.bind(params)
-        let image = DevelopTextures.halfRgbTexture(inRect.width, inRect.height, input, reuse: inputTexture)
+        let image: MTLTexture
+        let aiDone = params.aiDenoise > 0 && AiDenoiser.isAvailable
+        if aiDone {
+            let count = inRect.width * inRect.height * 3
+            let raw = Array(UnsafeBufferPointer(start: input, count: count))
+            let (base, ai) = try AiDenoiser.denoiseAfterWavelet(
+                raw, width: inRect.width, height: inRect.height, pixelScale: 1,
+                denoise: params.denoise, colorDenoise: params.colorDenoise)
+            let blended = AiDenoiser.blendHalfRgb(base, ai, strength: params.aiDenoise * 100)
+            image = blended.withUnsafeBufferPointer {
+                DevelopTextures.halfRgbTexture(inRect.width, inRect.height, $0.baseAddress!, reuse: inputTexture)
+            }
+        } else {
+            image = DevelopTextures.halfRgbTexture(inRect.width, inRect.height, input, reuse: inputTexture)
+        }
         inputTexture = image
         var geometry = SampleGeometry(textureWidth: inRect.width, textureHeight: inRect.height, input: inRect,
                                       output: out, imageWidth: imageWidth, imageHeight: imageHeight)
@@ -60,7 +74,7 @@ final class OffscreenDeveloper {
             scan = (w, h)
             geometry.renderScale = scale
         }
-        try draw(params, geometry, image, 1, out.width, out.height, output, scan: scan)
+        try draw(params, geometry, image, 1, out.width, out.height, output, scan: scan, aiDone: aiDone)
     }
 
     /**
@@ -88,7 +102,7 @@ final class OffscreenDeveloper {
      */
     private func draw(_ params: ShaderParams, _ geometry: SampleGeometry, _ image: MTLTexture, _ pixelScale: Float,
                       _ width: Int, _ height: Int, _ output: UnsafeMutablePointer<UInt16>,
-                      scan: (w: Int, h: Int)? = nil) throws {
+                      scan: (w: Int, h: Int)? = nil, aiDone: Bool = false) throws {
         var geometry = geometry
         let target: MTLTexture
         if let t = outputTexture, t.width == width, t.height == height {
@@ -108,14 +122,14 @@ final class OffscreenDeveloper {
             throw MetalError(message: "cannot encode the develop pass")
         }
         uploads += 1  // every render uploads new pixels
-        let denoised = WaveletDenoise.active(params.denoise, params.colorDenoise)
+        let denoised = !aiDone && WaveletDenoise.active(params.denoise, params.colorDenoise)
         var input = denoised
             ? denoiser.encode(commands, src: image, srcKey: uploads, pixelScale: pixelScale, denoise: params.denoise,
                               colorDenoise: params.colorDenoise)
             : image
         if let scan {
             input = scanner.encode(commands, src: input, srcW: geometry.textureWidth, srcH: geometry.textureHeight, w: scan.w, h: scan.h,
-                                   denoise: params.denoise)
+                                   denoise: aiDone ? 0 : params.denoise)
             geometry.textureWidth = scan.w
             geometry.textureHeight = scan.h
         }
@@ -123,7 +137,15 @@ final class OffscreenDeveloper {
             throw MetalError(message: "cannot encode the develop pass")
         }
         DevelopProgram.draw(encoder, pipeline: ctx.exportPipeline, params: params, geometry: geometry, image: input,
-                            inputs: textures, flipY: true) { $0.float("uDenoisePre", denoised ? 1 : 0) }
+                            inputs: textures, flipY: true) { u in
+            u.float("uDenoisePre", denoised ? 1 : 0)
+            if aiDone {
+                u.float("uDenoise", 0)
+                u.float("uDenoiseWide", 0)
+                u.float("uColorDenoise", 0)
+                u.float("uColorDenoiseWide", 0)
+            }
+        }
         encoder.endEncoding()
         commands.commit()
         commands.waitUntilCompleted()

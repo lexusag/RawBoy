@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { floatToHalf, halfToFloat } from '../util/half';
-import { blendHalfRgb, computeAutoGain, feather1D, linearToSrgb, reflectIndex, srgbToLinear, tileStarts } from './AiDenoiser';
+import { blendHalfRgb, feather1D, reflectIndex, tileStarts } from './AiDenoiser';
 
 describe('AiDenoiser helpers', () => {
   it('tileStarts covers the full span with at least overlap px between tiles', () => {
@@ -30,21 +30,6 @@ describe('AiDenoiser helpers', () => {
     expect(reflectIndex(-1, 4)).toBe(1);
     expect(reflectIndex(4, 4)).toBe(2);
     expect(reflectIndex(5, 4)).toBe(1);
-  });
-
-  it('linearToSrgb and srgbToLinear round-trip across [0, 1]', () => {
-    for (const v of [0, 0.001, 0.0031308, 0.05, 0.18, 0.5, 0.9, 1]) {
-      expect(srgbToLinear(linearToSrgb(v))).toBeCloseTo(v, 5);
-    }
-  });
-
-  it('computeAutoGain lifts dark linear scenes and clamps to [1, 16]', () => {
-    const dark = new Float32Array(300).fill(0.018);
-    expect(computeAutoGain(dark)).toBeCloseTo(10, 2);
-    const veryDark = new Float32Array(300).fill(0.001);
-    expect(computeAutoGain(veryDark)).toBe(16);
-    const bright = new Float32Array(300).fill(0.5);
-    expect(computeAutoGain(bright)).toBe(1);
   });
 
   it('blendHalfRgb interpolates linearly in half-float space', () => {

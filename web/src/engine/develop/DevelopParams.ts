@@ -150,6 +150,8 @@ export interface DevelopParams {
   monoFx: boolean;
   denoise: number;
   colorDenoise: number | null;
+  /** 0..100 AI denoise (RawNIND Linear Rec.2020) stacked after wavelet denoise; 0 = off. */
+  aiDenoise: number;
   grain: number;
   grainSize: number;
   grainRoughness: number;
@@ -258,6 +260,7 @@ export const DEFAULT_PARAMS: Readonly<DevelopParams> = Object.freeze({
   monoFx: false,
   denoise: 0,
   colorDenoise: null,
+  aiDenoise: 0,
   grain: 0,
   grainSize: 25,
   grainRoughness: 0,

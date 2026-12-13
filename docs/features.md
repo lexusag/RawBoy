@@ -65,6 +65,7 @@ Kotlin lack only `filmLeaks` web-only prototype fields). So most gaps here are *
 | Auto WB rectangle, Reset WB | 1.9.0 | ✓ | ✓ 1.17.2 | ✓ 1.17.2 | ✓ | |
 | Saturation, RGB primaries | ≤1.1.1 | ✓ | ✓ 1.17.0 | ✓ | ✓ | |
 | Luma / Colour denoise (wavelet), Sharpening | ≤1.1.1 | ✓ | ✓ 1.17.0 | ✓ | ✓ | |
+| AI denoise (RawNIND Linear Rec.2020, stacked after wavelet) | unreleased | ✓ | ✓ unreleased | — | — | Desktop (Core ML) and Web (ONNX WebGPU/WASM): preview, 100% zoom tile and full-res export; auto-enables Auto denoise if Luma/Colour are 0 |
 | Local contrast, High-pass contrast | ≤1.1.1 | ✓ | ✓ 1.17.0 | ✓ | ✓ | |
 | Skin retouch (legacy); Blemish removal on Android/iOS (= web's Auto spots) | ≤1.1.1 | — (sidecar compat) | — (sidecar compat) | — (sidecar compat) | — (sidecar compat) | Legacy sliders hidden in Pro UI unless `> 0` on existing edits/Auto looks (replaced by modular Portrait retouch & Heal/Clone brush) |
 | **Portrait retouch** (modular live: Blemishes, Skin even, Redness, Under-eyes, Lines, Shine + Skin/Tone/Colour check) | 1.12.0; modular unreleased | ✓ | ✓ 1.17.2 | ✓ unreleased | ✓ unreleased | Real-time cached-basis composition, head-roll-aware anatomical regions, 3-channel colour guided skin refinement (+ optional 512×512 per-face parser `FaceParser` on Web/Desktop/iOS); also per mask layer |
@@ -164,6 +165,7 @@ Kotlin lack only `filmLeaks` web-only prototype fields). So most gaps here are *
 | Apply to all, Copy previous (⇧C) | ≤1.1.1 | ✓ | ✓ 1.17.2; ⇧C 1.17.8 | ✓ | ✓ | |
 | Auto denoise all / selection | 1.4.0 | ✓ | ✓ 1.17.2 | ✓ 1.4.7 | ✓ | |
 | Exposure- & shadows-aware auto denoise (+ Pro Auto denoise toggle) | unreleased | ✓ | ✓ unreleased | ✓ unreleased | ✓ unreleased | Auto adapts denoise to final exposure (Brightness, looks, presets) and positive Shadows; Pro adds a live **Auto** toggle button beside Luma denoise |
+| AI denoise (stacked after Auto/wavelet denoise) | unreleased | ✓ | ✓ unreleased | — | — | Desktop (Core ML) and Web (ONNX WebGPU/WASM): detail preview, 100% zoom and batch export, saved in `rawboy:Auto` sidecars |
 | Remove from batch, Clear batch | 1.2.1 | Remove only | ✓ 1.17.2 | ✓ 1.4.7 | ✓ | Android: Clear batch is a top-bar button that asks first (unreleased); Remove from batch since 1.2.1 |
 | Batch rotate ↺ ↻ | ≤1.1.1 | ✓ | ✓ 1.17.2 | ✓ | ✓ | |
 | Reset all photos | 1.17.5 | ? | ✓ | — | — | |

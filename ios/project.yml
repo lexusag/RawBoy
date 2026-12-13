@@ -310,6 +310,8 @@ targets:
       # Apple's Core ML build of Depth Anything V2 Small (Apache 2.0), Desktop's depth estimate: retouch/DepthEstimator.swift.
       # Xcode compiles it to DepthAnythingV2SmallF16.mlmodelc in the resource bundle.
       - path: models/DepthAnythingV2SmallF16.mlpackage
+      # RawNIND Linear Rec.2020 denoiser (CC-BY-4.0 weights, FP32 compute), Desktop's AI denoise: retouch/AiDenoiser.swift.
+      - path: models/RawNindLinear.mlpackage
     preBuildScripts:
       - name: Generate develop shaders
         script: shaders/gen.sh
