@@ -595,8 +595,8 @@ the phone (tilt changing by 3°), charger plug or unplug, or new QR code.
 - **Tripod** (Settings › Viewfinder, off by default): no dimming or sleep, until you leave the camera. A white
   **Tripod** pill under the eye button shows it is on.
 - **On the charger** (power bank too) nothing winds down while **Stay awake on the charger** (Settings › General, on
-  by default) is on. If the phone gets warm while it sits idle there, an orange notice says *The phone is warm: saving power* and the stages run from
-  that moment.
+  by default) is on. If the phone gets hot (*serious*) while it sits idle there, the stages run from that moment,
+  with no message.
 - **Auto-Lock:** the phone doesn't lock while recording or saving, on the charger with that switch, or with **Keep screen
   on**. Otherwise, and in the gallery after 90 s, the phone's own Auto-Lock applies, even if it is shorter.
 
@@ -623,7 +623,11 @@ How RawBoy Camera on iPhone keeps a photo it has already taken.
 - **Interruptions:** a call, Siri, another app using the camera or a media-services reset stops a recording, shows "Opening camera…" while interrupted and restarts the session when it ends; other runtime errors show the failed state.
 - **Smoother viewfinder, less work:** the screen pass runs only when a camera frame, setting, loupe, zoom or size changed (and at least four times a second), the 512 px base readback reads a copy made in the same GPU pass (no more mixed frames and AE flicker), the gallery keeps only the last 24 session pictures in memory, and the subject tracker's grey copy is made off the camera queue.
 - **Video survives a crash:** the recording is a fragmented MP4 (an index every 2 s) in `Unsaved/recording`; if the app is killed or the battery dies mid-recording, the next start saves what plays ("Recovered a video from last time") and drops what doesn't. Not yet checked on a phone with 10-bit HEVC.
-- **Heat (iOS):** at *serious* (camera system pressure or the phone's thermal state) the screen draws at 24 fps, the photo viewfinder drops grain, halation and bloom and a thermometer shows by the shutter; at *critical* a warning shows and shots wait on disk undeveloped until it cools down (a recording that runs 20 s while critical is finished and saved); at *shutdown* a recording is finished and saved at once and a new one won't start. Photos and recordings keep full quality. Levels come up at once and go down after 10 s.
+- **Heat (iOS):** at *serious* (the phone's thermal state, or camera system pressure from temperature) only a
+  thermometer shows by the shutter; the picture stays as it is. At *critical* the screen draws at 24 fps, the photo
+  viewfinder drops grain, halation and bloom, a red warning shows and shots wait to be developed; at *shutdown* a
+  recording is finished and saved (also one that runs 20 s while critical), and a new one won't start. Photos and
+  recordings keep full quality. Levels come up at once and go down after 10 s. Camera pressure from power alone is not treated as heat below *critical*.
 - Not yet checked on a phone: the background and interruption behaviour, a denied Photos permission, 48 MP ProRAW memory and disk use, the viewfinder cadence in low light and in video.
 - **Second round (2026-12-12):**
   - Shots taken within the same second get distinct names (`IMG_…_2`).
@@ -648,14 +652,12 @@ Each message is a dark card; its level shows as a thin bar on the left, and its 
 
 - **Info** (no bar): "Copied", "Video saved", "Recovered a video". It goes by itself after 2.5 s; a tap hides it
   sooner. A newer info replaces it.
-- **Warning** (orange bar): the phone getting hot, the camera paused by another app or a call, little free space or a low
-  battery for recording, no microphone or location access. It stays while the state lasts (the heat warning goes when
-  the phone cools down) or until tapped away.
+- **Warning** (orange bar): the camera paused by another app or a call, little free space or a low
+  battery for recording, no microphone or location access. It stays while the state lasts or until tapped away.
 - **Critical** (red bar, with a vibration): the phone very hot, a recording stopped, a photo or video not saved, a camera
   error. It stays until its ✕; a photo or video Photos refused has **Retry** on it.
 
-A message about a state with its own indicator repeats that indicator's icon: the thermometer on the shutter's badge
-(orange for a warning, red once critical). Two cards show at most, critical above warning above info; the rest wait
+A message about a state with its own indicator repeats that indicator's icon: the thermometer on the shutter's badge. Two cards show at most, critical above warning above info; the rest wait
 their turn. A newer message about the same state replaces the older. The lock chip stays yellow.
 
 **Manual controls on Android** (2026-12-13, a port of the iPhone's panel; `ui/ManualPanel.kt`). The button with

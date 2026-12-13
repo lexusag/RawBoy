@@ -8,15 +8,18 @@ enum ThermalLevel: Int, Comparable, Sendable {
     case nominal, fair, serious, critical, shutdown
 
     static func < (a: ThermalLevel, b: ThermalLevel) -> Bool { a.rawValue < b.rawValue }
+
+    /** A camera pressure reading: `serious` without a temperature factor (peak power, battery) isn't heat, so `fair`. */
+    func asHeat(fromTemperature: Bool) -> ThermalLevel { self == .serious && !fromTemperature ? .fair : self }
 }
 
 /** What the camera does at the current level. */
 struct ThermalActions: Equatable {
     var level = ThermalLevel.nominal
     /** The screen draws the viewfinder at 24 fps instead of 30 (photo) or 60 (video); capture and recording are untouched. */
-    var previewFps24: Bool { level >= .serious }
+    var previewFps24: Bool { level >= .critical }
     /** The photo viewfinder leaves out grain, halation and bloom (the video's develop is what the file records: it stays). */
-    var lightPreview: Bool { level >= .serious }
+    var lightPreview: Bool { level >= .critical }
     /** The thermometer next to the shutter. */
     var indicator: Bool { level >= .serious }
     /** Shots wait on disk instead of being developed: the GPU gets to cool. */
@@ -40,8 +43,8 @@ enum ThermalEvent: Equatable {
  * - The effective level follows the hotter of the two readings up at once, and comes down only after the readings
  *   have stayed lower for `cooldown` seconds (so a phone hovering around a threshold doesn't flip the picture back and
  *   forth).
- * - `serious`: simpler, slower preview and the indicator. `critical`: shots stop being developed and a warning is
- *   shown. A recording is finished and saved when the level reaches `shutdown`, or has been `critical` for
+ * - `serious`: the indicator only, the picture stays as it is (a warm phone is normal use). `critical`: a simpler,
+ *   slower preview, shots stop being developed and a warning is shown. A recording is finished and saved when the level reaches `shutdown`, or has been `critical` for
  *   `criticalRecordingGrace` seconds while recording (the warning has been on screen by then); once per recording.
  */
 struct ThermalPolicy {

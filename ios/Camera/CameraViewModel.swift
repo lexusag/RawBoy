@@ -322,7 +322,6 @@ final class CameraViewModel: ObservableObject {
     private var wasCharging = false
     private var cameraAsleep = false
     /** The idle rules' "warm, saving power" warning is up: the next activity takes it away. */
-    private var idleHeatWarning = false
     private var fingersDown = false
     private var settingsOpen = false
     private var panelOpen = false
@@ -669,6 +668,7 @@ final class CameraViewModel: ObservableObject {
      * (nothing is developed) and a warning shows; a recording is finished and saved when the camera is about to go.
      */
     private func thermalChanged(_ actions: ThermalActions, _ events: [ThermalEvent]) {
+        let wasCritical = thermalCritical
         thermalHot = actions.indicator
         updateLensSmudge()
         thermalCritical = actions.pauseDevelop
@@ -683,15 +683,12 @@ final class CameraViewModel: ObservableObject {
         }
         for event in events {
             switch event {
-            case .raised(.serious): warn(tr("The phone is getting hot: the viewfinder is simplified"), about: .thermal)
             case .raised(.critical): fail(tr("The phone is very hot: photos are not developed until it cools down"), about: .thermal)
             case .raised(.shutdown): fail(tr("The phone is too hot: the camera is about to stop"), about: .thermal)
             case .cooled(.serious):
-                // Down from critical (or worse): photos are developed again, so the red card goes; still warm enough
-                // for the simpler viewfinder, which the warning says.
+                // Down from critical (or worse): photos are developed again, so the red cards go.
                 clearNotice(.thermal)
                 notices.clear(key: Self.refusalKey(.thermal))
-                warn(tr("The phone is getting hot: the viewfinder is simplified"), about: .thermal)
             case .cooled(.critical):
                 // Down from "about to stop": still too hot to develop.
                 notices.clear(key: Self.refusalKey(.thermal))
@@ -700,7 +697,6 @@ final class CameraViewModel: ObservableObject {
                 // A "Recording stopped" card has a key of its own and stays until dismissed.
                 clearNotice(.thermal)
                 notices.clear(key: Self.refusalKey(.thermal))
-                message = tr("The phone has cooled down")
             case .stopRecording(let shutdown):
                 if recorder != nil {
                     stopRecording(failure: shutdown ? tr("Recording stopped: the phone is too hot, the camera is about to stop")
@@ -709,6 +705,8 @@ final class CameraViewModel: ObservableObject {
             default: break
             }
         }
+        // Said only after a red card: a merely warm phone never said anything.
+        if wasCritical, !actions.pauseDevelop { message = tr("The phone has cooled down") }
     }
 
     /** The interruption is over; the session runs again by itself. */
@@ -1934,16 +1932,8 @@ final class CameraViewModel: ObservableObject {
         #if DEBUG
         debugWake()
         #endif
-        let result = idle.evaluate(now: idleNow, inputs)
-        // Only warm: the viewfinder is still full, so the text doesn't say otherwise. From serious on the thermal
-        // monitor's own notice stands, and this one mustn't replace it (the critical card above all).
-        // Cooled down or off the charger: what the warning said is over.
-        if inputs.thermal < .fair || !inputs.charging || !inputs.noSavingOnCharger { clearIdleHeatWarning() }
-        if result.warnHeat, thermal.policy.level < .serious {
-            warn(tr("The phone is warm: saving power"), about: .thermal)
-            idleHeatWarning = true
-        }
-        setIdleStage(result.stage)
+        let stage = idle.evaluate(now: idleNow, inputs)
+        setIdleStage(stage)
         updateIdleTimer()
     }
 
@@ -1964,15 +1954,7 @@ final class CameraViewModel: ObservableObject {
     func userActivity() {
         idle.activity(now: idleNow)
         // Posted while still at full rate, so no change of stage may follow to take it away.
-        clearIdleHeatWarning()
         setIdleStage(.awake)
-    }
-
-    private func clearIdleHeatWarning() {
-        guard idleHeatWarning else { return }
-        idleHeatWarning = false
-        // From serious on the notice under this key is the thermal monitor's.
-        if thermal.policy.level < .serious { clearNotice(.thermal) }
     }
 
     private func setIdleStage(_ stage: IdleStage) {

@@ -70,7 +70,7 @@ final class ThermalMonitor {
         guard newDevice !== device else { return }
         device = newDevice
         pressureObservation = newDevice?.observe(\.systemPressureState, options: [.initial, .new]) { [weak self] d, _ in
-            let level = Self.level(of: d.systemPressureState.level)
+            let level = Self.level(of: d.systemPressureState)
             Task { @MainActor [weak self] in
                 // Queued before a stop: dropped, so the reading `stop()` reset doesn't come back stale.
                 guard let self, self.running else { return }
@@ -152,6 +152,12 @@ final class ThermalMonitor {
         case .critical: .critical
         @unknown default: .serious
         }
+    }
+
+    nonisolated static func level(of state: AVCaptureDevice.SystemPressureState) -> ThermalLevel {
+        let temperature: AVCaptureDevice.SystemPressureState.Factors = [.systemTemperature, .depthModuleTemperature,
+                                                                        .cameraTemperature]
+        return level(of: state.level).asHeat(fromTemperature: !state.factors.isDisjoint(with: temperature))
     }
 
     nonisolated static func level(of level: AVCaptureDevice.SystemPressureState.Level) -> ThermalLevel {
