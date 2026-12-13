@@ -120,8 +120,8 @@ private fun HelpSheet(title: String, sections: List<HelpSection>, onLicences: ((
 
 private const val KOFI_URL = "https://ko-fi.com/U7U011XOE"
 
-/** Material "help_outline" icon (Apache 2.0), built here because it isn't in material-icons-core. */
-private val HelpIcon: ImageVector by lazy {
+/** Material "help_outline" icon (Apache 2.0), built here because it isn't in material-icons-core; also Camera's "?" button. */
+val HelpIcon: ImageVector by lazy {
     ImageVector.Builder("HelpOutline", 24.dp, 24.dp, 24f, 24f)
         .addPath(
             pathData = addPathNodes(

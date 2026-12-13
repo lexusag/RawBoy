@@ -126,6 +126,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -173,6 +174,7 @@ import app.rawboy.gl.ViewfinderRenderer
 import kotlin.math.min
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import android.content.pm.ApplicationInfo
 import app.rawboy.camera.platform.PlatformRegistry
 import androidx.compose.ui.unit.dp
@@ -207,7 +209,6 @@ import app.rawboy.camera.Edition
 import app.rawboy.camera.PowerLaunchCamera
 import app.rawboy.view.LicensesDialog
 import app.rawboy.view.CompactSlider
-import app.rawboy.view.HelpButton
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Job
@@ -418,7 +419,7 @@ fun CameraScreen(
                 }
                 if (flashAvailable) FlashButton(settings.flash, screenFlashCamera, vm::cycleFlash)
             }
-            if (!easy && !street) HelpButton(appName, CAMERA_HELP, onOpenChange = { showHelp = it })
+            if (!easy && !street) CameraHelpButton(onOpenChange = { showHelp = it })
             IconButton(onClick = { showSettings = true }) {
                 Icon(Icons.Filled.Settings, contentDescription = tr("Settings"))
             }
@@ -2227,11 +2228,16 @@ private fun SettingsContent(settings: CameraSettings, vm: CameraViewModel, recor
     if (settings.powerLaunchCamera is PowerLaunchCamera.Lens) {
         lastPickedPowerCamera = settings.powerLaunchCamera
     }
+    // Before the Frames page's early return, so coming back from Frames lands on the Photo page again.
+    var page by remember { mutableStateOf<SettingsPage?>(null) }
     var showFrames by remember { mutableStateOf(false) }
     if (showFrames) {
         FramesSettingsContent(settings, vm, onBack = { showFrames = false })
         return
     }
+    // Street and Easy modes keep their short single list; the full camera has a root list and a page per topic.
+    val full = !street && !settings.easy
+    val open = page.takeIf { full }
     Column(
         Modifier
             .verticalScroll(rememberScrollState())
@@ -2239,8 +2245,12 @@ private fun SettingsContent(settings: CameraSettings, vm: CameraViewModel, recor
             .padding(horizontal = 24.dp)
             .padding(bottom = 32.dp),
     ) {
-        Text(tr("Settings"), style = MaterialTheme.typography.titleMedium)
-
+        if (open == null) {
+            Text(tr("Settings"), style = MaterialTheme.typography.titleMedium)
+        } else {
+            SettingsPageHeader(tr(open.title)) { page = null }
+        }
+        if (!full) {
         SettingsSection("Language", first = true)
         SettingChoice(
             title = "Interface language",
@@ -2377,24 +2387,13 @@ private fun SettingsContent(settings: CameraSettings, vm: CameraViewModel, recor
                 checked = settings.scanQr,
                 onChange = vm::setScanQr,
             )
-        } else {
-            SettingsSection("Photo")
-            // One row each; double-tap a slider to reset it.
-            if (HeicSupport.available) {
-                SettingSwitch(
-                    title = "Save as HEIC",
-                    subtitle = if (settings.saveHeic) "About half a JPEG's size, 8-bit, no HDR gain map" else "JPEG (jpegli, 16-bit, 4:4:4)",
-                    checked = settings.saveHeic,
-                    onChange = vm::setSaveHeic,
-                )
-            }
-            val heic = settings.saveHeic && HeicSupport.available
-            CompactSlider(
-                tr(if (heic) "HEIC quality" else "JPEG quality"), settings.jpegQuality.toFloat(), CameraSettings.MIN_QUALITY.toFloat()..100f, 95f,
-                rowHeight = 40.dp, labelWidth = 104.dp, valueWidth = 44.dp,
-                format = { it.roundToInt().toString() },
-                onChange = { vm.setJpegQuality(it.roundToInt()) },
-            )
+        }
+        }
+        SettingsAbout()
+        } else when (open) {
+            null -> SettingsRoot { page = it }
+            SettingsPage.PHOTO -> {
+            SettingsSection("Look", first = true)
             CompactSlider(
                 tr("Look strength"), settings.strength, 0f..100f, LookApplier.DEFAULT_STRENGTH,
                 rowHeight = 40.dp, labelWidth = 104.dp, valueWidth = 44.dp,
@@ -2402,79 +2401,10 @@ private fun SettingsContent(settings: CameraSettings, vm: CameraViewModel, recor
                 onChange = { vm.setStrength(it.roundToInt().toFloat()) },
             )
             SettingSwitch(
-                title = "Smaller photos",
-                subtitle = tr("%s px long side; off saves full size", CameraSettings.SMALL_LONG_SIDE),
-                checked = settings.smallExport,
-                onChange = vm::setSmallExport,
-            )
-            if (maxResMp > 0) {
-                SettingSwitch(
-                    title = tr("%s MP", maxResMp),
-                    subtitle = "Full sensor size: slower, no merging, viewfinder pauses",
-                    checked = settings.maxRes,
-                    onChange = vm::setMaxRes,
-                )
-            }
-            NonRawLensesSetting(settings, vm)
-            SettingSwitch(
-                title = "Keep raw (DNG)",
-                subtitle = if (settings.rawWithJpeg) {
-                    tr("Saved to Pictures/%s/RAW (with JPEG)", Edition.FOLDER)
-                } else {
-                    tr("RAW only, saved to Pictures/%s/RAW", Edition.FOLDER)
-                },
-                checked = settings.keepDng,
-                onChange = vm::setKeepDng,
-            )
-            if (settings.keepDng) {
-                SettingSwitch(
-                    title = "Also save JPEG",
-                    subtitle = "Save a developed JPEG alongside each DNG",
-                    checked = settings.rawWithJpeg,
-                    onChange = vm::setRawWithJpeg,
-                    indent = true,
-                )
-                SettingChoice(
-                    title = "Embedded preview",
-                    subtitle = when (settings.rawPreview) {
-                        RawPreview.P3000 -> "3000 px processed JPEG (quality 85) inside the DNG"
-                        RawPreview.MP12 -> "12 MP processed JPEG (quality 85) inside the DNG"
-                        RawPreview.NONE -> "Pure RAW: no embedded preview; skips develop when JPEG is off"
-                    },
-                    options = RawPreview.entries,
-                    selected = settings.rawPreview,
-                    label = { it.label },
-                    onSelect = vm::setRawPreview,
-                    indent = true,
-                )
-                SettingSwitch(
-                    title = "Lossy JPEG XL DNG",
-                    subtitle = "Much smaller, visually lossless; saving takes longer",
-                    checked = settings.lossyDng,
-                    onChange = vm::setLossyDng,
-                    indent = true,
-                )
-                if (settings.lossyDng) {
-                    SettingSwitch(
-                        title = "Compress while charging",
-                        subtitle = "Saves battery: DNGs stay full size until the phone charges",
-                        checked = settings.lossyDngWhenCharging,
-                        onChange = vm::setLossyDngWhenCharging,
-                        indent = true,
-                    )
-                }
-            }
-            SettingSwitch(
-                title = "HDR gain map",
-                subtitle = "Ultra HDR JPEGs with extra highlight range",
-                checked = settings.hdrGainMap,
-                onChange = vm::setHdrGainMap,
-            )
-            SettingSwitch(
-                title = "Mirror selfies",
-                subtitle = "Save selfies mirrored, as the viewfinder shows them. Off: the true image",
-                checked = settings.mirrorSelfie,
-                onChange = vm::setMirrorSelfie,
+                title = "Grain",
+                subtitle = "Film grain on the viewfinder and photos",
+                checked = settings.grain,
+                onChange = vm::setGrain,
             )
             SettingSwitch(
                 title = "Random light leak",
@@ -2555,28 +2485,8 @@ private fun SettingsContent(settings: CameraSettings, vm: CameraViewModel, recor
                     onChange = vm::setZslBurst,
                 )
             }
-            ShutterSoundSetting(settings, vm)
-            GeotagSetting(settings, vm, requestLocation)
-            SettingSwitch(
-                title = "Track subject after tap",
-                subtitle = "Focus follows what you tapped",
-                checked = settings.trackFocus,
-                onChange = vm::setTrackFocus,
-            )
-            SettingSwitch(
-                title = "Grain",
-                subtitle = "Film grain on the viewfinder and photos",
-                checked = settings.grain,
-                onChange = vm::setGrain,
-            )
-            SettingSwitch(
-                title = "QR codes",
-                subtitle = "Tap to open a link, join Wi-Fi or copy",
-                checked = settings.scanQr,
-                onChange = vm::setScanQr,
-            )
-
-            SettingsSection("Video")
+            }
+            SettingsPage.VIDEO -> {
             SettingChoice(
                 title = "Video quality",
                 subtitle = if (settings.video4k && video4k && !settings.videoMotionData) {
@@ -2640,7 +2550,9 @@ private fun SettingsContent(settings: CameraSettings, vm: CameraViewModel, recor
                 enabled = !recording,
             )
 
-            SettingsSection("Viewfinder")
+            }
+            SettingsPage.VIEWFINDER -> {
+            SettingsSection("On screen", first = true)
             // Only phones whose profile allows it (PreviewProfile.rawViewfinder).
             if (vm.rawViewfinderAvailable) {
                 SettingSwitch(
@@ -2651,6 +2563,10 @@ private fun SettingsContent(settings: CameraSettings, vm: CameraViewModel, recor
                     onChange = vm::setRawViewfinder,
                 )
             }
+            SettingSwitch("Grid", null, settings.showGrid, onChange = vm::setShowGrid)
+            SettingSwitch("Level", null, settings.showLevel, onChange = vm::setShowLevel)
+            SettingSwitch("Histogram", null, settings.showHistogram, onChange = vm::setShowHistogram)
+            SettingsSection("Controls")
             SettingChoice(
                 title = "Zoom mode",
                 subtitle = if (settings.zoomMode == ZoomMode.ZOOM) {
@@ -2671,15 +2587,141 @@ private fun SettingsContent(settings: CameraSettings, vm: CameraViewModel, recor
                     onChange = vm::setShowZoomControl,
                 )
             }
-            SettingSwitch("Grid", null, settings.showGrid, onChange = vm::setShowGrid)
-            SettingSwitch("Level", null, settings.showLevel, onChange = vm::setShowLevel)
-            SettingSwitch("Histogram", null, settings.showHistogram, onChange = vm::setShowHistogram)
+            SettingSwitch(
+                title = "Track subject after tap",
+                subtitle = "Focus follows what you tapped",
+                checked = settings.trackFocus,
+                onChange = vm::setTrackFocus,
+            )
+            SettingSwitch(
+                title = "QR codes",
+                subtitle = "Tap to open a link, join Wi-Fi or copy",
+                checked = settings.scanQr,
+                onChange = vm::setScanQr,
+            )
+
             SettingSwitch(
                 title = "Tripod",
                 subtitle = "No dimming or sleep, until you leave the camera",
                 checked = tripod,
                 onChange = vm::setTripod,
             )
+            }
+            SettingsPage.SAVING -> {
+            SettingsSection("Photo", first = true)
+            // One row each; double-tap a slider to reset it.
+            if (HeicSupport.available) {
+                SettingSwitch(
+                    title = "Save as HEIC",
+                    subtitle = if (settings.saveHeic) "About half a JPEG's size, 8-bit, no HDR gain map" else "JPEG (jpegli, 16-bit, 4:4:4)",
+                    checked = settings.saveHeic,
+                    onChange = vm::setSaveHeic,
+                )
+            }
+            val heic = settings.saveHeic && HeicSupport.available
+            CompactSlider(
+                tr(if (heic) "HEIC quality" else "JPEG quality"), settings.jpegQuality.toFloat(), CameraSettings.MIN_QUALITY.toFloat()..100f, 95f,
+                rowHeight = 40.dp, labelWidth = 104.dp, valueWidth = 44.dp,
+                format = { it.roundToInt().toString() },
+                onChange = { vm.setJpegQuality(it.roundToInt()) },
+            )
+            SettingSwitch(
+                title = "Smaller photos",
+                subtitle = tr("%s px long side; off saves full size", CameraSettings.SMALL_LONG_SIDE),
+                checked = settings.smallExport,
+                onChange = vm::setSmallExport,
+            )
+            if (maxResMp > 0) {
+                SettingSwitch(
+                    title = tr("%s MP", maxResMp),
+                    subtitle = "Full sensor size: slower, no merging, viewfinder pauses",
+                    checked = settings.maxRes,
+                    onChange = vm::setMaxRes,
+                )
+            }
+            SettingSwitch(
+                title = "HDR gain map",
+                subtitle = "Ultra HDR JPEGs with extra highlight range",
+                checked = settings.hdrGainMap,
+                onChange = vm::setHdrGainMap,
+            )
+            SettingSwitch(
+                title = "Mirror selfies",
+                subtitle = "Save selfies mirrored, as the viewfinder shows them. Off: the true image",
+                checked = settings.mirrorSelfie,
+                onChange = vm::setMirrorSelfie,
+            )
+            SettingsSection("RAW")
+            SettingSwitch(
+                title = "Keep raw (DNG)",
+                subtitle = if (settings.rawWithJpeg) {
+                    tr("Saved to Pictures/%s/RAW (with JPEG)", Edition.FOLDER)
+                } else {
+                    tr("RAW only, saved to Pictures/%s/RAW", Edition.FOLDER)
+                },
+                checked = settings.keepDng,
+                onChange = vm::setKeepDng,
+            )
+            if (settings.keepDng) {
+                SettingSwitch(
+                    title = "Also save JPEG",
+                    subtitle = "Save a developed JPEG alongside each DNG",
+                    checked = settings.rawWithJpeg,
+                    onChange = vm::setRawWithJpeg,
+                    indent = true,
+                )
+                SettingChoice(
+                    title = "Embedded preview",
+                    subtitle = when (settings.rawPreview) {
+                        RawPreview.P3000 -> "3000 px processed JPEG (quality 85) inside the DNG"
+                        RawPreview.MP12 -> "12 MP processed JPEG (quality 85) inside the DNG"
+                        RawPreview.NONE -> "Pure RAW: no embedded preview; skips develop when JPEG is off"
+                    },
+                    options = RawPreview.entries,
+                    selected = settings.rawPreview,
+                    label = { it.label },
+                    onSelect = vm::setRawPreview,
+                    indent = true,
+                )
+                SettingSwitch(
+                    title = "Lossy JPEG XL DNG",
+                    subtitle = "Much smaller, visually lossless; saving takes longer",
+                    checked = settings.lossyDng,
+                    onChange = vm::setLossyDng,
+                    indent = true,
+                )
+                if (settings.lossyDng) {
+                    SettingSwitch(
+                        title = "Compress while charging",
+                        subtitle = "Saves battery: DNGs stay full size until the phone charges",
+                        checked = settings.lossyDngWhenCharging,
+                        onChange = vm::setLossyDngWhenCharging,
+                        indent = true,
+                    )
+                }
+            }
+            SettingsSection("Location")
+            GeotagSetting(settings, vm, requestLocation)
+            }
+            SettingsPage.GENERAL -> {
+            SettingsSection("Language", first = true)
+            SettingChoice(
+                title = "Interface language",
+                subtitle = null,
+                options = AppLanguage.entries,
+                selected = settings.language,
+                // Each language in its own name, so it can be found whatever the screen says now.
+                label = {
+                    when (it) {
+                        AppLanguage.SYSTEM -> "Phone"
+                        AppLanguage.ENGLISH -> "English"
+                        AppLanguage.UKRAINIAN -> "Українська"
+                    }
+                },
+                onSelect = vm::setLanguage,
+            )
+            SettingsSection("Capture")
+            ShutterSoundSetting(settings, vm)
             SettingSwitch(
                 title = "Stay awake on the charger",
                 subtitle = "The camera doesn't sleep while charging",
@@ -2687,6 +2729,67 @@ private fun SettingsContent(settings: CameraSettings, vm: CameraViewModel, recor
                 onChange = vm::setNoSavingOnCharger,
             )
 
+            SettingSwitch(
+                title = "Remember camera & settings",
+                subtitle = "Off: each start uses W, Yellow Portrait 400 (B&W is kept), default sliders",
+                checked = settings.rememberLast,
+                onChange = vm::setRememberLast,
+            )
+
+            NonRawLensesSetting(settings, vm)
+            SettingsSection("Easy mode")
+            SettingSwitch(
+                title = "Easy mode",
+                subtitle = "Big shutter and only the basics; the other settings wait",
+                checked = settings.easy,
+                enabled = !recording,
+                onChange = vm::setEasy,
+            )
+            SettingsSection("Street mode")
+            SettingSwitch(
+                title = "Street mode",
+                subtitle = "Instant pocket camera: Colour or B&W, Snap Focus, single-frame ZSL",
+                checked = street,
+                enabled = !recording,
+                onChange = { if (it) vm.setStreet(true) else vm.exitStreetMode() },
+            )
+            SettingSwitch(
+                title = "Power double-press opens Street",
+                subtitle = "Double-pressing the power button launches straight into Street mode",
+                checked = settings.streetOnPowerLaunch,
+                onChange = vm::setStreetOnPowerLaunch,
+            )
+            SettingChoice(
+                title = "Power double-press camera",
+                subtitle = "Which camera opens on a power-button double press",
+                options = listOf(false, true),
+                selected = settings.powerLaunchCamera is PowerLaunchCamera.Last,
+                label = { if (it) "Last opened" else "Selected camera" },
+                onSelect = { useLast ->
+                    vm.setPowerLaunchCamera(if (useLast) PowerLaunchCamera.Last else lastPickedPowerCamera)
+                },
+            )
+            if (settings.powerLaunchCamera is PowerLaunchCamera.Lens) {
+                val (backLenses, frontLenses) = powerLaunchLenses
+                val cameraOptions = PowerLaunchCamera.optionsFor(backLenses, frontLenses, settings.powerLaunchCamera)
+                val multipleFront = cameraOptions.count { it.front } > 1
+                SettingChoice(
+                    title = "Camera",
+                    subtitle = null,
+                    options = cameraOptions,
+                    selected = settings.powerLaunchCamera,
+                    label = { cam ->
+                        when {
+                            !cam.front -> cam.lens
+                            multipleFront -> tr("Selfie %s", cam.lens)
+                            else -> "Selfie"
+                        }
+                    },
+                    onSelect = vm::setPowerLaunchCamera,
+                    indent = true,
+                    scrollable = cameraOptions.size > 5,
+                )
+            }
             SettingsSection("Opening the camera")
             DefaultCameraChoice(
                 MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA,
@@ -2700,15 +2803,36 @@ private fun SettingsContent(settings: CameraSettings, vm: CameraViewModel, recor
                 whenSet = "Works on a locked phone",
                 whenNotSet = "Choose RawBoy Camera, then Always",
             )
-            SettingSwitch(
-                title = "Remember camera & settings",
-                subtitle = "Off: each start uses W, Yellow Portrait 400 (B&W is kept), default sliders",
-                checked = settings.rememberLast,
-                onChange = vm::setRememberLast,
-            )
+            var confirmReset by remember { mutableStateOf(false) }
+            Spacer(Modifier.height(16.dp))
+            TextButton(
+                onClick = { confirmReset = true },
+                contentPadding = PaddingValues(0.dp),
+                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+            ) { Text(tr("Reset settings to defaults")) }
+            if (confirmReset) {
+                AlertDialog(
+                    onDismissRequest = { confirmReset = false },
+                    title = { Text(tr("Reset settings to defaults?")) },
+                    text = { Text(tr("Photo, capture, viewfinder and look settings return to their defaults. Learned camera calibration is kept.")) },
+                    confirmButton = {
+                        TextButton(
+                            onClick = {
+                                confirmReset = false
+                                vm.resetSettings()
+                            },
+                            colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                        ) { Text(tr("Reset")) }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { confirmReset = false }) { Text(tr("Cancel")) }
+                    },
+                )
+            }
 
-            // Experimental sits last: its extra controls open below the switch.
-            SettingsSection("Experimental")
+            PlatformInfo(vm, shareDeviceReport, shareTuningData)
+            }
+            SettingsPage.EXPERIMENTAL -> {
             LowRamNotice()
             SettingSwitch(
                 title = "Self-timer and long exposure",
@@ -2828,48 +2952,99 @@ private fun SettingsContent(settings: CameraSettings, vm: CameraViewModel, recor
                 )
             }
             }
-
-            var confirmReset by remember { mutableStateOf(false) }
-            Spacer(Modifier.height(16.dp))
-            TextButton(
-                onClick = { confirmReset = true },
-                contentPadding = PaddingValues(0.dp),
-                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
-            ) { Text(tr("Reset settings to defaults")) }
-            if (confirmReset) {
-                AlertDialog(
-                    onDismissRequest = { confirmReset = false },
-                    title = { Text(tr("Reset settings to defaults?")) },
-                    text = { Text(tr("Photo, capture, viewfinder and look settings return to their defaults. Learned camera calibration is kept.")) },
-                    confirmButton = {
-                        TextButton(
-                            onClick = {
-                                confirmReset = false
-                                vm.resetSettings()
-                            },
-                            colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                        ) { Text(tr("Reset")) }
-                    },
-                    dismissButton = {
-                        TextButton(onClick = { confirmReset = false }) { Text(tr("Cancel")) }
-                    },
-                )
             }
-
-            PlatformInfo(vm, shareDeviceReport, shareTuningData)
+            SettingsPage.HELP -> CameraHelpTopics()
+            SettingsPage.ABOUT -> SettingsAbout()
         }
-        }
-
-        Spacer(Modifier.height(16.dp))
-        for (line in Edition.credits) {
-            Text(line, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Spacer(Modifier.height(4.dp))
-        }
-        var showLicences by remember { mutableStateOf(false) }
-        TextButton(onClick = { showLicences = true }, contentPadding = PaddingValues(0.dp)) { Text(tr("Open-source licences")) }
-        if (showLicences) LicensesDialog(onDismiss = { showLicences = false })
     }
 }
+
+/**
+ * The pages of the full camera's Settings (design page 16): a short root list, each topic on a page of its own.
+ * [summary] is the line under the title on the root list.
+ */
+private enum class SettingsPage(val title: String, val summary: String?) {
+    PHOTO("Photo", "Look strength, grain, light leaks, frames, merging"),
+    VIDEO("Video", "Quality, frame rate, stabilization"),
+    VIEWFINDER("Viewfinder", "Grid, level, histogram, zoom"),
+    SAVING("Saving", "JPEG, HEIC, RAW, geotag"),
+    GENERAL("General", "Language, shutter sound, Easy and Street modes, opening the camera"),
+    EXPERIMENTAL("Experimental", "Timer, long exposure, 4K, depth, motion data"),
+    HELP("Help", null),
+    ABOUT("About", null),
+}
+
+/** The root list of Settings: the topics, then Help and About apart from them. */
+@Composable
+private fun SettingsRoot(onOpen: (SettingsPage) -> Unit) {
+    Spacer(Modifier.height(8.dp))
+    for (page in SettingsPage.entries) {
+        if (page == SettingsPage.HELP) {
+            HorizontalDivider(Modifier.padding(vertical = 8.dp))
+        }
+        SettingsLinkRow(tr(page.title), page.summary?.let { tr(it) }) { onOpen(page) }
+    }
+}
+
+/** A row that opens a page: title, an optional line under it and a chevron. */
+@Composable
+private fun SettingsLinkRow(title: String, subtitle: String?, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
+            if (subtitle != null) {
+                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        Icon(
+            Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+/** A Settings page's title with the way back to the root list. */
+@Composable
+private fun SettingsPageHeader(title: String, onBack: () -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = 8.dp)) {
+        IconButton(onClick = onBack, modifier = Modifier.padding(end = 4.dp)) {
+            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = tr("Back"))
+        }
+        Text(title, style = MaterialTheme.typography.titleMedium)
+    }
+}
+
+/** About: the version, the credits, the licences and Ko-fi (the last of the short list in Street and Easy modes). */
+@Composable
+private fun SettingsAbout() {
+    val context = LocalContext.current
+    val version = remember { runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull() }
+    Spacer(Modifier.height(16.dp))
+    if (version != null) {
+        Text(tr("Version %s", version), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.height(8.dp))
+    }
+    for (line in Edition.credits) {
+        Text(line, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.height(4.dp))
+    }
+    var showLicences by remember { mutableStateOf(false) }
+    TextButton(onClick = { showLicences = true }, contentPadding = PaddingValues(0.dp)) { Text(tr("Open-source licences")) }
+    if (showLicences) LicensesDialog(onDismiss = { showLicences = false })
+    // A plain link: the browser opens it, nothing from Ko-fi is loaded into the app.
+    val uriHandler = LocalUriHandler.current
+    TextButton(onClick = { uriHandler.openUri(KOFI_URL) }, contentPadding = PaddingValues(0.dp)) { Text(tr("Support me on Ko-fi")) }
+}
+
+private const val KOFI_URL = "https://ko-fi.com/U7U011XOE"
 
 /** Where the law requires the click, Android plays it anyway: shown on and locked. */
 @Composable
