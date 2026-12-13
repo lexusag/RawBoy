@@ -56,7 +56,7 @@ data class CameraSettings(
     val film: Boolean = true,
     val filmLookId: String = Edition.defaultFilmLookId,
     /** B&W mode's colour filter; None by default, so the stock's own colour response sets how colours turn grey. */
-    val filter: BwFilter = BwFilter.OFF,
+    val filter: BwFilter = BwFilter.NONE,
     /** JPEG quality, [MIN_QUALITY]..100. */
     val jpegQuality: Int = 95,
     /**
@@ -324,7 +324,7 @@ data class CameraSettings(
 
     /**
      * [base] (the auto develop) with the look and the sliders, as the viewfinder shows it and the shot is saved. B&W mode:
-     * with filter None ([BwFilter.OFF]), the stock sees the picture in colour so its own response sets how colours turn
+     * with filter None ([BwFilter.NONE]), the stock sees the picture in colour so its own response sets how colours turn
      * grey, `monoFx` greys the result, and colour denoise gets the LUT floor; with a filter, the scene is made grey
      * (Saturation -100) before the stock. Warmth isn't shown there and doesn't apply. With Film on too ([filmMono]) it
      * has [FILM_MONO_CONTRAST] more contrast.
@@ -345,7 +345,7 @@ data class CameraSettings(
         )
         val p = LookApplier.apply(base, look, strength, adjust, hasFace)
         if (bw) {
-            return if (filter == BwFilter.OFF) {
+            return if (filter == BwFilter.NONE) {
                 // The stock sees the colour, so its own response (Tri-X, Double-X) sets how colours turn grey; monoFx
                 // greys the result. The colour's noise would print as grain: clean it as for the LUT looks.
                 p.copy(
@@ -429,7 +429,7 @@ data class CameraSettings(
             filmLookId = Edition.defaultFilmLookId,
             mono = streetMono,
             monoLookId = Edition.defaultMonoLookId,
-            filter = BwFilter.OFF,
+            filter = BwFilter.NONE,
             strength = LookApplier.DEFAULT_STRENGTH,
             exposureEv = 0f,
             warmth = 0f,
@@ -459,7 +459,7 @@ data class CameraSettings(
             filmLookId = Edition.defaultFilmLookId,
             mono = easyMono,
             monoLookId = Edition.defaultMonoLookId,
-            filter = BwFilter.OFF,
+            filter = BwFilter.NONE,
             strength = LookApplier.DEFAULT_STRENGTH,
             exposureEv = 0f,
             warmth = 0f,

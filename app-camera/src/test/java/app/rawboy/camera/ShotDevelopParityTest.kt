@@ -107,7 +107,7 @@ class ShotDevelopParityTest {
         )
         val p = LookApplier.apply(base, s.look, s.strength, adjust, hasFace)
         if (bw) {
-            return if (s.filter == app.rawboy.color.BwFilter.OFF) {
+            return if (s.filter == app.rawboy.color.BwFilter.NONE) {
                 p.copy(bwFilter = s.filter, colorDenoise = maxOf(p.colorDenoise ?: p.denoise, 70f /* LUT_COLOR_DENOISE */), monoFx = true)
             } else {
                 p.copy(saturation = -100f, bwFilter = s.filter, monoFx = true)

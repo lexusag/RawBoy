@@ -138,13 +138,13 @@ class CameraSettingsTest {
     fun bwFilterDefaultsToNoneAndSeesColourOnlyWhenOff() {
         val noise = neutralPlatform.noise
         val base = DevelopParams(denoise = 10f)
-        assertEquals(app.rawboy.color.BwFilter.OFF, CameraSettings().filter)
-        assertEquals(app.rawboy.color.BwFilter.OFF, CameraSettings(easy = true, filter = app.rawboy.color.BwFilter.RED).effective.filter)
-        assertEquals(app.rawboy.color.BwFilter.OFF, CameraSettings(filter = app.rawboy.color.BwFilter.RED).effectiveFor(streetActive = true).filter)
+        assertEquals(app.rawboy.color.BwFilter.NONE, CameraSettings().filter)
+        assertEquals(app.rawboy.color.BwFilter.NONE, CameraSettings(easy = true, filter = app.rawboy.color.BwFilter.RED).effective.filter)
+        assertEquals(app.rawboy.color.BwFilter.NONE, CameraSettings(filter = app.rawboy.color.BwFilter.RED).effectiveFor(streetActive = true).filter)
 
         // Filter None: stock sees colour (saturation not forced to -100), colour denoise gets LUT floor, monoFx greys result.
-        val none = CameraSettings(mono = true, filter = app.rawboy.color.BwFilter.OFF).develop(base, false, noise)
-        assertEquals(app.rawboy.color.BwFilter.OFF, none.bwFilter)
+        val none = CameraSettings(mono = true, filter = app.rawboy.color.BwFilter.NONE).develop(base, false, noise)
+        assertEquals(app.rawboy.color.BwFilter.NONE, none.bwFilter)
         assertTrue(none.monoFx)
         assertTrue(none.saturation > -100f)
         assertEquals(noise.lutColorFloor, none.colorDenoise!!, 0f)
