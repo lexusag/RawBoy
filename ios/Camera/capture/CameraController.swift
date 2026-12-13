@@ -476,8 +476,15 @@ final class CameraController: NSObject, @unchecked Sendable {
     private var depthAttached = false
     private var depthWanted = false
     private var depthHot = false
-    /** Modes (photo and video, per format) the LiDAR camera was found not to do as W: not tried again. */
-    private var lidarRefused: Set<String> = []
+    /**
+     * Modes (photo per raw format, video per rate and tier) in which the LiDAR camera was found not to do all W does:
+     * not tried again, so the camera doesn't open twice at each launch. Kept for this app and iOS build; switching
+     * the setting off forgets them.
+     */
+    private var lidarRefused = Set(UserDefaults.standard.stringArray(forKey: CameraController.lidarRefusedKey) ?? [])
+    private static let lidarRefusedKey = "camera.lidarRefused"
+    private static let lidarBuild = "\(ProcessInfo.processInfo.operatingSystemVersionString) "
+        + "\(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "")"
     private var exposureLocked = false
     private var whiteBalanceLocked = false
     /**
@@ -573,7 +580,7 @@ final class CameraController: NSObject, @unchecked Sendable {
     }
 
     /** This iPhone has a LiDAR camera beside its wide lens. */
-    static var hasLidar: Bool { AVCaptureDevice.default(.builtInLiDARDepthCamera, for: .video, position: .back) != nil }
+    static let hasLidar = AVCaptureDevice.default(.builtInLiDARDepthCamera, for: .video, position: .back) != nil
 
     /** Each viewfinder frame with its presentation time (frame queue). */
     var onFrame: ((CVPixelBuffer, CMTime) -> Void)? {
@@ -809,7 +816,11 @@ final class CameraController: NSObject, @unchecked Sendable {
                     self.videoFps = videoFps
                     self.videoTierPreference = videoTier
                     var used: RawFormat?
-                    if let lidar = self.lidarDevice(for: lens, setting: lidar) {
+                    if !lidar && !self.lidarRefused.isEmpty {
+                        self.lidarRefused = []
+                        UserDefaults.standard.removeObject(forKey: Self.lidarRefusedKey)
+                    }
+                    if let lidar = self.lidarDevice(for: lens, format: format, setting: lidar) {
                         used = self.configureLidar(lidar, lens, format)
                     }
                     if used == nil {
@@ -831,6 +842,7 @@ final class CameraController: NSObject, @unchecked Sendable {
                     // After the commit: it rebuilds the connections for a new input, dropping their settings
                     // (the selfie camera came out sideways and stretched).
                     self.orientConnection(front: lens.isFront)
+                    self.orientDepth()
                     self.applyFrameRate()
                     // Again, now that the format is the session's: the detectors it offers depend on it.
                     self.updateMetadataTypes()
@@ -848,13 +860,14 @@ final class CameraController: NSObject, @unchecked Sendable {
 
     // MARK: - LiDAR
 
-    private var lidarKey: String {
-        videoFormat ? "video \(videoFps) \(videoTierPreference.rawValue)" : "photo"
+    private func lidarKey(_ format: RawFormat) -> String {
+        let mode = videoFormat ? "video \(videoFps) \(videoTierPreference.rawValue)" : "photo \(format.rawValue)"
+        return "\(mode), \(Self.lidarBuild)"
     }
 
     /** The LiDAR camera to open for [lens], or nil to open the lens itself. On the queue. */
-    private func lidarDevice(for lens: Info, setting: Bool) -> AVCaptureDevice? {
-        guard setting, !lens.isFront, lens.label == "W", !lidarRefused.contains(lidarKey),
+    private func lidarDevice(for lens: Info, format: RawFormat, setting: Bool) -> AVCaptureDevice? {
+        guard setting, !lens.isFront, lens.label == "W", !lidarRefused.contains(lidarKey(format)),
               let lidar = AVCaptureDevice.default(.builtInLiDARDepthCamera, for: .video, position: .back),
               let wide = AVCaptureDevice(uniqueID: lens.deviceId) else { return nil }
         guard videoFormat else {
@@ -878,16 +891,37 @@ final class CameraController: NSObject, @unchecked Sendable {
         guard w.choice.tier == l.choice.tier, w.choice.colorSpace == l.choice.colorSpace,
               w.choice.isTenBitYuv == l.choice.isTenBitYuv, a.width == b.width, a.height == b.height,
               !l.format.supportedDepthDataFormats.isEmpty else {
-            refuseLidar("no video format like W's")
+            refuseLidar("no video format like W's", format)
             return nil
         }
         return lidar
     }
 
-    private func refuseLidar(_ why: String) {
-        lidarRefused.insert(lidarKey)
-        Self.log.notice("lidar not used (\(self.lidarKey, privacy: .public)): \(why, privacy: .public)")
-        ObjectFinder.record("lidar not used (\(lidarKey)): \(why)")
+    /** [lasting]: something the camera lacks, remembered over launches; else an error, tried again at the next. */
+    private func refuseLidar(_ why: String, _ format: RawFormat, lasting: Bool = true) {
+        let key = lidarKey(format)
+        lidarRefused.insert(key)
+        if lasting {
+            var kept = UserDefaults.standard.stringArray(forKey: Self.lidarRefusedKey) ?? []
+            kept = kept.filter { $0.hasSuffix(Self.lidarBuild) && $0 != key } + [key]
+            UserDefaults.standard.set(kept, forKey: Self.lidarRefusedKey)
+        }
+        Self.log.notice("lidar not used (\(key, privacy: .public)): \(why, privacy: .public)")
+        ObjectFinder.record("lidar not used (\(key)): \(why)")
+    }
+
+    /** What the LiDAR camera's configuration doesn't offer of what the app turns on with W; empty: nothing. */
+    private func lidarLacksOutputs() -> [String] {
+        var wanted: [AVMetadataObject.ObjectType] = [.face, .humanBody, .humanFullBody, .catBody, .dogBody, .qr]
+        if #available(iOS 26.0, *) { wanted += [.catHead, .dogHead] }
+        // The system's tracked object is the format's to offer (abilities).
+        var lost = wanted.filter { !metadataOutput.availableMetadataObjectTypes.contains($0) }.map(\.rawValue)
+        if !videoFormat, #available(iOS 17.0, *) {
+            if !photoOutput.isZeroShutterLagSupported { lost.append("zero shutter lag") }
+            if !photoOutput.isResponsiveCaptureSupported { lost.append("responsive capture") }
+            if !photoOutput.isFastCapturePrioritizationSupported { lost.append("fast capture") }
+        }
+        return lost
     }
 
     /**
@@ -904,29 +938,29 @@ final class CameraController: NSObject, @unchecked Sendable {
                 used = try configure(lens, format, lidar: lidar)
             }
             guard videoFormat || used == format else {
-                refuseLidar("no \(format.rawValue)")
+                refuseLidar("no \(format.rawValue)", format)
                 return nil
             }
             guard let wide = AVCaptureDevice(uniqueID: lens.deviceId),
                   let reference = videoFormat ? wideVideoFormat(wide) : Self.photoFormat(of: wide) else {
-                refuseLidar("no format to compare with")
+                refuseLidar("no format to compare with", format)
                 return nil
             }
             let lost = LidarChoice.missing(wide: Self.abilities(wide, reference),
-                                           lidar: Self.abilities(lidar, lidar.activeFormat))
+                                           lidar: Self.abilities(lidar, lidar.activeFormat)) + lidarLacksOutputs()
             guard lost.isEmpty else {
-                refuseLidar("lacks " + lost.joined(separator: ", "))
+                refuseLidar("lacks " + lost.joined(separator: ", "), format)
                 return nil
             }
             guard depthAttached else {
-                refuseLidar("no depth beside this format")
+                refuseLidar("no depth beside this format", format)
                 return nil
             }
-            Self.log.notice("lidar camera in use (\(self.lidarKey, privacy: .public))")
-            ObjectFinder.record("lidar camera in use (\(lidarKey))")
+            Self.log.notice("lidar camera in use (\(self.lidarKey(format), privacy: .public))")
+            ObjectFinder.record("lidar camera in use (\(lidarKey(format)))")
             return used
         } catch {
-            refuseLidar(error.localizedDescription)
+            refuseLidar(error.localizedDescription, format, lasting: false)
             return nil
         }
     }
@@ -1001,11 +1035,14 @@ final class CameraController: NSObject, @unchecked Sendable {
         device.unlockForConfiguration()
         let depth = size(formats[i])
         Self.log.notice("depth \(depth.width)x\(depth.height) beside the video")
-        if let c = depthOutput.connection(with: .depthData) {
-            // The sensor's own landscape frame, as the video's frames (orientConnection).
-            if c.isVideoRotationAngleSupported(0) { c.videoRotationAngle = 0 }
-            c.isEnabled = false
-        }
+        orientDepth()
+    }
+
+    /** The sensor's own landscape frame, as the video's frames (orientConnection); again after a commit. */
+    private func orientDepth() {
+        guard depthAttached, let c = depthOutput.connection(with: .depthData) else { return }
+        if c.isVideoRotationAngleSupported(0) { c.videoRotationAngle = 0 }
+        applyDepth()
     }
 
     private func detachDepth() {
@@ -1109,6 +1146,8 @@ final class CameraController: NSObject, @unchecked Sendable {
         guard let device = lidar ?? AVCaptureDevice(uniqueID: lens.deviceId) else {
             throw Failure(message: "camera not found")
         }
+        // A new input follows nothing yet: the view model asks for depth again with the next track.
+        depthWanted = false
         session.beginConfiguration()
         defer { session.commitConfiguration() }
         // Take the old input out first, handing its device back in a state every preset accepts. Setting the preset
