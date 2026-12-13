@@ -17,6 +17,11 @@ private extension View {
     }
 }
 
+extension Color {
+    /** The one surface behind the controls on the picture: the lens buttons and the manual panel. */
+    static let cameraSurface = Color.black.opacity(0.6)
+}
+
 /** Viewfinder with the stock name, shutter and the last photo; the manual panel and the stock tray open over it. */
 struct CameraScreen: View {
     @ObservedObject var vm: CameraViewModel
@@ -300,7 +305,7 @@ struct CameraScreen: View {
             // iPhone SE: a smaller readout and histogram.
             let narrow = width < (landscape ? Self.narrowLandscapeWidth : Self.narrowWidth)
             CameraLayout(landscape: landscape, mirrored: mirrored, zoneAspect: Self.zoneAspect, aspect: vm.aspect,
-                         safeArea: safe) {
+                         safeArea: safe, panel: panelShown) {
                 // First, so it lies under everything.
                 picture(turns: turns, tall: tall)
                 ZStack {
@@ -1481,7 +1486,7 @@ private struct LensSelector: View {
             }
         }
         .padding(4)
-        .background(Capsule().fill(Color.black.opacity(0.6)))
+        .background(Capsule().fill(Color.cameraSurface))
     }
 }
 
@@ -1510,7 +1515,7 @@ private struct ZoomSelector: View {
             }
         }
         .padding(4)
-        .background(Capsule().fill(Color.black.opacity(0.6)))
+        .background(Capsule().fill(Color.cameraSurface))
     }
 }
 
@@ -1908,6 +1913,8 @@ private struct CameraLayout: Layout {
     /** The picture's upright width over height. */
     let aspect: CGFloat
     let safeArea: EdgeInsets
+    /** The manual panel is open: over the tall picture it takes the hidden film name's place too. */
+    let panel: Bool
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         proposal.replacingUnspecifiedDimensions()
@@ -1939,7 +1946,8 @@ private struct CameraLayout: Layout {
                                              safeBottom: safeArea.bottom)
                 : zone)
             place(bar, CGRect(x: 0, y: 0, width: w, height: barH))
-            place(overlay, zone)
+            let tall = aspect < zoneAspect - 0.01
+            place(overlay, tall && panel ? CGRect(x: 0, y: barH, width: w, height: max(h - barH - shutterH, vh)) : zone)
             place(name, CGRect(x: 0, y: barH + vh, width: w, height: max(h - barH - vh - shutterH, 0)))
             place(shutter, CGRect(x: 0, y: h - shutterH, width: w, height: shutterH))
         }

@@ -42,7 +42,7 @@ struct ManualPanel: View {
         .padding(.top, 2)
         .padding(.bottom, 4)
         // A card of its own, so it reads over any scene and is as small as its contents.
-        .background(RoundedRectangle(cornerRadius: 22, style: .continuous).fill(Color(white: 0.11).opacity(0.88)))
+        .background(RoundedRectangle(cornerRadius: 22, style: .continuous).fill(Color.cameraSurface))
         .padding(.horizontal, 8)
     }
 
