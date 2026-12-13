@@ -421,12 +421,16 @@ final class CameraViewModel: ObservableObject {
     }
 
     init() {
+        Perf.once("launch.vm")
         saver = PhotoSaver(gallery: gallery)
         saver.developer = { [weak self] shot in
             guard let self else { throw CameraController.Failure(message: "camera closed") }
             return try await self.developShot(shot)
         }
-        saver.onFinished = { [weak self] in self?.pending -= 1 }
+        saver.onFinished = { [weak self] in
+            Perf.mark("shot.done")
+            self?.pending -= 1
+        }
         saver.onThumbnail = { [weak self] in self?.setLastShotFromSave($0) }
         saver.onMessage = { [weak self] in self?.message = $0 }
         saver.onFailure = { [weak self] text in self?.fail(text) }
@@ -814,6 +818,7 @@ final class CameraViewModel: ObservableObject {
                                                        videoTier: settings.effectiveVideoTier,
                                                        nonRaw: settings.nonRawLenses)
                 guard !Task.isCancelled else { return }
+                Perf.once("launch.camera")
                 if controller.shootsJpeg && !videoMode {
                     // Remembered, so it is known without RAW if the setting goes off again (and then left out).
                     CameraController.markWithoutRaw(lens)
@@ -1288,6 +1293,7 @@ final class CameraViewModel: ObservableObject {
         // The QR detector reports only codes it sees: these few frames a second let a code that left the view go.
         qrSeen(nil)
         guard status == .ready else { return }
+        Perf.once("launch.base")
         // A slider left off 0 over a camera restart locks here, once the new exposure has been metered.
         if aeLock.isWaiting, !switchingLens, videoMode ? videoBase != nil : live != nil {
             aeLock.frame(adjusting: controller.activeDevice?.isAdjustingExposure ?? false,
@@ -1503,6 +1509,7 @@ final class CameraViewModel: ObservableObject {
                                            bloomSources: nil, skinMask: nil, grainSizeScale: Self.grainSizeScale(s),
                                            grainStrength: Self.grainStrength(s), film: film)
             renderer.params = shader
+            Perf.once("launch.picture")
             updateHistogram(shader, l.base)
         }
     }
@@ -3084,6 +3091,7 @@ final class CameraViewModel: ObservableObject {
                 + "gpu \(String(format: "%.1f", renderer.meanGpuMs)) quality \(renderer.quality)"
             tuning = TuningData.state()
         }
+        Perf.mark("shot.press")
         pending += 1
         saver.reserve()
         Task {
@@ -3098,6 +3106,7 @@ final class CameraViewModel: ObservableObject {
                 let data = result.dng
                 let file = try await Task.detached(priority: .userInitiated) { try UnsavedStore.store(data, name: name) }.value
                 saver.release()
+                Perf.mark("shot.captured")
                 saver.enqueue(CapturedShot(file: file, name: name, settings: s, viewfinderKey: viewfinderKey,
                                            iso: result.iso, exposureSeconds: result.exposureSeconds, compensationEv: result.compensationEv, mayHaveFace: mayHaveFace, viewfinder: live?.base, viewfinderExposure: live?.auto.exposure ?? 0, meter: meter, date: Date(), frameNumber: frameNumber, spotMetered: spotMetered, lockedExposureEv: manual?.lockedEv(compensationEv: result.compensationEv) ?? lockedEv,
                                            rawFormat: rawFormat, tuning: tuningNumber, tuningNote: tuningNote, digitalZoom: shotZoom,
@@ -3129,6 +3138,7 @@ final class CameraViewModel: ObservableObject {
      * Photos, what to do when this throws).
      */
     private func developShot(_ shot: CapturedShot) async throws -> ShotOutcome {
+        Perf.mark("shot.develop")
         let s = shot.settings
         let look = s.look
         // LUT first, on the main actor (it's cached there).
