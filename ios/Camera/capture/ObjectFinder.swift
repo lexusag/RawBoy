@@ -71,8 +71,10 @@ enum ObjectFinder {
             CGPoint(x: (point.x * size.width - square.minX) / square.width,
                     y: (point.y * size.height - square.minY) / square.height)
         }
-        // The largest part of the object a square's side cut, and a whole picture's mask of nearly everything.
+        // The part of the object the last square's side cut (searched again around), the one the tap's own square saw
+        // (the fallback), and a whole picture's mask of nearly everything.
         var cut: ObjectShape?
+        var tapCut: ObjectShape?
         var everything: ObjectShape?
         /** A square's mask as a shape of the picture: nil when the square's side cuts it (then kept in `cut`). */
         func uncut(_ found: Found, square: CGRect, step: String) -> ObjectShape? {
@@ -85,8 +87,14 @@ enum ObjectFinder {
                 return shape
             }
             let part = SubjectPick.uncrop(mask, crop: square, in: size, allowCut: true)
-            if let part, part.box.width * part.box.height > cut.map({ $0.box.width * $0.box.height }) ?? 0 { cut = part }
-            steps.append("\(step): \(found.note) cut \(part.map { percent($0.box) } ?? "?")@\(ms())ms")
+            // A mask filling its square is the desk or the wall the thing stands on: nothing to grow or frame.
+            guard let part, !SubjectPick.nearlyWhole(mask.box) else {
+                steps.append("\(step): \(found.note) cut, fills the square@\(ms())ms")
+                return nil
+            }
+            cut = part
+            if square == rect { tapCut = part }
+            steps.append("\(step): \(found.note) cut \(percent(part.box))@\(ms())ms")
             return nil
         }
         func object(_ found: Found, step: String) -> ObjectShape? {
@@ -138,9 +146,9 @@ enum ObjectFinder {
             shape = object(foreground(image, at: point), step: "fg picture")
         }
         // The part a square holds is better than nothing: the frame hugs what is seen of the object.
-        if shape == nil, let cut {
+        if shape == nil, let tapCut {
             steps.append("use cut")
-            shape = cut
+            shape = tapCut
         }
         if shape == nil, current() {
             let found = objectness(part, at: inSquare(rect), crop: rect, of: size)
