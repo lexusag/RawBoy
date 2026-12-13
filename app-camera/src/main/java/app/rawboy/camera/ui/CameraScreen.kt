@@ -1253,7 +1253,7 @@ fun CameraScreen(
                                 lastPhoto()
                                 Spacer(Modifier.weight(1f))
                                 if (!easy && !street && Edition.monoLooks.isNotEmpty() && !stockTrayOpen && recordingMs == null) {
-                                    MonoToggle(settings.monoMode, toggleMono)
+                                    MonoToggle(settings.monoMode, toggleMono, touchTarget = 48.dp)
                                 }
                                 Spacer(Modifier.weight(1f))
                             }
@@ -1810,21 +1810,29 @@ private fun formatRecordingTime(ms: Long): String {
 
 /**
  * Colour / black and white switch: "B&W", filled while B&W mode is on. B&W mode keeps its own stock and filter, and
- * colour mode its look and warmth, so the two can be swapped back and forth.
+ * colour mode its look and warmth, so the two can be swapped back and forth. [touchTarget] widens the tappable box
+ * around the 36 dp key (the main screen's, 48 dp, beside the shutter); the stock tray keeps it tight.
  */
 @Composable
-private fun MonoToggle(on: Boolean, onChange: (Boolean) -> Unit) {
+private fun MonoToggle(on: Boolean, onChange: (Boolean) -> Unit, touchTarget: Dp = 36.dp) {
     Box(
         Modifier
-            .size(36.dp)
+            .size(touchTarget)
             .clip(RoundedCornerShape(10.dp))
-            .background(if (on) Color.White else Color(0xFF2A2A2A))
             // A switch for TalkBack (checkable, on/off), named on the node that takes the tap.
             .semantics { contentDescription = tr("Black and white") }
             .toggleable(value = on, role = Role.Switch, onValueChange = onChange),
         contentAlignment = Alignment.Center,
     ) {
-        Text(tr("B&W"), style = MaterialTheme.typography.labelMedium, color = if (on) Color.Black else Color.White)
+        Box(
+            Modifier
+                .size(36.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(if (on) Color.White else Color(0xFF2A2A2A)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(tr("B&W"), style = MaterialTheme.typography.labelMedium, color = if (on) Color.Black else Color.White)
+        }
     }
 }
 
