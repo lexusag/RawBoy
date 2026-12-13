@@ -17,6 +17,11 @@ private extension View {
     }
 }
 
+extension Color {
+    /** The one surface behind the controls on the picture: the lens buttons. */
+    static let cameraSurface = Color.black.opacity(0.6)
+}
+
 /** Viewfinder with the stock name, shutter and the last photo; the manual panel and the stock tray open over it. */
 struct CameraScreen: View {
     @ObservedObject var vm: CameraViewModel
@@ -314,7 +319,7 @@ struct CameraScreen: View {
             // iPhone SE: a smaller readout and histogram.
             let narrow = width < (landscape ? Self.narrowLandscapeWidth : Self.narrowWidth)
             CameraLayout(landscape: landscape, mirrored: mirrored, zoneAspect: Self.zoneAspect, aspect: vm.aspect,
-                         safeArea: safe) {
+                         safeArea: safe, panel: panelShown) {
                 // First, so it lies under everything.
                 picture(turns: turns, tall: tall)
                 ZStack {
@@ -333,7 +338,9 @@ struct CameraScreen: View {
                     if landscape {
                         Color.clear.allowsHitTesting(false)
                     } else {
+                        // On the tall picture (video) the name steps aside for the manual panel.
                         stockName(pill: tall).frame(maxHeight: .infinity)
+                            .hidden(when: tall && panelShown)
                     }
                 }
                 .opacity(1 - vm.idleStage.dim)
@@ -501,12 +508,27 @@ struct CameraScreen: View {
         .accessibilityLabel(tr("Goes back to auto"))
     }
 
-    /** The manual panel from the readout, at `control`; nil keeps the value last picked. The stock tray gives way. */
-    private func openPanel(_ control: ManualControl?) {
+    /** The manual panel from the readout, at `control`; the same value tapped again closes it. The stock tray gives way. */
+    private func openPanel(_ control: ManualControl) {
         UISelectionFeedbackGenerator().selectionChanged()
-        if let control { manual = control }
+        if panelShown && control == manual {
+            closePanel()
+            return
+        }
+        manual = control
         withAnimation(.easeOut(duration: 0.16)) { stockTrayOpen = false }
         panelOpen = true
+    }
+
+    private func closePanel() {
+        guard panelOpen else { return }
+        withAnimation(.easeOut(duration: 0.18)) { panelOpen = false }
+    }
+
+    /** A tap on the picture puts the manual panel away and focuses there. */
+    private func tapPicture(_ x: CGFloat, _ y: CGFloat) {
+        closePanel()
+        tapFocus(Double(x), Double(y))
     }
 
     private var statusText: String { vm.pending > 0 ? tr("Saving %s…", vm.pending) : "" }
@@ -644,7 +666,7 @@ struct CameraScreen: View {
                     lastFocusTap = Date()
                     vm.trackFocusPoint()
                 } else {
-                    tapFocus(tap.location.x / size.width, tap.location.y / size.height)
+                    tapPicture(tap.location.x / size.width, tap.location.y / size.height)
                 }
             })
             .simultaneousGesture(
@@ -862,11 +884,10 @@ struct CameraScreen: View {
                             .contentShape(Rectangle())
                             .onTapGesture {}
                             .frame(maxWidth: landscape ? Self.panelWidthSideways : .infinity)
-                            // Sideways the panel lies on the picture, on a shade as wide as it; beside it the
-                            // picture still takes taps and swipes.
+                            // Sideways the panel lies on the picture; beside it the picture still takes taps
+                            // and swipes.
                             .padding(.top, landscape ? 8 : 0)
                             .padding(.bottom, landscape ? max(bottomInset - 5, 0) : 0)
-                            .background(Color.black.opacity(landscape ? 0.65 : 0))
                             // Narrow screens: the panel stays clear of the stabilization button at the corner.
                             .padding(.horizontal, landscape && stabilizationShown ? Self.stabilizationColumn : 0)
                             .frame(maxWidth: .infinity)
@@ -877,13 +898,6 @@ struct CameraScreen: View {
                 .frame(maxWidth: .infinity)
                 .padding(.top, panel && !landscape ? 8 : 0)
                 .padding(.bottom, landscape && !panel ? 8 : 0)
-                .background {
-                    // Hardly a plate: the ticks and numbers carry their own shadows.
-                    if panel && !landscape {
-                        LinearGradient(colors: [.clear, .black.opacity(0.35)], startPoint: .top, endPoint: .bottom)
-                            .allowsHitTesting(false)
-                    }
-                }
             }
             }
             .opacity(1 - vm.idleStage.dim)
@@ -963,7 +977,7 @@ struct CameraScreen: View {
                                                 lastFocusTap = Date()
                                                 vm.trackFocusPoint()
                                             } else {
-                                                tapFocus(tap.location.x / geo.size.width, tap.location.y / geo.size.height)
+                                                tapPicture(tap.location.x / geo.size.width, tap.location.y / geo.size.height)
                                             }
                                         })
                                 )
@@ -1704,7 +1718,7 @@ private struct LensSelector: View {
             }
         }
         .padding(4)
-        .background(Capsule().fill(Color.black.opacity(0.6)))
+        .background(Capsule().fill(Color.cameraSurface))
     }
 }
 
@@ -1733,7 +1747,7 @@ private struct ZoomSelector: View {
             }
         }
         .padding(4)
-        .background(Capsule().fill(Color.black.opacity(0.6)))
+        .background(Capsule().fill(Color.cameraSurface))
     }
 }
 
@@ -2248,6 +2262,8 @@ private struct CameraLayout: Layout {
     /** The picture's upright width over height. */
     let aspect: CGFloat
     let safeArea: EdgeInsets
+    /** The manual panel is open: over the tall picture it takes the hidden film name's place too. */
+    let panel: Bool
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         proposal.replacingUnspecifiedDimensions()
@@ -2279,7 +2295,8 @@ private struct CameraLayout: Layout {
                                              safeBottom: safeArea.bottom)
                 : zone)
             place(bar, CGRect(x: 0, y: 0, width: w, height: barH))
-            place(overlay, zone)
+            let tall = aspect < zoneAspect - 0.01
+            place(overlay, tall && panel ? CGRect(x: 0, y: barH, width: w, height: max(h - barH - shutterH, vh)) : zone)
             place(name, CGRect(x: 0, y: barH + vh, width: w, height: max(h - barH - vh - shutterH, 0)))
             place(shutter, CGRect(x: 0, y: h - shutterH, width: w, height: shutterH))
         }
