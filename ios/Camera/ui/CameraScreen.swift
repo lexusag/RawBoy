@@ -318,7 +318,9 @@ struct CameraScreen: View {
                     if landscape {
                         Color.clear.allowsHitTesting(false)
                     } else {
+                        // On the tall picture (video) the name steps aside for the manual panel.
                         stockName(pill: tall).frame(maxHeight: .infinity)
+                            .hidden(when: tall && panelShown)
                     }
                 }
                 .opacity(1 - vm.idleStage.dim)
@@ -799,11 +801,10 @@ struct CameraScreen: View {
                             .contentShape(Rectangle())
                             .onTapGesture {}
                             .frame(maxWidth: landscape ? Self.panelWidthSideways : .infinity)
-                            // Sideways the panel lies on the picture, on a shade as wide as it; beside it the
-                            // picture still takes taps and swipes.
+                            // Sideways the panel lies on the picture; beside it the picture still takes taps
+                            // and swipes.
                             .padding(.top, landscape ? 8 : 0)
                             .padding(.bottom, landscape ? max(bottomInset - 5, 0) : 0)
-                            .background(Color.black.opacity(landscape ? 0.65 : 0))
                             .frame(maxWidth: .infinity)
                     } else if landscape {
                         sidewaysFilmName
@@ -812,13 +813,6 @@ struct CameraScreen: View {
                 .frame(maxWidth: .infinity)
                 .padding(.top, panel && !landscape ? 8 : 0)
                 .padding(.bottom, landscape && !panel ? 8 : 0)
-                .background {
-                    // Hardly a plate: the ticks and numbers carry their own shadows.
-                    if panel && !landscape {
-                        LinearGradient(colors: [.clear, .black.opacity(0.35)], startPoint: .top, endPoint: .bottom)
-                            .allowsHitTesting(false)
-                    }
-                }
             }
             }
             .opacity(1 - vm.idleStage.dim)
