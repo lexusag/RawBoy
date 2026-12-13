@@ -31,6 +31,9 @@ private var helpTopics: [HelpTopic] {
         HelpTopic(tr("Focus and brightness"), tr("Tap and hold the picture"), [
             tr("Tap the picture to lock focus there; brightness follows that spot."),
             tr("Double-tap a subject to track it. Tap TRACKING ✕ at the top to stop."),
+        ] + (CameraController.hasLidar ? [
+            tr("In stabilized video LiDAR is off; tracking works without depth."),
+        ] : []) + [
             tr("Press and hold the picture to lock only the brightness."),
             tr("Swipe the picture up to make it brighter, down to make it darker."),
             tr("With ISO and shutter set by hand, that swipe changes the shutter speed."),

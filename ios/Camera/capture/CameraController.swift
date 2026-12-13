@@ -495,6 +495,9 @@ final class CameraController: NSObject, @unchecked Sendable {
     private var seedingExposure = false
     /** Under stateLock: whether the LiDAR camera may stand in for the open one now, and whether it does. */
     private var lidarState = (possible: false, inUse: false)
+    /** The iPhone has LiDAR: what the app says about it is shown only then. */
+    static let hasLidar = AVCaptureDevice.default(.builtInLiDARDepthCamera, for: .video, position: .back) != nil
+
     /** The LiDAR camera may stand in for the open camera (the back W, LidarChoice, not refused). */
     var lidarPossible: Bool { stateLock.withLock { lidarState.possible } }
     /** The LiDAR camera is the open one. */

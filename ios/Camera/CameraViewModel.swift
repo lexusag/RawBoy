@@ -3160,6 +3160,9 @@ final class CameraViewModel: ObservableObject {
         // The running format was chosen with it off and can't: a restart picks one that can.
         if on, stabilizationAvailable, !activeFormatStabilizes, status == .ready, !switchingLens, let info {
             switchTo(info)
+        } else if on, tracking, CameraController.hasLidar {
+            // Depth stops under the followed subject (LidarChoice.wanted): say why it may hold less well.
+            message = tr("In stabilized video LiDAR is off; tracking works without depth.")
         }
     }
 

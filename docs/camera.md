@@ -136,7 +136,8 @@ correctly); **Settings › Mirror selfies** (Android, off by default) saves them
   (something covering the subject) or farther than the subject. Wherever depth doesn't read, tracking goes as without
   it. The wide lens is used as before when the LiDAR camera would lack anything it offers (checked at the first swap: exposure,
   focus, white balance, ISO and shutter ranges, field of view, photo size, raw format), in video with Apple Log or with
-  stabilization on (depth isn't stabilized; switched on later, depth just stops), and on the other lenses. No depth
+  stabilization on (depth isn't stabilized; switched on later, depth just stops), and on the other lenses. Settings (under Video stabilization) and Help say that
+  stabilization turns LiDAR off; switching it on while a subject is followed shows the same line as a notice. No depth
   while the phone is hot (serious or worse).
 - **Selfie flash (Android):** the selfie camera has no flash unit, so the bolt button there turns on a **screen flash**: on the
   shutter the screen goes to full brightness with a wide warm-white frame around the picture, and the shot is taken

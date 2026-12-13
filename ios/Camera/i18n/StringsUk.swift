@@ -374,6 +374,8 @@ let ukrainian: [String: String] = [
         "Стабілізація: увімкнено",
     "Stabilization: off":
         "Стабілізація: вимкнено",
+    "In stabilized video LiDAR is off; tracking works without depth.":
+        "У відео зі стабілізацією лідар вимикається, стеження працює без глибини.",
     "The round button at the viewfinder's edge turns stabilization on or off, not while recording.":
         "Кругла кнопка на краю видошукача вмикає й вимикає стабілізацію, але не під час запису.",
     "Standard: optical + electronic; Optical: lens only, no crop":
