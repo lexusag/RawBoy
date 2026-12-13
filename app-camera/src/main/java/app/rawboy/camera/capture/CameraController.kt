@@ -1657,7 +1657,8 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
                 TAG,
                 "RAW video frame $rawVideoFrameCount ${img.width}x${img.height}: levels ${levels != null}, cfa $cfa, " +
                     "colour ${color != null}, viewfinder ${rawFrames != null} gen ${rawFrames?.generation} paused ${rawFrames?.paused} " +
-                    "copied ${rawFrames?.copied} dropped ${rawFrames?.dropped}",
+                    "copied ${rawFrames?.copied} dropped ${rawFrames?.dropped}; fps $videoFps, ISO ${frames.value?.iso}, " +
+                    "${(frames.value?.exposureNs ?: 0L) / 1000} µs, boost ${levels?.boost}",
             )
         }
         if (levels == null || cfa == null || color == null) return
