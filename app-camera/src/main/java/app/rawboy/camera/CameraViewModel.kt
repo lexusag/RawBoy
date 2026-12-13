@@ -958,9 +958,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             controller.stillExposure(ev, frame) ?: return null
         }
         val autoEv = if (_videoMode.value) {
-            val appliedBias = if (_exposureLocked.value) lockedVideoBiasEv
-            else controller.compensationEv() - flatVideoRaiseEv(current)
-            -appliedBias
+            gradedRawVideoEv(current) ?: run {
+                val appliedBias = if (_exposureLocked.value) lockedVideoBiasEv
+                else controller.compensationEv() - flatVideoRaiseEv(current)
+                -appliedBias
+            }
         } else {
             live?.auto?.exposure ?: return null
         }
@@ -1514,7 +1516,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             if (uri != null && m != null) {
                 val keep = keepOriginal()
                 VideoStabilizer.enqueue(app, uri, r.name, m.file, platform.lenses.motionGain, keep) { text, savedUri ->
-                    onStabilizedDone(text, savedUri, originalUri = if (keep) null else uri)
+                    onStabilizedDone(text, savedUri, uri, dropped = !keep)
                 }
             }
         }
@@ -1682,24 +1684,37 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             if (uri != null && m != null) {
                 val keep = keepOriginal()
                 VideoStabilizer.enqueue(app, uri, take.name, m.file, platform.lenses.motionGain, keep) { text, savedUri ->
-                    onStabilizedDone(text, savedUri, originalUri = if (keep) null else uri)
+                    onStabilizedDone(text, savedUri, uri, dropped = !keep)
                 }
             }
         }
     }
 
-    /** Refreshes Gallery, shutter thumbnail, and lock-screen session URIs once [VideoStabilizer] finishes. */
-    private fun onStabilizedDone(text: String, savedUri: Uri?, originalUri: Uri?) {
+    /**
+     * Refreshes Gallery, the shutter thumbnail and the lock-screen session's URIs once [VideoStabilizer] has saved
+     * [savedUri], the steadied copy of [video] ([dropped]: the original was to go). The thumbnail moves to the copy only
+     * while it still shows [video]: a photo taken during the render (7-10 s) stays the newest.
+     */
+    private fun onStabilizedDone(text: String, savedUri: Uri?, video: Uri, dropped: Boolean) {
         viewModelScope.launch {
             _message.value = text
-            if (savedUri != null) {
-                _sessionGalleryUris.update { set -> (if (originalUri != null) set - originalUri else set) + savedUri }
-                gallery.refresh(if (_sessionOnlyGallery.value) _sessionGalleryUris.value else null)
-                gallery.items.value.firstOrNull { it.primary.id == savedUri.toString() }?.let { item ->
-                    gallery.loadThumbnail(item, sizePx = 160)?.let { bmp -> _lastShot.value = LastShot(savedUri, bmp) }
+            if (savedUri == null) return@launch
+            // An empty copy keeps the original; it leaves the session list only if it is really gone.
+            val gone = dropped && !exists(video)
+            _sessionGalleryUris.update { set -> if (video in set) (if (gone) set - video else set) + savedUri else set }
+            gallery.refresh(if (_sessionOnlyGallery.value) _sessionGalleryUris.value else null)
+            if (_lastShot.value?.uri != video) return@launch
+            gallery.items.value.firstOrNull { it.primary.id == savedUri.toString() }?.let { item ->
+                gallery.loadThumbnail(item, sizePx = 160)?.let { bmp ->
+                    if (_lastShot.value?.uri == video) _lastShot.value = LastShot(savedUri, bmp)
                 }
             }
         }
+    }
+
+    /** True while [uri] still opens (a MediaStore item not deleted). */
+    private suspend fun exists(uri: Uri): Boolean = withContext(Dispatchers.IO) {
+        runCatching { app.contentResolver.openFileDescriptor(uri, "r")?.use { true } ?: false }.getOrDefault(false)
     }
 
     /** Gallery's "Stabilize": renders a stabilized copy again from the video and its `.motion` file (after a failure, or on demand). */
@@ -1707,7 +1722,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         _message.value = tr("Stabilizing a copy…")
         // Asked for by hand: the video always stays.
         VideoStabilizer.enqueue(app, video, displayName.substringBeforeLast('.'), motion, platform.lenses.motionGain, keepOriginal = true) { text, savedUri ->
-            onStabilizedDone(text, savedUri, originalUri = null)
+            onStabilizedDone(text, savedUri, video, dropped = false)
         }
     }
 
@@ -3143,12 +3158,15 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             val appliedBias = if (manual != null) 0f
             else if (_exposureLocked.value) lockedVideoBiasEv
             else controller.compensationEv() - flatVideoRaiseEv(s)
-            val baseVideo = VideoDevelopPolicy.baseParams(
+            val policy = VideoDevelopPolicy.baseParams(
                 tier = tier,
                 asShot = l.defaults,
                 isFilmLook = s.look.film != null,
                 appliedHardwareBiasEv = appliedBias,
             )
+            // Graded RAW video is as bright as a photo of the scene: the photo's exposure (AE's, lifted where it put
+            // the scene dark), held for the whole take.
+            val baseVideo = gradedRawVideoEv(s)?.let { policy.copy(exposure = it) } ?: policy
             // Manual ISO/shutter in RAW video: hold the takeover develop EV so brightness doesn't jump when AE_MODE_OFF
             // drops postRawBoost back to 1.0x or clamps ISO/shutter; EV slider is inactive while manual is on.
             if (manual != null) baseVideo.copy(exposure = manual.developEv) else baseVideo
@@ -3210,6 +3228,29 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 Log.w(TAG, "Histogram failed", e)
             }
         }
+    }
+
+    /** [gradedRawVideoEv] as the take started: one exposure for the whole take, so the recording never pumps. */
+    @Volatile
+    private var takeExposureEv: Float? = null
+
+    /**
+     * The develop exposure of graded RAW video: the live auto develop's, as photos get it ([AutoTone.develop] with
+     * `phoneAe`: AE's exposure lifted towards [AutoTone.PHONE_KEY], at most +2 EV, AE compensation taken out so the
+     * Exposure setting adds it back), held from the start of a take to its end. Null for Flat (Apple Log, graded at
+     * 0 EV) and ISP video, which keep [VideoDevelopPolicy]'s exposure.
+     */
+    private fun gradedRawVideoEv(s: CameraSettings): Float? {
+        if (!_videoMode.value || !controller.rawVideoSession || s.flatVideo) {
+            takeExposureEv = null
+            return null
+        }
+        val auto = live?.auto?.exposure
+        if (_recordingMs.value == null) {
+            takeExposureEv = null
+            return auto
+        }
+        return takeExposureEv ?: auto?.also { takeExposureEv = it }
     }
 
     /**

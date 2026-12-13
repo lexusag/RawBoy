@@ -344,7 +344,7 @@ class GalleryStore(private val app: Context) {
         }
         if (isVideo) {
             val retriever = MediaMetadataRetriever()
-            return try {
+            val frame = try {
                 retriever.setDataSource(app, uri)
                 retriever.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
             } catch (_: Throwable) {
@@ -352,6 +352,8 @@ class GalleryStore(private val app: Context) {
             } finally {
                 runCatching { retriever.release() }
             }
+            // The system's frame decoder timed out on 10-bit HEVC takes: decode the first frame ourselves.
+            return frame ?: VideoFirstFrame.decode(app, uri, sizePx)
         }
         return decodeSampledBitmap(uri, sizePx)
     }
