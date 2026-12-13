@@ -488,7 +488,7 @@ class CameraSettingsTest {
         assertTrue(d.videoTenBit)
         assertFalse(d.videoHorizonLock)
         assertFalse(d.videoMotionData)
-        assertEquals(StabilizedFiles.STABILIZED_ONLY, d.videoSavedFiles)
+        assertEquals(StabilizedFiles.BOTH, d.videoSavedFiles)
         assertTrue(d.copy(videoStabilizationMode = VideoStabilizationMode.ENHANCED).videoMotionData)
         // 1080p bitrates match iOS #559 parity.
         assertEquals(12_000_000, VideoQuality.LOW.bitrate(flat = false))
@@ -502,7 +502,7 @@ class CameraSettingsTest {
             videoFps = VideoFps.FPS_24,
             videoTenBit = false,
             videoHorizonLock = true,
-            videoSavedFiles = StabilizedFiles.BOTH,
+            videoSavedFiles = StabilizedFiles.STABILIZED_ONLY,
         )
         assertEquals(d, changed.resetToDefaults())
     }

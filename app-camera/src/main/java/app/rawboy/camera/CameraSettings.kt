@@ -229,7 +229,7 @@ data class CameraSettings(
      */
     val videoHorizonLock: Boolean = false,
     /** With [VideoStabilizationMode.ENHANCED]: keep only the stabilized video, or the original beside it. */
-    val videoSavedFiles: StabilizedFiles = StabilizedFiles.STABILIZED_ONLY,
+    val videoSavedFiles: StabilizedFiles = StabilizedFiles.BOTH,
     /**
      * Experimental: embed an upright depth map in saved DNG files (`"RBDP"` trailer, [app.rawboy.export.DngDepth]) for
      * portrait post-processing in RawBoy Pro, made the way [depthSource] says.

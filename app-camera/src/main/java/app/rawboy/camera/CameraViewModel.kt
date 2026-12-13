@@ -738,6 +738,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         if (_recordingMs.value != null) return
         change { it.copy(videoFps = fps) }
         controller.setVideoFps(activeVideoFps())
+        // RAW video: a new frame rate on the running session left the Pixel's AE converged 3 EV under (a fresh session
+        // meters right), so the session starts again.
+        if (_videoMode.value && controller.rawVideoSession && activeCaptures == 0) restartCamera()
     }
 
     /** Prefer 10-bit HLG10 capture + 10-bit HEVC Main10 encoding where supported. Not in the middle of a recording. */
@@ -3145,9 +3148,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    /** Extra AE raise for 8-bit Flat video (10-bit HLG10 already has scene-linear highlight/shadow headroom). */
+    /**
+     * Extra AE raise for 8-bit Flat video from the ISP (10-bit HLG10 already has scene-linear highlight/shadow
+     * headroom; RAW video encodes Apple Log from the raw itself, named and graded at 0 EV).
+     */
     private fun flatVideoRaiseEv(s: CameraSettings): Float =
-        if (_videoMode.value && s.flatVideo && !controller.hlg10Session) VideoRecorder.FLAT_RAISE_EV else 0f
+        if (_videoMode.value && s.flatVideo && !controller.hlg10Session && !controller.rawVideoSession) VideoRecorder.FLAT_RAISE_EV else 0f
 
     /**
      * AE compensation the preview runs with.
