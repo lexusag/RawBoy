@@ -1,4 +1,4 @@
-# AI denoise (Desktop & Web, Pro & Auto)
+**AI denoise (macOS, web, 2026-12-13)**
 
 - Added **AI denoise** (`0–100`) to RawBoy Pro (Detail tab) and RawBoy Auto (detail view & batch export) on **RawBoy Desktop** (Core ML, `RawNindLinear.mlpackage`) and **RawBoy Web** (ONNX Runtime WebGPU/WASM, `rawnind_linear_fp16.onnx`, 15 MB).
 - Runs RawNIND Linear Rec.2020 (CC-BY-4.0 weights, clean-room FP32-compute export) **stacked after RawBoy's wavelet/Auto denoise**, so coarse demosaiced colour blotches are cleared first and the neural model removes fine residual grain without turning textures waxy.

@@ -376,7 +376,7 @@ public final class PhotoSession: ObservableObject {
                 aiDenoiseTask?.cancel()
                 aiDenoiseTask = nil
                 aiDenoiseWorking = false
-                aiDetail = DetailTile(rect: tile.rect, pixels: AiDenoiser.blendHalfRgb(hit.base, hit.ai, strength: strength))
+                aiDetail = Self.makeDetailTile(rect: tile.rect, pixels: AiDenoiser.blendHalfRgb(hit.base, hit.ai, strength: strength))
                 return
             }
             aiDetail = nil
@@ -401,7 +401,7 @@ public final class PhotoSession: ObservableObject {
                 case .success(let pair):
                     aiDetailCache = (key, pair.base, pair.ai)
                     if params.aiDenoise > 0 {
-                        aiDetail = DetailTile(rect: latest.rect, pixels: AiDenoiser.blendHalfRgb(pair.base, pair.ai, strength: params.aiDenoise))
+                        aiDetail = Self.makeDetailTile(rect: latest.rect, pixels: AiDenoiser.blendHalfRgb(pair.base, pair.ai, strength: params.aiDenoise))
                     }
                 case .failure(let error):
                     if !(error is CancellationError) { onMessage("AI denoise failed: \(error.localizedDescription)") }
@@ -453,6 +453,13 @@ public final class PhotoSession: ObservableObject {
                 if !(error is CancellationError) { onMessage("AI denoise failed: \(error.localizedDescription)") }
             }
         }
+    }
+
+    private static func makeDetailTile(rect: PixelRect, pixels: [UInt16]) -> DetailTile {
+        let tex = pixels.withUnsafeBufferPointer {
+            DevelopTextures.halfRgbTexture(rect.width, rect.height, $0.baseAddress!)
+        }
+        return DetailTile(rect: rect, pixels: pixels, texture: tex)
     }
 
     /** The photo's portrait depth map (RawBoy Camera DNG), or nil: the Portrait blur controls need one. */
