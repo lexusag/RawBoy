@@ -1234,4 +1234,83 @@ let ukrainian: [String: String] = [
         "На екрані",
     "Controls":
         "Керування",
+    // What tracking calls the thing it follows (SubjectPick.classNames).
+    "Face":
+        "Обличчя",
+    "Person":
+        "Людина",
+    "Cat":
+        "Кіт",
+    "Dog":
+        "Пес",
+    "Figurine":
+        "Фігурка",
+    "Soft toy":
+        "М’яка іграшка",
+    "Doll":
+        "Лялька",
+    "Toy":
+        "Іграшка",
+    "Watch":
+        "Наручний годинник",
+    "Clock":
+        "Годинник",
+    "Cup":
+        "Чашка",
+    "Glass":
+        "Склянка",
+    "Bottle":
+        "Пляшка",
+    "Vase":
+        "Ваза",
+    "Flowers":
+        "Квіти",
+    "Flower":
+        "Квітка",
+    "Plant":
+        "Рослина",
+    "Chair":
+        "Стілець",
+    "Sofa":
+        "Диван",
+    "Lamp":
+        "Лампа",
+    "Candle":
+        "Свічка",
+    "Book":
+        "Книжка",
+    "Smartphone":
+        "Телефон",
+    "Laptop":
+        "Ноутбук",
+    "Keyboard":
+        "Клавіатура",
+    "TV":
+        "Телевізор",
+    "Monitor":
+        "Монітор",
+    "Headphones":
+        "Навушники",
+    "Sunglasses":
+        "Сонцезахисні окуляри",
+    "Glasses":
+        "Окуляри",
+    "Backpack":
+        "Рюкзак",
+    "Bag":
+        "Сумка",
+    "Shoe":
+        "Взуття",
+    "Ball":
+        "М’яч",
+    "Bicycle":
+        "Велосипед",
+    "Motorcycle":
+        "Мотоцикл",
+    "Car":
+        "Машина",
+    "Bird":
+        "Птах",
+    "Fruit":
+        "Фрукт",
 ]

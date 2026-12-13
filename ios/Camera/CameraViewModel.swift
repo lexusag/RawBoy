@@ -279,6 +279,16 @@ final class CameraViewModel: ObservableObject {
     private let subject = SubjectTracker()
     /** Tracking was asked for by hand, so a spot it can't follow is said out loud. */
     private var trackRequested = false
+    /** From the focus point to the followed object's middle, shares of the unzoomed picture. */
+    private(set) var subjectShift = CGVector.zero
+    /** What is followed is called (English), and the same while it is shown under the brackets. */
+    @Published private(set) var subjectName: String?
+    @Published private(set) var subjectLabel: String?
+    private var labelTask: Task<Void, Never>?
+    /** How long the name stays under the brackets (s). */
+    private static let labelSeconds: TimeInterval = 2
+    /** Smallest move of a followed subject that sets the camera's focus and exposure points again. */
+    private static let minRefocusMove = 0.02
     /** The tracked subject is out of sight (held for a moment): metering goes to the centre meanwhile. */
     private var subjectHidden = false
     private var sentHidden = false
@@ -492,6 +502,7 @@ final class CameraViewModel: ObservableObject {
             Task { @MainActor in self?.sessionFailed(error) }
         }
         controller.setScanQr(settings.scanQr)
+        controller.setTrackWanted(settings.trackFocus, apply: true)
         controller.setInstantCapture(settings.instantCapture)
         updateLensSmudge()
         Task { [weak self] in
@@ -981,7 +992,27 @@ final class CameraViewModel: ObservableObject {
         following = false
         trackRequested = false
         subjectSize = nil
+        subjectShift = .zero
         sizeSmoother = SubjectPick.SizeSmoother()
+        subjectName = nil
+        hideLabel()
+    }
+
+    private func showLabel() {
+        guard let name = subjectName else { return hideLabel() }
+        subjectLabel = name
+        labelTask?.cancel()
+        labelTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(Self.labelSeconds * 1e9))
+            guard !Task.isCancelled else { return }
+            self?.subjectLabel = nil
+        }
+    }
+
+    private func hideLabel() {
+        labelTask?.cancel()
+        labelTask = nil
+        if subjectLabel != nil { subjectLabel = nil }
     }
 
     /** A ring position, kept inside the viewfinder (digital zoom can put the locked spot past its edge). */
@@ -993,7 +1024,18 @@ final class CameraViewModel: ObservableObject {
      */
     private func subjectTracked(_ generation: Int, _ event: SubjectTracker.Event) {
         guard generation == subject.currentGeneration, let point = focusPoint else { return }
+        // While the ring is dragged the finger says where focus goes; the drop focuses and follows from there.
+        if dragPoint != nil {
+            switch event {
+            case .moved, .searching, .lost: return
+            case .started, .named: break
+            }
+        }
         switch event {
+        case .named(let name):
+            guard name != subjectName else { return }
+            subjectName = name
+            showLabel()
         case .started(let ok):
             tracking = ok
             if ok {
@@ -1008,9 +1050,11 @@ final class CameraViewModel: ObservableObject {
                 message = tr("Not enough detail to track")
             }
             trackRequested = false
-        case .moved(let x, let y, let found, let size):
+        case .moved(let x, let y, let found, let size, let shift):
             guard tracking else { return }
             if found, let size {
+                // The frame's offset changes with its size: both are picked up on the screen's next pass.
+                subjectShift = shift
                 let eased = sizeSmoother.update(size)
                 if eased != subjectSize { subjectSize = eased }
             }
@@ -1025,6 +1069,8 @@ final class CameraViewModel: ObservableObject {
             // A brief miss keeps metering on the subject: jumping to the centre and back flickered the exposure.
             let now = ProcessInfo.processInfo.systemUptime
             hiddenSince = found ? nil : (hiddenSince ?? now)
+            // Back after being gone: say again what is followed.
+            if found && (relocked || subjectHidden) { showLabel() }
             subjectHidden = hiddenSince.map { now - $0 >= Self.hiddenGrace } ?? false
             // Each move reconfigures the device: a few a second keep the AF box on the subject, and the last one
             // still goes out once the subject stops. Hiding or reappearing goes out at once (metering follows it).
@@ -1039,7 +1085,8 @@ final class CameraViewModel: ObservableObject {
                 following = true
                 takeOver = true
             }
-            if takeOver || (shown != sentFocus && now - lastFocusMove >= Self.focusMoveInterval) || subjectHidden != sentHidden {
+            let farEnough = sentFocus.map { hypot(shown.x - $0.x, shown.y - $0.y) >= Self.minRefocusMove } ?? true
+            if takeOver || (farEnough && now - lastFocusMove >= Self.focusMoveInterval) || subjectHidden != sentHidden {
                 lastFocusMove = now
                 sentFocus = shown
                 sentHidden = subjectHidden
@@ -2530,6 +2577,9 @@ final class CameraViewModel: ObservableObject {
         }
         if prev.geotag != next.geotag {
             updateLocation()
+        }
+        if prev.trackFocus != next.trackFocus {
+            controller.setTrackWanted(next.trackFocus, apply: recorder == nil)
         }
         if prev.trackFocus && !next.trackFocus, tracking, let p = focusPoint {
             focusAt(p.x, p.y)

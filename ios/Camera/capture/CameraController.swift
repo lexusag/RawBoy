@@ -518,6 +518,8 @@ final class CameraController: NSObject, @unchecked Sendable {
     /** Idle power saving (queue). */
     private var idleFps: Int?
     private var idleQuiet = false
+    /** Tracking after every tap is on: video detects bodies and animals only then. */
+    private var trackWanted = false
     /** Between pause and resume (queue): the lens smudge timer waits. */
     private var asleep = false
     private var held: Held?
@@ -538,6 +540,8 @@ final class CameraController: NSObject, @unchecked Sendable {
     private var detectionCallback: (([SubjectPick.Detection]) -> Void)?
     /** Under stateLock: the detected faces don't steer exposure now. */
     private var facesOff = false
+    /** When a callback last had a face (under stateLock). */
+    private var facesAt: TimeInterval = 0
     private var lensSmudgeCallback: ((String, LensSmudgeReading) -> Void)?
     private var interruptedCallback: ((AVCaptureSession.InterruptionReason?) -> Void)?
     private var interruptionEndedCallback: (() -> Void)?
@@ -1179,15 +1183,19 @@ final class CameraController: NSObject, @unchecked Sendable {
 
     /**
      * Faces, bodies, cats and dogs (tracking picks among them; in photo mode faces also steer the live and the shot's
-     * exposure) and QR codes (scanQr), as far as the current camera and format offer them. Set per configuration, never
-     * per tap: a tap while recording leaves the outputs alone.
+     * exposure) and QR codes (scanQr), as far as the current camera and format offer them. In video, bodies and animals
+     * only when tracking after a tap is on: each detector costs battery and heat over a long take. Set per
+     * configuration, never per tap: a tap while recording leaves the outputs alone.
      */
     private func updateMetadataTypes() {
         let available = metadataOutput.availableMetadataObjectTypes
         var wanted: [AVMetadataObject.ObjectType] = []
         if !idleQuiet {
-            wanted = [.face, .humanBody, .humanFullBody, .catBody, .dogBody]
-            if #available(iOS 26.0, *) { wanted += [.catHead, .dogHead] }
+            wanted = [.face]
+            if !videoFormat || trackWanted {
+                wanted += [.humanBody, .humanFullBody, .catBody, .dogBody]
+                if #available(iOS 26.0, *) { wanted += [.catHead, .dogHead] }
+            }
             if scanQr { wanted.append(.qr) }
         }
         metadataOutput.metadataObjectTypes = wanted.filter { available.contains($0) }
@@ -1245,6 +1253,15 @@ final class CameraController: NSObject, @unchecked Sendable {
             guard self.idleFps != fps else { return }
             self.idleFps = fps
             if self.configured { self.applyFrameRate() }
+        }
+    }
+
+    /** The setting "Track subject after tap". `apply` false (recording): the outputs are left alone until next time. */
+    func setTrackWanted(_ on: Bool, apply: Bool) {
+        queue.async {
+            guard self.trackWanted != on else { return }
+            self.trackWanted = on
+            if apply && self.configured { self.updateMetadataTypes() }
         }
     }
 
@@ -1641,8 +1658,13 @@ final class CameraController: NSObject, @unchecked Sendable {
                 // The tap's one-shot scan still running (a subject lost right after it): left to finish, it holds by itself.
                 let scanning = mode == .locked && device.focusMode == .autoFocus
                 if !scanning, device.isFocusModeSupported(mode) { device.focusMode = mode }
-                if device.isExposurePointOfInterestSupported, device.isExposureModeSupported(.continuousAutoExposure), !self.exposureLocked {
-                    device.exposurePointOfInterest = meter ? point : CGPoint(x: 0.5, y: 0.5)
+                let metered = meter ? point : CGPoint(x: 0.5, y: 0.5)
+                // A followed subject barely moved: setting the point and mode again restarts AE, which pumps.
+                let held = follow && device.exposureMode == .continuousAutoExposure
+                    && abs(device.exposurePointOfInterest.x - metered.x) < 0.03
+                    && abs(device.exposurePointOfInterest.y - metered.y) < 0.03
+                if !held, device.isExposurePointOfInterestSupported, device.isExposureModeSupported(.continuousAutoExposure), !self.exposureLocked {
+                    device.exposurePointOfInterest = metered
                     // A manual still (Exposure off 0) is being captured: its custom exposure must hold until the frame
                     // is taken (tracking calls this ~15 times a second). endManualExposure brings AE back afterwards.
                     // ISO and shutter by hand stay too.
@@ -2009,7 +2031,17 @@ extension CameraController: AVCaptureVideoDataOutputSampleBufferDelegate, AVCapt
         let detections = objects.compactMap { Self.detection($0, front: front) }
         onDetections?(detections)
         let faces = detections.filter { $0.kind == .face }.map(\.rect)
-        stateLock.withLock { if !facesOff { state.faces = faces } }
+        // A callback may carry only bodies or a QR code: that alone doesn't mean the faces left.
+        let now = ProcessInfo.processInfo.systemUptime
+        stateLock.withLock {
+            guard !facesOff else { return }
+            if !faces.isEmpty {
+                state.faces = faces
+                facesAt = now
+            } else if objects.isEmpty || now - facesAt > 0.3 {
+                state.faces = []
+            }
+        }
     }
 
     private static func detection(_ object: AVMetadataObject, front: Bool) -> SubjectPick.Detection? {

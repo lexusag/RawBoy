@@ -137,12 +137,72 @@ final class SubjectPickTests: XCTestCase {
         XCTAssertEqual(front.midX, sensor.midY, accuracy: 1e-9)
     }
 
-    func testMaskBoxIsTheObjectUnderTheTap() throws {
-        let inside = { (x: Int, y: Int) in (20..<40).contains(x) && (10..<60).contains(y) }
-        let found = try XCTUnwrap(SubjectPick.maskBox(width: 100, height: 100, at: CGPoint(x: 0.3, y: 0.3), isSet: inside))
-        XCTAssertEqual(found, CGRect(x: 0.2, y: 0.1, width: 0.2, height: 0.5))
-        XCTAssertNil(SubjectPick.maskBox(width: 100, height: 100, at: CGPoint(x: 0.8, y: 0.8), isSet: inside))
-        XCTAssertNil(SubjectPick.maskBox(width: 100, height: 100, at: CGPoint(x: 0.5, y: 0.5), isSet: { _, _ in true }))
+    private func bits(_ w: Int, _ h: Int, _ set: (Int, Int) -> Bool) -> [Bool] {
+        (0..<(w * h)).map { set($0 % w, $0 / w) }
+    }
+
+    func testTheObjectUnderTheTapIsItsConnectedPart() throws {
+        // Two things side by side: only the tapped one.
+        let two = bits(100, 100) { x, y in ((20..<40).contains(x) && (10..<60).contains(y)) || ((70..<90).contains(x) && (20..<30).contains(y)) }
+        let found = try XCTUnwrap(ObjectShape.find(width: 100, height: 100, bits: two, at: CGPoint(x: 0.3, y: 0.3)))
+        XCTAssertEqual(found.box, CGRect(x: 0.2, y: 0.1, width: 0.2, height: 0.5))
+        XCTAssertEqual(found.seed.x, 0.305, accuracy: 0.006)
+        XCTAssertEqual(found.seed.y, 0.35, accuracy: 0.006)
+        XCTAssertNil(ObjectShape.find(width: 100, height: 100, bits: two, at: CGPoint(x: 0.55, y: 0.8)))
+        XCTAssertNil(ObjectShape.find(width: 100, height: 100, bits: bits(100, 100) { _, _ in true },
+                                      at: CGPoint(x: 0.5, y: 0.5)))
+    }
+
+    /** A ring (a clock's rim): its centroid is off it, so the seed is its nearest pixel. */
+    func testTheSeedOfARingIsOnTheRing() throws {
+        let ring = bits(101, 101) { x, y in
+            let d = hypot(Double(x - 50), Double(y - 50))
+            return d >= 20 && d <= 30
+        }
+        let found = try XCTUnwrap(ObjectShape.find(width: 101, height: 101, bits: ring, at: CGPoint(x: 0.75, y: 0.5)))
+        XCTAssertTrue(ring[Int(found.seed.y * 101) * 101 + Int(found.seed.x * 101)])
+        XCTAssertEqual(found.box.midX, 0.5, accuracy: 0.01)
+    }
+
+    /** A cup held in front of a person is the cup; the person's own silhouette and any face stand. */
+    func testABoxMuchBiggerThanTheTappedObjectDoesNotStand() {
+        let torso = SubjectPick.Detection(kind: .humanBody, id: 1, rect: CGRect(x: 0.3, y: 0.3, width: 0.4, height: 0.6))
+        let cup = CGRect(x: 0.45, y: 0.5, width: 0.08, height: 0.1)
+        XCTAssertFalse(SubjectPick.keeps(torso, object: cup))
+        XCTAssertTrue(SubjectPick.keeps(torso, object: CGRect(x: 0.32, y: 0.32, width: 0.34, height: 0.55)))
+        XCTAssertTrue(SubjectPick.keeps(box(.face, 0.5, 0.5, 0.4), object: cup))
+        XCTAssertTrue(SubjectPick.keeps(box(.catHead, 0.5, 0.5, 0.4), object: cup))
+    }
+
+    func testTheCropStaysInsideAndRefusesACutObject() throws {
+        let size = CGSize(width: 768, height: 1024)
+        let corner = SubjectPick.cropRect(around: CGPoint(x: 0.99, y: 0.01), in: size)
+        XCTAssertEqual(corner, CGRect(x: 461, y: 0, width: 307, height: 307))
+        let crop = SubjectPick.cropRect(around: CGPoint(x: 0.5, y: 0.5), in: size)
+        let small = ObjectShape(box: CGRect(x: 0.25, y: 0.25, width: 0.5, height: 0.5), seed: CGPoint(x: 0.5, y: 0.5))
+        let back = try XCTUnwrap(SubjectPick.uncrop(small, crop: crop, in: size))
+        XCTAssertEqual(back.seed.x, 0.5, accuracy: 0.002)
+        XCTAssertEqual(back.seed.y, 0.5, accuracy: 0.002)
+        XCTAssertEqual(back.box.width, 0.5 * 307 / 768, accuracy: 0.001)
+        let cut = ObjectShape(box: CGRect(x: 0, y: 0.25, width: 0.5, height: 0.5), seed: CGPoint(x: 0.2, y: 0.5))
+        XCTAssertNil(SubjectPick.uncrop(cut, crop: crop, in: size))
+        // The same side of the picture's own edge cuts nothing.
+        let left = SubjectPick.cropRect(around: CGPoint(x: 0.02, y: 0.5), in: size)
+        XCTAssertNotNil(SubjectPick.uncrop(cut, crop: left, in: size))
+    }
+
+    func testTheNameIsTheMostSpecificSureClass() {
+        XCTAssertEqual(SubjectPick.name(classes: [("toy", 0.9), ("figurine", 0.6)]), "Figurine")
+        XCTAssertEqual(SubjectPick.name(classes: [("clock", 0.5), ("timepiece", 0.6)]), "Clock")
+        XCTAssertNil(SubjectPick.name(classes: [("clock", 0.2), ("material", 0.9)]))
+        XCTAssertEqual(SubjectPick.name(.humanFullBody), "Person")
+        XCTAssertEqual(SubjectPick.name(.dogHead), "Dog")
+    }
+
+    func testAFollowerRebasedAfterAPauseIsNotLost() {
+        var follower = SubjectPick.Follower(box(.face, 0.5, 0.5, 0.2, id: 1), now: 0)
+        follower.rebase(now: 60_000)
+        XCTAssertEqual(follower.update([], now: 60_100), .hidden)
     }
 
     func testPatchScaleFollowsTheBoxWithinLimits() {

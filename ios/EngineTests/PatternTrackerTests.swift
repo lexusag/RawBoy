@@ -286,6 +286,32 @@ final class PatternTrackerTests: XCTestCase {
                                                    y: 100 / Float(h))), PatternTracker.minScore)
     }
 
+    /** A patch that shrank (the subject went away) is still searched for at its own size. */
+    func testAShrunkPatchIsFoundAgain() throws {
+        let t = PatternTracker()
+        XCTAssertTrue(t.start(width: w, height: h, grey: frame(100, 80), x: 120 / Float(w), y: 100 / Float(h), now: 0,
+                              scale: 0.5))
+        _ = t.update(width: w, height: h, grey: frame(100, 80, covered: true), now: 500)
+        var now: Int64 = 500
+        var back: PatternTracker.Result?
+        for _ in 1...30 where back == nil {
+            now += 66
+            let r = try XCTUnwrap(t.update(width: w, height: h, grey: frame(230, 160), now: now))
+            if r.found { back = r }
+        }
+        XCTAssertEqual(try XCTUnwrap(back).x, 250 / Float(w), accuracy: 3 / Float(w))
+    }
+
+    /** Frames that stopped for a minute (a paused viewfinder) don't count as the subject being gone. */
+    func testAfterAPauseThePatchIsStillFollowed() throws {
+        let t = PatternTracker()
+        XCTAssertTrue(t.start(width: w, height: h, grey: frame(100, 80), x: 120 / Float(w), y: 100 / Float(h), now: 0))
+        t.rebase(now: 60_000)
+        let r = try XCTUnwrap(t.update(width: w, height: h, grey: frame(102, 81), now: 60_066))
+        XCTAssertFalse(r.lost)
+        XCTAssertTrue(r.found)
+    }
+
     func testTheSearchGivesUp() throws {
         let t = try searchingTracker()
         var now: Int64 = 500

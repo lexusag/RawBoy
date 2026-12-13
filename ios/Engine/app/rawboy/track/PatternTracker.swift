@@ -76,6 +76,11 @@ public final class PatternTracker {
     private static let searchScales: [Float] = [1, 1 / 1.25, 1.25]
     /** The finest the whole frame is resampled for a search (frame px per template px): bounds its cost. */
     private static let searchMinScale: Float = 0.75
+    /**
+     * A patch that shrank (the subject went away) is searched for finer than that, or it is never matched again, but
+     * no finer than this: a search costs as the square of it.
+     */
+    private static let searchFloorScale: Float = 0.5
     /** Coarse places per stored view that are looked at closely. */
     private static let spotsPerView = 3
     /**
@@ -229,6 +234,21 @@ public final class PatternTracker {
         return result
     }
 
+    /**
+     * Frames stopped coming for a while (the viewfinder paused: Settings, the gallery, sleep): the clocks start again at
+     * `now`, so the time without frames doesn't count as the patch being out of sight.
+     */
+    public func rebase(now: Int64) {
+        guard template != nil else { return }
+        lastGood = now
+        lastView = now
+        lastSearch = 0
+        searching = false
+        pending = nil
+        vx = 0
+        vy = 0
+    }
+
     public func stop() {
         template = nil
         anchor = nil
@@ -346,7 +366,8 @@ public final class PatternTracker {
         lastSearch = now
         let k = Self.searchScales[searches % Self.searchScales.count]
         searches += 1
-        pending = searchFrame(grey, width, height, min(max(scale * k, Self.searchMinScale), maxScale(width, height)))
+        let finest = min(Self.searchMinScale, max(Self.searchFloorScale, scale * 0.8))
+        pending = searchFrame(grey, width, height, min(max(scale * k, finest), maxScale(width, height)))
         return nil
     }
 

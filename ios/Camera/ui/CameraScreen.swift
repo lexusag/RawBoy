@@ -591,7 +591,30 @@ struct CameraScreen: View {
         guard vm.tracking, vm.dragPoint == nil, let size = vm.subjectSize else {
             return CGRect(x: centre.x - 36, y: centre.y - 36, width: 72, height: 72)
         }
-        return SubjectPick.frame(size: size, zoom: CGFloat(vm.digitalZoom), centre: centre, picture: picture)
+        // The object's middle, beside the place on it that is followed.
+        let zoom = CGFloat(vm.digitalZoom)
+        let middle = CGPoint(x: centre.x + vm.subjectShift.dx * zoom * picture.width,
+                             y: centre.y + vm.subjectShift.dy * zoom * picture.height)
+        return SubjectPick.frame(size: size, zoom: zoom, centre: middle, picture: picture)
+    }
+
+    /**
+     * Where the followed thing's name stands: below its brackets as the screen shows them (the picture is turned by
+     * `turns`), above them where there is no room below.
+     */
+    private static func labelPosition(_ mark: CGRect, _ picture: CGSize, turns: Int) -> CGPoint {
+        // Screen "down" in the upright picture's coordinates.
+        let down = [CGVector(dx: 0, dy: 1), CGVector(dx: 1, dy: 0), CGVector(dx: 0, dy: -1),
+                    CGVector(dx: -1, dy: 0)][turns % 4]
+        let reach = (turns % 2 == 1 ? mark.width : mark.height) / 2 + 14
+        func at(_ side: CGFloat) -> CGPoint {
+            CGPoint(x: mark.midX + down.dx * reach * side, y: mark.midY + down.dy * reach * side)
+        }
+        let inside = CGRect(origin: .zero, size: picture).insetBy(dx: 12, dy: 12)
+        let p = inside.contains(at(1)) ? at(1) : at(-1)
+        // Along the line of text, kept off the sides.
+        return turns % 2 == 1 ? CGPoint(x: p.x, y: min(max(p.y, 44), picture.height - 44))
+                              : CGPoint(x: min(max(p.x, 44), picture.width - 44), y: p.y)
     }
 
     /** A tap that places (or re-places) the focus point. */
@@ -657,6 +680,9 @@ struct CameraScreen: View {
             .accessibilityElement()
             .accessibilityLabel(tr("Focus point"))
             .accessibilityIdentifier("cam.focusring")
+            .accessibilityValue(vm.subjectName.map { tr($0) } ?? "")
+            // Without one the default activation is the tap: it would re-focus and stop the tracking.
+            .accessibilityAction { vm.trackFocusPoint() }
             .accessibilityActions {
                 if !vm.tracking {
                     Button(tr("Track subject")) { vm.trackFocusPoint() }
@@ -715,7 +741,15 @@ struct CameraScreen: View {
         case .aeAfLock: (text, label) = (tr("AE/AF LOCK  ✕"), tr("Unlock focus and exposure"))
         case .afLock: (text, label) = (tr("AF LOCK  ✕"), tr("Unlock focus"))
         }
-        return LockPill(text) { vm.release(chip) }.accessibilityLabel(label).accessibilityIdentifier("cam.lockchip")
+        return LockPill(text) {
+            // The pill appears at the top centre after a tap: a double-tap there must still track.
+            if case .afLock = chip, Date().timeIntervalSince(lastFocusTap) <= Self.doubleTapSeconds {
+                lastFocusTap = Date()
+                vm.trackFocusPoint()
+            } else {
+                vm.release(chip)
+            }
+        }.accessibilityLabel(label).accessibilityIdentifier("cam.lockchip")
     }
 
     /** The histogram at the top right of the viewfinder. */
@@ -936,6 +970,19 @@ struct CameraScreen: View {
                                             // Glides after a followed subject; a tap or a drag jumps.
                                             .animation(vm.tracking && vm.dragPoint == nil ? .linear(duration: 0.1) : nil,
                                                        value: mark)
+                                        ZStack {
+                                            if let name = vm.subjectLabel, vm.tracking, vm.dragPoint == nil {
+                                                SubjectName(tr(name))
+                                                    .rotationEffect(.degrees(Double(-turns) * 90))
+                                                    .position(Self.labelPosition(mark, geo.size, turns: turns))
+                                                    .transition(.opacity)
+                                            }
+                                        }
+                                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                        .animation(reduceMotion ? nil : .easeOut(duration: 0.3), value: vm.subjectLabel)
+                                        .allowsHitTesting(false)
+                                        // Read as the focus point's value.
+                                        .accessibilityHidden(true)
                                         if vm.dragPoint != nil, let l = Self.loupe(at: p, in: geo.size) {
                                             let side = CGFloat(l.size) * geo.size.width
                                             LoupeFrame(box: CGFloat(state.focusBox) * min(geo.size.width, geo.size.height) * CGFloat(l.zoom))
@@ -2064,6 +2111,24 @@ private struct LevelOverlay: View {
             level = abs(t - nearest) <= (level ? 1.5 : 1)
         }
         .allowsHitTesting(false)
+    }
+}
+
+/** What is being followed, in a small dark pill by its brackets. */
+private struct SubjectName: View {
+    let text: String
+
+    init(_ text: String) { self.text = text }
+
+    var body: some View {
+        Text(text)
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(Color.yellow)
+            .lineLimit(1)
+            .fixedSize()
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(Capsule().fill(Color.black.opacity(0.55)))
     }
 }
 

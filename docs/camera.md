@@ -24,9 +24,16 @@ box and taken back when it shows again, and a body that comes back only as a fac
 detection also carries a patch: while no detector sees the subject, the patch keeps finding it (learning nothing then,
 so it never takes on a hand in front). A patch followed without a detector that is being looked for is handed to a
 detector that has something of about its size where it was last seen, and only where the picture still looks like
-the subject (someone walking in front of it holds that place too). For anything else, iOS's
-foreground mask (Vision) finds the object under the tap once, and the brackets and the followed patch take its size.
-Where neither finds anything, the tapped spot is followed as it is, with 72 pt brackets. Which detectors there are
+the subject (someone walking in front of it holds that place too). Unless the tap was on a face or an animal's head,
+the iPhone also looks once for the object at the tap itself: on iOS 27 with Vision's segmentation seeded at the tap (iOS
+downloads its model the first time; until then, and on older iOS, the foreground mask of a square around the tap, so a
+small thing stands out, then of the whole picture). The brackets and the followed patch move onto that object and take
+its size, and a body the detectors have under the tap that is more than four times as large as it (a cup held in front
+of a person) is dropped. Where nothing is found, the tapped spot is followed as it is, with 72 pt brackets. A small
+label under the brackets names what is followed for two seconds, and again when it is found after being gone (it fades;
+not under Reduce Motion): Face, Person, Cat or Dog from the detectors, else a common household thing (clock, cup,
+figurine, plant and so on) when iOS is sure of it, else nothing. In video the body and animal detectors run only with
+**Track subject after tap** on. Which detectors there are
 depends on the phone, the iOS version (cat and dog heads need iOS 26) and the camera format. Either way the ring then follows what you tapped as it (or the phone) moves, the badge
 reads **TRACKING ✕**, and focus keeps adjusting on it (continuous autofocus on the moving square, metering moving
 with it); a subject covered for a moment is held. Once it has been out of sight for about half a second, Android
@@ -93,7 +100,9 @@ correctly); **Settings › Mirror selfies** (Android, off by default) saves them
   autofocus). The iPhone's tracker also learns nothing from a match that has a second peak nearly as strong (a
   repeating pattern, a straight edge), keeps up to three later views of the subject beside the tapped one, and after a
   loss searches the whole copy five times a second against them, for about ten seconds: it takes the subject up again only for a match of 0.88
-  or better with no rival within 0.08 elsewhere that still holds in the next frame. Android has none of this yet.
+  or better with no rival within 0.08 elsewhere that still holds in the next frame. Time without viewfinder frames
+  (Settings, the gallery, sleep) doesn't count as the subject being gone. The camera's focus and exposure points are set
+  again only for a move of 2% of the picture or more. Android has none of this yet.
 - **Selfie flash (Android):** the selfie camera has no flash unit, so the bolt button there turns on a **screen flash**: on the
   shutter the screen goes to full brightness with a wide warm-white frame around the picture, and the shot is taken
   about half a second later, exposed by the camera's AE under that light (single frame, no burst merging). On phones

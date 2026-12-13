@@ -4,7 +4,7 @@ import RawBoyEngine
 
 /**
  * The rules of finding the object under a tap and following it (tracking, iOS only so far): which detection the tap
- * means, taking it up again, an object's box in a foreground mask, and the tracking frame's size. Rectangles are
+ * means, taking it up again, the object a mask finds there and its name, and the tracking frame's size. Rectangles are
  * normalised (0...1), upright as the viewfinder shows the picture, before digital zoom.
  */
 enum SubjectPick {
@@ -126,6 +126,12 @@ enum SubjectPick {
             return gone > PatternTracker.lostAfterMs ? .searching : .hidden
         }
 
+        /** Frames stopped coming for a while: the time without them doesn't count as out of sight. */
+        mutating func rebase(now: Int64) {
+            lastSeen = now
+            lastAlive = now
+        }
+
         /**
          * The patch found the subject at `centre` while no detector did: it is still there (the lock holds), and when a
          * detector sees it again, it is looked for there.
@@ -143,32 +149,84 @@ enum SubjectPick {
         }
     }
 
+    /** A face or an animal's head: a tap on it means it, whatever a mask says. */
+    static func isHead(_ kind: Detection.Kind) -> Bool {
+        kind == .face || kind == .catHead || kind == .dogHead
+    }
+
+    /** A detected box up to this many times the tapped object's in area is the same thing. */
+    static let sameThingRatio: CGFloat = 4
+
     /**
-     * The box of the object a foreground mask (width x height, `isSet` true on the object) has at `point`: nil when the
-     * mask is empty there (within 1/32 of the short side) or covers nearly the whole picture, nothing to frame.
+     * Whether detection `d` under the tap still stands beside the object a mask found at the tap itself: a body much
+     * larger than that object is what is behind it (a cup held in front of a person), not what was tapped.
      */
-    static func maskBox(width: Int, height: Int, at point: CGPoint, isSet: (Int, Int) -> Bool) -> CGRect? {
-        guard width > 0, height > 0 else { return nil }
-        let px = min(max(Int(point.x * CGFloat(width)), 0), width - 1)
-        let py = min(max(Int(point.y * CGFloat(height)), 0), height - 1)
-        let slack = max(1, min(width, height) / 32)
-        let hit = (max(0, py - slack)...min(height - 1, py + slack)).contains { y in
-            (max(0, px - slack)...min(width - 1, px + slack)).contains { isSet($0, y) }
+    static func keeps(_ d: Detection, object: CGRect) -> Bool {
+        isHead(d.kind) || d.area <= object.width * object.height * sameThingRatio
+    }
+
+    /** The square around a tap searched first, so a small thing stands out: share of the picture's short side. */
+    static let cropShare: CGFloat = 0.4
+
+    /** That square in pixels of a picture of `size`, around `point` (normalised) and inside the picture. */
+    static func cropRect(around point: CGPoint, in size: CGSize) -> CGRect {
+        let side = (min(size.width, size.height) * cropShare).rounded()
+        let x = min(max(point.x * size.width - side / 2, 0), size.width - side).rounded()
+        let y = min(max(point.y * size.height - side / 2, 0), size.height - side).rounded()
+        return CGRect(x: x, y: y, width: side, height: side)
+    }
+
+    /**
+     * An object found in `crop` (pixels of a picture of `size`) as shares of the picture: nil when the crop's side cuts
+     * it (its box reaches a side of the crop that isn't the picture's), so the whole picture is searched instead.
+     */
+    static func uncrop(_ shape: ObjectShape, crop: CGRect, in size: CGSize) -> ObjectShape? {
+        let edge: CGFloat = 0.005
+        let b = shape.box
+        let cut = (b.minX <= edge && crop.minX > 0) || (b.minY <= edge && crop.minY > 0)
+            || (b.maxX >= 1 - edge && crop.maxX < size.width) || (b.maxY >= 1 - edge && crop.maxY < size.height)
+        guard !cut else { return nil }
+        func x(_ v: CGFloat) -> CGFloat { (crop.minX + v * crop.width) / size.width }
+        func y(_ v: CGFloat) -> CGFloat { (crop.minY + v * crop.height) / size.height }
+        return ObjectShape(box: CGRect(x: x(b.minX), y: y(b.minY), width: b.width * crop.width / size.width,
+                                       height: b.height * crop.height / size.height),
+                           seed: CGPoint(x: x(shape.seed.x), y: y(shape.seed.y)))
+    }
+
+    /** What a detector's kind is called under the brackets (English, translated by the screen). */
+    static func name(_ kind: Detection.Kind) -> String {
+        switch kind {
+        case .face: return "Face"
+        case .humanBody, .humanFullBody: return "Person"
+        case .catHead, .catBody: return "Cat"
+        case .dogHead, .dogBody: return "Dog"
         }
-        guard hit else { return nil }
-        var minX = width, maxX = -1, minY = height, maxY = -1
-        for y in 0..<height {
-            for x in 0..<width where isSet(x, y) {
-                minX = min(minX, x)
-                maxX = max(maxX, x)
-                minY = min(minY, y)
-                maxY = max(maxY, y)
-            }
-        }
-        let box = CGRect(x: CGFloat(minX) / CGFloat(width), y: CGFloat(minY) / CGFloat(height),
-                         width: CGFloat(maxX - minX + 1) / CGFloat(width),
-                         height: CGFloat(maxY - minY + 1) / CGFloat(height))
-        return box.width < 0.95 || box.height < 0.95 ? box : nil
+    }
+
+    /**
+     * Vision's classes (VNClassifyImageRequest) of common household things and their names, the more specific first:
+     * a class's parent ("toy" over a figurine) is always at least as confident as the class itself.
+     */
+    static let classNames: [(identifier: String, name: String)] = [
+        ("figurine", "Figurine"), ("stuffed_animals", "Soft toy"), ("doll", "Doll"), ("toy", "Toy"),
+        ("watch", "Watch"), ("clock", "Clock"), ("mug", "Cup"), ("cup", "Cup"), ("drinking_glass", "Glass"),
+        ("bottle", "Bottle"), ("wine_bottle", "Bottle"), ("vase", "Vase"), ("bouquet", "Flowers"),
+        ("flower_arrangement", "Flowers"), ("flower", "Flower"), ("plant", "Plant"), ("chair", "Chair"),
+        ("sofa", "Sofa"), ("lamp", "Lamp"), ("candle", "Candle"), ("book", "Book"), ("phone", "Smartphone"),
+        ("laptop", "Laptop"), ("computer_keyboard", "Keyboard"), ("television", "TV"),
+        ("computer_monitor", "Monitor"), ("camera", "Camera"), ("headphones", "Headphones"),
+        ("sunglasses", "Sunglasses"), ("eyeglasses", "Glasses"), ("backpack", "Backpack"), ("bag", "Bag"),
+        ("shoes", "Shoe"), ("ball", "Ball"), ("bicycle", "Bicycle"), ("motorcycle", "Motorcycle"), ("car", "Car"),
+        ("bird", "Bird"), ("cat", "Cat"), ("dog", "Dog"), ("fruit", "Fruit"),
+    ]
+
+    /** A class this confident names the object; below it there is no label. */
+    static let nameConfidence: Float = 0.35
+
+    /** The object's name from the classes seen in its crop, or nil. */
+    static func name(classes: [(identifier: String, confidence: Float)]) -> String? {
+        let sure = Set(classes.filter { $0.confidence >= nameConfidence }.map(\.identifier))
+        return classNames.first { sure.contains($0.identifier) }?.name
     }
 
     /**
