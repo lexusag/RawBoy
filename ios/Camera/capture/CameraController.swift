@@ -549,11 +549,6 @@ final class CameraController: NSObject, @unchecked Sendable {
     private var idleQuiet = false
     /** The photo camera's highest frame rate: the viewfinder shows no more, and every frame costs heat. */
     private static let photoFps = 24
-    /** Tracking after every tap is on: video detects bodies and animals only then. */
-    private var trackWanted = false
-    /** A double-tap's tracking runs (queue), and what the outputs were last set with. */
-    private var trackManual = false
-    private var manualApplied = false
     /** Between pause and resume (queue): the lens smudge timer waits. */
     private var asleep = false
     private var held: Held?
@@ -606,7 +601,7 @@ final class CameraController: NSObject, @unchecked Sendable {
         set { callbackLock.withLock { qrCallback = newValue } }
     }
 
-    /** The faces, bodies, cats and dogs the camera sees (frame queue), for tracking. */
+    /** The faces the camera sees (frame queue), for tracking. */
     var onDetections: (([SubjectPick.Detection]) -> Void)? {
         get { callbackLock.withLock { detectionCallback } }
         set { callbackLock.withLock { detectionCallback = newValue } }
@@ -896,8 +891,7 @@ final class CameraController: NSObject, @unchecked Sendable {
 
     /** What the LiDAR camera's configuration doesn't offer of what the app turns on with W; empty: nothing. */
     private func lidarLacksOutputs() -> [String] {
-        var wanted: [AVMetadataObject.ObjectType] = [.face, .humanBody, .humanFullBody, .catBody, .dogBody, .qr]
-        if #available(iOS 26.0, *) { wanted += [.catHead, .dogHead] }
+        let wanted: [AVMetadataObject.ObjectType] = [.face, .qr]
         // The system's tracked object is the format's to offer (abilities).
         var lost = wanted.filter { !metadataOutput.availableMetadataObjectTypes.contains($0) }.map(\.rawValue)
         if !videoFormat, #available(iOS 17.0, *) {
@@ -1620,27 +1614,15 @@ final class CameraController: NSObject, @unchecked Sendable {
     }
 
     /**
-     * Faces, bodies, cats and dogs (tracking picks among them; in photo mode faces also steer the live and the shot's
-     * exposure) and QR codes (scanQr), as far as the current camera and format offer them. Bodies and animals (and in
-     * video faces) only while something is tracked, and in video also while tracking after a tap is on: each detector
-     * costs battery and heat. A tap while recording leaves the outputs alone.
+     * Faces in photo mode (they steer the live and the shot's exposure, and tracking picks among them) and QR codes
+     * (scanQr). Nothing here depends on tracking: changing the types reconfigures the session, and brightness and white
+     * balance jump. Tracking's bodies and animals come from Vision on the video frames (VisionSubjects).
      */
     private func updateMetadataTypes() {
         let available = metadataOutput.availableMetadataObjectTypes
         var wanted: [AVMetadataObject.ObjectType] = []
         if !idleQuiet {
-            manualApplied = trackManual
-            // Photo: only while something is tracked (a tap's tracking turns them on). Video: also while tracking after
-            // a tap is on, since a tap while recording leaves the outputs alone.
-            let tracks = trackManual || (videoFormat && trackWanted)
-            if tracks {
-                wanted = [.face, .humanBody, .humanFullBody, .catBody, .dogBody]
-                if #available(iOS 26.0, *) { wanted += [.catHead, .dogHead] }
-            } else if !videoFormat {
-                // Faces steer the photo's exposure. Video exposure doesn't follow them: there they are only for
-                // tracking, like the rest.
-                wanted = [.face]
-            }
+            if !videoFormat { wanted = [.face] }
             if scanQr { wanted.append(.qr) }
         }
         metadataOutput.metadataObjectTypes = wanted.filter { available.contains($0) }
@@ -1653,6 +1635,9 @@ final class CameraController: NSObject, @unchecked Sendable {
             if facesOff { state.faces = [] }
         }
     }
+
+    /** The camera's own face detector is on (photo mode); else tracking looks for faces itself. */
+    var metadataFaces: Bool { stateLock.withLock { !facesOff } }
 
     /** Clockwise quarter turns from a sensor-oriented buffer to the portrait UI: the 90° AVFoundation uses. */
     static let viewfinderRotation = 1
@@ -1701,23 +1686,6 @@ final class CameraController: NSObject, @unchecked Sendable {
             guard self.idleFps != fps else { return }
             self.idleFps = fps
             if self.configured { self.applyFrameRate() }
-        }
-    }
-
-    /** The setting "Track subject after tap". `apply` false (recording): the outputs are left alone until next time. */
-    func setTrackWanted(_ on: Bool, apply: Bool) {
-        queue.async {
-            guard self.trackWanted != on else { return }
-            self.trackWanted = on
-            if apply && self.configured { self.updateMetadataTypes() }
-        }
-    }
-
-    /** Tracking runs (a tap's or a double-tap's): bodies and animals are detected meanwhile. `apply` as above. */
-    func setTrackManual(_ on: Bool, apply: Bool) {
-        queue.async {
-            self.trackManual = on
-            if apply && self.configured && self.manualApplied != on { self.updateMetadataTypes() }
         }
     }
 
@@ -2551,22 +2519,8 @@ extension CameraController: AVCaptureVideoDataOutputSampleBufferDelegate, AVCapt
     }
 
     private static func detection(_ object: AVMetadataObject, front: Bool) -> SubjectPick.Detection? {
-        let kind: SubjectPick.Detection.Kind
-        var id: Int?
-        switch object.type {
-        case .face:
-            kind = .face
-            id = (object as? AVMetadataFaceObject)?.faceID
-        case .humanBody: kind = .humanBody
-        case .humanFullBody: kind = .humanFullBody
-        case .catBody: kind = .catBody
-        case .dogBody: kind = .dogBody
-        default:
-            guard #available(iOS 26.0, *), object.type == .catHead || object.type == .dogHead else { return nil }
-            kind = object.type == .catHead ? .catHead : .dogHead
-            id = object.objectID >= 0 ? object.objectID : nil
-        }
-        if let body = object as? AVMetadataBodyObject { id = body.bodyID }
-        return SubjectPick.Detection(kind: kind, id: id, rect: SubjectPick.upright(object.bounds, front: front))
+        guard let face = object as? AVMetadataFaceObject else { return nil }
+        return SubjectPick.Detection(kind: .face, id: face.faceID,
+                                     rect: SubjectPick.upright(face.bounds, front: front))
     }
 }

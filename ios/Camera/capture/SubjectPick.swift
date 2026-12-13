@@ -38,6 +38,25 @@ enum SubjectPick {
         return CGRect(x: front ? 1 - x - sensor.height : x, y: sensor.minX, width: sensor.height, height: sensor.width)
     }
 
+    /**
+     * The quarter turns (clockwise) for looking at a camera buffer with Vision, which misses people and animals lying
+     * on their side: `look` turns the buffer upright by gravity, `back` turns what was found there into the picture as
+     * shown (then mirrored for the selfie camera). `turn`: buffer to portrait UI; `held`: the phone's quarter turns
+     * from portrait, which the selfie camera sees the other way round.
+     */
+    static func visionTurns(turn: Int, held: Int, mirror: Bool) -> (look: Int, back: Int) {
+        let look = ((turn + (mirror ? -held : held)) % 4 + 4) % 4
+        return (look, ((turn - look) % 4 + 4) % 4)
+    }
+
+    /** `box` turned `turns` quarter turns clockwise, then mirrored left to right. */
+    static func turned(_ box: CGRect, turns: Int, mirror: Bool) -> CGRect {
+        var r = box
+        for _ in 0..<((turns % 4 + 4) % 4) { r = CGRect(x: 1 - r.maxY, y: r.minX, width: r.height, height: r.width) }
+        if mirror { r.origin.x = 1 - r.maxX }
+        return r
+    }
+
     /** The detection a tap at `point` means: a face wins, then the smallest box holding the point. */
     static func pick(_ point: CGPoint, in detections: [Detection]) -> Detection? {
         let under = detections.filter { $0.rect.contains(point) }

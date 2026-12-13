@@ -204,6 +204,29 @@ final class SubjectPickTests: XCTestCase {
         XCTAssertEqual(front.midX, sensor.midY, accuracy: 1e-9)
     }
 
+    func testVisionLooksUprightByGravityAndComesBackAsShown() {
+        let buffer = CGRect(x: 0.2, y: 0.1, width: 0.3, height: 0.4)
+        for turn in 0...1 {
+            for held in 0...3 {
+                for mirror in [false, true] {
+                    let t = SubjectPick.visionTurns(turn: turn, held: held, mirror: mirror)
+                    let seen = SubjectPick.turned(buffer, turns: t.look, mirror: false)
+                    let shown = SubjectPick.turned(buffer, turns: turn, mirror: mirror)
+                    let back = SubjectPick.turned(seen, turns: t.back, mirror: mirror)
+                    // Upright by gravity: the shown picture turned by the hold, mirrored back for the selfie camera.
+                    var level = SubjectPick.turned(shown, turns: held, mirror: false)
+                    if mirror { level = SubjectPick.turned(level, turns: 0, mirror: true) }
+                    for (a, b) in [(back, shown), (seen, level)] {
+                        XCTAssertEqual(a.minX, b.minX, accuracy: 1e-9)
+                        XCTAssertEqual(a.minY, b.minY, accuracy: 1e-9)
+                        XCTAssertEqual(a.width, b.width, accuracy: 1e-9)
+                        XCTAssertEqual(a.height, b.height, accuracy: 1e-9)
+                    }
+                }
+            }
+        }
+    }
+
     private func bits(_ w: Int, _ h: Int, _ set: (Int, Int) -> Bool) -> [Bool] {
         (0..<(w * h)).map { set($0 % w, $0 / w) }
     }

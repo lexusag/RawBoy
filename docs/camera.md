@@ -119,6 +119,9 @@ correctly); **Settings › Mirror selfies** (Android, off by default) saves them
   The iPhone eases the tracking frame's place and size (a One-Euro
   filter: still when the subject is, close behind when it moves) and glides between answers; while a detector's box is
   an old report, the patch carries it along. Android has none of this yet.
+  Bodies, cats and dogs (in video faces too) are found by Vision on the video frames, about four times a second and only
+  while something is tracked: the camera's own detector list never changes with tracking, since changing it made
+  brightness and white balance jump.
   Tracking doesn't use LiDAR: the back wide lens stays the plain camera, since swapping to the LiDAR camera restarted
   the viewfinder and shifted its colour and brightness.
 - **Selfie flash (Android):** the selfie camera has no flash unit, so the bolt button there turns on a **screen flash**: on the
