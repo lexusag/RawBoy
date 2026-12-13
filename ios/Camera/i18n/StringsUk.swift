@@ -32,8 +32,16 @@ let ukrainian: [String: String] = [
         "Камера для селфі",
     "Allow camera":
         "Дозволити камеру",
+    "The phone has overheated: the camera is unavailable until it cools down. It will come back by itself":
+        "Телефон перегрівся: камера недоступна, доки він не охолоне. Вона ввімкнеться сама",
     "Camera unavailable":
         "Камера недоступна",
+    "Focus point":
+        "Точка фокусування",
+    "Track subject":
+        "Стежити за об’єктом",
+    "Not enough detail to track":
+        "Замало деталей, щоб стежити",
     "TRACKING  ✕":
         "СТЕЖЕННЯ  ✕",
     "AF LOCK  ✕":
@@ -54,8 +62,8 @@ let ukrainian: [String: String] = [
         "Ця камера не може тримати ваш баланс білого",
     "Your white balance is out of this camera's range: using the nearest":
         "Ваш баланс білого поза діапазоном цієї камери: взято найближчий",
-    "ISO and shutter are automatic in video; yours come back in photo":
-        "У відео ISO та витримка автоматичні; ваші повернуться у фото",
+    "Video holds the shutter at 1/%s or faster":
+        "У відео витримка не довша за 1/%s",
     "ISO and shutter are automatic here; yours come back where they can be set":
         "Тут ISO та витримка автоматичні; ваші повернуться там, де їх можна задати",
     "Out of this camera's range: using %s":
@@ -358,6 +366,18 @@ let ukrainian: [String: String] = [
         "Без стилю: Apple Log, для кольорокорекції на веб-сторінці відео",
     "Video stabilization":
         "Стабілізація відео",
+    "Stabilization":
+        "Стабілізація",
+    "Turned on":
+        "увімкнено",
+    "Turned off":
+        "вимкнено",
+    "Stabilization: on":
+        "Стабілізація: увімкнено",
+    "Stabilization: off":
+        "Стабілізація: вимкнено",
+    "The round button at the viewfinder's edge turns stabilization on or off, not while recording.":
+        "Кругла кнопка на краю видошукача вмикає й вимикає стабілізацію, але не під час запису.",
     "Standard: optical + electronic; Optical: lens only, no crop":
         "Стандартна: оптична + електронна; Оптична: лише об’єктив, без обрізання",
     "Optical: the lens's own, no crop; Off: tripod or gimbal":
@@ -426,8 +446,8 @@ let ukrainian: [String: String] = [
         "Працює на заблокованому телефоні",
     "Remember camera & settings":
         "Пам’ятати камеру й налаштування",
-    "Off: each start uses W, Yellow Portrait 400 (B&W is kept), default sliders":
-        "Вимкнено: щоразу W, Yellow Portrait 400 (Ч/Б зберігається), типові повзунки",
+    "Off: each start uses W, Yellow Portrait 400, default B&W stock and filter, no B&W, light leak or frame, default sliders":
+        "Вимкнено: щоразу W, Yellow Portrait 400, типові Ч/Б-плівка й фільтр, без Ч/Б, засвічення й рамки, типові повзунки",
     "Easy mode":
         "Простий режим",
     "COLOUR":
@@ -1142,8 +1162,10 @@ let ukrainian: [String: String] = [
         "Дотик і утримання на кадрі",
     "Tap the picture to lock focus there; brightness follows that spot.":
         "Торкніться кадру, щоб зафіксувати тут фокус; яскравість підлаштується під це місце.",
-    "Press and hold the picture to lock only the brightness.":
-        "Утримуйте палець на кадрі, щоб зафіксувати лише яскравість.",
+    "Double-tap a subject to track it. Tap TRACKING ✕ at the top to stop.":
+        "Двічі торкніться об’єкта, щоб стежити за ним. Торкніться «СТЕЖЕННЯ ✕» угорі, щоб припинити.",
+    "Press and hold the picture to lock focus and brightness there.":
+        "Утримуйте палець на кадрі, щоб зафіксувати там фокус і яскравість.",
     "Tap AF LOCK ✕ or AE/AF LOCK ✕ at the top to unlock. Tap ✕ by the yellow values to go back to auto.":
         "Щоб зняти фіксацію, торкніться AF ФІКС. ✕ або AE/AF ФІКС. ✕ угорі. Щоб повернути авто, торкніться ✕ біля жовтих значень.",
     "EV, ISO, shutter, white balance":
@@ -1200,8 +1222,8 @@ let ukrainian: [String: String] = [
         "Підтримати на Ko-fi",
     "Opens the manual controls":
         "Відкриває ручні налаштування",
-    "Look strength, grain, light leak, frames":
-        "Сила стилю, зерно, засвічення, рамки",
+    "Look strength, grain, effects":
+        "Сила стилю, зерно, ефекти",
     "Frame rate, quality, stabilization":
         "Частота кадрів, якість, стабілізація",
     "Grid, level, histogram, zoom":
@@ -1222,4 +1244,111 @@ let ukrainian: [String: String] = [
         "На екрані",
     "Controls":
         "Керування",
+    // What tracking calls the thing it follows (SubjectPick.classNames).
+    "Face":
+        "Обличчя",
+    "Person":
+        "Людина",
+    "Cat":
+        "Кіт",
+    "Dog":
+        "Пес",
+    "Figurine":
+        "Фігурка",
+    "Soft toy":
+        "М’яка іграшка",
+    "Doll":
+        "Лялька",
+    "Toy":
+        "Іграшка",
+    "Watch":
+        "Наручний годинник",
+    "Clock":
+        "Годинник",
+    "Cup":
+        "Чашка",
+    "Glass":
+        "Склянка",
+    "Bottle":
+        "Пляшка",
+    "Vase":
+        "Ваза",
+    "Flowers":
+        "Квіти",
+    "Flower":
+        "Квітка",
+    "Plant":
+        "Рослина",
+    "Chair":
+        "Стілець",
+    "Sofa":
+        "Диван",
+    "Lamp":
+        "Лампа",
+    "Candle":
+        "Свічка",
+    "Book":
+        "Книжка",
+    "Smartphone":
+        "Телефон",
+    "Laptop":
+        "Ноутбук",
+    "Keyboard":
+        "Клавіатура",
+    "TV":
+        "Телевізор",
+    "Monitor":
+        "Монітор",
+    "Headphones":
+        "Навушники",
+    "Sunglasses":
+        "Сонцезахисні окуляри",
+    "Glasses":
+        "Окуляри",
+    "Backpack":
+        "Рюкзак",
+    "Bag":
+        "Сумка",
+    "Shoe":
+        "Взуття",
+    "Ball":
+        "М’яч",
+    "Bicycle":
+        "Велосипед",
+    "Motorcycle":
+        "Мотоцикл",
+    "Car":
+        "Машина",
+    "Bird":
+        "Птах",
+    "Fruit":
+        "Фрукт",
+    "FX":
+        "FX",
+    "Film effects":
+        "Ефекти плівки",
+    "Light leak":
+        "Засвічення плівки",
+    "How often":
+        "Як часто",
+    "%s of %s":
+        "%s з %s",
+    "Sprockets on short sides too":
+        "Перфорація і на коротких краях",
+    "tap the selected frame to turn it off":
+        "торкніться вибраної рамки, щоб вимкнути",
+    "Light leak: off":
+        "Засвічення плівки: вимкнено",
+    "Light leak: every shot":
+        "Засвічення плівки: кожен знімок",
+    "Light leak: %s of %s shots":
+        "Засвічення плівки: %s з %s знімків",
+    "Effects button on main screen":
+        "Кнопка ефектів на головному екрані",
+    "Light leak and frame switch next to the shutter":
+        "Засвічення плівки й рамка поруч із затвором",
+    "The FX button on the other side of the shutter sets the light leak and the film frame; tap the chosen frame again to turn it off.":
+        "Кнопка FX з іншого боку від затвора задає засвічення плівки й плівкову рамку; торкніться вибраної рамки ще раз, щоб вимкнути.",
+    "Effects":
+        "Ефекти",
 ]

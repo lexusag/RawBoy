@@ -17,11 +17,12 @@ struct ManualPanel: View {
     @ObservedObject var vm: CameraViewModel
     @Binding var selected: ManualControl
 
-    private var controls: [ManualControl] { ManualControl.offered(video: vm.videoMode) }
-    /** The selected value, or EV where the selected one isn't offered (ISO and shutter in video). */
-    private var current: ManualControl { ManualControl.current(selected, video: vm.videoMode) }
-    /** EV does nothing while ISO and shutter are set by hand. */
-    private func isOff(_ control: ManualControl) -> Bool { control == .ev && vm.manualExposure != nil }
+    private var controls: [ManualControl] { ManualControl.allCases }
+    private var current: ManualControl { selected }
+    /** EV does nothing while ISO and shutter are set by hand; video's is digital and stays. */
+    private func isOff(_ control: ManualControl) -> Bool {
+        control == .ev && vm.manualExposure != nil && !vm.videoMode
+    }
 
     var body: some View {
         // The camera's exposure and white balance aren't published: the panel looks at them a few times a second, as
@@ -36,28 +37,36 @@ struct ManualPanel: View {
             HStack(spacing: 0) {
                 ForEach(controls, id: \.self) { value($0, readout) }
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, 8)
             dial(readout)
         }
+        .padding(.top, 2)
+        .padding(.bottom, 4)
+        // A light shade, fading out sideways, so it has no card edges over the picture.
+        .background(LinearGradient(stops: [.init(color: .clear, location: 0),
+                                           .init(color: .black.opacity(0.45), location: 0.22),
+                                           .init(color: .black.opacity(0.45), location: 0.78),
+                                           .init(color: .clear, location: 1)],
+                                   startPoint: .leading, endPoint: .trailing))
     }
 
-    /** The dial, and under it the row of usual values with the lock and AUTO at its right. */
+    /** The dial, with the lock at its left end and AUTO at its right, on the ticks' line. */
     private func dial(_ readout: CameraViewModel.ManualReadout) -> some View {
-        // Read once for the dial and its presets.
-        let scale = scale(readout)
-        return VStack(spacing: 0) {
+        HStack(alignment: .top, spacing: 0) {
+            lock
+                .frame(width: Self.side, height: 44)
+                .padding(.top, DialScale.line - 22)
             // A dial of its own for each value, so a drag never carries over to the next one.
-            dialView(scale, readout).id(current)
-            HStack(spacing: 0) {
-                presetRow(scale)
-                actions
-            }
-            .frame(height: 28)
-            .padding(.horizontal, 8)
-            // Room under the 28 pt row for the lower half of its 44 pt hit areas.
-            .padding(.bottom, 8)
+            dialView(scale(readout), readout).id(current)
+            auto
+                .frame(width: Self.side, height: 44)
+                .padding(.top, DialScale.line - 22)
         }
+        .padding(.horizontal, 4)
     }
+
+    /** The lock's and AUTO's width; the same on both sides, so the dial's pointer stays at the middle. */
+    private static let side: CGFloat = 56
 
     // MARK: - Values
 
@@ -82,7 +91,11 @@ struct ManualPanel: View {
     private func text(_ control: ManualControl, _ readout: CameraViewModel.ManualReadout) -> String {
         switch control {
         case .iso: return readout.exposure.map { "\($0.iso)" } ?? Self.none
-        case .shutter: return readout.exposure.map { CameraScreen.formatShutter($0.exposureNs) } ?? Self.none
+        case .shutter:
+            guard let exposure = readout.exposure else { return Self.none }
+            if !vm.videoMode { return CameraScreen.formatShutter(exposure.exposureNs) }
+            return ShutterAngle.label(vm.manualExposure?.angle
+                ?? ShutterAngle.angle(ns: exposure.exposureNs, fps: vm.videoFps))
         case .wb: return readout.kelvin.map(InfoReadout.kelvinText) ?? Self.none
         case .ev: return CameraScreen.formatExposure(vm.settings.exposureEv)
         }
@@ -97,7 +110,8 @@ struct ManualPanel: View {
     /** Held by hand or locked, against automatic. */
     private func isManual(_ control: ManualControl) -> Bool {
         switch control {
-        case .iso, .shutter: return vm.manualExposure != nil || vm.aeLock.isOn || vm.settings.exposureEv != 0
+        case .iso: return vm.manualExposure.map { !$0.autoIso } ?? vm.aeLock.isOn
+        case .shutter: return vm.manualExposure != nil || vm.aeLock.isOn
         case .wb: return vm.whiteBalanceShownLocked
         case .ev: return vm.settings.exposureEv != 0 || vm.aeLock.isOn
         }
@@ -124,7 +138,7 @@ struct ManualPanel: View {
         let known = text != Self.none
         return Button {
             UISelectionFeedbackGenerator().selectionChanged()
-            if ManualControl.tapReturnsToAuto(control, selected: selected, video: vm.videoMode) {
+            if ManualControl.tapReturnsToAuto(control, selected: selected) {
                 returnToAuto(control)
             } else {
                 selected = control
@@ -145,7 +159,7 @@ struct ManualPanel: View {
             .shadow(color: .black.opacity(0.9), radius: 2)
             .lineLimit(1)
             .minimumScaleFactor(0.7)
-            .frame(maxWidth: .infinity, minHeight: 48)
+            .frame(maxWidth: .infinity, minHeight: 44)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -165,9 +179,11 @@ struct ManualPanel: View {
     /** `control` back to auto: the AUTO button and a second tap on its name. ISO and shutter go together, with EV. */
     private func returnToAuto(_ control: ManualControl) {
         switch control {
+        // In video ISO alone goes back to auto, under the held shutter.
+        case .iso where vm.videoMode && vm.manualExposure != nil: vm.setAutoIso()
         case .iso, .shutter:
             vm.releaseManualExposure()
-            vm.setExposure(0)
+            if !vm.videoMode { vm.setExposure(0) }
             vm.releaseExposure()
         case .wb: vm.setWhiteBalanceLock(false)
         case .ev:
@@ -193,8 +209,6 @@ struct ManualPanel: View {
         /** nil where the value can't be set now: the dial only shows. */
         var set: ((Int) -> Void)?
         var reset: () -> Void
-        /** The steps of the usual values, with what the row writes for each. */
-        var presets: [(step: Int, title: String)]
     }
 
     private func scale(_ readout: CameraViewModel.ManualReadout) -> Scale {
@@ -210,8 +224,16 @@ struct ManualPanel: View {
                 ? Double(ViewfinderSwipe.nearestStop(Int64(iso ?? 100), in: stops.map(Int64.init)))
                 : 3 * log2(Double(max(iso ?? 100, 1)) / 100) + 6
             return exposureScale(position: position, steps: range, label: { "\(stops[$0])" },
-                                 set: { vm.setManualIso(stops[$0]) },
-                                 presets: DialMath.presets(DialMath.isoPresets, range: range) { stops.firstIndex(of: $0) })
+                                 set: { vm.setManualIso(stops[$0]) })
+        case .shutter where vm.videoMode:
+            let angles = ShutterAngle.stops(fps: vm.videoFps,
+                                            mainsHz: ShutterAngle.mainsHz(region: Locale.current.region?.identifier))
+            let now = vm.manualExposure?.angle
+                ?? ShutterAngle.angle(ns: readout.exposure?.exposureNs ?? 0, fps: vm.videoFps)
+            let nearest = angles.indices.min { abs(angles[$0] - now) < abs(angles[$1] - now) } ?? 0
+            return exposureScale(position: Double(nearest), steps: 0...(angles.count - 1),
+                                 label: { ShutterAngle.label(angles[min(max($0, 0), angles.count - 1)]) },
+                                 set: { vm.setShutterAngle(angles[$0]) })
         case .shutter:
             // Thirds of a stop; steps index `shutterStopsNs`, of which 39 is 1 s.
             let stops = ManualExposure.shutterStopsNs
@@ -222,10 +244,7 @@ struct ManualPanel: View {
                 ? Double(ViewfinderSwipe.nearestStop(ns, in: stops)) : 3 * log2(max(Double(ns), 1) / 1e9) + 39
             return exposureScale(position: position, steps: range,
                                  label: { Self.shutterStops[min(max($0 / 3, 0), Self.shutterStops.count - 1)] },
-                                 set: { vm.setManualShutter(stops[$0]) },
-                                 presets: DialMath.presets(DialMath.shutterPresets, range: range) {
-                                     ViewfinderSwipe.nearestStop(1_000_000_000 / Int64($0), in: stops)
-                                 })
+                                 set: { vm.setManualShutter(stops[$0]) })
         case .wb:
             // A tick every 100 K, a number every 500 K.
             let step = Int(ManualWhite.step)
@@ -233,9 +252,7 @@ struct ManualPanel: View {
             return Scale(position: (readout.kelvin ?? 5000) / Double(step), steps: range, major: 5,
                          label: { "\($0 * step)" },
                          set: readout.kelvin == nil || !vm.canSetWhiteBalance ? nil : { setKelvin(Double($0 * step)) },
-                         reset: { vm.setWhiteBalanceLock(false) },
-                         presets: DialMath.presets(DialMath.kelvinPresets, range: range) { $0 / step }
-                             .map { ($0, "\($0 * step)K") })
+                         reset: { vm.setWhiteBalanceLock(false) })
         case .ev:
             let thirds = Int(ExposureProgram.stepsPerEv)
             let range = -Int(ExposureProgram.rangeEv) * thirds...Int(ExposureProgram.rangeEv) * thirds
@@ -243,27 +260,20 @@ struct ManualPanel: View {
             return Scale(position: Double(vm.settings.exposureEv) * Double(thirds), steps: range, major: thirds,
                          label: label,
                          set: isOff(.ev) ? nil : { setExposure(Float($0) / Float(thirds)) },
-                         reset: { setExposure(0) },
-                         presets: DialMath.presets(DialMath.evPresets, range: range) { $0 * thirds }
-                             .map { ($0, label($0)) })
+                         reset: { setExposure(0) })
         }
     }
 
-    /** The ISO's or the shutter's scale; `presets` are steps, written as the dial labels them. */
+    /** The ISO's or the shutter's scale. */
     private func exposureScale(position: Double, steps: ClosedRange<Int>, label: @escaping (Int) -> String,
-                               set: @escaping (Int) -> Void, presets: [Int]) -> Scale {
-        let shutter = current == .shutter
+                               set: @escaping (Int) -> Void) -> Scale {
         return Scale(position: position, steps: steps, major: 3, label: label,
                      set: !vm.canSetExposure ? nil : { step in
                          let before = vm.manualExposure
                          set(min(max(step, steps.lowerBound), steps.upperBound))
                          if vm.manualExposure != before { UISelectionFeedbackGenerator().selectionChanged() }
                      },
-                     reset: { vm.releaseManualExposure() },
-                     presets: presets.map { step in
-                         // A preset is always a stop with its own camera name.
-                         (step, shutter ? CameraScreen.formatShutter(ManualExposure.shutterStopsNs[step]) : label(step))
-                     })
+                     reset: { vm.releaseManualExposure() })
     }
 
     private func dialView(_ scale: Scale, _ readout: CameraViewModel.ManualReadout) -> some View {
@@ -282,36 +292,6 @@ struct ManualPanel: View {
             }, reset: scale.reset))
     }
 
-    /** The usual values: a tap jumps to one; the one that holds is on a plate, yellow when held. */
-    private func presetRow(_ scale: Scale) -> some View {
-        let held = isManual(current)
-        // Automatic values aren't marked, but for EV, whose 0 is a setting like the others.
-        let now = held || current == .ev
-            ? scale.presets.first { abs(Double($0.step) - scale.position) < 0.5 }?.step : nil
-        return HStack(spacing: 0) {
-            ForEach(scale.presets, id: \.step) { preset in
-                Button { scale.set?(preset.step) } label: {
-                    Text(preset.title)
-                        .font(.footnote.weight(.semibold).monospacedDigit())
-                        .foregroundStyle(preset.step == now && held ? NoticeColors.lock : .white)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.7)
-                        .shadow(color: .black.opacity(0.9), radius: 2)
-                        .padding(.horizontal, 2)
-                        .frame(maxWidth: .infinity, minHeight: 28)
-                        .background(Capsule().fill(preset.step == now ? Color.white.opacity(0.18) : .clear))
-                        // 44 pt to the finger, 28 pt to the eye.
-                        .contentShape(Rectangle().inset(by: -8))
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("\(spokenName(current)) \(preset.title)")
-                .accessibilityAddTraits(preset.step == now ? .isSelected : [])
-            }
-        }
-        .disabled(scale.set == nil)
-        .opacity(scale.set == nil ? 0.35 : 1)
-    }
-
     private func setExposure(_ ev: Float) {
         let before = vm.settings.exposureEv
         // EV's scale stops at its ends.
@@ -327,7 +307,7 @@ struct ManualPanel: View {
 
     // MARK: - Locks and AUTO
 
-    @ViewBuilder private var actions: some View {
+    @ViewBuilder private var lock: some View {
         if current == .wb {
             // The same round button as the exposure lock under EV (design system: one lock component).
             LockToggleButton(locked: vm.whiteBalanceShownLocked, lockLabel: tr("Lock white balance"),
@@ -338,11 +318,14 @@ struct ManualPanel: View {
         }
         // AE LOCK at the exposure as it is, as a press and hold does; off with ISO and shutter by hand, as EV is.
         if current == .ev {
-            LockToggleButton(locked: vm.aeLock.isOn, lockLabel: tr("Lock exposure"), unlockLabel: tr("Unlock exposure"),
+            LockToggleButton(locked: vm.aeLock.isShown, lockLabel: tr("Lock exposure"), unlockLabel: tr("Unlock exposure"),
                              onToggle: { on in if on { vm.lockExposure() } else { vm.releaseExposure() } })
                 .disabled(isOff(.ev))
                 .opacity(isOff(.ev) ? 0.35 : 1)
         }
+    }
+
+    private var auto: some View {
         // Filled while automatic holds (as ZoomSelector marks the active lens); yellow stays for held values.
         action("AUTO", on: !isManual(current) && !isOff(current), color: .black, filled: true,
                label: tr("Automatic %s", spokenName(current))) { returnToAuto(current) }
@@ -430,7 +413,7 @@ private struct DialScale: View {
     private static let height: CGFloat = bubble.height + 56
     private static let spacing: CGFloat = 16
     /** The ticks' middle line, from the top. */
-    private static let line: CGFloat = bubble.height + 16
+    static let line: CGFloat = bubble.height + 16
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -480,6 +463,8 @@ private struct DialScale: View {
                 .updating($dragging) { _, state, _ in state = true }
                 .onChanged { drag in
                     guard let onMove else { return }
+                    // A drag that starts downwards closes the panel: it must not nudge the value on its way.
+                    if dragFrom == nil && abs(drag.translation.height) > abs(drag.translation.width) { return }
                     let start = dragFrom ?? DialMath.clamp(position, to: steps)
                     if dragFrom == nil { dragFrom = start }
                     let to = DialMath.position(from: start, travel: -drag.translation.width, spacing: Self.spacing,

@@ -59,7 +59,7 @@ final class ManualCarryTests: XCTestCase {
         lock.cameraRestarts()
         XCTAssertFalse(lock.isOn, "off the old camera")
         lock.cameraRestarts()
-        lock.cameraStarted(0, now: 10)
+        lock.cameraStarted(now: 10)
         XCTAssertTrue(lock.isWaiting)
         lock.frame(adjusting: false, now: 11)
         XCTAssertTrue(lock.isOn)
@@ -68,7 +68,7 @@ final class ManualCarryTests: XCTestCase {
     func testRestartWithoutALockStaysUnlocked() {
         var lock = AeLock()
         lock.cameraRestarts()
-        lock.cameraStarted(0, now: 10)
+        lock.cameraStarted(now: 10)
         XCTAssertFalse(lock.isWaiting)
         XCTAssertFalse(lock.isOn)
     }
@@ -78,23 +78,16 @@ final class ManualCarryTests: XCTestCase {
         lock.longPress(buttonLocked: false, ready: true)
         lock.cameraRestarts()
         lock.release()
-        lock.cameraStarted(0, now: 10)
+        lock.cameraStarted(now: 10)
         XCTAssertFalse(lock.isWaiting)
     }
 
     func testATapOnTheSelectedNameGoesToAuto() {
         for control in ManualControl.allCases {
-            XCTAssertTrue(ManualControl.tapReturnsToAuto(control, selected: control, video: false))
+            XCTAssertTrue(ManualControl.tapReturnsToAuto(control, selected: control))
             for other in ManualControl.allCases where other != control {
-                XCTAssertFalse(ManualControl.tapReturnsToAuto(other, selected: control, video: false))
+                XCTAssertFalse(ManualControl.tapReturnsToAuto(other, selected: control))
             }
         }
-    }
-
-    func testInVideoEvIsTheSelectedOneWhereIsoWasPicked() {
-        XCTAssertEqual(ManualControl.offered(video: true), [.wb, .ev])
-        XCTAssertEqual(ManualControl.current(.iso, video: true), .ev)
-        XCTAssertTrue(ManualControl.tapReturnsToAuto(.ev, selected: .iso, video: true))
-        XCTAssertFalse(ManualControl.tapReturnsToAuto(.wb, selected: .iso, video: true))
     }
 }

@@ -250,6 +250,9 @@ targets:
       - path: Camera/capture/CameraOrientation.swift
       # Camera's picture and column rects (pure, CoreGraphics).
       - path: Camera/capture/CameraGeometry.swift
+      # Camera's tap-to-track rules: which object a tap means, its box and frame (pure, on the engine's PatternTracker).
+      - path: Camera/capture/SubjectPick.swift
+      - path: Camera/capture/LidarChoice.swift
       # Camera's Exposure program line (pure Foundation).
       - path: Camera/capture/ExposureProgram.swift
       # Camera's exposure-only lock (pure Foundation).
@@ -259,6 +262,7 @@ targets:
       - path: Camera/capture/ManualWhite.swift
       - path: Camera/capture/ManualExposure.swift
       - path: Camera/capture/DialMath.swift
+      - path: Camera/capture/VideoExposure.swift
       # Camera's per-frame metadata by presentation time (pure).
       - path: Camera/capture/FrameHistory.swift
       # Camera's self-tuned noise scale for untested iPhones (pure, on the engine's AutoTone).
@@ -459,6 +463,9 @@ targets:
       - path: Camera/capture/CameraOrientation.swift
       # Camera's picture and column rects (pure, CoreGraphics).
       - path: Camera/capture/CameraGeometry.swift
+      # Camera's tap-to-track rules: which object a tap means, its box and frame (pure, on the engine's PatternTracker).
+      - path: Camera/capture/SubjectPick.swift
+      - path: Camera/capture/LidarChoice.swift
       # Camera's Exposure program line (pure Foundation).
       - path: Camera/capture/ExposureProgram.swift
       # Camera's exposure-only lock (pure Foundation).
@@ -468,6 +475,7 @@ targets:
       - path: Camera/capture/ManualWhite.swift
       - path: Camera/capture/ManualExposure.swift
       - path: Camera/capture/DialMath.swift
+      - path: Camera/capture/VideoExposure.swift
       # Camera's per-frame metadata by presentation time (pure).
       - path: Camera/capture/FrameHistory.swift
       # Camera's self-tuned noise scale for untested iPhones (pure, on the engine's AutoTone).

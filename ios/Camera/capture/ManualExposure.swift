@@ -1,7 +1,7 @@
 import Foundation
 
 /**
- * ISO and shutter speed set by hand (photo mode): both are held once either is set, the other at the value it had.
+ * ISO and shutter speed set by hand (photo and video keep their own): both are held once either is set, the other at the value it had.
  *
  * The develop holds the exposure it had when the hand took over (`developEv`) and never meters again, so a frame made
  * darker or brighter by hand stays so, in the viewfinder and in the photo. It reaches the develop the way AE LOCK's
@@ -27,6 +27,10 @@ struct ManualExposure: Equatable {
     /** The current camera's ISO and time ranges (another lens: `moved`). */
     private(set) var isoRange: ClosedRange<Float>
     private(set) var exposureRangeNs: ClosedRange<Int64>
+    /** Video only: the ISO follows the metering while the shutter stays. */
+    var autoIso = false
+    /** The shutter as video's angle, when it was set as one: it keeps over a frame rate change. */
+    private(set) var angle: Double?
     /** What the user set: kept while a camera with a narrower range holds the nearest it can. */
     private(set) var wantedIso: Float
     private(set) var wantedExposureNs: Int64
@@ -57,12 +61,22 @@ struct ManualExposure: Equatable {
         guard value.isFinite else { return }
         iso = min(max(value, isoRange.lowerBound), isoRange.upperBound)
         wantedIso = iso
+        autoIso = false
     }
 
     /** The shutter scale moved: the ISO stays where it is. */
     mutating func setShutter(_ ns: Int64) {
         exposureNs = min(max(ns, exposureRangeNs.lowerBound), exposureRangeNs.upperBound)
         wantedExposureNs = exposureNs
+        angle = nil
+    }
+
+    mutating func setAngle(_ value: Double, fps: Int) {
+        let ns = ShutterAngle.ns(value, fps: fps)
+        setShutter(ns)
+        // Wanted unclamped: the range here may still be the old frame rate's (moved clamps to the new one).
+        wantedExposureNs = ns
+        angle = value
     }
 
     /**

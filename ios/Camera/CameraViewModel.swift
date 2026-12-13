@@ -22,6 +22,18 @@ final class LevelState: ObservableObject {
     @Published fileprivate(set) var tilt: Double?
 }
 
+/**
+ * The focus ring's point and the tracking frame, in an object of their own for the same reason as `LevelState`: a
+ * followed subject moves them ~15 times a second. Only the ring's part of the screen observes it.
+ */
+@MainActor
+final class FocusRingState: ObservableObject {
+    /** CameraViewModel.focusPoint. */
+    @Published fileprivate(set) var point: CGPoint?
+    /** CameraViewModel.trackMark. */
+    @Published fileprivate(set) var mark: SubjectPick.Mark?
+}
+
 /** RGB levels of the live develop, in an object of its own for the same reason as `LevelState`: ~3 updates a second. */
 @MainActor
 final class HistogramState: ObservableObject {
@@ -208,6 +220,8 @@ final class CameraViewModel: ObservableObject {
     private var sessionRestarts = 0
     private var lastSessionRestart: TimeInterval = 0
     private static let maxSessionRestarts = 2
+    /** Waits for an overheated phone to cool, then starts the camera again (cameraOverheated). */
+    private var heatRetry: Task<Void, Never>?
     /** A failure this long after the last restart counts as a new one: the cap is for a camera that fails at once, again and again. */
     private static let sessionRestartWindow: TimeInterval = 30
     /** Heat: how hot the phone is and what the camera does about it (ThermalPolicy). */
@@ -232,12 +246,28 @@ final class CameraViewModel: ObservableObject {
     private var pendingSwitchZoom: Float?
     /** True while a lens switch is reconfiguring the session: the picture stays up but capture and mode changes wait. */
     @Published private(set) var switchingLens = false
+    /** The open lens can stabilize video: the viewfinder shows its button then. */
+    @Published private(set) var stabilizationAvailable = false
+    private var activeFormatStabilizes = false
     @Published private(set) var frontAvailable = false
     @Published private(set) var flashAvailable = false
     /** The shutter sound can't be turned off here (the law, or before iOS 18): it plays whatever the setting says. */
     @Published private(set) var shutterSoundRequired = false
-    /** Focus lock point (upright normalised, as shown), or nil for continuous autofocus. */
-    @Published private(set) var focusPoint: CGPoint?
+    /**
+     * Focus lock point (upright normalised, as shown), or nil for continuous autofocus. Kept in `ring`: a followed
+     * subject moves it many times a second, and only the ring's part of the screen needs to be drawn again for that.
+     */
+    private(set) var focusPoint: CGPoint? {
+        get { ring.point }
+        set {
+            ring.point = newValue
+            if focusLocked != (newValue != nil) { focusLocked = newValue != nil }
+        }
+    }
+    /** Whether a focus point is set (the lock chip); changes only when focusPoint comes or goes. */
+    @Published private(set) var focusLocked = false
+    /** The focus ring's quickly changing state (focusPoint, trackMark), observed by the ring alone. */
+    let ring = FocusRingState()
     /** Photo / Video switch; not remembered between starts. */
     @Published private(set) var videoMode = false
     /** Active video capture tier (Apple Log, 10-bit HLG, or SDR) for the current lens in video mode. */
@@ -258,6 +288,8 @@ final class CameraViewModel: ObservableObject {
     @Published private(set) var manualExposure: ManualExposure?
     /** ISO and shutter set by hand, set aside where they can't apply (video, a lens without them, the flash). */
     private var parkedExposure: ManualExposure?
+    /** Photo's and video's own ISO and shutter (key: video mode), for the one not on screen; nil there = auto. */
+    private var modeExposure: [Bool: ManualExposure?] = [:]
     /** A WB LOCK carried over a camera restart: the white (CIE xy) it held, locked again on the new camera. */
     private var lockedWhite: [Double]?
     /** The exposure-only lock (AE LOCK: the Exposure slider off 0, a long press); white balance stays automatic. */
@@ -270,10 +302,51 @@ final class CameraViewModel: ObservableObject {
     @Published private(set) var dragPoint: CGPoint?
     /** focusPoint follows the tapped subject (settings.trackFocus); the lock ends by itself once it is lost. */
     @Published private(set) var tracking = false
+    /** The tracked subject was lost and the whole frame is being searched for it (`tracking` stays on). */
+    @Published private(set) var searching = false
+    /**
+     * The tracking frame's eased middle and size (shares of the unzoomed picture); size nil while only the tapped patch
+     * is followed, and the frame keeps its own size. Nil before the first answer: the frame stands at the focus point.
+     */
+    private(set) var trackMark: SubjectPick.Mark? {
+        get { ring.mark }
+        set { ring.mark = newValue }
+    }
     private let subject = SubjectTracker()
+    /** Tracking was asked for by hand, so a spot it can't follow is said out loud. */
+    private var trackRequested = false
+    /** The tracker was started for this lock and hasn't answered `.started` yet. */
+    private var trackStarting = false
+    /** What is followed is called (English), and the same while it is shown under the brackets. */
+    @Published private(set) var subjectName: String?
+    @Published private(set) var subjectLabel: String?
+    private var labelTask: Task<Void, Never>?
+    private var nameCue = SubjectPick.NameCue()
+    /** How long the name stays under the brackets (s). */
+    private static let labelSeconds: TimeInterval = 2
+    /** Smallest move of a followed subject that sets the camera's focus and exposure points again. */
+    private static let minRefocusMove = 0.02
     /** The tracked subject is out of sight (held for a moment): metering goes to the centre meanwhile. */
     private var subjectHidden = false
     private var sentHidden = false
+    /** The locked or tracked spot in the unzoomed sensor frame, as the viewfinder is turned. */
+    private var lockPoint = CGPoint(x: 0.5, y: 0.5)
+    /** Where the tracked subject was tapped, when continuous autofocus may take over, and whether it has. */
+    private var tappedPoint = CGPoint.zero
+    private var followFrom: TimeInterval = 0
+    /**
+     * The LiDAR camera stands in for W only while a subject is followed (LidarSwap): a swap is under way; when the
+     * last subject stopped being followed; the next check (the hold after tracking, a refused swap's retry).
+     */
+    private var lidarSwapping = false
+    private var lidarSwappedAt: TimeInterval?
+    /** A run time error around a swap, waiting to see whether the session got over it. */
+    private var lidarErrorCheck: Task<Void, Never>?
+    private var trackingEndedAt: TimeInterval?
+    private var lidarCheck: Task<Void, Never>?
+    private var following = false
+    /** Since when the tracked subject has been out of sight. */
+    private var hiddenSince: TimeInterval?
     private var lastFocusMove: TimeInterval = 0
     /** The point the camera last focused on while tracking. */
     private var sentFocus: CGPoint?
@@ -308,6 +381,12 @@ final class CameraViewModel: ObservableObject {
 
     private var info: CameraController.Info?
     private var startTask: Task<Void, Never>?
+    /** A start is under way (`startTask` itself stays set after it). */
+    private var cameraStarting = false
+    /** Stabilization was switched while the camera was restarting: checked once when it is up. */
+    private var stabilizationUnchecked = false
+    /** The frame size the renderer was last told. */
+    private var frameSize = CGSize.zero
     /** A lens or mode switch waiting for the shots still being captured before it restarts the session (switchTo). */
     private var switchTask: Task<Void, Never>?
     /** The full-screen gallery is up (CameraScreen: galleryOpened / galleryClosed). */
@@ -453,12 +532,21 @@ final class CameraViewModel: ObservableObject {
         // UIDevice's orientation notifications are switched on with the tracking (startOrientationTracking) and off
         // with it again; here the scene's orientation seeds the tracker until then.
         seedOrientationFromSystem()
-        controller.onFrame = { [renderer, subject] buffer, time in
+        controller.onFrame = { [renderer, subject, motionFeed, weak controller] buffer, time in
             guard !renderer.isRenderingPaused else { return }
             renderer.enqueue(buffer, time: time)
             let frame = renderer.frame
-            subject.feed(buffer, rotation: frame?.rotation ?? CameraController.viewfinderRotation,
-                         mirror: frame?.mirror ?? false)
+            subject.feed(buffer, time: time, rotation: frame?.rotation ?? CameraController.viewfinderRotation,
+                         mirror: frame?.mirror ?? false, zoom: renderer.zoom,
+                         held: motionFeed.withTracker { $0.degrees } / 90,
+                         faces: !(controller?.metadataFaces ?? true))
+        }
+        controller.onDetections = { [subject] found in subject.detections(found) }
+        // LiDAR's depth, for the tracker: turned as the frames it follows.
+        controller.onDepth = { [subject, renderer] buffer, time in
+            let frame = renderer.frame
+            subject.feedDepth(buffer, time: time, rotation: frame?.rotation ?? CameraController.viewfinderRotation,
+                              mirror: frame?.mirror ?? false)
         }
         subject.onResult = { [weak self] generation, event in
             Task { @MainActor in self?.subjectTracked(generation, event) }
@@ -632,12 +720,15 @@ final class CameraViewModel: ObservableObject {
         controller.stop()
         // Back in front the scene may be another: the slider's AE LOCK locks again once AE has settled.
         releaseManualExposure()
-        parkedExposure = nil  // also one set aside in video: leaving ends ISO and shutter by hand
+        parkedExposure = nil
+        modeExposure = [:]  // both modes: leaving ends ISO and shutter by hand
         aeLock.release()
         setWhiteBalanceLock(false)
         focusPoint = nil
         stopTracking()
         endDrag()
+        heatRetry?.cancel()
+        heatRetry = nil
         clearQr()
         resetLensSmudge()
         // After the locks are released: nothing of the frame is kept.
@@ -662,6 +753,9 @@ final class CameraViewModel: ObservableObject {
         }
         if recorder != nil {
             stopRecording(failure: tr("Recording stopped: %s", why))
+        } else if reason == .videoDeviceNotAvailableDueToSystemPressure {
+            // The system resumes the session itself once the pressure is gone.
+            fail(tr(Self.overheatedText), about: .interrupted)
         } else {
             warn(tr("Camera paused: %s", why), about: .interrupted)
         }
@@ -681,8 +775,12 @@ final class CameraViewModel: ObservableObject {
         thermalHot = actions.indicator
         updateLensSmudge()
         thermalCritical = actions.pauseDevelop
-        renderer.thermalLimited = actions.previewFps24
+        renderer.thermalLimited = actions.throttleFps24
         saver.setThermalHold(actions.pauseDevelop)
+        // A followed subject costs less: fewer tracked frames, no whole-frame search after a loss.
+        subject.setHot(thermal.policy.level >= .serious)
+        controller.setDepthHot(thermal.policy.level >= .serious)
+        updateLidar()
         // From the level, not only from the events: a phone that cooled down in the background reports none.
         if !actions.pauseDevelop { notices.clear(key: Self.refusalKey(.thermal)) }
         if !actions.indicator { clearNotice(.thermal) }
@@ -725,10 +823,11 @@ final class CameraViewModel: ObservableObject {
         if active, hasOpenedCamera, status == .opening {
             status = .ready
             // A slider moved during the interruption (not ready then) locks once AE has settled, as after a start.
-            aeLock.cameraStarted(settings.exposureEv, now: ProcessInfo.processInfo.systemUptime)
+            aeLock.cameraStarted(now: ProcessInfo.processInfo.systemUptime)
             // The interruption may have left the device on auto exposure.
             if let manualExposure { controller.setManualExposure(manualExposure) }
             syncLocks()
+            updateLidar()
         }
         // The session restarted by itself under a sleeping screen: back to sleep.
         if idleStage == .asleep {
@@ -738,10 +837,26 @@ final class CameraViewModel: ObservableObject {
     }
 
     /** The session failed at run time. A media services reset was already restarted by the controller. */
-    private func sessionFailed(_ error: AVError?) {
+    private func sessionFailed(_ error: AVError?, rechecked: Bool = false) {
         // Stopped under the gallery by us: whatever the stopping raised, the restart on closing starts afresh.
         guard active, !suspendedForGallery else { return }
+        let sinceSwap = lidarSwappedAt.map { ProcessInfo.processInfo.systemUptime - $0 }
+        // Reopening the camera for a LiDAR swap raises an error the session gets over by itself: restarting at once
+        // would drop the tracking just started.
+        if !rechecked, error?.code != .mediaServicesWereReset,
+           LidarSwap.defersError(swapping: lidarSwapping, sinceSwap: sinceSwap) {
+            recheckSession(error)
+            return
+        }
         if recorder != nil { stopRecording(failure: tr("Recording stopped: the camera stopped")) }
+        if Self.tooHotForCamera {
+            // Restarting at once would only fail again.
+            releaseManualExposure()
+            resetLensSmudge()
+            interrupted = false
+            cameraOverheated()
+            return
+        }
         // A restarted session is back on auto exposure.
         releaseManualExposure()
         resetLensSmudge()
@@ -750,7 +865,7 @@ final class CameraViewModel: ObservableObject {
             aeLock.release()
             setWhiteBalanceLock(false)
             releaseFocus()
-            aeLock.cameraStarted(settings.exposureEv, now: ProcessInfo.processInfo.systemUptime)
+            aeLock.cameraStarted(now: ProcessInfo.processInfo.systemUptime)
             message = tr("The camera restarted")
             return
         }
@@ -781,6 +896,54 @@ final class CameraViewModel: ObservableObject {
         fail(tr("Camera error: %s", error?.localizedDescription ?? ""), about: .camera)
     }
 
+    private static let overheatedText = "The phone has overheated: the camera is unavailable until it cools down. It will come back by itself"
+
+    private static var tooHotForCamera: Bool { ProcessInfo.processInfo.thermalState == .critical }
+
+    /** The camera failed on an overheated phone: say so instead of an error code, and start it again once cooler. */
+    private func cameraOverheated() {
+        startTask?.cancel()
+        startTask = nil
+        switchingLens = false
+        pendingSwitchZoom = nil
+        hasOpenedCamera = false
+        status = .failed
+        fail(tr(Self.overheatedText), about: .camera)
+        heatRetry?.cancel()
+        heatRetry = Task { [weak self] in
+            repeat {
+                // At least this long between tries.
+                try? await Task.sleep(for: .seconds(10))
+                if Task.isCancelled { return }
+            } while Self.tooHotForCamera
+            guard let self, self.status == .failed else { return }
+            Self.log.notice("cooled down: starting the camera again")
+            self.sessionRestarts = 0
+            self.aeLock.release()
+            self.syncLocks()
+            self.releaseFocus()
+            self.startIfReady()
+        }
+    }
+
+    /** A second after the swap is over, restart as for any error unless the session runs and frames come again. */
+    private func recheckSession(_ error: AVError?) {
+        guard lidarErrorCheck == nil else { return }
+        let errorAt = ProcessInfo.processInfo.systemUptime
+        Self.log.notice("session error around a lidar swap: \(error?.localizedDescription ?? "unknown", privacy: .public)")
+        lidarErrorCheck = Task { [weak self] in
+            repeat {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+            } while self?.lidarSwapping == true
+            guard let self else { return }
+            let recovered = await controller.recovered(since: errorAt)
+            lidarErrorCheck = nil
+            ObjectFinder.record("lidar swap error: \(recovered ? "session recovered" : "restart")")
+            // A start under way replaces the session anyway.
+            if !recovered, !switchingLens, !cameraStarting { sessionFailed(error, rechecked: true) }
+        }
+    }
+
     func openSettingsApp() {
         if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
     }
@@ -788,6 +951,7 @@ final class CameraViewModel: ObservableObject {
     private func startIfReady() {
         guard active, startTask == nil, AVCaptureDevice.authorizationStatus(for: .video) == .authorized else { return }
         if !hasOpenedCamera { status = .opening }
+        cameraStarting = true
         startTask = Task {
             do {
                 let back = CameraController.lenses(front: false, nonRaw: settings.nonRawLenses)
@@ -816,7 +980,6 @@ final class CameraViewModel: ObservableObject {
                 flashAvailable = lens.hasFlash
                 if !hasOpenedCamera { prewarmLook() }
                 controller.setJpegExposure(settings.exposureEv)
-                controller.setVideoExposure(settings.exposureEv)
                 recording = try await controller.start(lens, format: settings.rawFormat, video: videoMode,
                                                        videoFps: settings.videoFrameRate.rawValue,
                                                        videoTier: settings.effectiveVideoTier,
@@ -837,6 +1000,7 @@ final class CameraViewModel: ObservableObject {
                 shutterSoundRequired = controller.shutterSoundRequired
                 thermal.attach(device: controller.activeDevice)
                 let size = controller.rawSize
+                frameSize = size
                 aspect = size.width / size.height
                 frameGeneration &+= 1
                 let committedZoom = pendingSwitchZoom ?? targetDigitalZoom
@@ -847,6 +1011,7 @@ final class CameraViewModel: ObservableObject {
                     let tier = controller.activeVideoTier
                     activeVideoTier = tier
                     activeVideoSummary = controller.activeVideoSummary
+                    (stabilizationAvailable, activeFormatStabilizes) = controller.videoStabilizationSupport
                     let transfer: ViewfinderRenderer.Frame.InputTransfer
                     let scale: Float
                     switch tier {
@@ -889,14 +1054,26 @@ final class CameraViewModel: ObservableObject {
                 }
                 hasOpenedCamera = true
                 // The session was just started: whatever interruption paused the viewfinder is over.
-                if interrupted { interrupted = false }
-                status = .ready
+                // ...unless the system interrupted it again already (heat): then the spinner stays until it resumes.
+                if interrupted && !controller.isInterrupted { interrupted = false }
+                status = controller.isInterrupted ? .opening : .ready
+                // Tracking in use: its models are ready before the first tap.
+                if settings.trackFocus || UserDefaults.standard.bool(forKey: Self.hasTrackedKey) { ObjectFinder.warmUp() }
                 clearNotice(.camera)
                 carryManualValues()
-                aeLock.cameraStarted(settings.exposureEv, now: ProcessInfo.processInfo.systemUptime)
+                aeLock.cameraStarted(now: ProcessInfo.processInfo.systemUptime)
                 if lens.label != settings.lens { change { $0.lens = lens.label } }
                 if videoMode { publish() }
                 scheduleNeighborPreload()
+                cameraStarting = false
+                if stabilizationUnchecked {
+                    stabilizationUnchecked = false
+                    if videoMode, settings.videoStabilization, stabilizationAvailable, !activeFormatStabilizes {
+                        switchTo(lens)
+                        return
+                    }
+                }
+                updateLidar()
             } catch let failure as CameraController.Failure where failure.noRaw && info.map({ $0.isFront || $0.label != "W" }) == true {
                 // A newer switch replaced this start: it owns info, switchingLens and startTask now.
                 guard !Task.isCancelled else { return }
@@ -915,7 +1092,11 @@ final class CameraViewModel: ObservableObject {
             } catch {
                 // Same: a cancelled start must not clear the state of the one that replaced it.
                 guard !Task.isCancelled else { return }
-                Self.log.error("camera start: \(error.localizedDescription, privacy: .public)")
+                Self.log.error("camera start: \(error.localizedDescription, privacy: .public), thermalState \(ProcessInfo.processInfo.thermalState.rawValue, privacy: .public)")
+                if Self.tooHotForCamera {
+                    cameraOverheated()
+                    return
+                }
                 fail(tr("Camera: %s", error.localizedDescription), about: .camera)
                 switchingLens = false
                 pendingSwitchZoom = nil
@@ -935,15 +1116,57 @@ final class CameraViewModel: ObservableObject {
         0.5 + (v - 0.5) * Double(max(1.0, digitalZoom))
     }
 
-    /** Focus lock at a point of the viewfinder (upright normalised, as shown). */
-    func focusAt(_ x: Double, _ y: Double) {
+    /**
+     * A press and hold on the picture, as Apple Camera's AE/AF LOCK: focus and meter at the point, then lock the
+     * exposure once it has settled there. With ISO and shutter set by hand only the focus moves.
+     */
+    func lockFocusAndExposure(_ x: Double, _ y: Double) {
         guard status == .ready, !switchingLens else { return }
+        // The old lock must be off the camera before the new point reaches it.
+        if manualExposure == nil { releaseExposure() }
+        // Never tracks, whatever Track subject after tap says: the press locks where the finger is.
+        focusAt(x, y, autoTrack: false)
+        if manualExposure == nil { aeLock.meterThenLock(now: ProcessInfo.processInfo.systemUptime) }
+    }
+
+    /**
+     * Focus lock at a point of the viewfinder (upright normalised, as shown). [track]: follow the subject there whatever
+     * the setting says (a double-tap, a drag of a followed subject); [autoTrack] false: not even with Track subject
+     * after tap on (a press and hold).
+     */
+    func focusAt(_ x: Double, _ y: Double, track: Bool = false, autoTrack: Bool = true) {
+        guard status == .ready, !switchingLens else { return }
+        // As Apple Camera: a new point ends the lock a press and hold made (the lock button's stays).
+        if aeLock.fromPress { releaseExposure() }
         focusPoint = CGPoint(x: x, y: y)
+        let willTrack = track || (autoTrack && settings.trackFocus)
         stopTracking()
         let ux = unzoom(x), uy = unzoom(y)
+        lockPoint = CGPoint(x: ux, y: uy)
         // Focus first scans at the tap as usual; the tracker takes over from the next frame.
-        if settings.trackFocus { subject.begin(ux, uy) }
+        trackStarting = willTrack
+        if trackStarting {
+            controller.setDepthWanted(true)
+            subject.begin(ux, uy)
+        }
+        trackRequested = track
         controller.focusAt(ux, uy)
+    }
+
+    /**
+     * Follow the subject at the locked point, whatever the setting says: a second tap on the ring, VoiceOver. The
+     * tap's focus scan is already running, so only the tracker starts.
+     */
+    func trackFocusPoint() {
+        guard status == .ready, !switchingLens, focusPoint != nil, dragPoint == nil, !tracking else { return }
+        trackRequested = true
+        UserDefaults.standard.set(true, forKey: Self.hasTrackedKey)
+        // The tap already started it (Track subject after tap) and its answer is coming: starting again would throw
+        // away the object being looked for.
+        if trackStarting { return }
+        trackStarting = true
+        controller.setDepthWanted(true)
+        subject.begin(lockPoint.x, lockPoint.y)
     }
 
     func releaseFocus() {
@@ -954,12 +1177,123 @@ final class CameraViewModel: ObservableObject {
     }
 
     private func stopTracking() {
+        if tracking { trackingEndedAt = ProcessInfo.processInfo.systemUptime }
+        defer { updateLidar() }
         subject.end()
+        controller.setDepthWanted(false)
+        trackStarting = false
         tracking = false
+        searching = false
         sentFocus = nil
         subjectHidden = false
         sentHidden = false
+        hiddenSince = nil
+        following = false
+        trackRequested = false
+        trackMark = nil
+        subjectName = nil
+        nameCue = SubjectPick.NameCue()
+        hideLabel()
     }
+
+    /**
+     * Opens the LiDAR camera for W while a subject is followed, and the plain W again `LidarSwap.holdSeconds` after
+     * (LidarSwap decides; the controller refuses while a still is in flight, and this tries again).
+     */
+    private func updateLidar() {
+        lidarCheck?.cancel()
+        lidarCheck = nil
+        guard status == .ready, !switchingLens, !cameraStarting, !lidarSwapping, let lens = info else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        var i = LidarSwap.Inputs()
+        i.tracking = tracking
+        i.eligible = controller.lidarPossible
+        i.onLidar = controller.lidarInUse
+        i.recording = recorder != nil || pendingVideoStart != nil
+        i.held = manualExposure != nil || manualWhite != nil || whiteBalanceLocked || exposureHeld
+        i.hot = thermal.policy.level >= .serious
+        i.sinceTracking = tracking ? 0 : trackingEndedAt.map { now - $0 } ?? .infinity
+        switch LidarSwap.decide(i) {
+        case .stay:
+            // On the LiDAR camera with nothing followed: back to the plain one once the hold is over (or whatever
+            // holds it now has gone).
+            if i.onLidar && !i.tracking {
+                checkLidar(after: max(0.25, min(1, LidarSwap.holdSeconds - i.sinceTracking)))
+            }
+        case .toLidar, .toPlain:
+            let on = !i.onLidar
+            lidarSwapping = true
+            Task {
+                let result = await controller.setLidar(on, lensId: lens.deviceId)
+                lidarSwapping = false
+                lidarSwappedAt = ProcessInfo.processInfo.systemUptime
+                // Neither camera opened: start again from scratch, which also says so if that fails.
+                if result == .failed {
+                    if !switchingLens, let info { switchTo(info) }
+                    return
+                }
+                let done = result == .done
+                lidarSwapped()
+                // A still in flight refused it: tried again shortly. Otherwise what changed meanwhile.
+                if done { updateLidar() } else if controller.lidarPossible || controller.lidarInUse { checkLidar(after: 0.5) }
+            }
+        }
+    }
+
+    private func checkLidar(after seconds: Double) {
+        lidarCheck?.cancel()
+        lidarCheck = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(seconds * 1e9))
+            guard !Task.isCancelled else { return }
+            self?.updateLidar()
+        }
+    }
+
+    /**
+     * The other camera is open (or the swap was undone): the heat is read from it, and what tracking had set on the
+     * old one is set again. The viewfinder isn't told: the frames keep their size and calibration, and the last one
+     * stays up meanwhile.
+     */
+    private func lidarSwapped() {
+        thermal.attach(device: controller.activeDevice)
+        if videoMode, !switchingLens, let info {
+            (stabilizationAvailable, activeFormatStabilizes) = controller.videoStabilizationSupport
+            // The renderer is told of a frame's size and transfer only at a start.
+            if LidarSwap.needsRestart(sizeChanged: controller.rawSize != frameSize,
+                                      tierChanged: controller.activeVideoTier != activeVideoTier,
+                                      wantsStabilization: settings.videoStabilization,
+                                      available: stabilizationAvailable, stabilizes: activeFormatStabilizes) {
+                switchTo(info)
+                return
+            }
+        }
+        guard focusPoint != nil, dragPoint == nil else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        lastFocusMove = now
+        sentFocus = focusPoint
+        sentHidden = subjectHidden
+        controller.focusAt(lockPoint.x, lockPoint.y, follow: tracking, meter: !subjectHidden)
+    }
+
+    private func showLabel() {
+        guard let name = subjectName else { return hideLabel() }
+        subjectLabel = name
+        labelTask?.cancel()
+        labelTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(Self.labelSeconds * 1e9))
+            guard !Task.isCancelled else { return }
+            self?.subjectLabel = nil
+        }
+    }
+
+    private func hideLabel() {
+        labelTask?.cancel()
+        labelTask = nil
+        if subjectLabel != nil { subjectLabel = nil }
+    }
+
+    /** A ring position, kept inside the viewfinder (digital zoom can put the locked spot past its edge). */
+    private static func onScreen(_ v: Double) -> Double { min(max(v, 0), 1) }
 
     /**
      * The tracker's answer for the lock of `generation`: the focus point (and the camera's focus and exposure points)
@@ -967,47 +1301,119 @@ final class CameraViewModel: ObservableObject {
      */
     private func subjectTracked(_ generation: Int, _ event: SubjectTracker.Event) {
         guard generation == subject.currentGeneration, let point = focusPoint else { return }
-        switch event {
-        case .started(let ok):
-            tracking = ok
-            if ok {
-                sentFocus = point
-                lastFocusMove = ProcessInfo.processInfo.systemUptime
-                controller.focusAt(unzoom(point.x), unzoom(point.y), follow: true)
+        // While the ring is dragged the finger says where focus goes; the drop focuses and follows from there.
+        if dragPoint != nil {
+            switch event {
+            case .moved, .searching, .lost: return
+            case .started, .named: break
             }
-        case .moved(let x, let y, let found):
+        }
+        switch event {
+        case .named(let name):
+            guard name != subjectName else { return }
+            subjectName = name
+            showLabel()
+        case .started(let ok):
+            trackStarting = false
+            tracking = ok
+            defer { updateLidar() }
+            if !ok {
+                controller.setDepthWanted(false)
+            }
+            if ok {
+                // The tap's one-shot scan finishes before continuous autofocus takes over (`followDelay`).
+                sentFocus = point
+                tappedPoint = point
+                lastFocusMove = ProcessInfo.processInfo.systemUptime
+                followFrom = lastFocusMove + Self.followDelay
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            } else if trackRequested {
+                // Asked for by hand: say why nothing follows. With the setting alone a plain lock is silent.
+                message = tr("Not enough detail to track")
+            }
+            trackRequested = false
+        case .moved(let x, let y, let found, _, _, let standIn, let mark):
             guard tracking else { return }
-            let vx = rezoom(x), vy = rezoom(y)
-            if abs(vx - point.x) >= Self.minFocusMove || abs(vy - point.y) >= Self.minFocusMove {
+            if let mark, mark != trackMark { trackMark = mark }
+            // Found again by the search: the ring and focus jump there at once.
+            let relocked = found && searching
+            if relocked { searching = false }
+            lockPoint = CGPoint(x: x, y: y)
+            let vx = Self.onScreen(rezoom(x)), vy = Self.onScreen(rezoom(y))
+            if relocked || abs(vx - point.x) >= Self.minFocusMove || abs(vy - point.y) >= Self.minFocusMove {
                 focusPoint = CGPoint(x: vx, y: vy)
             }
-            subjectHidden = !found
+            // A brief miss keeps metering on the subject: jumping to the centre and back flickered the exposure.
+            let now = ProcessInfo.processInfo.systemUptime
+            hiddenSince = found ? nil : (hiddenSince ?? now)
+            subjectHidden = searching || (hiddenSince.map { now - $0 >= Self.hiddenGrace } ?? false)
+            // Back after being gone: say again what is followed.
+            if nameCue.moved(found: found, hidden: subjectHidden, standIn: standIn) { showLabel() }
             // Each move reconfigures the device: a few a second keep the AF box on the subject, and the last one
             // still goes out once the subject stops. Hiding or reappearing goes out at once (metering follows it).
-            let now = ProcessInfo.processInfo.systemUptime
             guard let shown = focusPoint else { return }
-            if (shown != sentFocus && now - lastFocusMove >= Self.focusMoveInterval) || subjectHidden != sentHidden {
+            var takeOver = relocked
+            if relocked {
+                following = true
+            } else if !following {
+                // Sooner if the subject is already on its way.
+                guard now >= followFrom
+                        || (now >= followFrom - Self.followDelay + Self.scanStart && !controller.frames.focusing)
+                        || hypot(shown.x - tappedPoint.x, shown.y - tappedPoint.y) >= Self.followEarlyMove else { return }
+                following = true
+                takeOver = true
+            }
+            let farEnough = sentFocus.map { hypot(shown.x - $0.x, shown.y - $0.y) >= Self.minRefocusMove } ?? true
+            if takeOver || (farEnough && now - lastFocusMove >= Self.focusMoveInterval) || subjectHidden != sentHidden {
                 lastFocusMove = now
                 sentFocus = shown
                 sentHidden = subjectHidden
-                controller.focusAt(unzoom(shown.x), unzoom(shown.y), follow: true, meter: !subjectHidden)
+                controller.focusAt(lockPoint.x, lockPoint.y, follow: true, meter: !subjectHidden)
+            }
+        case .searching:
+            nameCue.searched()
+            guard tracking, !searching else { return }
+            searching = true
+            subjectHidden = true
+            // Once, if the short miss before didn't already: the lens is held and exposure meters the centre.
+            if !sentHidden {
+                sentHidden = true
+                controller.focusAt(lockPoint.x, lockPoint.y, follow: true, meter: false)
             }
         case .lost:
             releaseFocus()
             message = tr("Subject lost: autofocus")
+            UINotificationFeedbackGenerator().notificationOccurred(.warning)
         }
     }
 
     func setTrackFocus(_ on: Bool) {
         change { $0.trackFocus = on }
+        if on { ObjectFinder.warmUp() }
         // A subject being followed: a plain lock where it is now.
         if !on, tracking, let p = focusPoint { focusAt(p.x, p.y) }
     }
 
+    /** How long the tap's one-shot focus scan gets at most before a tracked subject switches to continuous autofocus (s). */
+    private static let followDelay: TimeInterval = 0.6
+    /** It switches sooner once the scan has ended, but not before the camera has had this long to start it (s). */
+    private static let scanStart: TimeInterval = 0.2
+    /** Set once a double-tap has tracked: its models are then warmed with the camera. */
+    private static let hasTrackedKey = "camera.hasTracked"
+    /** A move from the tapped spot (share of the frame) that switches to continuous autofocus at once. */
+    private static let followEarlyMove = 0.05
+    /** How long a tracked subject may be out of sight before exposure meters the centre instead (s). */
+    private static let hiddenGrace: TimeInterval = 0.25
     /** Smallest move of a tracked subject (share of the frame) that moves the focus point. */
     private static let minFocusMove = 0.004
     /** Most the live develop's exposure moves per update (~3 a second), EV. */
     private static let maxEvStep: Float = 0.3
+    /**
+     * After a start the exposure follows each metering at once: the first frames are dark (AE not there yet), and easing
+     * down from their lift left the picture too bright for a second or two.
+     */
+    private static let exposureSettleSeconds: TimeInterval = 2
+    private var liveSince: TimeInterval = 0
     /** Time constants (seconds) of the live as-shot white's ease: the phone's AWB swings faster than a picture should. */
     private static let photoWhiteTau: Float = 1.5
     private static let videoWhiteTau: Float = 3
@@ -1050,8 +1456,10 @@ final class CameraViewModel: ObservableObject {
 
     func endDragFocus() {
         guard let p = dragPoint else { return }
+        // A followed subject is followed again from where it was dragged to.
+        let retrack = tracking
         endDrag()
-        focusAt(p.x, p.y)
+        focusAt(p.x, p.y, track: retrack)
     }
 
     private func endDrag() {
@@ -1214,7 +1622,13 @@ final class CameraViewModel: ObservableObject {
         if abs(clamped - digitalZoom) < 0.001 { return }
         digitalZoom = clamped
         renderer.zoom = clamped
-        if focusPoint != nil { releaseFocus() }
+        guard focusPoint != nil else { return }
+        // A pinch during a take keeps the lock (the lens stays, so the spot on the sensor does too): only the ring moves.
+        if recorder != nil {
+            focusPoint = CGPoint(x: Self.onScreen(rezoom(lockPoint.x)), y: Self.onScreen(rezoom(lockPoint.y)))
+        } else {
+            releaseFocus()
+        }
     }
 
     /** Switches to the lens labelled [label] (UW, W, T) on the current side (Lens switch mode). */
@@ -1410,8 +1824,11 @@ final class CameraViewModel: ObservableObject {
                     if self.lockedExposureEv == nil { self.lockedExposureEv = held }
                     eased.exposure = held - captureEv
                 } else {
+                    let now = ProcessInfo.processInfo.systemUptime
+                    if self.live == nil { self.liveSince = now }
+                    let settling = now - self.liveSince < Self.exposureSettleSeconds
                     eased.exposure = Self.easedExposure(
-                        last: self.live?.auto.exposure, lastCaptureEv: self.live?.captureEv ?? 0,
+                        last: settling ? nil : self.live?.auto.exposure, lastCaptureEv: self.live?.captureEv ?? 0,
                         exposure: eased.exposure, captureEv: captureEv,
                         step: Self.maxEvStep)
                 }
@@ -1621,8 +2038,8 @@ final class CameraViewModel: ObservableObject {
      */
     func setExposure(_ ev: Float) {
         let snapped = ExposureProgram.snap(ev)
-        // EV is off while ISO and shutter are set by hand.
-        guard manualExposure == nil, snapped != settings.exposureEv else { return }
+        // EV is off while ISO and shutter are set by hand (not in video, where it is digital).
+        guard manualExposure == nil || videoMode, snapped != settings.exposureEv else { return }
         change { $0.exposureEv = snapped }
     }
 
@@ -1640,14 +2057,12 @@ final class CameraViewModel: ObservableObject {
     func manualReadout() -> ManualReadout {
         let frames = controller.frames
         let kelvin = manualWhite?.kelvin ?? frames.whiteXY.map { WhiteBalance.tempTintFromXY($0[0], $0[1])[0] }
-        let exposure = manualExposure.map(Self.shown)
+        let exposure = manualExposure.map { m in
+                ExposureProgram.Exposure(exposureNs: m.exposureNs, iso: Int((m.autoIso ? frames.iso : m.iso).rounded()))
+            }
             ?? controller.stillExposure(ev: videoMode || flashFires ? 0 : settings.exposureEv)
         return ManualReadout(exposure: exposure, kelvin: kelvin, isoRange: frames.isoRange,
                              exposureRangeNs: frames.exposureRangeNs)
-    }
-
-    private static func shown(_ m: ManualExposure) -> ExposureProgram.Exposure {
-        ExposureProgram.Exposure(exposureNs: m.exposureNs, iso: Int(m.iso.rounded()))
     }
 
     #if DEBUG
@@ -1662,10 +2077,12 @@ final class CameraViewModel: ObservableObject {
         probing = true
         notices = []
         videoMode = what.contains("video")
+        stabilizationAvailable = true
         aspect = videoMode ? 9.0 / 16.0 : 3.0 / 4.0
         change {
             $0.showGrid = true
             $0.showHistogram = true
+            $0.videoStabilization = !what.contains("nostab")
             $0.exposureEv = what.contains("ev") ? 2.0 / 3 : 0
         }
         manualExposure = what.contains("manual")
@@ -1684,24 +2101,37 @@ final class CameraViewModel: ObservableObject {
     /** The flash is set to fire on this lens. */
     private var flashFires: Bool { info?.hasFlash == true && settings.flash != .off }
 
-    /** Whether the ISO and shutter scales can be dragged now: photo mode, a RAW lens, the flash off. */
+    var videoFps: Int { settings.videoFrameRate.rawValue }
+
+    /** Whether the ISO and shutter scales can be dragged now: video, or a RAW lens with the flash off. */
     var canSetExposure: Bool {
         #if DEBUG
         if probing { return true }
         #endif
-        return status == .ready && !switchingLens && !videoMode && live != nil && !flashFires && !controller.shootsJpeg
-            && controller.canSetExposure
+        return status == .ready && !switchingLens && controller.canSetExposure
+            && (videoMode ? videoBase != nil : live != nil && !flashFires && !controller.shootsJpeg)
     }
 
     func setManualIso(_ iso: Int) { setByHand { $0.setIso(Float(iso)) } }
-    func setManualShutter(_ ns: Int64) { setByHand { $0.setShutter(ns) } }
+    func setManualShutter(_ ns: Int64) { setByHand(autoIso: videoMode) { $0.setShutter(ns) } }
+    func setShutterAngle(_ angle: Double) {
+        let fps = videoFps
+        setByHand(autoIso: true) { $0.setAngle(angle, fps: fps) }
+    }
+    /** Video: the ISO follows the metering again, the shutter stays. */
+    func setAutoIso() {
+        guard videoMode, var m = manualExposure, !m.autoIso else { return }
+        m.autoIso = true
+        hold(m)
+    }
 
     /**
      * Either scale moved. The first move takes over both values as the readout shows them: the other one stays there, the
-     * Exposure setting goes to 0 and AE LOCK ends; from then on nothing meters.
+     * Exposure setting goes to 0 (photo) and AE LOCK ends; from then on nothing meters, except video's auto ISO
+     * (`autoIso`: a video takeover by the shutter).
      */
-    private func setByHand(_ edit: (inout ManualExposure) -> Void) {
-        guard canSetExposure, let live else { return }
+    private func setByHand(autoIso: Bool = false, _ edit: (inout ManualExposure) -> Void) {
+        guard canSetExposure else { return }
         if var m = manualExposure {
             edit(&m)
             if m != manualExposure { hold(m) }
@@ -1709,16 +2139,19 @@ final class CameraViewModel: ObservableObject {
         }
         let frames = controller.frames
         let meteredGain = Double(frames.exposureSeconds) * Double(frames.iso) / pow(2, Double(frames.compensationEv))
-        guard let shown = controller.stillExposure(ev: settings.exposureEv),
-              var m = ManualExposure(shown: shown, meteredGain: meteredGain, autoEv: live.auto.exposure + live.captureEv,
-                                     exposureEv: settings.exposureEv, isoRange: frames.isoRange,
+        let ev = videoMode ? 0 : settings.exposureEv
+        let autoEv = videoMode ? 0 : live.map { $0.auto.exposure + $0.captureEv } ?? 0
+        guard let shown = controller.stillExposure(ev: ev),
+              var m = ManualExposure(shown: shown, meteredGain: meteredGain, autoEv: autoEv,
+                                     exposureEv: ev, isoRange: frames.isoRange,
                                      exposureRangeNs: frames.exposureRangeNs)
         else { return }
+        m.autoIso = autoIso
         edit(&m)
         hold(m)
         aeLock.release()
         syncLocks()
-        change { $0.exposureEv = 0 }
+        if !videoMode { change { $0.exposureEv = 0 } }
     }
 
     private func hold(_ m: ManualExposure) {
@@ -1760,25 +2193,28 @@ final class CameraViewModel: ObservableObject {
                 note(tr("Your white balance is out of this camera's range: using the nearest"))
             }
         }
-        guard let wanted = manualExposure ?? parkedExposure else { return }
+        guard var wanted = manualExposure ?? parkedExposure else { return }
+        if videoMode, let angle = wanted.angle { wanted.setAngle(angle, fps: videoFps) }
         let ranges = controller.exposureRanges
-        let fits = videoMode || flashFires || controller.shootsJpeg || !controller.canSetExposure ? nil
+        let blocked = !controller.canSetExposure || (!videoMode && (flashFires || controller.shootsJpeg))
+        let fits = blocked ? nil
             : ranges.flatMap { wanted.moved(isoRange: $0.iso, exposureRangeNs: $0.ns) }
         guard let moved = fits else {
             parkManualExposure()
-            note(videoMode ? tr("ISO and shutter are automatic in video; yours come back in photo")
-                 : tr("ISO and shutter are automatic here; yours come back where they can be set"))
+            note(tr("ISO and shutter are automatic here; yours come back where they can be set"))
             return
         }
         parkedExposure = nil
         // EV is off under ISO and shutter by hand (it may have been set meanwhile, in video).
-        if settings.exposureEv != 0 { change { $0.exposureEv = 0 } }
+        if !videoMode && settings.exposureEv != 0 { change { $0.exposureEv = 0 } }
         aeLock.release()
         syncLocks()
         manualExposure = moved
         controller.setManualExposure(moved)
         publish()
-        if moved.isClamped {
+        if videoMode && moved.wantedExposureNs > ShutterAngle.ns(360, fps: videoFps) {
+            note(tr("Video holds the shutter at 1/%s or faster", videoFps))
+        } else if moved.isClamped {
             note(tr("Out of this camera's range: using %s",
                     "ISO \(Int(moved.iso.rounded())) · \(CameraScreen.formatShutter(moved.exposureNs))"))
         }
@@ -1793,8 +2229,7 @@ final class CameraViewModel: ObservableObject {
 
     /** ISO and shutter back to auto exposure: AUTO, the readout's yellow values, a name tapped again, the flash, leaving. */
     func releaseManualExposure() {
-        // In video they are set aside, not on screen: the readout's ✕ there leaves them.
-        if !videoMode { parkedExposure = nil }
+        parkedExposure = nil
         guard manualExposure != nil else { return }
         manualExposure = nil
         controller.setManualExposure(nil)
@@ -2350,12 +2785,15 @@ final class CameraViewModel: ObservableObject {
         // The session's own locks are gone with it; the sliders' AE LOCK locks again once the camera is back
         // (aeLock.cameraStarted). The held exposure goes too: it was metered before the gallery, maybe on another scene.
         releaseManualExposure()
-        parkedExposure = nil  // also one set aside in video: leaving ends ISO and shutter by hand
+        parkedExposure = nil
+        modeExposure = [:]  // both modes: leaving ends ISO and shutter by hand
         aeLock.release()
         setWhiteBalanceLock(false)
         focusPoint = nil
         stopTracking()
         endDrag()
+        heatRetry?.cancel()
+        heatRetry = nil
         clearQr()
         resetLensSmudge()
         dropLive()
@@ -2381,6 +2819,9 @@ final class CameraViewModel: ObservableObject {
     }
 
     func setShortSideSprockets(_ on: Bool) { change { $0.shortSideSprockets = on } }
+    func setShowEffectsButton(_ on: Bool) { change { $0.showEffectsButton = on } }
+    /** The FX panel's frame chips: a tap selects that frame, a tap on the selected one turns the frame off. */
+    func tapPhotoFrame(_ frame: PhotoFrame) { setPhotoFrame(settings.photoFrame == frame ? .none : frame) }
 
     func setInstantCapture(_ on: Bool) {
         change { $0.instantCapture = on }
@@ -2407,7 +2848,8 @@ final class CameraViewModel: ObservableObject {
         let next = prev.resetToDefaults()
         // Before [change]: with the flash going off it would bring a parked ISO and shutter back, and report on it.
         releaseManualExposure()
-        parkedExposure = nil  // one set aside in video
+        parkedExposure = nil
+        modeExposure = [:]
         change { $0 = next }
         // What was set by hand on the viewfinder goes back to auto with the rest.
         setTripod(false)
@@ -2453,6 +2895,11 @@ final class CameraViewModel: ObservableObject {
             if !next.scanQr { clearQr() }
         }
         if prev.lensSmudgeWarning != next.lensSmudgeWarning { updateLensSmudge() }
+        // Stabilization back on where the running format can't, as the switch does (nothing above restarted).
+        if videoMode, !prev.videoStabilization, next.videoStabilization, stabilizationAvailable, !activeFormatStabilizes,
+           !switchingLens, let info {
+            switchTo(info)
+        }
     }
 
     // MARK: - Smudged lens
@@ -2594,25 +3041,16 @@ final class CameraViewModel: ObservableObject {
     private func change(_ edit: (inout CameraSettings) -> Void) {
         var s = settings
         edit(&s)
-        // A lens without RAW and video mode both take Exposure as hardware AE target bias.
-        let exposureChanged = s.exposureEv != settings.exposureEv
-        if exposureChanged {
-            aeLock.sliderChanged(s.exposureEv, buttonLocked: false, ready: status == .ready && !switchingLens,
-                                 now: ProcessInfo.processInfo.systemUptime)
-            // Lock before the new bias reaches the camera (video then takes the whole Exposure in the develop),
-            // release after it.
-            if aeLock.isOn { syncLocks() }
-            controller.setJpegExposure(s.exposureEv)
-            controller.setVideoExposure(s.exposureEv)
-            if !aeLock.isOn { syncLocks() }
-        }
+        // A lens without RAW takes Exposure as hardware AE target bias; video takes it in the develop, which also works
+        // where AE is at its limit (a dark scene). It never locks AE: only a press and hold or the lock button does.
+        if s.exposureEv != settings.exposureEv { controller.setJpegExposure(s.exposureEv) }
         let flashChanged = s.flash != settings.flash
         // The motion queue reads the level's switch off its own copy (MotionFeed).
         if s.showLevel != settings.showLevel { motionFeed.setShowLevel(s.showLevel) }
         settings = s
         // The flash has its own exposure: switching it on puts ISO and shutter back to auto. A lens switch to where it
         // fires only sets them aside (carryManualValues), and switching it off there brings them back.
-        if flashChanged {
+        if flashChanged && !videoMode {
             if flashFires {
                 releaseManualExposure()
             } else if parkedExposure != nil && status == .ready && !switchingLens {
@@ -2636,8 +3074,12 @@ final class CameraViewModel: ObservableObject {
     func setVideoMode(_ on: Bool) {
         guard on != videoMode, recorder == nil, status == .ready, !switchingLens else { return }
         cancelPendingVideoStart()
-        // Video has no ISO and shutter by hand, and EV works there: they wait for photo mode.
+        // Photo and video keep their own ISO and shutter; the first visit to video starts from photo's. Never the
+        // other way: a hand made in video has no photo develop exposure.
+        let leaving = manualExposure ?? parkedExposure
+        modeExposure.updateValue(leaving, forKey: videoMode)
         parkManualExposure()
+        parkedExposure = modeExposure.keys.contains(on) ? modeExposure[on] ?? nil : on ? leaving : nil
         videoMode = on
         // Set before anything is awaited: until the session has restarted, the shutter and the recording start must
         // not shoot or record on the old configuration (switchTo sets it again, and every start or failure clears it).
@@ -2770,7 +3212,16 @@ final class CameraViewModel: ObservableObject {
     func setVideoStabilization(_ on: Bool) {
         change { $0.videoStabilization = on }
         // Changing it moves the viewfinder's framing: not in the middle of a recording.
-        if recorder == nil, videoMode { controller.setVideoStabilization(on) }
+        guard recorder == nil, videoMode else { return }
+        if status != .ready || switchingLens || cameraStarting { stabilizationUnchecked = true }
+        controller.setVideoStabilization(on) { [weak self] in
+            // Whether the LiDAR camera may stand in changed with it.
+            Task { @MainActor in self?.updateLidar() }
+        }
+        // The running format was chosen with it off and can't: a restart picks one that can.
+        if on, stabilizationAvailable, !activeFormatStabilizes, status == .ready, !switchingLens, let info {
+            switchTo(info)
+        }
     }
 
     /** Seconds between two free space and battery readings during a recording. */
@@ -2882,6 +3333,8 @@ final class CameraViewModel: ObservableObject {
         guard let r = recorder else { return }
         recorder = nil
         thermal.recording = false
+        // A subject followed through the take may have the LiDAR camera now.
+        defer { updateLidar() }
         recordingTask?.cancel()
         recordingTask = nil
         let gpuDropped = renderer.videoGpuDropped
@@ -3099,7 +3552,8 @@ final class CameraViewModel: ObservableObject {
                 let file = try await Task.detached(priority: .userInitiated) { try UnsavedStore.store(data, name: name) }.value
                 saver.release()
                 Perf.mark("shot.captured")
-                saver.enqueue(CapturedShot(file: file, name: name, settings: s, viewfinderKey: viewfinderKey,
+                // The LiDAR camera's frames don't calibrate W's viewfinder: its scale is learned on W's own.
+                saver.enqueue(CapturedShot(file: file, name: name, settings: s, viewfinderKey: result.lidar ? nil : viewfinderKey,
                                            iso: result.iso, exposureSeconds: result.exposureSeconds, compensationEv: result.compensationEv, mayHaveFace: mayHaveFace, viewfinder: live?.base, viewfinderExposure: live?.auto.exposure ?? 0, meter: meter, date: Date(), frameNumber: frameNumber, spotMetered: spotMetered, lockedExposureEv: manual?.lockedEv(compensationEv: result.compensationEv) ?? lockedEv,
                                            rawFormat: rawFormat, tuning: tuningNumber, tuningNote: tuningNote, digitalZoom: shotZoom,
                                            setKelvin: setKelvin, byHand: manual != nil, matchKey: matchKey))

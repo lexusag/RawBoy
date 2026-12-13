@@ -30,7 +30,8 @@ private var helpTopics: [HelpTopic] {
         ]),
         HelpTopic(tr("Focus and brightness"), tr("Tap and hold the picture"), [
             tr("Tap the picture to lock focus there; brightness follows that spot."),
-            tr("Press and hold the picture to lock only the brightness."),
+            tr("Double-tap a subject to track it. Tap TRACKING ✕ at the top to stop."),
+            tr("Press and hold the picture to lock focus and brightness there."),
             tr("Swipe the picture up to make it brighter, down to make it darker."),
             tr("With ISO and shutter set by hand, that swipe changes the shutter speed."),
             tr("Tap AF LOCK ✕ or AE/AF LOCK ✕ at the top to unlock. Tap ✕ by the yellow values to go back to auto."),
@@ -47,12 +48,14 @@ private var helpTopics: [HelpTopic] {
             tr("Tap the film name, or swipe the picture sideways, to change it."),
             tr("Warmth, in the film list, makes colours warmer or cooler."),
             tr("The B&W button beside the shutter switches black and white on and off; the film list has it too."),
+            tr("The FX button on the other side of the shutter sets the light leak and the film frame; tap the chosen frame again to turn it off."),
             tr("Hold the eye button to see the picture without the film."),
         ]),
         HelpTopic(tr("Video"), tr("Record with a film look"), [
             tr("Tap VIDEO by the shutter."),
             tr("The red button starts and stops recording."),
             tr("The video is recorded with the film you picked."),
+            tr("The round button at the viewfinder's edge turns stabilization on or off, not while recording."),
             tr("Choose quality and frame rate in Settings."),
         ]),
         HelpTopic(tr("RAW and flash"), tr("Photo format and light"), [
