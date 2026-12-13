@@ -84,17 +84,10 @@ final class ManualCarryTests: XCTestCase {
 
     func testATapOnTheSelectedNameGoesToAuto() {
         for control in ManualControl.allCases {
-            XCTAssertTrue(ManualControl.tapReturnsToAuto(control, selected: control, video: false))
+            XCTAssertTrue(ManualControl.tapReturnsToAuto(control, selected: control))
             for other in ManualControl.allCases where other != control {
-                XCTAssertFalse(ManualControl.tapReturnsToAuto(other, selected: control, video: false))
+                XCTAssertFalse(ManualControl.tapReturnsToAuto(other, selected: control))
             }
         }
-    }
-
-    func testInVideoEvIsTheSelectedOneWhereIsoWasPicked() {
-        XCTAssertEqual(ManualControl.offered(video: true), [.wb, .ev])
-        XCTAssertEqual(ManualControl.current(.iso, video: true), .ev)
-        XCTAssertTrue(ManualControl.tapReturnsToAuto(.ev, selected: .iso, video: true))
-        XCTAssertFalse(ManualControl.tapReturnsToAuto(.wb, selected: .iso, video: true))
     }
 }

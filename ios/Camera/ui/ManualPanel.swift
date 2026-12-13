@@ -17,11 +17,12 @@ struct ManualPanel: View {
     @ObservedObject var vm: CameraViewModel
     @Binding var selected: ManualControl
 
-    private var controls: [ManualControl] { ManualControl.offered(video: vm.videoMode) }
-    /** The selected value, or EV where the selected one isn't offered (ISO and shutter in video). */
-    private var current: ManualControl { ManualControl.current(selected, video: vm.videoMode) }
-    /** EV does nothing while ISO and shutter are set by hand. */
-    private func isOff(_ control: ManualControl) -> Bool { control == .ev && vm.manualExposure != nil }
+    private var controls: [ManualControl] { ManualControl.allCases }
+    private var current: ManualControl { selected }
+    /** EV does nothing while ISO and shutter are set by hand; video's is digital and stays. */
+    private func isOff(_ control: ManualControl) -> Bool {
+        control == .ev && vm.manualExposure != nil && !vm.videoMode
+    }
 
     var body: some View {
         // The camera's exposure and white balance aren't published: the panel looks at them a few times a second, as
@@ -90,7 +91,11 @@ struct ManualPanel: View {
     private func text(_ control: ManualControl, _ readout: CameraViewModel.ManualReadout) -> String {
         switch control {
         case .iso: return readout.exposure.map { "\($0.iso)" } ?? Self.none
-        case .shutter: return readout.exposure.map { CameraScreen.formatShutter($0.exposureNs) } ?? Self.none
+        case .shutter:
+            guard let exposure = readout.exposure else { return Self.none }
+            if !vm.videoMode { return CameraScreen.formatShutter(exposure.exposureNs) }
+            return ShutterAngle.label(vm.manualExposure?.angle
+                ?? ShutterAngle.angle(ns: exposure.exposureNs, fps: vm.videoFps))
         case .wb: return readout.kelvin.map(InfoReadout.kelvinText) ?? Self.none
         case .ev: return CameraScreen.formatExposure(vm.settings.exposureEv)
         }
@@ -105,7 +110,8 @@ struct ManualPanel: View {
     /** Held by hand or locked, against automatic. */
     private func isManual(_ control: ManualControl) -> Bool {
         switch control {
-        case .iso, .shutter: return vm.manualExposure != nil || vm.aeLock.isOn
+        case .iso: return vm.manualExposure.map { !$0.autoIso } ?? vm.aeLock.isOn
+        case .shutter: return vm.manualExposure != nil || vm.aeLock.isOn
         case .wb: return vm.whiteBalanceShownLocked
         case .ev: return vm.settings.exposureEv != 0 || vm.aeLock.isOn
         }
@@ -132,7 +138,7 @@ struct ManualPanel: View {
         let known = text != Self.none
         return Button {
             UISelectionFeedbackGenerator().selectionChanged()
-            if ManualControl.tapReturnsToAuto(control, selected: selected, video: vm.videoMode) {
+            if ManualControl.tapReturnsToAuto(control, selected: selected) {
                 returnToAuto(control)
             } else {
                 selected = control
@@ -173,9 +179,11 @@ struct ManualPanel: View {
     /** `control` back to auto: the AUTO button and a second tap on its name. ISO and shutter go together, with EV. */
     private func returnToAuto(_ control: ManualControl) {
         switch control {
+        // In video ISO alone goes back to auto, under the held shutter.
+        case .iso where vm.videoMode && vm.manualExposure != nil: vm.setAutoIso()
         case .iso, .shutter:
             vm.releaseManualExposure()
-            vm.setExposure(0)
+            if !vm.videoMode { vm.setExposure(0) }
             vm.releaseExposure()
         case .wb: vm.setWhiteBalanceLock(false)
         case .ev:
@@ -217,6 +225,15 @@ struct ManualPanel: View {
                 : 3 * log2(Double(max(iso ?? 100, 1)) / 100) + 6
             return exposureScale(position: position, steps: range, label: { "\(stops[$0])" },
                                  set: { vm.setManualIso(stops[$0]) })
+        case .shutter where vm.videoMode:
+            let angles = ShutterAngle.stops(fps: vm.videoFps,
+                                            mainsHz: ShutterAngle.mainsHz(region: Locale.current.region?.identifier))
+            let now = vm.manualExposure?.angle
+                ?? ShutterAngle.angle(ns: readout.exposure?.exposureNs ?? 0, fps: vm.videoFps)
+            let nearest = angles.indices.min { abs(angles[$0] - now) < abs(angles[$1] - now) } ?? 0
+            return exposureScale(position: Double(nearest), steps: 0...(angles.count - 1),
+                                 label: { ShutterAngle.label(angles[min(max($0, 0), angles.count - 1)]) },
+                                 set: { vm.setShutterAngle(angles[$0]) })
         case .shutter:
             // Thirds of a stop; steps index `shutterStopsNs`, of which 39 is 1 s.
             let stops = ManualExposure.shutterStopsNs

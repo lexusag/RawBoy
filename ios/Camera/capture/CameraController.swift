@@ -92,6 +92,8 @@ final class CameraController: NSObject, @unchecked Sendable {
     private var hand: ManualExposure?
     /** Counts setManualExposure calls: a drag only applies its latest value. Guarded by stateLock. */
     private var handRequest = 0
+    /** Runs while video's auto ISO holds the shutter. Queue only. */
+    private var autoIsoTimer: DispatchSourceTimer?
 
     /**
      * The Exposure setting for a lens without RAW (shootsJpeg): AE's target bias, so the phone exposes and tones its
@@ -208,7 +210,8 @@ final class CameraController: NSObject, @unchecked Sendable {
     var exposureRanges: (iso: ClosedRange<Float>, ns: ClosedRange<Int64>)? {
         guard let format = activeDevice?.activeFormat else { return nil }
         let low = Int64((format.minExposureDuration.seconds * 1e9).rounded(.up))
-        let high = Int64((format.maxExposureDuration.seconds * 1e9).rounded(.down))
+        var high = Int64((format.maxExposureDuration.seconds * 1e9).rounded(.down))
+        if videoFormat { high = min(high, 1_000_000_000 / Int64(max(1, videoFps))) }
         guard format.minISO <= format.maxISO, low > 0, low <= high else { return nil }
         return (format.minISO...format.maxISO, low...high)
     }
@@ -242,6 +245,8 @@ final class CameraController: NSObject, @unchecked Sendable {
      * queue.
      */
     private func applyManualExposure() {
+        autoIsoTimer?.cancel()
+        autoIsoTimer = nil
         guard manual == nil, let device = input?.device else { return }
         do {
             try device.lockForConfiguration()
@@ -255,12 +260,23 @@ final class CameraController: NSObject, @unchecked Sendable {
             let mode: AVCaptureDevice.ExposureMode = exposureLocked ? .locked : .continuousAutoExposure
             if device.isExposureModeSupported(mode) { device.exposureMode = mode }
             // A long shutter lengthened the frame duration, which the camera doesn't shorten again by itself.
-            device.activeVideoMaxFrameDuration = .invalid
+            // Video's is pinned to its frame rate and was never touched.
+            if !videoFormat { device.activeVideoMaxFrameDuration = .invalid }
             return
         }
         // Back to the format's own before each value: a shorter shutter after a long one gets its frame rate back.
-        device.activeVideoMaxFrameDuration = .invalid
-        setCustomExposure(device, ns: hand.exposureNs, iso: hand.iso) { [weak self] in
+        // Not in video, where the shutter fits in the frame and the frame rate stays.
+        if !videoFormat { device.activeVideoMaxFrameDuration = .invalid }
+        let ns = videoFormat ? min(hand.exposureNs, 1_000_000_000 / Int64(max(1, videoFps))) : hand.exposureNs
+        if hand.autoIso {
+            let timer = DispatchSource.makeTimerSource(queue: queue)
+            timer.schedule(deadline: .now() + 0.2, repeating: 0.2)
+            timer.setEventHandler { [weak self] in self?.stepAutoIso() }
+            timer.resume()
+            autoIsoTimer = timer
+        }
+        // Auto ISO starts from the ISO the camera is at, not from the one the hand last held.
+        setCustomExposure(device, ns: ns, iso: hand.autoIso ? device.iso : hand.iso) { [weak self] in
             guard let self, self.hand == hand, self.manual == nil, let device = self.input?.device else { return }
             let applied = Self.capturedEv(device, meteredGain: hand.meteredGain)
             self.stateLock.withLock { self.state.compensationEv = applied }
@@ -1962,6 +1978,16 @@ final class CameraController: NSObject, @unchecked Sendable {
      * light instead of stretching exposures past 1/fps and delivering fewer frames. Photo mode keeps the camera's
      * default range. On the queue, after the configuration is committed.
      */
+    /** One step of video's auto ISO: the shutter stays, the ISO moves towards the metered exposure. */
+    private func stepAutoIso() {
+        guard let hand, hand.autoIso, manual == nil, let device = input?.device, device.exposureMode == .custom,
+              let iso = AutoIso.next(iso: device.iso, offset: device.exposureTargetOffset,
+                                     range: device.activeFormat.minISO...device.activeFormat.maxISO),
+              (try? device.lockForConfiguration()) != nil else { return }
+        device.setExposureModeCustom(duration: AVCaptureDevice.currentExposureDuration, iso: iso, completionHandler: nil)
+        device.unlockForConfiguration()
+    }
+
     private func applyFrameRate() {
         guard let device = input?.device else { return }
         let fps = max(1, videoFps)
@@ -2612,7 +2638,9 @@ extension CameraController: AVCaptureVideoDataOutputSampleBufferDelegate, AVCapt
             let format = device.activeFormat
             let isoRange = format.minISO...Swift.max(format.minISO, format.maxISO)
             let expMin = Int64((format.minExposureDuration.seconds * 1e9).rounded(.up))
-            let expMax = Swift.max(expMin, Int64((format.maxExposureDuration.seconds * 1e9).rounded(.down)))
+            var expMax = Swift.max(expMin, Int64((format.maxExposureDuration.seconds * 1e9).rounded(.down)))
+            // Video: the shutter fits in its frame.
+            if videoFormat { expMax = Swift.max(expMin, Swift.min(expMax, 1_000_000_000 / Int64(Swift.max(1, videoFps)))) }
             stateLock.withLock {
                 state.isoRange = isoRange
                 state.exposureRangeNs = expMin...expMax

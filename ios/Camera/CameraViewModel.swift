@@ -288,6 +288,8 @@ final class CameraViewModel: ObservableObject {
     @Published private(set) var manualExposure: ManualExposure?
     /** ISO and shutter set by hand, set aside where they can't apply (video, a lens without them, the flash). */
     private var parkedExposure: ManualExposure?
+    /** Photo's and video's own ISO and shutter (key: video mode), for the one not on screen; nil there = auto. */
+    private var modeExposure: [Bool: ManualExposure?] = [:]
     /** A WB LOCK carried over a camera restart: the white (CIE xy) it held, locked again on the new camera. */
     private var lockedWhite: [Double]?
     /** The exposure-only lock (AE LOCK: the Exposure slider off 0, a long press); white balance stays automatic. */
@@ -736,7 +738,8 @@ final class CameraViewModel: ObservableObject {
         controller.stop()
         // Back in front the scene may be another: the slider's AE LOCK locks again once AE has settled.
         releaseManualExposure()
-        parkedExposure = nil  // also one set aside in video: leaving ends ISO and shutter by hand
+        parkedExposure = nil
+        modeExposure = [:]  // both modes: leaving ends ISO and shutter by hand
         aeLock.release()
         setWhiteBalanceLock(false)
         focusPoint = nil
@@ -2137,8 +2140,8 @@ final class CameraViewModel: ObservableObject {
      */
     func setExposure(_ ev: Float) {
         let snapped = ExposureProgram.snap(ev)
-        // EV is off while ISO and shutter are set by hand.
-        guard manualExposure == nil, snapped != settings.exposureEv else { return }
+        // EV is off while ISO and shutter are set by hand (not in video, where it is digital).
+        guard manualExposure == nil || videoMode, snapped != settings.exposureEv else { return }
         change { $0.exposureEv = snapped }
     }
 
@@ -2156,14 +2159,12 @@ final class CameraViewModel: ObservableObject {
     func manualReadout() -> ManualReadout {
         let frames = controller.frames
         let kelvin = manualWhite?.kelvin ?? frames.whiteXY.map { WhiteBalance.tempTintFromXY($0[0], $0[1])[0] }
-        let exposure = manualExposure.map(Self.shown)
+        let exposure = manualExposure.map { m in
+                ExposureProgram.Exposure(exposureNs: m.exposureNs, iso: Int((m.autoIso ? frames.iso : m.iso).rounded()))
+            }
             ?? controller.stillExposure(ev: videoMode || flashFires ? 0 : settings.exposureEv)
         return ManualReadout(exposure: exposure, kelvin: kelvin, isoRange: frames.isoRange,
                              exposureRangeNs: frames.exposureRangeNs)
-    }
-
-    private static func shown(_ m: ManualExposure) -> ExposureProgram.Exposure {
-        ExposureProgram.Exposure(exposureNs: m.exposureNs, iso: Int(m.iso.rounded()))
     }
 
     #if DEBUG
@@ -2202,24 +2203,37 @@ final class CameraViewModel: ObservableObject {
     /** The flash is set to fire on this lens. */
     private var flashFires: Bool { info?.hasFlash == true && settings.flash != .off }
 
-    /** Whether the ISO and shutter scales can be dragged now: photo mode, a RAW lens, the flash off. */
+    var videoFps: Int { settings.videoFrameRate.rawValue }
+
+    /** Whether the ISO and shutter scales can be dragged now: video, or a RAW lens with the flash off. */
     var canSetExposure: Bool {
         #if DEBUG
         if probing { return true }
         #endif
-        return status == .ready && !switchingLens && !videoMode && live != nil && !flashFires && !controller.shootsJpeg
-            && controller.canSetExposure
+        return status == .ready && !switchingLens && controller.canSetExposure
+            && (videoMode ? videoBase != nil : live != nil && !flashFires && !controller.shootsJpeg)
     }
 
     func setManualIso(_ iso: Int) { setByHand { $0.setIso(Float(iso)) } }
-    func setManualShutter(_ ns: Int64) { setByHand { $0.setShutter(ns) } }
+    func setManualShutter(_ ns: Int64) { setByHand(autoIso: videoMode) { $0.setShutter(ns) } }
+    func setShutterAngle(_ angle: Double) {
+        let fps = videoFps
+        setByHand(autoIso: true) { $0.setAngle(angle, fps: fps) }
+    }
+    /** Video: the ISO follows the metering again, the shutter stays. */
+    func setAutoIso() {
+        guard videoMode, var m = manualExposure, !m.autoIso else { return }
+        m.autoIso = true
+        hold(m)
+    }
 
     /**
      * Either scale moved. The first move takes over both values as the readout shows them: the other one stays there, the
-     * Exposure setting goes to 0 and AE LOCK ends; from then on nothing meters.
+     * Exposure setting goes to 0 (photo) and AE LOCK ends; from then on nothing meters, except video's auto ISO
+     * (`autoIso`: a video takeover by the shutter).
      */
-    private func setByHand(_ edit: (inout ManualExposure) -> Void) {
-        guard canSetExposure, let live else { return }
+    private func setByHand(autoIso: Bool = false, _ edit: (inout ManualExposure) -> Void) {
+        guard canSetExposure else { return }
         if var m = manualExposure {
             edit(&m)
             if m != manualExposure { hold(m) }
@@ -2227,16 +2241,19 @@ final class CameraViewModel: ObservableObject {
         }
         let frames = controller.frames
         let meteredGain = Double(frames.exposureSeconds) * Double(frames.iso) / pow(2, Double(frames.compensationEv))
-        guard let shown = controller.stillExposure(ev: settings.exposureEv),
-              var m = ManualExposure(shown: shown, meteredGain: meteredGain, autoEv: live.auto.exposure + live.captureEv,
-                                     exposureEv: settings.exposureEv, isoRange: frames.isoRange,
+        let ev = videoMode ? 0 : settings.exposureEv
+        let autoEv = videoMode ? 0 : live.map { $0.auto.exposure + $0.captureEv } ?? 0
+        guard let shown = controller.stillExposure(ev: ev),
+              var m = ManualExposure(shown: shown, meteredGain: meteredGain, autoEv: autoEv,
+                                     exposureEv: ev, isoRange: frames.isoRange,
                                      exposureRangeNs: frames.exposureRangeNs)
         else { return }
+        m.autoIso = autoIso
         edit(&m)
         hold(m)
         aeLock.release()
         syncLocks()
-        change { $0.exposureEv = 0 }
+        if !videoMode { change { $0.exposureEv = 0 } }
     }
 
     private func hold(_ m: ManualExposure) {
@@ -2278,25 +2295,28 @@ final class CameraViewModel: ObservableObject {
                 note(tr("Your white balance is out of this camera's range: using the nearest"))
             }
         }
-        guard let wanted = manualExposure ?? parkedExposure else { return }
+        guard var wanted = manualExposure ?? parkedExposure else { return }
+        if videoMode, let angle = wanted.angle { wanted.setAngle(angle, fps: videoFps) }
         let ranges = controller.exposureRanges
-        let fits = videoMode || flashFires || controller.shootsJpeg || !controller.canSetExposure ? nil
+        let blocked = !controller.canSetExposure || (!videoMode && (flashFires || controller.shootsJpeg))
+        let fits = blocked ? nil
             : ranges.flatMap { wanted.moved(isoRange: $0.iso, exposureRangeNs: $0.ns) }
         guard let moved = fits else {
             parkManualExposure()
-            note(videoMode ? tr("ISO and shutter are automatic in video; yours come back in photo")
-                 : tr("ISO and shutter are automatic here; yours come back where they can be set"))
+            note(tr("ISO and shutter are automatic here; yours come back where they can be set"))
             return
         }
         parkedExposure = nil
         // EV is off under ISO and shutter by hand (it may have been set meanwhile, in video).
-        if settings.exposureEv != 0 { change { $0.exposureEv = 0 } }
+        if !videoMode && settings.exposureEv != 0 { change { $0.exposureEv = 0 } }
         aeLock.release()
         syncLocks()
         manualExposure = moved
         controller.setManualExposure(moved)
         publish()
-        if moved.isClamped {
+        if videoMode && moved.wantedExposureNs > ShutterAngle.ns(360, fps: videoFps) {
+            note(tr("Video holds the shutter at 1/%d or faster", videoFps))
+        } else if moved.isClamped {
             note(tr("Out of this camera's range: using %s",
                     "ISO \(Int(moved.iso.rounded())) · \(CameraScreen.formatShutter(moved.exposureNs))"))
         }
@@ -2311,8 +2331,7 @@ final class CameraViewModel: ObservableObject {
 
     /** ISO and shutter back to auto exposure: AUTO, the readout's yellow values, a name tapped again, the flash, leaving. */
     func releaseManualExposure() {
-        // In video they are set aside, not on screen: the readout's ✕ there leaves them.
-        if !videoMode { parkedExposure = nil }
+        parkedExposure = nil
         guard manualExposure != nil else { return }
         manualExposure = nil
         controller.setManualExposure(nil)
@@ -2868,7 +2887,8 @@ final class CameraViewModel: ObservableObject {
         // The session's own locks are gone with it; the sliders' AE LOCK locks again once the camera is back
         // (aeLock.cameraStarted). The held exposure goes too: it was metered before the gallery, maybe on another scene.
         releaseManualExposure()
-        parkedExposure = nil  // also one set aside in video: leaving ends ISO and shutter by hand
+        parkedExposure = nil
+        modeExposure = [:]  // both modes: leaving ends ISO and shutter by hand
         aeLock.release()
         setWhiteBalanceLock(false)
         focusPoint = nil
@@ -2930,7 +2950,8 @@ final class CameraViewModel: ObservableObject {
         let next = prev.resetToDefaults()
         // Before [change]: with the flash going off it would bring a parked ISO and shutter back, and report on it.
         releaseManualExposure()
-        parkedExposure = nil  // one set aside in video
+        parkedExposure = nil
+        modeExposure = [:]
         change { $0 = next }
         // What was set by hand on the viewfinder goes back to auto with the rest.
         setTripod(false)
@@ -3134,7 +3155,7 @@ final class CameraViewModel: ObservableObject {
         settings = s
         // The flash has its own exposure: switching it on puts ISO and shutter back to auto. A lens switch to where it
         // fires only sets them aside (carryManualValues), and switching it off there brings them back.
-        if flashChanged {
+        if flashChanged && !videoMode {
             if flashFires {
                 releaseManualExposure()
             } else if parkedExposure != nil && status == .ready && !switchingLens {
@@ -3158,8 +3179,11 @@ final class CameraViewModel: ObservableObject {
     func setVideoMode(_ on: Bool) {
         guard on != videoMode, recorder == nil, status == .ready, !switchingLens else { return }
         cancelPendingVideoStart()
-        // Video has no ISO and shutter by hand, and EV works there: they wait for photo mode.
+        // Photo and video keep their own ISO and shutter; the first visit to a mode starts from the other's.
+        let leaving = manualExposure ?? parkedExposure
+        modeExposure.updateValue(leaving, forKey: videoMode)
         parkManualExposure()
+        parkedExposure = modeExposure.keys.contains(on) ? modeExposure[on] ?? nil : leaving
         videoMode = on
         // Set before anything is awaited: until the session has restarted, the shutter and the recording start must
         // not shoot or record on the old configuration (switchTo sets it again, and every start or failure clears it).

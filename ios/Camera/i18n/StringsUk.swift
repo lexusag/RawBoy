@@ -62,8 +62,8 @@ let ukrainian: [String: String] = [
         "Ця камера не може тримати ваш баланс білого",
     "Your white balance is out of this camera's range: using the nearest":
         "Ваш баланс білого поза діапазоном цієї камери: взято найближчий",
-    "ISO and shutter are automatic in video; yours come back in photo":
-        "У відео ISO та витримка автоматичні; ваші повернуться у фото",
+    "Video holds the shutter at 1/%d or faster":
+        "У відео витримка не довша за 1/%d",
     "ISO and shutter are automatic here; yours come back where they can be set":
         "Тут ISO та витримка автоматичні; ваші повернуться там, де їх можна задати",
     "Out of this camera's range: using %s":
