@@ -34,6 +34,12 @@ let ukrainian: [String: String] = [
         "Дозволити камеру",
     "Camera unavailable":
         "Камера недоступна",
+    "Focus point":
+        "Точка фокусування",
+    "Track subject":
+        "Стежити за об’єктом",
+    "Not enough detail to track":
+        "Замало деталей, щоб стежити",
     "TRACKING  ✕":
         "СТЕЖЕННЯ  ✕",
     "AF LOCK  ✕":
@@ -1146,6 +1152,8 @@ let ukrainian: [String: String] = [
         "Дотик і утримання на кадрі",
     "Tap the picture to lock focus there; brightness follows that spot.":
         "Торкніться кадру, щоб зафіксувати тут фокус; яскравість підлаштується під це місце.",
+    "Double-tap a subject to track it. Tap TRACKING ✕ at the top to stop.":
+        "Двічі торкніться об’єкта, щоб стежити за ним. Торкніться «СТЕЖЕННЯ ✕» угорі, щоб припинити.",
     "Press and hold the picture to lock only the brightness.":
         "Утримуйте палець на кадрі, щоб зафіксувати лише яскравість.",
     "Tap AF LOCK ✕ or AE/AF LOCK ✕ at the top to unlock. Tap ✕ by the yellow values to go back to auto.":

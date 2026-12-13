@@ -51,6 +51,9 @@ struct CameraScreen: View {
     /** The finger on the focus ring, nil when none is; `ringHeld` falls back also when the system cancels it. */
     @State private var ringTouch: RingTouch?
     @GestureState private var ringHeld = false
+    /** When a tap last placed the focus point: a second one on the ring right after it starts tracking. */
+    @State private var lastFocusTap = Date.distantPast
+    private static let doubleTapSeconds: TimeInterval = 0.35
     /** Unified zoom factor at the start of a two-finger pinch gesture, nil when not pinching. */
     @State private var pinchBaseZoom: Float?
     /** When a pinch last moved or ended: the swipe that two fingers leaving the glass can end must not step the stock. */
@@ -582,10 +585,17 @@ struct CameraScreen: View {
             .accessibilityLabel(tr("Settings"))
     }
 
+    /** A tap that places (or re-places) the focus point. */
+    private func tapFocus(_ x: Double, _ y: Double) {
+        lastFocusTap = Date()
+        vm.focusAt(x, y)
+    }
+
     /**
      * Where the focus ring at `p` can be grabbed: a finger held for a moment and then moved drags the point (with a
      * loupe) and focuses there on release; one that moves at once is the viewfinder's own drag (exposure, film), so a
-     * swipe may start on the ring; a tap focuses at the tap as anywhere else. It sits above the viewfinder's own
+     * swipe may start on the ring; a tap focuses at the tap as anywhere else, and a second tap right after the one that
+     * placed the ring tracks the subject (no `count: 2` gesture: that would hold every single tap back). It sits above the viewfinder's own
      * gestures, which get nothing from a touch here, so the drag is passed on by hand.
      */
     private func focusHandle(_ p: CGPoint, _ size: CGSize, turns: Int) -> some View {
@@ -593,7 +603,13 @@ struct CameraScreen: View {
             .frame(width: Self.focusHandleSize, height: Self.focusHandleSize)
             .contentShape(Circle())
             .gesture(SpatialTapGesture(coordinateSpace: .named(Self.viewfinderSpace)).onEnded { tap in
-                vm.focusAt(tap.location.x / size.width, tap.location.y / size.height)
+                if Date().timeIntervalSince(lastFocusTap) <= Self.doubleTapSeconds {
+                    // The stamp stays: a third quick tap must not drop the tracking just started.
+                    lastFocusTap = Date()
+                    vm.trackFocusPoint()
+                } else {
+                    tapFocus(tap.location.x / size.width, tap.location.y / size.height)
+                }
             })
             .simultaneousGesture(
                 // From the touch itself: `time` of the first change is when the finger landed.
@@ -629,6 +645,14 @@ struct CameraScreen: View {
                         ringTouch = nil
                     }
             )
+            .accessibilityElement()
+            .accessibilityLabel(tr("Focus point"))
+            .accessibilityIdentifier("cam.focusring")
+            .accessibilityActions {
+                if !vm.tracking {
+                    Button(tr("Track subject")) { vm.trackFocusPoint() }
+                }
+            }
             .position(x: p.x * size.width, y: p.y * size.height)
     }
 
@@ -873,7 +897,7 @@ struct CameraScreen: View {
                                             if stockTrayOpen {
                                                 withAnimation(.easeOut(duration: 0.16)) { stockTrayOpen = false }
                                             } else {
-                                                vm.focusAt(tap.location.x / geo.size.width, tap.location.y / geo.size.height)
+                                                tapFocus(tap.location.x / geo.size.width, tap.location.y / geo.size.height)
                                             }
                                         })
                                 )
@@ -895,8 +919,12 @@ struct CameraScreen: View {
                                     ZStack {
                                         FocusRing(scanning: vm.dragPoint == nil && state.focusing,
                                                   box: CGFloat(state.focusBox) * min(geo.size.width, geo.size.height),
+                                                  tracking: vm.dragPoint == nil && vm.tracking,
                                                   searching: vm.dragPoint == nil && vm.searching)
                                             .position(x: p.x * geo.size.width, y: p.y * geo.size.height)
+                                            // Glides after a followed subject; a tap or a drag jumps.
+                                            .animation(vm.tracking && vm.dragPoint == nil ? .linear(duration: 0.1) : nil,
+                                                       value: p)
                                         if vm.dragPoint != nil, let l = Self.loupe(at: p, in: geo.size) {
                                             let side = CGFloat(l.size) * geo.size.width
                                             LoupeFrame(box: CGFloat(state.focusBox) * min(geo.size.width, geo.size.height) * CGFloat(l.zoom))
@@ -1483,39 +1511,64 @@ private struct ZoomSelector: View {
 }
 
 /**
- * Focus lock ring: pulsing while focusing. The ring is about the metered spot; the square inside it is the AF box
- * (`box` points: the focus rectangle on iOS 26); a dot when AF uses about the ring's area. `searching` (a tracked
- * subject lost and looked for): a dashed yellow ring alone, pulsing unless Reduce Motion is on.
+ * The mark on the focus point: a ring with the AF box for a focus lock, yellow corner brackets on a followed subject,
+ * the same brackets dimmed and dashed while a lost one is looked for (pulsing unless Reduce Motion is on).
  */
 private struct FocusRing: View {
     let scanning: Bool
     let box: CGFloat
+    let tracking: Bool
     let searching: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var pulse = false
 
-    private var pulsing: Bool { searching ? !reduceMotion : scanning }
+    // A followed subject keeps autofocus running: the brackets don't blink with it.
+    private var pulsing: Bool { searching ? !reduceMotion : scanning && !tracking }
 
     var body: some View {
         ZStack {
-            Circle()
-                .stroke(searching ? Color.yellow : Color.white,
-                        style: StrokeStyle(lineWidth: 2, dash: searching ? [8, 6] : []))
-                .frame(width: 72, height: 72)
-            if searching {
-                // Nothing inside: there is no spot in focus to show.
-            } else if box < 56 {
-                Rectangle().stroke(Color.white, lineWidth: 1.5).frame(width: box, height: box)
+            if tracking {
+                CornerBrackets()
+                    .stroke(Color.yellow, style: StrokeStyle(lineWidth: 2.5, dash: searching ? [6, 4] : []))
+                    .shadow(color: .black.opacity(0.5), radius: 1)
+                    .frame(width: 72, height: 72)
+                    .opacity(searching ? 0.65 : 1)
+                    .transition(.scale(scale: 1.25).combined(with: .opacity))
             } else {
-                Circle().fill(Color.white).frame(width: 6, height: 6)  // AF uses about the ring
+                ZStack {
+                    Circle().stroke(Color.white, lineWidth: 2).frame(width: 72, height: 72)
+                    if box < 56 {
+                        Rectangle().stroke(Color.white, lineWidth: 1.5).frame(width: box, height: box)
+                    } else {
+                        Circle().fill(Color.white).frame(width: 6, height: 6)  // AF uses about the ring
+                    }
+                }
+                .transition(.opacity)
             }
         }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: tracking)
         .opacity(pulsing && pulse ? 0.4 : 1)
         // Pulses only while the camera is focusing or a subject is searched for: a locked ring that animated for ever
         // kept the screen redrawing.
-        .animation(pulsing ? .easeInOut(duration: 0.35).repeatForever() : .default, value: pulse)
+        .animation(pulsing ? .easeInOut(duration: searching ? 0.7 : 0.35).repeatForever() : .default, value: pulse)
         .onChange(of: pulsing, initial: true) { _, pulsing in pulse = pulsing }
         .allowsHitTesting(false)
+    }
+}
+
+/** The four corners of a square: what a followed subject is framed with. */
+private struct CornerBrackets: Shape {
+    func path(in rect: CGRect) -> Path {
+        let arm = rect.width / 4
+        var path = Path()
+        for (x, dx) in [(rect.minX, arm), (rect.maxX, -arm)] {
+            for (y, dy) in [(rect.minY, arm), (rect.maxY, -arm)] {
+                path.move(to: CGPoint(x: x, y: y + dy))
+                path.addLine(to: CGPoint(x: x, y: y))
+                path.addLine(to: CGPoint(x: x + dx, y: y))
+            }
+        }
+        return path
     }
 }
 

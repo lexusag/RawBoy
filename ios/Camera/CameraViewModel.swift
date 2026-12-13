@@ -271,6 +271,8 @@ final class CameraViewModel: ObservableObject {
     /** The tracked subject was lost and the whole frame is being searched for it (`tracking` stays on). */
     @Published private(set) var searching = false
     private let subject = SubjectTracker()
+    /** Tracking was asked for by hand, so a spot it can't follow is said out loud. */
+    private var trackRequested = false
     /** The tracked subject is out of sight (held for a moment): metering goes to the centre meanwhile. */
     private var subjectHidden = false
     private var sentHidden = false
@@ -932,15 +934,26 @@ final class CameraViewModel: ObservableObject {
     }
 
     /** Focus lock at a point of the viewfinder (upright normalised, as shown). */
-    func focusAt(_ x: Double, _ y: Double) {
+    func focusAt(_ x: Double, _ y: Double, track: Bool = false) {
         guard status == .ready, !switchingLens else { return }
         focusPoint = CGPoint(x: x, y: y)
         stopTracking()
         let ux = unzoom(x), uy = unzoom(y)
         lockPoint = CGPoint(x: ux, y: uy)
         // Focus first scans at the tap as usual; the tracker takes over from the next frame.
-        if settings.trackFocus { subject.begin(ux, uy) }
+        if settings.trackFocus || track { subject.begin(ux, uy) }
+        trackRequested = track
         controller.focusAt(ux, uy)
+    }
+
+    /**
+     * Follow the subject at the locked point, whatever the setting says: a second tap on the ring, VoiceOver. The
+     * tap's focus scan is already running, so only the tracker starts.
+     */
+    func trackFocusPoint() {
+        guard status == .ready, !switchingLens, focusPoint != nil, dragPoint == nil, !tracking else { return }
+        trackRequested = true
+        subject.begin(lockPoint.x, lockPoint.y)
     }
 
     func releaseFocus() {
@@ -959,6 +972,7 @@ final class CameraViewModel: ObservableObject {
         sentHidden = false
         hiddenSince = nil
         following = false
+        trackRequested = false
     }
 
     /** A ring position, kept inside the viewfinder (digital zoom can put the locked spot past its edge). */
@@ -979,7 +993,12 @@ final class CameraViewModel: ObservableObject {
                 tappedPoint = point
                 lastFocusMove = ProcessInfo.processInfo.systemUptime
                 followFrom = lastFocusMove + Self.followDelay
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            } else if trackRequested {
+                // Asked for by hand: say why nothing follows. With the setting alone a plain lock is silent.
+                message = tr("Not enough detail to track")
             }
+            trackRequested = false
         case .moved(let x, let y, let found):
             guard tracking else { return }
             // Found again by the search: the ring and focus jump there at once.
@@ -1025,6 +1044,7 @@ final class CameraViewModel: ObservableObject {
         case .lost:
             releaseFocus()
             message = tr("Subject lost: autofocus")
+            UINotificationFeedbackGenerator().notificationOccurred(.warning)
         }
     }
 
@@ -1086,8 +1106,10 @@ final class CameraViewModel: ObservableObject {
 
     func endDragFocus() {
         guard let p = dragPoint else { return }
+        // A followed subject is followed again from where it was dragged to.
+        let retrack = tracking
         endDrag()
-        focusAt(p.x, p.y)
+        focusAt(p.x, p.y, track: retrack)
     }
 
     private func endDrag() {
