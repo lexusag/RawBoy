@@ -1172,8 +1172,8 @@ let ukrainian: [String: String] = [
         "Щоб змінити плівку, торкніться її назви або проведіть по кадру вбік.",
     "Warmth, in the film list, makes colours warmer or cooler.":
         "Теплота у списку плівок робить кольори теплішими чи холоднішими.",
-    "The B&W button there switches to black and white films.":
-        "Кнопка Ч/Б там само вмикає чорно-білі плівки.",
+    "The B&W button beside the shutter switches black and white on and off; the film list has it too.":
+        "Кнопка Ч/Б біля затвора вмикає й вимикає чорно-білий режим; вона є і в списку плівок.",
     "Hold the eye button to see the picture without the film.":
         "Утримуйте кнопку з оком, щоб побачити кадр без плівки.",
     "Record with a film look":

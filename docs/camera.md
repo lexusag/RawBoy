@@ -286,7 +286,8 @@ beside the shutter, and the sideways layout described above.
 
 - **Top bar:** Flash at the left, RAW and Settings at the right, and the status, saving and recording messages between
   them. Help is a row of Settings, below the Photo, Video, Viewfinder, Saving and General rows (a list of six topics, each on its own page); Frames are switched in Settings only.
-- **Under the picture:** the stock name (tap it for the stock tray); a film button (also the tray), the shutter and the
+- **Under the picture:** the stock name (tap it for the stock tray); a film button (also the tray), **B&W** (black and white on and
+  off; sideways it sits beside the film button; hidden while the tray is open or a video records), the shutter and the
   **manual controls** button; then the last photo, **PHOTO / VIDEO** (the chosen one on a capsule) and the selfie switch.
 - **Stock tray:** the Film and B&W buttons, the family filters and Done, the stocks, and under them **Warmth** (with a
   reset arrow) or, in B&W, the **Filter**. It closes while a video records.
