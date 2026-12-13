@@ -211,8 +211,8 @@ enum SubjectPick {
     static let cropShare: CGFloat = 0.4
 
     /** That square in pixels of a picture of `size`, around `point` (normalised) and inside the picture. */
-    static func cropRect(around point: CGPoint, in size: CGSize) -> CGRect {
-        let side = (min(size.width, size.height) * cropShare).rounded()
+    static func cropRect(around point: CGPoint, in size: CGSize, share: CGFloat = cropShare) -> CGRect {
+        let side = (min(size.width, size.height) * share).rounded()
         let x = min(max(point.x * size.width - side / 2, 0), size.width - side).rounded()
         let y = min(max(point.y * size.height - side / 2, 0), size.height - side).rounded()
         return CGRect(x: x, y: y, width: side, height: side)
@@ -220,20 +220,64 @@ enum SubjectPick {
 
     /**
      * An object found in `crop` (pixels of a picture of `size`) as shares of the picture: nil when the crop's side cuts
-     * it (its box reaches a side of the crop that isn't the picture's), so the whole picture is searched instead.
+     * it (its box reaches a side of the crop that isn't the picture's), so the whole picture is searched instead;
+     * `allowCut` takes the part inside the crop all the same.
      */
-    static func uncrop(_ shape: ObjectShape, crop: CGRect, in size: CGSize) -> ObjectShape? {
+    static func uncrop(_ shape: ObjectShape, crop: CGRect, in size: CGSize, allowCut: Bool = false) -> ObjectShape? {
         let edge: CGFloat = 0.005
         let b = shape.box
         let cut = (b.minX <= edge && crop.minX > 0) || (b.minY <= edge && crop.minY > 0)
             || (b.maxX >= 1 - edge && crop.maxX < size.width) || (b.maxY >= 1 - edge && crop.maxY < size.height)
-        guard !cut else { return nil }
+        guard allowCut || !cut else { return nil }
         func x(_ v: CGFloat) -> CGFloat { (crop.minX + v * crop.width) / size.width }
         func y(_ v: CGFloat) -> CGFloat { (crop.minY + v * crop.height) / size.height }
         return ObjectShape(box: CGRect(x: x(b.minX), y: y(b.minY), width: b.width * crop.width / size.width,
                                        height: b.height * crop.height / size.height),
                            seed: CGPoint(x: x(shape.seed.x), y: y(shape.seed.y)),
                            outline: shape.outline.map { CGPoint(x: x($0.x), y: y($0.y)) })
+    }
+
+    /**
+     * A mask of the whole picture covering this much of it is more likely what is behind a small thing (the table, the
+     * wall) than what was tapped: the mask of the square around the tap stands then.
+     */
+    static func nearlyWhole(_ box: CGRect) -> Bool { box.width * box.height >= 0.7 }
+
+    /**
+     * The part of the picture the tracker's grey copy shows: the middle 1 / zoom of it, a little more than digital zoom
+     * shows, so a subject stepping off the screen isn't lost at once. Points and boxes are shares of the whole picture
+     * outside and of the copy inside.
+     */
+    struct Window: Equatable {
+        static let margin: CGFloat = 1.25
+        /** Past this the camera frame has no more pixels to give a 320 px copy. */
+        static let maxZoom: CGFloat = 4
+        var zoom: CGFloat = 1
+
+        static func over(zoom: Float) -> Window {
+            Window(zoom: min(max(CGFloat(zoom) / margin, 1), maxZoom))
+        }
+
+        /** Whether `other` differs enough to move the copy: a pinch passes through many zooms. */
+        func differs(from other: Window) -> Bool {
+            abs(zoom - other.zoom) > 0.05 * zoom || (other.zoom == 1) != (zoom == 1)
+        }
+
+        func inside(_ p: CGPoint) -> CGPoint {
+            CGPoint(x: 0.5 + (p.x - 0.5) * zoom, y: 0.5 + (p.y - 0.5) * zoom)
+        }
+
+        func outside(_ p: CGPoint) -> CGPoint {
+            CGPoint(x: 0.5 + (p.x - 0.5) / zoom, y: 0.5 + (p.y - 0.5) / zoom)
+        }
+
+        func inside(_ r: CGRect) -> CGRect {
+            CGRect(origin: inside(r.origin), size: CGSize(width: r.width * zoom, height: r.height * zoom))
+        }
+
+        func holds(_ p: CGPoint) -> Bool {
+            CGRect(x: 0, y: 0, width: 1, height: 1).contains(inside(p))
+        }
     }
 
     /** What a detector's kind is called under the brackets (English, translated by the screen). */
@@ -278,7 +322,8 @@ enum SubjectPick {
      */
     static func patchScale(_ box: CGRect, width: Int, height: Int) -> Float {
         let short = min(box.width * CGFloat(width), box.height * CGFloat(height))
-        return Float(min(max(short * 0.6 / CGFloat(PatternTracker.templateSize), 1), 3))
+        // Below 1 for a small thing: a full-size patch on it would be mostly the background.
+        return Float(min(max(short * 0.6 / CGFloat(PatternTracker.templateSize), 0.6), 3))
     }
 
     /**

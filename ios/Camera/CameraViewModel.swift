@@ -472,7 +472,7 @@ final class CameraViewModel: ObservableObject {
             renderer.enqueue(buffer, time: time)
             let frame = renderer.frame
             subject.feed(buffer, time: time, rotation: frame?.rotation ?? CameraController.viewfinderRotation,
-                         mirror: frame?.mirror ?? false)
+                         mirror: frame?.mirror ?? false, zoom: renderer.zoom)
         }
         controller.onDetections = { [subject] found in subject.detections(found) }
         subject.onResult = { [weak self] generation, event in

@@ -46,11 +46,22 @@ final class SubjectTracker: @unchecked Sendable {
     private var tracker = PatternTracker()
     /** The start in progress, on the tracker's queue. */
     private var session: Session?
-    /** A picture to look for the tapped object in. */
+    /** A picture to look for the tapped object in: the whole, and the square `rect` of its `size` around the tap. */
     private struct Look: Sendable {
         let image: CGImage
+        let part: CGImage
+        let rect: CGRect
+        let size: CGSize
         let point: CGPoint
         let generation: Int
+    }
+
+    /** The grey copy the patch is followed in, and which part of the picture it shows. */
+    private struct Grey {
+        let width: Int
+        let height: Int
+        let pixels: [UInt8]
+        let window: SubjectPick.Window
     }
 
     // Under lock: one object is looked for at a time (quick taps would stack the pipelines), the newest tap waits.
@@ -64,8 +75,9 @@ final class SubjectTracker: @unchecked Sendable {
     private static let freshSeconds: TimeInterval = 0.3
     /** Least time between restarts of the patch on a detection it has strayed from (each throws its views away). */
     private static let reseedMs: Int64 = 1000
-    /** Long side of the picture the object is looked for in. */
+    /** Long side of the picture the object is looked for in, and of the square around the tap. */
     private static let pictureDimension = 1024.0
+    private static let partDimension = 768.0
     /** How long detections wait for the object at the tap to be known, ms. */
     private static let maskWaitMs: Int64 = 1500
     /** How long a tap with nothing else to follow waits for it before giving up, ms. */
@@ -83,7 +95,9 @@ final class SubjectTracker: @unchecked Sendable {
         var pickUntil: Int64
         var follower: SubjectPick.Follower?
         /** The grey copy of the tap's frame, kept while the object is looked for. */
-        var tapGrey: (Int, Int, [UInt8])?
+        var tapGrey: Grey?
+        /** What the grey copies show now. */
+        var window = SubjectPick.Window()
         /** The finder's answer, waiting for a frame: the inner value nil when it found nothing. */
         var answer: ObjectShape??
         /** The found object's name, when known, and whether the frame stands on that object and waits for it. */
@@ -175,9 +189,9 @@ final class SubjectTracker: @unchecked Sendable {
     /**
      * A camera frame (BGRA): `rotation` clockwise quarter turns from a landscape buffer to upright (portrait buffers,
      * the selfie camera's, aren't turned), `mirror` for the selfie camera, as the viewfinder's Frame says. `time`: the
-     * frame's presentation time.
+     * frame's presentation time; `zoom`: the digital zoom the viewfinder shows.
      */
-    func feed(_ buffer: CVPixelBuffer, time: CMTime, rotation: Int, mirror: Bool) {
+    func feed(_ buffer: CVPixelBuffer, time: CMTime, rotation: Int, mirror: Bool, zoom: Float) {
         let now = ProcessInfo.processInfo.systemUptime
         let stamp = time.seconds.isFinite ? time.seconds : now
         let job: (Int, CGPoint?)? = lock.withLock {
@@ -200,7 +214,7 @@ final class SubjectTracker: @unchecked Sendable {
             let ms = Int64(now * 1000)
             let began = ProcessInfo.processInfo.systemUptime
             var event = step(generation: gen, startAt: startAt, buffer: buffer, rotation: turn, mirror: mirror,
-                             now: now, ms: ms)
+                             zoom: zoom, now: now, ms: ms)
             if let e = event { event = marked(e, at: stamp) }
             measure(began)
             if case .started(true)? = event {
@@ -245,33 +259,37 @@ final class SubjectTracker: @unchecked Sendable {
 
     /** One frame on the tracker's queue: at most one event, and a name before it. */
     private func step(generation gen: Int, startAt: CGPoint?, buffer: CVPixelBuffer, rotation: Int, mirror: Bool,
-                      now: TimeInterval, ms: Int64) -> Event? {
+                      zoom: Float, now: TimeInterval, ms: Int64) -> Event? {
         let detected = fresh(now)
+        var window = SubjectPick.Window.over(zoom: zoom)
         // The grey copy, made at most once a frame and only when something needs it.
-        var copy: (Int, Int, [UInt8])??
-        func frame() -> (Int, Int, [UInt8])? {
+        var copy: Grey??
+        func frame() -> Grey? {
             if copy == nil {
                 copy = .some(TrackPixels.grey(buffer, rotation: rotation, mirror: mirror,
-                                              maxDimension: Self.maxDimension))
+                                              maxDimension: Self.maxDimension, zoom: Double(window.zoom))
+                    .map { Grey(width: $0.0, height: $0.1, pixels: $0.2, window: window) })
             }
             return copy!
         }
         if let p = startAt {
             var s = Session(generation: gen, tap: p, point: p, pickUntil: ms + Self.pickWindowMs, lastStep: ms)
             s.began = ms
+            s.window = window
             tracker.stop()
             tracker.learns = true
             let d = SubjectPick.pick(p, in: detected)
             if let d {
                 follow(d, &s, frame(), ms)
                 s.announced = true
-            } else if case let (w, h, grey)? = frame() {
-                s.announced = tracker.start(width: w, height: h, grey: grey, x: Float(p.x), y: Float(p.y), now: ms)
+            } else if let g = frame() {
+                s.announced = Self.start(tracker, g, at: p, now: ms)
             }
             // A face or an animal's head is what was meant; anything else is checked against the object at the tap.
             if d.map({ !SubjectPick.isHead($0.kind) }) ?? true {
                 s.tapGrey = frame()
-                s.maskPending = findObject(in: buffer, rotation: rotation, mirror: mirror, at: p, generation: gen)
+                s.maskPending = findObject(in: buffer, rotation: rotation, mirror: mirror, at: p, zoom: zoom,
+                                           generation: gen)
                 if !s.maskPending { s.tapGrey = nil }
             }
             session = s
@@ -285,6 +303,15 @@ final class SubjectTracker: @unchecked Sendable {
             s.follower?.rebase(now: ms)
         }
         s.lastStep = ms
+        // Digital zoom moved: the copy shows another part, and the patch goes with it.
+        if s.window.differs(from: window) {
+            let grown = Float(window.zoom / s.window.zoom)
+            tracker.reframe(grown)
+            s.scale *= grown
+            s.window = window
+        } else {
+            window = s.window
+        }
         if let answer = s.answer {
             s.answer = nil
             s.maskPending = false
@@ -318,23 +345,24 @@ final class SubjectTracker: @unchecked Sendable {
             }
             // The patch on the object goes along: kept on the detection while it is seen, and the subject's place
             // while the detectors don't see it (a hand in front, a turned head), learning nothing meanwhile.
-            var glimpsed: PatternTracker.Result?
+            var glimpsed: CGPoint?
             // Where a seen subject is shown: the detector's box, carried by the patch while the box is an old report.
             var carried: CGPoint?
-            if case let (w, h, grey)? = frame() {
+            if let g = frame() {
                 tracker.learns = state == .seen
-                let r = tracker.update(width: w, height: h, grey: grey, now: ms)
+                let u = Self.update(tracker, g, now: ms)
+                let r = u?.r
                 let box = follower.target.rect
                 if state == .seen {
                     let at = reportedAt(follower.target.kind)
                     let fresh = at != s.report?.at
-                    let patch = r.flatMap { $0.found && !$0.searching ? CGPoint(x: Double($0.x), y: Double($0.y)) : nil }
+                    let patch = u.flatMap { $0.r.found && !$0.r.searching ? $0.at : nil }
                     if fresh {
-                        let off = r.map { hypot(CGFloat($0.x) - box.midX, CGFloat($0.y) - box.midY) } ?? .infinity
+                        let off = u.map { hypot($0.at.x - box.midX, $0.at.y - box.midY) } ?? .infinity
                         let astray = r == nil || r!.lost || !r!.found || off > max(box.width, box.height) / 2
                         // Only on a new report: an old box is where the subject was, not where to put the patch.
                         if astray && ms - s.seeded >= Self.reseedMs {
-                            seed(box, &s, (w, h, grey), ms)
+                            seed(box, &s, g, ms)
                             s.report = (at, CGPoint(x: box.midX, y: box.midY))
                         } else {
                             s.report = astray ? nil : patch.map { (at, $0) }
@@ -342,15 +370,15 @@ final class SubjectTracker: @unchecked Sendable {
                     } else if let patch, let report = s.report, r?.ambiguous == false {
                         carried = SubjectPick.carried(box, patchThen: report.patch, patchNow: patch)
                     }
-                } else if let r, r.found, !r.searching {
-                    glimpsed = r
-                    follower.glimpse(CGPoint(x: Double(r.x), y: Double(r.y)), now: ms)
+                } else if let u, u.r.found, !u.r.searching {
+                    glimpsed = u.at
+                    follower.glimpse(u.at, now: ms)
                 }
             }
             s.follower = follower
             let r = follower.target.rect
             if let g = glimpsed {
-                return .moved(x: Double(g.x), y: Double(g.y), found: true, size: r.size, standIn: follower.standingIn)
+                return .moved(x: g.x, y: g.y, found: true, size: r.size, standIn: follower.standingIn)
             }
             switch state {
             case .lost: return .lost
@@ -362,8 +390,8 @@ final class SubjectTracker: @unchecked Sendable {
             }
         }
         // Nothing to copy the frame for: no patch followed.
-        if tracker.active, case let (w, h, grey)? = frame() {
-            if let r = tracker.update(width: w, height: h, grey: grey, now: ms) {
+        if tracker.active, let g = frame() {
+            if let (r, at) = Self.update(tracker, g, now: ms) {
                 s.searching = r.searching
                 let grown = CGFloat(r.scale / s.scale)
                 let size = s.box.map { CGSize(width: $0.width * grown, height: $0.height * grown) }
@@ -372,15 +400,18 @@ final class SubjectTracker: @unchecked Sendable {
                 // about its size, takes over (the patch alone may not know a person that turned while hidden).
                 if r.searching || r.lost, ms >= s.pickUntil,
                    let d = SubjectPick.takeOver(at: s.point, size: size, in: detected, likeness: { p in
-                       self.tracker.likeness(width: w, height: h, grey: grey, x: Float(p.x), y: Float(p.y)) ?? -1
+                       guard g.window.holds(p) else { return -1 }
+                       let q = g.window.inside(p)
+                       return self.tracker.likeness(width: g.width, height: g.height, grey: g.pixels, x: Float(q.x),
+                                                    y: Float(q.y)) ?? -1
                    }) {
-                    follow(d, &s, (w, h, grey), ms)
+                    follow(d, &s, g, ms)
                     return .moved(x: d.rect.midX, y: d.rect.midY, found: true, size: d.rect.size)
                 }
                 if r.lost { return .lost }
                 if r.searching { return .searching }
-                if r.found { s.point = CGPoint(x: Double(r.x), y: Double(r.y)) }
-                return .moved(x: Double(r.x), y: Double(r.y), found: r.found, size: size, shift: shift)
+                if r.found { s.point = at }
+                return .moved(x: at.x, y: at.y, found: r.found, size: size, shift: shift)
             }
         }
         // Nothing to follow and nothing still coming: the first answer may be slow (the model loading).
@@ -394,54 +425,52 @@ final class SubjectTracker: @unchecked Sendable {
      * plain in the middle (a black screen) is followed by a place on its outline. A detection followed meanwhile stays
      * when it is about that object, and is dropped when it is much more than it.
      */
-    private func take(_ found: ObjectShape?, _ s: inout Session, _ now: (Int, Int, [UInt8])?, _ ms: Int64) -> Event? {
+    private func take(_ found: ObjectShape?, _ s: inout Session, _ now: Grey?, _ ms: Int64) -> Event? {
         guard let shape = found else { return nil }
         // Known even when nothing below follows it: a body much larger than it is what is behind it.
         s.object = shape.box
         if let follower = s.follower, SubjectPick.keeps(follower.target, object: shape.box) { return nil }
-        guard let (w, h, grey) = now, let (tw, th, tapped) = s.tapGrey, tw == w, th == h else { return nil }
+        guard let now, let tapped = s.tapGrey, tapped.width == now.width, tapped.height == now.height else { return nil }
         // The tap's patch has moved on or gone since: a late answer mustn't pull it off what it is on.
         if s.follower == nil && tracker.active {
             let moved = shape.box.offsetBy(dx: s.point.x - s.tap.x, dy: s.point.y - s.tap.y)
             guard !s.searching, moved.insetBy(dx: -0.03, dy: -0.03).contains(s.point) else { return nil }
         }
-        // A patch on the object, taken from the tap's picture (the mask is of it) and found again in this one.
-        let sized = PatternTracker()
-        let scale = SubjectPick.patchScale(shape.box, width: w, height: h)
-        var at: CGPoint?
-        if sized.start(width: w, height: h, grey: tapped, x: Float(shape.seed.x), y: Float(shape.seed.y), now: ms,
-                       scale: scale),
-           let r = sized.update(width: w, height: h, grey: grey, now: ms), r.found {
-            at = CGPoint(x: Double(r.x), y: Double(r.y))
+        // A patch on the object, taken from the tap's picture (the mask is of it) and found again in this one: where it
+        // is now, and the patch is followed from then on. `spot` is where on the object it was taken.
+        func onObject(_ spot: CGPoint, scale: Float) -> CGPoint? {
+            let sized = PatternTracker()
+            guard Self.start(sized, tapped, at: spot, now: ms, scale: scale) else { return nil }
+            sized.reframe(Float(now.window.zoom / tapped.window.zoom))
+            let own = sized.scale
+            guard let u = Self.update(sized, now, now: ms), u.r.found else { return nil }
             tracker = sized
-            s.scale = scale
-            s.shift = CGVector(dx: shape.box.midX - shape.seed.x, dy: shape.box.midY - shape.seed.y)
-        } else if s.follower == nil && tracker.active {
-            // The object's middle is too plain to follow: the tap's patch stays, framed as the object is.
-            at = s.point
-            s.scale = 1
-            s.shift = CGVector(dx: shape.box.midX - s.tap.x, dy: shape.box.midY - s.tap.y)
-        } else if s.follower != nil,
-                  sized.start(width: w, height: h, grey: tapped, x: Float(s.tap.x), y: Float(s.tap.y), now: ms),
-                  let r = sized.update(width: w, height: h, grey: grey, now: ms), r.found {
-            // The detection is not what was tapped even so: the tapped patch, found again in this picture. Not found,
-            // the detection stays: a box too large beats a patch on the wall.
-            at = CGPoint(x: Double(r.x), y: Double(r.y))
-            tracker = sized
-            s.scale = 1
-            s.shift = CGVector(dx: shape.box.midX - s.tap.x, dy: shape.box.midY - s.tap.y)
+            s.scale = own
+            s.shift = CGVector(dx: shape.box.midX - spot.x, dy: shape.box.midY - spot.y)
+            return u.at
+        }
+        let scale = SubjectPick.patchScale(tapped.window.inside(shape.box), width: now.width, height: now.height)
+        var at = onObject(shape.seed, scale: scale)
+        if at == nil {
+            if s.follower == nil && tracker.active {
+                // The object's middle is too plain to follow: the tap's patch stays, framed as the object is.
+                at = s.point
+                s.scale = tracker.scale
+                s.shift = CGVector(dx: shape.box.midX - s.tap.x, dy: shape.box.midY - s.tap.y)
+            } else if s.follower != nil {
+                // The detection is not what was tapped even so: the tapped patch, found again in this picture. Not
+                // found, the detection stays: a box too large beats a patch on the wall.
+                at = onObject(s.tap, scale: 1)
+            }
         }
         if at == nil {
             let spotScale = min(scale, Self.outlineScale)
-            for spot in PatternTracker.texturedSpots(width: w, height: h, grey: tapped, candidates: shape.outline,
+            for spot in PatternTracker.texturedSpots(width: tapped.width, height: tapped.height, grey: tapped.pixels,
+                                                     candidates: shape.outline.filter(tapped.window.holds)
+                                                         .map(tapped.window.inside),
                                                      scale: spotScale) {
-                guard sized.start(width: w, height: h, grey: tapped, x: Float(spot.x), y: Float(spot.y), now: ms,
-                                  scale: spotScale),
-                      let r = sized.update(width: w, height: h, grey: grey, now: ms), r.found else { continue }
-                at = CGPoint(x: Double(r.x), y: Double(r.y))
-                tracker = sized
-                s.scale = spotScale
-                s.shift = CGVector(dx: shape.box.midX - spot.x, dy: shape.box.midY - spot.y)
+                at = onObject(tapped.window.outside(spot), scale: spotScale)
+                guard at != nil else { continue }
                 Self.log.notice("the object's middle is plain: followed by its outline")
                 break
             }
@@ -465,7 +494,7 @@ final class SubjectTracker: @unchecked Sendable {
     }
 
     /** Follows detection `d` from now on, with a patch on its box beside it. */
-    private func follow(_ d: SubjectPick.Detection, _ s: inout Session, _ grey: (Int, Int, [UInt8])?, _ ms: Int64) {
+    private func follow(_ d: SubjectPick.Detection, _ s: inout Session, _ grey: Grey?, _ ms: Int64) {
         s.follower = SubjectPick.Follower(d, now: ms)
         s.report = nil
         s.awaitsName = false
@@ -478,19 +507,39 @@ final class SubjectTracker: @unchecked Sendable {
     }
 
     /** (Re)starts the patch on a detection's box, so it can stand in while the detectors lose the object. */
-    private func seed(_ box: CGRect, _ s: inout Session, _ grey: (Int, Int, [UInt8]), _ ms: Int64) {
-        let (w, h, g) = grey
+    private func seed(_ box: CGRect, _ s: inout Session, _ grey: Grey, _ ms: Int64) {
         s.seeded = ms
+        let middle = CGPoint(x: box.midX, y: box.midY)
+        guard grey.window.holds(middle) else { return tracker.stop() }
         tracker.learns = true
-        tracker.start(width: w, height: h, grey: g, x: Float(box.midX), y: Float(box.midY), now: ms,
-                      scale: SubjectPick.patchScale(box, width: w, height: h))
+        Self.start(tracker, grey, at: middle, now: ms,
+                   scale: SubjectPick.patchScale(grey.window.inside(box), width: grey.width, height: grey.height))
+    }
+
+    /** Starts `tracker` on the patch at `point` of the whole picture. */
+    @discardableResult
+    private static func start(_ tracker: PatternTracker, _ grey: Grey, at point: CGPoint, now: Int64,
+                              scale: Float = 1) -> Bool {
+        // Off the part the copy shows, the patch would be taken at its edge, on something else.
+        guard grey.window.holds(point) else { return false }
+        let p = grey.window.inside(point)
+        return tracker.start(width: grey.width, height: grey.height, grey: grey.pixels, x: Float(p.x), y: Float(p.y),
+                             now: now, scale: scale)
+    }
+
+    /** The tracker's answer for this copy, and the patch's place in the whole picture. */
+    private static func update(_ tracker: PatternTracker, _ grey: Grey,
+                               now: Int64) -> (r: PatternTracker.Result, at: CGPoint)? {
+        tracker.update(width: grey.width, height: grey.height, grey: grey.pixels, now: now).map {
+            ($0, grey.window.outside(CGPoint(x: Double($0.x), y: Double($0.y))))
+        }
     }
 
     /**
      * Looks for the object at `point` in this frame, off the tracker's queue; the answer reaches the session with a
      * later frame. False when the frame couldn't be copied.
      */
-    private func findObject(in buffer: CVPixelBuffer, rotation: Int, mirror: Bool, at point: CGPoint,
+    private func findObject(in buffer: CVPixelBuffer, rotation: Int, mirror: Bool, at point: CGPoint, zoom: Float,
                             generation gen: Int) -> Bool {
         // Upright as shown, as the grey copy is, so the mask's places are the tap's.
         var image = CIImage(cvPixelBuffer: buffer)
@@ -501,11 +550,22 @@ final class SubjectTracker: @unchecked Sendable {
         default: break
         }
         if mirror { image = image.oriented(.upMirrored) }
-        let scale = min(1, Self.pictureDimension / Double(max(image.extent.width, image.extent.height)))
-        image = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        image = image.transformed(by: CGAffineTransform(translationX: -image.extent.minX, y: -image.extent.minY))
+        let size = image.extent.size
+        // The square around the tap is cut from the full frame, smaller the more digital zoom magnifies what was tapped.
+        let share = SubjectPick.cropShare / min(max(CGFloat(zoom), 1), SubjectPick.Window.maxZoom)
+        let rect = SubjectPick.cropRect(around: point, in: size, share: share)
         // A copy of its own: the camera's buffer goes back at once.
-        guard let copy = context.createCGImage(image, from: image.extent) else { return false }
-        let look = Look(image: copy, point: point, generation: gen)
+        func copy(_ image: CIImage, limit: Double) -> CGImage? {
+            let scale = min(1, limit / Double(max(image.extent.width, image.extent.height)))
+            let small = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+            return context.createCGImage(small, from: small.extent)
+        }
+        // Core Image's origin is at the bottom left.
+        let square = CGRect(x: rect.minX, y: size.height - rect.maxY, width: rect.width, height: rect.height)
+        guard let whole = copy(image, limit: Self.pictureDimension),
+              let part = copy(image.cropped(to: square), limit: Self.partDimension) else { return false }
+        let look = Look(image: whole, part: part, rect: rect, size: size, point: point, generation: gen)
         let now = lock.withLock { () -> Bool in
             // A newer tap (or a release) may already have passed.
             guard generation == gen else { return false }
@@ -523,8 +583,16 @@ final class SubjectTracker: @unchecked Sendable {
     /** Names the object in `box` while the frame already stands on it; a picture waiting to be searched goes first. */
     private func nameObject(_ box: CGRect, _ look: Look) {
         Task.detached(priority: .userInitiated) { [weak self] in
-            guard let self, self.currentGeneration == look.generation,
-                  let name = ObjectFinder.name(look.image, box) else { return }
+            guard let self, self.currentGeneration == look.generation else { return }
+            // From the square around the tap where the object lies inside it: a small one has more pixels there.
+            let r = look.rect
+            let inPart = CGRect(x: (box.minX * look.size.width - r.minX) / r.width,
+                                y: (box.minY * look.size.height - r.minY) / r.height,
+                                width: box.width * look.size.width / r.width,
+                                height: box.height * look.size.height / r.height)
+            let whole = CGRect(x: -0.01, y: -0.01, width: 1.02, height: 1.02)
+            let name = whole.contains(inPart) ? ObjectFinder.name(look.part, inPart) : ObjectFinder.name(look.image, box)
+            guard let name else { return }
             Self.log.notice("object: named \(name, privacy: .public)")
             self.queue.async {
                 guard var s = self.session, s.generation == look.generation,
@@ -541,7 +609,8 @@ final class SubjectTracker: @unchecked Sendable {
         Task.detached(priority: .userInitiated) { [weak self] in
             var next: Look? = first
             while let look = next {
-                let found = await ObjectFinder.find(in: look.image, at: look.point) {
+                let found = await ObjectFinder.find(in: look.image, part: look.part, rect: look.rect, of: look.size,
+                                                    at: look.point) {
                     self?.currentGeneration == look.generation
                 }
                 guard let self else { return }

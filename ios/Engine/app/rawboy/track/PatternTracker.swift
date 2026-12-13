@@ -133,7 +133,7 @@ public final class PatternTracker {
     private var cy: Float = 0
     private var vx: Float = 0
     private var vy: Float = 0
-    private var scale: Float = 1
+    public private(set) var scale: Float = 1
     private var lastGood: Int64 = 0
     /** The search region (template px, size + 2 reach square) and its half-resolution copy, reused between frames. */
     private var region: [Float]
@@ -278,6 +278,20 @@ public final class PatternTracker {
                             found: found, searching: searching, ambiguous: ambiguous)
         if lost { stop() }
         return result
+    }
+
+    /**
+     * The frames from now on show the middle of the picture `factor` times as large as before (digital zoom moved what
+     * is copied): the patch's place and size go with it, its template and views stay.
+     */
+    public func reframe(_ factor: Float) {
+        guard template != nil, factor > 0, factor != 1 else { return }
+        cx = Float(width) / 2 + (cx - Float(width) / 2) * factor
+        cy = Float(height) / 2 + (cy - Float(height) / 2) * factor
+        vx *= factor
+        vy *= factor
+        scale = min(max(scale * factor, Self.minScale), maxScale(width, height))
+        pending = nil
     }
 
     /**

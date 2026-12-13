@@ -253,9 +253,36 @@ final class SubjectPickTests: XCTestCase {
         XCTAssertEqual(back.box.width, 0.5 * 307 / 768, accuracy: 0.001)
         let cut = ObjectShape(box: CGRect(x: 0, y: 0.25, width: 0.5, height: 0.5), seed: CGPoint(x: 0.2, y: 0.5))
         XCTAssertNil(SubjectPick.uncrop(cut, crop: crop, in: size))
+        XCTAssertNotNil(SubjectPick.uncrop(cut, crop: crop, in: size, allowCut: true))
         // The same side of the picture's own edge cuts nothing.
         let left = SubjectPick.cropRect(around: CGPoint(x: 0.02, y: 0.5), in: size)
         XCTAssertNotNil(SubjectPick.uncrop(cut, crop: left, in: size))
+    }
+
+    func testAMaskOfNearlyEverythingIsNotTheTappedThing() {
+        XCTAssertTrue(SubjectPick.nearlyWhole(CGRect(x: 0, y: 0.1, width: 0.95, height: 0.8)))
+        // A person filling most of the height.
+        XCTAssertFalse(SubjectPick.nearlyWhole(CGRect(x: 0.2, y: 0.05, width: 0.6, height: 0.9)))
+    }
+
+    func testTheTrackersWindowFollowsDigitalZoom() {
+        XCTAssertEqual(SubjectPick.Window.over(zoom: 1).zoom, 1)
+        XCTAssertEqual(SubjectPick.Window.over(zoom: 1.2).zoom, 1)
+        XCTAssertEqual(SubjectPick.Window.over(zoom: 2.5).zoom, 2, accuracy: 1e-6)
+        XCTAssertEqual(SubjectPick.Window.over(zoom: 10).zoom, SubjectPick.Window.maxZoom)
+        let w = SubjectPick.Window(zoom: 2)
+        let copied = w.inside(CGPoint(x: 0.6, y: 0.4))
+        XCTAssertEqual(copied.x, 0.7, accuracy: 1e-9)
+        XCTAssertEqual(copied.y, 0.3, accuracy: 1e-9)
+        let back = w.outside(w.inside(CGPoint(x: 0.61, y: 0.33)))
+        XCTAssertEqual(back.x, 0.61, accuracy: 1e-9)
+        XCTAssertEqual(back.y, 0.33, accuracy: 1e-9)
+        XCTAssertEqual(w.inside(CGRect(x: 0.4, y: 0.4, width: 0.1, height: 0.2)).width, 0.2, accuracy: 1e-9)
+        XCTAssertTrue(w.holds(CGPoint(x: 0.3, y: 0.7)))
+        XCTAssertFalse(w.holds(CGPoint(x: 0.2, y: 0.5)))
+        XCTAssertFalse(w.differs(from: SubjectPick.Window(zoom: 2.05)))
+        XCTAssertTrue(w.differs(from: SubjectPick.Window(zoom: 2.3)))
+        XCTAssertTrue(SubjectPick.Window(zoom: 1.02).differs(from: SubjectPick.Window()))
     }
 
     func testTheNameIsTheMostSpecificSureClass() {
@@ -276,7 +303,9 @@ final class SubjectPickTests: XCTestCase {
         let scale = { (side: Double) in
             SubjectPick.patchScale(CGRect(x: 0, y: 0, width: side, height: side), width: 240, height: 320)
         }
-        XCTAssertEqual(scale(0.01), 1)
+        XCTAssertEqual(scale(0.01), 0.6)
+        XCTAssertEqual(scale(0.08), 0.6, accuracy: 0.001)
+        XCTAssertEqual(scale(0.11), 0.66, accuracy: 0.001)
         XCTAssertEqual(scale(0.25), 1.5, accuracy: 0.001)
         XCTAssertEqual(scale(0.9), 3)
     }

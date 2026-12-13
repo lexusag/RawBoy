@@ -52,27 +52,49 @@ enum ObjectFinder {
     }
 
     /**
-     * The object's shape, without its name (`name` takes longer than the tracking frame should wait). `current` false:
-     * the tap has been superseded, so the next, costlier step isn't started.
+     * The object's shape, without its name (`name` takes longer than the tracking frame should wait). `part` is the
+     * square `rect` of the camera's full picture of `size` around the tap, `image` the whole picture: the square is
+     * searched first, so a small thing is seen with all its pixels; an object its side cuts is searched for in the
+     * whole picture. `current` false: the tap has been superseded, so the next, costlier step isn't started.
      */
-    static func find(in image: CGImage, at point: CGPoint, current: () -> Bool) async -> ObjectShape? {
+    static func find(in image: CGImage, part: CGImage, rect: CGRect, of size: CGSize, at point: CGPoint,
+                     current: () -> Bool) async -> ObjectShape? {
         let started = ProcessInfo.processInfo.systemUptime
-        var method = "segmentation"
+        let inside = CGPoint(x: (point.x * size.width - rect.minX) / rect.width,
+                             y: (point.y * size.height - rect.minY) / rect.height)
+        // The square's mask when its side cuts the object, and a whole picture's mask of nearly everything.
+        var cut: ObjectShape?
+        var everything: ObjectShape?
+        func uncut(_ mask: ObjectShape?) -> ObjectShape? {
+            guard let mask else { return nil }
+            cut = cut ?? SubjectPick.uncrop(mask, crop: rect, in: size, allowCut: true)
+            return SubjectPick.uncrop(mask, crop: rect, in: size)
+        }
+        func object(_ mask: ObjectShape?) -> ObjectShape? {
+            guard let mask, SubjectPick.nearlyWhole(mask.box) else { return mask }
+            everything = everything ?? mask
+            return nil
+        }
+        var method = "segmentation, crop"
         var shape: ObjectShape?
-        if #available(iOS 27.0, *) { shape = await segmented(image, at: point) }
-        let size = CGSize(width: image.width, height: image.height)
-        if shape == nil, current() {
-            method = "foreground, crop"
-            let crop = SubjectPick.cropRect(around: point, in: size)
-            if let part = image.cropping(to: crop) {
-                let inside = CGPoint(x: (point.x * size.width - crop.minX) / crop.width,
-                                     y: (point.y * size.height - crop.minY) / crop.height)
-                shape = foreground(part, at: inside).flatMap { SubjectPick.uncrop($0, crop: crop, in: size) }
+        if #available(iOS 27.0, *) {
+            shape = uncut(await segmented(part, at: inside))
+            if shape == nil, current() {
+                method = "segmentation, picture"
+                shape = object(await segmented(image, at: point))
             }
         }
         if shape == nil, current() {
+            method = "foreground, crop"
+            shape = uncut(foreground(part, at: inside))
+        }
+        if shape == nil, current() {
             method = "foreground, picture"
-            shape = foreground(image, at: point)
+            shape = object(foreground(image, at: point))
+        }
+        if shape == nil, let everything {
+            method = cut == nil ? "nearly everything" : "crop, cut"
+            shape = cut ?? everything
         }
         let ms = Int((ProcessInfo.processInfo.systemUptime - started) * 1000)
         guard let shape, current() else {

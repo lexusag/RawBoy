@@ -107,6 +107,31 @@ final class PatternTrackerTests: XCTestCase {
         XCTAssertEqual(PatternTracker.peak(0.1, 0.9, 0.95), 0.5)
     }
 
+    /** The middle of a frame at twice the size, as a copy taken through digital zoom. */
+    private func middle(_ f: [UInt8]) -> [UInt8] {
+        (0..<(w * h)).map { i in
+            let x = Float(i % w) / 2 + Float(w) / 4 - 0.25, y = Float(i / w) / 2 + Float(h) / 4 - 0.25
+            let ix = Int(x), iy = Int(y)
+            let tx = x - Float(ix), ty = y - Float(iy)
+            func v(_ x: Int, _ y: Int) -> Float { Float(f[min(y, h - 1) * w + min(x, w - 1)]) }
+            let top = v(ix, iy) * (1 - tx) + v(ix + 1, iy) * tx
+            let bottom = v(ix, iy + 1) * (1 - tx) + v(ix + 1, iy + 1) * tx
+            return UInt8(top * (1 - ty) + bottom * ty)
+        }
+    }
+
+    /** Digital zoom moves what the copy shows: the patch goes with it. */
+    func testAReframedPatchIsFoundInTheZoomedCopy() throws {
+        let t = PatternTracker()
+        XCTAssertTrue(t.start(width: w, height: h, grey: frame(160, 110), x: 180 / Float(w), y: 130 / Float(h), now: 0))
+        t.reframe(2)
+        XCTAssertEqual(t.scale, 2)
+        let r = try XCTUnwrap(t.update(width: w, height: h, grey: middle(frame(160, 110)), now: 66))
+        XCTAssertTrue(r.found)
+        XCTAssertEqual(r.x * Float(w), 160 + (180 - 160) * 2, accuracy: 3)
+        XCTAssertEqual(r.y * Float(h), 120 + (130 - 120) * 2, accuracy: 3)
+    }
+
     /** A patch sized to a larger object is followed at that size. */
     func testFollowsAPatchStartedAtALargerScale() throws {
         let tracker = PatternTracker()

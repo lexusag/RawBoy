@@ -11,10 +11,11 @@ public enum TrackPixels {
      * A camera frame as an upright grey copy at most maxDimension px on the long side: each pixel the mean of a 4 x 4
      * grid of buffer samples over its footprint (point samples alias into noise the tracker would chase). Supports
      * 32-bit BGRA (photo viewfinder / SDR video) and 10-bit bi-planar YUV (`x420` plane 0 luma, Apple Log / HLG video).
-     * `rotation`: clockwise quarter turns from the buffer to upright; `mirror` for the selfie camera.
+     * `rotation`: clockwise quarter turns from the buffer to upright; `mirror` for the selfie camera. `zoom`: only the
+     * middle 1 / zoom of the picture, at the same size (digital zoom shows that part).
      */
-    public static func grey(_ buffer: CVPixelBuffer, rotation: Int, mirror: Bool,
-                            maxDimension: Int) -> (Int, Int, [UInt8])? {
+    public static func grey(_ buffer: CVPixelBuffer, rotation: Int, mirror: Bool, maxDimension: Int,
+                            zoom: Double = 1) -> (Int, Int, [UInt8])? {
         let fmt = CVPixelBufferGetPixelFormatType(buffer)
         let isBgra = fmt == kCVPixelFormatType_32BGRA
         let isYuv10 = fmt == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
@@ -36,11 +37,12 @@ public enum TrackPixels {
         let px = base.assumingMemoryBound(to: UInt8.self)
         let sub = 4
         // The sample positions along each axis, worked out once instead of per pixel (the grid is the same on every row).
+        func inside(_ u: Double) -> Double { 0.5 + (u - 0.5) / max(1, zoom) }
         let us: [Double] = (0..<(w * sub)).map { i in
-            let u = (Double(i) + 0.5) / Double(w * sub)
+            let u = inside((Double(i) + 0.5) / Double(w * sub))
             return mirror ? 1 - u : u
         }
-        let vs: [Double] = (0..<(h * sub)).map { (Double($0) + 0.5) / Double(h * sub) }
+        let vs: [Double] = (0..<(h * sub)).map { inside((Double($0) + 0.5) / Double(h * sub)) }
         var out = [UInt8](repeating: 0, count: w * h)
         for y in 0..<h {
             for x in 0..<w {
