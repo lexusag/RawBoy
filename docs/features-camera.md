@@ -111,6 +111,7 @@ lenses, burst merge), iOS drives AVFoundation (**ProRAW at 12 MP by default**, o
 | **Battery savings**: stream stopped under Settings and the gallery, raw viewfinder sharing the ZSL ring's frame, ZSL burst ring at 15 fps, idle stages (ring off at 10 s, dim at 60 s, stream off and screen allowed to sleep at 90 s) | unreleased | ✓ | partial | `docs/camera.md` › Battery. iOS (2026-12-12): camera, motion and location stopped after 20 s in the gallery (not under Settings), no redraw of a still viewfinder, 30 fps video screen, ~10 m geotag accuracy, Photos scanned only while the gallery is open; no idle stages |
 | Frames: Date stamp (Classic, Red LED, 3 orders) | 1.15.13; refined 1.15.14–1.15.15 | ✓ | ✓ | Pro and Auto got them in 1.16.12 |
 | **Random light leak** (one random procedural film leak on saved JPEGs; Frequency 1/5–5/5 in shuffled 5-photo sequences; Short-side sprockets) | unreleased (branch `claude/project-thread-lw6gpc`; Android before that) | ✓ | ✓ | Same generator (`FilmLeaks.randomForCamera`, types edge, blob, sprocket, rebate, flare, start). The DNG and the viewfinder don't get it. iOS ported 2026-11-22, not yet tried on a phone |
+| **FX quick panel** (FX button beside the shutter, a chip under the lenses sideways: light leak on/off and how often, short-side sprockets, frame; dots under the button show what is on; frame name after the stock name; outline over the picture; 2 s note when the leak setting changes; **Effects button on main screen** setting) | unreleased | n/a | ✓ | iOS only (2026-12-13), not yet tried on a phone. Android sets these in Settings and its top bar |
 | **B&W greys the random light leak** (`monoFx`) | unreleased | ✓ | ✓ | In B&W mode (also with Film on) the random light leak goes grey with the picture |
 | Frames: Pentax 645 / Contax 645 rebate with shoot info | 1.15.16 | ✓ | ✓ | |
 | **Frames keep the photo's size** (Pentax / Contax 645 rebates cover its edges instead of extending it) | unreleased | ✓ | ✓ | 4:3 stays 4:3, 3:2 stays 3:2; the strips are as wide as before, drawn over the photo, which is not scaled |
@@ -138,6 +139,7 @@ system 48 MP option, unchecked), **phone profiles and a separate Share device re
 **Easy mode** (Android prototype, 2026-11-22).
 **Street mode & fast start** (Android, 2026-11-26: power-button double-press launch, cached camera open, GL shader binary cache, frame-0 preview, Snap Focus, min shutter floor, 3-frame single-shot ZSL ring; iOS parity planned next).
 Random light leak and video recording are no longer on this list (ported 2026-11-22).
+The FX quick panel (light leak and frame on the main screen) is iOS only; Android has no such button yet.
 
 ## Other platform gaps worth knowing
 

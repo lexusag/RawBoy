@@ -202,6 +202,8 @@ struct CameraSettings: Equatable {
     var randomLightLeakRate = CameraSettings.lightLeakSequenceSize
     /** Also allow sprocket holes on the short edges (off: long edges only). */
     var shortSideSprockets = false
+    /** The FX button (or chip, sideways) on the main screen: a quick panel for the light leak and the frame. Off = no button; the effects still apply from Settings. */
+    var showEffectsButton = true
     /** After a tap, keep focus on what was tapped as it moves (CameraViewModel's tracker); off = the focus stays put. */
     var trackFocus = false
     /**
@@ -392,6 +394,7 @@ enum CameraSettingsStore {
         let savedRate = d.object(forKey: "camera.randomLightLeakRate") as? Int ?? def.randomLightLeakRate
         s.randomLightLeakRate = CameraSettings.lightLeakRates.contains(savedRate) ? savedRate : def.randomLightLeakRate
         s.shortSideSprockets = d.object(forKey: "camera.shortSideSprockets") as? Bool ?? def.shortSideSprockets
+        s.showEffectsButton = d.object(forKey: "camera.showEffectsButton") as? Bool ?? def.showEffectsButton
         s.previewScales = parseScales(d.string(forKey: "camera.previewScales"))
         s.flash = d.string(forKey: "camera.flash").flatMap(FlashMode.init(rawValue:)) ?? def.flash
         s.rawFormat = d.string(forKey: "camera.rawFormat").flatMap(RawFormat.init(rawValue:)) ?? def.rawFormat
@@ -476,6 +479,7 @@ enum CameraSettingsStore {
         d.set(s.randomLightLeak, forKey: "camera.randomLightLeak")
         d.set(s.randomLightLeakRate, forKey: "camera.randomLightLeakRate")
         d.set(s.shortSideSprockets, forKey: "camera.shortSideSprockets")
+        d.set(s.showEffectsButton, forKey: "camera.showEffectsButton")
         d.set(s.front, forKey: "camera.front")
         d.set(s.lens, forKey: "camera.lens")
         d.set(s.flash.rawValue, forKey: "camera.flash")

@@ -23,6 +23,11 @@ struct CameraScreen: View {
     @State private var showSettings = false
     @State private var showGallery = false
     @State private var stockTrayOpen = false
+    /** The FX panel (the FX button, or its chip sideways): it takes the stock tray's place, so one of the two is open. */
+    @State private var fxOpen = false
+    /** The note over the viewfinder's top after the light leak setting changed, and the task that takes it away. */
+    @State private var leakHint: String?
+    @State private var leakHintTask: Task<Void, Never>?
     /** The manual panel (the adjust button), and which of its values the scale stands under. */
     @State private var panelOpen = false
     @State private var manual = ManualControl.ev
@@ -73,6 +78,7 @@ struct CameraScreen: View {
     private static let stockHudDurationNs: UInt64 = 1_350_000_000
     /** How long the swipe's ruler stays after the finger lifts. */
     private static let rulerLingerNs: UInt64 = 1_000_000_000
+    private static let leakHintNs: UInt64 = 2_000_000_000
     /**
      * The viewfinder zone's upright width over height (design page 18): the photo frame's, whatever the frame is now, so
      * nothing over the viewfinder moves between photo and video. The picture letterboxes inside.
@@ -135,6 +141,17 @@ struct CameraScreen: View {
         stockChanges += 1
     }
 
+    /** The note over the viewfinder's top for two seconds. */
+    private func showLeakHint(on: Bool, rate: Int) {
+        leakHintTask?.cancel()
+        withAnimation(.easeOut(duration: 0.12)) { leakHint = FxText.leakHint(on: on, rate: rate) }
+        leakHintTask = Task {
+            try? await Task.sleep(nanoseconds: Self.leakHintNs)
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.25)) { leakHint = nil }
+        }
+    }
+
     private func runNameChange() {
         let change = stockChanges
         withAnimation(.easeOut(duration: 0.25)) { nameProgress = 1 } completion: {
@@ -146,7 +163,7 @@ struct CameraScreen: View {
     // MARK: - The viewfinder's drag (design page 17)
 
     private var swipeBlocked: Bool {
-        stockTrayOpen || vm.compare || vm.recordingSeconds != nil || vm.dragPoint != nil || pinchBaseZoom != nil
+        stockTrayOpen || fxShown || vm.compare || vm.recordingSeconds != nil || vm.dragPoint != nil || pinchBaseZoom != nil
             || Date().timeIntervalSince(lastPinch) <= Self.pinchSwipeGap
     }
 
@@ -263,7 +280,7 @@ struct CameraScreen: View {
 
     #if DEBUG
     /**
-     * RAWBOY_PROBE=video,ev,manual,ruler,film,tray,panel,iso,shutter,wb,rec,unsaved: the Simulator's screenshots of states a camera
+     * RAWBOY_PROBE=video,ev,manual,ruler,film,tray,panel,fx,frame,iso,shutter,wb,rec,unsaved: the Simulator's screenshots of states a camera
      * would make. `panel` opens the manual panel, on the value named (EV without one).
      */
     private func probe() async {
@@ -273,6 +290,11 @@ struct CameraScreen: View {
         vm.probe(what)
         stockTrayOpen = what.contains("tray")
         panelOpen = what.contains("panel")
+        fxOpen = what.contains("fx")
+        if what.contains("frame") {
+            vm.setPhotoFrame(.pentax645)
+            vm.setRandomLightLeak(true)
+        }
         manual = what.contains("iso") ? .iso : what.contains("shutter") ? .shutter : what.contains("wb") ? .wb : .ev
         if what.contains("ruler") {
             ruler = what.contains("manual")
@@ -305,7 +327,7 @@ struct CameraScreen: View {
                 picture(turns: turns, tall: tall)
                 ZStack {
                     if landscape {
-                        sideColumn(mirrored: mirrored)
+                        sideColumn()
                     } else {
                         topBar(narrow: narrow, width: geo.size.width)
                             // On a short screen the tall picture reaches under the bar.
@@ -340,6 +362,12 @@ struct CameraScreen: View {
         }
         .onAppear { orientation.start() }
         .onChange(of: stockChanges) { _, _ in runNameChange() }
+        .onChange(of: fxAvailable) { _, available in if !available { fxOpen = false } }
+        // 0 = off; a rate change while off says nothing (its chips are dimmed then). Not for the Settings sheet's own changes.
+        .onChange(of: vm.settings.randomLightLeak ? vm.settings.randomLightLeakRate : 0) { _, value in
+            guard !showSettings else { return }
+            showLeakHint(on: value != 0, rate: value)
+        }
         #if DEBUG
         .task { await probe() }
         #endif
@@ -738,8 +766,14 @@ struct CameraScreen: View {
     /** From this width the readout with its ✕ fits centred between two buttons' width on each side. */
     private static let centredHeldWidth: CGFloat = 430
 
-    /** The manual panel is on screen: opened, and the stock tray isn't over its place. */
-    private var panelShown: Bool { panelOpen && !stockTrayOpen }
+    /** The manual panel is on screen: opened, and neither the stock tray nor the FX panel is over its place. */
+    private var panelShown: Bool { panelOpen && !stockTrayOpen && !fxShown }
+
+    /** The FX button (or chip) is offered: switched on in Settings, in photo mode, and not while recording. */
+    private var fxAvailable: Bool { vm.settings.showEffectsButton && !vm.videoMode && vm.recordingSeconds == nil }
+
+    /** The FX panel is on screen. */
+    private var fxShown: Bool { fxOpen && fxAvailable }
 
     /**
      The viewfinder's bottom, bottom up: the manual panel or the stock tray, the film's name (landscape), the zoom or lens
@@ -758,6 +792,15 @@ struct CameraScreen: View {
                 if vm.recordingSeconds == nil {
                     stockTray.padding(.bottom, bottomInset).transition(.move(edge: .bottom).combined(with: .opacity))
                 }
+            } else if fxShown {
+                VStack(spacing: 8) {
+                    effectsPanel
+                        .frame(maxWidth: landscape ? Self.panelWidthSideways : .infinity)
+                        .clipShape(RoundedRectangle(cornerRadius: landscape ? 12 : 0))
+                    if landscape { sidewaysChips }
+                }
+                .padding(.bottom, landscape ? 8 : bottomInset)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
             } else {
                 if let code = vm.qrCode {
                     QrBar(code: code, onOpen: { vm.openQr(code) }, onDismiss: vm.dismissQr)
@@ -791,7 +834,7 @@ struct CameraScreen: View {
                             .background(Color.black.opacity(landscape ? 0.65 : 0))
                             .frame(maxWidth: .infinity)
                     } else if landscape {
-                        sidewaysFilmName
+                        sidewaysChips
                     }
                 }
                 .frame(maxWidth: .infinity)
@@ -810,16 +853,58 @@ struct CameraScreen: View {
         }
     }
 
-    /** Landscape's film name, under the lenses. Its place stays while recording and comparing, so the lenses don't move. */
-    private var sidewaysFilmName: some View {
-        Text(vm.settings.look.name)
-            .font(.caption)
-            .shadow(color: .black.opacity(0.9), radius: 2)
-            .lineLimit(1)
-            .padding(.horizontal, 16)
-            .frame(height: 24)
-            .hidden(when: vm.compare || vm.recordingSeconds != nil)
-            .allowsHitTesting(false)
+    /**
+     Landscape's film, B&W and FX chips, under the lenses (they were the side column's buttons). Their place stays while
+     recording and comparing, so the lenses don't move; recording hides the FX chip (it hides the panel too).
+     */
+    private var sidewaysChips: some View {
+        HStack(spacing: 8) {
+            ScreenChip(title: vm.settings.look.name, systemImage: "film", selected: stockTrayOpen, action: toggleStockTray)
+                .accessibilityLabel(tr("Look"))
+                .accessibilityValue(vm.settings.look.name)
+                // No stock name button sideways: VoiceOver steps the stocks here.
+                .accessibilityAdjustableAction { direction in
+                    switch direction {
+                    case .increment: stepStock(1)
+                    case .decrement: stepStock(-1)
+                    @unknown default: break
+                    }
+                }
+            if !Edition.monoLooks.isEmpty {
+                // The new stock is announced as after a swipe, as the portrait button does.
+                ScreenChip(title: tr("B&W"), selected: vm.settings.monoMode) {
+                    changeStock(slide: 0) { vm.setMono(!vm.settings.monoMode); return true }
+                }
+                .accessibilityLabel(tr("Black and white"))
+                .accessibilityValue(vm.settings.monoMode ? tr("On") : tr("Off"))
+                .accessibilityIdentifier("cam.mono")
+            }
+            if fxAvailable {
+                ScreenChip(title: FxText.chip(leak: vm.settings.randomLightLeak, frame: vm.settings.photoFrame), selected: fxShown,
+                           action: toggleFx)
+                    .accessibilityLabel(tr("Film effects"))
+                    .accessibilityValue(FxText.value(leak: vm.settings.randomLightLeak, frame: vm.settings.photoFrame))
+                    .accessibilityIdentifier("cam.fx")
+            }
+        }
+        .padding(.horizontal, 16)
+        .frame(height: 24)
+        .hidden(when: vm.compare || vm.recordingSeconds != nil)
+    }
+
+    /** The FX panel's content, over the picture's foot in both orientations. */
+    private var effectsPanel: some View {
+        EffectsPanel(
+            leak: vm.settings.randomLightLeak,
+            rate: vm.settings.randomLightLeakRate,
+            shortSides: vm.settings.shortSideSprockets,
+            frame: vm.settings.photoFrame,
+            onLeak: vm.setRandomLightLeak,
+            onRate: vm.setRandomLightLeakRate,
+            onShortSides: vm.setShortSideSprockets,
+            onFrame: vm.tapPhotoFrame,
+            onClose: { withAnimation(.easeOut(duration: 0.16)) { fxOpen = false } }
+        )
     }
 
     // Film mode lists the film stocks; B&W mode only the mono stocks (Film on or not) and has Filter where Warmth is.
@@ -865,13 +950,13 @@ struct CameraScreen: View {
                                 .gesture(
                                     LongPressGesture(minimumDuration: 0.5, maximumDistance: 12)
                                         .onEnded { _ in
-                                            guard !stockTrayOpen, pinchBaseZoom == nil else { return }
+                                            guard !stockTrayOpen, !fxShown, pinchBaseZoom == nil else { return }
                                             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                                             vm.lockExposure()
                                         }
                                         .exclusively(before: SpatialTapGesture().onEnded { tap in
-                                            if stockTrayOpen {
-                                                withAnimation(.easeOut(duration: 0.16)) { stockTrayOpen = false }
+                                            if stockTrayOpen || fxShown {
+                                                withAnimation(.easeOut(duration: 0.16)) { stockTrayOpen = false; fxOpen = false }
                                             } else {
                                                 vm.focusAt(tap.location.x / geo.size.width, tap.location.y / geo.size.height)
                                             }
@@ -904,7 +989,7 @@ struct CameraScreen: View {
                                         }
                                     }
                                 }
-                                if !stockTrayOpen { focusHandle(p, geo.size, turns: turns) }
+                                if !stockTrayOpen && !fxShown { focusHandle(p, geo.size, turns: turns) }
                             }
                           }
                           // Two-finger pinch: continuous multi-lens zoom when Zoom mode is active. On the picture and
@@ -936,6 +1021,8 @@ struct CameraScreen: View {
                     }
                 }
                 if vm.settings.showGrid { GridOverlay() }
+                // Where a frame will cover the photo's edges. Video has no frame.
+                if vm.settings.photoFrame != .none && !vm.videoMode { FrameHint(frame: vm.settings.photoFrame) }
             }
             // The buttons over a tall picture's foot stay readable.
             .overlay(alignment: .bottom) {
@@ -1014,6 +1101,13 @@ struct CameraScreen: View {
                 infoWidget(landscape: landscape, narrow: narrow)
                 if landscape { readoutPill(narrow: narrow) }
                 topStack(landscape: landscape)
+                if let leakHint {
+                    LeakHintPill(text: leakHint)
+                        // Under the top row (eye, lock chip, histogram), or under the readout sideways.
+                        .padding(.top, landscape ? 66 : Self.rulerTop)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                        .transition(.opacity)
+                }
                 rulerLayer(landscape: landscape, bottomInset: bottomInset)
             }
             .opacity(1 - vm.idleStage.dim)
@@ -1079,19 +1173,19 @@ struct CameraScreen: View {
     private static let footShadeHeight: CGFloat = 220
     private static let rulerMinHeight: CGFloat = 120
 
-    /** The B&W switch beside the shutter. Steps aside while the stock tray is open, while recording, or sideways over the manual panel. */
-    @ViewBuilder private func monoButton(landscape: Bool) -> some View {
+    /** The B&W switch beside the shutter (portrait; sideways it is a chip under the lenses). Steps aside while the stock tray is open and while recording. */
+    @ViewBuilder private var monoButton: some View {
         if !Edition.monoLooks.isEmpty {
             // The new stock is announced under the picture as after a swipe (as Android's toggleMono): no list shows it.
             MonoToggle(on: vm.settings.monoMode) { on in
                 changeStock(slide: 0) { vm.setMono(on); return true }
             }
                 .accessibilityIdentifier("cam.mono")
-                .hidden(when: stockTrayOpen || vm.recordingSeconds != nil || (landscape && panelShown))
+                .hidden(when: stockTrayOpen || vm.recordingSeconds != nil)
         }
     }
 
-    /** Look, B&W | shutter | adjust, and under them last photo | PHOTO VIDEO | camera flip. */
+    /** Look, B&W | shutter | FX, adjust, and under them last photo | PHOTO VIDEO | camera flip. */
     private var bottomControls: some View {
         VStack(spacing: 8) {
             HStack(spacing: 0) {
@@ -1099,12 +1193,15 @@ struct CameraScreen: View {
                 HStack(spacing: 0) {
                     lookButton
                     Spacer(minLength: 0)
-                    monoButton(landscape: false)
+                    monoButton
                     Spacer(minLength: 0)
                 }
                 .frame(maxWidth: .infinity)
                 shutterButton
                 HStack(spacing: 0) {
+                    // Mirrors the film and B&W pair: FX between the shutter and the sliders. Its place stays in video.
+                    Spacer(minLength: 0)
+                    fxButton
                     Spacer(minLength: 0)
                     adjustButton
                 }
@@ -1130,7 +1227,27 @@ struct CameraScreen: View {
     }
 
     private func toggleStockTray() {
-        withAnimation(.easeOut(duration: 0.18)) { stockTrayOpen.toggle() }
+        withAnimation(.easeOut(duration: 0.18)) {
+            stockTrayOpen.toggle()
+            if stockTrayOpen { fxOpen = false }
+        }
+    }
+
+    /** Opens or closes the FX panel; opening it takes the stock tray's place. */
+    private func toggleFx() {
+        withAnimation(.easeOut(duration: 0.18)) {
+            fxOpen = !fxShown
+            if fxOpen { stockTrayOpen = false }
+        }
+    }
+
+    /** Portrait's FX button: its place stays while the screen is in video mode, the button itself doesn't. */
+    @ViewBuilder private var fxButton: some View {
+        if vm.settings.showEffectsButton {
+            FxButton(leak: vm.settings.randomLightLeak, frame: vm.settings.photoFrame, open: fxShown, action: toggleFx)
+                .accessibilityIdentifier("cam.fx")
+                .hidden(when: vm.videoMode || vm.recordingSeconds != nil)
+        }
     }
 
     /** The loaded stock or look: a tap opens the tray; VoiceOver steps it up and down. */
@@ -1170,7 +1287,8 @@ struct CameraScreen: View {
         .buttonStyle(.plain)
         .disabled(vm.recordingSeconds != nil)
         .accessibilityLabel(tr("Film stock"))
-        .accessibilityValue(vm.settings.look.name)
+        .accessibilityValue(([vm.settings.look.name] + (vm.settings.photoFrame == .none ? [] : [tr(vm.settings.photoFrame.label)]))
+            .joined(separator: ", "))
         .accessibilityIdentifier("cam.stock")
         .accessibilityAdjustableAction { direction in
             switch direction {
@@ -1181,12 +1299,16 @@ struct CameraScreen: View {
         }
     }
 
+    /** The film's name, and while a frame is on " · its name" in a text of its own, so the slide moves the name alone as before. */
     private func stockNameText(_ name: String, fresh: Bool, pill: Bool) -> some View {
-        Text(name)
+        HStack(spacing: 0) {
+            Text(name).lineLimit(1).minimumScaleFactor(0.8)
+            if vm.settings.photoFrame != .none {
+                Text(" · " + tr(vm.settings.photoFrame.label)).lineLimit(1).minimumScaleFactor(0.8)
+            }
+        }
             .font(.subheadline.weight(fresh ? .semibold : .regular))
             .foregroundStyle(.white.opacity(fresh ? 1 : 0.65))
-            .lineLimit(1)
-            .minimumScaleFactor(0.8)
             .padding(.horizontal, 16)
             .padding(.vertical, 3)
             // Over the picture (upright video) it needs a backing.
@@ -1215,12 +1337,13 @@ struct CameraScreen: View {
         }
     }
 
-    /** Opens and closes the manual panel (yellow while it is open); over the stock tray it swaps the tray for it. */
+    /** Opens and closes the manual panel (yellow while it is open); over the stock tray or the FX panel it swaps that for it. */
     private var adjustButton: some View {
         Button {
             withAnimation(.easeOut(duration: 0.18)) {
-                if stockTrayOpen {
+                if stockTrayOpen || fxShown {
                     stockTrayOpen = false
+                    fxOpen = false
                     panelOpen = true
                 } else {
                     panelOpen.toggle()
@@ -1349,21 +1472,15 @@ struct CameraScreen: View {
         .frame(width: 56, height: 56)
     }
 
-    /** Landscape's narrow column (the island's side): flash and RAW at the top, the film (with B&W beside it) and Settings at the bottom. */
-    private func sideColumn(mirrored: Bool) -> some View {
+    /** Landscape's narrow column (the island's side): flash and RAW at the top, Settings at the bottom. Film, B&W and FX are chips under the lenses. */
+    private func sideColumn() -> some View {
         VStack(spacing: 0) {
             VStack(spacing: 11) {
                 flashButton
                 rawButton
             }
             Spacer(minLength: 0)
-            VStack(spacing: 6) {
-                // Beside the film button, towards the picture: sideways the shutter has no room for it, and over the
-                // film button it went under the Dynamic Island.
-                lookButton
-                    .overlay { monoButton(landscape: true).offset(x: mirrored ? -50 : 50) }
-                settingsButton
-            }
+            settingsButton
         }
         .font(.title3)
         .padding(.top, 11)

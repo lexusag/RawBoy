@@ -114,6 +114,8 @@ private struct PhotoSettingsPage: View {
                         Text(tr(vm.settings.photoFrame.label)).foregroundStyle(.secondary)
                     }
                 }
+                row("Effects button on main screen", "Light leak and frame switch next to the shutter",
+                    Binding(get: { vm.settings.showEffectsButton }, set: vm.setShowEffectsButton))
             }
             Section(tr("Shooting")) {
                 row("Instant capture", "Shoot again without waiting for the last photo",

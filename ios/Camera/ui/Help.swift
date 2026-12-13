@@ -47,6 +47,7 @@ private var helpTopics: [HelpTopic] {
             tr("Tap the film name, or swipe the picture sideways, to change it."),
             tr("Warmth, in the film list, makes colours warmer or cooler."),
             tr("The B&W button beside the shutter switches black and white on and off; the film list has it too."),
+            tr("The FX button on the other side of the shutter sets the light leak and the film frame; tap the chosen frame again to turn it off."),
             tr("Hold the eye button to see the picture without the film."),
         ]),
         HelpTopic(tr("Video"), tr("Record with a film look"), [

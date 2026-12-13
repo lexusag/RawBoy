@@ -1222,4 +1222,30 @@ let ukrainian: [String: String] = [
         "На екрані",
     "Controls":
         "Керування",
+    "FX":
+        "FX",
+    "Film effects":
+        "Ефекти плівки",
+    "Light leak":
+        "Засвічення плівки",
+    "How often":
+        "Як часто",
+    "%s of %s":
+        "%s з %s",
+    "Sprockets on short sides too":
+        "Перфорація і на коротких краях",
+    "tap the selected frame to turn it off":
+        "торкніться вибраної рамки, щоб вимкнути",
+    "Light leak: off":
+        "Засвічення плівки: вимкнено",
+    "Light leak: every shot":
+        "Засвічення плівки: кожен знімок",
+    "Light leak: %s of %s shots":
+        "Засвічення плівки: %s з %s знімків",
+    "Effects button on main screen":
+        "Кнопка ефектів на головному екрані",
+    "Light leak and frame switch next to the shutter":
+        "Засвічення плівки й рамка поруч із затвором",
+    "The FX button on the other side of the shutter sets the light leak and the film frame; tap the chosen frame again to turn it off.":
+        "Кнопка FX з іншого боку від затвора задає засвічення плівки й плівкову рамку; торкніться вибраної рамки ще раз, щоб вимкнути.",
 ]
