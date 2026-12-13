@@ -138,6 +138,17 @@ struct EffectsPanel: View {
     let onFrame: (PhotoFrame) -> Void
     let onClose: () -> Void
 
+    /** Every shot first, then fewer: 5, 4 … 1 of 5. */
+    private var rateChips: some View {
+        HStack(spacing: 8) {
+            ForEach(CameraSettings.lightLeakRates.reversed(), id: \.self) { value in
+                FxChip(title: FxText.rate(value), selected: value == rate) { onRate(value) }
+                    .accessibilityIdentifier("fx.rate.\(value)")
+            }
+        }
+        .fixedSize()
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 10) {
@@ -145,6 +156,7 @@ struct EffectsPanel: View {
                 Toggle(tr("Light leak"), isOn: Binding(get: { leak }, set: onLeak))
                     .labelsHidden()
                     .tint(Color.cameraAccent)
+                    .accessibilityIdentifier("fx.leak")
                 Spacer(minLength: 0)
                 Button(action: onClose) {
                     Text(tr("Done"))
@@ -155,19 +167,20 @@ struct EffectsPanel: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityIdentifier("fx.done")
             }
             .frame(minHeight: fxHitSize)
 
             Group {
-                HStack(spacing: 10) {
-                    Text(tr("How often")).font(.caption).foregroundStyle(Color.white.opacity(0.6))
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            // Every shot first, then fewer: 5, 4 … 1 of 5.
-                            ForEach(CameraSettings.lightLeakRates.reversed(), id: \.self) { value in
-                                FxChip(title: FxText.rate(value), selected: value == rate) { onRate(value) }
-                            }
-                        }
+                // The label beside the chips where they fit (no scrolling: the last one was cut off), else above them.
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 10) {
+                        Text(tr("How often")).font(.caption).foregroundStyle(Color.white.opacity(0.6)).fixedSize()
+                        rateChips
+                    }
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(tr("How often")).font(.caption).foregroundStyle(Color.white.opacity(0.6))
+                        rateChips
                     }
                 }
                 Toggle(isOn: Binding(get: { shortSides }, set: onShortSides)) {
@@ -175,6 +188,7 @@ struct EffectsPanel: View {
                 }
                 .tint(Color.cameraAccent)
                 .frame(minHeight: fxHitSize)
+                .accessibilityIdentifier("fx.sprockets")
             }
             // Without a leak these have nothing to say: they stay, dimmed, so the panel keeps its height.
             .disabled(!leak)
@@ -192,6 +206,7 @@ struct EffectsPanel: View {
                 HStack(spacing: 8) {
                     ForEach(PhotoFrame.allCases.filter { $0 != .none }, id: \.self) { f in
                         FxChip(title: tr(f.label), selected: f == frame) { onFrame(f) }
+                            .accessibilityIdentifier("fx.frame.\(f.rawValue)")
                     }
                 }
             }
@@ -223,33 +238,5 @@ struct LeakHintPill: View {
             .allowsHitTesting(false)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(text)
-    }
-}
-
-/**
- * A thin white outline inside the picture while a frame is on, where the frame will cover the photo's edges: the rebate's
- * real pads (`Pentax645Frame.layout`, in fractions of the photo's short side), the line on their inner edge, drawn on the picture's own proportions. The
- * date stamp has no rebate: it gets the Pentax's thin border, a hint that something is imprinted rather than a measure.
- */
-struct FrameHint: View {
-    let frame: PhotoFrame
-
-    var body: some View {
-        Canvas { context, size in
-            guard frame != .none, size.width > 0, size.height > 0 else { return }
-            // `layout` works in photo pixels (its borders have pixel minimums): a 4000 px short side stands for the photo.
-            let scale = 4000 / min(size.width, size.height)
-            let layout = Pentax645Frame.layout(photoWidth: Int(size.width * scale), photoHeight: Int(size.height * scale),
-                                               style: frame == .contax645 ? .contax645 : .pentax645)
-            let line: CGFloat = 2
-            let left = CGFloat(layout.leftPad) / scale + line / 2
-            let right = CGFloat(layout.rightPad) / scale + line / 2
-            let top = CGFloat(layout.topPad) / scale + line / 2
-            let bottom = CGFloat(layout.bottomPad) / scale + line / 2
-            let rect = CGRect(x: left, y: top, width: size.width - left - right, height: size.height - top - bottom)
-            context.stroke(Path(rect), with: .color(.white.opacity(0.7)), lineWidth: line)
-        }
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
     }
 }

@@ -608,6 +608,7 @@ struct CameraScreen: View {
         Button { showSettings = true } label: { Image(systemName: "gearshape").barHitArea() }
             .buttonStyle(.plain)
             .accessibilityLabel(tr("Settings"))
+            .accessibilityIdentifier("cam.settings")
     }
 
     /**
@@ -862,6 +863,7 @@ struct CameraScreen: View {
             ScreenChip(title: vm.settings.look.name, systemImage: "film", selected: stockTrayOpen, action: toggleStockTray)
                 .accessibilityLabel(tr("Look"))
                 .accessibilityValue(vm.settings.look.name)
+                .accessibilityIdentifier("cam.film")
                 // No stock name button sideways: VoiceOver steps the stocks here.
                 .accessibilityAdjustableAction { direction in
                     switch direction {
@@ -1021,8 +1023,6 @@ struct CameraScreen: View {
                     }
                 }
                 if vm.settings.showGrid { GridOverlay() }
-                // Where a frame will cover the photo's edges. Video has no frame.
-                if vm.settings.photoFrame != .none && !vm.videoMode { FrameHint(frame: vm.settings.photoFrame) }
             }
             // The buttons over a tall picture's foot stay readable.
             .overlay(alignment: .bottom) {
@@ -1452,6 +1452,7 @@ struct CameraScreen: View {
         .buttonStyle(.plain)
         .accessibilityLabel(tr(title.capitalized))
         .accessibilityAddTraits(active ? .isSelected : [])
+        .accessibilityIdentifier("cam.mode.\(video ? "video" : "photo")")
     }
 
     private var switchButton: some View {
@@ -1480,7 +1481,9 @@ struct CameraScreen: View {
                 rawButton
             }
             Spacer(minLength: 0)
-            settingsButton
+            // In a stack of its own: alone beside the spacer it took the whole column as its accessibility frame (VoiceOver
+            // would activate it in the middle of the empty column).
+            VStack(spacing: 6) { settingsButton }
         }
         .font(.title3)
         .padding(.top, 11)
@@ -1819,6 +1822,7 @@ private struct StockTray: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityIdentifier("tray.done")
             }
 
             ScrollViewReader { proxy in

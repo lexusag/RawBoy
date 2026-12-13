@@ -426,8 +426,8 @@ let ukrainian: [String: String] = [
         "Працює на заблокованому телефоні",
     "Remember camera & settings":
         "Пам’ятати камеру й налаштування",
-    "Off: each start uses W, Yellow Portrait 400 (B&W is kept), default sliders":
-        "Вимкнено: щоразу W, Yellow Portrait 400 (Ч/Б зберігається), типові повзунки",
+    "Off: each start uses W, Yellow Portrait 400, no B&W, light leak or frame, default sliders":
+        "Вимкнено: щоразу W, Yellow Portrait 400, без Ч/Б, засвічення й рамки, типові повзунки",
     "Easy mode":
         "Простий режим",
     "COLOUR":
@@ -1200,8 +1200,8 @@ let ukrainian: [String: String] = [
         "Підтримати на Ko-fi",
     "Opens the manual controls":
         "Відкриває ручні налаштування",
-    "Look strength, grain, light leak, frames":
-        "Сила стилю, зерно, засвічення, рамки",
+    "Look strength, grain, effects":
+        "Сила стилю, зерно, ефекти",
     "Frame rate, quality, stabilization":
         "Частота кадрів, якість, стабілізація",
     "Grid, level, histogram, zoom":
@@ -1248,4 +1248,6 @@ let ukrainian: [String: String] = [
         "Засвічення плівки й рамка поруч із затвором",
     "The FX button on the other side of the shutter sets the light leak and the film frame; tap the chosen frame again to turn it off.":
         "Кнопка FX з іншого боку від затвора задає засвічення плівки й плівкову рамку; торкніться вибраної рамки ще раз, щоб вимкнути.",
+    "Effects":
+        "Ефекти",
 ]
