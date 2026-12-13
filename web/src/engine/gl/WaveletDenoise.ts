@@ -289,6 +289,10 @@ function getWaveletRunner(): WaveletRunner | null {
   const canvas = document.createElement('canvas');
   const gl = canvas.getContext('webgl2', { antialias: false, depth: false, stencil: false, preserveDrawingBuffer: false });
   if (!gl) return (runner = null);
+  // A lost context (GPU reset, too many contexts) makes the next call build a new runner.
+  canvas.addEventListener('webglcontextlost', () => {
+    runner = undefined;
+  });
   const quad = new FullscreenQuad(gl);
   const denoiser = new WaveletDenoise(gl, quad);
   if (!denoiser.supported) {
@@ -303,7 +307,7 @@ function getWaveletRunner(): WaveletRunner | null {
 
 /**
  * Runs RawBoy's GPU WaveletDenoise pre-pass on a half-float linear Rec.2020 RGB buffer and reads back the denoised
- * half-float RGB pixels. Used by the AI denoise prototype to stack AI on top of RawBoy's Auto/Wavelet denoise.
+ * half-float RGB pixels. Runs before AI denoise (on export tiles and the 100% view's tile), as the develop's own pre-pass would.
  * Returns [pixels] unchanged if both strengths are 0 or float render targets are unavailable.
  */
 export function waveletDenoiseHalfRgb(

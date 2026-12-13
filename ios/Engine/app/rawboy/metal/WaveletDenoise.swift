@@ -216,6 +216,10 @@ final class WaveletDenoise {
      * half-float RGB pixels. Used before AI denoise so coarse colour blotches are removed first.
      * [denoise]/[colorDenoise]: 0..1 sliders. Returns [pixels] unchanged when both are 0.
      */
+    nonisolated(unsafe) private static let shared = WaveletDenoise()
+    private static let sharedLock = NSLock()
+    nonisolated(unsafe) private static var sharedCalls = 0
+
     public static func denoiseHalfRgb(_ pixels: [UInt16], width: Int, height: Int, pixelScale: Float,
                                       denoise: Float, colorDenoise: Float) -> [UInt16] {
         guard active(denoise, colorDenoise), width > 0, height > 0 else { return pixels }
@@ -224,9 +228,13 @@ final class WaveletDenoise {
         let srcTex: MTLTexture = pixels.withUnsafeBufferPointer {
             DevelopTextures.halfRgbTexture(width, height, $0.baseAddress!)
         }
-        let denoiser = WaveletDenoise()
-        let outTex = denoiser.encode(commands, src: srcTex, srcKey: 1, pixelScale: pixelScale,
-                                     denoise: denoise, colorDenoise: colorDenoise)
+        // One shared denoiser (pipelines and work textures made once), used by one caller at a time; a fresh source key
+        // per call, since its cache is keyed by the source.
+        sharedLock.lock()
+        defer { sharedLock.unlock() }
+        sharedCalls &+= 1
+        let outTex = shared.encode(commands, src: srcTex, srcKey: sharedCalls, pixelScale: pixelScale,
+                                   denoise: denoise, colorDenoise: colorDenoise)
         commands.commit()
         commands.waitUntilCompleted()
         var rgba = [UInt16](repeating: 0, count: width * height * 4)

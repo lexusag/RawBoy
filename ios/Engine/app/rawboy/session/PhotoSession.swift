@@ -93,6 +93,7 @@ public final class PhotoSession: ObservableObject {
     /** The tile (by its texture: a new tile, after a pan or a heal, always has a new one) and sliders the work is for. */
     private var aiRunningFor: (texture: MTLTexture, key: String)?
     private var aiResult: AiResult?
+    private var aiBlendGeneration = 0
     /** Centre of the zoomed view in full-resolution pixels; nil = fit to view. */
     @Published public private(set) var zoomCenter: (Float, Float)?
     /** View pixels per full-resolution pixel while zoomed: 1 = 100% (double tap), others from a pinch. */
@@ -365,6 +366,7 @@ public final class PhotoSession: ObservableObject {
      * Colour; a Luma/Colour change re-runs the network after [debounceMs].
      */
     private func scheduleAiDenoise(debounceMs: UInt64 = 0) {
+        aiBlendGeneration &+= 1  // a blend still running for an older Strength or tile is dropped
         guard AiDenoiser.isAvailable, params.aiDenoise > 0, let tile = detail else {
             aiDenoiseWork?.cancel()
             aiDenoiseWork = nil
@@ -377,8 +379,16 @@ public final class PhotoSession: ObservableObject {
         let color = Float(params.effectiveColorDenoise.rounded()) / 100
         let key = "\(luma)|\(color)"
         if let r = aiResult, r.texture === tile.texture, r.key == key {
-            aiDetail = Self.makeDetailTile(rect: tile.rect, pixels: AiDenoiser.blendHalfRgb(r.base, r.ai, strength: params.aiDenoise),
-                                           preDenoised: r.pre)
+            // Blend and upload off the main thread: a Strength drag at 100% sends one per step.
+            let generation = aiBlendGeneration, strength = params.aiDenoise, rect = tile.rect
+            Task.detached(priority: .userInitiated) { [weak self] in
+                let blended = Self.makeDetailTile(rect: rect, pixels: AiDenoiser.blendHalfRgb(r.base, r.ai, strength: strength),
+                                                  preDenoised: r.pre)
+                await MainActor.run {
+                    guard let self, self.aiBlendGeneration == generation else { return }
+                    self.aiDetail = blended
+                }
+            }
             return
         }
         aiDetail = nil
@@ -421,7 +431,7 @@ public final class PhotoSession: ObservableObject {
         let pre: Bool
     }
 
-    private static func makeDetailTile(rect: PixelRect, pixels: [UInt16], preDenoised: Bool) -> DetailTile {
+    nonisolated private static func makeDetailTile(rect: PixelRect, pixels: [UInt16], preDenoised: Bool) -> DetailTile {
         let tex = pixels.withUnsafeBufferPointer {
             DevelopTextures.halfRgbTexture(rect.width, rect.height, $0.baseAddress!)
         }
