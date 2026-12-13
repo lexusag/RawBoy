@@ -34,7 +34,7 @@ private var helpTopics: [HelpTopic] {
         ] + (CameraController.hasLidar ? [
             tr("In stabilized video LiDAR is off; tracking works without depth."),
         ] : []) + [
-            tr("Press and hold the picture to lock only the brightness."),
+            tr("Press and hold the picture to lock focus and brightness there."),
             tr("Swipe the picture up to make it brighter, down to make it darker."),
             tr("With ISO and shutter set by hand, that swipe changes the shutter speed."),
             tr("Tap AF LOCK ✕ or AE/AF LOCK ✕ at the top to unlock. Tap ✕ by the yellow values to go back to auto."),

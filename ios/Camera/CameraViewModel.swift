@@ -838,7 +838,7 @@ final class CameraViewModel: ObservableObject {
         if active, hasOpenedCamera, status == .opening {
             status = .ready
             // A slider moved during the interruption (not ready then) locks once AE has settled, as after a start.
-            aeLock.cameraStarted(settings.exposureEv, now: ProcessInfo.processInfo.systemUptime)
+            aeLock.cameraStarted(now: ProcessInfo.processInfo.systemUptime)
             // The interruption may have left the device on auto exposure.
             if let manualExposure { controller.setManualExposure(manualExposure) }
             syncLocks()
@@ -880,7 +880,7 @@ final class CameraViewModel: ObservableObject {
             aeLock.release()
             setWhiteBalanceLock(false)
             releaseFocus()
-            aeLock.cameraStarted(settings.exposureEv, now: ProcessInfo.processInfo.systemUptime)
+            aeLock.cameraStarted(now: ProcessInfo.processInfo.systemUptime)
             message = tr("The camera restarted")
             return
         }
@@ -995,7 +995,6 @@ final class CameraViewModel: ObservableObject {
                 flashAvailable = lens.hasFlash
                 if !hasOpenedCamera { prewarmLook() }
                 controller.setJpegExposure(settings.exposureEv)
-                controller.setVideoExposure(settings.exposureEv)
                 recording = try await controller.start(lens, format: settings.rawFormat, video: videoMode,
                                                        videoFps: settings.videoFrameRate.rawValue,
                                                        videoTier: settings.effectiveVideoTier,
@@ -1077,7 +1076,7 @@ final class CameraViewModel: ObservableObject {
                 if settings.trackFocus || UserDefaults.standard.bool(forKey: Self.hasTrackedKey) { ObjectFinder.warmUp() }
                 clearNotice(.camera)
                 carryManualValues()
-                aeLock.cameraStarted(settings.exposureEv, now: ProcessInfo.processInfo.systemUptime)
+                aeLock.cameraStarted(now: ProcessInfo.processInfo.systemUptime)
                 if lens.label != settings.lens { change { $0.lens = lens.label } }
                 if videoMode { publish() }
                 scheduleNeighborPreload()
@@ -1132,11 +1131,30 @@ final class CameraViewModel: ObservableObject {
         0.5 + (v - 0.5) * Double(max(1.0, digitalZoom))
     }
 
-    /** Focus lock at a point of the viewfinder (upright normalised, as shown). */
-    func focusAt(_ x: Double, _ y: Double, track: Bool = false) {
+    /**
+     * A press and hold on the picture, as Apple Camera's AE/AF LOCK: focus and meter at the point, then lock the
+     * exposure once it has settled there. With ISO and shutter set by hand only the focus moves.
+     */
+    func lockFocusAndExposure(_ x: Double, _ y: Double) {
         guard status == .ready, !switchingLens else { return }
+        // The old lock must be off the camera before the new point reaches it.
+        if manualExposure == nil { releaseExposure() }
+        // Never tracks, whatever Track subject after tap says: the press locks where the finger is.
+        focusAt(x, y, autoTrack: false)
+        if manualExposure == nil { aeLock.meterThenLock(now: ProcessInfo.processInfo.systemUptime) }
+    }
+
+    /**
+     * Focus lock at a point of the viewfinder (upright normalised, as shown). [track]: follow the subject there whatever
+     * the setting says (a double-tap, a drag of a followed subject); [autoTrack] false: not even with Track subject
+     * after tap on (a press and hold).
+     */
+    func focusAt(_ x: Double, _ y: Double, track: Bool = false, autoTrack: Bool = true) {
+        guard status == .ready, !switchingLens else { return }
+        // As Apple Camera: a new point ends the lock a press and hold made (the lock button's stays).
+        if aeLock.fromPress { releaseExposure() }
         focusPoint = CGPoint(x: x, y: y)
-        let willTrack = settings.trackFocus || track
+        let willTrack = track || (autoTrack && settings.trackFocus)
         // A re-tap that tracks again keeps the detectors running: turned off and on they start cold.
         stopTracking(keepDetectors: willTrack)
         let ux = unzoom(x), uy = unzoom(y)
@@ -3104,18 +3122,9 @@ final class CameraViewModel: ObservableObject {
     private func change(_ edit: (inout CameraSettings) -> Void) {
         var s = settings
         edit(&s)
-        // A lens without RAW and video mode both take Exposure as hardware AE target bias.
-        let exposureChanged = s.exposureEv != settings.exposureEv
-        if exposureChanged {
-            aeLock.sliderChanged(s.exposureEv, buttonLocked: false, ready: status == .ready && !switchingLens,
-                                 now: ProcessInfo.processInfo.systemUptime)
-            // Lock before the new bias reaches the camera (video then takes the whole Exposure in the develop),
-            // release after it.
-            if aeLock.isOn { syncLocks() }
-            controller.setJpegExposure(s.exposureEv)
-            controller.setVideoExposure(s.exposureEv)
-            if !aeLock.isOn { syncLocks() }
-        }
+        // A lens without RAW takes Exposure as hardware AE target bias; video takes it in the develop, which also works
+        // where AE is at its limit (a dark scene). It never locks AE: only a press and hold or the lock button does.
+        if s.exposureEv != settings.exposureEv { controller.setJpegExposure(s.exposureEv) }
         let flashChanged = s.flash != settings.flash
         // The motion queue reads the level's switch off its own copy (MotionFeed).
         if s.showLevel != settings.showLevel { motionFeed.setShowLevel(s.showLevel) }

@@ -97,7 +97,7 @@ struct ManualPanel: View {
     /** Held by hand or locked, against automatic. */
     private func isManual(_ control: ManualControl) -> Bool {
         switch control {
-        case .iso, .shutter: return vm.manualExposure != nil || vm.aeLock.isOn || vm.settings.exposureEv != 0
+        case .iso, .shutter: return vm.manualExposure != nil || vm.aeLock.isOn
         case .wb: return vm.whiteBalanceShownLocked
         case .ev: return vm.settings.exposureEv != 0 || vm.aeLock.isOn
         }
@@ -338,7 +338,7 @@ struct ManualPanel: View {
         }
         // AE LOCK at the exposure as it is, as a press and hold does; off with ISO and shutter by hand, as EV is.
         if current == .ev {
-            LockToggleButton(locked: vm.aeLock.isOn, lockLabel: tr("Lock exposure"), unlockLabel: tr("Unlock exposure"),
+            LockToggleButton(locked: vm.aeLock.isShown, lockLabel: tr("Lock exposure"), unlockLabel: tr("Unlock exposure"),
                              onToggle: { on in if on { vm.lockExposure() } else { vm.releaseExposure() } })
                 .disabled(isOff(.ev))
                 .opacity(isOff(.ev) ? 0.35 : 1)
