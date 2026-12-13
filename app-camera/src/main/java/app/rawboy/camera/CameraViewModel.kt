@@ -826,8 +826,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     UnsavedShots.adoptLeftovers(app) { ShotSaver.latestId == 0L && ShotSaver.pending.value == 0 }
                 }.onFailure { Log.w(TAG, "unsaved leftovers", it) }.getOrDefault(0)
                 if (recovered > 0) {
-                    UnsavedShots.saveAll(app)
-                    _message.value = tr("Recovered %s unsaved shots from last time", recovered)
+                    val saved = UnsavedShots.saveAll(app)
+                    if (saved > 0) _message.value = tr("Recovered %s unsaved shots from last time", saved)
                 }
             }
         }
