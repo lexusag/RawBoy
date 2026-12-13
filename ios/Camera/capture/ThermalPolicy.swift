@@ -30,8 +30,8 @@ struct ThermalActions: Equatable {
     /** The camera reports serious pressure or more, whatever the cause (it may be peak power, which isn't heat). */
     var cameraStrain = false
     /**
-     * Apple's advice for serious and critical: a lower frame rate. The screen draws the viewfinder at 24 fps and the
-     * photo camera delivers no more than that; video keeps its chosen rate.
+     * Apple's advice for serious and critical: a lower frame rate. The video viewfinder is drawn at 24 fps (the photo
+     * viewfinder and camera always are); the recording keeps its chosen rate.
      */
     var throttleFps24: Bool { level >= .serious || cameraStrain }
     /** The photo viewfinder leaves out grain, halation and bloom (the video's develop is what the file records: it stays). */
