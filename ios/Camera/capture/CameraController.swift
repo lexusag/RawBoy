@@ -405,7 +405,6 @@ final class CameraController: NSObject, @unchecked Sendable {
     }
 
     private static let log = Logger(subsystem: "app.rawboy", category: "RawBoyCamera")
-    private static let trackLog = Logger(subsystem: "app.rawboy.camera", category: "Track")
 
     let session = AVCaptureSession()
 
@@ -553,8 +552,6 @@ final class CameraController: NSObject, @unchecked Sendable {
     /** A double-tap's tracking runs (queue), and what the outputs were last set with. */
     private var trackManual = false
     private var manualApplied = false
-    /** Whether the metadata output asks for the system's tracked object (on the queue). */
-    private var trackedObjectApplied = false
     /** Between pause and resume (queue): the lens smudge timer waits. */
     private var asleep = false
     private var held: Held?
@@ -573,7 +570,6 @@ final class CameraController: NSObject, @unchecked Sendable {
     private var audioCallback: ((CMSampleBuffer) -> Void)?
     private var qrCallback: ((String) -> Void)?
     private var detectionCallback: (([SubjectPick.Detection]) -> Void)?
-    private var focusTrackedCallback: ((CGRect) -> Void)?
     /** Under stateLock: the detected faces don't steer exposure now. */
     private var facesOff = false
     /** When a callback last had a face (under stateLock). */
@@ -614,12 +610,6 @@ final class CameraController: NSObject, @unchecked Sendable {
         set { callbackLock.withLock { detectionCallback = newValue } }
     }
 
-    /** Where the system's focus tracking (iOS 27) has its subject, upright as shown (frame queue). */
-    var onFocusTracked: ((CGRect) -> Void)? {
-        get { callbackLock.withLock { focusTrackedCallback } }
-        set { callbackLock.withLock { focusTrackedCallback = newValue } }
-    }
-
     /** The lens smudge detection's latest result for the device with this unique ID (camera queue), every `smudgePollSeconds`. */
     var onLensSmudge: ((String, LensSmudgeReading) -> Void)? {
         get { callbackLock.withLock { lensSmudgeCallback } }
@@ -640,13 +630,6 @@ final class CameraController: NSObject, @unchecked Sendable {
         get { callbackLock.withLock { runtimeErrorCallback } }
         set { callbackLock.withLock { runtimeErrorCallback = newValue } }
     }
-    /** The system's focus tracking is on; guarded by queue. */
-    private var systemTracking = false
-    /** Formats and cameras whose system focus tracking support is in the log already; guarded by queue. */
-    private var loggedTracking: Set<String> = []
-    /** Under stateLock: the active format offers the system's focus tracking. */
-    private var systemTrackingOffered = false
-    var systemTrackingSupported: Bool { stateLock.withLock { systemTrackingOffered } }
     /** Guarded by queue. */
     private var scanQr = false
     /** The model wants lens smudge detection (setting on, not hot, photo mode); guarded by queue. */
@@ -845,7 +828,6 @@ final class CameraController: NSObject, @unchecked Sendable {
                     self.applyFrameRate()
                     // Again, now that the format is the session's: the detectors it offers depend on it.
                     self.updateMetadataTypes()
-                    self.noteSystemTracking(used)
                     // Only once the configuration is committed: startRunning inside it throws.
                     self.wantRunning = true
                     if !self.session.isRunning { self.session.startRunning() }
@@ -1036,7 +1018,6 @@ final class CameraController: NSObject, @unchecked Sendable {
         orientDepth()
         applyFrameRate()
         updateMetadataTypes()
-        noteSystemTracking(used ?? askedFormat)
         if let device = input?.device, device !== old { seedExposure(device, seed) }
         if hand != nil { applyManualExposure() }
         if !session.isRunning { session.startRunning() }
@@ -1131,7 +1112,6 @@ final class CameraController: NSObject, @unchecked Sendable {
         a.autoFocus = device.isFocusModeSupported(.autoFocus)
         a.continuousFocus = device.isFocusModeSupported(.continuousAutoFocus)
         a.flash = device.hasFlash
-        if #available(iOS 27.0, *) { a.systemTracking = format.isContinuousAutoFocusTrackingSupported }
         if #available(iOS 26.0, *) { a.smudgeDetection = format.isCameraLensSmudgeDetectionSupported }
         a.stabilization = format.isVideoStabilizationModeSupported(.standard)
         a.aperture = device.lensAperture
@@ -1295,20 +1275,12 @@ final class CameraController: NSObject, @unchecked Sendable {
         // (TestFlight 1.26.2 (24), iPhone 17 Pro Max, switching between video and photo).
         let oldInput = input
         if let input {
-            // Before anything changes its format: the flag must not stay on a format without support.
-            if systemTracking, (try? input.device.lockForConfiguration()) != nil {
-                endSystemTracking(input.device)
-                input.device.unlockForConfiguration()
-            }
             // With the LiDAR camera's depth output (the next camera may have none).
             detachDepth()
             session.removeInput(input)
             resetToPhotoState(of: input.device)
             // A tapped focus point stays on the device otherwise, and is there again when the lens returns.
             releaseFocusArea(of: input.device)
-            // The lock is gone with it: the next metadata update leaves the tracked object out (photo). A swap keeps
-            // the lock.
-            if !keep { trackedObjectApplied = false }
             self.input = nil
         }
         // The old input goes first (above), so a new one that can't be made or added would leave the session without any:
@@ -1651,10 +1623,9 @@ final class CameraController: NSObject, @unchecked Sendable {
      * video faces) only while something is tracked, and in video also while tracking after a tap is on: each detector
      * costs battery and heat. A tap while recording leaves the outputs alone.
      */
-    private func updateMetadataTypes(systemTracked: Bool? = nil) {
+    private func updateMetadataTypes() {
         let available = metadataOutput.availableMetadataObjectTypes
         var wanted: [AVMetadataObject.ObjectType] = []
-        var trackedObject = false
         if !idleQuiet {
             manualApplied = trackManual
             // Photo: only while something is tracked (a tap's tracking turns them on). Video: also while tracking after
@@ -1669,13 +1640,7 @@ final class CameraController: NSObject, @unchecked Sendable {
                 wanted = [.face]
             }
             if scanQr { wanted.append(.qr) }
-            // Without it the system's focus tracking never takes a subject; offered only by formats that have it.
-            // Photo: from the lock's first system tracking to the lock's end (syncTrackedObject; other updates keep
-            // what is set). Video: with the detectors, since the outputs are left alone while recording.
-            trackedObject = videoFormat ? tracks : systemTracked ?? trackedObjectApplied
-            if #available(iOS 27.0, *), trackedObject { wanted.append(.focusTrackedObject) }
         }
-        trackedObjectApplied = trackedObject
         metadataOutput.metadataObjectTypes = wanted.filter { available.contains($0) }
         let missing = wanted.filter { !available.contains($0) }.map(\.rawValue)
         Self.log.notice("metadata types (\(self.videoFormat ? "video" : "photo", privacy: .public)): missing \(missing, privacy: .public), on \(self.metadataOutput.metadataObjectTypes.map(\.rawValue), privacy: .public)")
@@ -2129,33 +2094,29 @@ final class CameraController: NSObject, @unchecked Sendable {
     func focusAt(_ x: Double, _ y: Double, follow: Bool = false, meter: Bool = true) {
         queue.async {
             guard let device = self.input?.device, let lens = self.current else { return }
-            let point = Self.devicePoint(x, y, front: lens.isFront)
+            // Device coordinates are the sensor's landscape frame; the viewfinder shows it turned 90° (mirrored
+            // for the selfie camera).
+            let point = lens.isFront ? CGPoint(x: y, y: x) : CGPoint(x: y, y: 1 - x)
             do {
                 try device.lockForConfiguration()
-                // A new tap ends the system's tracking; while it follows a subject only exposure is set here (a focus
-                // mode or point set now would end it).
-                if !follow { self.endSystemTracking(device) }
-                let system = self.systemTracking
                 var box = Self.spotSize
                 let mode: AVCaptureDevice.FocusMode = !follow ? .autoFocus : meter ? .continuousAutoFocus : .locked
                 // A followed subject that barely moved, in the same mode: setting the box and mode again would only
                 // restart the focus search (tracking calls this several times a second).
                 var unchanged = false
-                if !system {
-                    if #available(iOS 26.0, *), device.isFocusRectOfInterestSupported {
-                        // A small box, so a thin subject isn't outvoted by the background around it; exposure keeps its
-                        // own (larger) area around the point.
-                        let rect = Self.focusRect(around: point, device: device)
-                        let old = device.focusRectOfInterest
-                        unchanged = follow && device.focusMode == mode && !SubjectPick.refocuses(
-                            from: CGPoint(x: old.midX, y: old.midY), to: CGPoint(x: rect.midX, y: rect.midY))
-                        if !unchanged { device.focusRectOfInterest = rect }
-                        box = Self.shortSideShare(rect, device: device)
-                    } else if device.isFocusPointOfInterestSupported {
-                        unchanged = follow && device.focusMode == mode
-                            && !SubjectPick.refocuses(from: device.focusPointOfInterest, to: point)
-                        if !unchanged { device.focusPointOfInterest = point }
-                    }
+                if #available(iOS 26.0, *), device.isFocusRectOfInterestSupported {
+                    // A small box, so a thin subject isn't outvoted by the background around it; exposure keeps its
+                    // own (larger) area around the point.
+                    let rect = Self.focusRect(around: point, device: device)
+                    let old = device.focusRectOfInterest
+                    unchanged = follow && device.focusMode == mode && !SubjectPick.refocuses(
+                        from: CGPoint(x: old.midX, y: old.midY), to: CGPoint(x: rect.midX, y: rect.midY))
+                    if !unchanged { device.focusRectOfInterest = rect }
+                    box = Self.shortSideShare(rect, device: device)
+                } else if device.isFocusPointOfInterestSupported {
+                    unchanged = follow && device.focusMode == mode
+                        && !SubjectPick.refocuses(from: device.focusPointOfInterest, to: point)
+                    if !unchanged { device.focusPointOfInterest = point }
                 }
                 // Faces would pull focus away from the tapped point (iOS 15.4+); back to automatic on release.
                 // Only on a lens that focuses: fixed-focus ones (iPhone 12 Pro's ultra-wide and selfie, listed under
@@ -2171,7 +2132,7 @@ final class CameraController: NSObject, @unchecked Sendable {
                     device.automaticallyAdjustsFaceDrivenAutoExposureEnabled = false
                     device.isFaceDrivenAutoExposureEnabled = false
                 }
-                if !system && !unchanged {
+                if !unchanged {
                     // Setting the mode is also what applies a new point or rectangle of interest.
                     // The tap's one-shot scan still running (a subject lost right after it): left to finish, it holds by itself.
                     let scanning = mode == .locked && device.focusMode == .autoFocus
@@ -2193,118 +2154,11 @@ final class CameraController: NSObject, @unchecked Sendable {
                     }
                 }
                 device.unlockForConfiguration()
-                if !system { self.stateLock.withLock { self.state.focusBox = box } }
-                if !follow { self.syncTrackedObject(on: false) }
+                self.stateLock.withLock { self.state.focusBox = box }
             } catch {
                 Self.log.error("focus: \(error.localizedDescription)")
             }
         }
-    }
-
-    /**
-     * A viewfinder point (upright normalised, as shown) in device coordinates: the sensor's landscape frame, which the
-     * viewfinder shows turned 90° (mirrored for the selfie camera).
-     */
-    private static func devicePoint(_ x: Double, _ y: Double, front: Bool) -> CGPoint {
-        front ? CGPoint(x: y, y: x) : CGPoint(x: y, y: 1 - x)
-    }
-
-    /**
-     * Hands focus on the subject at (x, y) to the system's tracking (iOS 27), where the active format has it: it follows
-     * the subject by itself, so focusAt(follow:) only meters from here on. Nothing happens elsewhere.
-     */
-    func startSystemTracking(_ x: Double, _ y: Double) {
-        queue.async {
-            // The setter raises for a format without support.
-            guard #available(iOS 27.0, *), let device = self.input?.device, let lens = self.current,
-                  device.activeFormat.isContinuousAutoFocusTrackingSupported, device.isFocusPointOfInterestSupported,
-                  device.isFocusModeSupported(.continuousAutoFocus) else { return }
-            // Asked for before the tracking starts: without it the tracking never takes a subject.
-            self.syncTrackedObject(on: true)
-            do {
-                try device.lockForConfiguration()
-                if Self.canFocus(device) { device.automaticallyAdjustsFaceDrivenAutoFocusEnabled = false }
-                // Off first: the point isn't taken up while tracking is engaged, so a new subject needs a fresh start.
-                if device.isContinuousAutoFocusTrackingEnabled { device.isContinuousAutoFocusTrackingEnabled = false }
-                // The subject is the one at this point when the mode is set.
-                device.focusPointOfInterest = Self.devicePoint(x, y, front: lens.isFront)
-                device.isContinuousAutoFocusTrackingEnabled = true
-                device.focusMode = .continuousAutoFocus
-                device.unlockForConfiguration()
-                self.systemTracking = true
-                Self.trackLog.notice("system focus tracking on")
-            } catch {
-                Self.trackLog.error("system focus tracking: \(error.localizedDescription, privacy: .public)")
-            }
-        }
-    }
-
-    /** The system's tracking off; the next focusAt sets focus again. */
-    func stopSystemTracking() {
-        queue.async {
-            guard self.systemTracking, let device = self.input?.device else { return }
-            do {
-                try device.lockForConfiguration()
-                self.endSystemTracking(device)
-                device.unlockForConfiguration()
-            } catch {
-                Self.trackLog.error("system focus tracking: \(error.localizedDescription, privacy: .public)")
-            }
-            // The tracked object stays asked for until the lock ends (focusAt without follow, releaseFocus): the
-            // tracking stops and starts again while the subject hides, and changing the output each time could drop
-            // the detectors' sightings for a moment.
-        }
-    }
-
-    /**
-     * Photo mode asks for the system's tracked object (`on`) from the lock's first system tracking to the lock's end:
-     * the detector costs power otherwise. Video keeps it with the other detectors (updateMetadataTypes). On the queue.
-     */
-    private func syncTrackedObject(on: Bool) {
-        guard configured, !videoFormat, trackedObjectApplied != on else { return }
-        updateMetadataTypes(systemTracked: on)
-    }
-
-    /** On the queue, [device] locked for configuration. */
-    private func endSystemTracking(_ device: AVCaptureDevice) {
-        systemTracking = false
-        if #available(iOS 27.0, *), device.isContinuousAutoFocusTrackingEnabled {
-            device.isContinuousAutoFocusTrackingEnabled = false
-            Self.trackLog.notice("system focus tracking off")
-        }
-    }
-
-    /**
-     * Notes whether the active format offers the system's focus tracking, and logs it once per format; once per camera
-     * also how many of its formats do (photo, which raw and ProRAW use too, and 10-bit video).
-     */
-    private func noteSystemTracking(_ raw: RawFormat) {
-        guard let device = input?.device else { return }
-        var offered = false
-        if #available(iOS 27.0, *) {
-            let format = device.activeFormat
-            offered = format.isContinuousAutoFocusTrackingSupported
-            let dims = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
-            let fourcc = DeviceReport.fourcc(CMFormatDescriptionGetMediaSubType(format.formatDescription))
-            let kind = videoFormat ? "video" : shootsJpeg ? "photo, JPEG" : "photo, \(raw.rawValue)"
-            let name = device.localizedName
-            if loggedTracking.insert("\(device.uniqueID) \(kind) \(dims.width)x\(dims.height) \(fourcc)").inserted {
-                Self.trackLog.notice("system focus tracking supported=\(offered) for \(kind, privacy: .public) \(dims.width)x\(dims.height) \(fourcc, privacy: .public), \(name, privacy: .public)")
-            }
-            if loggedTracking.insert(device.uniqueID).inserted {
-                let all = device.formats
-                let tenBit = all.filter {
-                    CMFormatDescriptionGetMediaSubType($0.formatDescription)
-                        == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
-                }
-                let photo = all.filter(\.isHighestPhotoQualitySupported)
-                func count(_ list: [AVCaptureDevice.Format]) -> String {
-                    "\(list.filter(\.isContinuousAutoFocusTrackingSupported).count) of \(list.count)"
-                }
-                Self.trackLog.notice("system focus tracking, \(name, privacy: .public): photo formats \(count(photo), privacy: .public), 10-bit video \(count(tenBit), privacy: .public), all \(count(all), privacy: .public)")
-            }
-        }
-        stateLock.withLock { systemTrackingOffered = offered }
     }
 
     /**
@@ -2340,7 +2194,6 @@ final class CameraController: NSObject, @unchecked Sendable {
         queue.async {
             guard let device = self.input?.device else { return }
             self.releaseFocusArea(of: device)
-            self.syncTrackedObject(on: false)
         }
     }
 
@@ -2351,7 +2204,6 @@ final class CameraController: NSObject, @unchecked Sendable {
     private func releaseFocusArea(of device: AVCaptureDevice) {
         do {
             try device.lockForConfiguration()
-            endSystemTracking(device)
             let centre = CGPoint(x: 0.5, y: 0.5)
             // Also resets a focus rectangle to the default one around the centre.
             if device.isFocusPointOfInterestSupported { device.focusPointOfInterest = centre }
@@ -2676,9 +2528,6 @@ extension CameraController: AVCaptureVideoDataOutputSampleBufferDelegate, AVCapt
         let stabilized = videoOutput.connection(with: .video).flatMap { $0.activeVideoStabilizationMode != .off ? $0 : nil }
         let shown = stabilized.map { c in objects.map { videoOutput.transformedMetadataObject(for: $0, connection: c) ?? $0 } }
             ?? objects
-        if #available(iOS 27.0, *), let tracked = shown.first(where: { $0.type == .focusTrackedObject }) {
-            onFocusTracked?(SubjectPick.upright(tracked.bounds, front: front))
-        }
         let detections = shown.compactMap { Self.detection($0, front: front) }
         onDetections?(detections)
         let faces = detections.filter { $0.kind == .face }.map(\.rect)

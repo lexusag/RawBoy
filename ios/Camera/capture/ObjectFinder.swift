@@ -38,7 +38,9 @@ enum ObjectFinder {
             guard let blank = blankImage() else { return }
             let started = ProcessInfo.processInfo.systemUptime
             let middle = CGPoint(x: 0.5, y: 0.5)
+            #if compiler(>=6.4) // Xcode 27
             if #available(iOS 27.0, *) { _ = await segmented(blank, at: middle) }
+            #endif
             _ = foreground(blank, at: middle)
             _ = objectness(blank, at: middle, crop: CGRect(x: 0, y: 0, width: 256, height: 256),
                            of: CGSize(width: 256, height: 256))
@@ -125,16 +127,21 @@ enum ObjectFinder {
                    height: square.height / size.height)
         }
         let whole = CGRect(x: 0, y: 0, width: 1, height: 1)
+        // The tap-seeded segmentation is in the iOS 27 SDK only; an older Xcode builds without it.
+        #if compiler(>=6.4) // Xcode 27
         var segReady = false
         if #available(iOS 27.0, *) { segReady = true }
+        #endif
         /** The segmentation (when its model is there) then the foreground mask of `square`, seeded at the tap. */
         func search(_ picture: CGImage, _ square: CGRect, _ name: String) async -> ObjectShape? {
             let at = inSquare(square)
+            #if compiler(>=6.4) // Xcode 27
             if segReady, #available(iOS 27.0, *) {
                 let found = await segmented(picture, at: at, depth: depth, over: place(square))
                 if found.note == "model not ready" || found.note == "model unavailable" { segReady = false }
                 if let shape = uncut(found, square: square, step: "seg \(name)") { return shape }
             }
+            #endif
             guard current() else { return nil }
             return uncut(foreground(picture, at: at, depth: depth, over: place(square)), square: square,
                          step: "fg \(name)")
@@ -149,9 +156,11 @@ enum ObjectFinder {
             square = grown
             shape = await search(picture, grown, "regrown\(round)")
         }
+        #if compiler(>=6.4) // Xcode 27
         if shape == nil, segReady, current(), #available(iOS 27.0, *) {
             shape = object(await segmented(image, at: point, depth: depth, over: whole), step: "seg picture")
         }
+        #endif
         if shape == nil, current() {
             shape = object(foreground(image, at: point, depth: depth, over: whole), step: "fg picture")
         }
@@ -208,6 +217,7 @@ enum ObjectFinder {
                      note: "\(boxes.count) boxes")
     }
 
+    #if compiler(>=6.4) // Xcode 27
     /**
      * iOS 27's segmentation seeded at the tap; nil when its model isn't on the phone (the download is started, the tap
      * doesn't wait for it). Vision's points have their origin at the bottom left.
@@ -244,6 +254,7 @@ enum ObjectFinder {
             return Found(note: "error")
         }
     }
+    #endif
 
     /** The mask cut by depth (SceneDepth.cut), and what that took off, for the log. */
     private static func byDepth(_ bits: [Bool], width: Int, height: Int, at point: CGPoint,
@@ -255,6 +266,7 @@ enum ObjectFinder {
         return (kept, after == before ? "" : " depth cut \(before)>\(after)")
     }
 
+    #if compiler(>=6.4) // Xcode 27
     /**
      * The mask sampled at width x height, row 0 = top. Read from its buffer in one go (tens of thousands of `pixel(at:)`
      * calls took far longer); the buffer's row order isn't documented, so a few points are checked against `pixel(at:)`,
@@ -309,6 +321,7 @@ enum ObjectFinder {
             }
         }
     }
+    #endif
 
     /** The smallest foreground instance under `point`, or nil. */
     private static func foreground(_ image: CGImage, at point: CGPoint,

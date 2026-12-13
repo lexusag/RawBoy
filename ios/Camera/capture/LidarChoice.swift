@@ -35,7 +35,6 @@ enum LidarChoice {
         var autoFocus = false
         var continuousFocus = false
         var flash = false
-        var systemTracking = false
         var smudgeDetection = false
         var stabilization = false
         var aperture: Float = 0
@@ -60,7 +59,7 @@ enum LidarChoice {
             ("lens position", \.lensPosition), ("white balance gains", \.whiteBalanceGains),
             ("focus point", \.focusPoint), ("focus rectangle", \.focusRect), ("exposure point", \.exposurePoint),
             ("autofocus", \.autoFocus), ("continuous autofocus", \.continuousFocus), ("flash", \.flash),
-            ("system focus tracking", \.systemTracking), ("smudge detection", \.smudgeDetection),
+            ("smudge detection", \.smudgeDetection),
             ("stabilization", \.stabilization),
         ]
         for (name, has) in flags where wide[keyPath: has] && !lidar[keyPath: has] { out.append(name) }
