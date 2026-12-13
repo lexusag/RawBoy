@@ -78,16 +78,43 @@ public enum SkinSegmenter {
      * they hold ~25 MB). MediaPipe tasks aren't thread-safe, so [segment] runs one call at a time.
      */
     private static let lock = NSLock()
+    /** On the CPU. */
     nonisolated(unsafe) private static var segmenter: ImageSegmenter?
+    nonisolated(unsafe) private static var gpuSegmenter: ImageSegmenter?
+    /** [Foreground.leaves] when [gpuSegmenter] was made. */
+    nonisolated(unsafe) private static var gpuLeaves = 0
     nonisolated(unsafe) private static var landmarker: FaceLandmarker?
     nonisolated(unsafe) private static var gpuFailures = 0
     private static let maxGPUFailures = 3
     nonisolated(unsafe) private static var wantsGPU = false
 
     /**
+     * Whether the app is in front, and how often it has left. iOS refuses GPU work in the background, and MediaPipe
+     * then returns a wrong mask without an error. A lock of its own: [lock] is held while a model runs.
+     */
+    private struct Foreground {
+        var active = true
+        var leaves = 0
+    }
+    private static let foreground = OSAllocatedUnfairLock(initialState: Foreground())
+    private static let watchForeground: Void = {
+        let center = NotificationCenter.default
+        _ = center.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: nil) { _ in
+            foreground.withLock {
+                $0.active = false
+                $0.leaves += 1
+            }
+        }
+        _ = center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: nil) { _ in
+            foreground.withLock { $0.active = true }
+        }
+    }()
+
+    /**
      * Runs the segmentation model on the GPU (27 vs 156 ms on an iPhone 15 Pro Max). RawBoy Camera turns it on at
      * launch. Pro and Auto stay on the CPU: GPU masks differ a little, and theirs match web and Android.
-     * The landmarker stays on the CPU (no faster on the GPU). If the GPU fails, the CPU takes over.
+     * The landmarker stays on the CPU (no faster on the GPU). The CPU takes over while the app isn't in front, and if
+     * the GPU fails.
      */
     public static var segmentOnGPU: Bool {
         get { lock.lock(); defer { lock.unlock() }; return wantsGPU }
@@ -95,7 +122,8 @@ public enum SkinSegmenter {
             lock.lock()
             defer { lock.unlock() }
             #if !targetEnvironment(simulator)
-            if newValue != wantsGPU { segmenter = nil }
+            _ = watchForeground
+            if !newValue { gpuSegmenter = nil }
             wantsGPU = newValue
             #endif
         }
@@ -118,27 +146,43 @@ public enum SkinSegmenter {
         return try ImageSegmenter(options: options)
     }
 
+    private typealias Channels = (face: [Float], body: [Float], width: Int, height: Int)
+
+    /** Copies the two skin channels out of the result (nil: the model gave none). */
+    private static func channels(_ result: ImageSegmenterResult) -> Channels? {
+        guard let masks = result.confidenceMasks, masks.count > faceSkin else { return nil }
+        func read(_ index: Int) -> [Float] {
+            let mask = masks[index]
+            return Array(UnsafeBufferPointer(start: mask.float32Data, count: mask.width * mask.height))
+        }
+        return (read(faceSkin), read(bodySkin), masks[faceSkin].width, masks[faceSkin].height)
+    }
+
     /**
-     * The segmentation masks. A GPU failure (refused in the background, say) reruns this photo on the CPU and the
-     * next one tries the GPU again; after [maxGPUFailures] it stays on the CPU.
+     * The skin channels. On the GPU only while the app stays in front for the whole call; otherwise, and after a GPU
+     * failure, on the CPU. After [maxGPUFailures] the process stays on the CPU.
      */
-    private static func runSegmenter(_ image: MPImage) throws -> ImageSegmenterResult {
-        if wantsGPU && gpuFailures < maxGPUFailures {
+    private static func runSegmenter(_ image: MPImage) throws -> Channels? {
+        let before = foreground.withLock { $0 }
+        if wantsGPU && gpuFailures < maxGPUFailures && before.active {
             do {
-                let s = try segmenter ?? makeSegmenter(gpu: true)
-                segmenter = s
-                return try s.segment(image: image)
+                // A GPU segmenter made before a stay in the background isn't trusted.
+                if gpuLeaves != before.leaves { gpuSegmenter = nil }
+                let s = try gpuSegmenter ?? makeSegmenter(gpu: true)
+                gpuSegmenter = s
+                gpuLeaves = before.leaves
+                let out = channels(try s.segment(image: image))
+                if foreground.withLock({ $0.leaves }) == before.leaves { return out }
+                logger.notice("skin: left the front while on the GPU, redoing on the CPU")
             } catch {
                 logger.error("skin: GPU segmentation failed, using the CPU: \(error.localizedDescription, privacy: .public)")
-                gpuFailures += 1
-                segmenter = nil
-                // Not kept: the next photo tries the GPU again.
-                return try makeSegmenter(gpu: false).segment(image: image)
+                if foreground.withLock({ $0.leaves }) == before.leaves { gpuFailures += 1 }
             }
+            gpuSegmenter = nil
         }
         let s = try segmenter ?? makeSegmenter(gpu: false)
         segmenter = s
-        return try s.segment(image: image)
+        return channels(try s.segment(image: image))
     }
 
     private static func getLandmarker() throws -> FaceLandmarker {
@@ -190,15 +234,12 @@ public enum SkinSegmenter {
         var skin = [Float](repeating: 0, count: w * h)
         var faceArea = 0.0
         var skinArea = 0.0
-        let result = try runSegmenter(mpImage)
-        guard let masks = result.confidenceMasks, masks.count > faceSkin else { return empty(w, h) }
-        func read(_ index: Int) -> [Float] {
-            let mask = masks[index]
-            let out = Array(UnsafeBufferPointer(start: mask.float32Data, count: mask.width * mask.height))
-            return mask.width == w && mask.height == h ? out : resize(out, mask.width, mask.height, w, h)
+        guard let out = try runSegmenter(mpImage) else { return empty(w, h) }
+        func sized(_ mask: [Float]) -> [Float] {
+            out.width == w && out.height == h ? mask : resize(mask, out.width, out.height, w, h)
         }
-        var face = read(faceSkin)
-        let body = read(bodySkin)
+        var face = sized(out.face)
+        let body = sized(out.body)
         for i in skin.indices {
             skin[i] = min(max(face[i] + body[i], 0), 1)
             // Count only confident face pixels: summed, the model's faint confidence everywhere
@@ -244,7 +285,7 @@ public enum SkinSegmenter {
             }
             hasSkin = skinArea > 0.002 * Double(w * h)
         }
-        logger.debug("skin (MediaPipe, gpu=\(wantsGPU && gpuFailures == 0), faceParser=\(parsed)): segmentation \(Int(tSeg.timeIntervalSince(start) * 1000)) ms, landmarks \(Int(tLandmarks.timeIntervalSince(tSeg) * 1000)) ms, refine \(Int(Date().timeIntervalSince(tLandmarks) * 1000)) ms, faces=\(faceShapes.count)")
+        logger.debug("skin (MediaPipe, gpu=\(wantsGPU && gpuFailures == 0 && foreground.withLock(\.active)), faceParser=\(parsed)): segmentation \(Int(tSeg.timeIntervalSince(start) * 1000)) ms, landmarks \(Int(tLandmarks.timeIntervalSince(tSeg) * 1000)) ms, refine \(Int(Date().timeIntervalSince(tLandmarks) * 1000)) ms, faces=\(faceShapes.count)")
 
         // Smoothing scale from the face size: ~1.2% of the face diameter.
         let faceDiameter = faceArea > 4 ? 2 * (faceArea / .pi).squareRoot() * scale : 0
