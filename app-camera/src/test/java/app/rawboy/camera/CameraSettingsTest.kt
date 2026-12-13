@@ -135,6 +135,39 @@ class CameraSettingsTest {
     }
 
     @Test
+    fun bwFilterDefaultsToNoneAndSeesColourOnlyWhenOff() {
+        val noise = neutralPlatform.noise
+        val base = DevelopParams(denoise = 10f)
+        assertEquals(app.rawboy.color.BwFilter.OFF, CameraSettings().filter)
+        assertEquals(app.rawboy.color.BwFilter.OFF, CameraSettings(easy = true, filter = app.rawboy.color.BwFilter.RED).effective.filter)
+        assertEquals(app.rawboy.color.BwFilter.OFF, CameraSettings(filter = app.rawboy.color.BwFilter.RED).effectiveFor(streetActive = true).filter)
+
+        // Filter None: stock sees colour (saturation not forced to -100), colour denoise gets LUT floor, monoFx greys result.
+        val none = CameraSettings(mono = true, filter = app.rawboy.color.BwFilter.OFF).develop(base, false, noise)
+        assertEquals(app.rawboy.color.BwFilter.OFF, none.bwFilter)
+        assertTrue(none.monoFx)
+        assertTrue(none.saturation > -100f)
+        assertEquals(noise.lutColorFloor, none.colorDenoise!!, 0f)
+
+        // With a filter: grey before the stock (saturation -100), no LUT colour denoise override.
+        val yellow = CameraSettings(mono = true, filter = app.rawboy.color.BwFilter.YELLOW).develop(base, false, noise)
+        assertEquals(app.rawboy.color.BwFilter.YELLOW, yellow.bwFilter)
+        assertTrue(yellow.monoFx)
+        assertEquals(-100f, yellow.saturation, 0f)
+        assertEquals(null, yellow.colorDenoise)
+    }
+
+    @Test
+    fun softBwStocksUseFinerGrainSizeScale() {
+        val normal = CameraViewModel.GRAIN_SIZE_SCALE
+        val soft = normal * 0.7f
+        assertEquals(soft, CameraViewModel.grainSizeScale(CameraSettings(mono = true, monoLookId = Looks.TRIX_SOFT.id)), 1e-6f)
+        assertEquals(soft, CameraViewModel.grainSizeScale(CameraSettings(mono = true, monoLookId = Looks.DOUBLE_X_SOFT.id)), 1e-6f)
+        assertEquals(normal, CameraViewModel.grainSizeScale(CameraSettings(mono = true, monoLookId = Looks.TRIX_400.id)), 1e-6f)
+        assertEquals(normal, CameraViewModel.grainSizeScale(CameraSettings(mono = false, monoLookId = Looks.TRIX_SOFT.id)), 1e-6f)
+    }
+
+    @Test
     fun resetToDefaultsKeepsCalibration() {
         val scales = mapOf("W" to 0.42f, "FW" to 0.6f)
         val guides = mapOf("W" to 12.5f)

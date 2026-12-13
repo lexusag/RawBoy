@@ -100,14 +100,14 @@ internal object ShotDevelop {
 
     /**
      * [p] with the ISP's own look added ([StillProfile.lookContrast] / [StillProfile.lookSaturation]), where the
-     * viewfinder shows one the raw doesn't have; saved photos only. B&W keeps its grey (saturation -100). No look:
+     * viewfinder shows one the raw doesn't have; saved photos only. B&W keeps its own colour response / grey. No look:
      * [p] itself.
      */
     fun withIspLook(p: DevelopParams, still: StillProfile): DevelopParams {
         if (still.lookContrast == 0f && still.lookSaturation == 0f) return p
         return p.copy(
             contrast = (p.contrast + still.lookContrast).coerceAtMost(100f),
-            saturation = if (p.saturation <= -100f) p.saturation else (p.saturation + still.lookSaturation).coerceAtMost(100f),
+            saturation = if (p.saturation <= -100f || p.monoFx) p.saturation else (p.saturation + still.lookSaturation).coerceAtMost(100f),
         )
     }
 }

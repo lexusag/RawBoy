@@ -105,7 +105,7 @@ struct CameraSettings: Equatable {
      */
     var film = true
     var filmLookId = Edition.defaultFilmLookId
-    /** B&W mode's colour filter; Yellow, the classic default (it also keeps the noisy blue channel out of night shots). */
+    /** B&W mode's colour filter; None by default, so the stock's own colour response sets how colours turn grey. */
     var filter = BwFilter.off
     /** JPEG quality, minQuality...100. */
     var jpegQuality = 95
@@ -236,9 +236,10 @@ struct CameraSettings: Equatable {
 
     /**
      * base (the auto develop) with the look and the sliders, as the viewfinder shows it and the shot is saved. B&W mode:
-     * the filter, then grey (Saturation -100 makes the scene grey before the stock and keeps the stock's output grey, see
-     * `applyLut`), so Strength blends the stock's tones with plain AgX grey and the picture stays black and white;
-     * Warmth isn't shown there and doesn't apply. With Film on too (filmMono) it has filmMonoContrast more contrast.
+     * with filter None (.off), the stock sees the picture in colour so its own response sets how colours turn grey,
+     * `monoFx` greys the result, and colour denoise gets `lutColorDenoise`; with a filter, the scene is made grey
+     * (Saturation -100) before the stock. Warmth isn't shown there and doesn't apply. With Film on too (filmMono) it
+     * has filmMonoContrast more contrast.
      * Mirrors Android's CameraSettings.develop.
      */
     func develop(_ base: DevelopParams, hasFace: Bool) -> DevelopParams {

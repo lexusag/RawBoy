@@ -1248,11 +1248,20 @@ fun CameraScreen(
                                 .padding(horizontal = 24.dp, vertical = if (easy || street) 14.dp else 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            lastPhoto()
-                            Spacer(Modifier.weight(1f))
+                            // Both sides take the same width, so the shutter stays in the middle; B&W sits between it and the last photo.
+                            Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                                lastPhoto()
+                                Spacer(Modifier.weight(1f))
+                                if (!easy && !street && Edition.monoLooks.isNotEmpty() && !stockTrayOpen && recordingMs == null) {
+                                    MonoToggle(settings.monoMode, toggleMono)
+                                }
+                                Spacer(Modifier.weight(1f))
+                            }
                             shutterButton()
-                            Spacer(Modifier.weight(1f))
-                            switchButton()
+                            Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                                Spacer(Modifier.weight(1f))
+                                switchButton()
+                            }
                         }
                     }
                 }
@@ -2685,7 +2694,7 @@ private fun SettingsContent(settings: CameraSettings, vm: CameraViewModel, recor
             )
             SettingSwitch(
                 title = "Remember camera & settings",
-                subtitle = "Off: each start uses W, Yellow Portrait 400, default sliders",
+                subtitle = "Off: each start uses W, Yellow Portrait 400 (B&W is kept), default sliders",
                 checked = settings.rememberLast,
                 onChange = vm::setRememberLast,
             )

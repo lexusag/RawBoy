@@ -1464,6 +1464,7 @@ final class CameraViewModel: ObservableObject {
                 let film = await filmId.asyncMap { try? await loadFilm($0) } ?? nil
                 guard !Task.isCancelled else { return }
                 let lens = LensTransform(info: LensInfo.none(width: f.fullWidth, height: f.fullHeight), params: params)
+                // Video keeps 1.0 (even for soft B&W stocks) to avoid sub-pixel grain aliasing at 1080p.
                 let shader = ShaderParams.from(params, asShot: asShot, lut: lut, lens: lens, base: histBase,
                                                bloomSources: nil, skinMask: nil,
                                                grainSizeScale: VideoDevelopPolicy.grainSizeScale,

@@ -2727,7 +2727,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val lut = p.lut?.let { id -> runCatching { ShotSaver.loadLut(app, id) }.getOrNull() }
         val film = p.film?.let { id -> runCatching { ShotSaver.loadFilm(app, id) }.getOrNull() }
         val lens = LensTransform(LensInfo.none(f.fullWidth, f.fullHeight), p)
-        val grainScale = if (inVideo) VideoDevelopPolicy.GRAIN_SIZE_SCALE else GRAIN_SIZE_SCALE
+        val grainScale = if (inVideo) VideoDevelopPolicy.GRAIN_SIZE_SCALE else grainSizeScale(s)
         val params = ShaderParams.from(
             p, l.defaults, lut, lens, l.base.base, null, null, grainScale, grainStrength(s), film = film,
         )
@@ -3677,6 +3677,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
         /** Camera grain is twice as fine as the film-scaled default (owner's preference). */
         internal const val GRAIN_SIZE_SCALE = 0.5f
+
+        /** The soft B&W stocks have finer grain. */
+        internal fun grainSizeScale(s: CameraSettings): Float {
+            val soft = s.monoMode && (s.look.id == Looks.TRIX_SOFT.id || s.look.id == Looks.DOUBLE_X_SOFT.id)
+            return if (soft) GRAIN_SIZE_SCALE * 0.7f else GRAIN_SIZE_SCALE
+        }
 
         /** Long side of the live histogram's copy: enough pixels for 64 bins, cheap every update. */
         private const val HISTOGRAM_SIZE = 128
