@@ -958,9 +958,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             controller.stillExposure(ev, frame) ?: return null
         }
         val autoEv = if (_videoMode.value) {
-            val appliedBias = if (_exposureLocked.value) lockedVideoBiasEv
-            else controller.compensationEv() - flatVideoRaiseEv(current)
-            -appliedBias
+            gradedRawVideoEv(current) ?: run {
+                val appliedBias = if (_exposureLocked.value) lockedVideoBiasEv
+                else controller.compensationEv() - flatVideoRaiseEv(current)
+                -appliedBias
+            }
         } else {
             live?.auto?.exposure ?: return null
         }
@@ -3156,12 +3158,15 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             val appliedBias = if (manual != null) 0f
             else if (_exposureLocked.value) lockedVideoBiasEv
             else controller.compensationEv() - flatVideoRaiseEv(s)
-            val baseVideo = VideoDevelopPolicy.baseParams(
+            val policy = VideoDevelopPolicy.baseParams(
                 tier = tier,
                 asShot = l.defaults,
                 isFilmLook = s.look.film != null,
                 appliedHardwareBiasEv = appliedBias,
             )
+            // Graded RAW video is as bright as a photo of the scene: the photo's exposure (AE's, lifted where it put
+            // the scene dark), held for the whole take.
+            val baseVideo = gradedRawVideoEv(s)?.let { policy.copy(exposure = it) } ?: policy
             // Manual ISO/shutter in RAW video: hold the takeover develop EV so brightness doesn't jump when AE_MODE_OFF
             // drops postRawBoost back to 1.0x or clamps ISO/shutter; EV slider is inactive while manual is on.
             if (manual != null) baseVideo.copy(exposure = manual.developEv) else baseVideo
@@ -3223,6 +3228,29 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 Log.w(TAG, "Histogram failed", e)
             }
         }
+    }
+
+    /** [gradedRawVideoEv] as the take started: one exposure for the whole take, so the recording never pumps. */
+    @Volatile
+    private var takeExposureEv: Float? = null
+
+    /**
+     * The develop exposure of graded RAW video: the live auto develop's, as photos get it ([AutoTone.develop] with
+     * `phoneAe`: AE's exposure lifted towards [AutoTone.PHONE_KEY], at most +2 EV, AE compensation taken out so the
+     * Exposure setting adds it back), held from the start of a take to its end. Null for Flat (Apple Log, graded at
+     * 0 EV) and ISP video, which keep [VideoDevelopPolicy]'s exposure.
+     */
+    private fun gradedRawVideoEv(s: CameraSettings): Float? {
+        if (!_videoMode.value || !controller.rawVideoSession || s.flatVideo) {
+            takeExposureEv = null
+            return null
+        }
+        val auto = live?.auto?.exposure
+        if (_recordingMs.value == null) {
+            takeExposureEv = null
+            return auto
+        }
+        return takeExposureEv ?: auto?.also { takeExposureEv = it }
     }
 
     /**
