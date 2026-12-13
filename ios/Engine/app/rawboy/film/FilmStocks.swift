@@ -99,7 +99,7 @@ public enum FilmStocks {
         defer { lock.unlock() }
         if let cached { return cached }
         func json(_ name: String) throws -> [String: Any]? {
-            guard let url = LutRepository.resourceBundle.resourceURL?
+            guard let url = LutRepository.lutRoot?
                 .appendingPathComponent(FilmStock.assetDir).appendingPathComponent(name) else {
                 throw LutError(message: "No film stocks bundled")
             }

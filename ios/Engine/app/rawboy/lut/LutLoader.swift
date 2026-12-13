@@ -20,6 +20,8 @@ public enum LutLoader {
         lock.lock()
         defer { lock.unlock() }
         let data = try LutRepository.open(id)
+        // Packed data only from the app's own bundle, never from a user's file.
+        if LutRepository.isBundled(id) && data.starts(with: packedMagic) { return try unpack(id, data) }
         // Sniff the format: names don't always carry an extension.
         let isPng = data.count >= 4 && data.prefix(4).elementsEqual([0x89, 0x50, 0x4E, 0x47])
         return isPng ? try parseHald(id, data) : try parseCube(id, data)
@@ -33,6 +35,35 @@ public enum LutLoader {
 
     /** Widest HaldCLUT accepted: 4096 px (level 16, a 256^3 cube), the largest HaldCLUT supported. */
     static let maxHaldWidth = 4096
+
+    /** The xz stream's magic: a bundled .cube packed by luts/pack_luts.py (which documents the layout). */
+    private static let packedMagic: [UInt8] = [0xFD, 0x37, 0x7A, 0x58, 0x5A, 0x00]
+
+    static func unpack(_ id: String, _ data: Data) throws -> LutData {
+        let bad = LutError(message: "Cannot read packed LUT")
+        let b = [UInt8](try (data as NSData).decompressed(using: .lzma) as Data)
+        func u32(_ at: Int) throws -> UInt32 {
+            guard at >= 0, at + 4 <= b.count else { throw bad }
+            return UInt32(b[at]) | UInt32(b[at + 1]) << 8 | UInt32(b[at + 2]) << 16 | UInt32(b[at + 3]) << 24
+        }
+        guard b.starts(with: Array("RBL1".utf8)) else { throw bad }
+        let at = 8 + Int(try u32(4))
+        let size = Int(try u32(at))
+        guard (2...maxCubeSize).contains(size) else { throw bad }
+        let lo = Float(bitPattern: try u32(at + 4)), hi = Float(bitPattern: try u32(at + 16))
+        let count = size * size * size * 3
+        let low = at + 28, high = low + count
+        guard high + count == b.count else { throw bad }
+        var values = [Float](repeating: 0, count: count)
+        let step = (hi - lo) / 65535
+        var sum: [UInt16] = [0, 0, 0]
+        for i in 0..<count {
+            if i % (size * 3) == 0 { sum = [0, 0, 0] }
+            sum[i % 3] &+= UInt16(b[low + i]) | UInt16(b[high + i]) << 8
+            values[i] = lo + Float(sum[i % 3]) * step
+        }
+        return finish(id, size) { i, c in values[i * 3 + c] }
+    }
 
     /** Adobe/Resolve .cube: LUT_3D_SIZE N, then N^3 "r g b" lines with red varying fastest. */
     static func parseCube(_ id: String, _ data: Data) throws -> LutData {

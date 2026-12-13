@@ -189,6 +189,10 @@ targets:
       - framework: native/out/RawBoyNative.xcframework
       - framework: native/out/RawBoyJpeg.xcframework
       - sdk: VideoToolbox.framework
+    postBuildScripts:
+      - name: Pack LUTs, drop unused engine resources
+        script: '"$SRCROOT/luts/camera_resources.sh"'
+        basedOnDependencyAnalysis: false
     info:
       path: build/info/Camera-Info.plist
       properties:
