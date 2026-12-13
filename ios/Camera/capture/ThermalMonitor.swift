@@ -26,7 +26,7 @@ final class ThermalMonitor {
     private var ticker: Task<Void, Never>?
     private var thermal = ThermalLevel.nominal
     private var pressure = ThermalLevel.nominal
-    private var powerStrain = false
+    private var cameraStrain = false
     /** The camera pressure as iOS reported it (level and factors), for the log. */
     private var pressureDetail = "none"
     private var lastLogged = ""
@@ -69,7 +69,7 @@ final class ThermalMonitor {
         ticker = nil
         thermal = .nominal
         pressure = .nominal
-        powerStrain = false
+        cameraStrain = false
         pressureDetail = "none"
         lastLogged = ""
         policy = ThermalPolicy()
@@ -82,24 +82,24 @@ final class ThermalMonitor {
         pressureObservation = newDevice?.observe(\.systemPressureState, options: [.initial, .new]) { [weak self] d, _ in
             let state = d.systemPressureState
             let level = Self.level(of: state)
-            let strain = state.level == .critical && level < .critical
+            let strain = Self.level(of: state.level) >= .serious
             let detail = "\(state.level.rawValue) factors \(Self.names(of: state.factors))"
             Task { @MainActor [weak self] in
                 // Queued before a stop: dropped, so the reading `stop()` reset doesn't come back stale.
                 guard let self, self.running else { return }
                 self.pressureDetail = detail
-                self.feed(pressure: level, powerStrain: strain)
+                self.feed(pressure: level, cameraStrain: strain)
             }
         }
         if newDevice == nil {
             pressureDetail = "none"
-            feed(pressure: .nominal, powerStrain: false)
+            feed(pressure: .nominal, cameraStrain: false)
         }
     }
 
     /** The two readings arrive here (also what tests call). */
-    func feed(thermal: ThermalLevel? = nil, pressure: ThermalLevel? = nil, powerStrain: Bool? = nil) {
-        if let powerStrain { self.powerStrain = powerStrain }
+    func feed(thermal: ThermalLevel? = nil, pressure: ThermalLevel? = nil, cameraStrain: Bool? = nil) {
+        if let cameraStrain { self.cameraStrain = cameraStrain }
         if let thermal { self.thermal = thermal }
         if let pressure { self.pressure = pressure }
         update()
@@ -134,7 +134,7 @@ final class ThermalMonitor {
         #if DEBUG
         if let fakeLevel { thermal = max(thermal, fakeLevel) }
         #endif
-        policy.set(thermal: thermal, pressure: pressure, powerStrain: powerStrain)
+        policy.set(thermal: thermal, pressure: pressure, cameraStrain: cameraStrain)
         let events = policy.evaluate(now: clock(), recording: recording)
         let actions = policy.actions
         // One line per change of a source or of the level: says afterwards what put a heat warning on the screen.

@@ -681,7 +681,8 @@ final class CameraViewModel: ObservableObject {
         thermalHot = actions.indicator
         updateLensSmudge()
         thermalCritical = actions.pauseDevelop
-        renderer.thermalLimited = actions.previewFps24
+        renderer.thermalLimited = actions.throttleFps24
+        controller.setThermalFps(actions.throttleFps24 ? 24 : nil)
         saver.setThermalHold(actions.pauseDevelop)
         // From the level, not only from the events: a phone that cooled down in the background reports none.
         if !actions.pauseDevelop { notices.clear(key: Self.refusalKey(.thermal)) }

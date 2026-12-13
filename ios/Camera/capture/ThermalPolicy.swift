@@ -27,10 +27,13 @@ enum ThermalLevel: Int, Comparable, Sendable {
 /** What the camera does at the current level. */
 struct ThermalActions: Equatable {
     var level = ThermalLevel.nominal
-    /** Critical camera pressure from peak power alone: a slower viewfinder, and nothing else. */
-    var powerStrain = false
-    /** The screen draws the viewfinder at 24 fps instead of 30 (photo) or 60 (video); capture and recording are untouched. */
-    var previewFps24: Bool { level >= .critical || powerStrain }
+    /** The camera reports serious pressure or more, whatever the cause (it may be peak power, which isn't heat). */
+    var cameraStrain = false
+    /**
+     * Apple's advice for serious and critical: a lower frame rate. The screen draws the viewfinder at 24 fps and the
+     * photo camera delivers no more than that; video keeps its chosen rate.
+     */
+    var throttleFps24: Bool { level >= .serious || cameraStrain }
     /** The photo viewfinder leaves out grain, halation and bloom (the video's develop is what the file records: it stays). */
     var lightPreview: Bool { level >= .critical }
     /** The thermometer next to the shutter. */
@@ -56,7 +59,7 @@ enum ThermalEvent: Equatable {
  * - The effective level follows the hotter of the two readings up at once, and comes down only after the readings
  *   have stayed lower for `cooldown` seconds (so a phone hovering around a threshold doesn't flip the picture back and
  *   forth).
- * - `serious`: the indicator only, the picture stays as it is (a warm phone is normal use). `critical`: a simpler,
+ * - `serious`: the indicator and 24 fps, the picture stays as it is (a warm phone is normal use). `critical`: a simpler,
  *   slower preview, shots stop being developed and a warning is shown. A recording is finished and saved when the level reaches `shutdown`, or has been `critical` for
  *   `criticalRecordingGrace` seconds while recording (the warning has been on screen by then); once per recording.
  */
@@ -67,26 +70,39 @@ struct ThermalPolicy {
     private(set) var level = ThermalLevel.nominal
     private var thermal = ThermalLevel.nominal
     private var pressure = ThermalLevel.nominal
-    private var powerStrain = false
+    private var rawStrain = false
+    private var cameraStrain = false
+    private var strainLowerSince: TimeInterval?
     private var lowerSince: TimeInterval?
     private var criticalSince: TimeInterval?
     private var stopSent = false
 
-    var actions: ThermalActions { ThermalActions(level: level, powerStrain: powerStrain) }
+    var actions: ThermalActions { ThermalActions(level: level, cameraStrain: cameraStrain) }
 
     /** The latest raw readings (the thermal state and the camera's system pressure). */
-    mutating func set(thermal: ThermalLevel, pressure: ThermalLevel, powerStrain: Bool = false) {
-        self.powerStrain = powerStrain
+    mutating func set(thermal: ThermalLevel, pressure: ThermalLevel, cameraStrain: Bool = false) {
+        rawStrain = cameraStrain
         self.thermal = thermal
         self.pressure = pressure
     }
 
     /** True while a reading is above nominal or the level hasn't settled: the monitor keeps ticking. */
-    var needsTicks: Bool { level > .nominal || max(thermal, pressure) > .nominal }
+    var needsTicks: Bool { level > .nominal || max(thermal, pressure) > .nominal || cameraStrain || rawStrain }
 
     /** Moves the level for the readings and the time; returns what changed. [recording]: a video is being recorded. */
     mutating func evaluate(now: TimeInterval, recording: Bool) -> [ThermalEvent] {
         var events: [ThermalEvent] = []
+        // The strain lets go after the same cool-down as the level.
+        if rawStrain {
+            cameraStrain = true
+            strainLowerSince = nil
+        } else if cameraStrain {
+            if let since = strainLowerSince {
+                if now - since >= Self.cooldown { cameraStrain = false }
+            } else {
+                strainLowerSince = now
+            }
+        }
         let raw = max(thermal, pressure)
         if raw > level {
             level = raw

@@ -11,21 +11,21 @@ final class ThermalPolicyTests: XCTestCase {
         var p = ThermalPolicy()
         XCTAssertEqual(run(&p, pressure: .fair, at: 0), [.raised(.fair)])
         let a = p.actions
-        XCTAssertFalse(a.previewFps24 || a.lightPreview || a.indicator || a.pauseDevelop || a.blocksRecording)
+        XCTAssertFalse(a.throttleFps24 || a.lightPreview || a.indicator || a.pauseDevelop || a.blocksRecording)
     }
 
-    func testSeriousOnlyShowsTheIndicator() {
+    func testSeriousShowsTheIndicatorAndSlowsDown() {
         var p = ThermalPolicy()
         XCTAssertEqual(run(&p, pressure: .serious, at: 0), [.raised(.serious)])
         let a = p.actions
-        XCTAssertTrue(a.indicator)
-        XCTAssertFalse(a.previewFps24 || a.lightPreview || a.pauseDevelop)
+        XCTAssertTrue(a.indicator && a.throttleFps24)
+        XCTAssertFalse(a.lightPreview || a.pauseDevelop)
     }
 
     func testCriticalPausesTheDevelop() {
         var p = ThermalPolicy()
         _ = run(&p, thermal: .critical, at: 0)
-        XCTAssertTrue(p.actions.pauseDevelop && p.actions.previewFps24 && p.actions.lightPreview)
+        XCTAssertTrue(p.actions.pauseDevelop && p.actions.throttleFps24 && p.actions.lightPreview)
         XCTAssertFalse(p.actions.blocksRecording)
     }
 
@@ -43,13 +43,18 @@ final class ThermalPolicyTests: XCTestCase {
         XCTAssertEqual(ThermalLevel.critical.asHeat(factors: 2 | 16), .critical)
     }
 
-    func testPowerStrainOnlySlowsThePreview() {
+    func testPowerStrainOnlySlowsDownAndLetsGoAfterTheCooldown() {
         var p = ThermalPolicy()
-        p.set(thermal: .nominal, pressure: .fair, powerStrain: true)
+        p.set(thermal: .nominal, pressure: .fair, cameraStrain: true)
         _ = p.evaluate(now: 0, recording: false)
         let a = p.actions
-        XCTAssertTrue(a.previewFps24)
+        XCTAssertTrue(a.throttleFps24)
         XCTAssertFalse(a.lightPreview || a.indicator || a.pauseDevelop || a.blocksRecording)
+        p.set(thermal: .nominal, pressure: .nominal)
+        _ = p.evaluate(now: 1, recording: false)
+        XCTAssertTrue(p.actions.throttleFps24 && p.needsTicks)
+        _ = p.evaluate(now: 12, recording: false)
+        XCTAssertFalse(p.actions.throttleFps24 || p.needsTicks)
     }
 
     func testTheHotterReadingWins() {

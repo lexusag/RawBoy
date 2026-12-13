@@ -518,6 +518,8 @@ final class CameraController: NSObject, @unchecked Sendable {
     /** Idle power saving (queue). */
     private var idleFps: Int?
     private var idleQuiet = false
+    /** Heat or power pressure (queue): the photo camera's highest frame rate. */
+    private var thermalFps: Int?
     /** Between pause and resume (queue): the lens smudge timer waits. */
     private var asleep = false
     private var held: Held?
@@ -1223,6 +1225,18 @@ final class CameraController: NSObject, @unchecked Sendable {
         }
     }
 
+    /**
+     * Pressure (heat, battery): the photo camera delivers at most [fps] frames a second (nil: as usual), longer frames
+     * in low light staying free. Video keeps its chosen rate.
+     */
+    func setThermalFps(_ fps: Int?) {
+        queue.async {
+            guard self.thermalFps != fps else { return }
+            self.thermalFps = fps
+            if self.configured { self.applyFrameRate() }
+        }
+    }
+
     /** No face or QR detection while the screen is dimmed. */
     func setIdleQuiet(_ quiet: Bool) {
         queue.async {
@@ -1439,6 +1453,11 @@ final class CameraController: NSObject, @unchecked Sendable {
                 $0.minFrameRate <= Double(rate) && Double(rate) <= $0.maxFrameRate
             } ? CMTime(value: 1, timescale: CMTimeScale(rate)) : nil
         }
+        let capped = videoFormat ? nil : thermalFps.flatMap { rate -> CMTime? in
+            device.activeFormat.videoSupportedFrameRateRanges.contains {
+                $0.minFrameRate <= Double(rate) && Double(rate) <= $0.maxFrameRate
+            } ? CMTime(value: 1, timescale: CMTimeScale(rate)) : nil
+        }
         do {
             try device.lockForConfiguration()
             if let idle {
@@ -1453,10 +1472,12 @@ final class CameraController: NSObject, @unchecked Sendable {
             } else {
                 device.activeVideoMinFrameDuration = .invalid
                 device.activeVideoMaxFrameDuration = .invalid
+                // The shortest frame only: the longest stays the camera's own, so a dim scene still gets its time.
+                if let capped { device.activeVideoMinFrameDuration = capped }
             }
             device.unlockForConfiguration()
             let d = device.activeVideoMinFrameDuration
-            Self.log.notice("frame rate: target \(fps) fps, pinned \(self.videoFormat && fits), min duration \(d.seconds)")
+            Self.log.notice("frame rate: target \(fps) fps, pinned \(self.videoFormat && fits), pressure cap \(capped != nil), min duration \(d.seconds)")
         } catch {
             Self.log.error("frame rate: \(error.localizedDescription)")
         }
