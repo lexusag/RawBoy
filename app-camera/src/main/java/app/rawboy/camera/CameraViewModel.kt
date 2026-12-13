@@ -144,6 +144,7 @@ import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.pow
 import kotlin.math.roundToInt
@@ -513,10 +514,27 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private val _tracking = MutableStateFlow(false)
     val tracking = _tracking.asStateFlow()
 
+    /**
+     * Whether the current focus lock is to follow its subject: Track subject after tap, or a double-tap. The viewfinder
+     * makes its small grey copies only then.
+     */
+    private val _trackWanted = MutableStateFlow(false)
+    val trackWanted = _trackWanted.asStateFlow()
+
+    /** The tracked subject is out of sight and the whole picture is searched for it ([PatternTracker.Result.searching]). */
+    private val _trackSearching = MutableStateFlow(false)
+    val trackSearching = _trackSearching.asStateFlow()
+
     /** Follows the tapped subject in the viewfinder's small grey copies; used under its own lock. */
     private val tracker = PatternTracker()
     /** The point the next grey copy starts [tracker] at (a tap since the last copy), or null. */
     private var trackStart: Pair<Float, Float>? = null
+    /** Whether [trackStart] came from a double-tap: a spot too plain to follow then says so. */
+    private var trackAsked = false
+    /** When the tracker last got a grey copy: a long gap is a paused viewfinder, not a subject out of sight. */
+    private var lastTrackCopy = 0L
+    /** The last tap on the picture (x, y, uptime ms), for [tapFocus]'s double-tap. */
+    private var lastTap: Triple<Float, Float, Long>? = null
     /** Bumped by every tap and release, so a copy analysed meanwhile can't move or end the new lock. */
     private var trackGeneration = 0
     private var lastFocusMove = 0L
@@ -1069,9 +1087,31 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun setVideoStabilization(mode: VideoStabilizationMode) {
+        if (mode != VideoStabilizationMode.OFF) lastStabilization = mode
         change { it.copy(videoStabilizationMode = mode) }
         // Changing it restarts the preview (a visible blink and a new crop): not in the middle of a recording.
         if (_recordingMs.value == null) applyStabilization()
+    }
+
+    /** What the viewfinder's stabilization button turns back on: the last mode that wasn't Off. */
+    private var lastStabilization = _settings.value.videoStabilizationMode
+        .takeIf { it != VideoStabilizationMode.OFF } ?: VideoStabilizationMode.STANDARD
+
+    /**
+     * The viewfinder's stabilization button (video mode): Off, or back to the mode it was in (Standard by default;
+     * Optical where the lens has no preview stabilization). Not while recording, with a short note of the new state.
+     */
+    fun toggleVideoStabilization() {
+        if (_recordingMs.value != null) return
+        val mode = current.videoStabilizationMode
+        val next = when {
+            mode != VideoStabilizationMode.OFF -> VideoStabilizationMode.OFF
+            lastStabilization == VideoStabilizationMode.STANDARD && !_videoPreviewStabAvailable.value ->
+                VideoStabilizationMode.OPTICAL
+            else -> lastStabilization
+        }
+        setVideoStabilization(next)
+        _message.value = if (next == VideoStabilizationMode.OFF) tr("Stabilization: off") else tr("Stabilization: on")
     }
 
     private fun toggleRecording() {
@@ -1414,6 +1454,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val before = _heat.value
         if (before == actions) return
         _heat.value = actions
+        // A lost subject isn't searched for over the whole picture on a hot phone: each search costs tens of frames' work.
+        tracker.searchesFrame = actions.level < ThermalLevel.SERIOUS
         _heatWarning.value = when (actions.level) {
             ThermalLevel.SHUTDOWN -> tr("Phone is too hot: the camera may stop")
             ThermalLevel.CRITICAL -> tr("Phone is very hot: photos wait to be developed")
@@ -1778,6 +1820,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
         if (prev.activeSelfTimer > 0 && next.activeSelfTimer == 0) cancelSelfTimer()
         if (prev.trackFocus && !next.trackFocus && _tracking.value) _focusPoint.value?.let { (x, y) -> focusAt(x, y) }
+        if (nowActive) endTrackingIfNotAllowed()
         if (!next.showHistogram) _histogram.value = null
         if (!next.scanQr) clearQr()
         if (prev.videoMotionData != next.videoMotionData) applyStabilization()
@@ -2283,16 +2326,51 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     /** A point of the zoomed viewfinder, as the camera's unzoomed frame has it. */
     private fun unzoom(v: Float): Float = ZoomPolicy.unzoom(v, _zoom.value)
 
-    /** Focus lock at a point of the viewfinder (upright normalised, as shown). */
-    fun focusAt(x: Float, y: Float) {
+    /**
+     * Focus lock at a point of the viewfinder (upright normalised, as shown). [track]: follow what is there (Track
+     * subject after tap by default); [asked]: a double-tap asked for it, so a spot too plain to follow says so.
+     */
+    fun focusAt(x: Float, y: Float, track: Boolean = current.trackFocus, asked: Boolean = false) {
         if (_status.value != CameraStatus.READY) return
+        // Easy and Street modes never track (CameraSettings.effective turns the setting off there; a double-tap too).
+        val follow = track && trackingAllowed
         synchronized(tracker) {
             stopTracking()
             _focusPoint.value = x to y
             // Focus first scans at the tap as usual; the tracker takes over from the next grey copy.
-            if (current.trackFocus) trackStart = x to y
+            if (follow) {
+                trackStart = x to y
+                trackAsked = asked
+            }
+            _trackWanted.value = follow
         }
         controller.focusAt(unzoom(x), unzoom(y))
+    }
+
+    /** Whether tracking may start at all: not in Easy or Street mode. */
+    private val trackingAllowed: Boolean get() = !_settings.value.easy && !isStreetActive
+
+    /** Entering Easy or Street mode: a subject followed (by the setting or a double-tap) becomes a plain lock. */
+    private fun endTrackingIfNotAllowed() {
+        if (!trackingAllowed && _trackWanted.value) _focusPoint.value?.let { (x, y) -> focusAt(x, y, track = false) }
+    }
+
+    /**
+     * A tap on the picture: focuses there at once, and a second tap near it within [DOUBLE_TAP_MS] tracks the subject
+     * there, whatever Track subject after tap says (the single tap isn't delayed to wait for it).
+     */
+    fun tapFocus(x: Float, y: Float) {
+        val now = SystemClock.uptimeMillis()
+        val last = lastTap
+        val double = last != null && now - last.third <= DOUBLE_TAP_MS &&
+            hypot(x - last.first, y - last.second) <= DOUBLE_TAP_REACH
+        lastTap = if (double) null else Triple(x, y, now)
+        when {
+            !double -> focusAt(x, y)
+            // The first tap already tracks (the setting is on): starting again would only lose the new patch.
+            _trackWanted.value && _focusPoint.value != null -> Unit
+            else -> focusAt(x, y, track = true, asked = true)
+        }
     }
 
     fun releaseFocus() {
@@ -2307,11 +2385,15 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
      */
     private fun stopTracking(clearPoint: Boolean = false) {
         synchronized(tracker) {
-            if (clearPoint) _focusPoint.value = null
+            if (clearPoint) {
+                _focusPoint.value = null
+                _trackWanted.value = false
+            }
             trackGeneration++
             trackStart = null
             tracker.stop()
             _tracking.value = false
+            _trackSearching.value = false
         }
     }
 
@@ -2334,6 +2416,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     /** [onTrackLuma]'s work, under the tracker's lock. */
     private fun track(width: Int, height: Int, luma: ByteArray) {
         val now = SystemClock.uptimeMillis()
+        // Copies stopped for a while (Settings, the gallery, the screen off): that time isn't the subject out of sight.
+        if (now - lastTrackCopy > TRACK_PAUSE_MS) tracker.rebase(now)
+        lastTrackCopy = now
         val start = trackStart
         if (start != null) {
             trackStart = null
@@ -2344,10 +2429,15 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 sentFocus = start
                 subjectHidden = false
                 sentHidden = false
+            } else {
+                // A plain lock stays; no more copies for it.
+                _trackWanted.value = false
+                if (trackAsked) _message.value = tr("Not enough detail to track")
             }
             return
         }
         val r = tracker.update(width, height, luma, now) ?: return
+        _trackSearching.value = r.searching && !r.lost
         if (r.lost) {
             val generation = trackGeneration
             viewModelScope.launch {
@@ -2383,7 +2473,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     fun endDragFocus() {
         val (x, y) = _dragPoint.value ?: return
         _dragPoint.value = null
-        focusAt(x, y)
+        // A tracked point tracks from where it is left.
+        focusAt(x, y, track = current.trackFocus || _trackWanted.value)
     }
 
     /**
@@ -2963,6 +3054,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val next = current
         if (prev.activeSelfTimer > 0 && next.activeSelfTimer == 0) cancelSelfTimer()
         if (prev.trackFocus && !next.trackFocus && _tracking.value) _focusPoint.value?.let { (x, y) -> focusAt(x, y) }
+        if (on) endTrackingIfNotAllowed()
         if (!next.showHistogram) _histogram.value = null
         if (!next.showLevel) {
             tiltFilter.reset()
@@ -3637,6 +3729,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         private const val MIN_FOCUS_MOVE = 0.004f
         /** At most this often a tracked subject's move goes to the camera as a new AF region. */
         private const val FOCUS_MOVE_INTERVAL_MS = 100L
+        /** A second tap this soon (ms) and this near (share of the picture) is a double-tap: track. */
+        private const val DOUBLE_TAP_MS = 300L
+        private const val DOUBLE_TAP_REACH = 0.08f
+        /** A gap between grey copies longer than this (ms) is a paused viewfinder ([PatternTracker.rebase]). */
+        private const val TRACK_PAUSE_MS = 1000L
         /** Most the live develop's exposure moves per update (~3 a second), EV. */
         /** After a shot the viewfinder's frames are still the exposure's manual ones for a moment: don't meter the scene from them. */
         /** The most the viewfinder's gain moves per analysed frame (about every 300 ms): 0.25 EV, so a stop takes over a second. */

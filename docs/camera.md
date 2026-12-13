@@ -43,17 +43,15 @@ is tracked (they start with the tap; photo mode keeps only the face detector oth
 body and animal detectors also run while **Track subject after tap** is on (nothing changes during a recording). Which detectors there are
 depends on the phone, the iOS version (cat and dog heads need iOS 26) and the camera format. Either way the ring then follows what you tapped as it (or the phone) moves, the badge
 reads **TRACKING ✕**, and focus keeps adjusting on it (continuous autofocus on the moving square, metering moving
-with it); a subject covered for a moment is held. Once it has been out of sight for about half a second, Android
-ends the lock and the camera goes back to autofocus ("Subject lost"). The iPhone first looks for it over the whole
-picture for about ten seconds, long enough for a hand held in front of a person (a few times a second at first, then about once a second, and not while the phone is hot; the brackets dim, turn dashed and pulse gently, without the pulse under Reduce
-Motion; focus is held and exposure meters the centre) and follows it again if it is clearly there; only then does it
-give up the same way. It would rather give up than take the wrong thing: of two things alike in the picture it picks
+with it); a subject covered for a moment is held. Once it has been out of sight for about half a second, both phones first look
+for it over the whole picture for about ten seconds, long enough for a hand held in front of a person (a few times a second at first, then about once a second, and not while the phone is hot; the brackets dim, turn dashed and pulse gently, without the pulse under Reduce
+Motion on the iPhone; on Android the ring turns dim and dashed; focus is held and exposure meters the centre) and follow it again if it is clearly there; only then does the lock end by itself and the camera go back to autofocus ("Subject lost"). It would rather give up than take the wrong thing: of two things alike in the picture it picks
 neither. On the iPhone the tap's own focus scan
 finishes before the following starts (about half a second, sooner if the subject is already moving), a miss shorter
 than a quarter of a second doesn't move the metering, faces don't pull the exposure off the locked spot, and a pinch
 while recording video keeps the lock. A followed subject on the iPhone is framed by yellow corner brackets, with a
 light tick as tracking starts and a warning one when it is lost. A spot with too little detail to follow, with no
-object found there (a plain wall), stays a plain lock; after a double-tap the iPhone says "Not enough detail to track". Neither phone has a lock button on the picture (Android's **AE/WB LOCK** button went with the manual controls, 2026-12-13): the exposure locks with the lock button under **EV** in the manual controls, or a press and hold (**AE LOCK**, below; EV itself never locks), and the white balance with **LOCK** under **WB** there (the kelvin in the info readout turns yellow; a tap on the readout releases it; it stays over a lens or mode switch). Press and hold to see the photo without the look (on iOS: hold the eye button, top left). The
+object found there (a plain wall), stays a plain lock; after a double-tap both phones say "Not enough detail to track". On Android (2026-12-13, as on the iPhone) a **double-tap** tracks whatever the setting says (the single tap isn't delayed), and dragging a tracked ring tracks from where it is left. Neither phone has a lock button on the picture (Android's **AE/WB LOCK** button went with the manual controls, 2026-12-13): the exposure locks with the lock button under **EV** in the manual controls (on Android also with EV off 0; on the iPhone EV itself never locks), or on the iPhone a press and hold (**AE LOCK**, below), and the white balance with **LOCK** under **WB** there (the kelvin in the info readout turns yellow; a tap on the readout releases it; it stays over a lens or mode switch). Press and hold to see the photo without the look (on iOS: hold the eye button, top left). The
 **volume buttons** take a photo too; the viewfinder blinks and the phone ticks on each shot.
 **Power button double press** (Android): RawBoy Camera can be the phone's default camera, so pressing the power
 button twice opens it, also on a locked phone. Turn on *Settings → System → Gestures → Quickly open camera*. Android
@@ -102,13 +100,13 @@ correctly); **Settings › Mirror selfies** (Android, off by default) saves them
 - **Subject tracking** (Track subject after tap, off by default): a 320 px greyscale copy of each viewfinder frame
   (Android: drawn on the GPU and read back asynchronously; iPhone: made from the video frame on the CPU, about 15 a
   second, every other frame at 30 fps) is searched for the tapped patch by normalised cross-correlation
-  (`PatternTracker`, shared engine code: half resolution near where it should be, then refined, on the iPhone to between
-  pixels; the template slowly learns the patch's new look). The camera's
-  focus region moves with it at most ten times a second. iPhone video autofocus eases between distances (smooth
-  autofocus). The iPhone's tracker also learns nothing from a match that has a second peak nearly as strong (a
-  repeating pattern, a straight edge), keeps up to three later views of the subject beside the tapped one, and after a
-  loss searches the whole copy five times a second against them, for about ten seconds: it takes the subject up again only for a match of 0.88
-  or better with no rival within 0.08 elsewhere that still holds in the next frame. Time without viewfinder frames
+  (`PatternTracker`, shared engine code: half resolution near where it should be, then refined, to between pixels; the template slowly learns the patch's new look, but nothing from a match with a second peak nearly
+  as strong, such as a repeating pattern or a straight edge). The camera's
+  focus region moves with it at most ten times a second. After a loss the whole copy is searched against the tapped
+  view and up to three later views of the subject that look unlike each other; a match of 0.88 or better with no
+  rival within 0.08 elsewhere that still holds in the next frame takes it up again (on the iPhone five times a second
+  for about ten seconds; on Android a few times a second, then about once a second, not while the phone is hot). iPhone video autofocus eases between distances (smooth
+  autofocus). Time without viewfinder frames
   (Settings, the gallery, sleep) doesn't count as the subject being gone. The camera's focus and exposure points are set
   again only for a move of 2% of the picture or more. The square around the tap (40% of the short side, smaller with
   digital zoom) is cut from the full camera frame and searched first; a mask of the whole picture covering 70% of it
@@ -118,7 +116,7 @@ correctly); **Settings › Mirror selfies** (Android, off by default) saves them
   is done; with the setting on, or once a double-tap has tracked, the iPhone loads the recognition models with the camera.
   The iPhone eases the tracking frame's place and size (a One-Euro
   filter: still when the subject is, close behind when it moves) and glides between answers; while a detector's box is
-  an old report, the patch carries it along. Android has none of this yet.
+  an old report, the patch carries it along.
   Bodies, cats and dogs (in video faces too) are found by Vision on the video frames, about four times a second and only
   while something is tracked: the camera's own detector list never changes with tracking, since changing it made
   brightness and white balance jump.
@@ -364,7 +362,7 @@ beside the shutter, and the sideways layout described above.
 - **Stock tray:** the Film and B&W buttons, the family filters and Done, the stocks, and under them **Warmth** (with a
   reset arrow) or, in B&W, the **Filter**. It closes while a video records.
 - **Manual controls:** **ISO**, **SHUTTER**, **WB** and **EV** over the bottom of the picture, above them the lens
-  buttons; the button closes them again, and on the iPhone so do a swipe down on the panel and a tap on the picture (which focuses there) or a second tap on the same value in the info readout. Tap a value (there or in the info readout) to work on it: its name and number turn yellow.
+  buttons; the button closes them again, and so do a tap on the picture (which focuses there) or a second tap on the info readout (on the iPhone the same value; also a swipe down on the panel). Tap a value (there or in the info readout) to work on it: its name and number turn yellow.
   Of the others, white is set by hand or locked and gray with a small **A** is automatic. Under the values lies the **dial**. On Android
   a row of usual values with the lock and **AUTO** at its right is under it; on the iPhone the values and the dial share one shade
   fading out sideways, with the lock at the dial's left end and **AUTO** at its right, and in video the film's name makes way for it.
@@ -487,7 +485,7 @@ Video is always available: the **PHOTO / VIDEO** pill under the viewfinder, abov
 - **10-bit HLG10 capture & 10-bit HEVC Main10** (**Settings › 10-bit video**, on by default where supported): on Android 13+ lenses reporting `DynamicRangeProfiles.HLG10` with a hardware HEVC Main10 encoder, the video session streams 10-bit BT.2020 HLG (`OutputConfiguration.setDynamicRangeProfile(HLG10)`), linearised in `ViewfinderRenderer.LinearizeProgram` via the ITU-R BT.2100 inverse HLG OETF (`HLG_RAW_SCALE ≈ 2.323`) with the platform's ISP colour correction (`PreviewColor.rec2020ToRec2020`, undoing the Pixel ISP's vivid CCM) into scene-linear Rec.2020, shaded into a `GL_RGB10_A2` target, and encoded to 10-bit HEVC Main10 via an RGBA1010102 EGL encoder surface (falling back cleanly to 8-bit SDR/HEVC if the camera or GPU driver refuses).
 - **Real-camera video develop & hardware AE (`VideoDevelopPolicy`)**: video mode grades with a fixed base instead of per-frame `AutoTone` / `SceneRecognition` pumping: HLG10 applies a fixed `HLG_EXPOSURE_OFFSET_EV` (−1.0 EV) grey-placement offset so Exposure 0 matches photo mode's key (with fixed `contrast 15`, `saturation 30` on LUT/Natural looks, and 0 on Film stocks whose HLG10 ISP stream already carries its own curve); 8-bit SDR (`SRGB_CURVE`) applies the same fixed `contrast 15`, `saturation 30` base as photo mode on both Film and LUT/Natural looks. The **Exposure** slider drives hardware `CONTROL_AE_EXPOSURE_COMPENSATION` directly (only applying any residual beyond hardware AE range, or while AE/WB is locked, digitally in the shader), and video grain uses `GRAIN_SIZE_SCALE = 1.0`.
 - **Sustained long-take stability & thermal/storage ladder (`ThermalLadder`)**: during active recording, 512 px RGBA32F PBO readbacks, live analysis, and histogram rendering are paused; duplicate `SurfaceTexture` ticks skip full re-shading; `VideoSink` submits to the encoder surface before the screen swap; `VideoRecorder` reuses bounded `ByteBuffer` pools (`SamplePool`) and requests `KEY_OPERATING_RATE = fps`; `RecordingVitals` writes logs off the main thread and includes 5-second drop/stage telemetry (`VideoDropStats`). Every 5 s `ThermalLadder` checks thermal status/headroom, battery, and free storage: shedding preview refresh (`screenStride` 2/3) and dimming OLED brightness on `MODERATE`/`SEVERE`, showing an amber **Phone is hot** pill on `SEVERE`, and stopping/finalizing cleanly before `CRITICAL`, unplugged battery ≤ 5%, or free space < 500 MB (plus a pre-start check of 300 MB for 1080p / 1.5 GB for 4K).
-- **Video stabilization (`Settings › Video stabilization`)**: 3-way choice — **Standard** (default on Android 13+ lenses supporting `CONTROL_VIDEO_STABILIZATION_MODE_PREVIEW_STABILIZATION`, combining hardware EIS + OIS with zero double compression and working at 4K and on telephoto lenses), **Optical** (OIS only, no crop), or **Off** (tripod / gimbal). Photos are never stabilized.
+- **Video stabilization (`Settings › Video stabilization`)**: 3-way choice — **Standard** (default on Android 13+ lenses supporting `CONTROL_VIDEO_STABILIZATION_MODE_PREVIEW_STABILIZATION`, combining hardware EIS + OIS with zero double compression and working at 4K and on telephoto lenses), **Optical** (OIS only, no crop), or **Off** (tripod / gimbal). Photos are never stabilized. A round button at the top right of the picture in video mode (under the histogram) turns it off and back to the mode it was in, with a short **Stabilization: on / off** note; white when on, dark and slashed when off, dimmed and inert while recording.
 
 In both photo and video modes (outside Easy and Street modes on Android), **AE LOCK** (the lock button under EV in the manual controls) holds the current exposure and the white balance **LOCK** under WB holds the white — in the camera hardware (`CONTROL_AE_LOCK` on Android, whose white is held in the develop; `.locked` exposure and white balance modes on iOS) and in the live/photo auto develop so recomposing does not re-meter it — and tapping the picture locks focus (**AF LOCK**); they are independent. A lens or side switch lets the new lens meter, then locks again; pausing the camera releases the lock.
 

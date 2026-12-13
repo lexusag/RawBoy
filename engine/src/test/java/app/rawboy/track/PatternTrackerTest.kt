@@ -7,9 +7,13 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.floor
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.random.Random
 
-/** The camera's subject tracker on synthetic frames (the same cases as iOS's PatternTrackerTests). */
+/**
+ * The camera's subject tracker on synthetic frames (the cases of iOS's PatternTrackerTests, without the ones for its
+ * object hooks): following, the search after a loss, the stored views and the ambiguity test.
+ */
 class PatternTrackerTest {
     private val w = 320
     private val h = 240
@@ -114,7 +118,8 @@ class PatternTrackerTest {
 
     @Test
     fun holdsThroughABriefOcclusionThenLoses() {
-        val t = PatternTracker()
+        // Without the search after a loss.
+        val t = PatternTracker(searchForMs = 0)
         assertTrue(t.start(w, h, frame(100, 80), 120f / w, 100f / h, 0))
         val held = assertNotNullResult(t.update(w, h, frame(100, 80, covered = true), 100))
         assertFalse(held.lost)
@@ -161,7 +166,8 @@ class PatternTrackerTest {
         val sy = 100
         assertTrue(t.start(w, h, room(sx, sy), (sx + 20f) / w, (sy + 20f) / h, 0))
         var lost = false
-        for (i in 1..30) {
+        // Long enough for the search after the loss too: it must not take the look-alike.
+        for (i in 1..170) {
             sx -= 6
             val r = assertNotNullResult(t.update(w, h, room(sx, sy), i * 66L))
             if (r.lost) {
@@ -221,6 +227,280 @@ class PatternTrackerTest {
             assertEquals(cx / w, r.x, 3f / w)
             assertEquals(cy / h, r.y, 3f / h)
         }
+    }
+
+    /** A move of half a pixel is measured between pixels, not rounded to one. */
+    @Test
+    fun aHalfPixelMoveIsMeasuredBetweenPixels() {
+        val t = PatternTracker()
+        val a = frame(100, 80)
+        val b = frame(101, 80)
+        val half = ByteArray(w * h) { (((a[it].toInt() and 0xFF) + (b[it].toInt() and 0xFF)) / 2).toByte() }
+        assertTrue(t.start(w, h, a, 120f / w, 100f / h, 0))
+        val r = assertNotNullResult(t.update(w, h, half, 66))
+        assertEquals(120.5f, r.x * w, 0.25f)
+        assertEquals(100f, r.y * h, 0.25f)
+    }
+
+    @Test
+    fun theParabolasTopStaysWithinHalfAStep() {
+        assertEquals(0f, PatternTracker.peak(0.5f, 0.9f, 0.5f), 0f)
+        assertEquals(1f / 6, PatternTracker.peak(0.5f, 0.9f, 0.7f), 1e-6f)
+        assertEquals(0f, PatternTracker.peak(0.9f, 0.5f, 0.9f), 0f)
+        assertEquals(0.5f, PatternTracker.peak(0.1f, 0.9f, 0.95f), 0f)
+    }
+
+    /** A patch sized to a larger object is followed at that size. */
+    @Test
+    fun followsAPatchStartedAtALargerScale() {
+        val t = PatternTracker()
+        assertTrue(t.start(w, h, frame(100, 100), 120f / w, 120f / h, 0, scale = 1.6f))
+        val r = assertNotNullResult(t.update(w, h, frame(106, 103), 66))
+        assertTrue(r.found)
+        assertEquals(1.6f, r.scale, 0.2f)
+        assertEquals(126f, r.x * w, 3f)
+        assertEquals(123f, r.y * h, 3f)
+    }
+
+    /** A tracker on the subject at (100, 80) that has been covered until it searches (at 500 ms). */
+    private fun searchingTracker(): PatternTracker {
+        val t = PatternTracker()
+        assertTrue(t.start(w, h, frame(100, 80), 120f / w, 100f / h, 0))
+        val r = assertNotNullResult(t.update(w, h, frame(100, 80, covered = true), 500))
+        assertTrue(r.searching)
+        assertFalse(r.lost)
+        assertFalse(r.found)
+        return t
+    }
+
+    @Test
+    fun aSubjectComingBackElsewhereIsTakenUpAgain() {
+        val t = searchingTracker()
+        var now = 500L
+        var back: PatternTracker.Result? = null
+        for (i in 1..10) {
+            if (back != null) break
+            now += 66
+            val r = assertNotNullResult(t.update(w, h, frame(230, 160), now))
+            assertFalse(r.lost)
+            if (r.found) back = r
+        }
+        val r = assertNotNullResult(back)
+        assertFalse(r.searching)
+        assertEquals(250f / w, r.x, 2f / w)
+        assertEquals(180f / h, r.y, 2f / h)
+        // And followed from there.
+        val next = assertNotNullResult(t.update(w, h, frame(235, 160), now + 66))
+        assertTrue(next.found)
+        assertEquals(255f / w, next.x, 2f / w)
+    }
+
+    /** A hand held in front for seconds: the subject is still taken up when it shows again. */
+    @Test
+    fun aSubjectCoveredForSecondsIsFoundAgain() {
+        val t = searchingTracker()
+        var now = 500L
+        while (now < 7000) {
+            now += 66
+            val r = assertNotNullResult(t.update(w, h, frame(100, 80, covered = true), now))
+            assertFalse("lost at $now ms", r.lost)
+            assertTrue(r.searching)
+        }
+        // Searched about once a second by now (SLOW_SEARCH_EVERY_MS), each search at the next of its sizes.
+        var back: PatternTracker.Result? = null
+        for (i in 1..40) {
+            if (back != null) break
+            now += 66
+            val r = assertNotNullResult(t.update(w, h, frame(102, 81), now))
+            assertFalse(r.lost)
+            if (r.found) back = r
+        }
+        assertEquals(122f / w, assertNotNullResult(back).x, 2f / w)
+    }
+
+    /** A long search slows down: after the quick ones, at most one whole-frame search per SLOW_SEARCH_EVERY_MS. */
+    @Test
+    fun aLongSearchSlowsDown() {
+        val t = searchingTracker()
+        var now = 500L
+        while (now < 3000) {
+            now += 66
+            t.update(w, h, frame(100, 80, covered = true), now)
+        }
+        var found: Long? = null
+        val shown = now
+        for (i in 1..50) {
+            if (found != null) break
+            now += 66
+            if (assertNotNullResult(t.update(w, h, frame(230, 160), now)).found) found = now
+        }
+        val after = checkNotNull(found) - shown
+        assertTrue("found after $after ms", after > 2 * PatternTracker.SEARCH_EVERY_MS + 66)
+        assertTrue("found after $after ms", after <= 3 * PatternTracker.SLOW_SEARCH_EVERY_MS + 132)
+    }
+
+    /** A subject found again and then lost once more is searched for at the quick pace again. */
+    @Test
+    fun aSecondLossSearchesQuicklyAgain() {
+        val t = searchingTracker()
+        var now = 500L
+        while (now < 3000) {
+            now += 66
+            t.update(w, h, frame(100, 80, covered = true), now)
+        }
+        var back = false
+        for (i in 1..50) {
+            if (back) break
+            now += 66
+            back = assertNotNullResult(t.update(w, h, frame(230, 160), now)).found
+        }
+        assertTrue(back)
+        // Covered again until it searches, then shown elsewhere.
+        now += 500
+        assertTrue(assertNotNullResult(t.update(w, h, frame(230, 160, covered = true), now)).searching)
+        val shown = now
+        var found: Long? = null
+        for (i in 1..30) {
+            if (found != null) break
+            now += 66
+            if (assertNotNullResult(t.update(w, h, frame(100, 80), now)).found) found = now
+        }
+        assertTrue(checkNotNull(found) - shown <= 3 * PatternTracker.SEARCH_EVERY_MS + 132)
+    }
+
+    /** While the frame mustn't be searched (the phone is hot), nothing is taken up. */
+    @Test
+    fun noSearchWhileSearchingIsHeld() {
+        val t = searchingTracker()
+        t.searchesFrame = false
+        var now = 500L
+        repeat(15) {
+            now += 66
+            assertFalse(assertNotNullResult(t.update(w, h, frame(230, 160), now)).found)
+        }
+        t.searchesFrame = true
+        var back: PatternTracker.Result? = null
+        for (i in 1..10) {
+            if (back != null) break
+            now += 66
+            val r = assertNotNullResult(t.update(w, h, frame(230, 160), now))
+            if (r.found) back = r
+        }
+        assertEquals(250f / w, assertNotNullResult(back).x, 2f / w)
+    }
+
+    /** A patch that shrank (the subject went away) is still searched for at its own size. */
+    @Test
+    fun aShrunkPatchIsFoundAgain() {
+        val t = PatternTracker()
+        assertTrue(t.start(w, h, frame(100, 80), 120f / w, 100f / h, 0, scale = 0.5f))
+        t.update(w, h, frame(100, 80, covered = true), 500)
+        var now = 500L
+        var back: PatternTracker.Result? = null
+        for (i in 1..30) {
+            if (back != null) break
+            now += 66
+            val r = assertNotNullResult(t.update(w, h, frame(230, 160), now))
+            if (r.found) back = r
+        }
+        assertEquals(250f / w, assertNotNullResult(back).x, 3f / w)
+    }
+
+    /** Frames that stopped for a minute (a paused viewfinder) don't count as the subject being gone. */
+    @Test
+    fun afterAPauseThePatchIsStillFollowed() {
+        val t = PatternTracker()
+        assertTrue(t.start(w, h, frame(100, 80), 120f / w, 100f / h, 0))
+        t.rebase(60_000)
+        val r = assertNotNullResult(t.update(w, h, frame(102, 81), 60_066))
+        assertFalse(r.lost)
+        assertTrue(r.found)
+    }
+
+    @Test
+    fun theSearchGivesUp() {
+        val t = searchingTracker()
+        var now = 500L
+        while (t.active && now < 15000) {
+            now += 66
+            assertFalse(assertNotNullResult(t.update(w, h, frame(100, 80, covered = true), now)).found)
+        }
+        assertFalse(t.active)
+        assertTrue(now > PatternTracker.LOST_AFTER_MS + PatternTracker.SEARCH_FOR_MS)
+        assertTrue(now < PatternTracker.LOST_AFTER_MS + PatternTracker.SEARCH_FOR_MS + 100)
+    }
+
+    @Test
+    fun twoAlikeSubjectsAreNotChosenBetween() {
+        val t = searchingTracker()
+        val two = frame(30, 40)
+        for (y in 0 until 40) for (x in 0 until 40) two[(160 + y) * w + 230 + x] = subject[y * 40 + x].toByte()
+        var now = 500L
+        while (t.active && now < 15000) {
+            now += 66
+            assertFalse(assertNotNullResult(t.update(w, h, two, now)).found)
+        }
+        assertFalse(t.active)
+    }
+
+    @Test
+    fun aRepeatingPatternIsAmbiguous() {
+        val tile = texture(3, 16, 16)
+        val striped = ByteArray(w * h) { tile[(it / w % 16) * 16 + it % w % 16].toByte() }
+        val t = PatternTracker()
+        assertTrue(t.start(w, h, striped, 0.5f, 0.5f, 0))
+        assertTrue(assertNotNullResult(t.update(w, h, striped, 66)).ambiguous)
+        assertTrue(t.start(w, h, frame(100, 80), 120f / w, 100f / h, 0))
+        assertFalse(assertNotNullResult(t.update(w, h, frame(100, 80), 66)).ambiguous)
+    }
+
+    @Test
+    fun aLaterViewOfATurningSubjectFindsItAgain() {
+        // The subject's look slowly becomes half another's (it turns), then it is covered and comes back elsewhere:
+        // the tap's view alone correlates about 0.7 with that.
+        val other = texture(6, 40, 40)
+        fun turned(k: Float, sx: Int, sy: Int): ByteArray {
+            val out = frame(sx, sy)
+            for (y in 0 until 40) for (x in 0 until 40) {
+                val v = subject[y * 40 + x] * (1 - k) + other[y * 40 + x] * k
+                out[(sy + y) * w + sx + x] = v.toInt().toByte()
+            }
+            return out
+        }
+        val t = PatternTracker()
+        assertTrue(t.start(w, h, turned(0f, 100, 80), 120f / w, 100f / h, 0))
+        var now = 0L
+        for (i in 1..30) {
+            now += 66
+            val k = min(i / 40f, 0.5f)
+            assertTrue(assertNotNullResult(t.update(w, h, turned(k, 100, 80), now)).found)
+        }
+        assertTrue(t.viewCount > 0)
+        now += 500
+        assertTrue(assertNotNullResult(t.update(w, h, frame(100, 80, covered = true), now)).searching)
+        var back: PatternTracker.Result? = null
+        for (i in 1..10) {
+            if (back != null) break
+            now += 200
+            val r = assertNotNullResult(t.update(w, h, turned(0.5f, 220, 150), now))
+            if (r.found) back = r
+        }
+        assertEquals(240f / w, assertNotNullResult(back).x, 2f / w)
+    }
+
+    @Test
+    fun timingsOfATrackedFrameAndASearch() {
+        val t = PatternTracker()
+        val seen = frame(100, 80)
+        assertTrue(t.start(w, h, seen, 120f / w, 100f / h, 0))
+        var began = System.nanoTime()
+        for (i in 1..50) t.update(w, h, seen, i.toLong())
+        println("PatternTracker tracked frame: ${(System.nanoTime() - began) / 50 / 1e6} ms")
+        val gone = frame(100, 80, covered = true)
+        t.update(w, h, gone, 500)
+        began = System.nanoTime()
+        for (i in 1..10) t.update(w, h, gone, 500 + i * 200L)
+        println("PatternTracker whole-frame search: ${(System.nanoTime() - began) / 10 / 1e6} ms")
     }
 
     private fun assertNotNullResult(r: PatternTracker.Result?): PatternTracker.Result {
