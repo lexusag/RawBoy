@@ -40,7 +40,9 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.offset
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.addPathNodes
 import app.rawboy.camera.capture.FlashMode
@@ -84,6 +86,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
@@ -258,6 +261,8 @@ fun CameraScreen(
     val zoomPresets by vm.zoomPresets.collectAsStateWithLifecycle()
     val dragPoint by vm.dragPoint.collectAsStateWithLifecycle()
     val tracking by vm.tracking.collectAsStateWithLifecycle()
+    val trackWanted by vm.trackWanted.collectAsStateWithLifecycle()
+    val trackSearching by vm.trackSearching.collectAsStateWithLifecycle()
     val focusSize by vm.controller.focusSize.collectAsStateWithLifecycle()
     val flashAvailable by vm.flashAvailable.collectAsStateWithLifecycle()
     val screenFlashCamera by vm.screenFlashCamera.collectAsStateWithLifecycle()
@@ -576,7 +581,7 @@ fun CameraScreen(
                         loupe = loupe,
                         onLuma = if (shown.scanQr && recordingMs == null) vm::onViewfinderLuma else null,
                         // Only while a tap's focus may be tracked: the copies cost nothing otherwise.
-                        onTrackLuma = if (shown.trackFocus && focusPoint != null) vm::onTrackLuma else null,
+                        onTrackLuma = if (trackWanted && focusPoint != null) vm::onTrackLuma else null,
                         turns = turns,
                         zoom = zoom,
                         videoSink = videoSink,
@@ -754,12 +759,12 @@ fun CameraScreen(
                                             // Tap closes the stock tray if open, otherwise shoots (Street tap-to-shoot) or locks focus.
                                             if (stockTrayOpen) {
                                                 stockTrayOpen = false
-                                            } else if (manualOpen) {
-                                                manualOpen = false
                                             } else if (tapToShoot) {
                                                 vm.shutter()
                                             } else {
-                                                vm.focusAt(start.x / size.width, start.y / size.height)
+                                                // Closes the manual controls too, and focuses there all the same.
+                                                manualOpen = false
+                                                vm.tapFocus(start.x / size.width, start.y / size.height)
                                             }
                                         } else if (canSwipeStock) {
                                             val delta = swipeStockDelta(lastPos.x - start.x, lastPos.y - start.y, turns, swipeThreshold)
@@ -769,10 +774,10 @@ fun CameraScreen(
                                 },
                         )
                         // Over the tap area, under the lens selector and the AF LOCK badge.
-                        if (!easy && !street && !stockTrayOpen) shownFocus?.let { (x, y) -> FocusHandle(x, y, viewSize, vm::focusAt, vm::dragFocus, vm::endDragFocus) }
+                        if (!easy && !street && !stockTrayOpen) shownFocus?.let { (x, y) -> FocusHandle(x, y, viewSize, vm::tapFocus, vm::dragFocus, vm::endDragFocus) }
                     }
                     Box(Modifier.matchParentSize().turned(turns)) {
-                        shownFocus?.let { (x, y) -> FocusRing(x, y, if (dragPoint != null) null else afState, focusSize) }
+                        shownFocus?.let { (x, y) -> FocusRing(x, y, if (dragPoint != null) null else afState, focusSize, searching = trackSearching && dragPoint == null) }
                         loupe?.let { LoupeFrame(it, focusSize) }
                     }
                     if (shown.showGrid) GridOverlay(Modifier.matchParentSize())
@@ -903,7 +908,8 @@ fun CameraScreen(
                         InfoReadoutBar(
                             readout = infoReadout,
                             state = readoutState,
-                            onOpen = { manualOpen = true },
+                            // A second tap closes them again.
+                            onOpen = { manualOpen = !manualOpen },
                             onAuto = vm::allToAuto,
                             modifier = Modifier.align(Alignment.TopCenter).padding(top = 4.dp),
                         )
@@ -917,6 +923,17 @@ fun CameraScreen(
                                 .padding(top = readoutTop)
                                 .padding(8.dp)
                                 .size(width = 120.dp, height = 48.dp),
+                        )
+                    }
+                    // Video: stabilization on/off in one tap, under the histogram (Settings › Video stabilization picks the mode).
+                    if (videoMode && !easy && !street) {
+                        StabilizationButton(
+                            on = settings.videoStabilizationMode != VideoStabilizationMode.OFF,
+                            enabled = recordingMs == null,
+                            onClick = vm::toggleVideoStabilization,
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(top = readoutTop + if (shown.showHistogram) 64.dp else 8.dp, end = 8.dp),
                         )
                     }
                     // The Exposure swipe's ruler down the right edge, under the histogram, clear of the lock chip.
@@ -1530,10 +1547,11 @@ private fun ZoomSelector(
 /**
  * Focus lock ring at ([x], [y]) of the viewfinder (normalised): pulsing while focusing, white once
  * focus is locked, red when the camera couldn't find focus there. The ring is about the metered spot; the square
- * inside it is the AF box ([focusSize] of the short side); a dot once AF falls back to the ring's area.
+ * inside it is the AF box ([focusSize] of the short side); a dot once AF falls back to the ring's area. Dim and dashed
+ * while a tracked subject is out of sight and [searching] for.
  */
 @Composable
-private fun BoxScope.FocusRing(x: Float, y: Float, afState: Int?, focusSize: Float) {
+private fun BoxScope.FocusRing(x: Float, y: Float, afState: Int?, focusSize: Float, searching: Boolean = false) {
     val scanning = afState == CameraMetadata.CONTROL_AF_STATE_ACTIVE_SCAN || afState == CameraMetadata.CONTROL_AF_STATE_PASSIVE_SCAN
     val pulse by rememberInfiniteTransition(label = "focus").animateFloat(
         initialValue = 0.4f,
@@ -1548,11 +1566,12 @@ private fun BoxScope.FocusRing(x: Float, y: Float, afState: Int?, focusSize: Flo
     Canvas(
         Modifier
             .matchParentSize()
-            .graphicsLayer { alpha = if (scanning) pulse else 1f },
+            .graphicsLayer { alpha = if (searching) 0.55f else if (scanning) pulse else 1f },
     ) {
         val radius = ringSize.toPx() / 2
         val center = Offset(x * size.width, y * size.height)
-        drawCircle(color, radius, center, style = Stroke(width = 2.dp.toPx()))
+        val dash = if (searching) PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 5.dp.toPx())) else null
+        drawCircle(color, radius, center, style = Stroke(width = 2.dp.toPx(), pathEffect = dash))
         if (focusSize < MeterArea.SPOT_SIZE) {
             val box = focusSize * min(size.width, size.height)
             drawRect(color, center - Offset(box / 2, box / 2), Size(box, box), style = Stroke(width = 1.5.dp.toPx()))
@@ -1610,6 +1629,46 @@ private fun BoxScope.FocusHandle(
                 }
             },
     )
+}
+
+/**
+ * Video stabilization on or off (video mode, top right of the picture): white with a phone and its shake marks when
+ * on, dark and slashed when off; dimmed and inert while recording, since a change restarts the preview.
+ */
+@Composable
+private fun StabilizationButton(on: Boolean, enabled: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val label = tr("Video stabilization")
+    val state = if (on) tr("On") else tr("Off")
+    val fg = if (on) Color.Black else Color.White
+    Box(
+        modifier
+            .size(40.dp)
+            .graphicsLayer { alpha = if (enabled) 1f else 0.4f }
+            .clip(CircleShape)
+            .background(if (on) Color.White.copy(alpha = 0.92f) else Color(0x99000000))
+            .clickable(enabled = enabled, role = Role.Switch, onClick = onClick)
+            .semantics {
+                contentDescription = label
+                stateDescription = state
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(Modifier.size(22.dp)) {
+            val stroke = 1.6.dp.toPx()
+            // The phone, upright in the middle.
+            val pw = size.width * 0.36f
+            val ph = size.height * 0.62f
+            val topLeft = Offset((size.width - pw) / 2, (size.height - ph) / 2)
+            drawRoundRect(fg, topLeft, Size(pw, ph), CornerRadius(2.5.dp.toPx()), style = Stroke(stroke))
+            // Shake marks either side.
+            val gap = size.width * 0.1f
+            for (side in listOf(-1f, 1f)) {
+                val x = size.width / 2 + side * (pw / 2 + gap)
+                drawLine(fg, Offset(x, size.height * 0.36f), Offset(x, size.height * 0.64f), stroke, StrokeCap.Round)
+            }
+            if (!on) drawLine(fg, Offset(size.width * 0.12f, size.height * 0.12f), Offset(size.width * 0.88f, size.height * 0.88f), stroke, StrokeCap.Round)
+        }
+    }
 }
 
 /** The loupe's frame (the renderer draws the image inside it), with the AF box magnified at its centre. */
