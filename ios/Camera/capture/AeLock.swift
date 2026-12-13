@@ -33,6 +33,15 @@ struct AeLock {
         waitingSince = again ? now : nil
     }
 
+    /**
+     * A press and hold at a point: an older lock comes off, so auto exposure meters there, and the new one goes on once
+     * it has settled.
+     */
+    mutating func meterThenLock(now: TimeInterval) {
+        release()
+        waitingSince = now
+    }
+
     /** A viewfinder frame arrived while waiting; `adjusting`: auto exposure is still moving. */
     mutating func frame(adjusting: Bool, now: TimeInterval) {
         guard let since = waitingSince else { return }

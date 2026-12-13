@@ -53,4 +53,14 @@ final class AeLockTests: XCTestCase {
         XCTAssertFalse(lock.isWaiting)
         XCTAssertTrue(lock.isOn)
     }
+
+    /** A second press and hold lets auto exposure meter the new point before locking again. */
+    func testAPressAtAPointReleasesAndLocksAgainOnceSettled() {
+        lock.longPress(buttonLocked: false, ready: true)
+        lock.meterThenLock(now: 0)
+        XCTAssertFalse(lock.isOn)
+        XCTAssertTrue(lock.isWaiting)
+        lock.frame(adjusting: false, now: AeLock.minSettle)
+        XCTAssertTrue(lock.isOn)
+    }
 }

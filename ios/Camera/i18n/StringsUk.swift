@@ -1142,8 +1142,8 @@ let ukrainian: [String: String] = [
         "Дотик і утримання на кадрі",
     "Tap the picture to lock focus there; brightness follows that spot.":
         "Торкніться кадру, щоб зафіксувати тут фокус; яскравість підлаштується під це місце.",
-    "Press and hold the picture to lock only the brightness.":
-        "Утримуйте палець на кадрі, щоб зафіксувати лише яскравість.",
+    "Press and hold the picture to lock focus and brightness there.":
+        "Утримуйте палець на кадрі, щоб зафіксувати там фокус і яскравість.",
     "Tap AF LOCK ✕ or AE/AF LOCK ✕ at the top to unlock. Tap ✕ by the yellow values to go back to auto.":
         "Щоб зняти фіксацію, торкніться AF ФІКС. ✕ або AE/AF ФІКС. ✕ угорі. Щоб повернути авто, торкніться ✕ біля жовтих значень.",
     "EV, ISO, shutter, white balance":

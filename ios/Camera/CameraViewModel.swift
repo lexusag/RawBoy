@@ -936,13 +936,26 @@ final class CameraViewModel: ObservableObject {
     }
 
     /** Focus lock at a point of the viewfinder (upright normalised, as shown). */
-    func focusAt(_ x: Double, _ y: Double) {
+    /**
+     * A press and hold on the picture, as Apple Camera's AE/AF LOCK: focus and meter at the point, then lock the
+     * exposure once it has settled there. With ISO and shutter set by hand only the focus moves.
+     */
+    func lockFocusAndExposure(_ x: Double, _ y: Double) {
+        guard status == .ready, !switchingLens else { return }
+        // The old lock must be off the camera before the new point reaches it.
+        if manualExposure == nil { releaseExposure() }
+        focusAt(x, y, track: false)
+        if manualExposure == nil { aeLock.meterThenLock(now: ProcessInfo.processInfo.systemUptime) }
+    }
+
+    /** [track]: follow the subject there (with tracking on in Settings). */
+    func focusAt(_ x: Double, _ y: Double, track: Bool = true) {
         guard status == .ready, !switchingLens else { return }
         focusPoint = CGPoint(x: x, y: y)
         stopTracking()
         let ux = unzoom(x), uy = unzoom(y)
         // Focus first scans at the tap as usual; the tracker takes over from the next frame.
-        if settings.trackFocus { subject.begin(ux, uy) }
+        if track && settings.trackFocus { subject.begin(ux, uy) }
         controller.focusAt(ux, uy)
     }
 

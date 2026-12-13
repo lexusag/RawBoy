@@ -864,15 +864,15 @@ struct CameraScreen: View {
                         GeometryReader { geo in
                           ZStack(alignment: .topLeading) {
                             Color.clear.contentShape(Rectangle())
-                                // Press and hold: AE LOCK. A tap dismisses the stock tray if open, else locks focus there.
+                                // Press and hold: focus and exposure lock there. A tap dismisses the stock tray if open, else locks focus there.
                                 .gesture(
                                     LongPressGesture(minimumDuration: 0.5, maximumDistance: 12)
                                         .onEnded { _ in
                                             guard !stockTrayOpen, pinchBaseZoom == nil else { return }
                                             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                                            vm.lockExposure()
-                                            // Only when the lock engaged: not with ISO and shutter set by hand.
-                                            if vm.aeLock.isOn, let at = pressAt { lockPulse = LockPulse(at: at) }
+                                            guard let at = pressAt else { return }
+                                            vm.lockFocusAndExposure(at.x / geo.size.width, at.y / geo.size.height)
+                                            lockPulse = LockPulse(at: at)
                                         }
                                         .exclusively(before: SpatialTapGesture().onEnded { tap in
                                             if stockTrayOpen {
