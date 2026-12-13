@@ -1473,7 +1473,11 @@ final class CameraController: NSObject, @unchecked Sendable {
                 device.activeVideoMinFrameDuration = .invalid
                 device.activeVideoMaxFrameDuration = .invalid
                 // The shortest frame only: the longest stays the camera's own, so a dim scene still gets its time.
-                if let capped { device.activeVideoMinFrameDuration = capped }
+                if let capped {
+                    // A shortest frame longer than the longest raises.
+                    if CMTimeCompare(device.activeVideoMaxFrameDuration, capped) < 0 { device.activeVideoMaxFrameDuration = capped }
+                    device.activeVideoMinFrameDuration = capped
+                }
             }
             device.unlockForConfiguration()
             let d = device.activeVideoMinFrameDuration
