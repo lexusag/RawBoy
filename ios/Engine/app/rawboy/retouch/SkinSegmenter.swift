@@ -80,7 +80,8 @@ public enum SkinSegmenter {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var segmenter: ImageSegmenter?
     nonisolated(unsafe) private static var landmarker: FaceLandmarker?
-    nonisolated(unsafe) private static var segmenterOnGPU = false
+    nonisolated(unsafe) private static var gpuFailures = 0
+    private static let maxGPUFailures = 3
     nonisolated(unsafe) private static var wantsGPU = false
 
     /**
@@ -107,38 +108,37 @@ public enum SkinSegmenter {
         return path
     }
 
-    private static func getSegmenter() throws -> ImageSegmenter {
-        if let segmenter { return segmenter }
+    private static func makeSegmenter(gpu: Bool) throws -> ImageSegmenter {
         let options = ImageSegmenterOptions()
         options.baseOptions.modelAssetPath = try modelPath(model, "tflite")
+        options.baseOptions.delegate = gpu ? .GPU : .CPU
         options.runningMode = .image
         options.shouldOutputConfidenceMasks = true
         options.shouldOutputCategoryMask = false
-        if wantsGPU {
-            options.baseOptions.delegate = .GPU
-            do {
-                let s = try ImageSegmenter(options: options)
-                (segmenter, segmenterOnGPU) = (s, true)
-                return s
-            } catch {
-                logger.error("skin: no GPU segmenter, using the CPU: \(error.localizedDescription, privacy: .public)")
-                options.baseOptions.delegate = .CPU
-            }
-        }
-        let s = try ImageSegmenter(options: options)
-        (segmenter, segmenterOnGPU) = (s, false)
-        return s
+        return try ImageSegmenter(options: options)
     }
 
-    /** The segmentation masks. A failure on the GPU (refused in the background, say) reruns on the CPU. */
+    /**
+     * The segmentation masks. A GPU failure (refused in the background, say) reruns this photo on the CPU and the
+     * next one tries the GPU again; after [maxGPUFailures] it stays on the CPU.
+     */
     private static func runSegmenter(_ image: MPImage) throws -> ImageSegmenterResult {
-        do {
-            return try getSegmenter().segment(image: image)
-        } catch where segmenterOnGPU {
-            logger.error("skin: GPU segmentation failed, using the CPU: \(error.localizedDescription, privacy: .public)")
-            (segmenter, segmenterOnGPU, wantsGPU) = (nil, false, false)
-            return try getSegmenter().segment(image: image)
+        if wantsGPU && gpuFailures < maxGPUFailures {
+            do {
+                let s = try segmenter ?? makeSegmenter(gpu: true)
+                segmenter = s
+                return try s.segment(image: image)
+            } catch {
+                logger.error("skin: GPU segmentation failed, using the CPU: \(error.localizedDescription, privacy: .public)")
+                gpuFailures += 1
+                segmenter = nil
+                // Not kept: the next photo tries the GPU again.
+                return try makeSegmenter(gpu: false).segment(image: image)
+            }
         }
+        let s = try segmenter ?? makeSegmenter(gpu: false)
+        segmenter = s
+        return try s.segment(image: image)
     }
 
     private static func getLandmarker() throws -> FaceLandmarker {
@@ -220,7 +220,7 @@ public enum SkinSegmenter {
             }
             hasSkin = skinArea > 0.002 * Double(w * h)
         }
-        logger.debug("skin (MediaPipe, gpu=\(segmenterOnGPU), faceParser=\(parsed)): segmentation \(Int(tSeg.timeIntervalSince(start) * 1000)) ms, landmarks \(Int(tLandmarks.timeIntervalSince(tSeg) * 1000)) ms, refine \(Int(Date().timeIntervalSince(tLandmarks) * 1000)) ms, faces=\(faceShapes.count)")
+        logger.debug("skin (MediaPipe, gpu=\(wantsGPU && gpuFailures == 0), faceParser=\(parsed)): segmentation \(Int(tSeg.timeIntervalSince(start) * 1000)) ms, landmarks \(Int(tLandmarks.timeIntervalSince(tSeg) * 1000)) ms, refine \(Int(Date().timeIntervalSince(tLandmarks) * 1000)) ms, faces=\(faceShapes.count)")
 
         // Smoothing scale from the face size: ~1.2% of the face diameter.
         let faceDiameter = faceArea > 4 ? 2 * (faceArea / .pi).squareRoot() * scale : 0
