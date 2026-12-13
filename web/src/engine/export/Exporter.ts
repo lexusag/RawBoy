@@ -4,7 +4,7 @@ import { sharedDeveloper } from '../gl/ThumbnailRenderer';
 import { SCAN_MARGIN, SCAN_SCALE, filmScanApplies, scanSize } from '../gl/ScanScale';
 import { rect, type PixelRect } from '../gl/Zoom';
 import { waveletDenoiseHalfRgb } from '../gl/WaveletDenoise';
-import { blendHalfRgb, runAiDenoise } from '../retouch/AiDenoiser';
+import { aiDenoiseSupported, blendHalfRgb, runAiDenoise } from '../retouch/AiDenoiser';
 import type { RawImage } from '../raw/RawImage';
 import { rawWorker } from '../raw/RawWorker';
 import { BandDownscaler } from './BandDownscaler';
@@ -207,8 +207,8 @@ async function renderBands(image: RawImage, params: ShaderParams, minGrainPx: nu
     const out = tiles[i].out;
     let tilePixels = pixels;
     let preDenoised = false;
-    if (params.aiDenoise > 0) {
-      // Wavelet (Luma/Colour) denoise first, then the network on its output, then the develop as usual minus that
+    if (params.aiDenoise > 0 && aiDenoiseSupported()) {
+      // Without JSPI the browser can't run the network: the photo exports without AI. Wavelet (Luma/Colour) denoise first, then the network on its output, then the develop as usual minus that
       // pre-pass (its margin includes WAVELET_DENOISE_MARGIN + AI_DENOISE_MARGIN). Strength 0 = the render without AI.
       const base = waveletDenoiseHalfRgb(pixels, src.width, src.height, 1, params.denoise, params.colorDenoise);
       preDenoised = base !== pixels;

@@ -185,15 +185,17 @@ export async function denoiseTiled(
 
 // ── Worker-side ONNX Runtime execution ───────────────────────────────────────────────────────────────────────────────
 
-type Ort = typeof import('onnxruntime-web/webgpu');
-type Session = import('onnxruntime-web/webgpu').InferenceSession;
+// The JSPI build (WebAssembly stack switching) carries the WebGPU provider in an 18 MB WASM; the asyncify build of the
+// same is 27 MB, over Cloudflare Pages' 25 MiB per-file limit, so the site can't serve it. [aiDenoiseFast] checks JSPI.
+type Ort = typeof import('onnxruntime-web/jspi');
+type Session = import('onnxruntime-web/jspi').InferenceSession;
 
 let ortPromise: Promise<Ort> | null = null;
 let sessionPromise: Promise<{ ort: Ort; session: Session; provider: 'webgpu' | 'wasm' }> | null = null;
 
 function getSession(baseUrl: string) {
   return (sessionPromise ??= (async () => {
-    const ort = await (ortPromise ??= import('onnxruntime-web/webgpu'));
+    const ort = await (ortPromise ??= import('onnxruntime-web/jspi'));
     ort.env.wasm.numThreads = Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 2) - 1));
     const url = new URL(AI_DENOISE_MODEL_FILE, baseUrl).href;
     if (typeof navigator !== 'undefined' && 'gpu' in navigator) {
@@ -242,11 +244,18 @@ export async function denoiseHere(
   return { pixels: out, elapsedMs: Math.round(performance.now() - t0), provider, tiles: total };
 }
 
-/** Whether this browser can run AI denoise at a usable speed (WebGPU with an adapter); cached. */
 let gpuCheck: Promise<boolean> | null = null;
+
+/** ONNX Runtime's JSPI build needs WebAssembly stack switching (WebAssembly.Suspending: Chrome/Edge 137+). */
+export function aiDenoiseSupported(): boolean {
+  return typeof (WebAssembly as unknown as { Suspending?: unknown }).Suspending === 'function';
+}
+
+/** Whether this browser can run AI denoise at a usable speed (JSPI, and WebGPU with an adapter); cached. */
 export function aiDenoiseFast(): Promise<boolean> {
   return (gpuCheck ??= (async () => {
     try {
+      if (!aiDenoiseSupported()) return false;
       const gpu = (navigator as Navigator & { gpu?: { requestAdapter(): Promise<unknown> } }).gpu;
       return gpu != null && (await gpu.requestAdapter()) != null;
     } catch {
