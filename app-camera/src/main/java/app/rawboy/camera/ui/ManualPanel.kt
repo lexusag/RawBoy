@@ -71,6 +71,7 @@ import app.rawboy.camera.capture.ManualControl
 import app.rawboy.camera.capture.ManualExposure
 import app.rawboy.camera.capture.ManualWhite
 import app.rawboy.camera.i18n.tr
+import app.rawboy.rawvideo.RawVideoFormat
 import kotlin.math.log2
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -93,7 +94,8 @@ private val ShadowedText = Shadow(Color.Black.copy(alpha = 0.9f), Offset.Zero, 6
  * automatic. A tap on a name selects it; a tap on the selected one's name puts it back to auto.
  *
  * The dial's pointer stands still and the ticks move under it with the finger. Dragging ISO or shutter speed takes both
- * over from auto exposure (EV is off meanwhile). Video has no ISO and shutter. With the flash on, on a lens without RAW,
+ * over from auto exposure (EV is off meanwhile). Video from the ISP has no ISO and shutter; RAW video has both, the
+ * shutter never longer than a frame and its usual values as shutter angles. With the flash on, on a lens without RAW,
  * or in Street or Easy mode, ISO and shutter only show.
  */
 @Composable
@@ -113,8 +115,13 @@ internal fun ManualPanel(
     val haptics = LocalHapticFeedback.current
     val tick = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
 
-    val controls = ManualControl.offered(video)
-    val current = ManualControl.current(selected, video)
+    val engine by vm.videoEngine.collectAsStateWithLifecycle()
+    // RAW video: ISO and shutter like photo mode, at the video's frame rate.
+    val rawVideoFps = if (video && engine?.raw == true) vm.videoFrameRate() else null
+    // Only video from the ISP leaves ISO and shutter out.
+    val ispVideo = video && rawVideoFps == null
+    val controls = ManualControl.offered(ispVideo)
+    val current = ManualControl.current(selected, ispVideo)
     // By hand only where it applies now: with the flash on, held values wait (and the dials show the camera's).
     val byHand = manual != null && canSetExposure
     val ev = settings.exposureEv
@@ -144,7 +151,7 @@ internal fun ManualPanel(
             }
         }
     }
-    val scale = scaleOf(current, vm, readout, byHand, canSetExposure, ev, isOff(ManualControl.EV), tick)
+    val scale = scaleOf(current, vm, readout, byHand, canSetExposure, ev, isOff(ManualControl.EV), tick, rawVideoFps)
 
     Column(
         modifier
@@ -167,7 +174,7 @@ internal fun ManualPanel(
                         .alpha(if (off) 0.35f else 1f)
                         .clickable(enabled = !off, role = Role.Button) {
                             tick()
-                            if (ManualControl.tapReturnsToAuto(c, selected, video)) returnToAuto(c) else onSelect(c)
+                            if (ManualControl.tapReturnsToAuto(c, selected, ispVideo)) returnToAuto(c) else onSelect(c)
                         }
                         .semantics(mergeDescendants = true) {
                             contentDescription = spoken
@@ -334,6 +341,8 @@ private fun scaleOf(
     ev: Float,
     evOff: Boolean,
     tick: () -> Unit,
+    /** RAW video's frame rate: the shutter's usual values are angles then. Null in photo mode. */
+    rawVideoFps: Int? = null,
 ): Scale = when (current) {
     ManualControl.ISO -> {
         // Thirds of a stop; steps index ISO_STOPS.
@@ -369,8 +378,16 @@ private fun scaleOf(
                 if (vm.manualExposure.value != before) tick()
             },
             reset = vm::releaseManualExposure,
-            presets = DialMath.presets(DialMath.SHUTTER_PRESETS, range) { d -> ManualExposure.nearestShutterStop(1_000_000_000L / d) }
-                .map { it to InfoReadout.shutterText(stops[it]) },
+            presets = if (rawVideoFps != null) {
+                // The film camera's angles at this frame rate: 180° is 1/48 s at 24 fps, 1/60 s at 30.
+                DialMath.VIDEO_ANGLE_PRESETS.mapNotNull { angle ->
+                    ManualExposure.nearestShutterStop(RawVideoFormat.exposureForAngle(angle, rawVideoFps))
+                        .takeIf { it in range }?.let { it to "$angle°" }
+                }.distinctBy { it.first }
+            } else {
+                DialMath.presets(DialMath.SHUTTER_PRESETS, range) { d -> ManualExposure.nearestShutterStop(1_000_000_000L / d) }
+                    .map { it to InfoReadout.shutterText(stops[it]) }
+            },
         )
     }
     ManualControl.WB -> {

@@ -3506,6 +3506,8 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
      */
     private fun metered(ambient: FrameState): Pair<Long, Float> {
         val atZero = 2.0.pow(-appliedCompensationEv(ambient, ofFrame = true).toDouble())
+        // RAW video: no still; the frame as the viewfinder and the recorder show it, its digital boost included.
+        if (rawVideoSession) return (ambient.exposureNs * ambient.postRawBoost * atZero).toLong() to ambient.iso
         return when (platform.still.compensation) {
             CompensationModel.BOOST_STAYS_DIGITAL -> (ambient.exposureNs * stillGain(ambient) * atZero).toLong() to ambient.iso
             CompensationModel.AE_GAIN_IN_RAW -> (ambient.exposureNs * atZero).toLong() to ambient.iso * ambient.postRawBoost

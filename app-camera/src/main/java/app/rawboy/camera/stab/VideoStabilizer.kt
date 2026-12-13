@@ -19,7 +19,9 @@ import java.util.concurrent.Executors
 
 /**
  * Stabilize later, on the phone (video-stabilization plan, Phase 2): after a recording with motion data, renders a
- * stabilized copy ([StabPlan] + [StabRenderer]) and saves it beside the video as `<name>-stab.mp4`. Full-frame 4:3
+ * stabilized copy ([StabPlan] + [StabRenderer]) and saves it beside the video as `<name>-stab.mp4`. With Saved files
+ * at Stabilized only the video and its motion data are deleted once the copy is saved, never before: if anything
+ * fails the original stays. Full-frame 4:3
  * recordings are cropped to sharp 16:9 (`1920x1080` / `1080x1920`) at [CROP_16_9] (88% horizontal sharpness + 34%
  * vertical stabilization margin). One video at a time, on a background thread of the app's own, so it carries on when
  * the camera screen goes; a partial wake lock keeps it going with the screen off.
@@ -55,9 +57,17 @@ object VideoStabilizer {
 
     /**
      * Queues [video] (named [name], without extension) with its [motion] file; [done] gets a one-line message for the
-     * user (on the stabilizing thread).
+     * user (on the stabilizing thread). Without [keepOriginal], [video] and [motion] go once the copy is saved.
      */
-    fun enqueue(context: Context, video: Uri, name: String, motion: File, gain: Map<String, MotionGain>, done: (String) -> Unit) {
+    fun enqueue(
+        context: Context,
+        video: Uri,
+        name: String,
+        motion: File,
+        gain: Map<String, MotionGain>,
+        keepOriginal: Boolean,
+        done: (String) -> Unit,
+    ) {
         val app = context.applicationContext
         _pending.value++
         // A foreground service keeps the process alive after the camera screen goes: a render of a long take is
@@ -69,7 +79,7 @@ object VideoStabilizer {
             lock.acquire(WAKE_MS)
             try {
                 waitWhileRecording()
-                val (text, saved) = stabilize(app, video, name, motion, gain)
+                val (text, saved) = stabilize(app, video, name, motion, gain, keepOriginal)
                 StabilizeService.report(app, text, failed = !saved)
                 done(text)
             } catch (e: Throwable) {
@@ -84,19 +94,43 @@ object VideoStabilizer {
         }
     }
 
-    private fun stabilize(context: Context, video: Uri, name: String, motion: File, gain: Map<String, MotionGain>): Pair<String, Boolean> {
+    private fun stabilize(
+        context: Context,
+        video: Uri,
+        name: String,
+        motion: File,
+        gain: Map<String, MotionGain>,
+        keepOriginal: Boolean,
+    ): Pair<String, Boolean> {
         val data = BufferedInputStream(FileInputStream(motion), 1 shl 16).use { MotionData.read(it) }
         val label = Stabilizer.inputOf(data.headerJson).label
         val g = gain[label]
         return when (
-            Stabilizer.render(
+            val outcome = Stabilizer.render(
                 context, video, name, data, Edition.FOLDER,
                 gain = floatArrayOf(g?.x ?: 1f, g?.y ?: 1f),
                 onProgress = { waitWhileRecording() },
             )
         ) {
-            is Stabilizer.Outcome.Saved -> tr("Stabilized copy saved to Movies/%s", Edition.FOLDER) to true
+            // An empty copy (no frame rendered) never replaces the video.
+            is Stabilizer.Outcome.Saved -> if (keepOriginal || outcome.seconds <= 0f) {
+                tr("Stabilized copy saved to Movies/%s", Edition.FOLDER) to true
+            } else {
+                dropOriginal(context, video, motion)
+                tr("Stabilized video saved to Movies/%s", Edition.FOLDER) to true
+            }
             Stabilizer.Outcome.NoPlan -> tr("This video can't be stabilized (selfie camera or no motion data)") to false
         }
+    }
+
+    /**
+     * Stabilized only: the video and its motion data go once the steadied copy is saved. The app made the video, so it
+     * may delete it without asking; if it can't, both files stay.
+     */
+    private fun dropOriginal(context: Context, video: Uri, motion: File) {
+        val deleted = runCatching { context.contentResolver.delete(video, null, null) }
+            .onFailure { Log.w(TAG, "couldn't delete the original $video", it) }
+            .getOrDefault(0)
+        if (deleted > 0) motion.delete()
     }
 }

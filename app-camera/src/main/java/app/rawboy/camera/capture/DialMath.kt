@@ -38,6 +38,9 @@ object DialMath {
 
     /** The shutter's as divisors of a second. */
     val SHUTTER_PRESETS = listOf(1000, 500, 250, 125, 60, 30)
+
+    /** RAW video's shutter values, as angles of the frame (the longest, 360°, is a whole frame). */
+    val VIDEO_ANGLE_PRESETS = listOf(45, 90, 180, 360)
     val KELVIN_PRESETS = listOf(3200, 4000, 5000, 5600, 6500)
     val EV_PRESETS = listOf(-2, -1, 0, 1, 2)
 
@@ -51,7 +54,7 @@ enum class ManualControl {
     ISO, SHUTTER, WB, EV;
 
     companion object {
-        /** Video has no ISO and shutter. */
+        /** Video from the ISP ([video]) has no ISO and shutter; RAW video has them, as photo mode. */
         fun offered(video: Boolean): List<ManualControl> = if (video) listOf(WB, EV) else entries
 
         /** The highlighted one: the selected value, or EV where it isn't offered. */

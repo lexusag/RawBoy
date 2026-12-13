@@ -206,6 +206,8 @@ import app.rawboy.camera.depth.DepthCalibrationActivity
 import app.rawboy.camera.VideoFps
 import app.rawboy.camera.VideoQuality
 import app.rawboy.camera.VideoStabilizationMode
+import app.rawboy.camera.StabilizedFiles
+import app.rawboy.stab.StabCrop
 import app.rawboy.camera.CameraSettings
 import app.rawboy.camera.CameraStatus
 import app.rawboy.camera.CameraViewModel
@@ -598,6 +600,8 @@ fun CameraScreen(
                     )
                     // Shade what a 16:9 clip will crop off only when the camera streams 4:3 without motion data.
                     if (videoMode && !video16x9Stream && !shown.videoMotionData) VideoFrameMask(if (turns % 2 == 1) 16f / 9f else 9f / 16f)
+                    // Enhanced records the whole 4:3 frame: a thin line shows the steadied 16:9 video's frame.
+                    if (videoMode && shown.videoMotionData) VideoFrameGuide(if (turns % 2 == 1) 16f / 9f else 9f / 16f)
                     // Taps, swipes, the focus handle, ring and loupe work in the upright picture's coordinates, turned with it.
                     Box(
                         Modifier
@@ -1817,6 +1821,32 @@ private fun SnapFocusChip(
     )
 }
 
+/**
+ * Outlines the stabilized video's frame inside the recorded 4:3 one: [target] aspect (width / height as the window shows
+ * it), [StabCrop.CROP_16_9] of the frame's long side, centred. The steadying moves it, so it is a guide, not a crop.
+ */
+@Composable
+private fun VideoFrameGuide(target: Float) {
+    androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
+        val fill = StabCrop.CROP_16_9.toFloat()
+        val w: Float
+        val h: Float
+        if (target >= 1f) {
+            w = size.width * fill
+            h = w / target
+        } else {
+            h = size.height * fill
+            w = h * target
+        }
+        drawRect(
+            Color.White.copy(alpha = 0.6f),
+            androidx.compose.ui.geometry.Offset((size.width - w) / 2f, (size.height - h) / 2f),
+            androidx.compose.ui.geometry.Size(w, h),
+            style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.dp.toPx()),
+        )
+    }
+}
+
 /** Dims the parts of the viewfinder outside the video's [target] aspect (width / height as the window shows it). */
 @Composable
 private fun VideoFrameMask(target: Float) {
@@ -2289,6 +2319,7 @@ private fun SettingsContent(settings: CameraSettings, vm: CameraViewModel, recor
     val videoTenBit by vm.videoTenBitAvailable.collectAsState()
     val video24fps by vm.video24fpsAvailable.collectAsState()
     val videoPreviewStab by vm.videoPreviewStabAvailable.collectAsState()
+    val videoEngine by vm.videoEngine.collectAsState()
     val street by vm.streetActive.collectAsState()
     val focusCalibrated by vm.focusCalibrated.collectAsState()
     val powerLaunchLenses by vm.powerLaunchLenses.collectAsState()
@@ -2564,6 +2595,19 @@ private fun SettingsContent(settings: CameraSettings, vm: CameraViewModel, recor
             }
             }
             SettingsPage.VIDEO -> {
+            // Only where a lens streams 3840 x 2160 (from the ISP, or RAW video from a sensor that wide) and a hardware
+            // encoder takes it (docs/video-4k30.md).
+            if (video4k && DeviceMemory.heavyFeatures) {
+                SettingChoice(
+                    title = "Resolution",
+                    subtitle = if (settings.videoMotionData) "Enhanced stabilization records 1080p" else "4K: 3840 × 2160, about 2.5× the storage",
+                    options = listOf(false, true),
+                    selected = settings.video4k && !settings.videoMotionData,
+                    label = { if (it) "4K" else "1080p" },
+                    onSelect = vm::setVideo4k,
+                    enabled = !recording && !settings.videoMotionData,
+                )
+            }
             SettingChoice(
                 title = "Video quality",
                 subtitle = if (settings.video4k && video4k && !settings.videoMotionData) {
@@ -2604,28 +2648,55 @@ private fun SettingsContent(settings: CameraSettings, vm: CameraViewModel, recor
                 enabled = !recording,
                 onChange = vm::setFlatVideo,
             )
-            val stabOptions = if (videoPreviewStab) {
-                VideoStabilizationMode.entries
-            } else {
-                listOf(VideoStabilizationMode.OFF, VideoStabilizationMode.OPTICAL)
+            // RAW video has no electronic stabilization of the camera's own (Standard records as Optical there); Enhanced
+            // steadies the video afterwards from motion data, on phones with the memory for it. Outside video mode the
+            // lens's way of recording isn't known yet, so every choice is listed.
+            val rawVideo = videoEngine?.raw
+            val hardwareStab = videoPreviewStab && rawVideo != true
+            val stabOptions = buildList {
+                add(VideoStabilizationMode.OFF)
+                add(VideoStabilizationMode.OPTICAL)
+                if (hardwareStab) add(VideoStabilizationMode.STANDARD)
+                if (DeviceMemory.heavyFeatures) add(VideoStabilizationMode.ENHANCED)
+            }
+            val stabShown = when {
+                settings.videoStabilizationMode in stabOptions -> settings.videoStabilizationMode
+                settings.videoStabilizationMode == VideoStabilizationMode.ENHANCED && hardwareStab -> VideoStabilizationMode.STANDARD
+                else -> VideoStabilizationMode.OPTICAL
             }
             SettingChoice(
                 title = "Video stabilization",
-                subtitle = if (videoPreviewStab) {
-                    "Standard: optical + electronic; Optical: lens only, no crop"
-                } else {
-                    "Optical: the lens's own, no crop; Off: tripod or gimbal"
+                subtitle = when {
+                    stabShown == VideoStabilizationMode.ENHANCED ->
+                        "Enhanced: steadied after recording from the gyroscope, 16:9 from the whole 4:3 frame"
+                    hardwareStab -> "Standard: optical + electronic; Optical: lens only, no crop"
+                    else -> "Optical: the lens's own, no crop; Off: tripod or gimbal"
                 },
                 options = stabOptions,
-                selected = if (!videoPreviewStab && settings.videoStabilizationMode == VideoStabilizationMode.STANDARD) {
-                    VideoStabilizationMode.OPTICAL
-                } else {
-                    settings.videoStabilizationMode
-                },
+                selected = stabShown,
                 label = { it.label },
                 onSelect = vm::setVideoStabilization,
                 enabled = !recording,
             )
+            if (stabShown == VideoStabilizationMode.ENHANCED) {
+                SettingChoice(
+                    title = "Saved files",
+                    subtitle = "Stabilized only: the original goes once the steadied video is saved",
+                    options = StabilizedFiles.entries,
+                    selected = settings.videoSavedFiles,
+                    label = { it.label },
+                    onSelect = vm::setVideoSavedFiles,
+                    indent = true,
+                )
+                SettingSwitch(
+                    title = "Horizon lock",
+                    subtitle = "Levels sideways camera tilt using the accelerometer during stabilization",
+                    checked = settings.videoHorizonLock,
+                    enabled = !recording,
+                    onChange = vm::setVideoHorizonLock,
+                    indent = true,
+                )
+            }
 
             }
             SettingsPage.VIEWFINDER -> {
@@ -2929,17 +3000,6 @@ private fun SettingsContent(settings: CameraSettings, vm: CameraViewModel, recor
                     indent = true,
                 )
             }
-            // Only where a lens streams 3840 x 2160 at 30 fps and a hardware encoder takes it (docs/video-4k30.md).
-            if (video4k && DeviceMemory.heavyFeatures) {
-                SettingSwitch(
-                    title = "4K video",
-                    subtitle = "3840 × 2160; no RAW meanwhile; with motion data videos stay 1080p",
-                    checked = settings.video4k,
-                    enabled = !recording,
-                    accent = EXPERIMENTAL_ORANGE,
-                    onChange = vm::setVideo4k,
-                )
-            }
             if (DeviceMemory.heavyFeatures) {
             SettingSwitch(
                 title = "Highlight bracket in burst merge",
@@ -2948,35 +3008,6 @@ private fun SettingsContent(settings: CameraSettings, vm: CameraViewModel, recor
                 accent = EXPERIMENTAL_ORANGE,
                 onChange = vm::setBurstHighlightBracket,
             )
-            SettingSwitch(
-                title = "Save motion data with videos",
-                subtitle = "Whole 4:3 frame + a gyro file, to stabilize later",
-                checked = settings.videoMotionData,
-                enabled = !recording,
-                accent = EXPERIMENTAL_ORANGE,
-                onChange = vm::setVideoMotionData,
-            )
-            if (settings.videoMotionData) {
-                SettingSwitch(
-                    title = "Stabilize after recording",
-                    subtitle = "Saves a steadied 16:9 copy (uses the 4:3 vertical margin) beside each video",
-                    checked = settings.videoStabilizeAfter,
-                    accent = EXPERIMENTAL_ORANGE,
-                    onChange = vm::setVideoStabilizeAfter,
-                    indent = true,
-                )
-                if (settings.videoStabilizeAfter) {
-                    SettingSwitch(
-                        title = "Horizon lock",
-                        subtitle = "Levels sideways camera tilt using the accelerometer during stabilization",
-                        checked = settings.videoHorizonLock,
-                        enabled = !recording,
-                        accent = EXPERIMENTAL_ORANGE,
-                        onChange = vm::setVideoHorizonLock,
-                        indent = true,
-                    )
-                }
-            }
             // Every lens can save one: the AI estimate needs no depth stream. Sources the active lens lacks aren't listed.
             SettingSwitch(
                 title = "Save depth map in DNG",
