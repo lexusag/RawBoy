@@ -594,6 +594,14 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private val rawFallbackStore = PrefsRawVideoFallbackStore(application)
     private val videoBuildKey by lazy { VideoProbe.buildKey(app) }
 
+    private val _recordingScreenFps = MutableStateFlow(0)
+
+    /**
+     * While a RAW take records: the viewfinder's frame cap ([VideoCaptureEngines.screenFps], never under 12), so the
+     * recorder's GPU work comes first; 0 = no cap.
+     */
+    val recordingScreenFps = _recordingScreenFps.asStateFlow()
+
     /** The RAW video take being recorded, or null (the ISP path's is [recorder]). */
     private var rawTake: RawVideoTake? = null
 
@@ -1561,9 +1569,25 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     /** The timer, thermal/battery/storage watch and the recorder's health while a RAW take runs. */
     private suspend fun watchRawRecording(take: RawVideoTake) {
         val vitals = RecordingVitals(app, take)
+        var dropped = 0
+        var level = 0
+        var calmTicks = 0
         while (rawTake === take) {
             _recordingMs.value = take.elapsedMs
             val action = vitals.tick()
+            val stats = take.recorder.stats()
+            val wanted = VideoCaptureEngines.sheddingLevel(action.screenStride, stats.queuedFrames, stats.droppedFrames - dropped)
+            dropped = stats.droppedFrames
+            // Steps back at once, forward only after ~3 s without trouble, so the screen doesn't flicker between rates.
+            if (wanted >= level) {
+                if (wanted > level) Log.i(TAG, "RAW video: viewfinder steps back to level $wanted (queued ${stats.queuedFrames}, dropped $dropped)")
+                level = wanted
+                calmTicks = 0
+            } else if (++calmTicks >= 15) {
+                level--
+                calmTicks = 0
+            }
+            _recordingScreenFps.value = VideoCaptureEngines.screenFps(level, take.fps)
             _dimScreen.value = action.dimScreen
             _thermalWarning.value = action.warning?.let { tr(it) }
             if (action.stopReason != null) {
@@ -1588,6 +1612,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         if (rawTake !== take) return
         rawTake = null
         recordingJob = null
+        _recordingScreenFps.value = 0
         controller.rawVideoRecorder = null
         if (take.motion != null) controller.motionListener = null
         _thermalWarning.value = null

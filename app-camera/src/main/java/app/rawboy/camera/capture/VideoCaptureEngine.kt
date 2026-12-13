@@ -165,6 +165,32 @@ object VideoCaptureEngines {
         if (isFront) ((sensorOrientation - deviceDegrees) % 360 + 360) % 360
         else ((sensorOrientation + deviceDegrees) % 360 + 360) % 360
 
+    /** The viewfinder never draws fewer frames a second than this while RAW video records. */
+    const val MIN_SCREEN_FPS = 12
+
+    /**
+     * How far the viewfinder steps back while a RAW take records, so the recorder's GPU work comes first: 0 = as
+     * usual, 1 = half the frames, 2 = [MIN_SCREEN_FPS]. [thermalStride] is `ThermalLadder.Action.screenStride` (1-3);
+     * [queued] frames waiting for the recorder and [droppedSinceLastTick] frames it dropped tell that the GPU is
+     * behind.
+     */
+    fun sheddingLevel(thermalStride: Int, queued: Int, droppedSinceLastTick: Int): Int {
+        val thermal = (thermalStride - 1).coerceIn(0, 2)
+        val backlog = when {
+            droppedSinceLastTick > 0 -> 2
+            queued >= 2 -> 1
+            else -> 0
+        }
+        return maxOf(thermal, backlog)
+    }
+
+    /** The viewfinder's frame cap at [level] ([sheddingLevel]) for a take at [videoFps]; 0 = no cap. */
+    fun screenFps(level: Int, videoFps: Int): Int = when {
+        level <= 0 -> 0
+        level == 1 -> maxOf(MIN_SCREEN_FPS, videoFps / 2)
+        else -> MIN_SCREEN_FPS
+    }
+
     /** Widest preview stream next to RAW video, enough for 3A (the picture comes from the raw). */
     const val SMALL_PREVIEW_WIDTH = 1280
 

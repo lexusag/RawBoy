@@ -121,4 +121,17 @@ class VideoCaptureEngineTest {
         assertEquals(270, VideoCaptureEngines.rotation(270, isFront = true, deviceDegrees = 0))
         assertEquals(180, VideoCaptureEngines.rotation(270, isFront = true, deviceDegrees = 90))
     }
+
+    @Test
+    fun theViewfinderStepsBackForTheRecorder() {
+        assertEquals(0, VideoCaptureEngines.sheddingLevel(thermalStride = 1, queued = 0, droppedSinceLastTick = 0))
+        assertEquals(1, VideoCaptureEngines.sheddingLevel(thermalStride = 1, queued = 2, droppedSinceLastTick = 0))
+        assertEquals(2, VideoCaptureEngines.sheddingLevel(thermalStride = 1, queued = 0, droppedSinceLastTick = 1))
+        assertEquals(1, VideoCaptureEngines.sheddingLevel(thermalStride = 2, queued = 0, droppedSinceLastTick = 0))
+        assertEquals(2, VideoCaptureEngines.sheddingLevel(thermalStride = 3, queued = 1, droppedSinceLastTick = 0))
+        assertEquals(0, VideoCaptureEngines.screenFps(0, 30))
+        assertEquals(15, VideoCaptureEngines.screenFps(1, 30))
+        assertEquals(12, VideoCaptureEngines.screenFps(1, 24)) // never under 12
+        assertEquals(12, VideoCaptureEngines.screenFps(2, 30))
+    }
 }
