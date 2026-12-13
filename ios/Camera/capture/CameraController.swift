@@ -479,12 +479,17 @@ final class CameraController: NSObject, @unchecked Sendable {
     /**
      * Modes (photo per raw format, video per rate and tier) in which the LiDAR camera was found not to do all W does:
      * not tried again, so the camera doesn't open twice at each launch. Kept for this app and iOS build: an update
-     * of either tries them again.
+     * of either tries them again. The app's build is told by its executable's date too, as sideloaded builds all
+     * carry the same number.
      */
     private var lidarRefused = Set(UserDefaults.standard.stringArray(forKey: CameraController.lidarRefusedKey) ?? [])
     private static let lidarRefusedKey = "camera.lidarRefused"
-    private static let lidarBuild = "\(ProcessInfo.processInfo.operatingSystemVersionString) "
-        + "\(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "")"
+    private static let lidarBuild: String = {
+        let number = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
+        let built = (try? Bundle.main.executableURL?.resourceValues(forKeys: [.contentModificationDateKey]))?
+            .contentModificationDate?.timeIntervalSince1970
+        return "\(ProcessInfo.processInfo.operatingSystemVersionString) \(number) \(Int(built ?? 0))"
+    }()
     private var exposureLocked = false
     private var whiteBalanceLocked = false
     /**
