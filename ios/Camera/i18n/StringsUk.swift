@@ -426,8 +426,8 @@ let ukrainian: [String: String] = [
         "Працює на заблокованому телефоні",
     "Remember camera & settings":
         "Пам’ятати камеру й налаштування",
-    "Off: each start uses W, Yellow Portrait 400, default sliders":
-        "Вимкнено: щоразу W, Yellow Portrait 400, типові повзунки",
+    "Off: each start uses W, Yellow Portrait 400 (B&W is kept), default sliders":
+        "Вимкнено: щоразу W, Yellow Portrait 400 (Ч/Б зберігається), типові повзунки",
     "Easy mode":
         "Простий режим",
     "COLOUR":

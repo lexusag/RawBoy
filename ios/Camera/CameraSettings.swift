@@ -394,6 +394,10 @@ enum CameraSettingsStore {
         s.previewScales = parseScales(d.string(forKey: "camera.previewScales"))
         s.flash = d.string(forKey: "camera.flash").flatMap(FlashMode.init(rawValue:)) ?? def.flash
         s.rawFormat = d.string(forKey: "camera.rawFormat").flatMap(RawFormat.init(rawValue:)) ?? def.rawFormat
+        // The B&W button, its stock and its filter come back with or without rememberLast.
+        s.mono = d.bool(forKey: "camera.mono")
+        s.monoLookId = d.string(forKey: "camera.monoLook") ?? def.monoLookId
+        s.filter = BwFilter.fromKey(d.string(forKey: "camera.filter")) ?? def.filter
         if !s.rememberLast { return s }
         s.lookId = d.string(forKey: "camera.look") ?? def.lookId
         s.strength = min(max(d.object(forKey: "camera.strength") as? Float ?? def.strength, 0), 100)
@@ -404,11 +408,8 @@ enum CameraSettingsStore {
             s.exposureEv = ExposureProgram.snap(brightness / 100 * LookApplier.brightnessEv)
         }
         s.warmth = min(max(d.object(forKey: "camera.warmth") as? Float ?? 0, -100), 100)
-        s.mono = d.bool(forKey: "camera.mono")
-        s.monoLookId = d.string(forKey: "camera.monoLook") ?? def.monoLookId
         s.film = d.object(forKey: "camera.film") as? Bool ?? def.film
         s.filmLookId = d.string(forKey: "camera.filmLook") ?? def.filmLookId
-        s.filter = BwFilter.fromKey(d.string(forKey: "camera.filter")) ?? def.filter
         s.front = d.bool(forKey: "camera.front")
         s.lens = d.string(forKey: "camera.lens") ?? def.lens
         // A black and white look picked before RawBoy Camera had B&W mode now opens that mode on it.
