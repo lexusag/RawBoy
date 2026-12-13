@@ -360,6 +360,9 @@ viewfinder shows black and white live. Each mode keeps its own pick, so switchin
   darkens skin and lips and lightens leaves. Middle grey keeps its brightness with every filter, as a photographer
   opens up by the filter factor. Blown highlights stay white. Technically: channel gains on linear Rec.2020 after white
   balance (`DevelopParams.bwFilter`, `BwFilter.kt`), then the scene is made grey (Saturation -100) before the film's LUT.
+  On the iPhone the default is **None**, and with None the film gets the picture in colour, so its own colour response
+  (Tri-X, Double-X) sets how colours turn grey; the result is greyed at the end, with the LUT looks' colour denoise
+  against noise turning into grain. The two soft stocks (Yellow Mono Soft, Yellow Cine Mono Soft) have finer grain.
 - **Strength** blends the film's tones with plain grey AgX: the picture stays black and white at any Strength.
 - The grain is three times the black and white look's own (as in RawBoy Auto), for a grainier, more filmic picture.
 - The JPEG is black and white; the **DNG stays in colour**, so the shot can still be developed in colour later.

@@ -106,7 +106,7 @@ struct CameraSettings: Equatable {
     var film = true
     var filmLookId = Edition.defaultFilmLookId
     /** B&W mode's colour filter; Yellow, the classic default (it also keeps the noisy blue channel out of night shots). */
-    var filter = BwFilter.yellow
+    var filter = BwFilter.off
     /** JPEG quality, minQuality...100. */
     var jpegQuality = 95
     /** Save photos as HEIC instead of JPEG (Apple's HEVC encoder, about half the size); jpegQuality sets its quality. */
@@ -257,8 +257,15 @@ struct CameraSettings: Equatable {
                                  contrast: filmMono ? Self.filmMonoContrast : 0)
         var p = LookApplier.apply(base, look: look, strength: strength, adjust: adjust, hasFace: hasFace)
         if monoMode {
-            p.saturation = -100
             p.bwFilter = filter
+            if filter == .off {
+                // The stock sees the colour, so its own response (Tri-X, Double-X) sets how colours turn grey; monoFx
+                // greys the result. The colour's noise would print as grain: clean it as for the LUT looks.
+                p.colorDenoise = max(p.colorDenoise ?? p.denoise, Self.lutColorDenoise)
+            } else {
+                // A filter alone sets the response: grey before the stock (with colour it also darkened the picture).
+                p.saturation = -100
+            }
             return p
         }
         if look.film != nil { return p }
