@@ -645,6 +645,8 @@ How RawBoy Camera on iPhone keeps a photo it has already taken.
   quality. Levels come up at once and go down after 10 s. Camera pressure from the battery is not treated as heat at
   *serious*, nor from peak power alone at *critical* (battery stress there keeps the full protection): the camera only
   slows to 24 fps. Every change of the level or its source is logged.
+  When the camera can't run at all on an overheated phone (iOS stops it, or it fails to start at *critical*), a red
+  card says so instead of an error, and the camera starts again by itself once the phone cools.
 - Not yet checked on a phone: the background and interruption behaviour, a denied Photos permission, 48 MP ProRAW memory and disk use, the viewfinder cadence in low light and in video.
 - **Second round (2026-12-12):**
   - Shots taken within the same second get distinct names (`IMG_…_2`).

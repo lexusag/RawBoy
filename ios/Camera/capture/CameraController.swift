@@ -1181,6 +1181,9 @@ final class CameraController: NSObject, @unchecked Sendable {
     /** Clockwise quarter turns from a sensor-oriented buffer to the portrait UI: the 90° AVFoundation uses. */
     static let viewfinderRotation = 1
 
+    /** The system is holding the session (a call, heat...). */
+    var isInterrupted: Bool { session.isInterrupted }
+
     /**
      * A call, Siri or another app using the camera stops the session without any call of ours, and a media services
      * reset kills it: both are reported so the screen doesn't sit on a frozen picture saying "ready" (and a recording

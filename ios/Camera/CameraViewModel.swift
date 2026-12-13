@@ -208,6 +208,8 @@ final class CameraViewModel: ObservableObject {
     private var sessionRestarts = 0
     private var lastSessionRestart: TimeInterval = 0
     private static let maxSessionRestarts = 2
+    /** Waits for an overheated phone to cool, then starts the camera again (cameraOverheated). */
+    private var heatRetry: Task<Void, Never>?
     /** A failure this long after the last restart counts as a new one: the cap is for a camera that fails at once, again and again. */
     private static let sessionRestartWindow: TimeInterval = 30
     /** Heat: how hot the phone is and what the camera does about it (ThermalPolicy). */
@@ -638,6 +640,8 @@ final class CameraViewModel: ObservableObject {
         focusPoint = nil
         stopTracking()
         endDrag()
+        heatRetry?.cancel()
+        heatRetry = nil
         clearQr()
         resetLensSmudge()
         // After the locks are released: nothing of the frame is kept.
@@ -662,6 +666,9 @@ final class CameraViewModel: ObservableObject {
         }
         if recorder != nil {
             stopRecording(failure: tr("Recording stopped: %s", why))
+        } else if reason == .videoDeviceNotAvailableDueToSystemPressure {
+            // The system resumes the session itself once the pressure is gone.
+            fail(tr(Self.overheatedText), about: .interrupted)
         } else {
             warn(tr("Camera paused: %s", why), about: .interrupted)
         }
@@ -743,6 +750,14 @@ final class CameraViewModel: ObservableObject {
         // Stopped under the gallery by us: whatever the stopping raised, the restart on closing starts afresh.
         guard active, !suspendedForGallery else { return }
         if recorder != nil { stopRecording(failure: tr("Recording stopped: the camera stopped")) }
+        if Self.tooHotForCamera {
+            // Restarting at once would only fail again.
+            releaseManualExposure()
+            resetLensSmudge()
+            interrupted = false
+            cameraOverheated()
+            return
+        }
         // A restarted session is back on auto exposure.
         releaseManualExposure()
         resetLensSmudge()
@@ -780,6 +795,36 @@ final class CameraViewModel: ObservableObject {
         pendingSwitchZoom = nil
         status = .failed
         fail(tr("Camera error: %s", error?.localizedDescription ?? ""), about: .camera)
+    }
+
+    private static let overheatedText = "The phone has overheated: the camera is unavailable until it cools down. It will come back by itself"
+
+    private static var tooHotForCamera: Bool { ProcessInfo.processInfo.thermalState == .critical }
+
+    /** The camera failed on an overheated phone: say so instead of an error code, and start it again once cooler. */
+    private func cameraOverheated() {
+        startTask?.cancel()
+        startTask = nil
+        switchingLens = false
+        pendingSwitchZoom = nil
+        hasOpenedCamera = false
+        status = .failed
+        fail(tr(Self.overheatedText), about: .camera)
+        heatRetry?.cancel()
+        heatRetry = Task { [weak self] in
+            repeat {
+                // At least this long between tries.
+                try? await Task.sleep(for: .seconds(10))
+                if Task.isCancelled { return }
+            } while Self.tooHotForCamera
+            guard let self, self.status == .failed else { return }
+            Self.log.notice("cooled down: starting the camera again")
+            self.sessionRestarts = 0
+            self.aeLock.release()
+            self.syncLocks()
+            self.releaseFocus()
+            self.startIfReady()
+        }
     }
 
     func openSettingsApp() {
@@ -890,8 +935,9 @@ final class CameraViewModel: ObservableObject {
                 }
                 hasOpenedCamera = true
                 // The session was just started: whatever interruption paused the viewfinder is over.
-                if interrupted { interrupted = false }
-                status = .ready
+                // ...unless the system interrupted it again already (heat): then the spinner stays until it resumes.
+                if interrupted && !controller.isInterrupted { interrupted = false }
+                status = controller.isInterrupted ? .opening : .ready
                 clearNotice(.camera)
                 carryManualValues()
                 aeLock.cameraStarted(settings.exposureEv, now: ProcessInfo.processInfo.systemUptime)
@@ -916,7 +962,11 @@ final class CameraViewModel: ObservableObject {
             } catch {
                 // Same: a cancelled start must not clear the state of the one that replaced it.
                 guard !Task.isCancelled else { return }
-                Self.log.error("camera start: \(error.localizedDescription, privacy: .public)")
+                Self.log.error("camera start: \(error.localizedDescription, privacy: .public), thermalState \(ProcessInfo.processInfo.thermalState.rawValue, privacy: .public)")
+                if Self.tooHotForCamera {
+                    cameraOverheated()
+                    return
+                }
                 fail(tr("Camera: %s", error.localizedDescription), about: .camera)
                 switchingLens = false
                 pendingSwitchZoom = nil
@@ -2357,6 +2407,8 @@ final class CameraViewModel: ObservableObject {
         focusPoint = nil
         stopTracking()
         endDrag()
+        heatRetry?.cancel()
+        heatRetry = nil
         clearQr()
         resetLensSmudge()
         dropLive()

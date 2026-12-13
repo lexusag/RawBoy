@@ -32,6 +32,8 @@ let ukrainian: [String: String] = [
         "Камера для селфі",
     "Allow camera":
         "Дозволити камеру",
+    "The phone has overheated: the camera is unavailable until it cools down. It will come back by itself":
+        "Телефон перегрівся: камера недоступна, доки він не охолоне. Вона ввімкнеться сама",
     "Camera unavailable":
         "Камера недоступна",
     "TRACKING  ✕":
