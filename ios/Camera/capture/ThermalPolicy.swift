@@ -9,15 +9,28 @@ enum ThermalLevel: Int, Comparable, Sendable {
 
     static func < (a: ThermalLevel, b: ThermalLevel) -> Bool { a.rawValue < b.rawValue }
 
-    /** A camera pressure reading: `serious` without a temperature factor (peak power, battery) isn't heat, so `fair`. */
-    func asHeat(fromTemperature: Bool) -> ThermalLevel { self == .serious && !fromTemperature ? .fair : self }
+    /**
+     * A camera pressure reading with its `SystemPressureState.Factors` raw bits: system temperature 1, peak power 2,
+     * depth module temperature 4, camera temperature 8, battery stress 16 (iOS 27). `serious` without a temperature
+     * isn't heat, so `fair`. `critical` is `fair` only from peak power alone: under battery stress iOS says the phone
+     * switches off within 30 s unless the load drops, so the full protection stays.
+     */
+    func asHeat(factors: UInt) -> ThermalLevel {
+        switch self {
+        case .serious: factors & (1 | 4 | 8) == 0 ? .fair : self
+        case .critical: factors == 2 ? .fair : self
+        default: self
+        }
+    }
 }
 
 /** What the camera does at the current level. */
 struct ThermalActions: Equatable {
     var level = ThermalLevel.nominal
+    /** Critical camera pressure from peak power alone: a slower viewfinder, and nothing else. */
+    var powerStrain = false
     /** The screen draws the viewfinder at 24 fps instead of 30 (photo) or 60 (video); capture and recording are untouched. */
-    var previewFps24: Bool { level >= .critical }
+    var previewFps24: Bool { level >= .critical || powerStrain }
     /** The photo viewfinder leaves out grain, halation and bloom (the video's develop is what the file records: it stays). */
     var lightPreview: Bool { level >= .critical }
     /** The thermometer next to the shutter. */
@@ -54,14 +67,16 @@ struct ThermalPolicy {
     private(set) var level = ThermalLevel.nominal
     private var thermal = ThermalLevel.nominal
     private var pressure = ThermalLevel.nominal
+    private var powerStrain = false
     private var lowerSince: TimeInterval?
     private var criticalSince: TimeInterval?
     private var stopSent = false
 
-    var actions: ThermalActions { ThermalActions(level: level) }
+    var actions: ThermalActions { ThermalActions(level: level, powerStrain: powerStrain) }
 
     /** The latest raw readings (the thermal state and the camera's system pressure). */
-    mutating func set(thermal: ThermalLevel, pressure: ThermalLevel) {
+    mutating func set(thermal: ThermalLevel, pressure: ThermalLevel, powerStrain: Bool = false) {
+        self.powerStrain = powerStrain
         self.thermal = thermal
         self.pressure = pressure
     }

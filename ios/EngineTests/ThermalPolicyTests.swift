@@ -30,10 +30,26 @@ final class ThermalPolicyTests: XCTestCase {
     }
 
     func testPowerPressureIsNotHeat() {
-        XCTAssertEqual(ThermalLevel.serious.asHeat(fromTemperature: false), .fair)
-        XCTAssertEqual(ThermalLevel.serious.asHeat(fromTemperature: true), .serious)
-        XCTAssertEqual(ThermalLevel.critical.asHeat(fromTemperature: false), .critical)
-        XCTAssertEqual(ThermalLevel.shutdown.asHeat(fromTemperature: false), .shutdown)
+        XCTAssertEqual(ThermalLevel.serious.asHeat(factors: 2), .fair)
+        XCTAssertEqual(ThermalLevel.critical.asHeat(factors: 2), .fair)
+        XCTAssertEqual(ThermalLevel.shutdown.asHeat(factors: 2), .shutdown)
+        XCTAssertEqual(ThermalLevel.critical.asHeat(factors: 2 | 1), .critical)
+        XCTAssertEqual(ThermalLevel.serious.asHeat(factors: 8), .serious)
+    }
+
+    func testBatteryStressKeepsTheProtection() {
+        XCTAssertEqual(ThermalLevel.serious.asHeat(factors: 16), .fair)
+        XCTAssertEqual(ThermalLevel.critical.asHeat(factors: 16), .critical)
+        XCTAssertEqual(ThermalLevel.critical.asHeat(factors: 2 | 16), .critical)
+    }
+
+    func testPowerStrainOnlySlowsThePreview() {
+        var p = ThermalPolicy()
+        p.set(thermal: .nominal, pressure: .fair, powerStrain: true)
+        _ = p.evaluate(now: 0, recording: false)
+        let a = p.actions
+        XCTAssertTrue(a.previewFps24)
+        XCTAssertFalse(a.lightPreview || a.indicator || a.pauseDevelop || a.blocksRecording)
     }
 
     func testTheHotterReadingWins() {

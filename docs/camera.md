@@ -641,7 +641,9 @@ How RawBoy Camera on iPhone keeps a photo it has already taken.
   thermometer shows by the shutter; the picture stays as it is. At *critical* the screen draws at 24 fps, the photo
   viewfinder drops grain, halation and bloom, a red warning shows and shots wait to be developed; at *shutdown* a
   recording is finished and saved (also one that runs 20 s while critical), and a new one won't start. Photos and
-  recordings keep full quality. Levels come up at once and go down after 10 s. Camera pressure from power alone is not treated as heat below *critical*.
+  recordings keep full quality. Levels come up at once and go down after 10 s. Camera pressure from the battery is not treated as heat at *serious*, nor from peak power alone at *critical* (battery stress there keeps the full protection): at
+  *critical* the screen only draws at 24 fps, with no thermometer, warning or pause. Every change of the level or its
+  source is logged.
 - Not yet checked on a phone: the background and interruption behaviour, a denied Photos permission, 48 MP ProRAW memory and disk use, the viewfinder cadence in low light and in video.
 - **Second round (2026-12-12):**
   - Shots taken within the same second get distinct names (`IMG_…_2`).
