@@ -324,10 +324,6 @@ let ukrainian: [String: String] = [
         "Стежити за об’єктом після дотику",
     "Focus follows what you tapped":
         "Фокус іде за тим, чого ви торкнулися",
-    "Use LiDAR for tracking":
-        "Стежити за допомогою LiDAR",
-    "At 1x, distance helps tell the subject from what is behind it":
-        "На 1x відстань допомагає відрізнити об’єкт від того, що за ним",
     "Grain":
         "Зерно",
     "Film grain on the viewfinder and photos":
@@ -1158,8 +1154,6 @@ let ukrainian: [String: String] = [
         "Торкніться кадру, щоб зафіксувати тут фокус; яскравість підлаштується під це місце.",
     "Double-tap a subject to track it. Tap TRACKING ✕ at the top to stop.":
         "Двічі торкніться об’єкта, щоб стежити за ним. Торкніться «СТЕЖЕННЯ ✕» угорі, щоб припинити.",
-    "At 1x, LiDAR measures distance to keep tracking on what you tapped, not what is behind it.":
-        "На 1x LiDAR вимірює відстань, щоб стежити саме за тим, чого ви торкнулися, а не за тим, що позаду.",
     "Press and hold the picture to lock only the brightness.":
         "Утримуйте палець на кадрі, щоб зафіксувати лише яскравість.",
     "Tap AF LOCK ✕ or AE/AF LOCK ✕ at the top to unlock. Tap ✕ by the yellow values to go back to auto.":

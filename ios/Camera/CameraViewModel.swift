@@ -898,8 +898,7 @@ final class CameraViewModel: ObservableObject {
                 recording = try await controller.start(lens, format: settings.rawFormat, video: videoMode,
                                                        videoFps: settings.videoFrameRate.rawValue,
                                                        videoTier: settings.effectiveVideoTier,
-                                                       nonRaw: settings.nonRawLenses,
-                                                       lidar: settings.lidarTracking)
+                                                       nonRaw: settings.nonRawLenses)
                 guard !Task.isCancelled else { return }
                 if controller.shootsJpeg && !videoMode {
                     // Remembered, so it is known without RAW if the setting goes off again (and then left out).
@@ -1248,13 +1247,6 @@ final class CameraViewModel: ObservableObject {
             message = tr("Subject lost: autofocus")
             UINotificationFeedbackGenerator().notificationOccurred(.warning)
         }
-    }
-
-    /** Depth helps tracking at 1x (LiDAR phones): the camera opens anew, as the LiDAR camera or as W. */
-    func setLidarTracking(_ on: Bool) {
-        guard recorder == nil, on != settings.lidarTracking else { return }
-        change { $0.lidarTracking = on }
-        if let info, !info.isFront, info.label == "W" { switchTo(info) }
     }
 
     func setTrackFocus(_ on: Bool) {

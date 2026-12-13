@@ -204,8 +204,6 @@ struct CameraSettings: Equatable {
     var shortSideSprockets = false
     /** After a tap, keep focus on what was tapped as it moves (CameraViewModel's tracker); off = the focus stays put. */
     var trackFocus = false
-    /** Tracking at 1x uses the LiDAR camera's distance (phones with LiDAR): LidarChoice says when. */
-    var lidarTracking = true
     /**
      * Per camera (lensKey): gain from the linearised preview to raw units (1.0 = sensor clip), learned
      * from each shot (raw key / viewfinder key), so the viewfinder's auto exposure matches the final.
@@ -390,7 +388,6 @@ enum CameraSettingsStore {
         #endif
         s.grain = d.object(forKey: "camera.grain") as? Bool ?? def.grain
         s.trackFocus = d.object(forKey: "camera.trackFocus") as? Bool ?? def.trackFocus
-        s.lidarTracking = d.object(forKey: "camera.lidarTracking") as? Bool ?? def.lidarTracking
         s.randomLightLeak = d.object(forKey: "camera.randomLightLeak") as? Bool ?? def.randomLightLeak
         let savedRate = d.object(forKey: "camera.randomLightLeakRate") as? Int ?? def.randomLightLeakRate
         s.randomLightLeakRate = CameraSettings.lightLeakRates.contains(savedRate) ? savedRate : def.randomLightLeakRate
@@ -476,7 +473,6 @@ enum CameraSettingsStore {
         #endif
         d.set(s.grain, forKey: "camera.grain")
         d.set(s.trackFocus, forKey: "camera.trackFocus")
-        d.set(s.lidarTracking, forKey: "camera.lidarTracking")
         d.set(s.randomLightLeak, forKey: "camera.randomLightLeak")
         d.set(s.randomLightLeakRate, forKey: "camera.randomLightLeakRate")
         d.set(s.shortSideSprockets, forKey: "camera.shortSideSprockets")

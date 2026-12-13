@@ -122,7 +122,7 @@ correctly); **Settings › Mirror selfies** (Android, off by default) saves them
   The iPhone eases the tracking frame's place and size (a One-Euro
   filter: still when the subject is, close behind when it moves) and glides between answers; while a detector's box is
   an old report, the patch carries it along. Android has none of this yet.
-  **LiDAR** (iPhones that have it; **Settings → Use LiDAR for tracking**, on by default): on the back wide lens (1x) the
+  **LiDAR** (iPhones that have it; automatic, no setting): on the back wide lens (1x) the
   camera is opened as the iPhone's LiDAR camera, the same lens with a depth picture beside it, and depth is read only
   while a subject is followed. It cuts the tapped object from what is behind or in front of it (a thin thing held before
   a bottle gets its own frame), finds the object when no mask has it, and refuses a patch match clearly nearer

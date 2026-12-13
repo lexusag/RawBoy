@@ -478,8 +478,8 @@ final class CameraController: NSObject, @unchecked Sendable {
     private var depthHot = false
     /**
      * Modes (photo per raw format, video per rate and tier) in which the LiDAR camera was found not to do all W does:
-     * not tried again, so the camera doesn't open twice at each launch. Kept for this app and iOS build; switching
-     * the setting off forgets them.
+     * not tried again, so the camera doesn't open twice at each launch. Kept for this app and iOS build: an update
+     * of either tries them again.
      */
     private var lidarRefused = Set(UserDefaults.standard.stringArray(forKey: CameraController.lidarRefusedKey) ?? [])
     private static let lidarRefusedKey = "camera.lidarRefused"
@@ -578,9 +578,6 @@ final class CameraController: NSObject, @unchecked Sendable {
         get { callbackLock.withLock { depthCallback } }
         set { callbackLock.withLock { depthCallback = newValue } }
     }
-
-    /** This iPhone has a LiDAR camera beside its wide lens. */
-    static let hasLidar = AVCaptureDevice.default(.builtInLiDARDepthCamera, for: .video, position: .back) != nil
 
     /** Each viewfinder frame with its presentation time (frame queue). */
     var onFrame: ((CVPixelBuffer, CMTime) -> Void)? {
@@ -797,14 +794,13 @@ final class CameraController: NSObject, @unchecked Sendable {
 
     /**
      * Starts (or switches to) [lens], recording [format] (falling back to the other raw format, then failing; with
-     * [nonRaw], a lens without any raw format shoots JPEG instead: shootsJpeg). [lidar] (Settings › Use LiDAR for
-     * tracking): the back W opens as the LiDAR camera where that costs nothing (LidarChoice).
+     * [nonRaw], a lens without any raw format shoots JPEG instead: shootsJpeg). On a LiDAR iPhone the back W opens
+     * as the LiDAR camera where that costs nothing (LidarChoice).
      */
     func start(_ lens: Info, format: RawFormat, video: Bool = false,
                videoFps: Int = VideoFrameRate.fps30.rawValue,
                videoTier: VideoTierPreference = .auto,
-               nonRaw: Bool = false,
-               lidar: Bool = false) async throws -> RawFormat {
+               nonRaw: Bool = false) async throws -> RawFormat {
         try await withCheckedThrowingContinuation { (c: CheckedContinuation<RawFormat, Error>) in
             queue.async {
                 // Also when configure throws half way (the microphone may already be in): and after startRunning, when
@@ -816,11 +812,7 @@ final class CameraController: NSObject, @unchecked Sendable {
                     self.videoFps = videoFps
                     self.videoTierPreference = videoTier
                     var used: RawFormat?
-                    if !lidar && !self.lidarRefused.isEmpty {
-                        self.lidarRefused = []
-                        UserDefaults.standard.removeObject(forKey: Self.lidarRefusedKey)
-                    }
-                    if let lidar = self.lidarDevice(for: lens, format: format, setting: lidar) {
+                    if let lidar = self.lidarDevice(for: lens, format: format) {
                         used = self.configureLidar(lidar, lens, format)
                     }
                     if used == nil {
@@ -866,12 +858,12 @@ final class CameraController: NSObject, @unchecked Sendable {
     }
 
     /** The LiDAR camera to open for [lens], or nil to open the lens itself. On the queue. */
-    private func lidarDevice(for lens: Info, format: RawFormat, setting: Bool) -> AVCaptureDevice? {
-        guard setting, !lens.isFront, lens.label == "W", !lidarRefused.contains(lidarKey(format)),
+    private func lidarDevice(for lens: Info, format: RawFormat) -> AVCaptureDevice? {
+        guard !lens.isFront, lens.label == "W", !lidarRefused.contains(lidarKey(format)),
               let lidar = AVCaptureDevice.default(.builtInLiDARDepthCamera, for: .video, position: .back),
               let wide = AVCaptureDevice(uniqueID: lens.deviceId) else { return nil }
         guard videoFormat else {
-            return LidarChoice.wanted(setting: setting, front: false, lens: lens.label, video: false, appleLog: false,
+            return LidarChoice.wanted(front: false, lens: lens.label, video: false, appleLog: false,
                                       fps: videoFps, stabilization: false) ? lidar : nil
         }
         // Video: both cameras must come to the same format, else the recording would change.
@@ -883,7 +875,7 @@ final class CameraController: NSObject, @unchecked Sendable {
             return (choice, device.formats[choice.formatIndex])
         }
         guard let w = choose(wide), let l = choose(lidar),
-              LidarChoice.wanted(setting: setting, front: false, lens: lens.label, video: true,
+              LidarChoice.wanted(front: false, lens: lens.label, video: true,
                                  appleLog: w.choice.tier == .appleLog, fps: videoFps,
                                  stabilization: videoStabilizationOn) else { return nil }
         let a = CMVideoFormatDescriptionGetDimensions(w.format.formatDescription)

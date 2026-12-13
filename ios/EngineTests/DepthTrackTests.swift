@@ -160,14 +160,13 @@ final class DepthTrackTests: XCTestCase {
     }
 
     func testLidarOnlyForTheBackWideWhereItFits() {
-        func wanted(setting: Bool = true, front: Bool = false, lens: String = "W", video: Bool = false,
+        func wanted(front: Bool = false, lens: String = "W", video: Bool = false,
                     appleLog: Bool = false, fps: Int = 30, stabilization: Bool = false) -> Bool {
-            LidarChoice.wanted(setting: setting, front: front, lens: lens, video: video, appleLog: appleLog, fps: fps,
+            LidarChoice.wanted(front: front, lens: lens, video: video, appleLog: appleLog, fps: fps,
                                stabilization: stabilization)
         }
         XCTAssertTrue(wanted())
         XCTAssertTrue(wanted(stabilization: true), "photo frames are never stabilized")
-        XCTAssertFalse(wanted(setting: false))
         XCTAssertFalse(wanted(front: true))
         XCTAssertFalse(wanted(lens: "UW"))
         XCTAssertFalse(wanted(lens: "T"))

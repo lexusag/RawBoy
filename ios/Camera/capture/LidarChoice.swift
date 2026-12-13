@@ -7,12 +7,12 @@ import Foundation
  */
 enum LidarChoice {
     /**
-     * Whether to try it at all: the setting, the back W, and in video mode no Apple Log (it has no depth with it), at
+     * Whether to try it at all: the back W, and in video mode no Apple Log (it has no depth with it), at
      * most 30 fps (depth comes no faster), and no stabilization (its frames are cropped and moved, the depth isn't).
      */
-    static func wanted(setting: Bool, front: Bool, lens: String, video: Bool, appleLog: Bool, fps: Int,
+    static func wanted(front: Bool, lens: String, video: Bool, appleLog: Bool, fps: Int,
                        stabilization: Bool) -> Bool {
-        guard setting, !front, lens == "W" else { return false }
+        guard !front, lens == "W" else { return false }
         return !video || (!appleLog && fps <= 30 && !stabilization)
     }
 
