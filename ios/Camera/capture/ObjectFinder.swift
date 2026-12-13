@@ -11,12 +11,6 @@ import Vision
  * a small thing stands out, then of the whole picture.
  */
 enum ObjectFinder {
-    struct Found {
-        let shape: ObjectShape
-        /** English; nil when nothing is sure enough. */
-        let name: String?
-    }
-
     /** Long side the masks are read at. */
     private static let maskDimension = 256
     private static let maskFloor: Float = 0.25
@@ -24,8 +18,44 @@ enum ObjectFinder {
     /** The segmentation model's download is asked for once per process. */
     private static let downloadAsked = OSAllocatedUnfairLock(initialState: false)
 
-    /** `current` false: the tap has been superseded, so the next, costlier step isn't started. */
-    static func find(in image: CGImage, at point: CGPoint, current: () -> Bool) async -> Found? {
+    /** The warm-up is done once per process. */
+    private static let warmed = OSAllocatedUnfairLock(initialState: false)
+
+    /**
+     * Gets the models ready before a tap needs them: asks for the segmentation model's download and runs each request
+     * once on a blank picture (the first run of a Vision model loads it). Once per process, at low priority.
+     */
+    static func warmUp() {
+        let done = warmed.withLock { was -> Bool in
+            defer { was = true }
+            return was
+        }
+        guard !done else { return }
+        Task.detached(priority: .utility) {
+            // After the camera's own start.
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            guard let blank = blankImage() else { return }
+            let started = ProcessInfo.processInfo.systemUptime
+            let middle = CGPoint(x: 0.5, y: 0.5)
+            if #available(iOS 27.0, *) { _ = await segmented(blank, at: middle) }
+            _ = foreground(blank, at: middle)
+            _ = name(blank, CGRect(x: 0, y: 0, width: 1, height: 1))
+            log.notice("tracking models warmed in \(Int((ProcessInfo.processInfo.systemUptime - started) * 1000)) ms")
+        }
+    }
+
+    private static func blankImage() -> CGImage? {
+        let context = CGContext(data: nil, width: 256, height: 256, bitsPerComponent: 8, bytesPerRow: 0,
+                                space: CGColorSpaceCreateDeviceRGB(),
+                                bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
+        return context?.makeImage()
+    }
+
+    /**
+     * The object's shape, without its name (`name` takes longer than the tracking frame should wait). `current` false:
+     * the tap has been superseded, so the next, costlier step isn't started.
+     */
+    static func find(in image: CGImage, at point: CGPoint, current: () -> Bool) async -> ObjectShape? {
         let started = ProcessInfo.processInfo.systemUptime
         var method = "segmentation"
         var shape: ObjectShape?
@@ -49,9 +79,8 @@ enum ObjectFinder {
             log.notice("object: none under the tap, \(ms) ms")
             return nil
         }
-        let label = name(image, shape.box)
-        log.notice("object: \(method, privacy: .public) in \(ms) ms, box \(Int(shape.box.width * 100))x\(Int(shape.box.height * 100))%, name \(label ?? "none", privacy: .public)")
-        return Found(shape: shape, name: label)
+        log.notice("object: \(method, privacy: .public) in \(ms) ms, box \(Int(shape.box.width * 100))x\(Int(shape.box.height * 100))%")
+        return shape
     }
 
     /**
@@ -75,22 +104,50 @@ enum ObjectFinder {
             guard let mask = try await request.perform(on: image) else { return nil }
             let long = max(image.width, image.height)
             let w = max(1, image.width * maskDimension / long), h = max(1, image.height * maskDimension / long)
-            var values = [Float](repeating: 0, count: w * h)
-            for y in 0..<h {
-                for x in 0..<w {
-                    values[y * w + x] = mask.pixel(at: NormalizedPoint(x: (Double(x) + 0.5) / Double(w),
-                                                                       y: 1 - (Double(y) + 0.5) / Double(h)))
-                }
-            }
             // Against the mask's own top value: its range isn't documented. A top this low is no object, only noise.
-            let top = values.max() ?? 0
+            let (top, bits) = TrackPixels.upperHalf(values(mask, width: w, height: h), floor: maskFloor)
             log.notice("segmentation: mask top \(top, privacy: .public)")
-            guard top >= maskFloor else { return nil }
-            return ObjectShape.find(width: w, height: h, bits: values.map { $0 > top / 2 }, at: point)
+            guard let bits else { return nil }
+            return ObjectShape.find(width: w, height: h, bits: bits, at: point)
         } catch {
             log.error("segmentation: \(error.localizedDescription, privacy: .public)")
             return nil
         }
+    }
+
+    /**
+     * The mask sampled at width x height, row 0 = top. Read from its buffer in one go (tens of thousands of `pixel(at:)`
+     * calls took far longer); the buffer's row order isn't documented, so a few points are checked against `pixel(at:)`,
+     * and everything is read that way if neither order agrees.
+     */
+    @available(iOS 27.0, *)
+    private static func values(_ mask: PixelBufferObservation, width w: Int, height h: Int) -> [Float] {
+        func pixel(_ x: Int, _ y: Int) -> Float {
+            mask.pixel(at: NormalizedPoint(x: (Double(x) + 0.5) / Double(w), y: 1 - (Double(y) + 0.5) / Double(h)))
+        }
+        if let read = mask.pixelBuffer.withUnsafeBuffer({ TrackPixels.values($0, width: w, height: h) }) {
+            let steps = 8
+            let probes = (0..<steps).flatMap { j in
+                (0..<steps).map { i -> (x: Int, y: Int, value: Float) in
+                    let x = (2 * i + 1) * w / (2 * steps), y = (2 * j + 1) * h / (2 * steps)
+                    return (x, y, pixel(x, y))
+                }
+            }
+            let straight = probes.reduce(Float(0)) { $0 + abs(read[$1.y * w + $1.x] - $1.value) } / Float(probes.count)
+            let flipped = probes.reduce(Float(0)) { $0 + abs(read[(h - 1 - $1.y) * w + $1.x] - $1.value) }
+                / Float(probes.count)
+            if min(straight, flipped) < 0.05 {
+                if straight <= flipped { return read }
+                log.notice("segmentation: the mask's rows run bottom up")
+                return (0..<h).flatMap { read[(h - 1 - $0) * w..<(h - $0) * w] }
+            }
+            log.error("segmentation: buffer disagrees with pixel(at:) by \(min(straight, flipped), privacy: .public)")
+        }
+        var out = [Float](repeating: 0, count: w * h)
+        for y in 0..<h {
+            for x in 0..<w { out[y * w + x] = pixel(x, y) }
+        }
+        return out
     }
 
     @available(iOS 27.0, *)
@@ -137,8 +194,8 @@ enum ObjectFinder {
         }
     }
 
-    /** The object's name from a classification of its box, with a little around it. */
-    private static func name(_ image: CGImage, _ box: CGRect) -> String? {
+    /** The object's name from a classification of its box, with a little around it; English, nil when unsure. */
+    static func name(_ image: CGImage, _ box: CGRect) -> String? {
         let w = CGFloat(image.width), h = CGFloat(image.height)
         let padded = box.insetBy(dx: -box.width * 0.1, dy: -box.height * 0.1)
         let rect = CGRect(x: padded.minX * w, y: padded.minY * h, width: padded.width * w, height: padded.height * h)

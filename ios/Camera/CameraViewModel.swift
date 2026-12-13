@@ -906,6 +906,8 @@ final class CameraViewModel: ObservableObject {
                 // The session was just started: whatever interruption paused the viewfinder is over.
                 if interrupted { interrupted = false }
                 status = .ready
+                // Tracking in use: its models are ready before the first tap.
+                if settings.trackFocus || UserDefaults.standard.bool(forKey: Self.hasTrackedKey) { ObjectFinder.warmUp() }
                 clearNotice(.camera)
                 carryManualValues()
                 aeLock.cameraStarted(settings.exposureEv, now: ProcessInfo.processInfo.systemUptime)
@@ -972,6 +974,7 @@ final class CameraViewModel: ObservableObject {
         guard status == .ready, !switchingLens, focusPoint != nil, dragPoint == nil, !tracking else { return }
         trackRequested = true
         setManualTrack(true)
+        UserDefaults.standard.set(true, forKey: Self.hasTrackedKey)
         subject.begin(lockPoint.x, lockPoint.y)
     }
 
@@ -1084,6 +1087,7 @@ final class CameraViewModel: ObservableObject {
             } else if !following {
                 // Sooner if the subject is already on its way.
                 guard now >= followFrom
+                        || (now >= followFrom - Self.followDelay + Self.scanStart && !controller.frames.focusing)
                         || hypot(shown.x - tappedPoint.x, shown.y - tappedPoint.y) >= Self.followEarlyMove else { return }
                 following = true
                 takeOver = true
@@ -1114,12 +1118,17 @@ final class CameraViewModel: ObservableObject {
 
     func setTrackFocus(_ on: Bool) {
         change { $0.trackFocus = on }
+        if on { ObjectFinder.warmUp() }
         // A subject being followed: a plain lock where it is now.
         if !on, tracking, let p = focusPoint { focusAt(p.x, p.y) }
     }
 
-    /** How long the tap's one-shot focus scan gets before a tracked subject switches to continuous autofocus (s). */
+    /** How long the tap's one-shot focus scan gets at most before a tracked subject switches to continuous autofocus (s). */
     private static let followDelay: TimeInterval = 0.6
+    /** It switches sooner once the scan has ended, but not before the camera has had this long to start it (s). */
+    private static let scanStart: TimeInterval = 0.2
+    /** Set once a double-tap has tracked: its models are then warmed with the camera. */
+    private static let hasTrackedKey = "camera.hasTracked"
     /** A move from the tapped spot (share of the frame) that switches to continuous autofocus at once. */
     private static let followEarlyMove = 0.05
     /** How long a tracked subject may be out of sight before exposure meters the centre instead (s). */

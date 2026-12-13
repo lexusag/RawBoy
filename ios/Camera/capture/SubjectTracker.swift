@@ -85,7 +85,10 @@ final class SubjectTracker: @unchecked Sendable {
         /** The grey copy of the tap's frame, kept while the object is looked for. */
         var tapGrey: (Int, Int, [UInt8])?
         /** The finder's answer, waiting for a frame: the inner value nil when it found nothing. */
-        var answer: ObjectFinder.Found??
+        var answer: ObjectShape??
+        /** The found object's name, when known, and whether the frame stands on that object and waits for it. */
+        var objectName: String?
+        var awaitsName = false
         /** The tapped object's box, as found. */
         var object: CGRect?
         /** The frame's size and offset from the patch, at `scale`. */
@@ -391,9 +394,8 @@ final class SubjectTracker: @unchecked Sendable {
      * plain in the middle (a black screen) is followed by a place on its outline. A detection followed meanwhile stays
      * when it is about that object, and is dropped when it is much more than it.
      */
-    private func take(_ found: ObjectFinder.Found?, _ s: inout Session, _ now: (Int, Int, [UInt8])?, _ ms: Int64) -> Event? {
-        guard let found else { return nil }
-        let shape = found.shape
+    private func take(_ found: ObjectShape?, _ s: inout Session, _ now: (Int, Int, [UInt8])?, _ ms: Int64) -> Event? {
+        guard let shape = found else { return nil }
         // Known even when nothing below follows it: a body much larger than it is what is behind it.
         s.object = shape.box
         if let follower = s.follower, SubjectPick.keeps(follower.target, object: shape.box) { return nil }
@@ -452,8 +454,9 @@ final class SubjectTracker: @unchecked Sendable {
         s.box = shape.box.size
         s.point = at
         s.searching = false
-        // What an earlier detection was called is gone with it.
-        onResult?(s.generation, .named(found.name))
+        // What an earlier detection was called is gone with it; the object's own name may still be coming.
+        s.awaitsName = true
+        onResult?(s.generation, .named(s.objectName))
         if !s.announced {
             s.announced = true
             return .started(true)
@@ -465,6 +468,7 @@ final class SubjectTracker: @unchecked Sendable {
     private func follow(_ d: SubjectPick.Detection, _ s: inout Session, _ grey: (Int, Int, [UInt8])?, _ ms: Int64) {
         s.follower = SubjectPick.Follower(d, now: ms)
         s.report = nil
+        s.awaitsName = false
         s.box = nil
         s.shift = .zero
         tracker.stop()
@@ -516,6 +520,22 @@ final class SubjectTracker: @unchecked Sendable {
         return true
     }
 
+    /** Names the object in `box` while the frame already stands on it; a picture waiting to be searched goes first. */
+    private func nameObject(_ box: CGRect, _ look: Look) {
+        Task.detached(priority: .userInitiated) { [weak self] in
+            guard let self, self.currentGeneration == look.generation,
+                  let name = ObjectFinder.name(look.image, box) else { return }
+            Self.log.notice("object: named \(name, privacy: .public)")
+            self.queue.async {
+                guard var s = self.session, s.generation == look.generation,
+                      self.currentGeneration == look.generation else { return }
+                s.objectName = name
+                self.session = s
+                if s.awaitsName { self.onResult?(s.generation, .named(name)) }
+            }
+        }
+    }
+
     /** Looks in `first`, then in whatever picture waited meanwhile. */
     private func run(_ first: Look) {
         Task.detached(priority: .userInitiated) { [weak self] in
@@ -529,6 +549,7 @@ final class SubjectTracker: @unchecked Sendable {
                     guard self.session?.generation == look.generation else { return }
                     self.session?.answer = .some(found)
                 }
+                if let box = found?.box { self.nameObject(box, look) }
                 next = self.lock.withLock { () -> Look? in
                     let waited = self.waiting
                     self.waiting = nil

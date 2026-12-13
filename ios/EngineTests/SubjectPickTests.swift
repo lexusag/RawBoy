@@ -1,3 +1,4 @@
+import CoreVideo
 import XCTest
 import RawBoyEngine
 
@@ -308,6 +309,26 @@ final class SubjectPickTests: XCTestCase {
         // A patch that ran off isn't the subject.
         let stayed = SubjectPick.carried(box, patchThen: CGPoint(x: 0.5, y: 0.5), patchNow: CGPoint(x: 0.9, y: 0.5))
         XCTAssertEqual(stayed, CGPoint(x: 0.5, y: 0.5))
+    }
+
+    /** A segmentation mask is read from its buffer, whatever its number format, and cut at half its top. */
+    func testAMaskBufferIsReadAndCutAtHalfItsTop() throws {
+        var made: CVPixelBuffer?
+        CVPixelBufferCreate(nil, 8, 4, kCVPixelFormatType_OneComponent8, nil, &made)
+        let buffer = try XCTUnwrap(made)
+        CVPixelBufferLockBaseAddress(buffer, [])
+        let base = try XCTUnwrap(CVPixelBufferGetBaseAddress(buffer))
+        let stride = CVPixelBufferGetBytesPerRow(buffer)
+        for y in 0..<4 {
+            for x in 0..<8 { base.storeBytes(of: x >= 4 && y < 2 ? 204 : 51, toByteOffset: y * stride + x, as: UInt8.self) }
+        }
+        CVPixelBufferUnlockBaseAddress(buffer, [])
+        let values = try XCTUnwrap(TrackPixels.values(buffer, width: 4, height: 2))
+        XCTAssertEqual(values, [0.2, 0.2, 0.8, 0.8, 0.2, 0.2, 0.2, 0.2])
+        let cut = TrackPixels.upperHalf(values, floor: 0.25)
+        XCTAssertEqual(cut.top, 0.8, accuracy: 1e-6)
+        XCTAssertEqual(cut.bits, [false, false, true, true, false, false, false, false])
+        XCTAssertNil(TrackPixels.upperHalf(values, floor: 0.9).bits)
     }
 
     func testFrameIsNeverTooSmallAndStaysInsideThePicture() {

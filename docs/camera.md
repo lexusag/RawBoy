@@ -107,7 +107,10 @@ correctly); **Settings › Mirror selfies** (Android, off by default) saves them
   loss searches the whole copy five times a second against them, for about ten seconds: it takes the subject up again only for a match of 0.88
   or better with no rival within 0.08 elsewhere that still holds in the next frame. Time without viewfinder frames
   (Settings, the gallery, sleep) doesn't count as the subject being gone. The camera's focus and exposure points are set
-  again only for a move of 2% of the picture or more. The iPhone eases the tracking frame's place and size (a One-Euro
+  again only for a move of 2% of the picture or more. Continuous autofocus takes over from the tap's one-shot scan
+  when that ends (0.6 s at the latest). The frame takes the found object's shape at once and its name when classification
+  is done; with the setting on, or once a double-tap has tracked, the iPhone loads the recognition models with the camera.
+  The iPhone eases the tracking frame's place and size (a One-Euro
   filter: still when the subject is, close behind when it moves) and glides between answers; while a detector's box is
   an old report, the patch carries it along. Android has none of this yet.
 - **Selfie flash (Android):** the selfie camera has no flash unit, so the bolt button there turns on a **screen flash**: on the

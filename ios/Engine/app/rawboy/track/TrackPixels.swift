@@ -77,6 +77,47 @@ public enum TrackPixels {
     }
 
     /**
+     * A one-component mask (8-bit as 0...1, half or full float) sampled at width x height (nearest), row 0 as the
+     * buffer's: nil for another format.
+     */
+    public static func values(_ mask: CVPixelBuffer, width: Int, height: Int) -> [Float]? {
+        let format = CVPixelBufferGetPixelFormatType(mask)
+        guard width > 0, height > 0, format == kCVPixelFormatType_OneComponent32Float
+                || format == kCVPixelFormatType_OneComponent16Half || format == kCVPixelFormatType_OneComponent8 else {
+            return nil
+        }
+        CVPixelBufferLockBaseAddress(mask, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(mask, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddress(mask) else { return nil }
+        let bw = CVPixelBufferGetWidth(mask), bh = CVPixelBufferGetHeight(mask)
+        let stride = CVPixelBufferGetBytesPerRow(mask)
+        var out = [Float](repeating: 0, count: width * height)
+        for y in 0..<height {
+            let row = base + min(bh - 1, (2 * y + 1) * bh / (2 * height)) * stride
+            for x in 0..<width {
+                let bx = min(bw - 1, (2 * x + 1) * bw / (2 * width))
+                switch format {
+                case kCVPixelFormatType_OneComponent32Float:
+                    out[y * width + x] = row.load(fromByteOffset: bx * 4, as: Float.self)
+                case kCVPixelFormatType_OneComponent16Half:
+                    out[y * width + x] = Float(row.load(fromByteOffset: bx * 2, as: Float16.self))
+                default:
+                    out[y * width + x] = Float(row.load(fromByteOffset: bx, as: UInt8.self)) / 255
+                }
+            }
+        }
+        return out
+    }
+
+    /** The places above half of the largest value, and that value; no bits when it is under `floor` (noise only). */
+    public static func upperHalf(_ values: [Float], floor: Float) -> (top: Float, bits: [Bool]?) {
+        var top: Float = 0
+        for v in values where v > top { top = v }
+        guard top >= floor else { return (top, nil) }
+        return (top, values.map { $0 > top / 2 })
+    }
+
+    /**
      * A one-component float mask (Vision's) as set / unset bits at most maxDimension px on the long side (nearest
      * sample): nil for another format.
      */
@@ -102,7 +143,7 @@ public enum TrackPixels {
 }
 
 /** The object a mask has at a point: its box and a place on it, as shares of the picture (top left origin). */
-public struct ObjectShape: Equatable {
+public struct ObjectShape: Equatable, Sendable {
     public let box: CGRect
     /** The object's centroid, or its nearest pixel where the centroid is off it (a ring, a bent arm). */
     public let seed: CGPoint
