@@ -46,12 +46,15 @@ import app.rawboy.camera.platform.CompensationModel
 import app.rawboy.camera.platform.FlashMetering
 import app.rawboy.camera.platform.PreviewColor
 import app.rawboy.camera.platform.PreviewColorInput
+import app.rawboy.camera.platform.RawVideoStream
 import app.rawboy.color.Mat3
 import app.rawboy.color.WhiteBalance
 import app.rawboy.gl.RawPreviewFrames
 import app.rawboy.lens.LensChoice
 import app.rawboy.raw.BurstNative
 import app.rawboy.raw.LongExposureNative
+import app.rawboy.rawvideo.LiveRawVideoRecorder
+import app.rawboy.rawvideo.RawVideoFormat
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -400,6 +403,45 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
     var hlg10Session = false
         private set
 
+    /**
+     * The [videoSession] streams RAW_SENSOR ([VideoCaptureEngine.RAW]): every frame goes to [rawFrames] (the viewfinder)
+     * and [rawVideoRecorder]; the ISP's preview stream is attached only where 3A needs it ([RawVideoStream]). Set by [start].
+     */
+    @Volatile
+    var rawVideoSession = false
+        private set
+
+    /** While recording RAW video: gets every streamed frame (camera thread), with its levels and post-raw boost. */
+    @Volatile
+    var rawVideoRecorder: LiveRawVideoRecorder? = null
+
+    /**
+     * Called (camera thread, or the caller of [start]) when RAW video fails on the current lens: the session didn't
+     * configure ([start] has then already opened the ISP video session instead), no frame came, or 3A stayed dead. The
+     * owner remembers the lens and restarts video through the ISP; the camera keeps running until then.
+     */
+    @Volatile
+    var onRawVideoFallback: ((RawVideoFailure) -> Unit)? = null
+
+    /** The RAW video's repeating request carries the ISP preview stream too ([RawVideoStream]). Camera thread. */
+    @Volatile
+    private var rawVideoWithPreview = false
+
+    /** Watches the RAW video stream's as-shot white ([RawVideoStream.PROBE]). Camera thread. */
+    @Volatile
+    private var rawVideoNeutral = NeutralWatch()
+
+    /** RAW video frames streamed since the session's repeating request started. Camera thread. */
+    private var rawVideoFrameCount = 0L
+
+    /** Bumped by every RAW video repeating request, so a first-frame watchdog of an older one does nothing. */
+    @Volatile
+    private var rawVideoGeneration = 0
+
+    /** A RAW video failure was reported for this session (reported once). Camera thread. */
+    @Volatile
+    private var rawVideoFailed = false
+
     /** Requested video frame rate (24 or 30 fps) for [videoSession]. */
     @Volatile
     private var videoFps = 30
@@ -553,6 +595,8 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
         val shading: FloatArray?,
         val shadingCols: Int,
         val shadingRows: Int,
+        /** `CONTROL_POST_RAW_SENSITIVITY_BOOST` (100 = none), for RAW video's exposure gain. */
+        val boost: Int = 100,
     )
 
     /** The physical lens the session streams from the logical camera, or null. */
@@ -870,6 +914,30 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
         uhd: Boolean = false,
         video: Boolean = false,
         hlg10: Boolean = false,
+        rawVideo: Boolean = false,
+    ): Boolean {
+        val wantRaw = rawVideo && (video || uhd) && info.raw && !info.hiRes
+        if (!wantRaw) return startSession(info, surfaceTexture, knownPhysicalFromLogical, uhd, video, hlg10, rawVideo = false)
+        return try {
+            startSession(info, surfaceTexture, knownPhysicalFromLogical, uhd, video, hlg10, rawVideo = true)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Never leave video mode without a camera: the ISP's video session instead, and the owner is told.
+            Log.w(TAG, "${info.label}: RAW video session failed, ISP video instead", e)
+            onRawVideoFallback?.invoke(RawVideoFailure.SESSION_FAILED)
+            startSession(info, surfaceTexture, knownPhysicalFromLogical, uhd, video, hlg10, rawVideo = false)
+        }
+    }
+
+    private suspend fun startSession(
+        info: Info,
+        surfaceTexture: SurfaceTexture,
+        knownPhysicalFromLogical: Boolean?,
+        uhd: Boolean,
+        video: Boolean,
+        hlg10: Boolean,
+        rawVideo: Boolean,
     ): Boolean {
         val knownPhysical = knownPhysicalFromLogical ?: info.physicalId?.let { physicalFromLogicalCache[info.name] }
         val targetOpenId = if (info.physicalId != null && knownPhysical == false) info.physicalId else info.openId
@@ -878,12 +946,18 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
         supportsPerRequestMaxRes = false
         videoSession = video || uhd
         uhdSession = uhd
-        wantHlg10 = videoSession && hlg10
+        rawVideoSession = videoSession && rawVideo
+        wantHlg10 = videoSession && hlg10 && !rawVideoSession
         hlg10Session = false
+        rawVideoWithPreview = rawVideoSession && platform.preview.rawVideoStream == RawVideoStream.WITH_PREVIEW
+        rawVideoNeutral = NeutralWatch()
+        rawVideoFailed = false
         handler.post { compensationTracker.reset() }
-        surfaceTexture.setDefaultBufferSize(info.previewSize.width, info.previewSize.height)
+        // RAW video: the ISP preview stream only feeds 3A (where it is attached at all), so it is kept small.
+        val previewSize = if (rawVideoSession) rawVideoPreviewSize(info) else info.previewSize
+        surfaceTexture.setDefaultBufferSize(previewSize.width, previewSize.height)
         val preview = Surface(surfaceTexture).also { previewSurface = it }
-        val reader: ImageReader? = if (videoSession) null else ImageReader.newInstance(
+        val reader: ImageReader? = if (rawVideoSession) newRawVideoReader(info) else if (videoSession) null else ImageReader.newInstance(
             info.rawSize.width, info.rawSize.height,
             when {
                 !info.raw -> ImageFormat.JPEG
@@ -1074,6 +1148,13 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
      * mode, preview + RAW + optional depth stream.
      */
     private fun sessionOutputs(camera: CameraDevice, preview: Surface, reader: ImageReader?, physicalId: String?, inf: Info): List<OutputConfiguration> {
+        if (rawVideoSession && reader != null) {
+            // Both streams are configured; the repeating request targets the preview only where 3A needs it, so
+            // attaching it later ([RawVideoStream.PROBE]) needs no new session.
+            Log.i(TAG, "${inf.label}: RAW video session ${reader.width}x${reader.height}, ${platform.preview.rawVideoStream}")
+            return listOf(OutputConfiguration(preview), OutputConfiguration(reader.surface))
+                .onEach { o -> physicalId?.let { o.setPhysicalCameraId(it) } }
+        }
         if (videoSession || reader == null) {
             hlg10Session = false
             fun buildVideoConfig(hlg: Boolean, videoUseCase: Boolean): List<OutputConfiguration> =
@@ -1500,7 +1581,8 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
         val old = streamLevels
         // The same map as last frame: keep the old array, so the renderer sees it unchanged and doesn't upload it again.
         val kept = if (shading != null && old?.shading != null && shading.contentEquals(old.shading)) old.shading else shading
-        streamLevels = StreamLevels(black, white, neutral, kept, map?.columnCount ?: 0, map?.rowCount ?: 0)
+        val boost = r.get(CaptureResult.CONTROL_POST_RAW_SENSITIVITY_BOOST) ?: 100
+        streamLevels = StreamLevels(black, white, neutral, kept, map?.columnCount ?: 0, map?.rowCount ?: 0, boost)
     }
 
     /** Hands a raw image that isn't a stream frame to the burst or the still waiting for one; camera thread. */
@@ -1542,6 +1624,108 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
         while (parked.isNotEmpty()) toStill(parked.removeFirst())
     }
 
+    /** The RAW video's raw reader: every frame is a stream frame (no stills in video mode); camera thread. */
+    private fun newRawVideoReader(inf: Info): ImageReader =
+        ImageReader.newInstance(inf.rawSize.width, inf.rawSize.height, ImageFormat.RAW_SENSOR, RAW_VIDEO_IMAGES).also { r ->
+            r.setOnImageAvailableListener({ rd ->
+                val image = runCatching { rd.acquireNextImage() }.getOrNull() ?: return@setOnImageAvailableListener
+                image.use { img -> if (rd === rawReader && rawVideoSession) offerRawVideoFrame(inf, img) }
+            }, handler)
+        }
+
+    /** The ISP preview stream's size in RAW video: the largest of the raw's aspect up to 1280 px wide, else the usual one. */
+    private fun rawVideoPreviewSize(inf: Info): Size {
+        val sizes = characteristicsOf(inf).get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+            ?.getOutputSizes(SurfaceTexture::class.java)?.toList().orEmpty()
+        return VideoCaptureEngines.smallPreviewSize(
+            sizes.map { it.width to it.height }, inf.rawSize.width, inf.rawSize.height,
+        )?.let { Size(it.first, it.second) } ?: inf.previewSize
+    }
+
+    /**
+     * Copies one RAW video frame to the viewfinder ([rawFrames], newest only) and the recorder ([rawVideoRecorder],
+     * its own queue), with the levels of the latest result; camera thread. The image is closed right after.
+     */
+    private fun offerRawVideoFrame(inf: Info, img: Image) {
+        if (img.format != ImageFormat.RAW_SENSOR) return
+        rawVideoFrameCount++
+        val levels = streamLevels ?: return
+        val cfa = inf.characteristics.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT) ?: return
+        val color = inf.cameraToSrgb ?: return
+        val plane = img.planes[0]
+        val extraBlack = platform.still.extraBlack
+        rawVideoRecorder?.submitFrame(
+            plane.buffer, img.width, img.height, plane.rowStride, cfa, levels.black, levels.white, levels.neutral,
+            color, extraBlack, levels.shading, levels.shadingCols, levels.shadingRows, img.timestamp, levels.boost,
+        )
+        rawFrames?.offer(
+            plane.buffer, img.width, img.height, plane.rowStride, cfa, levels.black, levels.white, levels.neutral, color,
+            extraBlack, levels.shading, levels.shadingCols, levels.shadingRows, img.timestamp,
+        )
+    }
+
+    /** RAW video failed on this lens: reported once per session ([onRawVideoFallback]); camera thread. */
+    private fun reportRawVideoFailure(inf: Info, failure: RawVideoFailure) {
+        if (rawVideoFailed || !rawVideoSession) return
+        rawVideoFailed = true
+        Log.w(TAG, "${inf.label}: RAW video failed: ${failure.label}")
+        onRawVideoFallback?.invoke(failure)
+    }
+
+    /**
+     * The RAW video's repeating request: the raw every frame (with the shading map, which the develop undoes), the ISP
+     * preview only while [rawVideoWithPreview]. Watches for the first frame and for 3A giving no white.
+     */
+    private fun repeatRawVideo(s: CameraCaptureSession, inf: Info) {
+        val reader = rawReader ?: return
+        val preview = previewSurface ?: return
+        val withPreview = rawVideoWithPreview
+        val request = request(s, CameraDevice.TEMPLATE_RECORD).apply {
+            addTarget(reader.surface)
+            if (withPreview) addTarget(preview)
+            if (inf.hasLensShadingMap) {
+                setForLens(CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE, CameraMetadata.STATISTICS_LENS_SHADING_MAP_MODE_ON)
+            }
+            setCommon(inf)
+        }.build()
+        releaseParked()
+        streamingRaw = false
+        rawVideoFrameCount = 0
+        val generation = ++rawVideoGeneration
+        s.setRepeatingRequest(request, object : CameraCaptureSession.CaptureCallback() {
+            override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
+                val lens = lensResult(result)
+                keepStreamLevels(inf, lens)
+                lastPreviewResult = lens
+                motionListener?.invoke(lens)
+                val neutral = lens.get(CaptureResult.SENSOR_NEUTRAL_COLOR_POINT)?.let { n -> FloatArray(n.size) { n[it].toFloat() } }
+                if (rawVideoNeutral.frame(neutral)) {
+                    if (!rawVideoWithPreview && platform.preview.rawVideoStream == RawVideoStream.PROBE) {
+                        // 3A stalled without the preview stream: attach it (the session already has it).
+                        Log.i(TAG, "${inf.label}: RAW video: no as-shot white for ${VideoCaptureEngines.DEAD_3A_FRAMES} frames, adding the preview stream")
+                        rawVideoWithPreview = true
+                        rawVideoNeutral = NeutralWatch()
+                        handler.post { if (session === this@CameraController.session) runCatching { repeatPreview() } }
+                    } else {
+                        reportRawVideoFailure(inf, RawVideoFailure.DEAD_3A)
+                    }
+                }
+                val state = frameState(inf, lens, result.get(CaptureResult.CONTROL_AE_EXPOSURE_COMPENSATION))
+                _frames.value = state
+                if (state.timestampNs != 0L) synchronized(recentFrames) {
+                    recentFrames.addLast(state)
+                    while (recentFrames.size > RECENT_FRAMES) recentFrames.removeFirst()
+                }
+                focusWatch?.invoke(lens)
+            }
+        }, handler)
+        handler.postDelayed({
+            if (generation == rawVideoGeneration && rawVideoSession && !previewHeld && rawVideoFrameCount == 0L) {
+                reportRawVideoFailure(inf, RawVideoFailure.NO_FRAMES)
+            }
+        }, VideoCaptureEngines.FIRST_FRAME_TIMEOUT_MS)
+    }
+
     /**
      * While true the repeating preview stays stopped: Settings or the gallery cover the viewfinder, which isn't drawn
      * then, but the sensor, the ISP and (raw viewfinder, ZSL ring) a 25 MB RAW copy a frame kept running at 30 fps.
@@ -1572,6 +1756,10 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
             return
         }
         val inf = info ?: return
+        if (rawVideoSession) {
+            repeatRawVideo(s, inf)
+            return
+        }
         val viewfinderRaw = rawViewfinderStreams(inf) && rawReader != null
         val ringRaw = rawRingStreams(inf) && rawReader != null
         val raw = viewfinderRaw || ringRaw
@@ -3439,6 +3627,7 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
         focusPoint = null
         tracking = false
         focusWatch = null
+        rawVideoSession = false
         exposureLocked = false
         _focusSize.value = FOCUS_SIZE
         if (keepDeviceId == null || device?.id != keepDeviceId) {
@@ -3548,7 +3737,7 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
         // Photo mode always keeps video stabilization OFF so viewfinder framing matches the uncropped RAW.
         // In video mode, STANDARD enables hardware PREVIEW_STABILIZATION (API 33+, synchronized EIS + OIS) except when
         // motion data is recording raw camera motion for post-stabilization.
-        val usePreviewStab = videoSession && !motionData &&
+        val usePreviewStab = videoSession && !rawVideoSession && !motionData &&
             stabilizeVideo == VideoStabilizationMode.STANDARD &&
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             inf.supportsPreviewStabilization
@@ -3562,7 +3751,12 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
         set(CaptureRequest.CONTROL_AWB_LOCK, false)
         // ISO and shutter by hand (photo mode, no flash): the viewfinder's frames at them, a long time shortened.
         val manual = manualExposure
-        if (manual != null && !videoSession && aeMode == CameraMetadata.CONTROL_AE_MODE_ON) {
+        if (manual != null && rawVideoSession && aeMode == CameraMetadata.CONTROL_AE_MODE_ON) {
+            // RAW video by hand: the time as set but never longer than the frame, every frame at the video's rate.
+            manualPreviewShortfall = 1f
+            setManual(RawVideoFormat.capExposureNs(manual.exposureNs, videoFps), manual.iso)
+            setForLens(CaptureRequest.SENSOR_FRAME_DURATION, RawVideoFormat.frameDurationNs(videoFps))
+        } else if (manual != null && !videoSession && aeMode == CameraMetadata.CONTROL_AE_MODE_ON) {
             val isoR = inf.isoRange
             val preview = ManualExposure.preview(manual, isoR?.lower ?: manual.iso, isoR?.upper ?: manual.iso, MAX_MANUAL_PREVIEW_NS)
             manualPreviewShortfall = ManualExposure.previewShortfall(manual, preview)
@@ -3801,6 +3995,9 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
         private const val RECENT_FRAMES = 16
         /** Raw images held until it is clear whose frame they are ([parked]). */
         private const val MAX_PARKED = 2
+
+        /** RAW video's raw reader: frames are copied out at once, but the HAL keeps several in flight at 30 fps. */
+        private const val RAW_VIDEO_IMAGES = 10
 
         /** How long a still waits for its depth frame, and how far its timestamp may be off the raw's. */
         private const val DEPTH_WAIT_MS = 600

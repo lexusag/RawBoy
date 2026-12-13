@@ -145,6 +145,21 @@ object VideoCaptureEngines {
         if (failure != null) return isp(IspReason.FELL_BACK)
         return VideoEngineChoice(VideoCaptureEngine.RAW)
     }
+
+    /** Widest preview stream next to RAW video, enough for 3A (the picture comes from the raw). */
+    const val SMALL_PREVIEW_WIDTH = 1280
+
+    /**
+     * The ISP preview stream's size next to a RAW video stream of [rawWidth] x [rawHeight]: the largest of [sizes]
+     * (width, height) with the raw's aspect (within 1%) and at most [SMALL_PREVIEW_WIDTH] wide, or null if none.
+     */
+    fun smallPreviewSize(sizes: List<Pair<Int, Int>>, rawWidth: Int, rawHeight: Int): Pair<Int, Int>? {
+        if (rawWidth <= 0 || rawHeight <= 0) return null
+        val aspect = rawWidth.toDouble() / rawHeight
+        return sizes.filter { (w, h) ->
+            w in 1..SMALL_PREVIEW_WIDTH && h > 0 && kotlin.math.abs(w.toDouble() / h / aspect - 1.0) <= 0.01
+        }.maxByOrNull { (w, h) -> w.toLong() * h }
+    }
 }
 
 /**

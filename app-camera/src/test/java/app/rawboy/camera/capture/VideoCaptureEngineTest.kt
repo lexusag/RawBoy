@@ -94,4 +94,13 @@ class VideoCaptureEngineTest {
         assertFalse(NeutralWatch.usable(floatArrayOf(1f, Float.POSITIVE_INFINITY, 1f)))
         assertFalse(NeutralWatch.usable(floatArrayOf(1f, -0.1f, 1f)))
     }
+
+    @Test
+    fun smallPreviewKeepsTheRawsAspect() {
+        val sizes = listOf(1920 to 1440, 1280 to 960, 1280 to 720, 640 to 480, 1024 to 768)
+        assertEquals(1280 to 960, VideoCaptureEngines.smallPreviewSize(sizes, 4080, 3072)) // 1.328 vs 1.333
+        assertEquals(1280 to 720, VideoCaptureEngines.smallPreviewSize(sizes, 3840, 2160))
+        assertNull(VideoCaptureEngines.smallPreviewSize(sizes, 3440, 2448)) // 1.40: no such preview
+        assertNull(VideoCaptureEngines.smallPreviewSize(emptyList(), 4000, 3000))
+    }
 }
