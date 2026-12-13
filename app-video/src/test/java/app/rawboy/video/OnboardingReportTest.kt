@@ -50,7 +50,7 @@ class OnboardingReportTest {
             OnboardingReport.zipFileName("Pixel 9 Pro", "2026-12-13"),
         )
         assertEquals(
-            "rawboy-video-onboard-sm-f966b-2026-12-13.zip",
+            "rawboy-video-onboard-sm-f966b-ds-2026-12-13.zip",
             OnboardingReport.zipFileName("SM-F966B/DS", "2026-12-13"),
         )
     }
