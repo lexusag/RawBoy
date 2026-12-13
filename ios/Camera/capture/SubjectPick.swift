@@ -474,7 +474,29 @@ enum SubjectPick {
      * each new box restarts the camera's focus search.
      */
     static let refocusShare: CGFloat = 0.03
-    static func refocuses(from old: CGPoint, to new: CGPoint) -> Bool {
-        abs(new.x - old.x) >= refocusShare || abs(new.y - old.y) >= refocusShare
+    /** In video each new box shows as focus breathing in the recording: the subject must move further first. */
+    static let videoRefocusShare: CGFloat = 0.06
+    static func refocuses(from old: CGPoint, to new: CGPoint, video: Bool = false) -> Bool {
+        let share = video ? videoRefocusShare : refocusShare
+        return abs(new.x - old.x) >= share || abs(new.y - old.y) >= share
+    }
+
+    /** A followed subject's exposure point moves only this far (device coordinates) before photo mode meters it again. */
+    static let remeterShare: CGFloat = 0.06
+    /** And at most this often (s): each new exposure point restarts the camera's auto exposure, which pumps. */
+    static let remeterInterval: TimeInterval = 0.5
+
+    /**
+     * Whether a focus call sets the camera's exposure point (and restarts its auto exposure). A tap or a release always
+     * does. A followed subject never does in video: there the hardware exposure is the recording's, and re-metering
+     * with each move pumped the whole frame; it stays where the tap metered. In photo it follows the subject, but only
+     * after a real move and not more than every `remeterInterval` (the live develop eases its own metering).
+     */
+    static func remeters(follow: Bool, video: Bool, from old: CGPoint, to new: CGPoint,
+                         sinceLast: TimeInterval) -> Bool {
+        guard follow else { return true }
+        if video { return false }
+        let moved = abs(new.x - old.x) >= remeterShare || abs(new.y - old.y) >= remeterShare
+        return moved && sinceLast >= remeterInterval
     }
 }
