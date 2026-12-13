@@ -52,6 +52,7 @@ data class ViewfinderEglConfig(
  * choice. Another config makes the view (and its renderer) again: a GL context's config is fixed, so the camera restarts
  * on the new view's surface. [paused]: stops viewfinder rendering while covered (e.g. Settings open) when not recording.
  * [holdQuality]: pauses the GPU quality governor while the GPU is shared with off-screen work (e.g. a shot developing).
+ * [maxFps]: at most this many frames a second on the screen (0 = all; see [ViewfinderRenderer.maxScreenFps]).
  */
 @Composable
 fun Viewfinder(
@@ -74,6 +75,7 @@ fun Viewfinder(
     paused: Boolean = false,
     pauseAnalysis: Boolean = false,
     holdQuality: Boolean = false,
+    maxFps: Int = 0,
     onQualityChange: ((ViewfinderQuality.Level) -> Unit)? = null,
 ) {
     key(eglConfig) {
@@ -129,6 +131,9 @@ fun Viewfinder(
         }
         LaunchedEffect(holdQuality) {
             renderer.holdQuality = holdQuality
+        }
+        LaunchedEffect(maxFps) {
+            renderer.maxScreenFps = maxFps
         }
         LaunchedEffect(frame) {
             renderer.frame = frame

@@ -642,6 +642,16 @@ internal val UKRAINIAN: Map<String, String> = mapOf(
         "Телефон нагрівся",
     "Phone is too hot: recording stopped" to
         "Телефон перегрівся: запис зупинено",
+    "Phone is hot: simpler viewfinder" to
+        "Телефон нагрівся: простіший видошукач",
+    "Phone is very hot: photos wait to be developed" to
+        "Телефон дуже гарячий: фото чекають на проявлення",
+    "Phone is too hot: the camera may stop" to
+        "Телефон перегрівся: камера може зупинитися",
+    "The phone has cooled down" to
+        "Телефон охолов",
+    "%s waiting for the phone to cool" to
+        "%s чекають, поки телефон охолоне",
     "Low battery: recording stopped" to
         "Низький заряд батареї: запис зупинено",
     "Storage full: recording stopped" to

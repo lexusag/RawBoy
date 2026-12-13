@@ -40,7 +40,11 @@ import app.rawboy.camera.capture.CameraController
 import app.rawboy.camera.capture.FastLensCache
 import app.rawboy.camera.capture.FastLensEntry
 import app.rawboy.camera.capture.RecordingVitals
+import app.rawboy.camera.capture.ThermalActions
+import app.rawboy.camera.capture.ThermalEvent
 import app.rawboy.camera.capture.ThermalLadder
+import app.rawboy.camera.capture.ThermalLevel
+import app.rawboy.camera.capture.ThermalMonitor
 import app.rawboy.camera.capture.Video4kFacts
 import app.rawboy.camera.capture.VideoDevelopPolicy
 import app.rawboy.camera.capture.VideoTier
@@ -604,8 +608,15 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _thermalWarning = MutableStateFlow<String?>(null)
 
-    /** Non-null warning pill text when the phone gets hot during a long take ([ThermalLadder]). */
-    val thermalWarning = _thermalWarning.asStateFlow()
+    /** Photo mode's heat pill text ([ThermalPolicy]); a recording's own warning wins over it. */
+    private val _heatWarning = MutableStateFlow<String?>(null)
+
+    /**
+     * Non-null warning pill text when the phone gets hot: during a long take ([ThermalLadder]), else from photo mode's
+     * heat rules ([app.rawboy.camera.capture.ThermalPolicy]).
+     */
+    val thermalWarning = combine(_thermalWarning, _heatWarning) { video, photo -> video ?: photo }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     private val _dimScreen = MutableStateFlow(false)
 
@@ -1161,6 +1172,52 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         controller.holdPreview(hold && activeCaptures == 0 && _recordingMs.value == null)
     }
 
+    // ---- Heat ([app.rawboy.camera.capture.ThermalPolicy]) ----
+
+    private val thermal = ThermalMonitor(app, viewModelScope)
+
+    private val _heat = MutableStateFlow(ThermalActions())
+
+    /**
+     * What photo mode does about heat now: SERIOUS a 24 fps, lighter viewfinder and the pill; CRITICAL the shots wait
+     * as DNGs while the camera is on screen. Nominal while the camera is in the background.
+     */
+    val heat = _heat.asStateFlow()
+
+    private fun startThermalWatch() {
+        thermal.onChange = ::thermalChanged
+        thermal.fakeLevel = DebugProbe.fakeThermal(app)
+        thermal.start()
+    }
+
+    /** Off screen the camera makes no heat of its own: everything goes back to normal, and waiting shots develop. */
+    private fun stopThermalWatch() {
+        thermal.stop()
+        applyHeat(ThermalActions())
+    }
+
+    private fun thermalChanged(actions: ThermalActions, events: List<ThermalEvent>) {
+        val hadIndicator = _heat.value.indicator
+        applyHeat(actions)
+        if (hadIndicator && !actions.indicator && events.any { it is ThermalEvent.Cooled }) {
+            _message.value = tr("The phone has cooled down")
+        }
+    }
+
+    private fun applyHeat(actions: ThermalActions) {
+        val before = _heat.value
+        if (before == actions) return
+        _heat.value = actions
+        _heatWarning.value = when (actions.level) {
+            ThermalLevel.SHUTDOWN -> tr("Phone is too hot: the camera may stop")
+            ThermalLevel.CRITICAL -> tr("Phone is very hot: photos wait to be developed")
+            ThermalLevel.SERIOUS -> tr("Phone is hot: simpler viewfinder")
+            else -> null
+        }
+        ShotSaver.setThermalHold(app, actions.pauseDevelop)
+        if (before.lightPreview != actions.lightPreview) republish()
+    }
+
     // ---- Idle ([IdlePolicy]) ----
 
     private val _idleStage = MutableStateFlow(IdlePolicy.Stage.ACTIVE)
@@ -1551,6 +1608,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         resumed = true
         ShotSaver.onScreen = true
         startIdleWatch()
+        startThermalWatch()
         updateMotionSensors()
         // Location access taken away in the system settings: geotagging can't work, so it shows as off.
         if (_settings.value.geotag && !location.hasPermission()) {
@@ -1583,6 +1641,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         resumed = false
         ShotSaver.onScreen = false
         stopIdleWatch()
+        stopThermalWatch()
         clearQueuedShutter()
         ShotSaver.flushStreetPacing()
         cancelSelfTimer()
@@ -2430,10 +2489,17 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         // Video also drops the colour denoise: its coarse stages are many taps per pixel, drawn twice a frame (screen and
         // encoder), and a clip on a non-Film look (its colour floor reaches the coarse stages) ran at 12 fps instead of 30.
         // So does a GPU that can't keep up (ViewfinderQuality on older phones): photos keep full denoise.
-        val p = developed.copy(
+        val light = developed.copy(
             denoise = 0f, sharpening = 0f, skinRetouch = 0f,
             colorDenoise = if (inVideo || viewfinderQuality.dropsColorDenoise) 0f else developed.colorDenoise,
         )
+        // A hot phone: the heaviest viewfinder-only effects go (the photo is developed from the raw with all of them).
+        // Not in video mode, where the viewfinder's develop is what the file records.
+        val p = if (_heat.value.lightPreview && !inVideo) {
+            light.copy(grain = 0f, filmGrain = 0f, bloom = 0f, halation = 0f)
+        } else {
+            light
+        }
         val lut = p.lut?.let { id -> runCatching { ShotSaver.loadLut(app, id) }.getOrNull() }
         val film = p.film?.let { id -> runCatching { ShotSaver.loadFilm(app, id) }.getOrNull() }
         val lens = LensTransform(LensInfo.none(f.fullWidth, f.fullHeight), p)
@@ -3297,6 +3363,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             CameraSettingsStore.save(app, _settings.value) // still pending: save now
         }
         location.stop()
+        thermal.stop()
         shutterSound.release()
         // Normally ended by stopRecording; never leave the sensors running.
         motionFor?.let { r -> endMotion(r)?.finish(r.startNs, r.clockOffsetNs.takeIf { it != Long.MIN_VALUE } ?: 0L) }

@@ -262,6 +262,7 @@ fun CameraScreen(
     val videoSink by vm.videoSink.collectAsStateWithLifecycle()
     val video16x9Stream by vm.video16x9Stream.collectAsStateWithLifecycle()
     val thermalWarning by vm.thermalWarning.collectAsStateWithLifecycle()
+    val heat by vm.heat.collectAsStateWithLifecycle()
     val recordableViewfinder by vm.recordableViewfinder.collectAsStateWithLifecycle()
     val street by vm.streetActive.collectAsStateWithLifecycle()
     val canSnapFocus by vm.canSnapFocus.collectAsStateWithLifecycle()
@@ -369,6 +370,7 @@ fun CameraScreen(
             longExposing -> tr("Long exposure %s% · tap to stop", ((longProgress ?: 0f) * 100).toInt())
             selfTimerLeft != null -> tr("Timer · tap to cancel")
             merging -> tr("Merging frames…")
+            pending > 0 && heat.pauseDevelop -> tr("%s waiting for the phone to cool", pending)
             pending > 0 -> tr("Saving %s…", pending)
             unsaved > 0 -> tr("%s unsaved · Retry", unsaved)
             else -> ""
@@ -579,7 +581,9 @@ fun CameraScreen(
                         eglConfig = if (recordableViewfinder) ViewfinderEglConfig.RECORDABLE_RGBA8888 else null,
                         paused = showSettings || showGallery,
                         pauseAnalysis = recordingMs != null,
-                        holdQuality = pending > 0 || recordingMs != null,
+                        holdQuality = (pending > 0 && !heat.pauseDevelop) || recordingMs != null,
+                        // A hot phone (ThermalPolicy): a 24 fps screen; a recording draws every frame anyway.
+                        maxFps = if (heat.previewFps24) 24 else 0,
                     )
                     // The self-timer's countdown, big and upright over the picture.
                     selfTimerLeft?.let { left ->
@@ -3832,6 +3836,7 @@ private fun LiveViewfinder(
     paused: Boolean,
     pauseAnalysis: Boolean,
     holdQuality: Boolean,
+    maxFps: Int,
 ) {
     val frame by vm.frame.collectAsStateWithLifecycle()
     val params by vm.shaderParams.collectAsStateWithLifecycle()
@@ -3854,6 +3859,7 @@ private fun LiveViewfinder(
         paused = paused,
         pauseAnalysis = pauseAnalysis,
         holdQuality = holdQuality,
+        maxFps = maxFps,
         onQualityChange = vm::onViewfinderQuality,
     )
 }
