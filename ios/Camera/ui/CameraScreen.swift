@@ -409,7 +409,7 @@ struct CameraScreen: View {
     /** The readout and chip rules for what is on screen now. */
     private var infoState: InfoReadout {
         InfoReadout(
-            focusLocked: vm.focusPoint != nil, tracking: vm.tracking, aeLocked: vm.aeLock.isOn,
+            focusLocked: vm.focusPoint != nil, tracking: vm.tracking, aeLocked: vm.aeLock.isShown,
             manualExposure: vm.manualExposure != nil, whiteBalanceHeld: vm.whiteBalanceShownLocked,
             exposureEv: vm.settings.exposureEv)
     }
@@ -878,6 +878,7 @@ struct CameraScreen: View {
                                             if stockTrayOpen {
                                                 withAnimation(.easeOut(duration: 0.16)) { stockTrayOpen = false }
                                             } else {
+                                                lockPulse = nil
                                                 vm.focusAt(tap.location.x / geo.size.width, tap.location.y / geo.size.height)
                                             }
                                         })
@@ -905,6 +906,8 @@ struct CameraScreen: View {
                                         FocusRing(scanning: vm.dragPoint == nil && state.focusing,
                                                   box: CGFloat(state.focusBox) * min(geo.size.width, geo.size.height))
                                             .position(x: p.x * geo.size.width, y: p.y * geo.size.height)
+                                            // One marker at a time: the press and hold's square stands in for it.
+                                            .opacity(lockPulse == nil || vm.dragPoint != nil ? 1 : 0)
                                         if vm.dragPoint != nil, let l = Self.loupe(at: p, in: geo.size) {
                                             let side = CGFloat(l.size) * geo.size.width
                                             LoupeFrame(box: CGFloat(state.focusBox) * min(geo.size.width, geo.size.height) * CGFloat(l.zoom))

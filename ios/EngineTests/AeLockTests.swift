@@ -63,4 +63,20 @@ final class AeLockTests: XCTestCase {
         lock.frame(adjusting: false, now: AeLock.minSettle)
         XCTAssertTrue(lock.isOn)
     }
+
+    /** A press and hold shows as locked at once; only it is taken off by a tap, over a restart too. */
+    func testAPressShowsAtOnceAndIsMarked() {
+        lock.meterThenLock(now: 0)
+        XCTAssertTrue(lock.isShown)
+        XCTAssertTrue(lock.fromPress)
+        lock.cameraRestarts()
+        XCTAssertFalse(lock.isShown)
+        lock.cameraStarted(now: 10)
+        XCTAssertTrue(lock.isShown)
+        XCTAssertTrue(lock.fromPress)
+        lock.release()
+        XCTAssertFalse(lock.fromPress)
+        lock.longPress(buttonLocked: false, ready: true)
+        XCTAssertFalse(lock.fromPress, "the lock button's")
+    }
 }

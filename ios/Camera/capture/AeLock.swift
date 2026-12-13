@@ -12,6 +12,10 @@ struct AeLock {
     static let maxSettle: TimeInterval = 4
 
     private(set) var isOn = false
+    /** The lock (held or still settling) came from a press and hold on the picture: a tap there takes it off. */
+    private(set) var fromPress = false
+    /** What the chip and the lock button show: a press and hold reads as locked at once, while AE still settles. */
+    var isShown: Bool { isOn || (fromPress && isWaiting) }
     /** Since when a lock has been waiting for AE to settle; nil when none is. */
     private var waitingSince: TimeInterval?
     var isWaiting: Bool { waitingSince != nil }
@@ -22,6 +26,7 @@ struct AeLock {
     mutating func longPress(buttonLocked: Bool, ready: Bool) {
         guard ready, !buttonLocked else { return }
         waitingSince = nil
+        fromPress = false
         isOn = true
     }
 
@@ -39,6 +44,7 @@ struct AeLock {
      */
     mutating func meterThenLock(now: TimeInterval) {
         release()
+        fromPress = true
         waitingSince = now
     }
 
@@ -55,6 +61,7 @@ struct AeLock {
         isOn = false
         waitingSince = nil
         relock = false
+        fromPress = false
     }
 
     /**
@@ -63,7 +70,9 @@ struct AeLock {
      */
     mutating func cameraRestarts() {
         let keep = relock || isOn || isWaiting
+        let pressed = fromPress
         release()
         relock = keep
+        fromPress = keep && pressed
     }
 }

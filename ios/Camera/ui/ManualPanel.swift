@@ -338,7 +338,7 @@ struct ManualPanel: View {
         }
         // AE LOCK at the exposure as it is, as a press and hold does; off with ISO and shutter by hand, as EV is.
         if current == .ev {
-            LockToggleButton(locked: vm.aeLock.isOn, lockLabel: tr("Lock exposure"), unlockLabel: tr("Unlock exposure"),
+            LockToggleButton(locked: vm.aeLock.isShown, lockLabel: tr("Lock exposure"), unlockLabel: tr("Unlock exposure"),
                              onToggle: { on in if on { vm.lockExposure() } else { vm.releaseExposure() } })
                 .disabled(isOff(.ev))
                 .opacity(isOff(.ev) ? 0.35 : 1)

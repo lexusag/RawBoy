@@ -950,6 +950,8 @@ final class CameraViewModel: ObservableObject {
     /** [track]: follow the subject there (with tracking on in Settings). */
     func focusAt(_ x: Double, _ y: Double, track: Bool = true) {
         guard status == .ready, !switchingLens else { return }
+        // As Apple Camera: a new point ends the lock a press and hold made (the lock button's stays).
+        if aeLock.fromPress { releaseExposure() }
         focusPoint = CGPoint(x: x, y: y)
         stopTracking()
         let ux = unzoom(x), uy = unzoom(y)
