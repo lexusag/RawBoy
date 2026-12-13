@@ -301,6 +301,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     /** Shots being captured or developed as JPEG ("Saving N…"). */
     val pending = ShotSaver.pending
 
+    /** Shots whose develop failed and that the gallery refused too: "N unsaved · Retry" (UnsavedShots). */
+    val unsaved = UnsavedShots.count
+
     /** Shots still reading a raw from Camera2; the camera and lock screen activity wait for 0 before closing. */
     private var activeCaptures = 0
     private val _capturing = MutableStateFlow(0)
@@ -818,6 +821,14 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             viewModelScope.launch(Dispatchers.IO) {
                 runCatching { MediaStoreOutput.deleteStalePending(app.contentResolver) }
                     .onFailure { Log.w(TAG, "stale pending sweep", it) }
+                // Temporary raws of shots a killed process never developed: saved as they are, never lost.
+                val recovered = runCatching {
+                    UnsavedShots.adoptLeftovers(app) { ShotSaver.latestId == 0L && ShotSaver.pending.value == 0 }
+                }.onFailure { Log.w(TAG, "unsaved leftovers", it) }.getOrDefault(0)
+                if (recovered > 0) {
+                    UnsavedShots.saveAll(app)
+                    _message.value = tr("Recovered %s unsaved shots from last time", recovered)
+                }
             }
         }
         // A lens that turns out to refuse its dual-pixel stream next to the raw stops offering it.
@@ -1548,6 +1559,24 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
         updateLocation()
         startIfReady()
+        retryUnsaved(quiet = true)
+    }
+
+    /**
+     * Saves again the shots waiting in UnsavedShots (the status line's Retry; also on every return to the camera,
+     * [quiet]: no message unless something was saved).
+     */
+    fun retryUnsaved(quiet: Boolean = false) {
+        viewModelScope.launch(Dispatchers.IO) {
+            if (quiet) UnsavedShots.refresh(app)
+            if (quiet && UnsavedShots.count.value == 0) return@launch
+            val saved = UnsavedShots.saveAll(app)
+            val left = UnsavedShots.count.value
+            when {
+                left > 0 -> if (!quiet) _message.value = tr("Still could not save %s shots: check free space", left)
+                saved > 0 -> _message.value = tr("Saved %s unsaved shots", saved)
+            }
+        }
     }
 
     fun onPause() {

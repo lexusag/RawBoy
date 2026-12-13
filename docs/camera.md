@@ -573,6 +573,18 @@ the phone (tilt changing by 3°), charger plug or unplug, or new QR code.
 - **Auto-Lock:** the phone doesn't lock while recording or saving, on the charger with that switch, or with **Keep screen
   on**. Otherwise, and in the gallery after 90 s, the phone's own Auto-Lock applies, even if it is shorter.
 
+## Never lose a shot (Android, 2026-12-13)
+
+- **A failed develop keeps the raw.** With RAW off the raw lives only in a temporary file until the JPEG is made; if
+  the develop fails (out of memory, a GPU or encoder error) the plain DNG is saved in `Pictures/RawBoy Camera/RAW` instead
+  of being deleted ("Could not develop IMG_…: … Its raw is saved in RAW."). A lens without RAW saves the phone's JPEG
+  undeveloped. With RAW on nothing changes: the DNG is already in the gallery.
+- **Gallery save failed** (storage full, MediaStore error): the file waits in the app's own storage (`files/unsaved`) and
+  the status line shows **N unsaved · Retry**. Tap it, or come back to the camera: it tries again by itself.
+- **After a kill or crash:** raws that were still waiting for their develop are saved as plain DNGs on the next start
+  ("Recovered N unsaved shots from last time").
+- Code: `UnsavedShots.kt`, `ShotSaver.failed`.
+
 ## Never lose a shot (iOS, 2026-12-11)
 
 How RawBoy Camera on iPhone keeps a photo it has already taken.

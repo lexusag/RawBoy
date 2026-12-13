@@ -13,6 +13,22 @@ internal val UKRAINIAN: Map<String, String> = mapOf(
         "Об’єднання кадрів…",
     "Saving %s…" to
         "Збереження %s…",
+    "%s unsaved · Retry" to
+        "%s не збережено · Повторити",
+    "Could not develop %s: %s. Its raw is saved in RAW." to
+        "Не вдалося проявити %s: %s. Його RAW збережено в RAW.",
+    "Could not develop %s: %s. The phone's JPEG is saved." to
+        "Не вдалося проявити %s: %s. JPEG телефона збережено.",
+    "Could not save %s: %s. It is kept: tap Retry." to
+        "Не вдалося зберегти %s: %s. Його відкладено: торкніться «Повторити».",
+    "not enough memory" to
+        "бракує пам’яті",
+    "Recovered %s unsaved shots from last time" to
+        "Відновлено незбережених знімків з минулого разу: %s",
+    "Saved %s unsaved shots" to
+        "Збережено раніше незбережених знімків: %s",
+    "Still could not save %s shots: check free space" to
+        "Досі не вдалося зберегти знімків: %s. Перевірте вільне місце",
     "Settings" to
         "Налаштування",
     "Last photo" to

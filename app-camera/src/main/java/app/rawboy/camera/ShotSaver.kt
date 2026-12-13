@@ -80,6 +80,7 @@ import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -281,7 +282,10 @@ internal object ShotSaver {
         val rawKey: Float,
         val autoEv: Float,
         val started: Long,
-    )
+    ) {
+        /** The developed photo reached the gallery: a later failure doesn't need the raw rescued. */
+        @Volatile var photoSaved = false
+    }
 
     init {
         val queue = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -304,7 +308,7 @@ internal object ShotSaver {
                     withContext(decodeDispatcher) { prepare(app, shot) }
                 } catch (e: Throwable) {
                     if (shot.dngPending) withContext(Dispatchers.IO) { publishDng(app, shot.dng) }
-                    failed(shot, e)
+                    failed(app, shot, e, rescue = true)
                     shotDone(shot)
                     continue
                 }
@@ -319,7 +323,7 @@ internal object ShotSaver {
                     finish(p)
                 } catch (e: Throwable) {
                     if (p.shot.dngPending) withContext(Dispatchers.IO) { publishDng(p.app, p.shot.dng) }
-                    failed(p.shot, e)
+                    failed(p.app, p.shot, e, rescue = !p.photoSaved)
                 } finally {
                     runCatching { p.image.close() }
                     inDevelop.update { it - 1 }
@@ -392,11 +396,31 @@ internal object ShotSaver {
             "native heap ${android.os.Debug.getNativeHeapAllocatedSize() / mb} MB"
     }
 
-    private fun failed(shot: Shot, e: Throwable) {
+    /**
+     * A shot's develop failed. With RAW off its raw exists only as [Shot.temporary], which [shotDone] deletes: when
+     * [rescue], it is first kept and saved to the gallery as it is ([UnsavedShots]), so the shot is never lost.
+     */
+    private suspend fun failed(app: Context, shot: Shot, e: Throwable, rescue: Boolean) {
         Log.w(TAG, "develop ${shot.name}", e)
+        val reason = if (e is OutOfMemoryError) tr("not enough memory") else e.message ?: e.javaClass.simpleName
+        val temporary = shot.temporary
+        val rescued = if (rescue && temporary != null) {
+            withContext(Dispatchers.IO + NonCancellable) {
+                runCatching { UnsavedShots.rescue(app, temporary, shot.name) }
+                    .onFailure { Log.w(TAG, "rescue ${shot.name}", it) }
+                    .getOrNull()
+            }
+        } else null
         _errors.tryEmit(
-            "Could not save ${shot.name}: " +
-                if (e is OutOfMemoryError) "not enough memory" else e.message ?: e.javaClass.simpleName,
+            when (rescued) {
+                true -> if (temporary?.extension == "jpg") {
+                    tr("Could not develop %s: %s. The phone's JPEG is saved.", shot.name, reason)
+                } else {
+                    tr("Could not develop %s: %s. Its raw is saved in RAW.", shot.name, reason)
+                }
+                false -> tr("Could not save %s: %s. It is kept: tap Retry.", shot.name, reason)
+                null -> "Could not save ${shot.name}: $reason"
+            },
         )
     }
 
@@ -766,6 +790,7 @@ internal object ShotSaver {
                         if (took > SLOW_DEVELOP_MS) Log.w(TAG, "${shot.name}: slow develop, ${memoryNote(app)}")
                     }
             }
+            p.photoSaved = true
             Log.d(TAG, "saved ${saved.name} in ${ms(p.started)} ms (develop started after $waitMs ms)")
             if (previewExport != null) {
                 // If the standalone JPEG is smaller than the requested embedded preview (e.g. 3000 px JPEG with 12 MP
