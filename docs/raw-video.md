@@ -291,6 +291,10 @@ instant through `CLOCK_BOOTTIME` (`AudioRecord.getTimestamp` against the camera'
 the warm-up takes ~0.55-0.65 s, so the file starts about that much after the tap; before, the first 1.3 s of every take
 skipped 5-10 frames (a 0.42 s hole after the 4th frame, then single drops).
 
+Since 2026-12-13 the recording itself is the engine's `rawvideo/LiveRawVideoRecorder` (shared with RawBoy Camera's
+RAW video, which records the graded look through the same path); `LiveHwVideoRecorder` keeps RawBoy Video's codec and
+bitrate presets, file names and stats on top of it. The warm-up rule is `RecorderRules.WarmUp`, tested on the JVM.
+
 ## 7. Phased Roadmap
 
 | Phase | Scope | Status |

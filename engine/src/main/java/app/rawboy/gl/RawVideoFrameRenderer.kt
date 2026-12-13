@@ -8,6 +8,7 @@ import android.opengl.EGLExt
 import android.opengl.EGLSurface
 import android.opengl.GLES30
 import android.view.Surface
+import app.rawboy.rawvideo.RawVideoFormat
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -71,13 +72,19 @@ class RawVideoFrameRenderer(
         params: ShaderParams,
         presentationTimeNs: Long,
         frameIndex: Int,
+        cropX: Float = 1f,
+        cropY: Float = 1f,
+        exposureGain: Float = 1f,
     ) {
         check(!closed) { "RawVideoFrameRenderer already closed" }
 
         val swap = rotation % 180 != 0
         val fullW = if (swap) frame.height else frame.width
         val fullH = if (swap) frame.width else frame.height
-        val fullRes = outputWidth > fullW / 2 || outputHeight > fullH / 2
+        // The demosaic follows the part of the frame the file shows: a 16:9 cut of a 4:3 sensor for 1080p still bins.
+        val croppedW = (fullW * cropX).roundToInt().coerceAtLeast(1)
+        val croppedH = (fullH * cropY).roundToInt().coerceAtLeast(1)
+        val fullRes = RawVideoFormat.needsFullResDemosaic(outputWidth, outputHeight, croppedW, croppedH)
         val linearW = if (fullRes) fullW else fullW / 2
         val linearH = if (fullRes) fullH else fullH / 2
 
@@ -87,7 +94,7 @@ class RawVideoFrameRenderer(
         linear.ensure(linearW, linearH, mipmapped = true)
         linear.bindForDrawing()
         if (fullRes) {
-            rawLinearize.drawFullRes(quad = quad, frame = frame, rotation = rotation, scale = 1f)
+            rawLinearize.drawFullRes(quad = quad, frame = frame, rotation = rotation, scale = exposureGain)
         } else {
             rawLinearize.draw(
                 quad = quad,
@@ -97,10 +104,19 @@ class RawVideoFrameRenderer(
                 zoom = 1f,
                 cropX = 1f,
                 cropY = 1f,
-                scale = 1f,
+                scale = exposureGain,
             )
         }
-        developLinear(linearW, linearH, fullW, fullH, params, presentationTimeNs, frameIndex)
+        developLinear(linearW, linearH, fullW, fullH, params, presentationTimeNs, frameIndex, cropX, cropY)
+    }
+
+    /**
+     * Compiles the graded path's programs ahead of the first [renderFrame] (the develop shader takes seconds to compile
+     * without a cached binary), so a live recorder can do it while it warms up instead of stalling its first frame.
+     */
+    fun prepareGraded() {
+        check(!closed) { "RawVideoFrameRenderer already closed" }
+        if (graded == null) graded = Graded()
     }
 
     /**
@@ -132,7 +148,10 @@ class RawVideoFrameRenderer(
         developLinear(fullW, fullH, fullW, fullH, params, presentationTimeNs, frameIndex)
     }
 
-    /** Copies from [linear] (upright scene-linear Rec.2020), then develops it into the encoder surface and swaps. */
+    /**
+     * Copies from [linear] (upright scene-linear Rec.2020), then develops it into the encoder surface and swaps. Only
+     * the centred [cropX] × [cropY] share of the picture is drawn, covering the encoder (a 16:9 file from a 4:3 frame).
+     */
     private fun developLinear(
         linearW: Int,
         linearH: Int,
@@ -141,6 +160,8 @@ class RawVideoFrameRenderer(
         params: ShaderParams,
         presentationTimeNs: Long,
         frameIndex: Int,
+        cropX: Float = 1f,
+        cropY: Float = 1f,
     ) {
         val g = graded ?: Graded().also { graded = it }
         val develop = g.develop
@@ -184,7 +205,12 @@ class RawVideoFrameRenderer(
 
         val outW = params.lens.outputWidth
         val outH = params.lens.outputHeight
-        val cover = max(outputWidth.toFloat() / outW, outputHeight.toFloat() / outH)
+        val cx = cropX.coerceIn(0.05f, 1f)
+        val cy = cropY.coerceIn(0.05f, 1f)
+        val shownW = outW * cx
+        val shownH = outH * cy
+        val cover = max(outputWidth / shownW, outputHeight / shownH)
+        val uvRect = floatArrayOf((1f - cx) / 2f, (1f - cy) / 2f, cx, cy)
         val geometry = SampleGeometry(
             textureWidth = linearW,
             textureHeight = linearH,
@@ -196,9 +222,10 @@ class RawVideoFrameRenderer(
         develop.bind(
             p = params,
             g = geometry,
-            scaleX = outW * cover / outputWidth,
-            scaleY = outH * cover / outputHeight,
+            scaleX = shownW * cover / outputWidth,
+            scaleY = shownH * cover / outputHeight,
             flipY = true,
+            uvRect = uvRect,
         )
         develop.bindLiveCopies(params, sw, sh, sw, sh)
         develop.setGrainFrame((frameIndex % GRAIN_FRAME_PERIOD).toFloat())
@@ -236,7 +263,7 @@ class RawVideoFrameRenderer(
         val fullH = if (swap) frame.width else frame.height
         val croppedFullW = (fullW * cropX).roundToInt().coerceAtLeast(1)
         val croppedFullH = (fullH * cropY).roundToInt().coerceAtLeast(1)
-        val fullRes = outputWidth > croppedFullW / 2 || outputHeight > croppedFullH / 2
+        val fullRes = RawVideoFormat.needsFullResDemosaic(outputWidth, outputHeight, croppedFullW, croppedFullH)
         val linearW = if (fullRes) fullW else fullW / 2
         val linearH = if (fullRes) fullH else fullH / 2
 
