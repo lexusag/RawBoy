@@ -463,6 +463,8 @@ private struct DialScale: View {
                 .updating($dragging) { _, state, _ in state = true }
                 .onChanged { drag in
                     guard let onMove else { return }
+                    // A drag that starts downwards closes the panel: it must not nudge the value on its way.
+                    if dragFrom == nil && abs(drag.translation.height) > abs(drag.translation.width) { return }
                     let start = dragFrom ?? DialMath.clamp(position, to: steps)
                     if dragFrom == nil { dragFrom = start }
                     let to = DialMath.position(from: start, travel: -drag.translation.width, spacing: Self.spacing,

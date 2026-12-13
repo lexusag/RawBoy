@@ -937,6 +937,11 @@ struct CameraScreen: View {
                             // A tap between the values must not reach the viewfinder and move the focus.
                             .contentShape(Rectangle())
                             .onTapGesture {}
+                            // A swipe down on the panel puts it away; over the picture it stays EV's.
+                            .simultaneousGesture(DragGesture(minimumDistance: 20).onEnded { drag in
+                                let t = drag.translation
+                                if t.height > 40, t.height > abs(t.width) * 1.5 { closePanel() }
+                            })
                             .frame(maxWidth: landscape ? Self.panelWidthSideways : .infinity)
                             // Sideways the panel lies on the picture; beside it the picture still takes taps
                             // and swipes.
