@@ -128,8 +128,9 @@ correctly); **Settings › Mirror selfies** (Android, off by default) saves them
   a bottle gets its own frame), finds the object when no mask has it, and refuses a patch match clearly nearer
   (something covering the subject) or farther than the subject. Wherever depth doesn't read, tracking goes as without
   it. The wide lens is used as before when the LiDAR camera would lack anything it offers (checked at start: exposure,
-  focus, white balance, ISO and shutter ranges, photo size, raw format), in video with Apple Log or with stabilization
-  on (depth isn't stabilized), and on the other lenses. No depth while the phone is hot (serious or worse).
+  focus, white balance, ISO and shutter ranges, field of view, photo size, raw format), in video with Apple Log or with
+  stabilization on (depth isn't stabilized; switched on later, depth just stops), and on the other lenses. No depth
+  while the phone is hot (serious or worse).
 - **Selfie flash (Android):** the selfie camera has no flash unit, so the bolt button there turns on a **screen flash**: on the
   shutter the screen goes to full brightness with a wide warm-white frame around the picture, and the shot is taken
   about half a second later, exposed by the camera's AE under that light (single frame, no burst merging). On phones

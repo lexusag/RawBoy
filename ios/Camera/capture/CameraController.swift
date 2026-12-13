@@ -959,6 +959,11 @@ final class CameraController: NSObject, @unchecked Sendable {
             Self.log.notice("lidar camera in use (\(self.lidarKey(format), privacy: .public))")
             ObjectFinder.record("lidar camera in use (\(lidarKey(format)))")
             return used
+        } catch let failure as Failure where failure.noRaw {
+            // Twice without any raw format: something the camera lacks, not a passing error. Remembered, or every
+            // launch would open the camera twice more for it.
+            refuseLidar("no raw format", format)
+            return nil
         } catch {
             refuseLidar(error.localizedDescription, format, lasting: false)
             return nil
@@ -1007,6 +1012,8 @@ final class CameraController: NSObject, @unchecked Sendable {
         a.minExposure = format.minExposureDuration.seconds
         a.maxExposure = format.maxExposureDuration.seconds
         a.photoPixels = format.supportedMaxPhotoDimensions.map { Int($0.width) * Int($0.height) }.max() ?? 0
+        a.fieldOfView = format.videoFieldOfView
+        a.maxWhiteBalanceGain = device.maxWhiteBalanceGain
         return a
     }
 

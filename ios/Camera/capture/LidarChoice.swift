@@ -39,6 +39,10 @@ enum LidarChoice {
         var maxExposure = 0.0
         /** The largest photo's pixels. */
         var photoPixels = 0
+        /** Degrees, horizontal: the 1x framing and the lens zoom factors come from W's. */
+        var fieldOfView: Float = 0
+        /** The largest white balance gain (manual white and WB LOCK clamp to it). */
+        var maxWhiteBalanceGain: Float = 0
     }
 
     /** What `lidar` can't do that `wide` can, by name (for the log); empty: nothing is lost. */
@@ -59,6 +63,8 @@ enum LidarChoice {
             out.append("shutter range")
         }
         if lidar.photoPixels < wide.photoPixels { out.append("photo size") }
+        if abs(wide.fieldOfView - lidar.fieldOfView) > 0.5 { out.append("field of view") }
+        if lidar.maxWhiteBalanceGain < wide.maxWhiteBalanceGain * 0.99 { out.append("white balance range") }
         return out
     }
 

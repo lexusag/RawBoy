@@ -193,6 +193,16 @@ final class DepthTrackTests: XCTestCase {
         lidar.maxExposure = 0.25
         lidar.photoPixels = 12_000_000
         XCTAssertEqual(LidarChoice.missing(wide: wide, lidar: lidar), ["custom exposure", "shutter range", "photo size"])
+        // A narrower crop of the same lens, or a smaller white balance range, changes the photo too.
+        wide.fieldOfView = 73.0
+        wide.maxWhiteBalanceGain = 4
+        var cropped = wide
+        cropped.fieldOfView = 64.0
+        cropped.maxWhiteBalanceGain = 3
+        XCTAssertEqual(LidarChoice.missing(wide: wide, lidar: cropped), ["field of view", "white balance range"])
+        cropped.fieldOfView = 73.3
+        cropped.maxWhiteBalanceGain = 4
+        XCTAssertEqual(LidarChoice.missing(wide: wide, lidar: cropped), [])
     }
 
     func testDepthFormatOfTheVideosShape() {
