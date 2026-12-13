@@ -486,12 +486,27 @@ struct CameraScreen: View {
         .accessibilityLabel(tr("Goes back to auto"))
     }
 
-    /** The manual panel from the readout, at `control`; nil keeps the value last picked. The stock tray gives way. */
-    private func openPanel(_ control: ManualControl?) {
+    /** The manual panel from the readout, at `control`; the same value tapped again closes it. The stock tray gives way. */
+    private func openPanel(_ control: ManualControl) {
         UISelectionFeedbackGenerator().selectionChanged()
-        if let control { manual = control }
+        if panelShown && control == manual {
+            closePanel()
+            return
+        }
+        manual = control
         withAnimation(.easeOut(duration: 0.16)) { stockTrayOpen = false }
         panelOpen = true
+    }
+
+    private func closePanel() {
+        guard panelOpen else { return }
+        withAnimation(.easeOut(duration: 0.18)) { panelOpen = false }
+    }
+
+    /** A tap on the picture puts the manual panel away and focuses there. */
+    private func tapPicture(_ x: CGFloat, _ y: CGFloat) {
+        closePanel()
+        vm.focusAt(x, y)
     }
 
     private var statusText: String { vm.pending > 0 ? tr("Saving %s…", vm.pending) : "" }
@@ -593,7 +608,7 @@ struct CameraScreen: View {
             .frame(width: Self.focusHandleSize, height: Self.focusHandleSize)
             .contentShape(Circle())
             .gesture(SpatialTapGesture(coordinateSpace: .named(Self.viewfinderSpace)).onEnded { tap in
-                vm.focusAt(tap.location.x / size.width, tap.location.y / size.height)
+                tapPicture(tap.location.x / size.width, tap.location.y / size.height)
             })
             .simultaneousGesture(
                 // From the touch itself: `time` of the first change is when the finger landed.
@@ -873,7 +888,7 @@ struct CameraScreen: View {
                                             if stockTrayOpen {
                                                 withAnimation(.easeOut(duration: 0.16)) { stockTrayOpen = false }
                                             } else {
-                                                vm.focusAt(tap.location.x / geo.size.width, tap.location.y / geo.size.height)
+                                                tapPicture(tap.location.x / geo.size.width, tap.location.y / geo.size.height)
                                             }
                                         })
                                 )

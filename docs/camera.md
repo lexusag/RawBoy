@@ -307,7 +307,7 @@ beside the shutter, and the sideways layout described above.
 - **Stock tray:** the Film and B&W buttons, the family filters and Done, the stocks, and under them **Warmth** (with a
   reset arrow) or, in B&W, the **Filter**. It closes while a video records.
 - **Manual controls:** **ISO**, **SHUTTER**, **WB** and **EV** over the bottom of the picture, above them the lens
-  buttons; the button closes them again. Tap a value (there or in the info readout) to work on it: its name and number turn yellow.
+  buttons; the button closes them again, and on the iPhone so does a tap on the picture (which focuses there) or a second tap on the same value in the info readout. Tap a value (there or in the info readout) to work on it: its name and number turn yellow.
   Of the others, white is set by hand or locked and gray with a small **A** is automatic. Under the values lies the **dial**, and under it
   a row of usual values with the lock and **AUTO** at its right.
 - **Dial:** a full-width row of ticks under a yellow pointer that stays at the middle with the value in a yellow bubble on it. Drag it: the ticks follow the finger, with a click for every step, and fade away towards both ends.
