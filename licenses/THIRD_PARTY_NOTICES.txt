@@ -2767,5 +2767,7 @@ Brummer and Christophe De Vleeschouwer.
 Source: https://github.com/trougnouf/rawnind_jddc
 License: Creative Commons Attribution 4.0 International (CC BY 4.0)
          (dual-licensed GPL-3.0 + CC BY 4.0; used under CC BY 4.0).
+Changes: converted to ONNX (weights stored as 16-bit floats) and to
+Core ML; RawBoy rescales the output by fixed per-channel constants.
 Full CC BY 4.0 text: https://creativecommons.org/licenses/by/4.0/legalcode
 

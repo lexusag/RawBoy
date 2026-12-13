@@ -18,6 +18,7 @@ import { BOKEH_SOURCE_MAX_DIMENSION } from '../gl/BokehTexture';
 import { FLARE_SOURCE_MAX_DIMENSION, makeFlareSource } from '../gl/FlareSource';
 import type { BloomSources, PreviewImage } from '../gl/PreviewImage';
 import { WAVELET_DENOISE_MARGIN } from '../gl/WaveletDenoise';
+import { AI_DENOISE_MARGIN } from '../retouch/AiDenoiser';
 import { ShaderParams, WIDE_DENOISE_MARGIN, wideDenoise, type BrushLookup } from '../gl/ShaderParams';
 import { ZoomMath, contains, rect, type DetailTile, type PixelRect } from '../gl/Zoom';
 import type { DepthMapData, PhotoMetadata } from '../../worker/protocol';
@@ -952,8 +953,10 @@ export class PhotoSession {
     const mask = s.kind === 'ready' ? s.mask : null;
     const retouch = params.skinRetouch > 0 && mask?.hasSkin ? Math.trunc(mask.sigmaPx * 2.4) + 4 : 0;
     const wide = wideDenoise(Math.max(params.denoise, effectiveColorDenoise(params))) > 0 ? WIDE_DENOISE_MARGIN : 0;
-    const prePass = Math.max(params.denoise, effectiveColorDenoise(params), params.aiDenoise ?? 0) > 0 ? WAVELET_DENOISE_MARGIN : 0;
-    return Math.max(ZoomMath.HALO, retouch, wide) + prePass;
+    const prePass = Math.max(params.denoise, effectiveColorDenoise(params)) > 0 ? WAVELET_DENOISE_MARGIN : 0;
+    // AI denoise (useAiDenoisePreview) runs on the tile itself first, so its reach adds to the rest.
+    const ai = (params.aiDenoise ?? 0) > 0 ? AI_DENOISE_MARGIN : 0;
+    return Math.max(ZoomMath.HALO, retouch, wide) + prePass + ai;
   }
 
   /** The open photo's EXIF essentials, or null with no photo. */

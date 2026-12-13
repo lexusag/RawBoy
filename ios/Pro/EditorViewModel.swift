@@ -308,6 +308,7 @@ final class EditorViewModel: ObservableObject {
         p.disabledSections = []
         p.fx = newDefaults.fx
         p.healSpots = newDefaults.healSpots
+        p.aiDenoise = newDefaults.aiDenoise  // a network run per photo: chosen per photo, never carried
         p = p.withCrop(newDefaults.crop)
         let wbEdited = p.temperature != previousDefaults.temperature || p.tint != previousDefaults.tint
         if !wbEdited {

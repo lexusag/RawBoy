@@ -3,10 +3,13 @@
 Clean-room exporter for the RawNIND Linear Rec.2020 U-Net denoiser (Brummer & De Vleeschouwer, 2025;
 pretrained weights dual-licensed GPL-3.0 + CC-BY-4.0, used here under CC-BY-4.0).
 
-Exports two ~15.5 MB artifacts with FP16-stored weights and FP32 compute (required because intermediate
-decoder activations exceed FP16's 65504 range):
-  1. web/models/rawnind_linear_fp16.onnx     (ONNX, opset 17, float32 I/O [1, 3, 512, 512])
-  2. ios/models/RawNindLinearF16.mlpackage   (Core ML MLProgram, macOS 14+, float32 compute, FP16 weights)
+Exports two artifacts, both with FP32 compute (required: the network's activations and its output, about -3.2e9
+times the input, are far beyond FP16's 65504 range):
+  1. web/models/rawnind_linear_fp16.onnx     (ONNX, opset 17, FP16-stored weights, float32 I/O [1, 3, 512, 512], ~15.5 MB)
+  2. ios/models/RawNindLinear.mlpackage      (Core ML MLProgram, macOS 14+, FP32 weights and compute, ~31 MB)
+
+The apps undo the output's scale and offset with fixed per-channel constants (AiDenoiser.ts/.swift): re-measure them
+with measure_gain.py after any re-export. Provenance and the measurement: README.md here.
 
 Usage:
   python3 tools/ai_denoise/export_rawnind.py <source_weights.onnx_or_pth>

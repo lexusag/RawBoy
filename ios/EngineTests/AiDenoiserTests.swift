@@ -1,27 +1,90 @@
 import XCTest
 @testable import RawBoyEngine
 
+/** Same cases as web's AiDenoiser.test.ts. */
 final class AiDenoiserTests: XCTestCase {
+    /** Stands in for the network: a 5x5 box blur, written out in the network's raw scale and offset. */
+    private func fakeNet(_ input: UnsafePointer<Float>, tile: Int) -> [Float] {
+        let n = tile * tile
+        var out = [Float](repeating: 0, count: 3 * n)
+        for c in 0..<3 {
+            for y in 0..<tile {
+                for x in 0..<tile {
+                    var sum: Float = 0
+                    var count: Float = 0
+                    for dy in -2...2 {
+                        for dx in -2...2 {
+                            let yy = y + dy, xx = x + dx
+                            if yy < 0 || xx < 0 || yy >= tile || xx >= tile { continue }
+                            sum += input[c * n + yy * tile + xx]
+                            count += 1
+                        }
+                    }
+                    out[c * n + y * tile + x] = sum / count * AiDenoiser.outScale[c] + AiDenoiser.outBias[c]
+                }
+            }
+        }
+        return out
+    }
+
     func testTileStartsCoverWithMinimumOverlap() {
-        XCTAssertEqual(AiDenoiser.tileStarts(size: 400, tile: 512, overlap: 48), [0])
-        XCTAssertEqual(AiDenoiser.tileStarts(size: 512, tile: 512, overlap: 48), [0])
+        XCTAssertEqual(AiDenoiser.tileStarts(size: 400), [0])
+        XCTAssertEqual(AiDenoiser.tileStarts(size: 512), [0])
         for size in [513, 1000, 1365, 2048, 2560] {
-            let starts = AiDenoiser.tileStarts(size: size, tile: 512, overlap: 48)
+            let starts = AiDenoiser.tileStarts(size: size)
             XCTAssertEqual(starts.first, 0)
             XCTAssertEqual((starts.last ?? 0) + 512, size)
             for i in 1..<starts.count {
-                XCTAssertGreaterThanOrEqual(starts[i - 1] + 512 - starts[i], 48)
+                XCTAssertGreaterThanOrEqual(starts[i - 1] + 512 - starts[i], AiDenoiser.overlap)
             }
         }
     }
 
-    func testFeatherAndReflect() {
-        let w = AiDenoiser.feather1D(valid: 512, overlap: 48, rampLeft: true, rampRight: false)
-        XCTAssertEqual(w[0], 0.5 / 48, accuracy: 1e-5)
-        XCTAssertEqual(w[48], 1)
-        XCTAssertEqual(w[511], 1)
+    func testTileWeightsDropInnerBordersAndKeepImageEdges() {
+        let w = AiDenoiser.tileWeights1D(valid: 512, inLeft: true, inRight: true)
+        XCTAssertEqual(w[0], 0)
+        XCTAssertEqual(w[63], 0)
+        XCTAssertGreaterThan(w[64], 0)
+        XCTAssertEqual(w[96], 1)
+        XCTAssertEqual(w[511], 0)
+        let edge = AiDenoiser.tileWeights1D(valid: 512, inLeft: false, inRight: false)
+        XCTAssertEqual(edge[0], 1)
+        XCTAssertEqual(edge[511], 1)
         XCTAssertEqual(AiDenoiser.reflectIndex(-1, size: 4), 1)
         XCTAssertEqual(AiDenoiser.reflectIndex(4, size: 4), 2)
+    }
+
+    func testUndoesTheNetworkScaleAndOffset() throws {
+        let flat = [UInt16](repeating: Float16(0.18).bitPattern, count: 64 * 48 * 3)
+        let out = try AiDenoiser.denoiseTiled(flat, width: 64, height: 48) { fakeNet($0, tile: 512) }
+        for v in out { XCTAssertEqual(Float(Float16(bitPattern: v)), 0.18, accuracy: 1e-3) }
+    }
+
+    func testRegionWithMarginMatchesWholeImage() throws {
+        let W = 1300, H = 900
+        var seed: UInt32 = 7
+        let img: [UInt16] = (0..<(W * H * 3)).map { i in
+            seed = seed &* 1103515245 &+ 12345
+            return Float16(0.05 + 0.1 * Float(i % 3) + Float(seed) / 4294967296 * 0.02).bitPattern
+        }
+        let whole = try AiDenoiser.denoiseTiled(img, width: W, height: H) { fakeNet($0, tile: 512) }
+        let rx = 410, ry = 230, rw = 600, rh = 400, m = AiDenoiser.margin
+        let sw = rw + 2 * m, sh = rh + 2 * m
+        var sub = [UInt16](repeating: 0, count: sw * sh * 3)
+        for y in 0..<sh {
+            let from = ((ry - m + y) * W + rx - m) * 3
+            sub.replaceSubrange((y * sw * 3)..<((y + 1) * sw * 3), with: img[from..<(from + sw * 3)])
+        }
+        let part = try AiDenoiser.denoiseTiled(sub, width: sw, height: sh) { fakeNet($0, tile: 512) }
+        var maxDiff: Float = 0
+        for y in 0..<rh {
+            for x in 0..<(rw * 3) {
+                let a = Float(Float16(bitPattern: whole[((ry + y) * W + rx) * 3 + x]))
+                let b = Float(Float16(bitPattern: part[((m + y) * sw + m) * 3 + x]))
+                maxDiff = max(maxDiff, abs(a - b))
+            }
+        }
+        XCTAssertLessThan(maxDiff, 1e-3)
     }
 
     func testBlendHalfRgb() {

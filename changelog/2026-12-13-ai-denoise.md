@@ -1,5 +1,5 @@
-**AI denoise (macOS, web, 2026-12-13)**
+**AI denoise, experimental (macOS, web, 2026-12-13)**
 
-- Added **AI denoise** (`0–100`) to RawBoy Pro (Detail tab) and RawBoy Auto (detail view & batch export) on **RawBoy Desktop** (Core ML, `RawNindLinear.mlpackage`) and **RawBoy Web** (ONNX Runtime WebGPU/WASM, `rawnind_linear_fp16.onnx`, 15 MB).
-- Runs RawNIND Linear Rec.2020 (CC-BY-4.0 weights, clean-room FP32-compute export) **stacked after RawBoy's wavelet/Auto denoise**, so coarse demosaiced colour blotches are cleared first and the neural model removes fine residual grain without turning textures waxy.
-- Supports live fit preview, 100% zoom detail tiles (cached so dragging AI denoise blends instantly), full-resolution tiled export, presets (`Denoise & sharpening` group), and XMP sidecars. In Pro, raising AI denoise while Luma and Colour denoise are both 0 automatically enables Auto denoise underneath on RAW files.
+- RawBoy Pro (Detail) and RawBoy Auto (Adjust) on RawBoy Desktop and RawBoy Web (browsers with WebGPU) have an **AI denoise** slider (0–100): a neural denoiser (RawNIND Linear Rec.2020, CC BY 4.0 weights) run after Luma and Color denoise and blended in by the slider, so 0 is the photo exactly as without it.
+- Switching it on while Luma and Color denoise are both 0 turns Auto denoise on, since it is tuned to sit on top of RawBoy's own denoise.
+- It shows in the 100% view and in exports (seamless across export tiles), not in the fit view. It is not carried over to the next photo; presets (Denoise & sharpening group) and sidecars keep it.

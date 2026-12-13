@@ -206,14 +206,16 @@ async function renderBands(image: RawImage, params: ShaderParams, minGrainPx: nu
     next = i + 1 < tiles.length ? fetch(i + 1) : null;
     const out = tiles[i].out;
     let tilePixels = pixels;
-    let renderParams = params;
+    let preDenoised = false;
     if (params.aiDenoise > 0) {
+      // Wavelet (Luma/Colour) denoise first, then the network on its output, then the develop as usual minus that
+      // pre-pass (its margin includes WAVELET_DENOISE_MARGIN + AI_DENOISE_MARGIN). Strength 0 = the render without AI.
       const base = waveletDenoiseHalfRgb(pixels, src.width, src.height, 1, params.denoise, params.colorDenoise);
+      preDenoised = base !== pixels;
       const { pixels: aiPixels } = await runAiDenoise(base, src.width, src.height).promise;
       tilePixels = blendHalfRgb(base, aiPixels, params.aiDenoise * 100);
-      renderParams = params.withoutDenoise();
     }
-    const developed = developer.render(renderParams, tilePixels, src, out, scale);
+    const developed = developer.render(params, tilePixels, src, out, scale, preDenoised);
     pack(developed, out.width, out.height, band, w, out.x);
     done++;
     onProgress(done / tiles.length);

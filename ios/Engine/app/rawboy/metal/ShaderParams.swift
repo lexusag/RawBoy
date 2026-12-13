@@ -16,7 +16,7 @@ public final class ShaderParams: @unchecked Sendable {
     /** Colour (chroma) denoise and its coarse stage, as denoise and denoiseWide. */
     public let colorDenoise: Float
     public let colorDenoiseWide: Float
-    /** 0..1 AI denoise strength (RawNIND Linear Rec.2020 stacked after wavelet denoise); 0 = off. */
+    /** 0..1 AI denoise strength (RawNIND Linear Rec.2020, on the source region after the wavelet pre-pass, before the shader); 0 = off. */
     public let aiDenoise: Float
     public let grain: Float
     /** 0..1 clumping and 0..1 per-channel colour of the grain (`uGrainRoughness`, `uGrainColor`). */
@@ -173,8 +173,10 @@ public final class ShaderParams: @unchecked Sendable {
         if skinRetouch > 0, let skinMask, skinMask.hasSkin { retouch = Int(skinMask.sigmaPx * 2.4) + 4 }
         let wide = denoiseWide > 0 || colorDenoiseWide > 0 ? Self.wideDenoiseMargin : 0
         // The wavelet denoise pre-pass runs before the shader, so its reach adds to the shader's.
-        let prePass = denoise > 0 || colorDenoise > 0 || aiDenoise > 0 ? WaveletDenoise.margin : 0
-        return max(ZoomMath.halo, retouch, wide) + prePass
+        let prePass = denoise > 0 || colorDenoise > 0 ? WaveletDenoise.margin : 0
+        // AI denoise runs on the source region (after the wavelet pre-pass, before the shader): its reach adds to both.
+        let ai = aiDenoise > 0 ? AiDenoiser.margin : 0
+        return max(ZoomMath.halo, retouch, wide) + prePass + ai
     }
 
     /**

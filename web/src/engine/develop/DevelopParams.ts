@@ -150,7 +150,7 @@ export interface DevelopParams {
   monoFx: boolean;
   denoise: number;
   colorDenoise: number | null;
-  /** 0..100 AI denoise (RawNIND Linear Rec.2020) stacked after wavelet denoise; 0 = off. */
+  /** 0..100 AI denoise (RawNIND Linear Rec.2020) after the wavelet (Luma/Colour) denoise, blended in by strength; 0 = off. */
   aiDenoise: number;
   grain: number;
   grainSize: number;

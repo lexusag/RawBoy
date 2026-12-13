@@ -28,7 +28,7 @@ import { PresetsPanel, type PresetActions } from './PresetsPanel';
 import { ExportDialog } from './ExportDialog';
 import { SourceMenu } from '../common/SourceMenu';
 import { driveConfigured, openFromDrive, pickDriveFolder } from '../../drive/Drive';
-import { useAiDenoisePreview } from './useAiDenoisePreview';
+import { useAiDenoiseOffered, useAiDenoisePreview } from './useAiDenoisePreview';
 import type { ProStore } from './ProStore';
 import { UndoIcon } from '../common/UndoIcon';
 import { AppSwitcher, HelpButton } from '../common/AppNav';
@@ -75,6 +75,7 @@ export function ProApp({ store, backToAuto, onSendToAuto }: { store: ProStore; b
   const state = useSyncExternalStore(store.subscribe, () => store.state);
   const session = useSyncExternalStore(store.session.subscribe, () => store.session.state);
   const aiDenoise = useAiDenoisePreview(session, state.params);
+  const aiDenoiseOffered = useAiDenoiseOffered();
   // Before/after: press and hold the photo, or latch it with the Compare button or the \ key (as in Lightroom).
   const [comparing, setComparing] = useState(false);
   const [compareLatched, setCompareLatched] = useState(false);
@@ -312,14 +313,10 @@ export function ProApp({ store, backToAuto, onSendToAuto }: { store: ProStore; b
   const checkView = !showOriginal && !maskView
     ? (healMode ? checkViewCode(retouchCheckMode, spotSensitivity) : inInspector ? portraitCheckView : 0)
     : 0;
-  const effectiveShown = useMemo(
-    () => (aiDenoise.bypassShaderDenoise && !showOriginal ? { ...shown, denoise: 0, colorDenoise: 0 } : shown),
-    [aiDenoise.bypassShaderDenoise, showOriginal, shown],
-  );
   const shaderParams = useMemo(
-    () => (session.preview ? store.session.shaderParams(effectiveShown, state.defaults, session.lutData, maskView, session.filmData, session.retouchMap, checkView) : null),
+    () => (session.preview ? store.session.shaderParams(shown, state.defaults, session.lutData, maskView, session.filmData, session.retouchMap, checkView) : null),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [effectiveShown, state.defaults, session.lutData, session.filmData, session.lensInfo, session.base, session.bloomSources, session.bokehSource, session.flareSource, session.depthMap, skinMask, session.retouchMap, session.preview, maskView, checkView],
+    [shown, state.defaults, session.lutData, session.filmData, session.lensInfo, session.base, session.bloomSources, session.bokehSource, session.flareSource, session.depthMap, skinMask, session.retouchMap, session.preview, maskView, checkView],
   );
 
   // Histogram of the edited photo (not the crop tool's whole frame, no mask overlay), from the 512 px base copy,
@@ -1071,13 +1068,6 @@ export function ProApp({ store, backToAuto, onSendToAuto }: { store: ProStore; b
               ].filter(Boolean).join(' · ')}
             </PreviewLabel>
           )}
-          {!session.zoomCenter && !showOriginal && aiDenoise.status.kind === 'running' && (
-            <PreviewLabel>
-              {aiDenoise.status.provider === 'loading'
-                ? 'Loading AI denoise…'
-                : `AI denoise ${aiDenoise.status.done}/${aiDenoise.status.total}`}
-            </PreviewLabel>
-          )}
           {showOriginal && session.preview && <PreviewLabel>Original</PreviewLabel>}
           {session.preview && !state.loading && (
             <button
@@ -1298,6 +1288,11 @@ export function ProApp({ store, backToAuto, onSendToAuto }: { store: ProStore; b
                   autoDenoise={state.autoDenoise}
                   onToggleAutoDenoise={() => void store.toggleAutoDenoise()}
                   aiDenoiseStatus={aiDenoise.status}
+                  aiDenoiseFitOnly={aiDenoise.fitViewOnly}
+                  aiDenoiseOffered={aiDenoiseOffered}
+                  onEnableAutoDenoise={() => {
+                    if (!store.state.autoDenoise) void store.toggleAutoDenoise();
+                  }}
                   onSaveLensPreset={store.saveLensPreset}
                   chosenTab={state.controlsTab}
                   onTab={store.setControlsTab}

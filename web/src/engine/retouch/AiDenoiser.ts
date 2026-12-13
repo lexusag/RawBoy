@@ -1,15 +1,36 @@
 import { floatToHalf, halfToFloat } from '../util/half';
 
 /**
- * Production AI denoise engine for RawBoy Web: runs the RawNIND Linear Rec.2020 U-Net (CC-BY-4.0 weights, FP16
- * weights with FP32 compute, 15 MB) via ONNX Runtime Web (WebGPU preferred, WASM fallback) in `worker/denoise.worker.ts`.
- * Operates directly on linear Rec.2020 half-float RGB buffers (fit preview, 100% zoom detail tiles, and full-res export
- * tiles), stacked on top of RawBoy's WaveletDenoise pre-pass.
+ * AI denoise for RawBoy Web: the RawNIND Linear Rec.2020 U-Net (CC-BY-4.0 weights, FP16-stored weights with FP32
+ * compute, 15 MB) run by ONNX Runtime Web (WebGPU preferred, WASM fallback) in `worker/denoise.worker.ts`.
+ *
+ * It runs on a region's pixels after RawBoy's wavelet (Luma/Colour) denoise (alone, on the raw decode, it looked bad):
+ * the 100% view's detail tile or an export tile, each fetched with the wavelet's and `AI_DENOISE_MARGIN` more source
+ * pixels. The result is blended with the wavelet output by Strength and developed with the shader's own chroma stages
+ * (uDenoisePre), so Strength 0 is exactly the render without AI.
+ *
+ * The output is a fixed per-channel affine function of the network's raw output (`AI_DENOISE_OUT_SCALE` / `_BIAS`):
+ * no per-call gain matching, so the result at a pixel doesn't depend on how the image was cut into tiles.
  */
 
 export const AI_DENOISE_MODEL_FILE = 'models/rawnind_linear_fp16.onnx';
 export const AI_DENOISE_TILE = 512;
-export const AI_DENOISE_OVERLAP = 48;
+/** Pixels thrown away at a tile's inner edges: the network's padding shows up to ~80 px in (measured < 0.03% at 64). */
+export const AI_DENOISE_BORDER = 64;
+/** Linear cross-fade between neighbouring tiles, after their discarded borders. */
+export const AI_DENOISE_RAMP = 32;
+/** Least overlap between neighbouring tiles: both borders plus the cross-fade. */
+export const AI_DENOISE_OVERLAP = 2 * AI_DENOISE_BORDER + AI_DENOISE_RAMP;
+/** Source pixels a region needs around it so the AI result inside it is the same as the whole image's. */
+export const AI_DENOISE_MARGIN = 96;
+/**
+ * The exported network's output is a linear function of its input times a large negative constant (about -3.2e9,
+ * with a small per-channel offset): measured per channel by least squares on low-passed 512 px tiles of two GFX 50S II
+ * RAFs at 0.5x and 2x exposure (spread 0.6-1.5% between tiles) and on a black frame (the offset). Keep in step with
+ * AiDenoiser.swift and tools/ai_denoise/README.md.
+ */
+export const AI_DENOISE_OUT_SCALE: readonly [number, number, number] = [-3.15272e9, -3.16258e9, -3.18667e9];
+export const AI_DENOISE_OUT_BIAS: readonly [number, number, number] = [-2.93917e5, -2.67516e5, -1.36206e5];
 
 export interface AiDenoiseProgress {
   done: number;
@@ -35,14 +56,24 @@ export function tileStarts(size: number, tile = AI_DENOISE_TILE, overlap = AI_DE
   return starts;
 }
 
-/** 1D feather weight across a tile of length [valid] with optional left/right overlap ramps of [overlap] px. */
-export function feather1D(valid: number, overlap = AI_DENOISE_OVERLAP, rampLeft = false, rampRight = false): Float32Array {
+/**
+ * 1D weights across a tile of length [valid]: an inner edge ([inLeft]/[inRight], a neighbour overlaps there) gets
+ * weight 0 for its first [border] px, then a linear ramp over [ramp] px; the image's own edges keep weight 1.
+ */
+export function tileWeights1D(
+  valid: number,
+  inLeft: boolean,
+  inRight: boolean,
+  border = AI_DENOISE_BORDER,
+  ramp = AI_DENOISE_RAMP,
+): Float32Array {
   const w = new Float32Array(valid);
-  w.fill(1);
-  const r = Math.min(overlap, Math.floor(valid / 2));
-  if (r <= 0) return w;
-  if (rampLeft) for (let i = 0; i < r; i++) w[i] *= (i + 0.5) / r;
-  if (rampRight) for (let i = 0; i < r; i++) w[valid - 1 - i] *= (i + 0.5) / r;
+  for (let i = 0; i < valid; i++) {
+    let v = 1;
+    if (inLeft) v = Math.min(v, Math.max(0, (i - border + 0.5) / ramp));
+    if (inRight) v = Math.min(v, Math.max(0, (valid - 1 - i - border + 0.5) / ramp));
+    w[i] = v;
+  }
   return w;
 }
 
@@ -57,7 +88,7 @@ export function reflectIndex(i: number, size: number): number {
   return idx;
 }
 
-/** Blends original (or wavelet-denoised) and 100%-AI half-float linear RGB buffers by [strength] (0..100). */
+/** Blends the original and the 100%-AI half-float linear RGB buffers by [strength] (0..100). */
 export function blendHalfRgb(orig: Uint16Array, ai: Uint16Array, strength: number): Uint16Array {
   const t = Math.min(1, Math.max(0, strength / 100));
   if (t <= 0) return orig;
@@ -70,7 +101,89 @@ export function blendHalfRgb(orig: Uint16Array, ai: Uint16Array, strength: numbe
   return out;
 }
 
-// ── Worker-side / direct ONNX Runtime execution ──────────────────────────────────────────────────────────────────────
+/** One network call: planar RGB float32 [3, tile, tile] in, the network's raw output in the same layout. */
+export type AiTileRunner = (input: Float32Array, tile: number) => Promise<Float32Array>;
+
+/**
+ * Tiled denoise of [pixels] (half-float linear Rec.2020 RGB, [width] x [height]) with [runTile]; reflect padding past
+ * the region's edges, inner tile borders discarded and cross-faded. [isCancelled] is polled before each tile.
+ */
+export async function denoiseTiled(
+  pixels: Uint16Array,
+  width: number,
+  height: number,
+  runTile: AiTileRunner,
+  onTile?: (done: number, total: number) => void,
+  isCancelled?: () => boolean,
+  tile = AI_DENOISE_TILE,
+): Promise<Uint16Array> {
+  const xs = tileStarts(width, tile);
+  const ys = tileStarts(height, tile);
+  const total = xs.length * ys.length;
+  const nPx = width * height;
+  const src = new Float32Array(nPx * 3);
+  for (let i = 0; i < nPx * 3; i++) {
+    const v = halfToFloat(pixels[i]);
+    src[i] = Number.isFinite(v) && v > 0 ? v : 0;
+  }
+  const tilePx = tile * tile;
+  const inBuf = new Float32Array(3 * tilePx);
+  const acc = new Float32Array(nPx * 3);
+  const wAcc = new Float32Array(nPx);
+  const [s0, s1, s2] = AI_DENOISE_OUT_SCALE;
+  const [b0, b1, b2] = AI_DENOISE_OUT_BIAS;
+  let done = 0;
+  for (let iy = 0; iy < ys.length; iy++) {
+    const y0 = ys[iy];
+    const validH = Math.min(tile, height - y0);
+    const wy = tileWeights1D(validH, iy > 0, iy < ys.length - 1);
+    for (let ix = 0; ix < xs.length; ix++) {
+      if (isCancelled?.()) throw new Error('cancelled');
+      const x0 = xs[ix];
+      const validW = Math.min(tile, width - x0);
+      const wx = tileWeights1D(validW, ix > 0, ix < xs.length - 1);
+      for (let ty = 0; ty < tile; ty++) {
+        const sy = y0 + (ty < validH ? ty : reflectIndex(ty, validH));
+        for (let tx = 0; tx < tile; tx++) {
+          const sx = x0 + (tx < validW ? tx : reflectIndex(tx, validW));
+          const si = (sy * width + sx) * 3;
+          const ti = ty * tile + tx;
+          inBuf[ti] = src[si];
+          inBuf[tilePx + ti] = src[si + 1];
+          inBuf[2 * tilePx + ti] = src[si + 2];
+        }
+      }
+      const out = await runTile(inBuf, tile);
+      for (let ty = 0; ty < validH; ty++) {
+        const wRow = wy[ty];
+        if (wRow === 0) continue;
+        const tRow = ty * tile;
+        for (let tx = 0; tx < validW; tx++) {
+          const w = wRow * wx[tx];
+          if (w === 0) continue;
+          const di = (y0 + ty) * width + x0 + tx;
+          const ti = tRow + tx;
+          acc[di * 3] += ((out[ti] - b0) / s0) * w;
+          acc[di * 3 + 1] += ((out[tilePx + ti] - b1) / s1) * w;
+          acc[di * 3 + 2] += ((out[2 * tilePx + ti] - b2) / s2) * w;
+          wAcc[di] += w;
+        }
+      }
+      onTile?.(++done, total);
+    }
+  }
+  const outHalf = new Uint16Array(nPx * 3);
+  for (let i = 0; i < nPx; i++) {
+    const inv = wAcc[i] > 0 ? 1 / wAcc[i] : 0;
+    for (let c = 0; c < 3; c++) {
+      const v = wAcc[i] > 0 ? acc[i * 3 + c] * inv : src[i * 3 + c];
+      outHalf[i * 3 + c] = floatToHalf(Math.min(65504, Math.max(0, v)));
+    }
+  }
+  return outHalf;
+}
+
+// ── Worker-side ONNX Runtime execution ───────────────────────────────────────────────────────────────────────────────
 
 type Ort = typeof import('onnxruntime-web/webgpu');
 type Session = import('onnxruntime-web/webgpu').InferenceSession;
@@ -83,22 +196,15 @@ function getSession(baseUrl: string) {
     const ort = await (ortPromise ??= import('onnxruntime-web/webgpu'));
     ort.env.wasm.numThreads = Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 2) - 1));
     const url = new URL(AI_DENOISE_MODEL_FILE, baseUrl).href;
-
     if (typeof navigator !== 'undefined' && 'gpu' in navigator) {
       try {
-        const session = await ort.InferenceSession.create(url, {
-          executionProviders: ['webgpu'],
-          graphOptimizationLevel: 'all',
-        });
+        const session = await ort.InferenceSession.create(url, { executionProviders: ['webgpu'], graphOptimizationLevel: 'all' });
         return { ort, session, provider: 'webgpu' as const };
       } catch (e) {
         console.warn('AI denoise: WebGPU unavailable, falling back to WASM:', e);
       }
     }
-    const session = await ort.InferenceSession.create(url, {
-      executionProviders: ['wasm'],
-      graphOptimizationLevel: 'all',
-    });
+    const session = await ort.InferenceSession.create(url, { executionProviders: ['wasm'], graphOptimizationLevel: 'all' });
     return { ort, session, provider: 'wasm' as const };
   })().catch((e) => {
     sessionPromise = null;
@@ -106,10 +212,7 @@ function getSession(baseUrl: string) {
   }));
 }
 
-/**
- * Runs tiled RawNIND Linear Rec.2020 ONNX denoising on the current thread (used inside `worker/denoise.worker.ts`).
- * [isCancelled] is polled before each tile so panning or slider changes abort promptly.
- */
+/** Runs the tiled network on the current thread (inside `worker/denoise.worker.ts`). */
 export async function denoiseHere(
   pixels: Uint16Array,
   width: number,
@@ -119,107 +222,37 @@ export async function denoiseHere(
   isCancelled?: () => boolean,
 ): Promise<AiDenoiseResult> {
   const t0 = performance.now();
-  const xs = tileStarts(width);
-  const ys = tileStarts(height);
-  const totalTiles = xs.length * ys.length;
-  onProgress?.({ done: 0, total: totalTiles, provider: 'loading' });
-
+  const total = tileStarts(width).length * tileStarts(height).length;
+  onProgress?.({ done: 0, total, provider: 'loading' });
   const { ort, session, provider } = await getSession(baseUrl);
   if (isCancelled?.()) throw new Error('cancelled');
-
-  const nPx = width * height;
-  const srcLin = new Float32Array(nPx * 3);
-  for (let i = 0; i < nPx * 3; i++) {
-    const v = halfToFloat(pixels[i]);
-    srcLin[i] = Number.isFinite(v) && v > 0 ? v : 0;
-  }
-
-  const tile = AI_DENOISE_TILE;
-  const tilePx = tile * tile;
-  const inBuf = new Float32Array(3 * tilePx);
-  const acc = new Float32Array(nPx * 3);
-  const wAcc = new Float32Array(nPx);
+  onProgress?.({ done: 0, total, provider });
   const inputName = session.inputNames[0];
   const outputName = session.outputNames[0];
-
-  let done = 0;
-  onProgress?.({ done: 0, total: totalTiles, provider });
-
-  for (let iy = 0; iy < ys.length; iy++) {
-    const y0 = ys[iy];
-    const validH = Math.min(tile, height - y0);
-    const wy = feather1D(validH, AI_DENOISE_OVERLAP, iy > 0, iy < ys.length - 1);
-
-    for (let ix = 0; ix < xs.length; ix++) {
-      if (isCancelled?.()) throw new Error('cancelled');
-      const x0 = xs[ix];
-      const validW = Math.min(tile, width - x0);
-      const wx = feather1D(validW, AI_DENOISE_OVERLAP, ix > 0, ix < xs.length - 1);
-
-      for (let ty = 0; ty < tile; ty++) {
-        const sy = y0 + (ty < validH ? ty : reflectIndex(ty, validH));
-        const rowOff = ty * tile;
-        for (let tx = 0; tx < tile; tx++) {
-          const sx = x0 + (tx < validW ? tx : reflectIndex(tx, validW));
-          const si = (sy * width + sx) * 3;
-          const ti = rowOff + tx;
-          inBuf[ti] = srcLin[si];
-          inBuf[tilePx + ti] = srcLin[si + 1];
-          inBuf[2 * tilePx + ti] = srcLin[si + 2];
-        }
-      }
-
-      const inputTensor = new ort.Tensor('float32', inBuf, [1, 3, tile, tile]);
-      const outputs = await session.run({ [inputName]: inputTensor });
-      const outTensor = outputs[outputName];
-      const outData = outTensor.data as Float32Array;
-
-      // RawNIND UtNet2 outputs at an arbitrary signed learned scale; keep signed values until global gain match.
-      for (let ty = 0; ty < validH; ty++) {
-        const wRow = wy[ty];
-        const sy = y0 + ty;
-        const tRow = ty * tile;
-        for (let tx = 0; tx < validW; tx++) {
-          const w = wRow * wx[tx];
-          const di = sy * width + (x0 + tx);
-          const ti = tRow + tx;
-          acc[di * 3] += outData[ti] * w;
-          acc[di * 3 + 1] += outData[tilePx + ti] * w;
-          acc[di * 3 + 2] += outData[2 * tilePx + ti] * w;
-          wAcc[di] += w;
-        }
-      }
-
-      inputTensor.dispose();
-      outTensor.dispose();
-      done++;
-      onProgress?.({ done, total: totalTiles, provider });
-    }
-  }
-
-  for (let i = 0; i < nPx; i++) {
-    const inv = wAcc[i] > 0 ? 1 / wAcc[i] : 1;
-    acc[i * 3] *= inv;
-    acc[i * 3 + 1] *= inv;
-    acc[i * 3 + 2] *= inv;
-  }
-
-  let inSum = 0;
-  let outSum = 0;
-  for (let i = 0; i < nPx * 3; i++) {
-    inSum += srcLin[i];
-    outSum += acc[i];
-  }
-  const scale = Math.abs(outSum) > 1e-12 ? inSum / outSum : 1;
-  const outHalf = new Uint16Array(nPx * 3);
-  for (let i = 0; i < nPx * 3; i++) outHalf[i] = floatToHalf(Math.max(0, acc[i] * scale));
-
-  return {
-    pixels: outHalf,
-    elapsedMs: Math.round(performance.now() - t0),
-    provider,
-    tiles: totalTiles,
+  const runTile: AiTileRunner = async (input, tile) => {
+    const tensor = new ort.Tensor('float32', input, [1, 3, tile, tile]);
+    const outputs = await session.run({ [inputName]: tensor });
+    const out = outputs[outputName];
+    const data = (await out.getData()) as Float32Array;
+    tensor.dispose();
+    out.dispose();
+    return data;
   };
+  const out = await denoiseTiled(pixels, width, height, runTile, (done) => onProgress?.({ done, total, provider }), isCancelled);
+  return { pixels: out, elapsedMs: Math.round(performance.now() - t0), provider, tiles: total };
+}
+
+/** Whether this browser can run AI denoise at a usable speed (WebGPU with an adapter); cached. */
+let gpuCheck: Promise<boolean> | null = null;
+export function aiDenoiseFast(): Promise<boolean> {
+  return (gpuCheck ??= (async () => {
+    try {
+      const gpu = (navigator as Navigator & { gpu?: { requestAdapter(): Promise<unknown> } }).gpu;
+      return gpu != null && (await gpu.requestAdapter()) != null;
+    } catch {
+      return false;
+    }
+  })());
 }
 
 // ── Main-thread Worker Client ────────────────────────────────────────────────────────────────────────────────────────

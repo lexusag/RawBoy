@@ -10,6 +10,18 @@ public struct DetailTile: @unchecked Sendable {
      * panning at 100%.
      */
     public let texture: MTLTexture
+    /**
+     * The pixels already went through the wavelet denoise pre-pass (AI denoise runs on its output): the renderer skips
+     * that pass but still sets uDenoisePre, so the shader's fine chroma stages run as usual.
+     */
+    public var preDenoised = false
+
+    public init(rect: PixelRect, pixels: [UInt16], texture: MTLTexture, preDenoised: Bool = false) {
+        self.rect = rect
+        self.pixels = pixels
+        self.texture = texture
+        self.preDenoised = preDenoised
+    }
 }
 
 public struct PixelRect: Equatable, Hashable, Sendable {
