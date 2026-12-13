@@ -1,4 +1,5 @@
 import CoreGraphics
+import Foundation
 
 /** Where the camera screen's picture and side columns lie (design page 20). Pure, so the mock's numbers are tested. */
 enum CameraGeometry {
@@ -52,5 +53,15 @@ enum CameraGeometry {
         let width = height * aspect
         let y = min(barHeight, size.height + safeBottom - height)
         return CGRect(x: (size.width - width) / 2, y: y, width: width, height: height)
+    }
+}
+
+/** Two quick taps on one spot track the subject there. */
+enum FocusTap {
+    static let doubleSeconds: TimeInterval = 0.35
+
+    /** Whether a tap [sinceLast] seconds after the one at [last] (points) is its second half. */
+    static func isSecond(sinceLast: TimeInterval, last: CGPoint, tap: CGPoint, radius: CGFloat) -> Bool {
+        sinceLast <= doubleSeconds && hypot(tap.x - last.x, tap.y - last.y) <= radius
     }
 }

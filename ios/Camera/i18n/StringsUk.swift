@@ -36,6 +36,12 @@ let ukrainian: [String: String] = [
         "Телефон перегрівся: камера недоступна, доки він не охолоне. Вона ввімкнеться сама",
     "Camera unavailable":
         "Камера недоступна",
+    "Focus point":
+        "Точка фокусування",
+    "Track subject":
+        "Стежити за об’єктом",
+    "Not enough detail to track":
+        "Замало деталей, щоб стежити",
     "TRACKING  ✕":
         "СТЕЖЕННЯ  ✕",
     "AF LOCK  ✕":
@@ -360,6 +366,20 @@ let ukrainian: [String: String] = [
         "Без стилю: Apple Log, для кольорокорекції на веб-сторінці відео",
     "Video stabilization":
         "Стабілізація відео",
+    "Stabilization":
+        "Стабілізація",
+    "Turned on":
+        "увімкнено",
+    "Turned off":
+        "вимкнено",
+    "Stabilization: on":
+        "Стабілізація: увімкнено",
+    "Stabilization: off":
+        "Стабілізація: вимкнено",
+    "In stabilized video LiDAR is off; tracking works without depth.":
+        "У відео зі стабілізацією лідар вимикається, стеження працює без глибини.",
+    "The round button at the viewfinder's edge turns stabilization on or off, not while recording.":
+        "Кругла кнопка на краю видошукача вмикає й вимикає стабілізацію, але не під час запису.",
     "Standard: optical + electronic; Optical: lens only, no crop":
         "Стандартна: оптична + електронна; Оптична: лише об’єктив, без обрізання",
     "Optical: the lens's own, no crop; Off: tripod or gimbal":
@@ -1144,6 +1164,8 @@ let ukrainian: [String: String] = [
         "Дотик і утримання на кадрі",
     "Tap the picture to lock focus there; brightness follows that spot.":
         "Торкніться кадру, щоб зафіксувати тут фокус; яскравість підлаштується під це місце.",
+    "Double-tap a subject to track it. Tap TRACKING ✕ at the top to stop.":
+        "Двічі торкніться об’єкта, щоб стежити за ним. Торкніться «СТЕЖЕННЯ ✕» угорі, щоб припинити.",
     "Press and hold the picture to lock only the brightness.":
         "Утримуйте палець на кадрі, щоб зафіксувати лише яскравість.",
     "Tap AF LOCK ✕ or AE/AF LOCK ✕ at the top to unlock. Tap ✕ by the yellow values to go back to auto.":
@@ -1224,4 +1246,83 @@ let ukrainian: [String: String] = [
         "На екрані",
     "Controls":
         "Керування",
+    // What tracking calls the thing it follows (SubjectPick.classNames).
+    "Face":
+        "Обличчя",
+    "Person":
+        "Людина",
+    "Cat":
+        "Кіт",
+    "Dog":
+        "Пес",
+    "Figurine":
+        "Фігурка",
+    "Soft toy":
+        "М’яка іграшка",
+    "Doll":
+        "Лялька",
+    "Toy":
+        "Іграшка",
+    "Watch":
+        "Наручний годинник",
+    "Clock":
+        "Годинник",
+    "Cup":
+        "Чашка",
+    "Glass":
+        "Склянка",
+    "Bottle":
+        "Пляшка",
+    "Vase":
+        "Ваза",
+    "Flowers":
+        "Квіти",
+    "Flower":
+        "Квітка",
+    "Plant":
+        "Рослина",
+    "Chair":
+        "Стілець",
+    "Sofa":
+        "Диван",
+    "Lamp":
+        "Лампа",
+    "Candle":
+        "Свічка",
+    "Book":
+        "Книжка",
+    "Smartphone":
+        "Телефон",
+    "Laptop":
+        "Ноутбук",
+    "Keyboard":
+        "Клавіатура",
+    "TV":
+        "Телевізор",
+    "Monitor":
+        "Монітор",
+    "Headphones":
+        "Навушники",
+    "Sunglasses":
+        "Сонцезахисні окуляри",
+    "Glasses":
+        "Окуляри",
+    "Backpack":
+        "Рюкзак",
+    "Bag":
+        "Сумка",
+    "Shoe":
+        "Взуття",
+    "Ball":
+        "М’яч",
+    "Bicycle":
+        "Велосипед",
+    "Motorcycle":
+        "Мотоцикл",
+    "Car":
+        "Машина",
+    "Bird":
+        "Птах",
+    "Fruit":
+        "Фрукт",
 ]

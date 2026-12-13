@@ -339,6 +339,8 @@ struct CameraSettings: Equatable {
 
 enum CameraSettingsStore {
     private static let d = UserDefaults.standard
+    /** Set once W's preview scales learned with the LiDAR camera have been looked at (LidarChoice.scalesWithoutLidarLearning). */
+    private static let lidarScalesResetKey = "camera.previewScalesLidarReset"
 
     static func load() -> CameraSettings {
         let def = CameraSettings()
@@ -393,6 +395,18 @@ enum CameraSettingsStore {
         s.randomLightLeakRate = CameraSettings.lightLeakRates.contains(savedRate) ? savedRate : def.randomLightLeakRate
         s.shortSideSprockets = d.object(forKey: "camera.shortSideSprockets") as? Bool ?? def.shortSideSprockets
         s.previewScales = parseScales(d.string(forKey: "camera.previewScales"))
+        // Development builds opened W as the LiDAR camera all the time for a while, and learned W's scale on its frames:
+        // dropped once, so W learns it again on its own frames.
+        if !d.bool(forKey: lidarScalesResetKey) {
+            d.set(true, forKey: lidarScalesResetKey)
+            if let cleaned = LidarChoice.scalesWithoutLidarLearning(s.previewScales,
+                                                                    bundleId: Bundle.main.bundleIdentifier) {
+                let dropped = LidarChoice.wideScaleKeys.compactMap { k in s.previewScales[k].map { "\(k)=\($0)" } }
+                NSLog("camera: preview scales learned with the LiDAR camera dropped: %@", dropped.joined(separator: ", "))
+                s.previewScales = cleaned
+                d.set(cleaned.map { "\($0.key)=\($0.value)" }.joined(separator: ";"), forKey: "camera.previewScales")
+            }
+        }
         s.flash = d.string(forKey: "camera.flash").flatMap(FlashMode.init(rawValue:)) ?? def.flash
         s.rawFormat = d.string(forKey: "camera.rawFormat").flatMap(RawFormat.init(rawValue:)) ?? def.rawFormat
         // The B&W button, its stock and its filter come back with or without rememberLast.

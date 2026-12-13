@@ -28,6 +28,9 @@ struct CameraScreen: View {
     @State private var manual = ManualControl.ev
     @State private var stockHudVisible = false
     @State private var stockHudTask: Task<Void, Never>?
+    /** What the stabilization button's pill says for a moment after a tap (on or off), nil without one. */
+    @State private var stabilizationPill: Bool?
+    @State private var stabilizationPillTask: Task<Void, Never>?
     /** Which way the film's name slides in: 1 for one further down the list, -1 for one back, 0 for a plain fade. */
     @State private var stockSlide = 0
     /** The name the last change replaced, how far the new one has come in (1 = there), and the count that starts it. */
@@ -51,6 +54,13 @@ struct CameraScreen: View {
     /** The finger on the focus ring, nil when none is; `ringHeld` falls back also when the system cancels it. */
     @State private var ringTouch: RingTouch?
     @GestureState private var ringHeld = false
+    /** When a tap last placed the focus point: a second one on the ring right after it starts tracking. */
+    @State private var lastFocusTap = Date.distantPast
+    /** Where it was, normalised in the viewfinder. */
+    @State private var lastFocusPoint = CGPoint.zero
+    /** The followed thing's name label as last measured (unturned), to keep it inside the picture. */
+    @State private var labelSize = CGSize(width: 88, height: 18)
+    private static let doubleTapSeconds = FocusTap.doubleSeconds
     /** Unified zoom factor at the start of a two-finger pinch gesture, nil when not pinching. */
     @State private var pinchBaseZoom: Float?
     /** When a pinch last moved or ended: the swipe that two fingers leaving the glass can end must not step the stock. */
@@ -263,7 +273,7 @@ struct CameraScreen: View {
 
     #if DEBUG
     /**
-     * RAWBOY_PROBE=video,ev,manual,ruler,film,tray,panel,iso,shutter,wb,rec,unsaved: the Simulator's screenshots of states a camera
+     * RAWBOY_PROBE=video,ev,manual,ruler,film,tray,panel,iso,shutter,wb,rec,unsaved,nostab,pill: the Simulator's screenshots of states a camera
      * would make. `panel` opens the manual panel, on the value named (EV without one).
      */
     private func probe() async {
@@ -281,6 +291,7 @@ struct CameraScreen: View {
                 : SwipeValue(kind: .ev, index: 2, range: -9...9)
         }
         if what.contains("film") { flashStockHud(for: 3_600_000_000_000) }
+        if what.contains("pill") { stabilizationPill = vm.settings.videoStabilization }
     }
     #endif
 
@@ -313,7 +324,8 @@ struct CameraScreen: View {
                     }
                 }
                 .opacity(1 - vm.idleStage.dim)
-                overlays(landscape: landscape, narrow: narrow, bottomInset: landscape ? safe.bottom : 0)
+                overlays(landscape: landscape, mirrored: mirrored, narrow: narrow,
+                         bottomInset: landscape ? safe.bottom : 0)
                 ZStack {
                     if landscape {
                         Color.clear.allowsHitTesting(false)
@@ -406,7 +418,7 @@ struct CameraScreen: View {
     /** The readout and chip rules for what is on screen now. */
     private var infoState: InfoReadout {
         InfoReadout(
-            focusLocked: vm.focusPoint != nil, tracking: vm.tracking, aeLocked: vm.aeLock.isOn,
+            focusLocked: vm.focusLocked, tracking: vm.tracking, aeLocked: vm.aeLock.isOn,
             manualExposure: vm.manualExposure != nil, whiteBalanceHeld: vm.whiteBalanceShownLocked,
             exposureEv: vm.settings.exposureEv)
     }
@@ -583,17 +595,52 @@ struct CameraScreen: View {
     }
 
     /**
-     * Where the focus ring at `p` can be grabbed: a finger held for a moment and then moved drags the point (with a
+     * The tracking frame between the tracker's answers (~15 a second): a spring keeps its speed when the next place
+     * comes, where a timed animation would start again from rest each time and move in steps.
+     */
+    private static let trackGlide = Animation.interactiveSpring(response: 0.18, dampingFraction: 1)
+
+    /** Where the focus mark stands: the followed object's frame, else 72 points around the point. */
+    private func focusMark(_ p: CGPoint, _ picture: CGSize) -> CGRect {
+        let centre = CGPoint(x: p.x * picture.width, y: p.y * picture.height)
+        func around(_ c: CGPoint) -> CGRect { CGRect(x: c.x - 36, y: c.y - 36, width: 72, height: 72) }
+        guard vm.tracking, vm.dragPoint == nil, let mark = vm.trackMark else { return around(centre) }
+        // The followed thing's middle (beside the place on it that is focused), as the zoomed picture shows it.
+        let zoom = CGFloat(vm.digitalZoom)
+        func shown(_ v: CGFloat) -> CGFloat { 0.5 + (v - 0.5) * max(1, zoom) }
+        let middle = CGPoint(x: shown(mark.centre.x) * picture.width, y: shown(mark.centre.y) * picture.height)
+        guard let size = mark.size else {
+            return around(CGPoint(x: min(max(middle.x, 0), picture.width), y: min(max(middle.y, 0), picture.height)))
+        }
+        return SubjectPick.frame(size: size, zoom: zoom, centre: middle, picture: picture)
+    }
+
+    /** A tap that places (or re-places) the focus point. */
+    private func tapFocus(_ x: Double, _ y: Double) {
+        lastFocusTap = Date()
+        lastFocusPoint = CGPoint(x: x, y: y)
+        vm.focusAt(x, y)
+    }
+
+    /**
+     * Where the focus ring centred at `centre` (points; a followed subject's frame) can be grabbed: a finger held for a moment and then moved drags the point (with a
      * loupe) and focuses there on release; one that moves at once is the viewfinder's own drag (exposure, film), so a
-     * swipe may start on the ring; a tap focuses at the tap as anywhere else. It sits above the viewfinder's own
+     * swipe may start on the ring; a tap focuses at the tap as anywhere else, and a second tap right after the one that
+     * placed the ring tracks the subject (no `count: 2` gesture: that would hold every single tap back). It sits above the viewfinder's own
      * gestures, which get nothing from a touch here, so the drag is passed on by hand.
      */
-    private func focusHandle(_ p: CGPoint, _ size: CGSize, turns: Int) -> some View {
+    private func focusHandle(_ centre: CGPoint, _ size: CGSize, turns: Int) -> some View {
         Color.clear
             .frame(width: Self.focusHandleSize, height: Self.focusHandleSize)
             .contentShape(Circle())
             .gesture(SpatialTapGesture(coordinateSpace: .named(Self.viewfinderSpace)).onEnded { tap in
-                vm.focusAt(tap.location.x / size.width, tap.location.y / size.height)
+                if Date().timeIntervalSince(lastFocusTap) <= Self.doubleTapSeconds {
+                    // The stamp stays: a third quick tap must not drop the tracking just started.
+                    lastFocusTap = Date()
+                    vm.trackFocusPoint()
+                } else {
+                    tapFocus(tap.location.x / size.width, tap.location.y / size.height)
+                }
             })
             .simultaneousGesture(
                 // From the touch itself: `time` of the first change is when the finger landed.
@@ -629,7 +676,18 @@ struct CameraScreen: View {
                         ringTouch = nil
                     }
             )
-            .position(x: p.x * size.width, y: p.y * size.height)
+            .accessibilityElement()
+            .accessibilityLabel(tr("Focus point"))
+            .accessibilityIdentifier("cam.focusring")
+            .accessibilityValue(vm.subjectName.map { tr($0) } ?? "")
+            // Without one the default activation is the tap: it would re-focus and stop the tracking.
+            .accessibilityAction { vm.trackFocusPoint() }
+            .accessibilityActions {
+                if !vm.tracking {
+                    Button(tr("Track subject")) { vm.trackFocusPoint() }
+                }
+            }
+            .position(centre)
     }
 
     /** A touch on the focus ring: when it landed, and what it turned out to be (nil until it moves). */
@@ -682,7 +740,20 @@ struct CameraScreen: View {
         case .aeAfLock: (text, label) = (tr("AE/AF LOCK  ✕"), tr("Unlock focus and exposure"))
         case .afLock: (text, label) = (tr("AF LOCK  ✕"), tr("Unlock focus"))
         }
-        return LockPill(text) { vm.release(chip) }.accessibilityLabel(label).accessibilityIdentifier("cam.lockchip")
+        return LockPill(text) {
+            // The pill appears at the top centre after a tap: a double-tap there must still track.
+            let quick = Date().timeIntervalSince(lastFocusTap) <= Self.doubleTapSeconds
+            if case .afLock = chip, quick {
+                lastFocusTap = Date()
+                vm.trackFocusPoint()
+            } else if case .tracking = chip, quick {
+                // The second tap of a double-tap, on the pill that the first one's tracking just put there: it means
+                // to track, not to stop.
+                lastFocusTap = Date()
+            } else {
+                vm.release(chip)
+            }
+        }.accessibilityLabel(label).accessibilityIdentifier("cam.lockchip")
     }
 
     /** The histogram at the top right of the viewfinder. */
@@ -695,7 +766,9 @@ struct CameraScreen: View {
                 .frame(width: width, height: 36)
                 .background(Color.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 12))
                 .allowsHitTesting(false)
-                .padding(.top, landscape ? Self.sidewaysInset : Self.rowCenter - 18)
+                // Upright in video, a row lower: the stabilization button has the corner.
+                .padding(.top, landscape ? Self.sidewaysInset
+                    : Self.rowCenter - 18 + (stabilizationShown ? cameraHitSize : 0))
                 .padding(.trailing, landscape ? Self.sidewaysInset : Self.rowInset)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
         }
@@ -789,6 +862,8 @@ struct CameraScreen: View {
                             .padding(.top, landscape ? 8 : 0)
                             .padding(.bottom, landscape ? max(bottomInset - 5, 0) : 0)
                             .background(Color.black.opacity(landscape ? 0.65 : 0))
+                            // Narrow screens: the panel stays clear of the stabilization button at the corner.
+                            .padding(.horizontal, landscape && stabilizationShown ? Self.stabilizationColumn : 0)
                             .frame(maxWidth: .infinity)
                     } else if landscape {
                         sidewaysFilmName
@@ -872,8 +947,16 @@ struct CameraScreen: View {
                                         .exclusively(before: SpatialTapGesture().onEnded { tap in
                                             if stockTrayOpen {
                                                 withAnimation(.easeOut(duration: 0.16)) { stockTrayOpen = false }
+                                            } else if FocusTap.isSecond(
+                                                sinceLast: Date().timeIntervalSince(lastFocusTap),
+                                                last: CGPoint(x: lastFocusPoint.x * geo.size.width,
+                                                              y: lastFocusPoint.y * geo.size.height),
+                                                tap: tap.location, radius: Self.focusHandleSize / 2) {
+                                                // Too quick for the ring to be there yet: it lands here.
+                                                lastFocusTap = Date()
+                                                vm.trackFocusPoint()
                                             } else {
-                                                vm.focusAt(tap.location.x / geo.size.width, tap.location.y / geo.size.height)
+                                                tapFocus(tap.location.x / geo.size.width, tap.location.y / geo.size.height)
                                             }
                                         })
                                 )
@@ -886,16 +969,44 @@ struct CameraScreen: View {
                                         .onChanged { if ringTouch?.focuses != false { swipeChanged($0.translation, turns: turns) } }
                                         .onEnded { if ringTouch?.focuses != false { swipeEnded($0.translation, turns: turns) } }
                                 )
-                            // While the ring is dragged it shows there, with a loupe; it focuses on release.
-                            if let p = vm.dragPoint ?? vm.focusPoint {
+                            // While the ring is dragged it shows there, with a loupe; it focuses on release. Only this
+                            // part observes the ring's state, which a followed subject moves ~15 times a second.
+                            Observing(vm.ring) { ring in
+                            if let p = vm.dragPoint ?? ring.point {
                                 // The controller's focus state isn't published: the ring looks at it ten times a second
                                 // while a point is set, instead of riding on the view model's other updates.
                                 TimelineView(.periodic(from: .now, by: 0.1)) { _ in
                                     let state = vm.controller.frames
                                     ZStack {
+                                        let mark = focusMark(p, geo.size)
                                         FocusRing(scanning: vm.dragPoint == nil && state.focusing,
-                                                  box: CGFloat(state.focusBox) * min(geo.size.width, geo.size.height))
-                                            .position(x: p.x * geo.size.width, y: p.y * geo.size.height)
+                                                  box: CGFloat(state.focusBox) * min(geo.size.width, geo.size.height),
+                                                  tracking: vm.dragPoint == nil && vm.tracking,
+                                                  searching: vm.dragPoint == nil && vm.searching,
+                                                  frame: mark.size)
+                                            .position(x: mark.midX, y: mark.midY)
+                                            // Glides after a followed subject; a tap or a drag jumps.
+                                            .animation(vm.tracking && vm.dragPoint == nil ? Self.trackGlide : nil,
+                                                       value: mark)
+                                        ZStack {
+                                            if let name = vm.subjectLabel, vm.tracking, vm.dragPoint == nil {
+                                                SubjectName(tr(name))
+                                                    .onGeometryChange(for: CGSize.self) { $0.size } action: {
+                                                        labelSize = $0
+                                                    }
+                                                    .rotationEffect(.degrees(Double(-turns) * 90))
+                                                    .position(SubjectPick.labelPosition(mark, picture: geo.size,
+                                                                                        turns: turns,
+                                                                                        label: labelSize))
+                                                    .transition(.opacity)
+                                            }
+                                        }
+                                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                        .animation(reduceMotion ? nil : .easeOut(duration: 0.3), value: vm.subjectLabel)
+                                        .animation(vm.tracking ? Self.trackGlide : nil, value: mark)
+                                        .allowsHitTesting(false)
+                                        // Read as the focus point's value.
+                                        .accessibilityHidden(true)
                                         if vm.dragPoint != nil, let l = Self.loupe(at: p, in: geo.size) {
                                             let side = CGFloat(l.size) * geo.size.width
                                             LoupeFrame(box: CGFloat(state.focusBox) * min(geo.size.width, geo.size.height) * CGFloat(l.zoom))
@@ -904,7 +1015,12 @@ struct CameraScreen: View {
                                         }
                                     }
                                 }
-                                if !stockTrayOpen { focusHandle(p, geo.size, turns: turns) }
+                                // On the brackets' middle, where a followed subject's frame is drawn.
+                                if !stockTrayOpen {
+                                    let mark = focusMark(p, geo.size)
+                                    focusHandle(CGPoint(x: mark.midX, y: mark.midY), geo.size, turns: turns)
+                                }
+                            }
                             }
                           }
                           // Two-finger pinch: continuous multi-lens zoom when Zoom mode is active. On the picture and
@@ -968,7 +1084,7 @@ struct CameraScreen: View {
      portrait the zone keeps its place whatever the picture is (design page 18); in landscape it is the picture between
      the columns. Its empty parts pass touches on to the picture.
      */
-    private func overlays(landscape: Bool, narrow: Bool, bottomInset: CGFloat) -> some View {
+    private func overlays(landscape: Bool, mirrored: Bool, narrow: Bool, bottomInset: CGFloat) -> some View {
         ZStack {
             switch vm.status {
             case .needsPermission:
@@ -1014,7 +1130,7 @@ struct CameraScreen: View {
                 infoWidget(landscape: landscape, narrow: narrow)
                 if landscape { readoutPill(narrow: narrow) }
                 topStack(landscape: landscape)
-                rulerLayer(landscape: landscape, bottomInset: bottomInset)
+                rulerLayer(landscape: landscape, mirrored: mirrored, bottomInset: bottomInset)
             }
             .opacity(1 - vm.idleStage.dim)
             if vm.idleStage == .asleep {
@@ -1026,19 +1142,111 @@ struct CameraScreen: View {
                     .accessibilityIdentifier("cam.tapToContinue")
             }
             bottomStack(landscape: landscape, bottomInset: bottomInset)
+            // Over the bottom stack: sideways it stands at the foot, and stays when the columns hide in a recording.
+            // Not under the tray sideways, where the tray takes the whole foot.
+            if !(landscape && stockTrayOpen) {
+                Group {
+                    if stabilizationShown { stabilizationButton(landscape: landscape, mirrored: mirrored) }
+                    stabilizationPillView(landscape: landscape)
+                }
+                .opacity(1 - vm.idleStage.dim)
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
+    // MARK: - Stabilization button
+
+    /** Video mode on a lens that can stabilize. */
+    private var stabilizationShown: Bool { vm.videoMode && vm.stabilizationAvailable }
+
+    /**
+     * Settings › Video stabilization on the viewfinder, one tap: top right upright, under the gear; sideways at the
+     * foot, left, or right when the island is there. A take keeps its framing, so it is off while recording.
+     */
+    private func stabilizationButton(landscape: Bool, mirrored: Bool) -> some View {
+        let on = vm.settings.videoStabilization
+        let recording = vm.recordingSeconds != nil
+        let corner: Alignment = !landscape ? .topTrailing : mirrored ? .bottomTrailing : .bottomLeading
+        return Button(action: toggleStabilization) {
+            StabilizationGlyph(on: on)
+                .frame(width: 36, height: 36)
+                .background(Circle().fill(on ? Color.white : Color.black.opacity(0.4)))
+                // Dimmed as one picture: layer by layer the glyph would fade into the white circle.
+                .compositingGroup()
+                .opacity(recording ? 0.4 : 1)
+                .barHitArea()
+        }
+        // Not `.plain`: it dims a disabled label again, on top of the 40%.
+        .buttonStyle(UndimmedButtonStyle())
+        .disabled(recording)
+        .accessibilityLabel(tr("Stabilization"))
+        .accessibilityValue(on ? tr("Turned on") : tr("Turned off"))
+        .accessibilityIdentifier("cam.stabilization")
+        .padding(.horizontal, 8)
+        .padding(.top, landscape ? 0 : 8)
+        .padding(.bottom, landscape ? Self.stabilizationBottomSideways : 0)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: corner)
+    }
+
+    private func toggleStabilization() {
+        let on = !vm.settings.videoStabilization
+        vm.setVideoStabilization(on)
+        UISelectionFeedbackGenerator().selectionChanged()
+        stabilizationPillTask?.cancel()
+        withAnimation(.easeOut(duration: 0.12)) { stabilizationPill = on }
+        stabilizationPillTask = Task {
+            try? await Task.sleep(nanoseconds: Self.stockHudDurationNs)
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.25)) { stabilizationPill = nil }
+        }
+    }
+
+    /** What the tap did, under the lock chip's row. VoiceOver reads the button's value instead. */
+    @ViewBuilder private func stabilizationPillView(landscape: Bool) -> some View {
+        if let on = stabilizationPill, vm.videoMode {
+            Text(on ? tr("Stabilization: on") : tr("Stabilization: off"))
+                .font(.caption)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .padding(.horizontal, 12)
+                .frame(height: 24)
+                .background(Color.black.opacity(0.65), in: Capsule())
+                // Between the histogram and as much on the other side, as the lock chip.
+                .padding(.horizontal, Self.histogramWidth + Self.rowInset + 4)
+                .padding(.top, landscape ? Self.pillTopSideways : Self.pillTop)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+                .transition(.opacity)
+        }
+    }
+
+    /** The pill's top, under the lock chip: upright and sideways. */
+    private static let pillTop: CGFloat = 58
+    private static let pillTopSideways: CGFloat = 72
+    /**
+     Sideways: the button's 44 pt box over the foot, just above the gear's level and under the B&W button, which hangs
+     over the picture's edge from 68 pt up; and the width it keeps at its side.
+     */
+    private static let stabilizationBottomSideways: CGFloat = 20
+    private static let stabilizationColumn: CGFloat = 52
+
     /** The swipe's ruler at the right edge: from under the histogram down the zone. Its mark
      * is at the middle of that. */
-    @ViewBuilder private func rulerLayer(landscape: Bool, bottomInset: CGFloat) -> some View {
+    @ViewBuilder private func rulerLayer(landscape: Bool, mirrored: Bool, bottomInset: CGFloat) -> some View {
         if let ruler {
             // A GeometryReader takes what the zone offers: a fixed height alone would hold the zone at the size it had.
+            // Upright, under the histogram, which video moves a row down; sideways with the island on the right,
+            // above the stabilization button.
+            let top = Self.rulerTop
+                + (!landscape && stabilizationShown && vm.settings.showHistogram ? cameraHitSize : 0)
+            let button = landscape && mirrored && stabilizationShown
+                ? Self.stabilizationBottomSideways + cameraHitSize + 4 : 0
             GeometryReader { geo in
                 SwipeRuler(value: ruler, text: rulerText(ruler), label: { rulerLabel(ruler.kind, $0) })
-                    .frame(height: rulerSpan(zone: geo.size.height, bottomInset: bottomInset))
-                    .padding(.top, Self.rulerTop)
+                    .frame(height: rulerSpan(zone: geo.size.height, top: top, bottomInset: bottomInset, button: button))
+                    .padding(.top, top)
                     .padding(.trailing, Self.rowInset)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
             }
@@ -1049,10 +1257,12 @@ struct CameraScreen: View {
     }
 
     /** The ruler's height in the zone. Over the manual panel it stops above the panel. */
-    private func rulerSpan(zone: CGFloat, bottomInset: CGFloat) -> CGFloat {
-        // Above the home indicator sideways (`bottomInset`), and never past the zone, even where the minimum doesn't fit.
-        let room = max(0, zone - Self.rulerTop - bottomInset)  // the zone may be 0 on a first layout pass
-        let panel = panelShown ? Self.rulerBottomOverPanel : 0
+    private func rulerSpan(zone: CGFloat, top: CGFloat, bottomInset: CGFloat, button: CGFloat) -> CGFloat {
+        // Above the home indicator sideways (`bottomInset`) and a `button` under it, and never past the zone, even where
+        // the minimum doesn't fit.
+        let foot = max(bottomInset, button)
+        let room = max(0, zone - top - foot)  // the zone may be 0 on a first layout pass
+        let panel = panelShown ? max(Self.rulerBottomOverPanel - (foot - bottomInset), 0) : 0
         return min(max(Self.rulerMinHeight, room - panel), room)
     }
 
@@ -1506,28 +1716,66 @@ private struct ZoomSelector: View {
 }
 
 /**
- * Focus lock ring: pulsing while focusing. The ring is about the metered spot; the square inside it is the AF box
- * (`box` points: the focus rectangle on iOS 26); a dot when AF uses about the ring's area.
+ * The mark on the focus point: a ring with the AF box for a focus lock, yellow corner brackets on a followed subject,
+ * the same brackets dimmed and dashed while a lost one is looked for (pulsing unless Reduce Motion is on).
  */
 private struct FocusRing: View {
     let scanning: Bool
     let box: CGFloat
+    let tracking: Bool
+    let searching: Bool
+    /** The brackets' size: the followed object's, else the ring's. */
+    let frame: CGSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var pulse = false
+
+    // A followed subject keeps autofocus running: the brackets don't blink with it.
+    private var pulsing: Bool { searching ? !reduceMotion : scanning && !tracking }
 
     var body: some View {
         ZStack {
-            Circle().stroke(Color.white, lineWidth: 2).frame(width: 72, height: 72)
-            if box < 56 {
-                Rectangle().stroke(Color.white, lineWidth: 1.5).frame(width: box, height: box)
+            if tracking {
+                CornerBrackets()
+                    .stroke(Color.yellow, style: StrokeStyle(lineWidth: 2.5, dash: searching ? [6, 4] : []))
+                    .shadow(color: .black.opacity(0.5), radius: 1)
+                    .frame(width: frame.width, height: frame.height)
+                    .opacity(searching ? 0.65 : 1)
+                    .transition(.scale(scale: 1.25).combined(with: .opacity))
             } else {
-                Circle().fill(Color.white).frame(width: 6, height: 6)  // AF uses about the ring
+                ZStack {
+                    Circle().stroke(Color.white, lineWidth: 2).frame(width: 72, height: 72)
+                    if box < 56 {
+                        Rectangle().stroke(Color.white, lineWidth: 1.5).frame(width: box, height: box)
+                    } else {
+                        Circle().fill(Color.white).frame(width: 6, height: 6)  // AF uses about the ring
+                    }
+                }
+                .transition(.opacity)
             }
         }
-        .opacity(scanning && pulse ? 0.4 : 1)
-        // Pulses only while the camera is focusing: a locked ring that animated for ever kept the screen redrawing.
-        .animation(scanning ? .easeInOut(duration: 0.35).repeatForever() : .default, value: pulse)
-        .onChange(of: scanning, initial: true) { _, scanning in pulse = scanning }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: tracking)
+        .opacity(pulsing && pulse ? 0.4 : 1)
+        // Pulses only while the camera is focusing or a subject is searched for: a locked ring that animated for ever
+        // kept the screen redrawing.
+        .animation(pulsing ? .easeInOut(duration: searching ? 0.7 : 0.35).repeatForever() : .default, value: pulse)
+        .onChange(of: pulsing, initial: true) { _, pulsing in pulse = pulsing }
         .allowsHitTesting(false)
+    }
+}
+
+/** The four corners of a square: what a followed subject is framed with. */
+private struct CornerBrackets: Shape {
+    func path(in rect: CGRect) -> Path {
+        let arm = min(18, min(rect.width, rect.height) / 4)
+        var path = Path()
+        for (x, dx) in [(rect.minX, arm), (rect.maxX, -arm)] {
+            for (y, dy) in [(rect.minY, arm), (rect.maxY, -arm)] {
+                path.move(to: CGPoint(x: x, y: y + dy))
+                path.addLine(to: CGPoint(x: x, y: y))
+                path.addLine(to: CGPoint(x: x + dx, y: y))
+            }
+        }
+        return path
     }
 }
 
@@ -1541,6 +1789,35 @@ private struct LoupeFrame: View {
             Rectangle().stroke(Color.white, lineWidth: 1).frame(width: box, height: box)
         }
         .allowsHitTesting(false)
+    }
+}
+
+/** The label as it is, disabled or not: the button dims itself. */
+private struct UndimmedButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.opacity(configuration.isPressed ? 0.6 : 1)
+    }
+}
+
+/** The stabilization button's glyph; off, a slash across it (the symbol has no slashed variant). */
+private struct StabilizationGlyph: View {
+    let on: Bool
+
+    var body: some View {
+        Image(systemName: "iphone.radiowaves.left.and.right")
+            .font(.system(size: 15, weight: .semibold))
+            // Its own rendering greys the phone's screen.
+            .symbolRenderingMode(.monochrome)
+            .foregroundStyle(on ? Color.black : Color.white)
+            .overlay {
+                if !on {
+                    // A dark edge parts the slash from the glyph's own strokes.
+                    Capsule().fill(Color.white).frame(width: 2, height: 25)
+                        .padding(.horizontal, 1.5)
+                        .background(Color.black.opacity(0.7))
+                        .rotationEffect(.degrees(-45))
+                }
+            }
     }
 }
 
@@ -2011,6 +2288,40 @@ private struct LevelOverlay: View {
             level = abs(t - nearest) <= (level ? 1.5 : 1)
         }
         .allowsHitTesting(false)
+    }
+}
+
+/** What is being followed, in a small dark pill by its brackets. */
+/**
+ * Draws `content` again whenever `model` changes, without the view it sits in: that view doesn't read the model, so it
+ * isn't drawn again with it.
+ */
+private struct Observing<Model: ObservableObject, Content: View>: View {
+    @ObservedObject var model: Model
+    let content: (Model) -> Content
+
+    init(_ model: Model, @ViewBuilder content: @escaping (Model) -> Content) {
+        self.model = model
+        self.content = content
+    }
+
+    var body: some View { content(model) }
+}
+
+private struct SubjectName: View {
+    let text: String
+
+    init(_ text: String) { self.text = text }
+
+    var body: some View {
+        Text(text)
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(Color.yellow)
+            .lineLimit(1)
+            .fixedSize()
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(Capsule().fill(Color.black.opacity(0.55)))
     }
 }
 

@@ -6,18 +6,54 @@ A camera for the back lenses (made for the Pixel 9 Pro and measured on the OnePl
 viewfinder shows the photo developed live: RawBoy Auto's automatic develop plus the **look** or **film stock** chosen from the
 stock picker under the viewfinder (held upright, just the stock's name), which opens a non-blocking **stock tray** along the bottom edge of the frame with family filters — **Colour negative**, **Cinema print**, **Slide** in Film mode; **Colour** / **Experimental** in LUT mode — and a short character note per stock so the frame stays visible while previewing. **Swipe left or right across the viewfinder** to step through the active mode's stocks or looks without opening the tray; a brief HUD pill shows the family, name and note (on the iPhone see Swipes below), and the immediate neighbour stocks are preloaded in the background so switching stays responsive (swiping is disabled while recording video and in Easy/Street modes). **Swipe up or down on the viewfinder** to change Exposure in thirds (up is brighter; the direction is judged as you see the screen, however the phone is held, after the first 16 dp): a ruler down the right edge shows it while the finger is down and a second longer, a yellow mark with the value fixed at its middle and the ticks moving with the finger, with a light haptic tick at each step and a stronger one at 0. A second finger puts the value back (it becomes a pinch). With ISO and shutter set by hand it steps the shutter instead (up is longer). Off while recording, while the stock tray is open and in Easy/Street modes; the same as on the iPhone (see Swipes below), minus the shutter mode. **Warmth** is in the stock tray held upright (in the column beside the picture held sideways); **Exposure** is a swipe up or down on the picture or **EV** in the manual controls (on Android held sideways also a slider beside the picture); **Strength** is in Settings › Look strength, so the viewfinder keeps the room. **Exposure** works like exposure compensation on a camera in P mode: −3 to +3 EV in thirds of a stop. The camera's auto exposure always meters the scene at 0, and the viewfinder shows the slider's change at once (it is added in the develop, so there is no lag and no overshoot while the camera's AE settles). A photo at a setting other than 0 is exposed by hand from that metered exposure along a program line: brighter means a longer exposure up to 1/30 s, then a higher ISO up to the sensor's highest, then a longer exposure up to the phone's still limit (1/15 s on the Pixel 9 Pro); darker means the lowest ISO first, then a faster shutter. Under flickering light (the metered time a whole number of mains half-periods) a lengthened time stays a whole number of them and the ISO makes up the rest. What the sensor can't give (the dark at the highest ISO and longest time, or bright sun at the lowest ISO and fastest shutter) is made up in the develop, so the picture always matches the slider; a brighter photo has cleaner shadows and may clip highlights in the raw, which AgX rolls off. Bursts are exposed the same way, every frame alike; frames from the zero-shutter-lag ring buffer, flash shots, long exposures, Street mode and video keep the metered exposure and get the Exposure in the develop only. The info readout at the top of the picture always shows what the photo will be shot at (see Info readout below; Street mode keeps its own corner readout). Brightness settings from before become the nearest Exposure third. The iPhone works the same way (stills set the camera's custom exposure for the shot; flash photos keep the iPhone's flash exposure). **Tap** to lock focus and exposure at that point: a ring
 shows it (pulsing while focusing, white when locked, red when focus wasn't found) and stays locked, also for the
-shot, until you tap **AF LOCK ✕** (iOS: **AE/AF LOCK ✕** while the exposure is locked too, which releases both) or tap somewhere else. Exposure is metered on a box about the ring's size; focus
+shot, until you tap **AF LOCK ✕** (iOS: **AE/AF LOCK ✕** while the exposure is locked too, which releases both); a tap somewhere else moves the lock there. Exposure is metered on a box about the ring's size; focus
 uses the small square inside it (5% of the frame's short side), so a thin subject in front of a busy background
 gets the focus. If the square finds nothing to focus on (a plain wall), the Android app tries again with the ring's
 area before turning red; on the iPhone the square needs iOS 26 (before that the iPhone picks its own area around the
 point, shown as a dot), and faces in the frame no longer pull focus away from the point. **Drag the ring** to move the
 point precisely (on the iPhone hold the ring for a moment first: a swipe that starts on it and moves at once
-changes the exposure or the film as anywhere else): a 3× loupe shows what's under it, clear of your finger, and it focuses there when you let go. With
-**Settings → Track subject after tap** on, the ring then follows what you tapped as it (or the phone) moves, the badge
+changes the exposure or the film as anywhere else): a 3× loupe shows what's under it, clear of your finger, and it focuses there when you let go. On the
+iPhone **double-tap** a subject to track it, whatever the setting says (the second tap lands on the ring; a single tap
+is not delayed, and a slower second tap just focuses again; dragging a tracked point tracks from where you leave it;
+VoiceOver has **Track subject** on the focus point). With
+**Settings → Track subject after tap** on, every tap tracks. The iPhone then finds the object itself, with nothing to
+draw: a face, person, cat or dog the camera's detectors have under the tap (a face wins, then the smallest box) is
+followed by that detector, and the brackets take its box; a face, head or body that leaves is looked for again near where it was (the same face by its number, while the
+camera keeps it), as the same kind or as another box of the same subject: a covered face is held on its person's body
+box and taken back when it shows again, and a body that comes back only as a face is followed by the face. A followed
+detection also carries a patch: while no detector sees the subject, the patch keeps finding it (learning nothing then,
+so it never takes on a hand in front), for up to about ten seconds since a detector last saw it; then the lock ends.
+A patch followed without a detector that is being looked for is handed to a
+detector that has something of about its size where it was last seen, and only where the picture still looks like
+the subject (someone walking in front of it holds that place too). Unless the tap was on a face or an animal's head,
+the iPhone also looks once for the object at the tap itself: on iOS 27 with Vision's segmentation seeded at the tap (iOS
+downloads its model the first time; until then, and on older iOS, the foreground mask of a square around the tap, so a
+small thing stands out, then of the whole picture). A tall, thin thing tapped near one end, which that square cuts, is
+looked for again in a larger square around the part it saw; failing all that, the part the square saw, or Vision's
+objectness box under the tap, still sizes the brackets. The brackets and the followed patch move onto that object and take
+its size, and a body the detectors have under the tap that is more than four times as large as it (a cup held in front
+of a person) is dropped. An object with a plain middle (a black TV) is followed by a corner or another detailed place
+on its outline, the brackets still around the whole of it. Where nothing is found, the tapped spot is followed as it
+is, with 72 pt brackets. A small
+label under the brackets names what is followed for two seconds, and again when it is found after being gone, or when
+a covered face is taken back from its body box (it fades;
+not under Reduce Motion): Face, Person, Cat or Dog from the detectors, else a common household thing (clock, cup,
+figurine, plant and so on) when iOS is sure of it, else nothing. The body and animal detectors run only while something
+is tracked (they start with the tap; photo mode keeps only the face detector otherwise, for exposure); in video the face,
+body and animal detectors also run while **Track subject after tap** is on (nothing changes during a recording). Which detectors there are
+depends on the phone, the iOS version (cat and dog heads need iOS 26) and the camera format. Either way the ring then follows what you tapped as it (or the phone) moves, the badge
 reads **TRACKING ✕**, and focus keeps adjusting on it (continuous autofocus on the moving square, metering moving
-with it); a subject covered for a moment is held, and once it has been out of sight for about half a second the lock
-ends by itself and the camera goes back to autofocus ("Subject lost"). A spot with too little detail to follow (a
-plain wall) stays a plain lock. Neither phone has a lock button on the picture (Android's **AE/WB LOCK** button went with the manual controls, 2026-12-13): the exposure locks with the lock button under **EV** in the manual controls, with EV off 0 or a press and hold (**AE LOCK**, below), and the white balance with **LOCK** under **WB** there (the kelvin in the info readout turns yellow; a tap on the readout releases it; it stays over a lens or mode switch). Press and hold to see the photo without the look (on iOS: hold the eye button, top left). The
+with it); a subject covered for a moment is held. Once it has been out of sight for about half a second, Android
+ends the lock and the camera goes back to autofocus ("Subject lost"). The iPhone first looks for it over the whole
+picture for about ten seconds, long enough for a hand held in front of a person (a few times a second at first, then about once a second, and not while the phone is hot; the brackets dim, turn dashed and pulse gently, without the pulse under Reduce
+Motion; focus is held and exposure meters the centre) and follows it again if it is clearly there; only then does it
+give up the same way. It would rather give up than take the wrong thing: of two things alike in the picture it picks
+neither. On the iPhone the tap's own focus scan
+finishes before the following starts (about half a second, sooner if the subject is already moving), a miss shorter
+than a quarter of a second doesn't move the metering, faces don't pull the exposure off the locked spot, and a pinch
+while recording video keeps the lock. A followed subject on the iPhone is framed by yellow corner brackets, with a
+light tick as tracking starts and a warning one when it is lost. A spot with too little detail to follow, with no
+object found there (a plain wall), stays a plain lock; after a double-tap the iPhone says "Not enough detail to track". Neither phone has a lock button on the picture (Android's **AE/WB LOCK** button went with the manual controls, 2026-12-13): the exposure locks with the lock button under **EV** in the manual controls, with EV off 0 or a press and hold (**AE LOCK**, below), and the white balance with **LOCK** under **WB** there (the kelvin in the info readout turns yellow; a tap on the readout releases it; it stays over a lens or mode switch). Press and hold to see the photo without the look (on iOS: hold the eye button, top left). The
 **volume buttons** take a photo too; the viewfinder blinks and the phone ticks on each shot.
 **Power button double press** (Android): RawBoy Camera can be the phone's default camera, so pressing the power
 button twice opens it, also on a locked phone. Turn on *Settings → System → Gestures → Quickly open camera*. Android
@@ -65,9 +101,44 @@ correctly); **Settings › Mirror selfies** (Android, off by default) saves them
   iOS 26, and on cameras whose format has no detection nothing shows). Android has no equivalent.
 - **Subject tracking** (Track subject after tap, off by default): a 320 px greyscale copy of each viewfinder frame
   (Android: drawn on the GPU and read back asynchronously; iPhone: made from the video frame on the CPU, about 15 a
-  second) is searched for the tapped patch by normalised cross-correlation (`PatternTracker`, shared engine code:
-  half resolution near where it should be, then refined; the template slowly learns the patch's new look). The camera's
-  focus region moves with it at most ten times a second.
+  second, every other frame at 30 fps) is searched for the tapped patch by normalised cross-correlation
+  (`PatternTracker`, shared engine code: half resolution near where it should be, then refined, on the iPhone to between
+  pixels; the template slowly learns the patch's new look). The camera's
+  focus region moves with it at most ten times a second. iPhone video autofocus eases between distances (smooth
+  autofocus). The iPhone's tracker also learns nothing from a match that has a second peak nearly as strong (a
+  repeating pattern, a straight edge), keeps up to three later views of the subject beside the tapped one, and after a
+  loss searches the whole copy five times a second against them, for about ten seconds: it takes the subject up again only for a match of 0.88
+  or better with no rival within 0.08 elsewhere that still holds in the next frame. Time without viewfinder frames
+  (Settings, the gallery, sleep) doesn't count as the subject being gone. The camera's focus and exposure points are set
+  again only for a move of 2% of the picture or more. The square around the tap (40% of the short side, smaller with
+  digital zoom) is cut from the full camera frame and searched first; a mask of the whole picture covering 70% of it
+  or more gives way to the square's. The patch may be as small as 0.6 of its usual size, and with digital zoom the grey
+  copy shows the zoomed part (with a quarter's margin) instead of the whole frame. On iOS 27, where the active format
+  offers the system's focus tracking, it is switched on when tracking takes over: the system keeps focus on the subject
+  (the app's tracker still moves the ring and the exposure point), and the brackets take its bounds while they are on
+  what the tracker holds and aren't most of the picture. Not on it for a second, the app's own focus following takes
+  back over for that lock. Whether a format offers it goes to the log once (category Track). Continuous autofocus takes over from the tap's one-shot scan
+  when that ends (0.6 s at the latest). The frame takes the found object's shape at once and its name when classification
+  is done; with the setting on, or once a double-tap has tracked, the iPhone loads the recognition models with the camera.
+  The iPhone eases the tracking frame's place and size (a One-Euro
+  filter: still when the subject is, close behind when it moves) and glides between answers; while a detector's box is
+  an old report, the patch carries it along. Android has none of this yet.
+  **LiDAR** (iPhones that have it; automatic, no setting): the back wide lens (1x) opens as the plain camera. Once a
+  subject is followed, the camera swaps to the iPhone's LiDAR camera, the same lens with a depth picture beside it, and
+  back to the plain camera 4 s after tracking ends (a re-tap meanwhile doesn't swap twice). The swap holds the last
+  frame for a moment, keeps the tracking frame, focus, zoom, stabilization and detectors, and starts exposure and white
+  balance from the plain camera's; depth is used from its first picture (the first tap's object cut has none). No swap
+  during a recording, with a photo in flight, with ISO / shutter / white balance by hand or AE / WB LOCK, or while the
+  phone is hot (serious or worse: an open LiDAR camera goes back to the plain one). Photos taken on the LiDAR camera
+  don't calibrate the viewfinder (W learns it on its own frames; development builds drop W's scale once, since it was
+  learned on the LiDAR camera). It cuts the tapped object from what is behind or in front of it (a thin thing held before
+  a bottle gets its own frame), finds the object when no mask has it, and refuses a patch match clearly nearer
+  (something covering the subject) or farther than the subject. Wherever depth doesn't read, tracking goes as without
+  it. The wide lens is used as before when the LiDAR camera would lack anything it offers (checked at the first swap: exposure,
+  focus, white balance, ISO and shutter ranges, field of view, photo size, raw format), in video with Apple Log or with
+  stabilization on (depth isn't stabilized; switched on later, depth just stops), and on the other lenses. Settings (under Video stabilization) and Help say that
+  stabilization turns LiDAR off; switching it on while a subject is followed shows the same line as a notice. No depth
+  while the phone is hot (serious or worse).
 - **Selfie flash (Android):** the selfie camera has no flash unit, so the bolt button there turns on a **screen flash**: on the
   shutter the screen goes to full brightness with a wide warm-white frame around the picture, and the shot is taken
   about half a second later, exposed by the camera's AE under that light (single frame, no burst merging). On phones
@@ -414,7 +485,7 @@ printed). Colour negatives are printed on colour paper. **Natural** is the AgX d
 
 ## Video (Android and iOS)
 
-*iOS (2026-12-01):* the same switch, record button, AE/WB LOCK, **Settings › Frame rate** (24 or 30 fps) and **Settings › Video quality** (Low 12, Optimal 22, High 35 Mbit/s, 10-bit HEVC Main10 BT.709 where offered, falling back to 8-bit HEVC or H.264) with the file saved to **Photos › RawBoy Camera** as `VID_<date>_<time>-camera.mp4`; the volume buttons and Camera Control record too. **Settings › Video stabilization** (on by default) is the camera's own (standard mode, video mode only). Video mode selects the best capture tier the active lens supports via `.inputPriority` (`VideoFormatSelection`): **10-bit Apple Log** (`x420`, iPhone 15 Pro / 16 Pro / 17 Pro, decoded straight to scene-linear Rec.2020 with real highlight headroom and minimal ISP sharpening), **10-bit HLG BT.2020** (`x420`, iPhone 12+ and non-Pro), or **SDR** (Display P3 preferred, decoded via `DisplayInverse` so it isn't double-tone-mapped); Debug builds expose a Settings › Video capture tier switch to A/B test all three tiers on one phone. Grading behaves like a real camera: no per-frame `AutoTone` or `SceneRecognition` pumping, but a fixed mild tone softening on Apple Log / HLG (shadows +30, highlights −25, `VideoDevelopPolicy`) so video is not more contrasty than photos, the Exposure dial sets hardware AE bias directly, and video grain is calibrated independently of ProRAW's photo boost. Each camera frame is developed once on a dedicated background GPU queue (decoupled from `MTKView` to avoid frame skips) into a 16-bit 1080p target, encoded directly to 10-bit `x420` rotated upright into portrait `1080 × 1920` or landscape `1920 × 1080`, and blitted to screen. No Flat video, no motion data, no stabilized copies. Sound is the microphone's (stereo where offered; asked the first time video mode is switched on). The notes below are Android's.
+*iOS (2026-12-01):* the same switch, record button, AE/WB LOCK, **Settings › Frame rate** (24 or 30 fps) and **Settings › Video quality** (Low 12, Optimal 22, High 35 Mbit/s, 10-bit HEVC Main10 BT.709 where offered, falling back to 8-bit HEVC or H.264) with the file saved to **Photos › RawBoy Camera** as `VID_<date>_<time>-camera.mp4`; the volume buttons and Camera Control record too. **Settings › Video stabilization** (on by default) is the camera's own (standard mode, video mode only). The same switch is a round button on the viewfinder in video mode (top right under the gear; sideways at the bottom left, or bottom right with the Dynamic Island on the right): white with a phone glyph when on, dark and slashed when off, with a short **Stabilization: on / off** pill after a tap. It stays on screen but dimmed and off while recording, is hidden on a lens whose video format can't stabilize, and in portrait the histogram sits one row lower beside it. Turning it on where the running format can't stabilize restarts the camera in one that can, which ends tracking; otherwise a followed subject stays followed. Video mode selects the best capture tier the active lens supports via `.inputPriority` (`VideoFormatSelection`): **10-bit Apple Log** (`x420`, iPhone 15 Pro / 16 Pro / 17 Pro, decoded straight to scene-linear Rec.2020 with real highlight headroom and minimal ISP sharpening), **10-bit HLG BT.2020** (`x420`, iPhone 12+ and non-Pro), or **SDR** (Display P3 preferred, decoded via `DisplayInverse` so it isn't double-tone-mapped); Debug builds expose a Settings › Video capture tier switch to A/B test all three tiers on one phone. Grading behaves like a real camera: no per-frame `AutoTone` or `SceneRecognition` pumping, but a fixed mild tone softening on Apple Log / HLG (shadows +30, highlights −25, `VideoDevelopPolicy`) so video is not more contrasty than photos, the Exposure dial sets hardware AE bias directly, and video grain is calibrated independently of ProRAW's photo boost. Each camera frame is developed once on a dedicated background GPU queue (decoupled from `MTKView` to avoid frame skips) into a 16-bit 1080p target, encoded directly to 10-bit `x420` rotated upright into portrait `1080 × 1920` or landscape `1920 × 1080`, and blitted to screen. No Flat video, no motion data, no stabilized copies. Sound is the microphone's (stereo where offered; asked the first time video mode is switched on). The notes below are Android's.
 
 Video is always available: the **PHOTO / VIDEO** pill under the viewfinder, above the shutter (or a swipe left or right on the shutter area; in landscape the pill stands in the shutter column), switches to video mode (the RAW, Frames, Burst and Flash buttons hide). The shutter becomes a red record button, the volume buttons start and stop too, and the timer shows beside the status. Video mode opens a dedicated Camera2 video session (`TEMPLATE_RECORD`, `STREAM_USE_CASE_VIDEO_RECORD`, `CONTROL_AF_MODE_CONTINUOUS_VIDEO`, no RAW/depth/face-detect streams) streaming native 16:9 1080p (or 4K when **4K video** is on, or 4:3 when **Save motion data** is on). The recording is the viewfinder as it looks, with the chosen look or film stock baked in: 1080p at **24 or 30 fps** (**Settings › Frame rate** where the lens offers locked 24 fps), HEVC (H.264 on a phone without an HEVC encoder; bitrate by **Settings › Video quality**: Low 12, Optimal 22 (the default) or High 35 Mbit/s, fixed while recording and clamped to what the encoder accepts) and stereo AAC from the microphone (asked for the first time video mode is switched on; refusing gives silent videos), saved to `Movies/RawBoy Camera/VID_<date>_<time>-camera.mp4`.
 
