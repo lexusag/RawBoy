@@ -257,6 +257,13 @@ class ViewfinderRenderer(
         private set
 
     /**
+     * Screen resolution cap (0.5..1.0) while shedding GPU work during RAW video recording (where the encoder runs on
+     * its own thread and is unaffected by the viewfinder's resolution).
+     */
+    @Volatile
+    var screenScaleCap: Float = 1f
+
+    /**
      * Pauses the GPU quality governor while the GPU is shared with off-screen work (a shot developing or video
      * recording) so those slower frames don't trigger a false step-down; holds briefly after release for the queue to
      * drain.
@@ -706,7 +713,7 @@ class ViewfinderRenderer(
             return
         }
 
-        val renderScale = if (recording) 1f else quality.renderScale
+        val renderScale = if (recording) 1f else minOf(quality.renderScale, screenScaleCap.coerceIn(0.5f, 1f))
         val useOffscreen = k != 0 || renderScale < 1f
         val targetW = if (renderScale < 1f) (viewWidth * renderScale).roundToInt().coerceAtLeast(1) else viewWidth
         val targetH = if (renderScale < 1f) (viewHeight * renderScale).roundToInt().coerceAtLeast(1) else viewHeight

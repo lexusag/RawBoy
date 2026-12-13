@@ -57,7 +57,8 @@ object VideoStabilizer {
 
     /**
      * Queues [video] (named [name], without extension) with its [motion] file; [done] gets a one-line message for the
-     * user (on the stabilizing thread). Without [keepOriginal], [video] and [motion] go once the copy is saved.
+     * user and the saved stabilized [Uri] (or null on failure), on the stabilizing thread. Without [keepOriginal],
+     * [video] and [motion] go once the copy is saved.
      */
     fun enqueue(
         context: Context,
@@ -66,7 +67,7 @@ object VideoStabilizer {
         motion: File,
         gain: Map<String, MotionGain>,
         keepOriginal: Boolean,
-        done: (String) -> Unit,
+        done: (String, Uri?) -> Unit,
     ) {
         val app = context.applicationContext
         _pending.value++
@@ -79,14 +80,14 @@ object VideoStabilizer {
             lock.acquire(WAKE_MS)
             try {
                 waitWhileRecording()
-                val (text, saved) = stabilize(app, video, name, motion, gain, keepOriginal)
-                StabilizeService.report(app, text, failed = !saved)
-                done(text)
+                val (text, savedUri) = stabilize(app, video, name, motion, gain, keepOriginal)
+                StabilizeService.report(app, text, failed = savedUri == null)
+                done(text, savedUri)
             } catch (e: Throwable) {
                 Log.w(TAG, "stabilizing $name failed", e)
                 val text = tr("Couldn't stabilize the video: %s", e.message ?: e.javaClass.simpleName)
                 StabilizeService.report(app, text, failed = true)
-                done(text)
+                done(text, null)
             } finally {
                 if (lock.isHeld) lock.release()
                 _pending.value--
@@ -101,7 +102,7 @@ object VideoStabilizer {
         motion: File,
         gain: Map<String, MotionGain>,
         keepOriginal: Boolean,
-    ): Pair<String, Boolean> {
+    ): Pair<String, Uri?> {
         val data = BufferedInputStream(FileInputStream(motion), 1 shl 16).use { MotionData.read(it) }
         val label = Stabilizer.inputOf(data.headerJson).label
         val g = gain[label]
@@ -114,12 +115,12 @@ object VideoStabilizer {
         ) {
             // An empty copy (no frame rendered) never replaces the video.
             is Stabilizer.Outcome.Saved -> if (keepOriginal || outcome.seconds <= 0f) {
-                tr("Stabilized copy saved to Movies/%s", Edition.FOLDER) to true
+                tr("Stabilized copy saved to Movies/%s", Edition.FOLDER) to outcome.uri
             } else {
                 dropOriginal(context, video, motion)
-                tr("Stabilized video saved to Movies/%s", Edition.FOLDER) to true
+                tr("Stabilized video saved to Movies/%s", Edition.FOLDER) to outcome.uri
             }
-            Stabilizer.Outcome.NoPlan -> tr("This video can't be stabilized (selfie camera or no motion data)") to false
+            Stabilizer.Outcome.NoPlan -> tr("This video can't be stabilized (selfie camera or no motion data)") to null
         }
     }
 

@@ -431,7 +431,7 @@ class LiveRawVideoRecorder(
         rawQueue.clear()
 
         synchronized(muxerLock) {
-            maybeStartMuxerLocked(forceWithoutAudio = true)
+            if (framesWritten.get() > 0) maybeStartMuxerLocked(forceWithoutAudio = true)
             if (muxerStarted) {
                 runCatching { muxer?.stop() }.onFailure {
                     Log.w(TAG, "muxer.stop failed", it)

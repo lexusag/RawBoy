@@ -50,6 +50,18 @@ class RawVideoFrameRenderer(
     private val small = RenderTarget()
     private val halo = RenderTarget()
 
+    /** Cached identity LensTransform matching the uncropped rotated linear frame (fullW x fullH). */
+    private var cachedIdentityLens: app.rawboy.lens.LensTransform? = null
+
+    private fun identityLens(w: Int, h: Int): app.rawboy.lens.LensTransform {
+        val existing = cachedIdentityLens
+        if (existing != null && existing.outputWidth == w && existing.outputHeight == h) return existing
+        return app.rawboy.lens.LensTransform(
+            app.rawboy.lens.LensInfo.none(w, h),
+            app.rawboy.develop.DevelopParams(),
+        ).also { cachedIdentityLens = it }
+    }
+
     init {
         try {
             initEgl(surface)
@@ -203,8 +215,13 @@ class RawVideoFrameRenderer(
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, linear.texture)
 
-        val outW = params.lens.outputWidth
-        val outH = params.lens.outputHeight
+        val lens = if (params.lens.outputWidth == fullW && params.lens.outputHeight == fullH) {
+            params.lens
+        } else {
+            identityLens(fullW, fullH)
+        }
+        val outW = lens.outputWidth
+        val outH = lens.outputHeight
         val cx = cropX.coerceIn(0.05f, 1f)
         val cy = cropY.coerceIn(0.05f, 1f)
         val shownW = outW * cx
@@ -226,6 +243,7 @@ class RawVideoFrameRenderer(
             scaleY = shownH * cover / outputHeight,
             flipY = true,
             uvRect = uvRect,
+            lens = lens,
         )
         develop.bindLiveCopies(params, sw, sh, sw, sh)
         develop.setGrainFrame((frameIndex % GRAIN_FRAME_PERIOD).toFloat())

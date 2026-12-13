@@ -76,6 +76,7 @@ fun Viewfinder(
     pauseAnalysis: Boolean = false,
     holdQuality: Boolean = false,
     maxFps: Int = 0,
+    screenScaleCap: Float = 1f,
     onQualityChange: ((ViewfinderQuality.Level) -> Unit)? = null,
 ) {
     key(eglConfig) {
@@ -134,6 +135,9 @@ fun Viewfinder(
         }
         LaunchedEffect(maxFps) {
             renderer.maxScreenFps = maxFps
+        }
+        LaunchedEffect(screenScaleCap) {
+            renderer.screenScaleCap = screenScaleCap
         }
         LaunchedEffect(frame) {
             renderer.frame = frame

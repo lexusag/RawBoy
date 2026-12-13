@@ -410,6 +410,7 @@ internal class DevelopProgram(forExport: Boolean, fragment: String = Shaders.fra
         scaleY: Float,
         flipY: Boolean,
         uvRect: FloatArray = FULL_UV_RECT,
+        lens: app.rawboy.lens.LensTransform = p.lens,
     ) {
         GLES30.glUseProgram(id)
         GLES30.glUniform1i(uImage, 0)
@@ -478,7 +479,7 @@ internal class DevelopProgram(forExport: Boolean, fragment: String = Shaders.fra
         GLES30.glUniform2f(uOutOrigin, g.outputF[0], g.outputF[1])
         GLES30.glUniform2f(uOutSpan, g.outputF[2], g.outputF[3])
         GLES30.glUniform1f(uRenderScale, g.renderScale)
-        bindLens(p.lens)
+        bindLens(lens)
         bindLayers(p.layers, p.checkView)
         bindLeaks(p.leaks)
         bindFilmLeaks(p.filmLeaks)

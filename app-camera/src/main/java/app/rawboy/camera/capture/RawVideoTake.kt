@@ -80,6 +80,7 @@ class RawVideoTake private constructor(
         val quality: VideoQuality,
         val withAudio: Boolean,
         val horizonLock: Boolean,
+        val location: Pair<Double, Double>? = null,
     )
 
     companion object {
@@ -129,6 +130,7 @@ class RawVideoTake private constructor(
                 colour = if (r.flat) LiveRawVideoRecorder.ColourTag.LOG_UNTAGGED else LiveRawVideoRecorder.ColourTag.GRADED_BT709,
                 withAudio = r.withAudio,
                 realtimeTimestamps = realtime,
+                location = r.location,
                 threadPriority = Process.THREAD_PRIORITY_DISPLAY,
             )
             val recorder = LiveRawVideoRecorder(context, config)
