@@ -640,16 +640,21 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         return VideoCaptureEngines.choose(facts, failure, DebugProbe.videoDebug(app)?.engine)
     }
 
-    /**
-     * RAW video failed on the current lens (camera thread or the camera start): remembered for this build and lens,
-     * a recording in progress is stopped and kept, and video restarts through the ISP. Said once per lens.
-     */
-    private fun onRawVideoFailed(failure: RawVideoFailure) {
-        val inf = info ?: return
+    /** Records that RAW video failed on [inf] and notifies the user once per lens (no session restart). */
+    private fun recordRawVideoFallback(inf: CameraController.Info, failure: RawVideoFailure) {
         val key = rawLensKey(inf)
         rawFallbackStore.write(rawFallbackStore.read().with(videoBuildKey, key, failure))
         Log.w(TAG, "RawBoyVideo: RAW video on $key falls back to the ISP (${failure.label})")
         if (toldFallback.add(key)) _message.value = tr("Using standard video on this lens")
+    }
+
+    /**
+     * RAW video failed on the current lens (camera thread or recorder start): remembered for this build and lens,
+     * a recording in progress is stopped and kept, and video restarts through the ISP. Said once per lens.
+     */
+    private fun onRawVideoFailed(failure: RawVideoFailure) {
+        val inf = info ?: return
+        recordRawVideoFallback(inf, failure)
         if (rawTake != null) stopRecording(failure = tr("Recording stopped: %s", tr("RAW video failed on this lens")))
         if (_videoMode.value) syncVideoSession()
     }
@@ -952,7 +957,13 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         } else {
             controller.stillExposure(ev, frame) ?: return null
         }
-        val autoEv = live?.auto?.exposure ?: return null
+        val autoEv = if (_videoMode.value) {
+            val appliedBias = if (_exposureLocked.value) lockedVideoBiasEv
+            else controller.compensationEv() - flatVideoRaiseEv(current)
+            -appliedBias
+        } else {
+            live?.auto?.exposure ?: return null
+        }
         return ManualExposure.takeOver(shown, metered, autoEv, ev, isoR.lower..isoR.upper, expR)
     }
 
@@ -1501,7 +1512,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             }
             // Last, so a quick "can't be stabilized" can't be overwritten by the saved-video message above.
             if (uri != null && m != null) {
-                VideoStabilizer.enqueue(app, uri, r.name, m.file, platform.lenses.motionGain, keepOriginal()) { _message.value = it }
+                val keep = keepOriginal()
+                VideoStabilizer.enqueue(app, uri, r.name, m.file, platform.lenses.motionGain, keep) { text, savedUri ->
+                    onStabilizedDone(text, savedUri, originalUri = if (keep) null else uri)
+                }
             }
         }
     }
@@ -1544,6 +1558,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             _message.value = tr("Not enough storage space to record video")
             return
         }
+        val fix = if (s.geotag) location.current() else null
         val request = RawVideoTake.Request(
             info = inf,
             deviceDegrees = DebugProbe.videoDebug(app)?.turns?.let { it * 90 } ?: deviceDegrees,
@@ -1554,6 +1569,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             quality = s.videoQuality,
             withAudio = audioGranted,
             horizonLock = s.videoHorizonLock,
+            location = fix?.let { it.latitude to it.longitude },
         )
         stopRequested = false
         rawStarting = true
@@ -1664,7 +1680,24 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 else -> tr("Nothing was recorded")
             }
             if (uri != null && m != null) {
-                VideoStabilizer.enqueue(app, uri, take.name, m.file, platform.lenses.motionGain, keepOriginal()) { _message.value = it }
+                val keep = keepOriginal()
+                VideoStabilizer.enqueue(app, uri, take.name, m.file, platform.lenses.motionGain, keep) { text, savedUri ->
+                    onStabilizedDone(text, savedUri, originalUri = if (keep) null else uri)
+                }
+            }
+        }
+    }
+
+    /** Refreshes Gallery, shutter thumbnail, and lock-screen session URIs once [VideoStabilizer] finishes. */
+    private fun onStabilizedDone(text: String, savedUri: Uri?, originalUri: Uri?) {
+        viewModelScope.launch {
+            _message.value = text
+            if (savedUri != null) {
+                _sessionGalleryUris.update { set -> (if (originalUri != null) set - originalUri else set) + savedUri }
+                gallery.refresh(if (_sessionOnlyGallery.value) _sessionGalleryUris.value else null)
+                gallery.items.value.firstOrNull { it.primary.id == savedUri.toString() }?.let { item ->
+                    gallery.loadThumbnail(item, sizePx = 160)?.let { bmp -> _lastShot.value = LastShot(savedUri, bmp) }
+                }
             }
         }
     }
@@ -1673,8 +1706,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     fun stabilizeAgain(displayName: String, video: Uri, motion: java.io.File) {
         _message.value = tr("Stabilizing a copy…")
         // Asked for by hand: the video always stays.
-        VideoStabilizer.enqueue(app, video, displayName.substringBeforeLast('.'), motion, platform.lenses.motionGain, keepOriginal = true) {
-            _message.value = it
+        VideoStabilizer.enqueue(app, video, displayName.substringBeforeLast('.'), motion, platform.lenses.motionGain, keepOriginal = true) { text, savedUri ->
+            onStabilizedDone(text, savedUri, originalUri = null)
         }
     }
 
@@ -2268,13 +2301,38 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 syncRawRing()
                 syncSnapFocus()
                 applyStabilization()
-                var spec = sessionSpecOf(inf)
+                suspend fun startWithRawFallback(
+                    target: CameraController.Info,
+                    knownPhysical: Boolean?,
+                ): Pair<SessionSpec, Boolean> {
+                    val s = sessionSpecOf(target)
+                    return try {
+                        val phys = controller.start(
+                            s.stream, st,
+                            knownPhysicalFromLogical = knownPhysical,
+                            uhd = s.uhd, video = s.video, hlg10 = s.hlg10, rawVideo = s.raw,
+                        )
+                        s to phys
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        if (!s.raw) throw e
+                        Log.w(TAG, "${target.label}: RAW video session failed, ISP video instead", e)
+                        recordRawVideoFallback(target, RawVideoFailure.SESSION_FAILED)
+                        val ispSpec = sessionSpecOf(target)
+                        val phys = controller.start(
+                            ispSpec.stream, st,
+                            knownPhysicalFromLogical = knownPhysical,
+                            uhd = ispSpec.uhd, video = ispSpec.video, hlg10 = ispSpec.hlg10, rawVideo = false,
+                        )
+                        ispSpec to phys
+                    }
+                }
+                var spec: SessionSpec
                 val physicalFromLogical = try {
-                    controller.start(
-                        spec.stream, st,
-                        knownPhysicalFromLogical = usedFastCache?.physicalFromLogical,
-                        uhd = spec.uhd, video = spec.video, hlg10 = spec.hlg10, rawVideo = spec.raw,
-                    )
+                    val (startedSpec, phys) = startWithRawFallback(inf, usedFastCache?.physicalFromLogical)
+                    spec = startedSpec
+                    phys
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -2289,8 +2347,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     publishLensCapabilities(discovered)
                     controller.setCaptureDepth(depthStream(_settings.value))
                     controller.setVideoFps(activeVideoFps())
-                    spec = sessionSpecOf(discovered)
-                    controller.start(spec.stream, st, uhd = spec.uhd, video = spec.video, hlg10 = spec.hlg10, rawVideo = spec.raw)
+                    val (startedSpec, phys) = startWithRawFallback(discovered, null)
+                    spec = startedSpec
+                    phys
                 }
                 if (inf.physicalId != null) {
                     FastLensCache.updatePhysicalStream(app, inf, maxRes, physicalFromLogical, nonRaw)
@@ -3080,14 +3139,19 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val inVideo = _videoMode.value
         val based = if (inVideo) {
             val tier = if (f.hlg10) VideoTier.HLG10 else VideoTier.SDR
-            val appliedBias = if (_exposureLocked.value) lockedVideoBiasEv
+            val manual = if (controller.rawVideoSession) activeManual() else null
+            val appliedBias = if (manual != null) 0f
+            else if (_exposureLocked.value) lockedVideoBiasEv
             else controller.compensationEv() - flatVideoRaiseEv(s)
-            VideoDevelopPolicy.baseParams(
+            val baseVideo = VideoDevelopPolicy.baseParams(
                 tier = tier,
                 asShot = l.defaults,
                 isFilmLook = s.look.film != null,
                 appliedHardwareBiasEv = appliedBias,
             )
+            // Manual ISO/shutter in RAW video: hold the takeover develop EV so brightness doesn't jump when AE_MODE_OFF
+            // drops postRawBoost back to 1.0x or clamps ISO/shutter; EV slider is inactive while manual is on.
+            if (manual != null) baseVideo.copy(exposure = manual.developEv) else baseVideo
         } else l.auto
         // White balance held by hand or locked: the develop's white, in place of the as-shot one (frames and shot alike).
         val white = _manualWhite.value

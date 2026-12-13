@@ -590,6 +590,8 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
 
     /** The last streamed frame's levels and shading map, which the next raw image is decoded with. Camera thread. */
     private var streamLevels: StreamLevels? = null
+    /** Recent stream levels keyed by `CaptureResult.SENSOR_TIMESTAMP` for per-frame RAW video pairing; camera thread. */
+    private val streamLevelsByTs = LinkedHashMap<Long, StreamLevels>(24)
 
     private class StreamLevels(
         val black: FloatArray,
@@ -920,17 +922,7 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
         rawVideo: Boolean = false,
     ): Boolean {
         val wantRaw = rawVideo && (video || uhd) && info.raw && !info.hiRes
-        if (!wantRaw) return startSession(info, surfaceTexture, knownPhysicalFromLogical, uhd, video, hlg10, rawVideo = false)
-        return try {
-            startSession(info, surfaceTexture, knownPhysicalFromLogical, uhd, video, hlg10, rawVideo = true)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            // Never leave video mode without a camera: the ISP's video session instead, and the owner is told.
-            Log.w(TAG, "${info.label}: RAW video session failed, ISP video instead", e)
-            onRawVideoFallback?.invoke(RawVideoFailure.SESSION_FAILED)
-            startSession(info, surfaceTexture, knownPhysicalFromLogical, uhd, video, hlg10, rawVideo = false)
-        }
+        return startSession(info, surfaceTexture, knownPhysicalFromLogical, uhd, video, hlg10, rawVideo = wantRaw)
     }
 
     private suspend fun startSession(
@@ -955,7 +947,10 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
         rawVideoWithPreview = rawVideoSession && platform.preview.rawVideoStream == RawVideoStream.WITH_PREVIEW
         rawVideoNeutral = NeutralWatch()
         rawVideoFailed = false
-        handler.post { compensationTracker.reset() }
+        handler.post {
+            compensationTracker.reset()
+            streamLevelsByTs.clear()
+        }
         // RAW video: the ISP preview stream only feeds 3A (where it is attached at all), so it is kept small.
         val previewSize = if (rawVideoSession) rawVideoPreviewSize(info) else info.previewSize
         surfaceTexture.setDefaultBufferSize(previewSize.width, previewSize.height)
@@ -1589,7 +1584,14 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
             "lock ${r.get(CaptureResult.CONTROL_AE_LOCK)} comp ${r.get(CaptureResult.CONTROL_AE_EXPOSURE_COMPENSATION)} " +
             "fps ${r.get(CaptureResult.CONTROL_AE_TARGET_FPS_RANGE)} regions ${r.get(CaptureResult.CONTROL_AE_REGIONS)?.joinToString()} " +
             "frame ${(r.get(CaptureResult.SENSOR_FRAME_DURATION) ?: 0L) / 1000} µs, scene ${r.get(CaptureResult.CONTROL_SCENE_MODE)}"
-        streamLevels = StreamLevels(black, white, neutral, kept, map?.columnCount ?: 0, map?.rowCount ?: 0, boost)
+        val levels = StreamLevels(black, white, neutral, kept, map?.columnCount ?: 0, map?.rowCount ?: 0, boost)
+        streamLevels = levels
+        r.get(CaptureResult.SENSOR_TIMESTAMP)?.let { ts ->
+            streamLevelsByTs[ts] = levels
+            while (streamLevelsByTs.size > 24) {
+                streamLevelsByTs.remove(streamLevelsByTs.keys.first())
+            }
+        }
     }
 
     /** Hands a raw image that isn't a stream frame to the burst or the still waiting for one; camera thread. */
@@ -1651,12 +1653,13 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
 
     /**
      * Copies one RAW video frame to the viewfinder ([rawFrames], newest only) and the recorder ([rawVideoRecorder],
-     * its own queue), with the levels of the latest result; camera thread. The image is closed right after.
+     * its own queue), paired with its timestamp's levels (falling back to the latest result); camera thread. The image
+     * is closed right after.
      */
     private fun offerRawVideoFrame(inf: Info, img: Image) {
         if (img.format != ImageFormat.RAW_SENSOR) return
         rawVideoFrameCount++
-        val levels = streamLevels
+        val levels = streamLevelsByTs[img.timestamp] ?: streamLevels
         val cfa = inf.characteristics.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT)
         val color = inf.cameraToSrgb
         if (rawVideoFrameCount == 1L || rawVideoFrameCount % 150 == 0L) {

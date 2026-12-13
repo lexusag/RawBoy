@@ -595,8 +595,9 @@ fun CameraScreen(
                         pauseAnalysis = recordingMs != null,
                         holdQuality = (pending > 0 && !heat.pauseDevelop) || recordingMs != null,
                         // A hot phone (ThermalPolicy): a 24 fps screen; a recording draws every frame anyway, but a RAW
-                        // take's screen steps back (never under 12 fps) when the recorder needs the GPU.
+                        // take's screen steps back (low res, never under 12 fps) when the recorder needs the GPU.
                         maxFps = if (recordingScreenFps > 0) recordingScreenFps else if (heat.previewFps24) 24 else 0,
+                        screenScaleCap = if (recordingScreenFps > 0) 0.5f else 1f,
                     )
                     // Shade what a 16:9 clip will crop off only when the camera streams 4:3 without motion data.
                     if (videoMode && !video16x9Stream && !shown.videoMotionData) VideoFrameMask(if (turns % 2 == 1) 16f / 9f else 9f / 16f)
@@ -4193,6 +4194,7 @@ private fun LiveViewfinder(
     pauseAnalysis: Boolean,
     holdQuality: Boolean,
     maxFps: Int,
+    screenScaleCap: Float = 1f,
 ) {
     val frame by vm.frame.collectAsStateWithLifecycle()
     val params by vm.shaderParams.collectAsStateWithLifecycle()
@@ -4216,6 +4218,7 @@ private fun LiveViewfinder(
         pauseAnalysis = pauseAnalysis,
         holdQuality = holdQuality,
         maxFps = maxFps,
+        screenScaleCap = screenScaleCap,
         onQualityChange = vm::onViewfinderQuality,
     )
 }
