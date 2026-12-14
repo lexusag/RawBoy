@@ -175,7 +175,8 @@ data class LiveLensProbeResult(
     val fractionalBlackMaxDiff: Float = 0f,
     val rollingShutterSkewNs: Long? = null,
     val postRawBoostSample: Int? = null,
-    /** Classified boost behaviour under +1 EV nudge: BOOST_STAYS_DIGITAL, AE_GAIN_IN_RAW, FIXED_100, or UNKNOWN. */
+    /** Classified boost behaviour under +1 EV nudge: BOOST_STAYS_DIGITAL, AE_GAIN_IN_RAW,
+     *  MIXED_RAW_AND_BOOST, NO_BOOST_IN_THIS_LIGHT (bright scene: inconclusive), FIXED_100, or UNKNOWN. */
     val evBoostBehavior: String = "UNKNOWN",
     val oisSamplesObserved: Boolean = false,
     val oisSampleCount: Int = 0,
@@ -429,7 +430,10 @@ object OnboardingReport {
     ): String {
         if (baseExpIso <= 0.0 || plusEvExpIso <= 0.0) return "UNKNOWN"
         if (baseBoost <= 100 && plusEvBoost <= 100) {
-            return if (plusEvExpIso / baseExpIso >= 1.25) "AE_GAIN_IN_RAW" else "FIXED_100"
+            // No boost at either step: the scene was bright enough for AE to add the stop as shutter and ISO, which every
+            // phone does. The Pixel 9 Pro (BOOST_STAYS_DIGITAL) read as AE_GAIN_IN_RAW here in daylight: this tells
+            // nothing about where its boost goes. Run the probe in dim light (boost over 100) to classify.
+            return if (plusEvExpIso / baseExpIso >= 1.25) "NO_BOOST_IN_THIS_LIGHT" else "FIXED_100"
         }
         val boostRatio = plusEvBoost.toDouble() / max(1, baseBoost).toDouble()
         val rawRatio = plusEvExpIso / baseExpIso
