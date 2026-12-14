@@ -12,7 +12,7 @@
   `LiveNoiseGate` takes the median over 1 s, switches on at 40 (about ISO 800 at 0 EV, from the Pixel 9 Pro DNGs' noise profiles: ISO 22 reads 9, ISO 483 reads 32, ISO 1410 reads 54) and off under 28, and ramps 15 per second
   (`settle()` jumps to the target when a take starts). `CameraViewModel.videoNoise` runs it in video mode and logs
   `RawBoyNoise` once a second. `LiveNoise.PROFILE_TO_CHROMA` (1) is a first guess.
-- **Levels:** `CameraSettings.videoDenoise` (`VideoDenoise`, Settings › *Denoise at high ISO*): Off; Light (on at 40,
+- **Levels:** `CameraSettings.videoDenoise` (`VideoDenoiseLevel`, Settings › *Denoise at high ISO*): Off; Light (on at 40,
   strength × 1, footprint 8 px); Optimal, default (32, × 2, 12 px); High (24, × 3, 16 px); off at 70% of on.
   `ShaderParams.liveChroma` goes up to 3 and `liveChromaFootprint` carries the footprint.
 - **Phone check (Light, 2026-12-14, Pixel 9 Pro W, indoors):** graded RAW video's exposure lift (+1.3 to +1.55 EV)

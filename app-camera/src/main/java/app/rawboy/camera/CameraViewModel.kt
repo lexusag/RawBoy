@@ -3252,24 +3252,24 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
      * what noise: [CameraSettings.videoDenoise]. Guarded by [noiseLock].
      */
     private val noiseLock = Any()
-    private var noiseLevel = VideoDenoise.OPTIMAL
+    private var noiseLevel = VideoDenoiseLevel.OPTIMAL
     private var noiseGate = gateFor(noiseLevel)
     private var noiseLogAt = 0L
 
-    private fun gateFor(level: VideoDenoise) = LiveNoiseGate(onAt = level.onAt, offAt = level.onAt * 0.7f)
+    private fun gateFor(level: VideoDenoiseLevel) = LiveNoiseGate(onAt = level.onAt, offAt = level.onAt * 0.7f)
 
     /**
      * Updates [noiseGate] from the newest frame at [level]; the live colour denoise (0..[ShaderParams.LIVE_CHROMA_MAX])
      * for graded RAW video, else 0.
      */
-    private fun videoNoise(exposureEv: Float, flat: Boolean, level: VideoDenoise): Float = synchronized(noiseLock) {
+    private fun videoNoise(exposureEv: Float, flat: Boolean, level: VideoDenoiseLevel): Float = synchronized(noiseLock) {
         if (level != noiseLevel) {
             noiseLevel = level
             noiseGate = gateFor(level)
             controller.setIspNoiseReductionHq(false)
         }
         val st = controller.frames.value
-        if (!_videoMode.value || st == null || level == VideoDenoise.OFF) {
+        if (!_videoMode.value || st == null || level == VideoDenoiseLevel.OFF) {
             if (noiseGate.active || noiseGate.strength > 0f) {
                 noiseGate.reset()
                 controller.setIspNoiseReductionHq(false)
@@ -3609,7 +3609,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     fun setBurstHighlightBracket(on: Boolean) = change { it.copy(burstHighlightBracket = on) }
     fun setBinnedHighIso4k(on: Boolean) = change { it.copy(binnedHighIso4k = on) }
 
-    fun setVideoDenoise(level: VideoDenoise) = change { it.copy(videoDenoise = level) }
+    fun setVideoDenoise(level: VideoDenoiseLevel) = change { it.copy(videoDenoise = level) }
 
     /** Settings offers *Video from RAW* under Experimental: the phone's profile doesn't allow it by itself. */
     val rawVideoUntestedOffered: Boolean get() = !platform.preview.rawVideo

@@ -234,8 +234,8 @@ data class CameraSettings(
      * (`LiveRawVideoRecorder.Config.binnedDemosaic`, docs/high-iso-denoise.md).
      */
     val binnedHighIso4k: Boolean = false,
-    /** How hard video denoises at high ISO ([VideoDenoise]; docs/high-iso-denoise.md). */
-    val videoDenoise: VideoDenoise = VideoDenoise.OPTIMAL,
+    /** How hard video denoises at high ISO ([VideoDenoiseLevel]; docs/high-iso-denoise.md). */
+    val videoDenoise: VideoDenoiseLevel = VideoDenoiseLevel.OPTIMAL,
     /**
      * With [VideoStabilizationMode.ENHANCED]: level the horizon (roll) using the accelerometer gravity vector during
      * post-recording stabilization.
@@ -683,7 +683,7 @@ object CameraSettingsStore {
             zslBurst = p.getBoolean("zslBurst", d.zslBurst),
             burstHighlightBracket = p.getBoolean("burstHighlightBracket", d.burstHighlightBracket),
             binnedHighIso4k = p.getBoolean("binnedHighIso4k", d.binnedHighIso4k),
-            videoDenoise = runCatching { VideoDenoise.valueOf(p.getString("videoDenoise", null)!!) }.getOrDefault(d.videoDenoise),
+            videoDenoise = runCatching { VideoDenoiseLevel.valueOf(p.getString("videoDenoise", null)!!) }.getOrDefault(d.videoDenoise),
             videoHorizonLock = p.getBoolean("videoHorizonLock", d.videoHorizonLock),
             saveDepth = p.getBoolean("saveDepth", d.saveDepth),
             depthPortrait = p.getBoolean("depthPortrait", d.depthPortrait),
@@ -1014,7 +1014,7 @@ enum class VideoStabilizationMode(val label: String) {
  * for, reading the image's mip level [footprint] full-resolution pixels across. [LIGHT] is what was first tried on the
  * Pixel 9 Pro (colour noise ~7-14% lower on a wall at ISO ~500).
  */
-enum class VideoDenoise(val label: String, val onAt: Float, val strength: Float, val footprint: Float) {
+enum class VideoDenoiseLevel(val label: String, val onAt: Float, val strength: Float, val footprint: Float) {
     OFF("No denoise", Float.POSITIVE_INFINITY, 0f, 8f),
     LIGHT("Light", 40f, 1f, 8f),
     OPTIMAL("Optimal", 32f, 2f, 12f),

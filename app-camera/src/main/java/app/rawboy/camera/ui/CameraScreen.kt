@@ -206,7 +206,7 @@ import app.rawboy.camera.depth.DepthCalibrationActivity
 import app.rawboy.camera.VideoFps
 import app.rawboy.camera.VideoQuality
 import app.rawboy.camera.VideoStabilizationMode
-import app.rawboy.camera.VideoDenoise
+import app.rawboy.camera.VideoDenoiseLevel
 import app.rawboy.camera.StabilizedFiles
 import app.rawboy.stab.StabCrop
 import app.rawboy.camera.CameraSettings
@@ -2652,9 +2652,9 @@ private fun SettingsContent(settings: CameraSettings, vm: CameraViewModel, recor
             SettingChoice(
                 title = "Denoise at high ISO",
                 subtitle = "Only when the picture is noisy: the camera's own denoise, colour noise only from RAW",
-                options = VideoDenoise.entries,
+                options = VideoDenoiseLevel.entries,
                 selected = settings.videoDenoise,
-                label = { if (it == VideoDenoise.OFF) "Off" else it.label },
+                label = { if (it == VideoDenoiseLevel.OFF) "Off" else it.label },
                 onSelect = vm::setVideoDenoise,
                 enabled = !recording,
             )
