@@ -5,6 +5,7 @@ import { anySide, cropAspectRatio, cropFromView, cropOf, cropToView, cropWithin,
 import { PHOTO_ACCEPT, canPickOutputFolder, intoSubfolder, localFolder, pickFiles, pickOutputFolder, type OutputFolder } from '../common/files';
 import { isTabShown } from '../common/tabs';
 import { Preview, PreviewLabel, zoomLabel } from '../common/Preview';
+import { SplitCompare, clampSplit } from '../common/SplitCompare';
 import { AutoWbOverlay } from './AutoWbOverlay';
 import { ControlsPanel, GeometryPanel } from './Controls';
 import { CropOverlay } from './CropOverlay';
@@ -81,6 +82,10 @@ export function ProApp({ store, backToAuto, onSendToAuto }: { store: ProStore; b
   const [compareLatched, setCompareLatched] = useState(false);
   const showOriginal = comparing || compareLatched;
   useEffect(() => setCompareLatched(false), [state.fileName]);
+  // Split compare: the as-shot render left of a draggable divider (Y or the Split button). The divider keeps its place
+  // from photo to photo while editing.
+  const [splitOn, setSplitOn] = useState(false);
+  const [splitAt, setSplitAt] = useState(0.5);
   useEffect(() => {
     const down = (e: KeyboardEvent) => {
       if (shortcutKey(e) !== '\\' || e.metaKey || e.ctrlKey || e.altKey || e.repeat) return;
@@ -89,6 +94,18 @@ export function ProApp({ store, backToAuto, onSendToAuto }: { store: ProStore; b
       if (!isTabShown('pro')) return;
       e.preventDefault();
       setCompareLatched((v) => !v);
+    };
+    window.addEventListener('keydown', down);
+    return () => window.removeEventListener('keydown', down);
+  }, []);
+  useEffect(() => {
+    const down = (e: KeyboardEvent) => {
+      if (shortcutKey(e) !== 'y' || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || e.repeat) return;
+      const t = e.target;
+      if (t instanceof HTMLTextAreaElement || (t instanceof HTMLInputElement && t.type !== 'range' && t.type !== 'checkbox')) return;
+      if (!isTabShown('pro')) return;
+      e.preventDefault();
+      setSplitOn((v) => !v);
     };
     window.addEventListener('keydown', down);
     return () => window.removeEventListener('keydown', down);
@@ -277,21 +294,24 @@ export function ProApp({ store, backToAuto, onSendToAuto }: { store: ProStore; b
   const skinMask = session.skin.kind === 'ready' ? session.skin.mask : null;
 
   // Compare keeps the current rotation, flips and crop so the frame doesn't jump; the crop tool shows the whole frame.
-  const edited = showOriginal
-    ? withCrop(
-        {
-          ...state.defaults,
-          rotation: state.params.rotation,
-          flipHorizontal: state.params.flipHorizontal,
-          flipVertical: state.params.flipVertical,
-          straighten: state.params.straighten,
-          perspectiveVertical: state.params.perspectiveVertical,
-          perspectiveHorizontal: state.params.perspectiveHorizontal,
-          scale: state.params.scale,
-        },
-        cropOf(state.params),
-      )
-    : state.params;
+  const originalParams = useMemo(
+    () => withCrop(
+      {
+        ...state.defaults,
+        rotation: state.params.rotation,
+        flipHorizontal: state.params.flipHorizontal,
+        flipVertical: state.params.flipVertical,
+        straighten: state.params.straighten,
+        perspectiveVertical: state.params.perspectiveVertical,
+        perspectiveHorizontal: state.params.perspectiveHorizontal,
+        scale: state.params.scale,
+      },
+      cropOf(state.params),
+    ),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [state.defaults, state.params.rotation, state.params.flipHorizontal, state.params.flipVertical, state.params.straighten, state.params.perspectiveVertical, state.params.perspectiveHorizontal, state.params.scale, JSON.stringify(cropOf(state.params))],
+  );
+  const edited = showOriginal ? originalParams : state.params;
   const sidesNow = unionSides(cropSides, sidesOf(cropOf(state.params)));
   const extendOn = anySide(sidesNow);
   const toolView = extendedView(sidesNow);
@@ -317,6 +337,15 @@ export function ProApp({ store, backToAuto, onSendToAuto }: { store: ProStore; b
     () => (session.preview ? store.session.shaderParams(shown, state.defaults, session.lutData, maskView, session.filmData, session.retouchMap, checkView) : null),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [shown, state.defaults, session.lutData, session.filmData, session.lensInfo, session.base, session.bloomSources, session.bokehSource, session.flareSource, session.depthMap, skinMask, session.retouchMap, session.preview, maskView, checkView],
+  );
+  const splitShown = splitOn && !showOriginal && !geometryMode && !masksMode && !leaksMode && !fxMode && !healMode && !censorMode
+    && !looksArmed && !session.zoomCenter && !!session.preview;
+  const splitParams = useMemo(
+    () => (splitShown && session.preview
+      ? store.session.shaderParams(originalParams, state.defaults, session.lutData, null, session.filmData, null, 0)
+      : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [splitShown, originalParams, state.defaults, session.lutData, session.filmData, session.lensInfo, session.base, session.bloomSources, session.bokehSource, session.flareSource, session.depthMap, skinMask, session.preview],
   );
 
   // Histogram of the edited photo (not the crop tool's whole frame, no mask overlay), from the 512 px base copy,
@@ -1069,6 +1098,28 @@ export function ProApp({ store, backToAuto, onSendToAuto }: { store: ProStore; b
             </PreviewLabel>
           )}
           {showOriginal && session.preview && <PreviewLabel>Original</PreviewLabel>}
+          {splitShown && (session.unhealedPreview ?? session.preview) && (
+            <SplitCompare
+              image={(session.unhealedPreview ?? session.preview)!}
+              params={splitParams}
+              frame={FRAME_WIDTH}
+              frameGrey={FrameColors[state.frameColor].level}
+              fraction={splitAt}
+              onFraction={(f) => setSplitAt(clampSplit(f))}
+            />
+          )}
+          {session.preview && !state.loading && (
+            <button
+              type="button"
+              className={`compare-toggle split-toggle${splitOn ? ' active' : ''}`}
+              title="Before/after slider: drag the divider (Y)"
+              aria-pressed={splitOn}
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={() => setSplitOn(!splitOn)}
+            >
+              Split
+            </button>
+          )}
           {session.preview && !state.loading && (
             <button
               type="button"

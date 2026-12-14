@@ -731,6 +731,10 @@ main {
   border-color: transparent;
 }
 
+.compare-toggle.split-toggle {
+  right: 84px;
+}
+
 .compare-toggle.active {
   color: var(--accent);
   border-color: var(--accent);
@@ -3209,4 +3213,80 @@ line.curve-grid,
 
 .long-side-custom small.error {
   color: var(--accent);
+}
+
+/* Pro's before/after slider: a second canvas (the as-shot render) clipped at the divider, over the live preview. */
+.split-compare {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 3;
+}
+
+.split-compare canvas {
+  pointer-events: none;
+}
+
+.split-label {
+  position: absolute;
+  top: 12px;
+  background: rgba(0, 0, 0, 0.6);
+  padding: 4px 8px;
+  border-radius: 4px;
+  font-size: 12px;
+  pointer-events: none;
+}
+
+.split-label-left {
+  left: 12px;
+}
+
+.split-label-right {
+  right: 12px;
+  top: 44px;
+}
+
+/* A 28 px grab zone round a 1 px line, full height; the knob sits in the middle. */
+.split-handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 28px;
+  margin-left: -14px;
+  pointer-events: auto;
+  cursor: ew-resize;
+  touch-action: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.split-handle::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 13px;
+  width: 1px;
+  background: rgba(255, 255, 255, 0.9);
+  box-shadow: 0 0 2px rgba(0, 0, 0, 0.6);
+}
+
+.split-knob {
+  position: relative;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: var(--accent);
+  color: #000;
+  font-size: 13px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 0 3px rgba(0, 0, 0, 0.5);
+}
+
+.split-handle:focus-visible .split-knob {
+  outline: 2px solid #fff;
 }
