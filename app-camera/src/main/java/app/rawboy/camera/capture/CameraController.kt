@@ -55,6 +55,7 @@ import app.rawboy.raw.BurstNative
 import app.rawboy.raw.LongExposureNative
 import app.rawboy.rawvideo.LiveRawVideoRecorder
 import app.rawboy.rawvideo.RawVideoFormat
+import app.rawboy.rawvideo.TorchRules
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -1343,6 +1344,34 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
             if (stabilizeVideo == mode) return@post
             stabilizeVideo = mode
             runCatching { repeatPreview() }
+        }
+    }
+
+    /**
+     * Video mode's torch ([setVideoTorch]): the flash LED held on (`FLASH_MODE_TORCH`) in every request of a video
+     * session, ISP and RAW alike; never in photo mode, where the flash belongs to [FlashMode].
+     */
+    @Volatile
+    private var videoTorch = false
+
+    /** Whether [inf]'s camera has a torch (the logical camera's flash unit when a physical lens is streamed). */
+    fun hasTorch(inf: Info): Boolean = TorchRules.hasTorch(
+        runCatching { manager.getCameraCharacteristics(inf.openId).get(CameraCharacteristics.FLASH_INFO_AVAILABLE) }.getOrNull(),
+        inf.characteristics.get(CameraCharacteristics.FLASH_INFO_AVAILABLE),
+    )
+
+    /**
+     * Turns the video torch on or off. Only the repeating request changes (no new session), so it works mid-recording;
+     * AE (or the ISO/shutter set by hand) sees the lit scene from the next frames on.
+     */
+    fun setVideoTorch(on: Boolean) {
+        handler.post {
+            if (videoTorch == on) return@post
+            videoTorch = on
+            if (videoSession) {
+                Log.d(TAG, "video torch ${if (on) "on" else "off"}")
+                runCatching { repeatPreview() }
+            }
         }
     }
 
@@ -3783,7 +3812,16 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
         }
         set(CaptureRequest.CONTROL_AE_MODE, aeMode)
         set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, compensationSteps(inf))
-        set(CaptureRequest.FLASH_MODE, flashMode)
+        // The video torch works with AE on and off (manual ISO/shutter); photo flash sequences own the flash otherwise.
+        // Checked per camera: a switch to the selfie camera reaches here before the view model hears it has no torch.
+        set(
+            CaptureRequest.FLASH_MODE,
+            if (videoSession && videoTorch && aeMode == CameraMetadata.CONTROL_AE_MODE_ON && hasTorch(inf)) {
+                CameraMetadata.FLASH_MODE_TORCH
+            } else {
+                flashMode
+            },
+        )
         set(CaptureRequest.CONTROL_AWB_MODE, CameraMetadata.CONTROL_AWB_MODE_AUTO)
         // Photo mode always keeps video stabilization OFF so viewfinder framing matches the uncropped RAW.
         // In video mode, STANDARD enables hardware PREVIEW_STABILIZATION (API 33+, synchronized EIS + OIS) except when

@@ -310,6 +310,18 @@ object VideoIcons {
             .build()
     }
 
+    /** Material "flashlight_on" (Apache 2.0). */
+    val Torch: ImageVector by lazy {
+        ImageVector.Builder("Torch", 24.dp, 24.dp, 24f, 24f)
+            .addPath(
+                pathData = addPathNodes(
+                    "M6,2h12v3H6V2zM6,7v1l2,3v11h8V11l2-3V7H6zM12,15.5c-0.83,0-1.5-0.67-1.5-1.5s0.67-1.5,1.5-1.5s1.5,0.67,1.5,1.5S12.83,15.5,12,15.5z",
+                ),
+                fill = SolidColor(Color.Black),
+            )
+            .build()
+    }
+
     val GridOn: ImageVector by lazy {
         ImageVector.Builder("GridOn", 24.dp, 24.dp, 24f, 24f)
             .addPath(

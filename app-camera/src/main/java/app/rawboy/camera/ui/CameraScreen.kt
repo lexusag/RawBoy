@@ -274,6 +274,8 @@ fun CameraScreen(
     val lowLight by vm.lowLight.collectAsStateWithLifecycle()
     val qrCode by vm.qrCode.collectAsStateWithLifecycle()
     val videoMode by vm.videoMode.collectAsStateWithLifecycle()
+    val torchAvailable by vm.torchAvailable.collectAsStateWithLifecycle()
+    val videoTorch by vm.videoTorch.collectAsStateWithLifecycle()
     val recordingMs by vm.recordingMs.collectAsStateWithLifecycle()
     val videoSaving by vm.videoSaving.collectAsStateWithLifecycle()
     val videoSink by vm.videoSink.collectAsStateWithLifecycle()
@@ -420,6 +422,8 @@ fun CameraScreen(
                     RawButton(settings.keepDng) { vm.setKeepDng(!settings.keepDng) }
                     FrameButton(settings.photoFrame) { vm.togglePhotoFrame() }
                     if (flashAvailable) FlashButton(settings.flash, screenFlashCamera, vm::cycleFlash)
+                } else if (torchAvailable) {
+                    TorchButton(videoTorch, vm::toggleVideoTorch)
                 }
             } else if (!videoMode) {
                 RawButton(settings.keepDng) { vm.setKeepDng(!settings.keepDng) }
@@ -430,6 +434,9 @@ fun CameraScreen(
                     BurstButton(settings.burstMode, lowLight, hiRes, flashAvailable && settings.flash != FlashMode.OFF) { vm.setBurstMode(settings.burstMode.next()) }
                 }
                 if (flashAvailable) FlashButton(settings.flash, screenFlashCamera, vm::cycleFlash)
+            } else if (torchAvailable) {
+                // Video: the flash LED held on while filming (also mid-recording); off again on leaving video mode.
+                TorchButton(videoTorch, vm::toggleVideoTorch)
             }
             if (!easy && !street) CameraHelpButton(onOpenChange = { showHelp = it })
             IconButton(onClick = { showSettings = true }) {
@@ -3718,9 +3725,37 @@ private fun FlashButton(mode: FlashMode, screen: Boolean, onClick: () -> Unit) {
     }
 }
 
+/** Video mode's torch: the flash LED held on while filming (the torch lit and amber when on). */
+@Composable
+private fun TorchButton(on: Boolean, onClick: () -> Unit) {
+    IconButton(onClick = onClick) {
+        Icon(
+            if (on) TorchOnIcon else TorchOffIcon,
+            contentDescription = if (on) tr("Torch on") else tr("Torch off"),
+            tint = if (on) MaterialTheme.colorScheme.primary else LocalContentColor.current,
+        )
+    }
+}
+
 private fun icon(name: String, path: String) = ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f)
     .addPath(pathData = addPathNodes(path), fill = SolidColor(Color.Black))
     .build()
+
+/** Material "flashlight_on" icon (Apache 2.0): the torch, lit. */
+private val TorchOnIcon: ImageVector by lazy {
+    icon(
+        "TorchOn",
+        "M6,2h12v3H6V2zM6,7v1l2,3v11h8V11l2-3V7H6zM12,15.5c-0.83,0-1.5-0.67-1.5-1.5s0.67-1.5,1.5-1.5s1.5,0.67,1.5,1.5S12.83,15.5,12,15.5z",
+    )
+}
+
+/** Material "flashlight_off" icon (Apache 2.0): the torch, struck through. */
+private val TorchOffIcon: ImageVector by lazy {
+    icon(
+        "TorchOff",
+        "M18,5V2H6v1.17L7.83,5H18zM8,8.83V22h8v-5.17l3.78,3.78l1.41-1.41L4.22,2.39L2.81,3.81L8,8.83zM16,11l2-3V7H9.83L16,13.17V11z",
+    )
+}
 
 /** Material "theaters" icon (Apache 2.0): a film strip, the Film toggle (iOS: SF Symbol "film"). */
 private val FilmIcon: ImageVector by lazy {

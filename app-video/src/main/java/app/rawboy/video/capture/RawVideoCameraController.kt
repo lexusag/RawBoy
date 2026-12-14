@@ -33,6 +33,7 @@ import app.rawboy.color.Mat3
 import app.rawboy.gl.RawPreviewFrames
 import app.rawboy.gl.ViewfinderRenderer
 import app.rawboy.lens.LensChoice
+import app.rawboy.rawvideo.TorchRules
 import app.rawboy.video.raw.RawVideoNative
 import app.rawboy.video.raw.RbrawFormat
 import app.rawboy.video.raw.RbrawHeader
@@ -387,6 +388,23 @@ class RawVideoCameraController(
             }
             if (started) applyRepeatingRequest()
         }
+    }
+
+    /** The torch (flash LED held on, `FLASH_MODE_TORCH`) in every frame's request; works in auto and manual exposure. */
+    @Volatile
+    var torchOn: Boolean = false
+        private set
+
+    /** Whether [lens] has a torch: the opened (logical) camera's flash unit ([TorchRules.hasTorch]). */
+    fun hasTorch(lens: RawLens): Boolean = TorchRules.hasTorch(
+        runCatching { manager.getCameraCharacteristics(lens.cameraId).get(CameraCharacteristics.FLASH_INFO_AVAILABLE) }.getOrNull(),
+        lens.characteristics.get(CameraCharacteristics.FLASH_INFO_AVAILABLE),
+    )
+
+    /** Turns the torch on or off; only the repeating request changes, so it works mid-take. */
+    fun setTorch(on: Boolean) {
+        torchOn = on
+        handler.post { if (started) applyRepeatingRequest() }
     }
 
     fun updateExposure(control: ExposureControl) {
@@ -889,6 +907,12 @@ class RawVideoCameraController(
                 builder.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, steps)
             }
         }
+        // The torch: FLASH_MODE works with AE ON and OFF alike (never ON_AUTO_FLASH here). A lock taken before the
+        // torch came on keeps its exposure and white balance: the light then shows as it is.
+        builder.set(
+            CaptureRequest.FLASH_MODE,
+            if (torchOn && hasTorch(lens)) CameraMetadata.FLASH_MODE_TORCH else CameraMetadata.FLASH_MODE_OFF,
+        )
         // The lock holds white balance too, in manual exposure as well: every frame's as-shot neutral is what the
         // develop balances with, so a drifting AWB would shift the colour mid-take.
         builder.set(CaptureRequest.CONTROL_AWB_LOCK, ctrl.aeLocked)
