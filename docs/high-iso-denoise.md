@@ -16,15 +16,18 @@
   strength × 1, footprint 8 px); Optimal, default (32, × 2, 12 px); High (24, × 3, 16 px); off at 70% of on.
   `ShaderParams.liveChroma` goes up to 3 and `liveChromaFootprint` carries the footprint.
 - **Phone check (Light, 2026-12-14, Pixel 9 Pro W, indoors):** graded RAW video's exposure lift (+1.3 to +1.55 EV)
-  put the reading at 51-60 at ISO ~500, so the gate was on; colour noise on a flat wall fell 7-14%, hard to see;
-  no measurable GPU cost (develop 24-41 ms per 1080p frame with or without it, run to run noise larger). Hence the
-  stronger default.
+  put the reading at 51-60 at ISO ~500, so the gate was on; colour noise on a flat wall "fell 7-14%", hard to see;
+  no measurable GPU cost. That build's filter was a no-op (see *RAW video, colour only*), so the 7-14% was run to
+  run noise; to be measured again.
 - **ISP video:** `CameraController.setIspNoiseReductionHq` puts `NOISE_REDUCTION_MODE_HIGH_QUALITY` on the video
   request while the gate is on and the lens lists it; the device report lists every camera's modes.
 - **RAW video, colour only:** `ShaderParams.liveChroma` → `uLiveChroma` → `liveChroma()` in `main_body.glsl` (kept
-  out of `develop.glsl`, which is near the 64 KB limit of a generated Kotlin string): one `textureLod` of the
-  mipmapped linear texture at ~8 full-res pixels, weighted by luma (2σ) and chroma (4σ) closeness. Graded RAW
-  video only; Flat has no develop.
+  out of `develop.glsl`, which is near the 64 KB limit of a generated Kotlin string): a 3x3 tent of bilinear
+  taps of the 512 px base copy the live renderers make every frame, spaced a third of the level's footprint (8-16
+  full-res pixels), weighted by luma (2σ) and chroma (4σ) closeness. Graded RAW video only; Flat has no develop
+  (and no ISP HIGH_QUALITY either). The first version read a mip level of `uImage` with `textureLod`, but the
+  develop pass sets `uImage`'s min filter to plain `GL_LINEAR`, so it only ever read level 0 and changed nothing
+  (found in the owner's review): the base copy needs no filter change for the other taps.
 - **Experimental binned 4K:** Settings › Experimental › *Softer 4K RAW video at high ISO* →
   `LiveRawVideoRecorder.Config.binnedDemosaic` → `RawVideoFrameRenderer` skips the 5x5 demosaic. Graded RAW video is
   1080p already (4K needs Flat), so this applies to Flat 4K takes that start with the gate on.

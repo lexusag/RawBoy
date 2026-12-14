@@ -123,11 +123,11 @@ class ShaderParams(
     val depthEdge: Float = DEFAULT_DEPTH_EDGE,
     /**
      * Live colour denoise 0..[LIVE_CHROMA_MAX] (`uLiveChroma`, main_body.glsl's `liveChroma`): the pixel's chroma
-     * towards a mip level's, for Camera's RAW video at high ISO ([app.rawboy.auto.analysis.LiveNoiseGate]); 0 = off.
-     * Needs a mipmapped image.
+     * towards the area's around it in the 512 px live base copy, for Camera's RAW video at high ISO
+     * ([app.rawboy.auto.analysis.LiveNoiseGate]); 0 = off. Without a base copy it does nothing.
      */
     val liveChroma: Float = 0f,
-    /** `uLiveChroma.y`: how many full-resolution pixels across the mip level [liveChroma] reads. */
+    /** `uLiveChroma.y`: about how many full-resolution pixels around the pixel [liveChroma] reads. */
     val liveChromaFootprint: Float = LIVE_CHROMA_FOOTPRINT,
 ) {
     /**
@@ -170,7 +170,7 @@ class ShaderParams(
         /** Halation slider -> amount: the stock's own at 100 (0..1 below it), above it doubling every 25 (16 at 200). */
         fun halationGain(halation: Float): Float = if (halation <= 100f) halation / 100f else 2f.pow((halation - 100f) / 25f)
 
-        /** `uLiveChroma.y`: the live colour denoise reads the mip level about this many full-resolution pixels across. */
+        /** `uLiveChroma.y`: the live colour denoise reads about this many full-resolution pixels around. */
         const val LIVE_CHROMA_FOOTPRINT = 8f
 
         /** The strongest [ShaderParams.liveChroma] (Camera's High video denoise asks for 3× the noise's own). */

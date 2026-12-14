@@ -1011,8 +1011,7 @@ enum class VideoStabilizationMode(val label: String) {
  * Video's high-ISO denoise (docs/high-iso-denoise.md). Every level but [OFF] runs only while the frame's noise
  * profile reads past [onAt] ([app.rawboy.auto.analysis.LiveNoiseGate]): video from the ISP then asks for the ISP's
  * HIGH_QUALITY noise reduction; graded video from RAW gets a colour-only denoise of [strength] × what the noise asks
- * for, reading the image's mip level [footprint] full-resolution pixels across. [LIGHT] is what was first tried on the
- * Pixel 9 Pro (colour noise ~7-14% lower on a wall at ISO ~500).
+ * for, reading the 512 px live copy over about [footprint] full-resolution pixels.
  */
 enum class VideoDenoiseLevel(val label: String, val onAt: Float, val strength: Float, val footprint: Float) {
     OFF("No denoise", Float.POSITIVE_INFINITY, 0f, 8f),

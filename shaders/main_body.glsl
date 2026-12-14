@@ -40,15 +40,27 @@ vec3 retouchCheckView(vec3 c, vec2 uvG, vec2 srcG, int mode) {
 }
 
 // Live colour denoise (Camera's RAW video at high ISO, ShaderParams.liveChroma; docs/high-iso-denoise.md): the
-// pixel's chroma moves towards the chroma of the mipmapped image about uLiveChroma.y full-resolution pixels around it,
-// one trilinear fetch of a level the base copies already built, so it costs a fraction of the colour denoise's taps.
-// Only where that level's luma and colour are close to the pixel's (2 and 4 sigma), so edges and small coloured
-// details keep theirs. Luma is untouched. On a texture without mipmaps textureLod reads level 0: no change.
-uniform vec2 uLiveChroma; // x: strength 0..1 (0 = off), y: footprint in full-resolution pixels
-vec3 liveChroma(vec2 uv, vec3 rgb) {
+// pixel's chroma moves towards the chroma of the area about uLiveChroma.y full-resolution pixels around it, read as a
+// 3x3 tent of bilinear taps of the 512 px base copy the live renderers make every frame (uImage's min filter is plain
+// GL_LINEAR in the develop pass, so a textureLod of it would only ever read level 0). Only where that area's luma and
+// colour are close to the pixel's (2 and 4 sigma), so edges and small coloured details keep theirs. Luma is untouched.
+// Without a base copy (uBaseTexel 1) nothing changes.
+uniform vec2 uLiveChroma; // x: strength 0..ShaderParams.LIVE_CHROMA_MAX (0 = off), y: footprint in full-res pixels
+vec3 liveChroma(vec2 imagePx, vec3 rgb) {
+    if (uBaseTexel.x > 0.5) return rgb;
+    vec2 buv = imagePx / uImageSize;
+    // Tap spacing: a third of the footprint, so the tent spans about the footprint (and at least the base's texel).
+    vec2 gap = vec2(uLiveChroma.y / 3.0) / uImageSize;
+    vec3 sum = vec3(0.0);
+    for (int j = -1; j <= 1; ++j) {
+        for (int i = -1; i <= 1; ++i) {
+            float w = float((2 - abs(i)) * (2 - abs(j)));
+            sum += w * max(texture(uBase, buv + vec2(i, j) * gap).rgb, 0.0);
+        }
+    }
     vec3 c = sqrt(max(rgb, 0.0));
     float cl = (c.r + c.g + c.b) / 3.0;
-    vec3 m = sqrt(max(textureLod(uImage, uv, max(log2(uLiveChroma.y * uPixelScale), 0.0)).rgb, 0.0));
+    vec3 m = sqrt(sum / 16.0);
     float ml = (m.r + m.g + m.b) / 3.0;
     vec3 cc = c - cl;
     vec3 mc = chromaOf(m, ml, cl);
@@ -70,7 +82,7 @@ void main() {
     vec3 base = texture(uImage, uvG).rgb;
     vec3 x = base;
     if (uDenoise > 0.0 || uColorDenoise > 0.0) x = denoise(uvG, srcG, x, colorNoiseScale(sG));
-    if (uLiveChroma.x > 0.0) x = liveChroma(uvG, x);
+    if (uLiveChroma.x > 0.0) x = liveChroma(srcG, x);
     if (uFillOutside > 0.5) x = mix(fillColour(srcG), x, frameMask(srcG));
     if (perPlane || uCaShift != vec2(0.0)) {
         // Lateral chromatic aberration: shift R and B to their own warped positions (the profile's per-plane warp),

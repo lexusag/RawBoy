@@ -1568,8 +1568,14 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val fix = if (s.geotag) location.current() else null
         // Experimental: noisy 4K from the 2x2 bin (decided once, as the take starts).
         // The take records the strength the noise asks for now, not a ramp caught halfway.
-        val gateOn = synchronized(noiseLock) { noiseGate.settle(); noiseGate.active }
-        if (gateOn) republish()
+        // Republish whenever that moves the strength, down to 0 too: analysis pauses while recording, so a ramp
+        // caught halfway would otherwise stay in the live develop for the whole take.
+        val (gateOn, settled) = synchronized(noiseLock) {
+            val before = noiseGate.strength
+            noiseGate.settle()
+            noiseGate.active to (noiseGate.strength != before)
+        }
+        if (settled) republish()
         val binned = uhd && s.binnedHighIso4k && gateOn
         if (binned) Log.i(TAG, "RAW video: 4K from the binned sensor (noise gate on)")
         val request = RawVideoTake.Request(
@@ -2909,6 +2915,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         // The live develop belongs to the old lens: start the new one fresh, but keep the last graded ShaderParams on
         // screen during the switch so the viewfinder never flashes ungraded raw passthrough.
         live = null
+        // The noise gate's readings belong to the old lens too.
+        synchronized(noiseLock) { noiseGate.reset() }
+        controller.setIspNoiseReductionHq(false)
         clearQr()
         if (activeCaptures == 0) restartCamera() else restartAfterCapture = true
     }
@@ -3247,7 +3256,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     /**
      * Video's live noise gate (docs/high-iso-denoise.md): from each frame's own noise profile, so low ISO costs
      * nothing. On, it asks the ISP for its HIGH_QUALITY noise reduction in ISP video, and gives graded RAW video (no
-     * ISP denoise at all) a colour-only denoise from the image's mip level. The viewfinder's analysis pauses while
+     * ISP denoise at all) a colour-only denoise from the 512 px live copy. The viewfinder's analysis pauses while
      * recording, so a take keeps the strength it started with ([LiveNoiseGate.settle] at the start). How hard and from
      * what noise: [CameraSettings.videoDenoise]. Guarded by [noiseLock].
      */
@@ -3281,13 +3290,14 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val now = SystemClock.uptimeMillis()
         val strength = noiseGate.update(reading, now)
         val raw = controller.rawVideoSession
-        controller.setIspNoiseReductionHq(!raw && noiseGate.active)
+        // Flat video has no develop and records as the camera sees it: no denoise of either kind.
+        controller.setIspNoiseReductionHq(!raw && !flat && noiseGate.active)
         if (now - noiseLogAt >= NOISE_LOG_MS) {
             noiseLogAt = now
             val stage = when {
                 !noiseGate.active -> "off"
-                !raw -> "ISP HIGH_QUALITY"
                 flat -> "off (Flat)"
+                !raw -> "ISP HIGH_QUALITY"
                 else -> "colour ${strength.roundToInt()} x ${level.strength}"
             }
             Log.d(NOISE_TAG, "$level ISO ${st.iso.roundToInt()} boost $boost S ${st.noiseS} O ${st.noiseO} exposure $exposureEv: " +
