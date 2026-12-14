@@ -37,6 +37,12 @@ class VideoCaptureEngineTest {
     }
 
     @Test
+    fun graded4kGoesToTheIspButTheDebugOverrideStillForcesRaw() {
+        assertEquals(IspReason.GRADED_4K, choose(pixelW.copy(graded4k = true)).reason)
+        assertTrue(choose(pixelW.copy(graded4k = true), override = VideoCaptureEngine.RAW).raw)
+    }
+
+    @Test
     fun aRememberedFailureSendsTheLensToTheIsp() {
         for (f in RawVideoFailure.entries) assertEquals(IspReason.FELL_BACK, choose(pixelW, f).reason)
     }

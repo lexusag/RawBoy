@@ -635,6 +635,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             fps24 = RawVideoFormat.supportsFps(ranges, minFrameNs, 24),
             hardwareEncoder = LiveRawVideoRecorder.queryHardwareEncoders().any,
             totalMemoryBytes = memory,
+            graded4k = uhdWanted() && !current.flatVideo,
         )
         val failure = rawFallbackStore.read().failureOf(videoBuildKey, rawLensKey(inf))
         return VideoCaptureEngines.choose(facts, failure, DebugProbe.videoDebug(app)?.engine)
@@ -1202,7 +1203,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     /** Not in the middle of a recording: the file's format is fixed when it starts. */
     fun setFlatVideo(on: Boolean) {
-        if (_recordingMs.value == null) change { it.copy(flatVideo = on) }
+        if (_recordingMs.value != null) return
+        change { it.copy(flatVideo = on) }
+        // At 4K, Flat records from RAW and the look through the ISP (VideoCaptureEngines.choose): another session.
+        syncVideoSession()
     }
 
     /** Not in the middle of a recording: the file's bitrate is fixed when it starts. */
