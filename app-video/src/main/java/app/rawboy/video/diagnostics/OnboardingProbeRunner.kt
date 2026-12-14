@@ -171,6 +171,7 @@ class OnboardingProbeRunner(
             log("Skipping Phase 2: CAMERA permission missing")
         } else if (!cancelled.get()) {
             val probeLenses = discoveredLenses.take(MAX_PROBED_LENSES)
+            discoveredLenses.drop(MAX_PROBED_LENSES).forEach { log("Lens ${it.label} not probed: over $MAX_PROBED_LENSES lenses") }
             val camThread = HandlerThread("RawBoyVideo-probe").apply { start() }
             val camHandler = Handler(camThread.looper)
             val camExec = Executor { camHandler.post(it) }
@@ -1886,7 +1887,8 @@ class OnboardingProbeRunner(
     companion object {
         private const val TAG = "RawBoyVideoProbe"
         private const val EGL_RECORDABLE_ANDROID = 0x3142
-        private const val MAX_PROBED_LENSES = 4
+        /** About 8 s per lens. Was 4: the Pixel 9 Pro has 5 back RAW lenses and its 219 mm T3 went unprobed, unreported. */
+        private const val MAX_PROBED_LENSES = 6
 
         /** Frames left out at the start of a window's cadence (the session's start-up). */
         private const val WARMUP_FRAMES = 2
