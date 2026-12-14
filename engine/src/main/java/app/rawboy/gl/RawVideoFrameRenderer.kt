@@ -119,7 +119,8 @@ class RawVideoFrameRenderer(
         val t = timer ?: GpuTimer(GPU_STAGES, "RawBoyVideo").also { timer = it }
         t.begin(GPU_LINEARIZE)
         rawLinearize.upload(frame)
-        linear.ensure(linearW, linearH, mipmapped = true)
+        // With denoise the develop reads the denoised copy, whose mipmaps it makes: the linear frame needs only level 0.
+        linear.ensure(linearW, linearH, mipmapped = denoise == null)
         linear.bindForDrawing()
         if (fullRes) {
             rawLinearize.drawFullRes(quad = quad, frame = frame, rotation = rotation, scale = exposureGain)

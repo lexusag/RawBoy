@@ -387,6 +387,7 @@ export class VideoRenderer {
     const d = this.denoiseProgram();
     const size = `${w}x${h}`;
     const fresh = d.size !== size;
+    gl.activeTexture(gl.TEXTURE7); // the history's unit: nothing else is left bound to the grade's TEXTURE0
     if (fresh) {
       d.size = size;
       for (const t of d.tex) {
@@ -430,6 +431,7 @@ export class VideoRenderer {
   private denoiseProgram() {
     if (this.dn) return this.dn;
     const gl = this.gl;
+    gl.activeTexture(gl.TEXTURE7);
     const prog = gl.createProgram()!;
     gl.attachShader(prog, this.compile(gl.VERTEX_SHADER, VERT));
     gl.attachShader(prog, this.compile(gl.FRAGMENT_SHADER, VIDEO_DENOISE));

@@ -64,9 +64,10 @@ void main() {
         }
         vec3 l = sumL / wL;
         vec3 ch = sumC / wC;
-        // The luma of the edge-keeping mean with the colour of the wider one.
+        // The luma of the edge-keeping mean with the colour of the wider one. Near black the matrix's negative terms
+        // can leave either luma tiny or below 0: the ratio is capped (no coloured specks), else the plain mean stays.
         float yl = dot(l, LUMA), yc = dot(ch, LUMA);
-        s = yc > 1e-6 ? ch * (yl / yc) : l;
+        s = (yl > 0.0 && yc > 1e-6) ? ch * clamp(yl / yc, 0.0, 2.0) : l;
     }
 
     vec3 outc = s;
