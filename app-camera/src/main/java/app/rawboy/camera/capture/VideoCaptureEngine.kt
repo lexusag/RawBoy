@@ -20,7 +20,6 @@ enum class IspReason(val label: String) {
     LOW_MEMORY("under 4 GB of memory"),
     FELL_BACK("RAW video failed here before"),
     DEBUG("forced by video-debug.txt"),
-    GRADED_4K("graded 4K is too slow from RAW"),
 }
 
 /** What went wrong with RAW video on a lens; remembered so the lens records through the ISP from then on. */
@@ -52,11 +51,6 @@ data class RawVideoFacts(
     val hardwareEncoder: Boolean,
     /** `ActivityManager.MemoryInfo.totalMem`. */
     val totalMemoryBytes: Long,
-    /**
-     * The take would be 4K with the look (not Flat). Developing 4K from the raw took ~80 ms of GPU a frame on the Pixel
-     * 9 Pro (develop 56, linearize 12, copies 13) against 33 at 30 fps, so ~60% of frames were dropped: the ISP records it.
-     */
-    val graded4k: Boolean = false,
 )
 
 /** [VideoCaptureEngines.choose]'s answer: the engine, and if it is [VideoCaptureEngine.ISP], why. */
@@ -147,7 +141,6 @@ object VideoCaptureEngines {
             VideoCaptureEngine.RAW -> return VideoEngineChoice(VideoCaptureEngine.RAW)
             null -> {}
         }
-        if (facts.graded4k) return isp(IspReason.GRADED_4K)
         if (!facts.hardwareEncoder) return isp(IspReason.NO_ENCODER)
         if (facts.totalMemoryBytes in 1 until MIN_MEMORY_BYTES) return isp(IspReason.LOW_MEMORY)
         if (failure != null) return isp(IspReason.FELL_BACK)
