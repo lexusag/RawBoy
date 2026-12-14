@@ -85,6 +85,8 @@ export function ProApp({ store, backToAuto, onSendToAuto }: { store: ProStore; b
   // Split compare: the as-shot render left of a draggable divider (Y or the Split button). The divider keeps its place
   // from photo to photo while editing.
   const [splitOn, setSplitOn] = useState(false);
+  const splitOnRef = useRef(splitOn);
+  splitOnRef.current = splitOn;
   const [splitAt, setSplitAt] = useState(0.5);
   useEffect(() => {
     const down = (e: KeyboardEvent) => {
@@ -105,10 +107,8 @@ export function ProApp({ store, backToAuto, onSendToAuto }: { store: ProStore; b
       if (t instanceof HTMLTextAreaElement || (t instanceof HTMLInputElement && t.type !== 'range' && t.type !== 'checkbox')) return;
       if (!isTabShown('pro')) return;
       e.preventDefault();
-      setSplitOn((v) => {
-        if (!v) setCompareLatched(false);
-        return !v;
-      });
+      if (!splitOnRef.current) setCompareLatched(false);
+      setSplitOn(!splitOnRef.current);
     };
     window.addEventListener('keydown', down);
     return () => window.removeEventListener('keydown', down);

@@ -36,9 +36,11 @@ export function SplitCompare({ image, params, frame, frameGrey, fraction, onFrac
   const boxRef = useRef<HTMLDivElement>(null);
   const rendererRef = useRef<DevelopRenderer | null>(null);
 
+  const mounted = useRef(false);
   useLayoutEffect(() => {
     const renderer = new DevelopRenderer(canvasRef.current!);
     rendererRef.current = renderer;
+    mounted.current = true;
     const box = boxRef.current!;
     const observer = new ResizeObserver(() => {
       const dpr = window.devicePixelRatio || 1;
@@ -51,6 +53,9 @@ export function SplitCompare({ image, params, frame, frameGrey, fraction, onFrac
       observer.disconnect();
       renderer.release();
       rendererRef.current = null;
+      mounted.current = false;
+      // Free the context for good only if StrictMode's immediate re-mount did not reuse the canvas.
+      setTimeout(() => { if (!mounted.current) renderer.loseContext(); }, 0);
     };
   }, []);
   const frameRef = useRef(frame);

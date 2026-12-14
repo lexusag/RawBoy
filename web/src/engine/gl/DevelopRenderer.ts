@@ -464,7 +464,14 @@ export class DevelopRenderer {
     this.inputs.release();
     this.quad.release();
     this.program.release();
-    // Return the WebGL2 context to the browser pool immediately (transient renderers like SplitCompare).
-    gl.getExtension('WEBGL_lose_context')?.loseContext();
+  }
+
+  /**
+   * Gives the WebGL2 context back to the browser's pool at once (transient renderers like SplitCompare). Only call it
+   * for a canvas that will never draw again: a lost context stays lost, and React StrictMode (dev) re-runs an effect on
+   * the same canvas, which would then get the dead context.
+   */
+  loseContext() {
+    this.gl.getExtension('WEBGL_lose_context')?.loseContext();
   }
 }
