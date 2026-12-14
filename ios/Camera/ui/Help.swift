@@ -104,15 +104,13 @@ private struct CameraHelpView: View {
                     }
                 }
                 Section {
-                    VStack(spacing: 0) {
-                        Link(destination: URL(string: "https://ko-fi.com/U7U011XOE")!) {
-                            Text(tr("Support me on Ko-fi"))
-                                .frame(minWidth: 44, minHeight: 44)
-                                .contentShape(Rectangle())
-                        }
-                        // A plain list makes the whole row the link's touch target.
-                        .buttonStyle(.borderless)
+                    Link(destination: URL(string: "https://ko-fi.com/U7U011XOE")!) {
+                        Text(tr("Support me on Ko-fi"))
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
                     }
+                    // A plain list makes the whole row the link's touch target.
+                    .buttonStyle(.borderless)
                     .frame(maxWidth: .infinity)
                 }
                 .listRowBackground(Color.clear)
