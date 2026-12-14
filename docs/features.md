@@ -108,7 +108,7 @@ Kotlin lack only `filmLeaks` web-only prototype fields). So most gaps here are *
 | Carry edits over to the next photo (Pro) | ≤1.1.1 | ✓ automatic | on demand (by design) | ✓ automatic | ✓ automatic | **Not a gap.** Web, iOS and Android open one photo at a time, so edits carry over by themselves. Desktop Pro has a filmstrip and ← / →, so it starts every photo from its own sidecar or as shot (unreleased, #399); the bar's Copy or ⇧C takes the previous photo's settings. Web also has the Copy button and ⇧C since 1.17.10. Auto never carried edits; it has Copy previous (⇧C) on every platform |
 | Edits saved next to the photo (`rawboy:Develop`) | ≤1.1.1 | ◐ opt-in, Chrome/Edge folders | ✓ 1.17.0 always on | — | — | |
 | Compare: hold, `\` toggle | ≤1.1.1 | ✓ | ✓ 1.17.0 | ◐ hold | ◐ hold | |
-| Before/After slider (Y) | 1.18.3 | — | ✓ | — | — | Desktop only |
+| Before/After slider (Y) | 1.18.3 | ✓ unreleased | ✓ | — | — | Web: Split button or Y; the as-shot render left of a draggable divider, shown at the whole-photo view and with no tool open. Android and iPhone still have hold-to-compare only |
 
 ## RawBoy Pro: view, files, export
 
