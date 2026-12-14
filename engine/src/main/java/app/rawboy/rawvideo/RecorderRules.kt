@@ -8,14 +8,17 @@ import kotlin.math.max
  * on the JVM (`RecorderRulesTest`).
  */
 object RecorderRules {
-    /** Frames in a row that must arrive on time, with no drop and no backlog, before the file starts. */
+    /** Frames in a row that must arrive on time, with no drop and at most one frame waiting, before the file starts. */
     const val WARM_SMOOTH_FRAMES = 6
 
     /** At least this many warm-up frames, so the encoder has run a little. */
     const val WARM_MIN_FRAMES = 8
 
-    /** The file starts after this long even if the warm-up never settles. */
-    const val WARM_MAX_NS = 2_000_000_000L
+    /**
+     * The file starts after this long even if the warm-up never settles. Was 2 s: on the Pixel 9 Pro graded takes
+     * always ran into it, so a 3 s take saved nothing.
+     */
+    const val WARM_MAX_NS = 750_000_000L
 
     /**
      * The warm-up: frames go through the queue, the GPU and the encoder, but their output is thrown away until the
@@ -46,7 +49,7 @@ object RecorderRules {
             if (done) return false
             if (startNs == Long.MIN_VALUE) startNs = nowNs
             frames++
-            val onTime = prevTs != 0L && sensorTsNs - prevTs < framePeriodNs * 3 / 2 && droppedSoFar == prevDrops && queued == 0
+            val onTime = prevTs != 0L && sensorTsNs - prevTs < framePeriodNs * 3 / 2 && droppedSoFar == prevDrops && queued <= 1
             smooth = if (onTime) smooth + 1 else 0
             prevTs = sensorTsNs
             prevDrops = droppedSoFar

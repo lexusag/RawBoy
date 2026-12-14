@@ -41,7 +41,7 @@ class RecorderRulesTest {
         val answers = (0 until 30).map { i ->
             ts += period30
             if (i == 5) drops++ // a frame was dropped before frame 5
-            val queued = if (i == 9) 1 else 0 // a backlog at frame 9
+            val queued = if (i == 9) 2 else 0 // a backlog at frame 9
             w.frame(ts, drops, queued, i * period30)
         }
         // Smooth again from frame 10: six frames later (10..15) it's done.
@@ -60,11 +60,11 @@ class RecorderRulesTest {
     }
 
     @Test
-    fun warmUpGivesUpAfterTwoSeconds() {
+    fun warmUpGivesUpAfterThreeQuartersOfASecond() {
         val w = RecorderRules.WarmUp(period30)
         assertFalse(w.frame(0L, 0, 3, 0L))
-        assertFalse(w.frame(period30, 0, 3, 1_000_000_000L))
-        assertTrue(w.frame(2 * period30, 0, 3, 2_000_000_001L))
+        assertFalse(w.frame(period30, 0, 3, 500_000_000L))
+        assertTrue(w.frame(2 * period30, 0, 3, 750_000_001L))
         assertTrue(w.timedOut)
     }
 
