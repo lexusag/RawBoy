@@ -77,6 +77,8 @@ fun ClipsScreen(
     onDelete: (TakeSummary) -> Unit,
     onCopyToPhone: (TakeSummary) -> Unit,
     onChooseSsd: () -> Unit,
+    /** Opens Send to PC (copy RAW takes over Wi-Fi). */
+    onSendToPc: () -> Unit = {},
     /** MP4s in Movies/RawBoy Video. */
     videos: List<VideoClip> = emptyList(),
     onOpenVideo: (VideoClip) -> Unit = {},
@@ -122,12 +124,25 @@ fun ClipsScreen(
                         fontWeight = FontWeight.SemiBold,
                     )
                 }
-                Text(
-                    text = String.format(Locale.US, "%.1f GB free", availableBytes / (1024.0 * 1024.0 * 1024.0)),
-                    color = VideoColors.AshMuted,
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 12.sp,
-                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (takes.isNotEmpty() || ssdTakes.isNotEmpty()) {
+                        ActionButton(
+                            label = "Send to PC",
+                            tone = ActionTone.PRIMARY,
+                            enabled = !busy,
+                            onClick = onSendToPc,
+                        )
+                    }
+                    Text(
+                        text = String.format(Locale.US, "%.1f GB free", availableBytes / (1024.0 * 1024.0 * 1024.0)),
+                        color = VideoColors.AshMuted,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 12.sp,
+                    )
+                }
             }
             HorizontalDivider(color = VideoColors.Hairline, thickness = 1.dp)
 
