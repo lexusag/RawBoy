@@ -95,6 +95,14 @@ class RawVideoTake private constructor(
          * encoder would start ([RawVideoFailure.RECORDER_FAILED]). [params] is the viewfinder's newest develop
          * (graded takes); [sensors] the motion sensors when motion data is on.
          */
+        /**
+         * Raw frames the recorder may fall behind by before it drops one. Losses came in short bursts while the average
+         * kept pace (Pixel 9 Pro, Enhanced 1440x1920 graded at 24 fps: 11 of 544 and 29 of 987 frames, each alone, the
+         * GPU ~30 ms a frame against 41), so phones with 8 GB or more queue 8 (~25 MB each, outside the Java heap).
+         */
+        internal fun queueFor(totalMb: Long): Int =
+            if (totalMb >= 7_500L) 8 else LiveRawVideoRecorder.DEFAULT_QUEUE
+
         fun start(context: Context, r: Request, params: () -> ShaderParams?, sensors: MotionSensors?): RawVideoTake? {
             val inf = r.info
             val framing = VideoCaptureEngines.framing(r.motionData, r.uhd)
@@ -132,6 +140,7 @@ class RawVideoTake private constructor(
                 realtimeTimestamps = realtime,
                 location = r.location,
                 threadPriority = Process.THREAD_PRIORITY_DISPLAY,
+                queueCapacity = queueFor(app.rawboy.device.DeviceMemory.totalMegabytes),
             )
             val recorder = LiveRawVideoRecorder(context, config)
             val take = RawVideoTake(recorder, displayName.substringBeforeLast('.'), outW, outH, r.fps, bitrate, realtime, r.flat)
