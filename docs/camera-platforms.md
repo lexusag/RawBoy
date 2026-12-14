@@ -82,6 +82,8 @@ measurements behind its numbers.
 | `preview.liftsShadows` | The ISP's preview already has the backlight shadow lift a shot adds; false = the live develop adds it (not in video mode) | true | true | | | **false** | |
 | `preview.rawViewfinder` | Settings › Viewfinder offers **Viewfinder from RAW** (the viewfinder built from the RAW_SENSOR stream, `gl/RawViewfinder.kt`) | false | **true** | | | | |
 | `preview.rawViewfinderAlone` | With the raw viewfinder on, the repeating request streams the raw alone, without the ISP preview (`CameraController.repeatPreview`) | false | **true** | | | | |
+| `preview.rawVideoStream` | How video mode's RAW session is built: the raw alone, or with a small preview stream so 3A runs | `PROBE` (alone, the preview added if 3A stalls) | **`ALONE`** | | | **`WITH_PREVIEW`** | |
+| `preview.rawVideo` | Video mode records from RAW without asking (`VideoCaptureEngines.choose`); elsewhere only with Settings › Experimental › **Video from RAW** | false | **true** | | | | **true** |
 | `still.extraBlack` | Black beyond the DNG's, fraction of white, for shot decoding and the raw meter | 0 | **1.46e-3** | **1.46e-3** | | | |
 | `still.maxStillExposureNs` | Longest still exposure AE gives in low light (`stillGain` prediction, AE ceiling) | 1/15 s | 1/15 s | | | | |
 | `still.lookContrast` / `lookSaturation` | Added to saved photos only (`ShotDevelop.withIspLook`): the viewfinder shows an ISP rendering that can't be undone | 0 / 0 | | **+25 / +25** | | | |

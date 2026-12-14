@@ -109,6 +109,13 @@ data class PreviewProfile(
      * the preview stream added if 3A stalls without it.
      */
     val rawVideoStream: RawVideoStream = RawVideoStream.PROBE,
+    /**
+     * Video mode records from RAW here without asking (`VideoCaptureEngines.choose`): the phone's RAW video was tried
+     * on it. Elsewhere only with Settings › Experimental › *Video from RAW* (`CameraSettings.rawVideoUntested`): the
+     * fallback to the ISP catches a session or encoder that fails, not dropped frames or wrong colours. Neutral false
+     * (the owner's choice for the Play release, 2026-12-14; before, every phone that qualified recorded from RAW).
+     */
+    val rawVideo: Boolean = false,
 )
 
 /**

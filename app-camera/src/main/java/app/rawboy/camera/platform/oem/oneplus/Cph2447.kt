@@ -51,7 +51,9 @@ val cph2447Layer = PlatformLayer(
     matches = { it.madeBy("oneplus") && it.model.equals("CPH2447", ignoreCase = true) },
     patch = PlatformPatch { p ->
         p.copy(
-            preview = p.preview.copy(color = CameraSaturation(p.preview.color, mapOf("3" to 1.25))),
+            // RAW video: RawBoy Video's onboarding probe (2026-12-14) found 3A, 24/30 fps and 10-bit HEVC working on W and
+            // UW with the preview stream (onePlusLayer's WITH_PREVIEW).
+            preview = p.preview.copy(color = CameraSaturation(p.preview.color, mapOf("3" to 1.25)), rawVideo = true),
             noise = p.noise.copy(backIsoScale = 4f, frontIsoScale = 10f),
             flash = p.flash.copy(cameraAeCompensationEv = -1f),
             still = p.still.copy(

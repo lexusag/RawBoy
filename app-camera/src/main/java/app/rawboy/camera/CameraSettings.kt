@@ -212,6 +212,11 @@ data class CameraSettings(
      */
     val rawViewfinder: Boolean = false,
     /**
+     * Experimental: video from RAW on a phone whose profile doesn't allow it yet (`PreviewProfile.rawVideo`). Off by
+     * default; the switch shows only on those phones.
+     */
+    val rawVideoUntested: Boolean = false,
+    /**
      * Android-only: keep a rolling ring buffer of streamed RAW_SENSOR frames while the viewfinder is
      * open and stack them on shutter press (zero-shutter-lag burst merge, falling back to a normal burst if too few
      * frames are buffered). Offered only where the phone profile allows RAW streaming (`PreviewProfile.rawViewfinder`).
@@ -451,6 +456,7 @@ data class CameraSettings(
             videoStabilizationMode = stabilizationWithoutMotion,
             video4k = false,
             rawViewfinder = false,
+            rawVideoUntested = false,
             zslBurst = false,
             burstHighlightBracket = false,
             saveDepth = false,
@@ -665,6 +671,7 @@ object CameraSettingsStore {
             streetZsl = p.getBoolean("streetZsl", d.streetZsl),
             video4k = p.getBoolean("video4k", d.video4k),
             rawViewfinder = p.getBoolean("rawViewfinder", d.rawViewfinder),
+            rawVideoUntested = p.getBoolean("rawVideoUntested", d.rawVideoUntested),
             zslBurst = p.getBoolean("zslBurst", d.zslBurst),
             burstHighlightBracket = p.getBoolean("burstHighlightBracket", d.burstHighlightBracket),
             videoHorizonLock = p.getBoolean("videoHorizonLock", d.videoHorizonLock),
@@ -815,6 +822,7 @@ object CameraSettingsStore {
             .putBoolean("streetZsl", s.streetZsl)
             .putBoolean("video4k", s.video4k)
             .putBoolean("rawViewfinder", s.rawViewfinder)
+            .putBoolean("rawVideoUntested", s.rawVideoUntested)
             .putBoolean("zslBurst", s.zslBurst)
             .putBoolean("burstHighlightBracket", s.burstHighlightBracket)
             .putString("videoSavedFiles", s.videoSavedFiles.name)
