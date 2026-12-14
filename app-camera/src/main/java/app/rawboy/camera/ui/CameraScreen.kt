@@ -397,7 +397,7 @@ fun CameraScreen(
         ) {
         val landscape = maxWidth > maxHeight
         val statusText = when {
-            videoSaving != null -> videoSaving
+            videoSaving != null -> videoSaving ?: ""
             recordingMs != null -> "● " + formatRecordingTime(recordingMs ?: 0L)
             longExposing -> tr("Long exposure %s% · tap to stop", ((longProgress ?: 0f) * 100).toInt())
             selfTimerLeft != null -> tr("Timer · tap to cancel")
