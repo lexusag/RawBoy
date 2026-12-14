@@ -20,9 +20,9 @@ internal class HalationPrepass {
     private val program = GlUtil.createProgram(VERTEX, FRAGMENT)
     private val uSource = GLES30.glGetUniformLocation(program, "uSource")
     private val uExposure = GLES30.glGetUniformLocation(program, "uExposure")
-    private val uS2 = GLES30.glGetUniformLocation(program, "uS2")
+    private val uFalloff = GLES30.glGetUniformLocation(program, "uFalloff")
     private val uLast = GLES30.glGetUniformLocation(program, "uLast")
-    private val uRim2 = GLES30.glGetUniformLocation(program, "uRim2")
+    private val uInvRim2 = GLES30.glGetUniformLocation(program, "uInvRim2")
     private var framebuffer = 0
     private var width = 0
     private var height = 0
@@ -50,14 +50,15 @@ internal class HalationPrepass {
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, boosted)
         GLES30.glUniform1i(uSource, 0)
         GLES30.glUniform1f(uExposure, p.exposure)
-        GLES30.glUniform1f(uS2, s2)
+        GLES30.glUniform1f(uFalloff, -0.5f / s2)
         GLES30.glUniform2i(uLast, copyWidth - 1, copyHeight - 1)
-        GLES30.glUniform1f(uRim2, rim2)
+        GLES30.glUniform1f(uInvRim2, 1f / rim2)
         quad.draw()
     }
 
     private fun ensure(w: Int, h: Int) {
         if (texture != 0 && w == width && h == height) return
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
         if (texture == 0) {
             texture = GlUtil.createTexture(GLES30.GL_LINEAR)
             val ids = IntArray(1)
@@ -70,6 +71,8 @@ internal class HalationPrepass {
         GLES30.glTexImage2D(GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA16F, w, h, 0, GLES30.GL_RGBA, GLES30.GL_HALF_FLOAT, null)
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, framebuffer)
         GLES30.glFramebufferTexture2D(GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0, GLES30.GL_TEXTURE_2D, texture, 0)
+        val status = GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER)
+        check(status == GLES30.GL_FRAMEBUFFER_COMPLETE) { "HalationPrepass FBO incomplete: 0x${status.toString(16)}" }
     }
 
     fun release() {
@@ -85,7 +88,11 @@ internal class HalationPrepass {
         private const val SCALE = 2
 
         /** Whether [p] halates through this pass: film halation on, bloom off (bloom needs the boosted copy itself). */
-        fun applies(p: ShaderParams): Boolean = p.film != null && p.filmAmount > 0f && p.halation > 0f && p.bloom <= 0f
+        fun applies(p: ShaderParams): Boolean {
+            val form = p.film?.stock?.formation ?: return false
+            return p.filmAmount > 0f && p.halation > 0f && p.bloom <= 0f &&
+                form.haloRadiusUm > 0f && form.halation.any { it > 0f }
+        }
 
         private const val VERTEX = """#version 300 es
 layout(location = 0) in vec2 aPos;
@@ -100,8 +107,8 @@ precision highp float;
 precision highp int;
 uniform sampler2D uSource;
 uniform float uExposure;
-uniform float uS2;
-uniform float uRim2;
+uniform float uFalloff; // -0.5 / s2
+uniform float uInvRim2;
 uniform ivec2 uLast;
 out vec4 fragColor;
 void main() {
@@ -109,13 +116,14 @@ void main() {
     vec2 t0 = floor(st + 0.5);
     vec3 halo = vec3(0.0);
     float wsum = 0.0;
-    for (int j = -4; j <= 4; ++j) {
-        for (int i = -4; i <= 4; ++i) {
+    // filmOptics reads -4..4, but here t0 is always 0.25 texel from st: the outer ring lies past the rim (r2 >= 14.06).
+    for (int j = -3; j <= 3; ++j) {
+        for (int i = -3; i <= 3; ++i) {
             vec2 d = t0 + vec2(i, j) - st;
             float r2 = dot(d, d);
-            float rim = max(1.0 - r2 / uRim2, 0.0);
+            float rim = max(1.0 - r2 * uInvRim2, 0.0);
             if (rim <= 0.0) continue;
-            float w = exp(-0.5 * r2 / uS2) * rim * rim;
+            float w = exp(r2 * uFalloff) * rim * rim;
             vec3 c = texelFetch(uSource, clamp(ivec2(t0) + ivec2(i, j), ivec2(0), uLast), 0).rgb;
             halo += w * smoothstep(0.36, 1.44, max(c.r, max(c.g, c.b)) * uExposure) * c;
             wsum += w;

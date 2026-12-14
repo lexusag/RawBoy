@@ -532,7 +532,9 @@ class RawVideoFrameRenderer(
         val develop = DevelopProgram(forExport = false)
         val copyProgram = SimplePassProgram(COPY_FRAGMENT, trilinear = true)
         val boostProgram = SimplePassProgram(BOOST_FRAGMENT, trilinear = false)
-        val halationPrepass = HalationPrepass()
+        // Compiled on the first take with film halation only.
+        private val prepass = lazy { HalationPrepass() }
+        val halationPrepass by prepass
         val lutTexture = LutTexture()
         val filmTextures = FilmTextures()
         val shadingTexture = ShadingTexture()
@@ -542,7 +544,7 @@ class RawVideoFrameRenderer(
             develop.release()
             copyProgram.release()
             boostProgram.release()
-            halationPrepass.release()
+            if (prepass.isInitialized()) halationPrepass.release()
             lutTexture.release()
             filmTextures.release()
             shadingTexture.release()

@@ -117,13 +117,15 @@ vec3 formGrain(vec3 d, vec2 fullPx) {
     float footprint = max(max(fwidth(fullPx.x), fwidth(fullPx.y)), 1.0);
     vec3 n;
     if (footprint * k >= 2.0) {
-        // Output pixels 2+ film pixels apart barely share a dye cloud, so the cloud sum below is just a unit
-        // Gaussian per pixel: one sample gives the same grain for a fifth of the hashing (RAW video, fit view).
-        n = gaussPx(p);
+        // Output pixels 2+ film pixels apart barely share a dye cloud, so the cloud sum below is just a Gaussian per
+        // pixel: one sample at its standard deviation gives the same grain for a fifth of the hashing (RAW video, fit
+        // view). sqrt(2) * 0.57735: the sum below has variance 2, scaled to std 0.8165.
+        n = gaussPx(p) * 0.81650;
     } else {
         n = gaussPx(p) + 0.5 * (gaussPx(p + ivec2(1, 0)) + gaussPx(p - ivec2(1, 0))
                 + gaussPx(p + ivec2(0, 1)) + gaussPx(p - ivec2(0, 1)));
-        n *= 0.57735; // 1 / sqrt(1 + 4 * 0.25)
+        // 1 / sqrt(3), not 1 / sqrt(1 + 4 * 0.25): std 0.8165. formation.json's grain RMS was fitted with it.
+        n *= 0.57735;
     }
     // Selwyn: sigma at this pixel's area, from sigma through the 48 um aperture (area pi 24^2 um^2).
     float area = uFilmUmPerPx * uFilmUmPerPx / (k * k);
