@@ -115,7 +115,9 @@ class RawVideoTake private constructor(
             val caps = LiveRawVideoRecorder.queryHardwareEncoders()
             val encoders = RecorderRules.encoderOrder(
                 preferred = RecorderRules.MIME_HEVC,
-                wantTenBit = true,
+                // Graded takes are SDR BT.709: 10-bit adds little and Google Photos shows no thumbnail for them (the
+                // 8-bit stabilized copies do). Flat (Apple Log) keeps 10 bits, which grading needs.
+                wantTenBit = r.flat,
                 hasTenBit = caps.hevc10Bit,
                 available = caps.available,
                 avcFallback = true,
