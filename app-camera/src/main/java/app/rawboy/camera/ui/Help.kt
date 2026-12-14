@@ -32,6 +32,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -201,6 +202,9 @@ internal fun CameraHelpButton(onOpenChange: (Boolean) -> Unit) {
 internal fun CameraHelpTopics(scroll: ScrollState, onBack: (() -> Unit)? = null) {
     // -1: the topic list; 0 until the topics' count: a topic; the count: All controls.
     var open by remember { mutableStateOf(-1) }
+    // The installed version, shown right under the title so it is seen as soon as Help opens.
+    val context = LocalContext.current
+    val version = remember { runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull() }
     LaunchedEffect(open) { scroll.scrollTo(0) }
     BackHandler(enabled = open >= 0) { open = -1 }
     if (open >= 0) {
@@ -238,7 +242,7 @@ internal fun CameraHelpTopics(scroll: ScrollState, onBack: (() -> Unit)? = null)
         return
     }
     if (onBack == null) {
-        Text(tr("Help"), style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(bottom = 8.dp))
+        Text(tr("Help"), style = MaterialTheme.typography.titleMedium)
     } else {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = 4.dp)) {
             IconButton(onClick = onBack, modifier = Modifier.padding(end = 4.dp)) {
@@ -246,6 +250,14 @@ internal fun CameraHelpTopics(scroll: ScrollState, onBack: (() -> Unit)? = null)
             }
             Text(tr("Help"), style = MaterialTheme.typography.titleMedium)
         }
+    }
+    if (version != null) {
+        Text(
+            tr("Version %s", version),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(bottom = 8.dp),
+        )
     }
     HELP_TOPICS.forEachIndexed { i, topic -> HelpTopicRow(tr(topic.title), tr(topic.summary)) { open = i } }
     HorizontalDivider(Modifier.padding(vertical = 8.dp))

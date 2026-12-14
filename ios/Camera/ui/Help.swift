@@ -77,13 +77,19 @@ struct CameraHelpRow: View {
     }
 }
 
-/** Help as in iOS Settings: a list of topics, each opening its own page; the version and Ko-fi under the list. */
+/** Help as in iOS Settings: a list of topics, each opening its own page; the version above the list, Ko-fi under it. */
 private struct CameraHelpView: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         NavigationStack {
             List {
+                // The version first, where it is seen as soon as Help opens.
+                Section {
+                    Text(AppVersion.line).font(.headline)
+                        .textSelection(.enabled)
+                        .accessibilityLabel(tr("Version: %s", AppVersion.line))
+                }
                 Section {
                     ForEach(helpTopics) { topic in
                         NavigationLink {
@@ -98,18 +104,13 @@ private struct CameraHelpView: View {
                     }
                 }
                 Section {
-                    VStack(spacing: 0) {
-                        Text(AppVersion.line).font(.footnote).foregroundStyle(.secondary)
-                            .textSelection(.enabled)
-                            .accessibilityLabel(tr("Version: %s", AppVersion.line))
-                        Link(destination: URL(string: "https://ko-fi.com/U7U011XOE")!) {
-                            Text(tr("Support me on Ko-fi"))
-                                .frame(minWidth: 44, minHeight: 44)
-                                .contentShape(Rectangle())
-                        }
-                        // A plain list makes the whole row the link's touch target.
-                        .buttonStyle(.borderless)
+                    Link(destination: URL(string: "https://ko-fi.com/U7U011XOE")!) {
+                        Text(tr("Support me on Ko-fi"))
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
                     }
+                    // A plain list makes the whole row the link's touch target.
+                    .buttonStyle(.borderless)
                     .frame(maxWidth: .infinity)
                 }
                 .listRowBackground(Color.clear)
