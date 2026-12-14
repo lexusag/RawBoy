@@ -714,6 +714,14 @@ internal val UKRAINIAN: Map<String, String> = mapOf(
         "Відео налаштовано для цього телефона: видошукач один раз перезапуститься. Натисніть запис ще раз",
     "Video recording doesn't work on this phone (%s)" to
         "Запис відео не працює на цьому телефоні (%s)",
+    "Finishing the video file…" to
+        "Завершення відеофайлу…",
+    "Writing motion data…" to
+        "Запис даних руху…",
+    "Adding it to Gallery…" to
+        "Додавання до Галереї…",
+    "Saving video" to
+        "Збереження відео",
     "Nothing was recorded" to
         "Нічого не записано",
     "Nothing was recorded: the camera sent no frames" to

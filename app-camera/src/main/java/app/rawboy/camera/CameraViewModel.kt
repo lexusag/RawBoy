@@ -578,6 +578,15 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     /** Elapsed recording time, null when not recording. */
     val recordingMs = _recordingMs.asStateFlow()
 
+    private val _videoSaving = MutableStateFlow<String?>(null)
+
+    /**
+     * What the app is doing after Stop (finishing the file, motion data, Gallery), null when idle. The recorder drains its
+     * encoder and closes the file before [recordingMs] clears, which takes seconds on a long take: the screen shows this
+     * meanwhile instead of a stop button that looks frozen.
+     */
+    val videoSaving = _videoSaving.asStateFlow()
+
     private var recorder: VideoRecorder? = null
     private val videoProbeStore = PrefsVideoProbeStore(application)
 
@@ -1468,6 +1477,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
      * its own, shown instead of the usual message.
      */
     fun stopRecording(failure: String? = null) {
+        if (_videoSaving.value != null) return // already stopped, the file is being finished
         rawTake?.let { take ->
             stopRawRecording(take, failure)
             return
@@ -1486,41 +1496,52 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         recordingJob = null
         _thermalWarning.value = null
         _dimScreen.value = false
+        _videoSaving.value = tr("Finishing the video file…")
         viewModelScope.launch {
-            val uri = withContext(Dispatchers.IO + NonCancellable) { r.stop() }
-            // After the stop: the last frames' encoded times are in the motion file too.
-            val m = endMotion(r)
-            m?.let { mr ->
-                withContext(Dispatchers.IO + NonCancellable) {
-                    if (uri != null) mr.finish(r.startNs, r.clockOffsetNs.takeIf { it != Long.MIN_VALUE } ?: 0L) else mr.abort()
-                }
-            }
-            if (uri != null) {
-                _sessionGalleryUris.update { it + uri }
-                gallery.refresh(if (_sessionOnlyGallery.value) _sessionGalleryUris.value else null)
-                gallery.items.value.firstOrNull { it.primary.id == uri.toString() }?.let { item ->
-                    gallery.loadThumbnail(item, sizePx = 160)?.let { bmp ->
-                        _lastShot.value = LastShot(uri, bmp)
+            try {
+                val uri = withContext(Dispatchers.IO + NonCancellable) { r.stop() }
+                // After the stop: the last frames' encoded times are in the motion file too.
+                val m = endMotion(r)
+                m?.let { mr ->
+                    _videoSaving.value = tr("Writing motion data…")
+                    withContext(Dispatchers.IO + NonCancellable) {
+                        if (uri != null) mr.finish(r.startNs, r.clockOffsetNs.takeIf { it != Long.MIN_VALUE } ?: 0L) else mr.abort()
                     }
                 }
-            }
-            _videoSink.value = null
-            _recordingMs.value = null
-            applyStabilization() // a switch flipped during the recording takes effect now
-            _message.value = when {
-                uri != null && failure != null -> tr("%s. Video saved to Movies/%s", failure, Edition.FOLDER)
-                uri != null && m != null && current.videoSavedFiles == StabilizedFiles.STABILIZED_ONLY -> tr("Video saved to Movies/%s; stabilizing it…", Edition.FOLDER)
-                uri != null && m != null -> tr("Video saved to Movies/%s; stabilizing a copy…", Edition.FOLDER)
-                uri != null -> tr("Video saved to Movies/%s", Edition.FOLDER)
-                failure != null -> failure
-                else -> tr("Nothing was recorded")
-            }
-            // Last, so a quick "can't be stabilized" can't be overwritten by the saved-video message above.
-            if (uri != null && m != null) {
-                val keep = keepOriginal()
-                VideoStabilizer.enqueue(app, uri, r.name, m.file, platform.lenses.motionGain, keep) { text, savedUri ->
-                    onStabilizedDone(text, savedUri, uri, dropped = !keep)
+                if (uri != null) {
+                    _videoSaving.value = tr("Adding it to Gallery…")
+                    _sessionGalleryUris.update { it + uri }
+                    gallery.refresh(if (_sessionOnlyGallery.value) _sessionGalleryUris.value else null)
+                    gallery.items.value.firstOrNull { it.primary.id == uri.toString() }?.let { item ->
+                        gallery.loadThumbnail(item, sizePx = 160)?.let { bmp ->
+                            _lastShot.value = LastShot(uri, bmp)
+                        }
+                    }
                 }
+                _videoSink.value = null
+                _recordingMs.value = null
+                _videoSaving.value = null
+                applyStabilization() // a switch flipped during the recording takes effect now
+                _message.value = when {
+                    uri != null && failure != null -> tr("%s. Video saved to Movies/%s", failure, Edition.FOLDER)
+                    uri != null && m != null && current.videoSavedFiles == StabilizedFiles.STABILIZED_ONLY -> tr("Video saved to Movies/%s; stabilizing it…", Edition.FOLDER)
+                    uri != null && m != null -> tr("Video saved to Movies/%s; stabilizing a copy…", Edition.FOLDER)
+                    uri != null -> tr("Video saved to Movies/%s", Edition.FOLDER)
+                    failure != null -> failure
+                    else -> tr("Nothing was recorded")
+                }
+                // Last, so a quick "can't be stabilized" can't be overwritten by the saved-video message above.
+                if (uri != null && m != null) {
+                    val keep = keepOriginal()
+                    VideoStabilizer.enqueue(app, uri, r.name, m.file, platform.lenses.motionGain, keep) { text, savedUri ->
+                        onStabilizedDone(text, savedUri, uri, dropped = !keep)
+                    }
+                }
+            } finally {
+                // Whatever failed above, the shutter must not stay locked.
+                _videoSink.value = null
+                _recordingMs.value = null
+                _videoSaving.value = null
             }
         }
     }
@@ -1677,33 +1698,42 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         if (take.motion != null) controller.motionListener = null
         _thermalWarning.value = null
         _dimScreen.value = false
+        _videoSaving.value = tr("Finishing the video file…")
         viewModelScope.launch {
-            val result = withContext(Dispatchers.IO + NonCancellable) { take.stop() }
-            val uri = result.uri?.takeIf { result.saved }
-            val m = take.motion?.takeIf { uri != null && it.encodedFrames > 3 }
-            if (uri != null) {
-                _sessionGalleryUris.update { it + uri }
-                gallery.refresh(if (_sessionOnlyGallery.value) _sessionGalleryUris.value else null)
-                gallery.items.value.firstOrNull { it.primary.id == uri.toString() }?.let { item ->
-                    gallery.loadThumbnail(item, sizePx = 160)?.let { bmp -> _lastShot.value = LastShot(uri, bmp) }
+            try {
+                val result = withContext(Dispatchers.IO + NonCancellable) { take.stop() }
+                val uri = result.uri?.takeIf { result.saved }
+                val m = take.motion?.takeIf { uri != null && it.encodedFrames > 3 }
+                if (uri != null) {
+                    _videoSaving.value = tr("Adding it to Gallery…")
+                    _sessionGalleryUris.update { it + uri }
+                    gallery.refresh(if (_sessionOnlyGallery.value) _sessionGalleryUris.value else null)
+                    gallery.items.value.firstOrNull { it.primary.id == uri.toString() }?.let { item ->
+                        gallery.loadThumbnail(item, sizePx = 160)?.let { bmp -> _lastShot.value = LastShot(uri, bmp) }
+                    }
                 }
-            }
-            _recordingMs.value = null
-            updateMotionSensors()
-            applyStabilization()
-            _message.value = when {
-                uri != null && failure != null -> tr("%s. Video saved to Movies/%s", failure, Edition.FOLDER)
-                uri != null && m != null && current.videoSavedFiles == StabilizedFiles.STABILIZED_ONLY -> tr("Video saved to Movies/%s; stabilizing it…", Edition.FOLDER)
-                uri != null && m != null -> tr("Video saved to Movies/%s; stabilizing a copy…", Edition.FOLDER)
-                uri != null -> tr("Video saved to Movies/%s", Edition.FOLDER)
-                failure != null -> failure
-                else -> tr("Nothing was recorded")
-            }
-            if (uri != null && m != null) {
-                val keep = keepOriginal()
-                VideoStabilizer.enqueue(app, uri, take.name, m.file, platform.lenses.motionGain, keep) { text, savedUri ->
-                    onStabilizedDone(text, savedUri, uri, dropped = !keep)
+                _recordingMs.value = null
+                _videoSaving.value = null
+                updateMotionSensors()
+                applyStabilization()
+                _message.value = when {
+                    uri != null && failure != null -> tr("%s. Video saved to Movies/%s", failure, Edition.FOLDER)
+                    uri != null && m != null && current.videoSavedFiles == StabilizedFiles.STABILIZED_ONLY -> tr("Video saved to Movies/%s; stabilizing it…", Edition.FOLDER)
+                    uri != null && m != null -> tr("Video saved to Movies/%s; stabilizing a copy…", Edition.FOLDER)
+                    uri != null -> tr("Video saved to Movies/%s", Edition.FOLDER)
+                    failure != null -> failure
+                    else -> tr("Nothing was recorded")
                 }
+                if (uri != null && m != null) {
+                    val keep = keepOriginal()
+                    VideoStabilizer.enqueue(app, uri, take.name, m.file, platform.lenses.motionGain, keep) { text, savedUri ->
+                        onStabilizedDone(text, savedUri, uri, dropped = !keep)
+                    }
+                }
+            } finally {
+                // Whatever failed above, the shutter must not stay locked.
+                _recordingMs.value = null
+                _videoSaving.value = null
             }
         }
     }
