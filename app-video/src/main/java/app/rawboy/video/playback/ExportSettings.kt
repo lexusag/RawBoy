@@ -1,5 +1,6 @@
 package app.rawboy.video.playback
 
+import app.rawboy.rawvideo.VideoDenoise
 import kotlin.math.max
 
 /** Size of a graded MP4 export. The picture is never upscaled: a take narrower than the choice exports at its own size. */
@@ -16,7 +17,7 @@ enum class ExportBitrate(val label: String) {
 }
 
 /**
- * What the MP4 button asks for: size, bitrate and whether the picture goes through the stabilizer (needs the take's
+ * What the MP4 button asks for: size, bitrate, denoise and whether the picture goes through the stabilizer (needs the take's
  * motion data, [StabilizedMp4Exporter]).
  */
 data class ExportSettings(
@@ -25,6 +26,8 @@ data class ExportSettings(
     val stabilize: Boolean = false,
     /** Extra clockwise rotation in degrees (0, 90, 180, 270) applied on top of the take's recorded orientation. */
     val extraRotationDeg: Int = 0,
+    /** RAW takes only (graded clips were denoised by the phone): Auto follows each frame's measured sensor noise. */
+    val denoise: VideoDenoise.Level = VideoDenoise.Level.AUTO,
 ) {
     val bitrateBps: Int get() = bitrateMbps(resolution, bitrate) * 1_000_000
 

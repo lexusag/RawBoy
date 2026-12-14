@@ -9,6 +9,7 @@ import android.opengl.EGLSurface
 import android.opengl.GLES30
 import android.view.Surface
 import app.rawboy.rawvideo.RawVideoFormat
+import app.rawboy.rawvideo.VideoDenoise
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -47,6 +48,13 @@ class RawVideoFrameRenderer(
     private var external: ExternalLinearizeProgram? = null
 
     private val linear = RenderTarget()
+
+    /** The denoise's output, two in turn: each frame reads the last one's as its history. */
+    private val denoised = arrayOf(RenderTarget(), RenderTarget())
+    private var denoiseAt = 0
+    private var denoiseLastFrame = Int.MIN_VALUE
+    private var denoiseSize = 0L
+    private var denoiseProgram: VideoDenoiseProgram? = null
     private val small = RenderTarget()
     private val halo = RenderTarget()
 
@@ -90,6 +98,9 @@ class RawVideoFrameRenderer(
         cropX: Float = 1f,
         cropY: Float = 1f,
         exposureGain: Float = 1f,
+        denoise: VideoDenoise.Strength? = null,
+        noiseProfile: FloatArray? = null,
+        iso: Int = 0,
     ) {
         check(!closed) { "RawVideoFrameRenderer already closed" }
 
@@ -124,8 +135,35 @@ class RawVideoFrameRenderer(
                 scale = exposureGain,
             )
         }
+        // Denoise (shaders/video_denoise.frag) in the linearize stage's time: thresholds from the frame's own noise.
+        var source = linear
+        if (denoise != null) {
+            val (s, o) = VideoDenoise.profileOf(noiseProfile, iso).let { it[0] to it[1] }
+            val rowMajor = FloatArray(9) { i -> frame.color[(i % 3) * 3 + i / 3] }
+            val model = VideoDenoise.model(s, o, frame.wb, rowMajor, exposureGain, binned = !fullRes)
+            source = denoisePass(linearW, linearH, model, denoise, frameIndex)
+        }
         t.end()
-        developLinear(linearW, linearH, fullW, fullH, params, presentationTimeNs, frameIndex, cropX, cropY, t)
+        developLinear(source, linearW, linearH, fullW, fullH, params, presentationTimeNs, frameIndex, cropX, cropY, t)
+    }
+
+    /**
+     * Runs the denoise over [linear] with the last output as history (only when [frameIndex] follows the last frame
+     * denoised and the size is the same) into the next of [denoised], which it returns.
+     */
+    private fun denoisePass(w: Int, h: Int, model: VideoDenoise.Model, strength: VideoDenoise.Strength, frameIndex: Int): RenderTarget {
+        val size = (w.toLong() shl 32) or h.toLong()
+        val hasPrev = size == denoiseSize && frameIndex == denoiseLastFrame + 1
+        denoiseSize = size
+        denoiseLastFrame = frameIndex
+        val out = denoised[denoiseAt]
+        val prev = denoised[1 - denoiseAt]
+        denoiseAt = 1 - denoiseAt
+        out.ensure(w, h, mipmapped = true)
+        val program = denoiseProgram ?: VideoDenoiseProgram().also { denoiseProgram = it }
+        out.bindForDrawing()
+        program.draw(quad, linear.texture, if (hasPrev) prev.texture else linear.texture, hasPrev, model, strength)
+        return out
     }
 
     /**
@@ -163,7 +201,7 @@ class RawVideoFrameRenderer(
         linear.bindForDrawing()
         val program = external ?: ExternalLinearizeProgram().also { external = it }
         program.draw(quad, textureId, texMatrix, transfer, rotation)
-        developLinear(fullW, fullH, fullW, fullH, params, presentationTimeNs, frameIndex)
+        developLinear(linear, fullW, fullH, fullW, fullH, params, presentationTimeNs, frameIndex)
     }
 
     /**
@@ -171,6 +209,7 @@ class RawVideoFrameRenderer(
      * the centred [cropX] × [cropY] share of the picture is drawn, covering the encoder (a 16:9 file from a 4:3 frame).
      */
     private fun developLinear(
+        source: RenderTarget,
         linearW: Int,
         linearH: Int,
         fullW: Int,
@@ -193,14 +232,14 @@ class RawVideoFrameRenderer(
 
         // Whole-image ~512 px base + highlight-boosted halation copy (matches ViewfinderRenderer)
         t?.begin(GPU_COPIES)
-        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, linear.texture)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, source.texture)
         GLES30.glGenerateMipmap(GLES30.GL_TEXTURE_2D)
         val scale = BASE_MAX_DIMENSION.toFloat() / max(linearW, linearH)
         val sw = max(1, (linearW * scale).roundToInt())
         val sh = max(1, (linearH * scale).roundToInt())
         small.ensure(sw, sh, mipmapped = false)
         small.bindForDrawing()
-        copyProgram.draw(quad, linear.texture)
+        copyProgram.draw(quad, source.texture)
 
         val needHalo = params.bloom > 0f || (params.film != null && params.filmAmount > 0f && params.halation > 0f)
         if (needHalo) {
@@ -222,7 +261,7 @@ class RawVideoFrameRenderer(
         bindUnit(ImageTexture.BLOOM_TAIL_UNIT, small.texture)
         maskTexture.bind(params.skinMask)
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
-        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, linear.texture)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, source.texture)
 
         val lens = if (params.lens.outputWidth == fullW && params.lens.outputHeight == fullH) {
             params.lens
@@ -335,6 +374,9 @@ class RawVideoFrameRenderer(
                 timer?.release()
                 timer = null
                 linear.release()
+                denoised.forEach { it.release() }
+                denoiseProgram?.release()
+                denoiseProgram = null
                 small.release()
                 halo.release()
                 graded?.release()
@@ -506,6 +548,45 @@ class RawVideoFrameRenderer(
             if (trilinear) {
                 GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR)
             }
+        }
+
+        fun release() = GLES30.glDeleteProgram(id)
+    }
+
+    /** `shaders/video_denoise.frag`: this frame and the last output in, the denoised frame out. */
+    private class VideoDenoiseProgram {
+        private val id = GlUtil.createProgram(VERTEX, ShaderSources.VIDEO_DENOISE_FRAG)
+        private val uCur = GLES30.glGetUniformLocation(id, "uCur")
+        private val uPrev = GLES30.glGetUniformLocation(id, "uPrev")
+        private val uHasPrev = GLES30.glGetUniformLocation(id, "uHasPrev")
+        private val uNoiseA = GLES30.glGetUniformLocation(id, "uNoiseA")
+        private val uNoiseB = GLES30.glGetUniformLocation(id, "uNoiseB")
+        private val uTemporal = GLES30.glGetUniformLocation(id, "uTemporal")
+        private val uSpatial = GLES30.glGetUniformLocation(id, "uSpatial")
+
+        fun draw(
+            quad: FullscreenQuad,
+            current: Int,
+            previous: Int,
+            hasPrev: Boolean,
+            model: VideoDenoise.Model,
+            strength: VideoDenoise.Strength,
+        ) {
+            GLES30.glUseProgram(id)
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, current)
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE1)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, previous)
+            GLES30.glUniform1i(uCur, 0)
+            GLES30.glUniform1i(uPrev, 1)
+            GLES30.glUniform1f(uHasPrev, if (hasPrev) 1f else 0f)
+            GLES30.glUniform3fv(uNoiseA, 1, model.a, 0)
+            GLES30.glUniform3fv(uNoiseB, 1, model.b, 0)
+            GLES30.glUniform1f(uTemporal, strength.temporal)
+            GLES30.glUniform1f(uSpatial, strength.spatial)
+            quad.draw()
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
         }
 
         fun release() = GLES30.glDeleteProgram(id)

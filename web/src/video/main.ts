@@ -8,6 +8,7 @@ import { RbrawFile } from './rbraw';
 import { rawOutputSize } from './render';
 import type { RawExportMessage, RawExportRequest } from './rawExportWorker';
 import { TINT_RANGE, WARMTH_RANGE } from './wb';
+import { VIDEO_DENOISE_LEVELS, type VideoDenoiseLevel } from './denoise';
 import { clampRange, formatTime, frameRange, isWhole } from './range';
 
 const app = document.getElementById('app')!;
@@ -25,6 +26,10 @@ app.innerHTML = `
       <input id="rawFiles" type="file" accept=".rbraw,.wav" multiple hidden />
       <label id="takeRow" hidden>Take <select id="takes"></select></label>
       <label id="rawSizeRow" hidden>Size <select id="rawSize"></select></label>
+      <label id="denoiseRow" hidden>Denoise (export)
+        <select id="denoise">${VIDEO_DENOISE_LEVELS.map((d) => `<option value="${d.id}"${d.id === 'auto' ? ' selected' : ''}>${d.label}</option>`).join('')}</select>
+      </label>
+      <div class="note" id="denoiseNote" hidden>Evens out the sensor's noise from frame to frame where the picture holds still, and its colour blotches everywhere. Measured from each frame's noise, so clean low-ISO takes stay as they are. Export only; the preview shows the take as recorded.</div>
       <label id="inputRow">Clip is recorded as
         <select id="input">
           <option value="1" selected>Flat clip from RawBoy Camera (Apple Log)</option>
@@ -274,6 +279,7 @@ async function refreshCodecs(w = video.videoWidth || 1920, h = video.videoHeight
 }
 const wantedCodec = () => $<HTMLSelectElement>('codec').value as ExportCodec;
 const wantedQuality = () => $<HTMLSelectElement>('quality').value as QualityPreset;
+const wantedDenoise = () => $<HTMLSelectElement>('denoise').value as VideoDenoiseLevel;
 
 // Full-size frame: the current graded frame at the clip's own resolution, fit to the screen or 1:1 (scroll to pan).
 const viewer = $('viewer');
@@ -553,7 +559,7 @@ function leaveRaw() {
   raw = null;
   grade.input = Number($<HTMLSelectElement>('input').value) as 0 | 1 | 2;
   for (const id of ['inputRow']) $(id).hidden = false;
-  for (const id of ['takeRow', 'rawSizeRow']) $(id).hidden = true;
+  for (const id of ['takeRow', 'rawSizeRow', 'denoiseRow', 'denoiseNote']) $(id).hidden = true;
   $('export').hidden = false;
   for (const id of ['warmthRow', 'tintRow', 'batch']) $(id).hidden = true;
   takeList = [];
@@ -575,7 +581,7 @@ async function useTake(rbraw: File, wav: File | null, name: string, dir: FileSys
   raw = { take, rbraw, wav, name, dir, index: 0 };
   grade.input = 3;
   $('inputRow').hidden = true;
-  $('rawSizeRow').hidden = false;
+  for (const id of ['rawSizeRow', 'denoiseRow', 'denoiseNote']) $(id).hidden = false;
   for (const id of ['warmthRow', 'tintRow']) $(id).hidden = false;
   applyWb();
   $('export').hidden = true; // the real-time export records a playing <video>
@@ -696,7 +702,7 @@ async function exportRaw() {
   const prog = $<HTMLProgressElement>('prog');
   const cancel = $<HTMLButtonElement>('cancel');
   const busy = (on: boolean) => {
-    for (const id of ['fast', 'open', 'openRaw', 'rawSize', 'takes', 'batch']) $<HTMLButtonElement>(id).disabled = on;
+    for (const id of ['fast', 'open', 'openRaw', 'rawSize', 'denoise', 'takes', 'batch']) $<HTMLButtonElement>(id).disabled = on;
     prog.hidden = cancel.hidden = !on;
     prog.value = 0;
   };
@@ -729,7 +735,7 @@ async function exportRaw() {
   };
   worker.onerror = (e) => finish(`Export failed: ${e.message}`);
   cancel.onclick = () => worker.postMessage({ cancel: true });
-  const request: RawExportRequest = { rbraw: r.rbraw, wav: r.wav, grade: { ...grade, input: 3 }, codec: wanted, quality: wantedQuality(), half: rawHalf(), out, ...range, stabilize: stabilise };
+  const request: RawExportRequest = { rbraw: r.rbraw, wav: r.wav, grade: { ...grade, input: 3 }, codec: wanted, quality: wantedQuality(), half: rawHalf(), denoise: wantedDenoise(), out, ...range, stabilize: stabilise };
   worker.postMessage(request);
 }
 
@@ -757,12 +763,13 @@ async function exportAllTakes() {
   stopRaw();
   const wanted = wantedCodec();
   const quality = wantedQuality();
+  const denoise = wantedDenoise();
   const half = rawHalf();
   const stabilise = wantStab();
   const gradeNow: VideoGrade = { ...grade, input: 3 };
   const prog = $<HTMLProgressElement>('prog');
   const cancel = $<HTMLButtonElement>('cancel');
-  const ids = ['fast', 'open', 'openRaw', 'rawSize', 'takes', 'batch'];
+  const ids = ['fast', 'open', 'openRaw', 'rawSize', 'denoise', 'takes', 'batch'];
   for (const id of ids) $<HTMLButtonElement>(id).disabled = true;
   prog.hidden = cancel.hidden = false;
   prog.value = 0;
@@ -803,7 +810,7 @@ async function exportAllTakes() {
             else done(() => reject(new Error(m.message)));
           };
           worker.onerror = (e) => done(() => reject(new Error(e.message)));
-          const request: RawExportRequest = { rbraw, wav, grade: gradeNow, codec: wanted, quality, half, out, stabilize: stabilise };
+          const request: RawExportRequest = { rbraw, wav, grade: gradeNow, codec: wanted, quality, half, denoise, out, stabilize: stabilise };
           if (stopped) return done(resolve);
           worker.postMessage(request);
         });

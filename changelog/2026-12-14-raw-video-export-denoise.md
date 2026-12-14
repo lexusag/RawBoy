@@ -1,0 +1,5 @@
+**Denoise for RAW video exports (RawBoy Video Android, web video page, 2026-12-14)**
+
+- RawBoy Video's MP4 export and the web video page's RAW-take export have a **Denoise** choice: Off, **Auto** (the default) or Strong. Where the picture holds still, each frame is evened out with the ones before it (a still picture keeps about 40% of its noise, Strong 30%); colour blotches are smoothed everywhere, and moving parts get a light edge-aware smoothing without trails.
+- Auto follows each frame's own sensor noise (the noise profile the phone records with every frame), so clean low-ISO takes stay as they are and night takes get the most. Recorded clips (Log, HLG) and the preview are unchanged.
+- Code: `shaders/video_denoise.frag`, `engine/.../rawvideo/VideoDenoise.kt`, `RawVideoFrameRenderer`, `GradedMp4Exporter`, `ExportDialog`; web `web/src/video/denoise.ts`, `render.ts`, `rawExportWorker.ts`, `main.ts`; Docs: `docs/raw-video.md`, `docs/features.md`; Tests: `VideoDenoiseTest.kt`, `denoise.test.ts`.

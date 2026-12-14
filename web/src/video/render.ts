@@ -1,4 +1,6 @@
 import type { LutData } from '../engine/lut/LutData';
+import VIDEO_DENOISE from '../../../shaders/video_denoise.frag?raw';
+import { noiseProfileOf, videoNoiseModel, type VideoDenoiseStrength } from './denoise';
 import { warmthMatrix } from './wb';
 import { colourOf, colourOf2020, type RbrawFrame, type RbrawHeader } from './rbraw';
 
@@ -230,6 +232,12 @@ export class VideoRenderer {
   private lutIds: (string | null)[] = [null, null, null];
   private uni = new Map<string, WebGLUniformLocation | null>();
   private raw: { prog: WebGLProgram; rawTex: WebGLTexture; shadingTex: WebGLTexture; target: WebGLTexture; fbo: WebGLFramebuffer; size: string; shading: Float32Array | null; uni: Map<string, WebGLUniformLocation | null> } | null = null;
+  private dn: { prog: WebGLProgram; tex: [WebGLTexture, WebGLTexture]; size: string; at: number; lastFrame: number; uni: Map<string, WebGLUniformLocation | null> } | null = null;
+  /**
+   * Denoise for the RAW frames drawn next (shaders/video_denoise.frag), or null for none. Its temporal part uses the
+   * frame drawn before when [drawRaw]'s frame number follows it, so set it for a run of consecutive frames (an export).
+   */
+  denoise: VideoDenoiseStrength | null = null;
   /** Stabilisation for the next draws: the picture is shifted by (x, y) (fractions of the frame) and zoomed in. Off: 0, 0, 1. */
   stab = { x: 0, y: 0, zoom: 1 };
   private compile: (type: number, src: string) => WebGLShader;
@@ -355,6 +363,12 @@ export class VideoRenderer {
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, r.target, 0);
     gl.viewport(0, 0, w, hh);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
+    let developed = r.target;
+    if (this.denoise) {
+      const [s, o] = noiseProfileOf(f.meta.noiseProfile, f.meta.iso);
+      const model = videoNoiseModel(s, o, wb, toRec2020, rawFrameScale(f.meta.postRawBoost), half);
+      developed = this.denoisePass(r.target, w, hh, model, this.denoise, frame);
+    }
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.useProgram(this.prog);
     this.setSize(w, hh);
@@ -363,8 +377,72 @@ export class VideoRenderer {
     this.uploadLut(1, g.film);
     this.uploadLut(2, g.print);
     gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, r.target);
+    gl.bindTexture(gl.TEXTURE_2D, developed);
     this.grade({ ...g, input: 3 }, frame);
+  }
+
+  /** Runs the denoise over [source] (w × h, linear) with the last output as history; returns the texture it wrote. */
+  private denoisePass(source: WebGLTexture, w: number, h: number, model: { a: number[]; b: number[] }, strength: VideoDenoiseStrength, frame: number): WebGLTexture {
+    const gl = this.gl;
+    const d = this.denoiseProgram();
+    const size = `${w}x${h}`;
+    const fresh = d.size !== size;
+    if (fresh) {
+      d.size = size;
+      for (const t of d.tex) {
+        gl.bindTexture(gl.TEXTURE_2D, t);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, w, h, 0, gl.RGBA, gl.HALF_FLOAT, null);
+      }
+    }
+    const hasPrev = !fresh && frame === d.lastFrame + 1;
+    d.lastFrame = frame;
+    const out = d.tex[d.at];
+    const prev = d.tex[1 - d.at];
+    d.at = 1 - d.at;
+    const u = (n: string) => {
+      if (!d.uni.has(n)) d.uni.set(n, gl.getUniformLocation(d.prog, n));
+      return d.uni.get(n)!;
+    };
+    gl.useProgram(d.prog);
+    gl.activeTexture(gl.TEXTURE6);
+    gl.bindTexture(gl.TEXTURE_2D, source);
+    gl.activeTexture(gl.TEXTURE7);
+    gl.bindTexture(gl.TEXTURE_2D, prev);
+    gl.uniform1i(u('uCur'), 6);
+    gl.uniform1i(u('uPrev'), 7);
+    gl.uniform1f(u('uHasPrev'), hasPrev ? 1 : 0);
+    gl.uniform3fv(u('uNoiseA'), model.a);
+    gl.uniform3fv(u('uNoiseB'), model.b);
+    gl.uniform1f(u('uTemporal'), strength.temporal);
+    gl.uniform1f(u('uSpatial'), strength.spatial);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.raw!.fbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, out, 0);
+    gl.viewport(0, 0, w, h);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    // Unbind both, so neither is a sampler while the other pass renders into it.
+    gl.activeTexture(gl.TEXTURE6);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    gl.activeTexture(gl.TEXTURE7);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    return out;
+  }
+
+  private denoiseProgram() {
+    if (this.dn) return this.dn;
+    const gl = this.gl;
+    const prog = gl.createProgram()!;
+    gl.attachShader(prog, this.compile(gl.VERTEX_SHADER, VERT));
+    gl.attachShader(prog, this.compile(gl.FRAGMENT_SHADER, VIDEO_DENOISE));
+    gl.linkProgram(prog);
+    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog) ?? 'link error');
+    const tex = () => {
+      const t = gl.createTexture()!;
+      gl.bindTexture(gl.TEXTURE_2D, t);
+      for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]] as const) gl.texParameteri(gl.TEXTURE_2D, k, v);
+      return t;
+    };
+    this.dn = { prog, tex: [tex(), tex()], size: '', at: 0, lastFrame: -2, uni: new Map() };
+    return this.dn;
   }
 
   private rawPass() {

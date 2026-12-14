@@ -21,6 +21,7 @@ import app.rawboy.gl.RawVideoFrameRenderer
 import app.rawboy.gl.ShaderParams
 import app.rawboy.lens.LensInfo
 import app.rawboy.lens.LensTransform
+import app.rawboy.rawvideo.VideoDenoise
 import app.rawboy.video.capture.TakeSummary
 import app.rawboy.video.raw.RawVideoNative
 import app.rawboy.video.raw.RbrawFormat
@@ -59,6 +60,8 @@ object GradedMp4Exporter {
         val nameTag: String = "",
         /** Extra clockwise rotation (0/90/180/270) added to header.sensorOrientation. */
         val extraRotationDeg: Int = 0,
+        /** RAW takes only: temporal + spatial denoise from each frame's noise profile (`shaders/video_denoise.frag`). */
+        val denoise: VideoDenoise.Level = VideoDenoise.Level.OFF,
     )
 
     data class Result(
@@ -318,6 +321,7 @@ object GradedMp4Exporter {
             var lastBoostEv = Float.NaN
             var currentShaderParams: ShaderParams? = null
             var framesEncoded = 0
+            val denoise = VideoDenoise.strengthOf(options.denoise)
 
             for (i in 0 until frameCount) {
                 if (isCancelled()) throw CancellationException("MP4 export cancelled")
@@ -382,6 +386,9 @@ object GradedMp4Exporter {
                         params = currentShaderParams,
                         presentationTimeNs = ptsNs,
                         frameIndex = i,
+                        denoise = denoise,
+                        noiseProfile = meta.noiseProfile,
+                        iso = meta.iso,
                     )
                 } finally {
                     rawFrames.recycle(rf)

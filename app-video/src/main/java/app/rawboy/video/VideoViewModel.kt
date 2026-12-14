@@ -1465,6 +1465,7 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
             bitrateBps = settings.bitrateBps,
             nameTag = "_${settings.resolution.tag}",
             extraRotationDeg = settings.extraRotationDeg,
+            denoise = settings.denoise,
         )
         val gain = MotionGains.forLens(take.lensLabel)
         val what = "MP4 ${settings.resolution.label}${if (stabilize) " stabilized" else ""} (${opts.look.name})"
