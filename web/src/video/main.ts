@@ -27,7 +27,7 @@ app.innerHTML = `
       <label id="takeRow" hidden>Take <select id="takes"></select></label>
       <label id="rawSizeRow" hidden>Size <select id="rawSize"></select></label>
       <label id="denoiseRow" hidden>Denoise (export)
-        <select id="denoise">${VIDEO_DENOISE_LEVELS.map((d) => `<option value="${d.id}"${d.id === 'auto' ? ' selected' : ''}>${d.label}</option>`).join('')}</select>
+        <select id="denoise">${VIDEO_DENOISE_LEVELS.map((d) => `<option value="${d.id}">${d.label}</option>`).join('')}</select>
       </label>
       <div class="note" id="denoiseNote" hidden>Evens out the sensor's noise from frame to frame where the picture holds still, and its colour blotches everywhere. Measured from each frame's noise, so clean low-ISO takes stay as they are. Export only; the preview shows the take as recorded.</div>
       <label id="inputRow">Clip is recorded as
@@ -280,6 +280,13 @@ async function refreshCodecs(w = video.videoWidth || 1920, h = video.videoHeight
 const wantedCodec = () => $<HTMLSelectElement>('codec').value as ExportCodec;
 const wantedQuality = () => $<HTMLSelectElement>('quality').value as QualityPreset;
 const wantedDenoise = () => $<HTMLSelectElement>('denoise').value as VideoDenoiseLevel;
+// Denoise is opt-in (Off the first time) and remembered.
+{
+  const sel = $<HTMLSelectElement>('denoise');
+  const saved = localStorage.getItem('video.exportDenoise');
+  if (saved && VIDEO_DENOISE_LEVELS.some((d) => d.id === saved)) sel.value = saved;
+  sel.addEventListener('change', () => localStorage.setItem('video.exportDenoise', sel.value));
+}
 
 // Full-size frame: the current graded frame at the clip's own resolution, fit to the screen or 1:1 (scroll to pan).
 const viewer = $('viewer');

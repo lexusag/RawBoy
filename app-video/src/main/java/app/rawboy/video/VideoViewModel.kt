@@ -18,6 +18,7 @@ import app.rawboy.develop.DevelopParams
 import app.rawboy.film.FilmData
 import app.rawboy.film.FilmStocks
 import app.rawboy.rawvideo.TorchRules
+import app.rawboy.rawvideo.VideoDenoise
 import app.rawboy.gl.GlProgramCache
 import app.rawboy.gl.RawPreviewFrames
 import app.rawboy.gl.ShaderParams
@@ -318,6 +319,9 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
         // develop shader again, ~2.5 s of black on a Pixel 9 Pro.
         GlProgramCache.init(app.cacheDir)
         _ui.update { it.copy(lockOnRecord = settings.getBoolean(KEY_LOCK_ON_RECORD, false)) }
+        // Denoise on export is opt-in and remembered: the last choice comes back, Off the first time.
+        val savedDenoise = VideoDenoise.Level.entries.firstOrNull { it.name == settings.getString(KEY_EXPORT_DENOISE, null) }
+        if (savedDenoise != null) _ui.update { it.copy(exportSettings = it.exportSettings.copy(denoise = savedDenoise)) }
         camera.onTelemetry = { tel ->
             _ui.update { it.copy(telemetry = tel) }
             val boostEv = boostToEv(tel.postRawBoost)
@@ -1512,6 +1516,7 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
 
     fun changeExportSettings(settings: ExportSettings) {
         _ui.update { it.copy(exportSettings = settings) }
+        this.settings.edit().putString(KEY_EXPORT_DENOISE, settings.denoise.name).apply()
     }
 
     fun dismissExportDialog() {
@@ -2003,6 +2008,7 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
         private const val TORCH_CHECK_MS = 5_000L
         private const val MIN_FREE_BYTES = 1024L * 1024L * 1024L // 1 GB safety floor
         private const val KEY_LOCK_ON_RECORD = "lockOnRecord"
+        private const val KEY_EXPORT_DENOISE = "exportDenoise"
         /** Time auto exposure gets to settle on a long-pressed spot before it is locked. */
         private const val LOCK_SETTLE_MS = 700L
     }
