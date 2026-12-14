@@ -11,6 +11,7 @@ val VIDEO_HELP_SECTIONS: List<HelpSection> = listOf(
             HelpItem("Tap viewfinder", "Focuses and meters exposure on that spot."),
             HelpItem("Long-press viewfinder", "Focuses, meters, and locks AE, AF, and white balance on that spot until unlocked."),
             HelpItem("Volume buttons", "Starts and stops recording while on the Capture screen."),
+            HelpItem("Torch button", "At the top, on lenses with a flash: keeps the flash light on while filming, also mid-take (auto exposure follows it; a lock or manual ISO/shutter keeps its values). Goes out by itself when the phone gets hot or the battery is under 10% unplugged, and whenever the camera closes."),
             HelpItem("AE / WB Lock", "Locks auto exposure and white balance (or white balance only when shutter/ISO are manual)."),
             HelpItem("Format pill", "Opens frame crop, recording codec, 24p/30p rate, RAW16/RAW10 sensor bus, SSD target, OIS, Gyro data, and Restore defaults."),
         ),

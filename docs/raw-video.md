@@ -366,6 +366,17 @@ names together, then open them with **Open RAW take…** on RawBoy Video's web p
   through the player's menu), a zip per take (Windows and macOS disagree on streamed zip64), and pairing with RawBoy
   Desktop.
 
+## 6j. Torch (2026-12-14)
+
+A torch button sits in the capture screen's top bar (lenses whose camera has a flash): the flash LED held on while
+filming (`FLASH_MODE_TORCH` in `RawVideoCameraController.buildRequestBuilder`), for RAW takes and Log HEVC / AV1 alike.
+FLASH_MODE works with `CONTROL_AE_MODE_ON` and `OFF`, so auto exposure follows the light, while a lock or manual
+ISO / shutter keeps its values. It changes only the repeating request, so it can be switched mid-take. It is never
+remembered (off whenever the camera closes: pause, Clips, player, probe), and `VideoViewModel` turns it off by itself
+at thermal status SEVERE or at 10% battery unplugged (`TorchRules` in the engine, shared with RawBoy Camera), with a
+toast. It draws about a watt next to the camera module, so long takes with it reach the heat limits sooner. Untested on
+a phone when added.
+
 ## 7. Phased Roadmap
 
 | Phase | Scope | Status |

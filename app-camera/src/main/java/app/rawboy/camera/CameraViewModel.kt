@@ -117,6 +117,7 @@ import app.rawboy.camera.capture.RawVideoFailure
 import app.rawboy.camera.capture.RawVideoTake
 import app.rawboy.camera.capture.VideoCaptureEngines
 import app.rawboy.camera.capture.VideoEngineChoice
+import app.rawboy.rawvideo.TorchRules
 import app.rawboy.rawvideo.LiveRawVideoRecorder
 import app.rawboy.rawvideo.RawVideoFormat
 import app.rawboy.gl.VideoSink
@@ -563,6 +564,18 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     /** One event per capture, as the request goes to the camera: the UI's shutter feedback. */
     // ---- Video (prototype: the viewfinder's look recorded as 1080p30 H.264 + stereo AAC) ----
 
+    // ---- Video torch ([TorchRules]) ----
+
+    private val _torchAvailable = MutableStateFlow(false)
+
+    /** The lens in use has a torch (the flash LED): video mode shows its button. */
+    val torchAvailable = _torchAvailable.asStateFlow()
+
+    private val _videoTorch = MutableStateFlow(false)
+
+    /** Video mode's torch is on. Never remembered: it goes out on leaving video mode, the app or a lens without one. */
+    val videoTorch = _videoTorch.asStateFlow()
+
     private val _videoMode = MutableStateFlow(false)
 
     /** Photo / Video switch; not remembered between starts. */
@@ -674,6 +687,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     fun setVideoMode(on: Boolean) {
         if (_recordingMs.value != null || _longExposing.value || selfTimerJob != null) return
         _videoMode.value = on
+        if (!on) setVideoTorch(false)
         if (current.flatVideo) setExposureLock(false) // flat video changes exposure compensation
         controller.setExposureBias(exposureBias(current))
         controller.setVideoFps(activeVideoFps())
@@ -1220,6 +1234,50 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         // Enhanced records the whole 4:3 frame: the session restarts with the new stream when the settings change.
         // Changing it restarts the preview (a visible blink and a new crop): not in the middle of a recording.
         if (_recordingMs.value == null) applyStabilization()
+    }
+
+    /** Watches heat and battery while the torch is on ([TorchRules.mustBeOff]). */
+    private var torchGuard: Job? = null
+
+    /** The torch button (video mode): on or off, also mid-recording. Refused when the phone is hot or the battery low. */
+    fun toggleVideoTorch() {
+        if (!_videoMode.value || !_torchAvailable.value) return
+        val on = !_videoTorch.value
+        if (on) {
+            torchOffReason()?.let {
+                _message.value = tr(it.message)
+                return
+            }
+        }
+        setVideoTorch(on)
+        _message.value = if (on) tr("Torch: on") else tr("Torch: off")
+    }
+
+    private fun setVideoTorch(on: Boolean) {
+        if (_videoTorch.value == on) return
+        _videoTorch.value = on
+        controller.setVideoTorch(on)
+        torchGuard?.cancel()
+        torchGuard = if (on) viewModelScope.launch {
+            while (true) {
+                delay(TORCH_CHECK_MS)
+                val why = torchOffReason() ?: continue
+                Log.i(TAG, "video torch off: $why")
+                setVideoTorch(false)
+                _message.value = tr(why.message)
+                break
+            }
+        } else null
+    }
+
+    /** Why the torch can't be on now (heat, low battery unplugged), or null. */
+    private fun torchOffReason(): TorchRules.Off? {
+        val power = app.getSystemService(PowerManager::class.java)
+        val battery = app.getSystemService(BatteryManager::class.java)
+        val thermal = runCatching { power.currentThermalStatus }.getOrDefault(-1)
+        val level = runCatching { battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) }.getOrDefault(-1)
+        val charging = runCatching { battery.isCharging }.getOrDefault(false)
+        return TorchRules.mustBeOff(thermal, level, charging)
     }
 
     /** What the viewfinder's stabilization button turns back on: the last mode that wasn't Off. */
@@ -2253,6 +2311,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         ShotSaver.flushStreetPacing()
         cancelSelfTimer()
         stopRecording() // a recording never carries on in the background
+        setVideoTorch(false) // nor does the torch
         updateMotionSensors() // a recording still finishing keeps them until it is written
         updateLocation()
         // The process may be killed in the background: write settings still waiting for a slider to rest.
@@ -2496,6 +2555,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         _videoPreviewStabAvailable.value = inf.supportsPreviewStabilization
         _screenFlashCamera.value = inf.isFront && !inf.hasFlash
         _flashAvailable.value = inf.hasFlash || _screenFlashCamera.value
+        _torchAvailable.value = controller.hasTorch(inf)
+        if (!_torchAvailable.value) setVideoTorch(false)
         _hiRes.value = inf.hiRes
         _hardwareDepthAvailable.value = inf.hasHardwareDepth
         _dualPixelAvailable.value = controller.dualPixelUsable(inf)
@@ -4201,6 +4262,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     companion object {
         private const val TAG = "RawBoyCamera"
+        /** How often heat and battery are read while the video torch is on. */
+        private const val TORCH_CHECK_MS = 5_000L
         /** Logcat tag of the live noise gate's once-a-second line ([videoNoise]). */
         private const val NOISE_TAG = "RawBoyNoise"
         private const val NOISE_LOG_MS = 1000L

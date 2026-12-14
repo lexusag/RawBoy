@@ -156,6 +156,7 @@ class VideoActivity : ComponentActivity() {
                             onToggleAeLock = vm::toggleAeLock,
                             onEvCompensation = vm::setEvCompensation,
                             onToggleOis = vm::toggleOis,
+                            onToggleTorch = vm::toggleTorch,
                             onFocusAt = vm::focusAt,
                             onLockAt = vm::lockAt,
                             onToggleLockOnRecord = vm::toggleLockOnRecord,

@@ -4,7 +4,9 @@ import android.app.Application
 import android.content.Intent
 import android.graphics.SurfaceTexture
 import android.net.Uri
+import android.os.BatteryManager
 import android.os.Environment
+import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
 import androidx.core.content.FileProvider
@@ -15,6 +17,7 @@ import app.rawboy.auto.looks.Look
 import app.rawboy.develop.DevelopParams
 import app.rawboy.film.FilmData
 import app.rawboy.film.FilmStocks
+import app.rawboy.rawvideo.TorchRules
 import app.rawboy.gl.GlProgramCache
 import app.rawboy.gl.RawPreviewFrames
 import app.rawboy.gl.ShaderParams
@@ -124,6 +127,10 @@ data class VideoUiState(
     val audioRightDb: Float = -60f,
     val audioEnabled: Boolean = true,
     val audioActiveSource: String = "",
+    /** The active lens has a torch (flash LED). */
+    val torchAvailable: Boolean = false,
+    /** The torch is on ([TorchRules]); never remembered, it goes out whenever the camera closes. */
+    val torchOn: Boolean = false,
     val thermalLevel: ThermalMonitor.Level = ThermalMonitor.Level.COOL,
     /** Phone (battery) temperature in °C, NaN until read. */
     val temperatureC: Float = Float.NaN,
@@ -259,6 +266,7 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
     private val camera = RawVideoCameraController(app, captureRawFrames)
     private val thermal = ThermalMonitor(app, onStatus = { level ->
         _ui.update { it.copy(thermalLevel = level) }
+        if (level.isWarning && _ui.value.torchOn) turnTorchOff(TorchRules.Off.HOT)
         if (level.shouldStop && _ui.value.recording) {
             stopRecording(reason = "Stopped: device reached thermal limit")
         }
@@ -332,6 +340,7 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
             it.copy(
                 lenses = camera.lenses,
                 activeLens = initialLens,
+                torchAvailable = initialLens?.let(camera::hasTorch) == true,
                 hwAv1Supported = hwCaps?.av1Name != null,
                 activeLensSupportsRaw10 = initialLens?.let(camera::supportsRaw10) == true,
                 takes = takeStore.listTakes(),
@@ -367,7 +376,7 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
         }
         clipPlayer?.pause()
         videoPlayer?.pause()
-        camera.stop()
+        stopCamera()
     }
 
     fun onActivityResume(hasCamera: Boolean) {
@@ -391,6 +400,7 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
         _ui.update {
             it.copy(
                 activeLens = lens,
+                torchAvailable = camera.hasTorch(lens),
                 frameRate = rate,
                 sensorBusFormat = bus,
                 activeLensSupportsRaw10 = supportsRaw10,
@@ -574,6 +584,60 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
         val updated = cur.copy(evCompensation = clamped)
         camera.updateExposure(updated)
         _ui.update { it.copy(exposure = updated) }
+    }
+
+    /** Closes the camera; the torch goes out with it and stays out when the camera opens again. */
+    private fun stopCamera() {
+        if (_ui.value.torchOn) setTorch(false)
+        camera.stop()
+    }
+
+    /** Watches the battery while the torch is on (heat comes through [thermal]). */
+    private var torchGuard: Job? = null
+
+    /** The torch button: the flash LED on or off, also mid-take. Refused when the phone is hot or the battery low. */
+    fun toggleTorch() {
+        val on = !_ui.value.torchOn
+        if (on) {
+            if (!_ui.value.torchAvailable) return
+            torchOffReason()?.let {
+                showToast(it.message)
+                return
+            }
+        }
+        setTorch(on)
+    }
+
+    private fun setTorch(on: Boolean) {
+        camera.setTorch(on)
+        _ui.update { it.copy(torchOn = on) }
+        torchGuard?.cancel()
+        torchGuard = if (on) viewModelScope.launch {
+            while (isActive) {
+                delay(TORCH_CHECK_MS)
+                torchOffReason()?.let {
+                    turnTorchOff(it)
+                    break
+                }
+            }
+        } else null
+    }
+
+    private fun turnTorchOff(why: TorchRules.Off) {
+        Log.i(TAG, "torch off: $why")
+        setTorch(false)
+        showToast(why.message)
+    }
+
+    /** Why the torch can't be on now (heat, low battery unplugged), or null. */
+    private fun torchOffReason(): TorchRules.Off? {
+        val power = app.getSystemService(PowerManager::class.java)
+        val battery = app.getSystemService(BatteryManager::class.java)
+        return TorchRules.mustBeOff(
+            runCatching { power.currentThermalStatus }.getOrDefault(-1),
+            runCatching { battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) }.getOrDefault(-1),
+            runCatching { battery.isCharging }.getOrDefault(false),
+        )
     }
 
     fun toggleOis() {
@@ -1109,7 +1173,7 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
         if (_ui.value.recording) return
         closePlayer()
         closeVideo()
-        camera.stop()
+        stopCamera()
         _ui.update { it.copy(screen = AppScreen.CLIPS, takes = takeStore.listTakes()) }
         refreshStorageEstimate()
         refreshSsd()
@@ -1138,7 +1202,7 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
         if (_ui.value.recording || _ui.value.exportStatus != null) return
         closePlayer()
         closeVideo()
-        camera.stop()
+        stopCamera()
         viewModelScope.launch(Dispatchers.IO) {
             val clip = VideoClipLibrary.probe(app, uri, name)
             withContext(Dispatchers.Main) {
@@ -1329,7 +1393,7 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
 
     fun openPlayer(take: TakeSummary) {
         closePlayer()
-        camera.stop()
+        stopCamera()
         viewModelScope.launch(Dispatchers.IO) {
             val player = runCatching {
                 RawClipPlayer(
@@ -1681,7 +1745,7 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
         }
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                camera.stop()
+                stopCamera()
                 // Give the HAL a brief beat to release the camera device before the probe opens it.
                 delay(180L)
                 val outcome = onboardingProbe.runFullProbe(
@@ -1740,7 +1804,7 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
         }
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                camera.stop()
+                stopCamera()
                 delay(180L)
                 val updated = onboardingProbe.runDarkFrameProbe(
                     previous = prev,
@@ -1931,6 +1995,8 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
 
     companion object {
         private const val TAG = "RawBoyVideoVM"
+        /** How often the battery is read while the torch is on. */
+        private const val TORCH_CHECK_MS = 5_000L
         private const val MIN_FREE_BYTES = 1024L * 1024L * 1024L // 1 GB safety floor
         private const val KEY_LOCK_ON_RECORD = "lockOnRecord"
         /** Time auto exposure gets to settle on a long-pressed spot before it is locked. */

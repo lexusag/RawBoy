@@ -103,6 +103,7 @@ fun CaptureScreen(
     onToggleAeLock: () -> Unit,
     onEvCompensation: (Float) -> Unit,
     onToggleOis: () -> Unit,
+    onToggleTorch: () -> Unit,
     onFocusAt: (Float, Float) -> Unit,
     onLockAt: (Float, Float) -> Unit,
     onToggleLockOnRecord: () -> Unit,
@@ -158,6 +159,7 @@ fun CaptureScreen(
                         state = state,
                         guide = guide,
                         onCycleGuide = { guide = guide.next() },
+                        onToggleTorch = onToggleTorch,
                         onOpenDiagnostics = onOpenDiagnostics,
                     )
                 },
@@ -947,6 +949,7 @@ private fun TopTelemetryBar(
     state: VideoUiState,
     guide: FrameGuide,
     onCycleGuide: () -> Unit,
+    onToggleTorch: () -> Unit,
     onOpenDiagnostics: () -> Unit,
 ) {
     Column(modifier = Modifier.fillMaxWidth().background(VideoColors.GraphiteSurface)) {
@@ -1014,6 +1017,15 @@ private fun TopTelemetryBar(
                         color = VideoColors.WarningRed,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
+                    )
+                }
+                if (state.torchAvailable) {
+                    // The flash LED held on while filming; can be switched mid-take.
+                    SmallIconButton(
+                        icon = VideoIcons.Torch,
+                        contentDescription = if (state.torchOn) "Torch on" else "Torch off",
+                        active = state.torchOn,
+                        onClick = onToggleTorch,
                     )
                 }
                 SmallIconButton(
