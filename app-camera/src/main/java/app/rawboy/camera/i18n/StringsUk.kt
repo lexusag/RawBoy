@@ -394,6 +394,8 @@ internal val UKRAINIAN: Map<String, String> = mapOf(
         "Роздільність",
     "Enhanced stabilization records 1080p" to
         "Посилена стабілізація записує 1080p",
+    "Video from RAW records 4K only with Flat video" to
+        "Відео з RAW записує 4K лише з пласким відео",
     "4K: 3840 × 2160, about 2.5× the storage" to
         "4K: 3840 × 2160, приблизно в 2,5 раза більше місця",
     "Viewfinder" to
