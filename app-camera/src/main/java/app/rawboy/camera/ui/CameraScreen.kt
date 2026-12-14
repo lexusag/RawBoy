@@ -2599,14 +2599,20 @@ private fun SettingsContent(settings: CameraSettings, vm: CameraViewModel, recor
             // Only where a lens streams 3840 x 2160 (from the ISP, or RAW video from a sensor that wide) and a hardware
             // encoder takes it (docs/video-4k30.md).
             if (video4k && DeviceMemory.heavyFeatures) {
+                // RAW video with the look can't develop 4K in time (RAW_VIDEO_4K_NEEDS_FLAT): 1080p until Flat is on.
+                val graded1080 = videoEngine?.raw == true && !settings.flatVideo
                 SettingChoice(
                     title = "Resolution",
-                    subtitle = if (settings.videoMotionData) "Enhanced stabilization records 1080p" else "4K: 3840 × 2160, about 2.5× the storage",
+                    subtitle = when {
+                        settings.videoMotionData -> "Enhanced stabilization records 1080p"
+                        graded1080 -> "Video from RAW records 4K only with Flat video"
+                        else -> "4K: 3840 × 2160, about 2.5× the storage"
+                    },
                     options = listOf(false, true),
-                    selected = settings.video4k && !settings.videoMotionData,
+                    selected = settings.video4k && !settings.videoMotionData && !graded1080,
                     label = { if (it) "4K" else "1080p" },
                     onSelect = vm::setVideo4k,
-                    enabled = !recording && !settings.videoMotionData,
+                    enabled = !recording && !settings.videoMotionData && !graded1080,
                 )
             }
             SettingChoice(

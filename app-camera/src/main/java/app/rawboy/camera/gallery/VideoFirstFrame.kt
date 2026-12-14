@@ -76,7 +76,10 @@ internal object VideoFirstFrame {
         }
     }
 
-    /** Samples [image] (YUV 4:2:0, 8-bit or P010) down to at most [maxSide], nearest neighbour. */
+    /**
+     * Averages [image] (YUV 4:2:0, 8-bit or 16-bit samples) down to at most [maxSide]: up to 4x4 samples per output
+     * pixel, since a single sample per pixel showed the take's grain as coloured speckles.
+     */
     private fun toBitmap(image: Image, maxSide: Int): Bitmap? {
         val crop = image.cropRect
         val w = crop.width()
@@ -85,20 +88,32 @@ internal object VideoFirstFrame {
         val scale = max(1f, max(w, h) / maxSide.toFloat())
         val outW = (w / scale).roundToInt().coerceAtLeast(1)
         val outH = (h / scale).roundToInt().coerceAtLeast(1)
-        val tenBit = image.format == ImageFormat.YCBCR_P010
         val (yP, uP, vP) = image.planes
+        // 10-bit output can come labelled YUV_420_888 with 2-byte luma samples: reading one byte of each gave noise.
+        val tenBit = image.format == ImageFormat.YCBCR_P010 || yP.pixelStride >= 2
+        val taps = scale.toInt().coerceIn(1, 4)
         val pixels = IntArray(outW * outH)
         for (oy in 0 until outH) {
-            val y = crop.top + ((oy + 0.5f) * scale).toInt().coerceAtMost(h - 1)
             for (ox in 0 until outW) {
-                val x = crop.left + ((ox + 0.5f) * scale).toInt().coerceAtMost(w - 1)
-                val yy = sample(yP, x, y, tenBit)
-                val u = sample(uP, x / 2, y / 2, tenBit) - 128f
-                val v = sample(vP, x / 2, y / 2, tenBit) - 128f
-                val l = (yy - 16f) * 1.164f
-                val r = (l + 1.793f * v).roundToInt().coerceIn(0, 255)
-                val g = (l - 0.213f * u - 0.533f * v).roundToInt().coerceIn(0, 255)
-                val b = (l + 2.112f * u).roundToInt().coerceIn(0, 255)
+                var rs = 0f
+                var gs = 0f
+                var bs = 0f
+                for (ty in 0 until taps) {
+                    val y = crop.top + ((oy + (ty + 0.5f) / taps) * scale).toInt().coerceAtMost(h - 1)
+                    for (tx in 0 until taps) {
+                        val x = crop.left + ((ox + (tx + 0.5f) / taps) * scale).toInt().coerceAtMost(w - 1)
+                        val l = (sample(yP, x, y, tenBit) - 16f) * 1.164f
+                        val u = sample(uP, x / 2, y / 2, tenBit) - 128f
+                        val v = sample(vP, x / 2, y / 2, tenBit) - 128f
+                        rs += l + 1.793f * v
+                        gs += l - 0.213f * u - 0.533f * v
+                        bs += l + 2.112f * u
+                    }
+                }
+                val n = (taps * taps).toFloat()
+                val r = (rs / n).roundToInt().coerceIn(0, 255)
+                val g = (gs / n).roundToInt().coerceIn(0, 255)
+                val b = (bs / n).roundToInt().coerceIn(0, 255)
                 pixels[oy * outW + ox] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
             }
         }

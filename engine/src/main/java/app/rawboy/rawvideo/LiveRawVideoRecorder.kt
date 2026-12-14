@@ -330,7 +330,9 @@ class LiveRawVideoRecorder(
                     put(MediaStore.Video.Media.IS_PENDING, 1)
                 }
                 val resolver = context.contentResolver
-                val uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
+                // The volume the gallery and the camera's own lists use: under "external" the take's URI never matched
+                // theirs, so the shutter button kept the previous photo.
+                val uri = resolver.insert(MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values)
                     ?: error("MediaStore insert failed for $displayName")
                 mediaUri = uri
                 val fd = resolver.openFileDescriptor(uri, "rw") ?: error("Cannot open $displayName")

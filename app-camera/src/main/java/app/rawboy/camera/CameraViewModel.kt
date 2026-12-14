@@ -1553,7 +1553,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private fun startRawRecording() {
         val inf = info ?: return
         val s = current
-        val uhd = (s.video4k || DebugProbe.videoDebug(app)?.video4k == true) && !s.videoMotionData
+        // Graded 4K from RAW took ~80 ms of GPU a frame on the Pixel 9 Pro (develop 56, linearize 12, copies 13) against
+        // 33 at 30 fps and dropped 6 frames in 10: with the look, RAW video records 1080p; 4K only for Flat (no develop).
+        val uhd = (s.video4k || DebugProbe.videoDebug(app)?.video4k == true) && !s.videoMotionData && s.flatVideo
         val minFree = if (uhd) ThermalLadder.START_FREE_BYTES_4K else ThermalLadder.START_FREE_BYTES_1080P
         val freeBytes = VideoRecorder.availableStorageBytes(app)
         if (freeBytes != null && freeBytes < minFree) {
