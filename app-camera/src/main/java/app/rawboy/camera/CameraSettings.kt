@@ -229,6 +229,14 @@ data class CameraSettings(
      */
     val burstHighlightBracket: Boolean = false,
     /**
+     * Experimental (Android): 4K video from RAW at high ISO (the live noise gate on when the take starts) demosaics
+     * by the 2x2 bin and upscales: softer noise and a cheaper first pass for about 1080p detail
+     * (`LiveRawVideoRecorder.Config.binnedDemosaic`, docs/high-iso-denoise.md).
+     */
+    val binnedHighIso4k: Boolean = false,
+    /** How hard video denoises at high ISO ([VideoDenoiseLevel]; docs/high-iso-denoise.md). */
+    val videoDenoise: VideoDenoiseLevel = VideoDenoiseLevel.OPTIMAL,
+    /**
      * With [VideoStabilizationMode.ENHANCED]: level the horizon (roll) using the accelerometer gravity vector during
      * post-recording stabilization.
      */
@@ -674,6 +682,8 @@ object CameraSettingsStore {
             rawVideoUntested = p.getBoolean("rawVideoUntested", d.rawVideoUntested),
             zslBurst = p.getBoolean("zslBurst", d.zslBurst),
             burstHighlightBracket = p.getBoolean("burstHighlightBracket", d.burstHighlightBracket),
+            binnedHighIso4k = p.getBoolean("binnedHighIso4k", d.binnedHighIso4k),
+            videoDenoise = runCatching { VideoDenoiseLevel.valueOf(p.getString("videoDenoise", null)!!) }.getOrDefault(d.videoDenoise),
             videoHorizonLock = p.getBoolean("videoHorizonLock", d.videoHorizonLock),
             saveDepth = p.getBoolean("saveDepth", d.saveDepth),
             depthPortrait = p.getBoolean("depthPortrait", d.depthPortrait),
@@ -825,6 +835,8 @@ object CameraSettingsStore {
             .putBoolean("rawVideoUntested", s.rawVideoUntested)
             .putBoolean("zslBurst", s.zslBurst)
             .putBoolean("burstHighlightBracket", s.burstHighlightBracket)
+            .putBoolean("binnedHighIso4k", s.binnedHighIso4k)
+            .putString("videoDenoise", s.videoDenoise.name)
             .putString("videoSavedFiles", s.videoSavedFiles.name)
             .putBoolean("videoHorizonLock", s.videoHorizonLock)
             .putBoolean("saveDepth", s.saveDepth)
@@ -993,6 +1005,19 @@ enum class VideoStabilizationMode(val label: String) {
      * ([app.rawboy.camera.stab.VideoStabilizer]); [CameraSettings.videoSavedFiles] says what is kept.
      */
     ENHANCED("Enhanced"),
+}
+
+/**
+ * Video's high-ISO denoise (docs/high-iso-denoise.md). Every level but [OFF] runs only while the frame's noise
+ * profile reads past [onAt] ([app.rawboy.auto.analysis.LiveNoiseGate]): video from the ISP then asks for the ISP's
+ * HIGH_QUALITY noise reduction; graded video from RAW gets a colour-only denoise of [strength] × what the noise asks
+ * for, reading the 512 px live copy over about [footprint] full-resolution pixels.
+ */
+enum class VideoDenoiseLevel(val label: String, val onAt: Float, val strength: Float, val footprint: Float) {
+    OFF("No denoise", Float.POSITIVE_INFINITY, 0f, 8f),
+    LIGHT("Light", 40f, 1f, 8f),
+    OPTIMAL("Optimal", 32f, 2f, 12f),
+    HIGH("High", 24f, 3f, 16f),
 }
 
 /** What [VideoStabilizationMode.ENHANCED] keeps: the steadied video alone (the original goes once it is saved), or both. */

@@ -206,6 +206,7 @@ import app.rawboy.camera.depth.DepthCalibrationActivity
 import app.rawboy.camera.VideoFps
 import app.rawboy.camera.VideoQuality
 import app.rawboy.camera.VideoStabilizationMode
+import app.rawboy.camera.VideoDenoiseLevel
 import app.rawboy.camera.StabilizedFiles
 import app.rawboy.stab.StabCrop
 import app.rawboy.camera.CameraSettings
@@ -2648,6 +2649,15 @@ private fun SettingsContent(settings: CameraSettings, vm: CameraViewModel, recor
                     onChange = vm::setVideoTenBit,
                 )
             }
+            SettingChoice(
+                title = "Denoise at high ISO",
+                subtitle = "Only when the picture is noisy: the camera's own denoise, colour noise only from RAW",
+                options = VideoDenoiseLevel.entries,
+                selected = settings.videoDenoise,
+                label = { if (it == VideoDenoiseLevel.OFF) "Off" else it.label },
+                onSelect = vm::setVideoDenoise,
+                enabled = !recording,
+            )
             SettingSwitch(
                 title = "Flat video for grading",
                 subtitle = "No look: Apple Log, to grade on the web video page",
@@ -3026,6 +3036,16 @@ private fun SettingsContent(settings: CameraSettings, vm: CameraViewModel, recor
                 accent = EXPERIMENTAL_ORANGE,
                 onChange = vm::setBurstHighlightBracket,
             )
+            if (video4k) {
+                SettingSwitch(
+                    title = "Softer 4K RAW video at high ISO",
+                    subtitle = "Flat 4K from RAW in low light: from the binned sensor, less noise, about 1080p detail",
+                    checked = settings.binnedHighIso4k,
+                    accent = EXPERIMENTAL_ORANGE,
+                    enabled = !recording,
+                    onChange = vm::setBinnedHighIso4k,
+                )
+            }
             // Every lens can save one: the AI estimate needs no depth stream. Sources the active lens lacks aren't listed.
             SettingSwitch(
                 title = "Save depth map in DNG",

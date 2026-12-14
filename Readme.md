@@ -29,7 +29,7 @@ Android raw developer with an **AgX** tone mapper (RawBoy also offers Filmic and
 - [RawBoy Desktop](docs/desktop.md) (macOS, in development)
 - [Feature matrix](docs/features.md): every feature by platform and release, with the web features Desktop still lacks; [Camera's](docs/features-camera.md)
 - [RawBoy Auto](docs/auto.md)
-- [RawBoy Camera](docs/camera.md), including its Film mode; [phone profiles](docs/camera-platforms.md): how the camera adapts to a phone and how to add one
+- [RawBoy Camera](docs/camera.md), including its Film mode; [phone profiles](docs/camera-platforms.md): how the camera adapts to a phone and how to add one; [high-ISO denoise plan](docs/high-iso-denoise.md)
 - [RawBoy Video](docs/raw-video.md): RAW video on Android (prototype); [its first exploration](docs/video.md)
 - [RawBoy Web](docs/web.md); [RawBoy Montage](docs/montage.md) (web prototype: photos and clips cut to music)
 - [RawBoy Packer](docs/packer.md): raws and DNGs to smaller DNGs

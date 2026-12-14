@@ -1,0 +1,7 @@
+**High-ISO video denoise, only when needed (Camera, Android, 2026-12-14)**
+
+- Video mode now reads the noise of every frame from the camera's own noise model and turns denoise on only when the noise asks for it, so video in good light costs nothing extra. In video from the ISP the camera is then asked for its best (HIGH_QUALITY) noise reduction; graded video from RAW, which had no denoise at all, gets a colour-only denoise that reads the small copy of the frame the viewfinder already makes, so colour speckle goes while brightness noise stays as grain. A take keeps the strength it started with.
+- New **Settings › Denoise at high ISO**: Off, Light, Optimal (default) or High. Higher levels switch on at less noise and take out more colour noise over a wider area.
+- New **Settings › Experimental › Softer 4K RAW video at high ISO** (off by default): a Flat 4K take from RAW that starts in low light is built from the binned sensor and scaled up, with softer noise and about 1080p detail.
+- Logcat tag `RawBoyNoise` prints the reading and the stage in use once a second; **Share device report** lists each camera's noise reduction modes. Levels still to be measured on the Pixel 9 Pro.
+- Code: `engine/.../auto/analysis/LiveNoise.kt`, `shaders/main_body.glsl` (`liveChroma`), `ShaderParams.liveChroma`, `RawVideoFrameRenderer`, `LiveRawVideoRecorder.Config.binnedDemosaic`, `CameraController.setIspNoiseReductionHq`, `CameraViewModel.videoNoise`; Docs: `docs/camera.md`, `docs/features-camera.md`, `docs/high-iso-denoise.md`; Tests: `LiveNoiseTest`.

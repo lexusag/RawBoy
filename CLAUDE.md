@@ -299,6 +299,11 @@ Gradle modules: `:engine` (Android library, namespace `app.rawboy.engine`; Kotli
   `videoMotionData` (derived, no stored switch); Saved files Stabilized only deletes the original only after
   `Stabilizer.render` saved the copy. RAW video takes ISO/shutter by hand (`CameraViewModel.manualExposureRange` caps the
   shutter at a frame; `metered` counts the frame's boost).
+- **High-ISO video denoise** (Android Camera, 2026-12-14; `docs/high-iso-denoise.md`): `auto/analysis/LiveNoise.kt` gates on each
+  frame's `SENSOR_NOISE_PROFILE` (`FrameState.noiseS/noiseO`, `CameraViewModel.videoNoise`, logcat `RawBoyNoise`): ISP video
+  → `NOISE_REDUCTION_MODE_HIGH_QUALITY` (`setIspNoiseReductionHq`); graded RAW video → `ShaderParams.liveChroma` × `CameraSettings.videoDenoise` level (Off/Light/Optimal/High: threshold, strength, footprint) (`uLiveChroma`,
+  `liveChroma()` in main_body.glsl: a 3x3 tent of the 512 px `uBase` copy (not a `textureLod` of `uImage`: the develop pass's min filter is plain GL_LINEAR, so it read level 0 only); put new shader code outside develop.glsl, which is
+  ~63 KB of the 64 KB a generated Kotlin string allows). Experimental binned Flat 4K: `Config.binnedDemosaic`.
 - **Motion data** (Android Camera, experimental, 2026-11-21; phase 0 of the software video stabilization plan in the
   project files' `video-stabilization/plan.md`): `CameraSettings.videoMotionData` (independent toggle under
   Settings › Experimental) → `VideoRecorder.create(fullFrame = true)` (1920×1440, no 16:9 crop, no `VideoFrameMask`) +

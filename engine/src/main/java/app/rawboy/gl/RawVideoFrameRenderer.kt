@@ -101,6 +101,7 @@ class RawVideoFrameRenderer(
         denoise: VideoDenoise.Strength? = null,
         noiseProfile: FloatArray? = null,
         iso: Int = 0,
+        binned: Boolean = false,
     ) {
         check(!closed) { "RawVideoFrameRenderer already closed" }
 
@@ -110,7 +111,9 @@ class RawVideoFrameRenderer(
         // The demosaic follows the part of the frame the file shows: a 16:9 cut of a 4:3 sensor for 1080p still bins.
         val croppedW = (fullW * cropX).roundToInt().coerceAtLeast(1)
         val croppedH = (fullH * cropY).roundToInt().coerceAtLeast(1)
-        val fullRes = RawVideoFormat.needsFullResDemosaic(outputWidth, outputHeight, croppedW, croppedH)
+        // [binned]: the 2x2 bin even for 4K (high ISO, Camera's experimental setting): no 5x5 demosaic to sharpen the
+        // noise, and the 2x upscale softens it (about a third less per pixel), for ~1080p detail and a cheaper pass.
+        val fullRes = !binned && RawVideoFormat.needsFullResDemosaic(outputWidth, outputHeight, croppedW, croppedH)
         val linearW = if (fullRes) fullW else fullW / 2
         val linearH = if (fullRes) fullH else fullH / 2
 
@@ -325,6 +328,7 @@ class RawVideoFrameRenderer(
         presentationTimeNs: Long,
         cropX: Float = 1f,
         cropY: Float = 1f,
+        binned: Boolean = false,
     ) {
         check(!closed) { "RawVideoFrameRenderer already closed" }
 
@@ -333,7 +337,7 @@ class RawVideoFrameRenderer(
         val fullH = if (swap) frame.width else frame.height
         val croppedFullW = (fullW * cropX).roundToInt().coerceAtLeast(1)
         val croppedFullH = (fullH * cropY).roundToInt().coerceAtLeast(1)
-        val fullRes = RawVideoFormat.needsFullResDemosaic(outputWidth, outputHeight, croppedFullW, croppedFullH)
+        val fullRes = !binned && RawVideoFormat.needsFullResDemosaic(outputWidth, outputHeight, croppedFullW, croppedFullH)
         val linearW = if (fullRes) fullW else fullW / 2
         val linearH = if (fullRes) fullH else fullH / 2
 

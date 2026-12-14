@@ -81,6 +81,8 @@ class RawVideoTake private constructor(
         val withAudio: Boolean,
         val horizonLock: Boolean,
         val location: Pair<Double, Double>? = null,
+        /** 4K demosaiced by the 2x2 bin ([LiveRawVideoRecorder.Config.binnedDemosaic]). */
+        val binnedDemosaic: Boolean = false,
     )
 
     companion object {
@@ -141,6 +143,7 @@ class RawVideoTake private constructor(
                 location = r.location,
                 threadPriority = Process.THREAD_PRIORITY_DISPLAY,
                 queueCapacity = queueFor(app.rawboy.device.DeviceMemory.totalMegabytes),
+                binnedDemosaic = r.binnedDemosaic,
             )
             val recorder = LiveRawVideoRecorder(context, config)
             val take = RawVideoTake(recorder, displayName.substringBeforeLast('.'), outW, outH, r.fps, bitrate, realtime, r.flat)
