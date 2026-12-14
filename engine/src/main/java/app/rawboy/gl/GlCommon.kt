@@ -437,7 +437,7 @@ internal class DevelopProgram(forExport: Boolean, fragment: String = Shaders.fra
         GLES30.glUniform1f(uColorDenoise, p.colorDenoise)
         GLES30.glUniform1f(uColorDenoiseWide, p.colorDenoiseWide)
         GLES30.glUniform1f(uDenoisePre, 0f)
-        GLES30.glUniform2f(uLiveChroma, p.liveChroma, ShaderParams.LIVE_CHROMA_FOOTPRINT)
+        GLES30.glUniform2f(uLiveChroma, p.liveChroma, p.liveChromaFootprint)
         GLES30.glUniform1f(uGrain, p.grain)
         GLES30.glUniform1f(uGrainSize, g.grainSize * p.grainSizeScale)
         GLES30.glUniform1f(uGrainRoughness, p.grainRoughness)

@@ -122,10 +122,13 @@ class ShaderParams(
     /** Edge softness `0..1` (`uDepthBlur.w`): how gradually the blur starts at a subject's edge. */
     val depthEdge: Float = DEFAULT_DEPTH_EDGE,
     /**
-     * Live colour denoise 0..1 (`uLiveChroma`, main_body.glsl's `liveChroma`): the pixel's chroma towards a mip level's,
-     * for Camera's RAW video at high ISO ([app.rawboy.auto.analysis.LiveNoiseGate]); 0 = off. Needs a mipmapped image.
+     * Live colour denoise 0..[LIVE_CHROMA_MAX] (`uLiveChroma`, main_body.glsl's `liveChroma`): the pixel's chroma
+     * towards a mip level's, for Camera's RAW video at high ISO ([app.rawboy.auto.analysis.LiveNoiseGate]); 0 = off.
+     * Needs a mipmapped image.
      */
     val liveChroma: Float = 0f,
+    /** `uLiveChroma.y`: how many full-resolution pixels across the mip level [liveChroma] reads. */
+    val liveChromaFootprint: Float = LIVE_CHROMA_FOOTPRINT,
 ) {
     /**
      * Extra source pixels needed around an output region for the spatial effects
@@ -170,6 +173,9 @@ class ShaderParams(
         /** `uLiveChroma.y`: the live colour denoise reads the mip level about this many full-resolution pixels across. */
         const val LIVE_CHROMA_FOOTPRINT = 8f
 
+        /** The strongest [ShaderParams.liveChroma] (Camera's High video denoise asks for 3× the noise's own). */
+        const val LIVE_CHROMA_MAX = 3f
+
         fun wideDenoise(denoise: Float): Float = ((denoise - WIDE_DENOISE_FROM) / (100f - WIDE_DENOISE_FROM)).coerceIn(0f, 1f)
 
         /** [asShot] holds the defaults the image was decoded with (its as-shot temperature/tint). */
@@ -206,6 +212,8 @@ class ShaderParams(
             checkView: Int = 0,
             /** See [ShaderParams.liveChroma]. */
             liveChroma: Float = 0f,
+            /** See [ShaderParams.liveChromaFootprint]. */
+            liveChromaFootprint: Float = LIVE_CHROMA_FOOTPRINT,
         ): ShaderParams {
             val filmUsed = film?.takeIf { it.stock.id == p.film }
             val sourceWhite = WhiteBalance.xyFromTempTint(asShot.temperature.toDouble(), asShot.tint.toDouble())
@@ -278,7 +286,8 @@ class ShaderParams(
                 depthFocus = depthFocus,
                 depthFalloff = depthFalloff,
                 depthEdge = depthEdge,
-                liveChroma = liveChroma.coerceIn(0f, 1f),
+                liveChroma = liveChroma.coerceIn(0f, LIVE_CHROMA_MAX),
+                liveChromaFootprint = liveChromaFootprint.coerceAtLeast(1f),
             )
         }
 

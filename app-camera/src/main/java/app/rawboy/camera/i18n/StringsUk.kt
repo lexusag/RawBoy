@@ -454,6 +454,12 @@ internal val UKRAINIAN: Map<String, String> = mapOf(
         "Брекетинг світлих ділянок у серії",
     "2 frames at −2 EV for +2 EV linear highlight headroom in 16-bit DNG; keeps normal look" to
         "2 кадри на −2 EV для +2 EV лінійного запасу у світлих ділянках 16-бітного DNG; природний вигляд",
+    "Denoise at high ISO" to
+        "Шумозаглушення на високому ISO",
+    "Only when the picture is noisy: the camera's own denoise, colour noise only from RAW" to
+        "Лише коли зображення шумне: власне шумозаглушення камери, з RAW лише кольоровий шум",
+    "Light" to
+        "Легка",
     "Softer 4K RAW video at high ISO" to
         "М'якше 4K-відео з RAW на високому ISO",
     "Flat 4K from RAW in low light: from the binned sensor, less noise, about 1080p detail" to

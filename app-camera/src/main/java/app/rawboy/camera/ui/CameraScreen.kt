@@ -206,6 +206,7 @@ import app.rawboy.camera.depth.DepthCalibrationActivity
 import app.rawboy.camera.VideoFps
 import app.rawboy.camera.VideoQuality
 import app.rawboy.camera.VideoStabilizationMode
+import app.rawboy.camera.VideoDenoise
 import app.rawboy.camera.StabilizedFiles
 import app.rawboy.stab.StabCrop
 import app.rawboy.camera.CameraSettings
@@ -2648,6 +2649,15 @@ private fun SettingsContent(settings: CameraSettings, vm: CameraViewModel, recor
                     onChange = vm::setVideoTenBit,
                 )
             }
+            SettingChoice(
+                title = "Denoise at high ISO",
+                subtitle = "Only when the picture is noisy: the camera's own denoise, colour noise only from RAW",
+                options = VideoDenoise.entries,
+                selected = settings.videoDenoise,
+                label = { if (it == VideoDenoise.OFF) "Off" else it.label },
+                onSelect = vm::setVideoDenoise,
+                enabled = !recording,
+            )
             SettingSwitch(
                 title = "Flat video for grading",
                 subtitle = "No look: Apple Log, to grade on the web video page",

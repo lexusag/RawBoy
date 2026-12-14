@@ -1568,7 +1568,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val fix = if (s.geotag) location.current() else null
         // Experimental: noisy 4K from the 2x2 bin (decided once, as the take starts).
         // The take records the strength the noise asks for now, not a ramp caught halfway.
-        val gateOn = synchronized(noiseGate) { noiseGate.settle(); noiseGate.active }
+        val gateOn = synchronized(noiseLock) { noiseGate.settle(); noiseGate.active }
         if (gateOn) republish()
         val binned = uhd && s.binnedHighIso4k && gateOn
         if (binned) Log.i(TAG, "RAW video: 4K from the binned sensor (noise gate on)")
@@ -3211,7 +3211,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val grainScale = if (inVideo) VideoDevelopPolicy.GRAIN_SIZE_SCALE else grainSizeScale(s)
         val params = ShaderParams.from(
             p, l.defaults, lut, lens, l.base.base, null, null, grainScale, grainStrength(s), film = film,
-            liveChroma = videoNoise(if (s.flatVideo) 0f else p.exposure, s.flatVideo),
+            liveChroma = videoNoise(if (s.flatVideo) 0f else p.exposure, s.flatVideo, s.videoDenoise),
+            liveChromaFootprint = s.videoDenoise.footprint,
         )
         _shaderParams.value = params
         if (_recordingMs.value == null) updateHistogram(params, l.base.base, s.showHistogram)
@@ -3247,15 +3248,28 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
      * Video's live noise gate (docs/high-iso-denoise.md): from each frame's own noise profile, so low ISO costs
      * nothing. On, it asks the ISP for its HIGH_QUALITY noise reduction in ISP video, and gives graded RAW video (no
      * ISP denoise at all) a colour-only denoise from the image's mip level. The viewfinder's analysis pauses while
-     * recording, so a take keeps the strength it started with ([LiveNoiseGate.settle] at the start). Guarded by itself.
+     * recording, so a take keeps the strength it started with ([LiveNoiseGate.settle] at the start). How hard and from
+     * what noise: [CameraSettings.videoDenoise]. Guarded by [noiseLock].
      */
-    private val noiseGate = LiveNoiseGate()
+    private val noiseLock = Any()
+    private var noiseLevel = VideoDenoise.OPTIMAL
+    private var noiseGate = gateFor(noiseLevel)
     private var noiseLogAt = 0L
 
-    /** Updates [noiseGate] from the newest frame; the live colour denoise (0..1) for graded RAW video, else 0. */
-    private fun videoNoise(exposureEv: Float, flat: Boolean): Float = synchronized(noiseGate) {
+    private fun gateFor(level: VideoDenoise) = LiveNoiseGate(onAt = level.onAt, offAt = level.onAt * 0.7f)
+
+    /**
+     * Updates [noiseGate] from the newest frame at [level]; the live colour denoise (0..[ShaderParams.LIVE_CHROMA_MAX])
+     * for graded RAW video, else 0.
+     */
+    private fun videoNoise(exposureEv: Float, flat: Boolean, level: VideoDenoise): Float = synchronized(noiseLock) {
+        if (level != noiseLevel) {
+            noiseLevel = level
+            noiseGate = gateFor(level)
+            controller.setIspNoiseReductionHq(false)
+        }
         val st = controller.frames.value
-        if (!_videoMode.value || st == null) {
+        if (!_videoMode.value || st == null || level == VideoDenoise.OFF) {
             if (noiseGate.active || noiseGate.strength > 0f) {
                 noiseGate.reset()
                 controller.setIspNoiseReductionHq(false)
@@ -3274,12 +3288,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 !noiseGate.active -> "off"
                 !raw -> "ISP HIGH_QUALITY"
                 flat -> "off (Flat)"
-                else -> "colour ${strength.roundToInt()}"
+                else -> "colour ${strength.roundToInt()} x ${level.strength}"
             }
-            Log.d(NOISE_TAG, "ISO ${st.iso.roundToInt()} boost $boost S ${st.noiseS} O ${st.noiseO} exposure $exposureEv: " +
+            Log.d(NOISE_TAG, "$level ISO ${st.iso.roundToInt()} boost $boost S ${st.noiseS} O ${st.noiseO} exposure $exposureEv: " +
                 "reading ${reading.roundToInt()}, median ${noiseGate.median.roundToInt()} -> $stage")
         }
-        if (raw && !flat) strength / 100f else 0f
+        if (raw && !flat) strength / 100f * level.strength else 0f
     }
 
     /** [gradedRawVideoEv] as the take started: one exposure for the whole take, so the recording never pumps. */
@@ -3594,6 +3608,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     /** Experimental: include 2 underexposed (-2 EV) frames in burst merges for linear highlight headroom. */
     fun setBurstHighlightBracket(on: Boolean) = change { it.copy(burstHighlightBracket = on) }
     fun setBinnedHighIso4k(on: Boolean) = change { it.copy(binnedHighIso4k = on) }
+
+    fun setVideoDenoise(level: VideoDenoise) = change { it.copy(videoDenoise = level) }
 
     /** Settings offers *Video from RAW* under Experimental: the phone's profile doesn't allow it by itself. */
     val rawVideoUntestedOffered: Boolean get() = !platform.preview.rawVideo
