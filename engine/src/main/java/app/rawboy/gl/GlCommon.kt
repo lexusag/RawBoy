@@ -403,6 +403,7 @@ internal class DevelopProgram(forExport: Boolean, fragment: String = Shaders.fra
     private val uFormHaloUm = GLES30.glGetUniformLocation(id, "uFormHaloUm")
     private val uFormScatter = GLES30.glGetUniformLocation(id, "uFormScatter")
     private val uFormScatterUm = GLES30.glGetUniformLocation(id, "uFormScatterUm")
+    private val uHaloPre = GLES30.glGetUniformLocation(id, "uHaloPre")
 
     fun bind(
         p: ShaderParams,
@@ -437,6 +438,7 @@ internal class DevelopProgram(forExport: Boolean, fragment: String = Shaders.fra
         GLES30.glUniform1f(uColorDenoise, p.colorDenoise)
         GLES30.glUniform1f(uColorDenoiseWide, p.colorDenoiseWide)
         GLES30.glUniform1f(uDenoisePre, 0f)
+        GLES30.glUniform1f(uHaloPre, 0f)
         GLES30.glUniform2f(uLiveChroma, p.liveChroma, p.liveChromaFootprint)
         GLES30.glUniform1f(uGrain, p.grain)
         GLES30.glUniform1f(uGrainSize, g.grainSize * p.grainSizeScale)
@@ -500,6 +502,12 @@ internal class DevelopProgram(forExport: Boolean, fragment: String = Shaders.fra
      * [bind], while this program is in use.
      */
     fun setGrainFrame(frame: Float) = GLES30.glUniform1f(uGrainFrame, frame)
+
+    /**
+     * Live renderers: the bloom-halo unit holds [HalationPrepass]'s gathered halation, not the boosted copy. Call after
+     * [bind], while this program is in use; [bind] turns it off again.
+     */
+    fun setHaloPre(on: Boolean) = GLES30.glUniform1f(uHaloPre, if (on) 1f else 0f)
 
     /** Mask layer uniforms (positions in image pixels of an [imageWidth] x [imageHeight] image); uses this program. */
     fun bindMasks(p: ShaderParams, imageWidth: Int, imageHeight: Int) {

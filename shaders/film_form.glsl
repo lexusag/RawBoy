@@ -27,6 +27,7 @@ uniform vec3 uFormHalation;         // per channel: fraction of light returned b
 uniform float uFormHaloUm;          // halation disc radius
 uniform vec3 uFormScatter;          // per channel: scattered fraction (x amount); 0 = off
 uniform float uFormScatterUm;       // scatter distance
+uniform float uHaloPre;             // 1 = uBloomHalo already holds the halation, gathered at its texel centres (HalationPrepass)
 
 // Apple Log (Apple Log Profile white paper, 2023).
 vec3 appleLogEncode(vec3 x) {
@@ -60,7 +61,13 @@ vec3 filmOptics(vec3 x, vec2 uvG, vec2 imagePx) {
     // pushed with Exposure halates like one shot brighter.
     bool boosted = uBloomHaloTexel.x < 1.0;
     vec2 texel = boosted ? uBloomHaloTexel : uBaseTexel;
-    if (texel.x < 1.0 && dot(uFormHalation, uFormHalation) > 0.0) {
+    if (boosted && uHaloPre > 0.5 && dot(uFormHalation, uFormHalation) > 0.0) {
+        // The live renderers (viewfinder, RAW video) evaluate the sum below once per frame on a grid of twice the
+        // copy's resolution (gl/HalationPrepass.kt): one bilinear tap here instead of the 9 x 9 read per pixel.
+        vec3 halo = texture(uBloomHalo, imagePx / uImageSize).rgb;
+        vec3 lit = scatterLight(x);
+        x += uFormHalation * (halo - bloomKnee(lit, uExposure) * lit);
+    } else if (texel.x < 1.0 && dot(uFormHalation, uFormHalation) > 0.0) {
         float copyPerPx = 1.0 / (texel.x * uImageSize.x);
         float sigma = 0.5 * uFormHaloUm / uFilmUmPerPx * copyPerPx; // copy pixels, ~1.6 for any image
         // The disc is only a few copy texels wide, so it is summed over the copy's texels themselves, each weighed
@@ -106,9 +113,20 @@ vec3 formGrain(vec3 d, vec2 fullPx) {
     // A film scan export renders finer than the photo's pixels: one grain sample per output pixel, on the finer pitch.
     float k = max(uRenderScale, 1.0);
     ivec2 p = ivec2(floor(fullPx * k));
-    vec3 n = gaussPx(p) + 0.5 * (gaussPx(p + ivec2(1, 0)) + gaussPx(p - ivec2(1, 0))
-            + gaussPx(p + ivec2(0, 1)) + gaussPx(p - ivec2(0, 1)));
-    n *= 0.57735; // 1 / sqrt(1 + 4 * 0.25)
+    // Where one output pixel covers several film pixels (fit view, video), show their average.
+    float footprint = max(max(fwidth(fullPx.x), fwidth(fullPx.y)), 1.0);
+    vec3 n;
+    if (footprint * k >= 2.0) {
+        // Output pixels 2+ film pixels apart barely share a dye cloud, so the cloud sum below is just a Gaussian per
+        // pixel: one sample at its standard deviation gives the same grain for a fifth of the hashing (RAW video, fit
+        // view). sqrt(2) * 0.57735: the sum below has variance 2, scaled to std 0.8165.
+        n = gaussPx(p) * 0.81650;
+    } else {
+        n = gaussPx(p) + 0.5 * (gaussPx(p + ivec2(1, 0)) + gaussPx(p - ivec2(1, 0))
+                + gaussPx(p + ivec2(0, 1)) + gaussPx(p - ivec2(0, 1)));
+        // 1 / sqrt(3), not 1 / sqrt(1 + 4 * 0.25): std 0.8165. formation.json's grain RMS was fitted with it.
+        n *= 0.57735;
+    }
     // Selwyn: sigma at this pixel's area, from sigma through the 48 um aperture (area pi 24^2 um^2).
     float area = uFilmUmPerPx * uFilmUmPerPx / (k * k);
     vec3 sigma = uFormGrainRms * sqrt(1809.56 / area);
@@ -116,8 +134,6 @@ vec3 formGrain(vec3 d, vec2 fullPx) {
     vec3 dSat = max(uFilmDMax, 1.2);
     vec3 dn = max(d, 0.0) + 0.05;
     vec3 occ = dn * max(1.0 - dn / dSat, 0.0) / (1.0 - 1.0 / dSat);
-    // Where one output pixel covers several film pixels (fit view), show their average.
-    float footprint = max(max(fwidth(fullPx.x), fwidth(fullPx.y)), 1.0);
     return n * sigma * sqrt(occ) * (uFilmGrain / footprint);
 }
 

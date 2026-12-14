@@ -305,6 +305,9 @@ class ViewfinderRenderer(
     private var fastPreview: FastPreviewProgram? = null
     private var copy: PassProgram? = null
     private var boost: PassProgram? = null
+    private var halationPrepass: HalationPrepass? = null
+    /** This frame's develop reads [halationPrepass]'s texture on the bloom-halo unit (set by the copies). */
+    private var haloPre = false
     private var boxDown: PassProgram? = null
     private var tailScatter: PassProgram? = null
     private var lumaProgram: LumaProgram? = null
@@ -377,6 +380,7 @@ class ViewfinderRenderer(
         gpuTimer = null // its queries went with the old context
         // Drop lazily compiled programs bound to the previous EGL context.
         boost = null
+        halationPrepass = null
         boxDown = null
         tailScatter = null
         rawLinearize = null
@@ -613,8 +617,15 @@ class ViewfinderRenderer(
         val th = max(1, (sh * tailScale).toInt())
         val needTail = p != null && p.bloom > 0f
         val needHalo = needTail || (p != null && p.film != null && p.filmAmount > 0f && p.halation > 0f)
+        haloPre = false
         if (needCopies) {
             makeCopies(sw, sh, tw, th, needHalo = needHalo, needTail = needTail)
+            // Halation gathered once on the copy instead of per screen/encoder pixel (HalationPrepass).
+            if (p != null && needHalo && HalationPrepass.applies(p)) {
+                val pre = halationPrepass ?: HalationPrepass().also { halationPrepass = it }
+                pre.draw(quad!!, halo.texture, sw, sh, f.fullWidth, f.fullHeight, p)
+                haloPre = true
+            }
         }
         timer?.end()
         drops.mark(DropLog.COPIES)
@@ -685,6 +696,7 @@ class ViewfinderRenderer(
             bindDevelopTextures(p)
             dev.bind(p, geometry, outW * cover / pw, outH * cover / ph, flipY = true)
             dev.bindLiveCopies(p, sw, sh, tw, th * BloomTail.BANDS)
+            dev.setHaloPre(haloPre)
             dev.setGrainFrame(grainFrame)
             timer?.begin(GPU_DEVELOP)
             quad!!.draw()
@@ -729,6 +741,7 @@ class ViewfinderRenderer(
         bindDevelopTextures(p)
         dev.bind(p, geometry, tr[2] / targetW, tr[3] / targetH, flipY = true)
         dev.bindLiveCopies(p, sw, sh, tw, th * BloomTail.BANDS)
+        dev.setHaloPre(haloPre)
         dev.setGrainFrame(grainFrame)
         timer?.begin(GPU_DEVELOP)
         quad!!.draw()
@@ -743,6 +756,7 @@ class ViewfinderRenderer(
             GLES30.glViewport(x0, targetH - y0 - side, side, side) // GL's origin is the bottom left
             dev.bind(p, geometry, 1f, 1f, flipY = true, uvRect = uv)
             dev.bindLiveCopies(p, sw, sh, tw, th * BloomTail.BANDS)
+            dev.setHaloPre(haloPre)
             quad!!.draw()
             GLES30.glViewport(0, 0, targetW, targetH)
         }
@@ -863,7 +877,8 @@ class ViewfinderRenderer(
         filmTextures!!.bind(p.film)
         shadingTexture!!.bind(p.lens.info.shading)
         bindUnit(ImageTexture.BASE_UNIT, small.texture)
-        bindUnit(ImageTexture.BLOOM_HALO_UNIT, if (halo.texture != 0) halo.texture else small.texture)
+        val haloTexture = if (haloPre) halationPrepass!!.texture else halo.texture
+        bindUnit(ImageTexture.BLOOM_HALO_UNIT, if (haloTexture != 0) haloTexture else small.texture)
         bindUnit(ImageTexture.BLOOM_TAIL_UNIT, if (tail.texture != 0) tail.texture else small.texture)
         maskTexture!!.bind(p.skinMask)
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
@@ -983,6 +998,7 @@ class ViewfinderRenderer(
         )
         dev.bind(p, geometry, outW * cover / pw, outH * cover / ph, flipY = true)
         dev.bindLiveCopies(p, sw, sh, tw, th * BloomTail.BANDS)
+        dev.setHaloPre(haloPre)
         dev.setGrainFrame(grainFrame)
         quad!!.draw()
         finishVideo(sink, enc, target.texture, k, pts)
