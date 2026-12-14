@@ -397,10 +397,12 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
         // A lens that can't stream raw at 30 fps goes back to 24.
         val rate = _ui.value.frameRate.takeIf { camera.supports(lens, it) } ?: RbrawFormat.FrameRate.FPS_24
         camera.setFrameRate(rate)
+        val hasTorch = camera.hasTorch(lens)
+        if (!hasTorch && _ui.value.torchOn) setTorch(false)
         _ui.update {
             it.copy(
                 activeLens = lens,
-                torchAvailable = camera.hasTorch(lens),
+                torchAvailable = hasTorch,
                 frameRate = rate,
                 sensorBusFormat = bus,
                 activeLensSupportsRaw10 = supportsRaw10,
@@ -1743,9 +1745,10 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
                 probeStatus = "Pausing live camera…",
             )
         }
+        if (_ui.value.torchOn) setTorch(false) // on the main thread, before the camera closes on IO
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                stopCamera()
+                camera.stop()
                 // Give the HAL a brief beat to release the camera device before the probe opens it.
                 delay(180L)
                 val outcome = onboardingProbe.runFullProbe(
@@ -1802,9 +1805,10 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
                 probeStatus = "Keep lens covered · Capturing dark frames on ${lens.label}…",
             )
         }
+        if (_ui.value.torchOn) setTorch(false) // on the main thread, before the camera closes on IO
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                stopCamera()
+                camera.stop()
                 delay(180L)
                 val updated = onboardingProbe.runDarkFrameProbe(
                     previous = prev,

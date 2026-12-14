@@ -3813,9 +3813,14 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
         set(CaptureRequest.CONTROL_AE_MODE, aeMode)
         set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, compensationSteps(inf))
         // The video torch works with AE on and off (manual ISO/shutter); photo flash sequences own the flash otherwise.
+        // Checked per camera: a switch to the selfie camera reaches here before the view model hears it has no torch.
         set(
             CaptureRequest.FLASH_MODE,
-            if (videoSession && videoTorch && aeMode == CameraMetadata.CONTROL_AE_MODE_ON) CameraMetadata.FLASH_MODE_TORCH else flashMode,
+            if (videoSession && videoTorch && aeMode == CameraMetadata.CONTROL_AE_MODE_ON && hasTorch(inf)) {
+                CameraMetadata.FLASH_MODE_TORCH
+            } else {
+                flashMode
+            },
         )
         set(CaptureRequest.CONTROL_AWB_MODE, CameraMetadata.CONTROL_AWB_MODE_AUTO)
         // Photo mode always keeps video stabilization OFF so viewfinder framing matches the uncropped RAW.

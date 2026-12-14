@@ -1830,7 +1830,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun applyCovered() {
         val hold = covered || _idleStage.value == IdlePolicy.Stage.SLEEP
-        controller.holdPreview(hold && activeCaptures == 0 && _recordingMs.value == null)
+        val held = hold && activeCaptures == 0 && _recordingMs.value == null
+        // A held (covered or sleeping) viewfinder never leaves the LED burning: stopRepeating alone may not put it out.
+        if (held) setVideoTorch(false)
+        controller.holdPreview(held)
     }
 
     // ---- Heat ([app.rawboy.camera.capture.ThermalPolicy]) ----
@@ -2231,7 +2234,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun applyStreetTransition(prev: CameraSettings, next: CameraSettings, nowActive: Boolean) {
         if (nowActive) {
-            if (_videoMode.value && _recordingMs.value == null) _videoMode.value = false
+            if (_videoMode.value && _recordingMs.value == null) {
+                _videoMode.value = false
+                setVideoTorch(false)
+            }
             setExposureLock(false)
         }
         if (prev.activeSelfTimer > 0 && next.activeSelfTimer == 0) cancelSelfTimer()
