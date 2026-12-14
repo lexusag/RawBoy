@@ -1,15 +1,28 @@
 # RawBoy Camera: cheapest high-ISO denoise (plan)
 
-> **Status (2026-12-14):** plan only, no code. Written from reading the current code (`ShotSaver.kt`, `ShotDevelop.kt`,
-> `CameraSettings.develop`, `CameraViewModel` live develop, `capture/VideoPolicy.kt`, `gl/ViewfinderRenderer.kt`,
-> `gl/ViewfinderQuality.kt`, `gl/RawVideoFrameRenderer.kt`, `gl/RawViewfinder.kt`, `gl/WaveletDenoise.kt`,
-> `gl/GpuTimer.kt`, `debug/DebugProbe.kt`). Frame times marked **est.** are estimates from the shader structure and two
-> earlier Pixel 9 Pro measurements (graded develop ~56 ms per 4K frame, ~16 ms per 1080p frame); step 0 replaces them
-> with numbers from the phone.
+> **Status (2026-12-14):** the owner picked options 0 (gate), 1 (ISP noise reduction), 2 (colour only) and, as an
+> experimental setting, 4 (binned 4K); 3, 5, 6, 7 and 8 are skipped for now. Built the same day (see *What was built*
+> below), not yet measured on the phone. Estimates marked **est.** come from the shader structure and earlier Pixel 9
+> Pro measurements (graded develop ~56 ms per 4K frame, ~16 ms per 1080p frame; 4K linearize ~12 ms).
 
-Scope: Android RawBoy Camera on the Pixel 9 Pro, photos and video (ISP video and RAW video; RawBoy Video's live Log
-takes use the same `LiveRawVideoRecorder` path, so they get the RAW video parts for free). Rule from the owner: **pay
-only when noise matters**. Low-ISO shots and clips must cost nothing, and the switch must be measurable.
+## What was built (2026-12-14)
+
+- **Gate:** engine `auto/analysis/LiveNoise.kt`. `LiveNoise.colorDenoise(S, O, boost, exposure)` predicts the colour
+  denoise slider from the frame's `SENSOR_NOISE_PROFILE` (`CameraController.FrameState.noiseS/noiseO`);
+  `LiveNoiseGate` takes the median over 1 s, switches on at 40 (about ISO 800 at 0 EV, from the Pixel 9 Pro DNGs' noise profiles: ISO 22 reads 9, ISO 483 reads 32, ISO 1410 reads 54) and off under 28, and ramps 15 per second
+  (`settle()` jumps to the target when a take starts). `CameraViewModel.videoNoise` runs it in video mode and logs
+  `RawBoyNoise` once a second. `LiveNoise.PROFILE_TO_CHROMA` (1) and the thresholds are first guesses.
+- **ISP video:** `CameraController.setIspNoiseReductionHq` puts `NOISE_REDUCTION_MODE_HIGH_QUALITY` on the video
+  request while the gate is on and the lens lists it; the device report lists every camera's modes.
+- **RAW video, colour only:** `ShaderParams.liveChroma` → `uLiveChroma` → `liveChroma()` in `main_body.glsl` (kept
+  out of `develop.glsl`, which is near the 64 KB limit of a generated Kotlin string): one `textureLod` of the
+  mipmapped linear texture at ~8 full-res pixels, weighted by luma (2σ) and chroma (4σ) closeness. Graded RAW
+  video only; Flat has no develop.
+- **Experimental binned 4K:** Settings › Experimental › *Softer 4K RAW video at high ISO* →
+  `LiveRawVideoRecorder.Config.binnedDemosaic` → `RawVideoFrameRenderer` skips the 5x5 demosaic. Graded RAW video is
+  1080p already (4K needs Flat), so this applies to Flat 4K takes that start with the gate on.
+
+The rest of this document is the plan as written before the choice.
 
 ## Recommendation in one paragraph
 

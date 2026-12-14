@@ -454,6 +454,10 @@ internal val UKRAINIAN: Map<String, String> = mapOf(
         "Брекетинг світлих ділянок у серії",
     "2 frames at −2 EV for +2 EV linear highlight headroom in 16-bit DNG; keeps normal look" to
         "2 кадри на −2 EV для +2 EV лінійного запасу у світлих ділянках 16-бітного DNG; природний вигляд",
+    "Softer 4K RAW video at high ISO" to
+        "М'якше 4K-відео з RAW на високому ISO",
+    "Flat 4K from RAW in low light: from the binned sensor, less noise, about 1080p detail" to
+        "Flat 4K з RAW при слабкому світлі: з об'єднаних пікселів сенсора, менше шуму, деталізація близько 1080p",
     "Show memory-hungry features" to
         "Показувати ресурсомісткі функції",
     "This phone has %s MB of RAM, so merge, 4K, motion data and depth are hidden. Applies after a restart; showing them can close the camera" to

@@ -102,6 +102,8 @@ data class CameraFacts(
     val lensShadingApplied: Boolean? = null,
     /** DISTORTION_CORRECTION_MODE_*. */
     val distortionModes: List<Int> = emptyList(),
+    /** NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES (the live noise gate asks ISP video for HIGH_QUALITY). */
+    val noiseReductionModes: List<Int> = emptyList(),
     /** STATISTICS_FACE_DETECT_MODE_*. */
     val faceModes: List<Int> = emptyList(),
     /** LENS_INFO_FOCUS_DISTANCE_CALIBRATION_*. */
@@ -341,6 +343,7 @@ object DeviceReport {
         field("lens shading map modes", names(c.shadingMapModes, ON_OFF))
         field("lens shading applied", c.lensShadingApplied?.let(::yesNo))
         field("distortion correction modes", names(c.distortionModes, DISTORTION))
+        field("noise reduction modes", names(c.noiseReductionModes, NOISE_REDUCTION))
         field("face detect modes", names(c.faceModes, FACE_MODES))
         field("focus calibration", c.focusCalibration?.let { FOCUS_CALIBRATION[it] ?: it.toString() })
         field("min focus distance", c.minFocusDistance?.let { if (it > 0f) num(it, 2) + " dpt" else "0 (fixed focus)" })
@@ -405,6 +408,7 @@ object DeviceReport {
     private val ON_OFF = mapOf(0 to "OFF", 1 to "ON")
     private val VIDEO_STABILIZATION = mapOf(0 to "OFF", 1 to "ON", 2 to "PREVIEW_STABILIZATION")
     private val DISTORTION = mapOf(0 to "OFF", 1 to "FAST", 2 to "HIGH_QUALITY")
+    private val NOISE_REDUCTION = mapOf(0 to "OFF", 1 to "FAST", 2 to "HIGH_QUALITY", 3 to "MINIMAL", 4 to "ZERO_SHUTTER_LAG")
     private val FACE_MODES = mapOf(0 to "OFF", 1 to "SIMPLE", 2 to "FULL")
     private val FOCUS_CALIBRATION = mapOf(0 to "UNCALIBRATED", 1 to "APPROXIMATE", 2 to "CALIBRATED")
     private val COLOR_FORMATS = mapOf(

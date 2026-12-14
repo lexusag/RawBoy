@@ -121,6 +121,11 @@ class ShaderParams(
     val depthFalloff: Float = 0.5f,
     /** Edge softness `0..1` (`uDepthBlur.w`): how gradually the blur starts at a subject's edge. */
     val depthEdge: Float = DEFAULT_DEPTH_EDGE,
+    /**
+     * Live colour denoise 0..1 (`uLiveChroma`, main_body.glsl's `liveChroma`): the pixel's chroma towards a mip level's,
+     * for Camera's RAW video at high ISO ([app.rawboy.auto.analysis.LiveNoiseGate]); 0 = off. Needs a mipmapped image.
+     */
+    val liveChroma: Float = 0f,
 ) {
     /**
      * Extra source pixels needed around an output region for the spatial effects
@@ -162,6 +167,9 @@ class ShaderParams(
         /** Halation slider -> amount: the stock's own at 100 (0..1 below it), above it doubling every 25 (16 at 200). */
         fun halationGain(halation: Float): Float = if (halation <= 100f) halation / 100f else 2f.pow((halation - 100f) / 25f)
 
+        /** `uLiveChroma.y`: the live colour denoise reads the mip level about this many full-resolution pixels across. */
+        const val LIVE_CHROMA_FOOTPRINT = 8f
+
         fun wideDenoise(denoise: Float): Float = ((denoise - WIDE_DENOISE_FROM) / (100f - WIDE_DENOISE_FROM)).coerceIn(0f, 1f)
 
         /** [asShot] holds the defaults the image was decoded with (its as-shot temperature/tint). */
@@ -196,6 +204,8 @@ class ShaderParams(
             retouchMap: RetouchMap? = null,
             /** Negative `uMaskView` check overlay code (0 = off). */
             checkView: Int = 0,
+            /** See [ShaderParams.liveChroma]. */
+            liveChroma: Float = 0f,
         ): ShaderParams {
             val filmUsed = film?.takeIf { it.stock.id == p.film }
             val sourceWhite = WhiteBalance.xyFromTempTint(asShot.temperature.toDouble(), asShot.tint.toDouble())
@@ -268,6 +278,7 @@ class ShaderParams(
                 depthFocus = depthFocus,
                 depthFalloff = depthFalloff,
                 depthEdge = depthEdge,
+                liveChroma = liveChroma.coerceIn(0f, 1f),
             )
         }
 

@@ -369,6 +369,12 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
         val timestampNs: Long = 0L,
         /** True when this frame came from a 10-bit HLG10 session (its [previewColor] takes linear Rec.2020 input). */
         val hlg10: Boolean = false,
+        /**
+         * The frame's SENSOR_NOISE_PROFILE averaged over the CFA channels (variance S·x + O at normalised raw level x),
+         * 0 and 0 when not reported: the live noise gate ([app.rawboy.auto.analysis.LiveNoise]) reads it.
+         */
+        val noiseS: Float = 0f,
+        val noiseO: Float = 0f,
     ) {
         /** EV of [compensationSteps] measured as reaching the raw ([CompensationTracker]), or null if unknown. */
         @Volatile
@@ -1300,6 +1306,29 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
     /** The result of the lens actually streaming (its own when a physical lens is streamed). */
     private fun lensResult(total: TotalCaptureResult): CaptureResult =
         streamingPhysical?.let { total.physicalCameraResults[it] } ?: total
+
+    /**
+     * ISP video (not RAW video): ask the ISP for its HIGH_QUALITY noise reduction, where the camera lists it, while the
+     * live noise gate is on (CameraViewModel, docs/high-iso-denoise.md); otherwise the template's own mode stays.
+     */
+    @Volatile
+    private var ispNoiseReductionHq = false
+
+    /** Turns [ispNoiseReductionHq] on or off; restarts the repeating request only when it changes in ISP video. */
+    fun setIspNoiseReductionHq(on: Boolean) {
+        handler.post {
+            if (ispNoiseReductionHq == on) return@post
+            ispNoiseReductionHq = on
+            if (videoSession && !rawVideoSession) {
+                Log.d(TAG, "ISP noise reduction ${if (on) "HIGH_QUALITY" else "template default"}")
+                runCatching { repeatPreview() }
+            }
+        }
+    }
+
+    /** NOISE_REDUCTION modes [inf]'s camera offers (Camera2 `NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES`). */
+    fun noiseReductionModes(inf: Info): IntArray =
+        characteristicsOf(inf).get(CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES) ?: IntArray(0)
 
     /** Video mode's stabilization mode ([setVideoStabilization]), null outside video mode; photos leave OIS to the template and EIS off. */
     @Volatile
@@ -3768,6 +3797,11 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
             if (usePreviewStab) CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_PREVIEW_STABILIZATION
             else CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF,
         )
+        if (videoSession && !rawVideoSession && ispNoiseReductionHq &&
+            CameraMetadata.NOISE_REDUCTION_MODE_HIGH_QUALITY in noiseReductionModes(inf)
+        ) {
+            setForLens(CaptureRequest.NOISE_REDUCTION_MODE, CameraMetadata.NOISE_REDUCTION_MODE_HIGH_QUALITY)
+        }
         set(CaptureRequest.CONTROL_AE_LOCK, exposureLocked)
         // AE LOCK holds the exposure only: a held white balance is the develop's (ManualWhite), so AWB keeps running.
         set(CaptureRequest.CONTROL_AWB_LOCK, false)
@@ -3991,6 +4025,7 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
             RectF(min(u0, u1), min(v0, v1), max(u0, u1), max(v0, v1))
         }
         val colorInput = previewColorInput(inf, r, neutral)
+        val noise = noiseModel(r)
         val previewColor = (if (hlg10Session) platform.preview.color.rec2020ToRec2020(colorInput)
         else platform.preview.color.toRec2020(colorInput))?.let(Mat3::toGlColumnMajor)
         return FrameState(
@@ -4007,6 +4042,8 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
             neutral = neutral?.takeIf { it.size >= 3 }?.let { n -> DoubleArray(3) { n[it].toDouble() } },
             timestampNs = r.get(CaptureResult.SENSOR_TIMESTAMP) ?: 0L,
             hlg10 = hlg10Session,
+            noiseS = noise.first,
+            noiseO = noise.second,
         )
     }
 

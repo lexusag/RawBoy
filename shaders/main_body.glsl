@@ -39,6 +39,26 @@ vec3 retouchCheckView(vec3 c, vec2 uvG, vec2 srcG, int mode) {
     return c;
 }
 
+// Live colour denoise (Camera's RAW video at high ISO, ShaderParams.liveChroma; docs/high-iso-denoise.md): the
+// pixel's chroma moves towards the chroma of the mipmapped image about uLiveChroma.y full-resolution pixels around it,
+// one trilinear fetch of a level the base copies already built, so it costs a fraction of the colour denoise's taps.
+// Only where that level's luma and colour are close to the pixel's (2 and 4 sigma), so edges and small coloured
+// details keep theirs. Luma is untouched. On a texture without mipmaps textureLod reads level 0: no change.
+uniform vec2 uLiveChroma; // x: strength 0..1 (0 = off), y: footprint in full-resolution pixels
+vec3 liveChroma(vec2 uv, vec3 rgb) {
+    vec3 c = sqrt(max(rgb, 0.0));
+    float cl = (c.r + c.g + c.b) / 3.0;
+    vec3 m = sqrt(max(textureLod(uImage, uv, max(log2(uLiveChroma.y * uPixelScale), 0.0)).rgb, 0.0));
+    float ml = (m.r + m.g + m.b) / 3.0;
+    vec3 cc = c - cl;
+    vec3 mc = chromaOf(m, ml, cl);
+    float sigma = max(uLiveChroma.x * 0.03 * uPixelScale, 1e-5);
+    float dl = (ml - cl) / (2.0 * sigma);
+    vec3 dc = (mc - cc) / (4.0 * sigma);
+    vec3 o = max(vec3(cl) + mix(cc, mc, exp(-dl * dl - dot(dc, dc))), 0.0);
+    return o * o;
+}
+
 void main() {
     vec2 outPx = uOutOrigin + vUv * uOutSpan;
     vec3 imgH = uOutToImage * vec3(outPx, 1.0); // projective with a perspective correction, else z = 1
@@ -50,6 +70,7 @@ void main() {
     vec3 base = texture(uImage, uvG).rgb;
     vec3 x = base;
     if (uDenoise > 0.0 || uColorDenoise > 0.0) x = denoise(uvG, srcG, x, colorNoiseScale(sG));
+    if (uLiveChroma.x > 0.0) x = liveChroma(uvG, x);
     if (uFillOutside > 0.5) x = mix(fillColour(srcG), x, frameMask(srcG));
     if (perPlane || uCaShift != vec2(0.0)) {
         // Lateral chromatic aberration: shift R and B to their own warped positions (the profile's per-plane warp),

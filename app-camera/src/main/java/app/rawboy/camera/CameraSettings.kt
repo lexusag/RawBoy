@@ -229,6 +229,12 @@ data class CameraSettings(
      */
     val burstHighlightBracket: Boolean = false,
     /**
+     * Experimental (Android): 4K video from RAW at high ISO (the live noise gate on when the take starts) demosaics
+     * by the 2x2 bin and upscales: softer noise and a cheaper first pass for about 1080p detail
+     * (`LiveRawVideoRecorder.Config.binnedDemosaic`, docs/high-iso-denoise.md).
+     */
+    val binnedHighIso4k: Boolean = false,
+    /**
      * With [VideoStabilizationMode.ENHANCED]: level the horizon (roll) using the accelerometer gravity vector during
      * post-recording stabilization.
      */
@@ -674,6 +680,7 @@ object CameraSettingsStore {
             rawVideoUntested = p.getBoolean("rawVideoUntested", d.rawVideoUntested),
             zslBurst = p.getBoolean("zslBurst", d.zslBurst),
             burstHighlightBracket = p.getBoolean("burstHighlightBracket", d.burstHighlightBracket),
+            binnedHighIso4k = p.getBoolean("binnedHighIso4k", d.binnedHighIso4k),
             videoHorizonLock = p.getBoolean("videoHorizonLock", d.videoHorizonLock),
             saveDepth = p.getBoolean("saveDepth", d.saveDepth),
             depthPortrait = p.getBoolean("depthPortrait", d.depthPortrait),
@@ -825,6 +832,7 @@ object CameraSettingsStore {
             .putBoolean("rawVideoUntested", s.rawVideoUntested)
             .putBoolean("zslBurst", s.zslBurst)
             .putBoolean("burstHighlightBracket", s.burstHighlightBracket)
+            .putBoolean("binnedHighIso4k", s.binnedHighIso4k)
             .putString("videoSavedFiles", s.videoSavedFiles.name)
             .putBoolean("videoHorizonLock", s.videoHorizonLock)
             .putBoolean("saveDepth", s.saveDepth)

@@ -14,7 +14,7 @@ import kotlin.math.roundToInt
  */
 object AutoTone {
     /** RawBoy lifts exposure by this before AgX (ShaderParams.BASE_EXPOSURE_EV). */
-    private const val BASE_EXPOSURE_EV = 0.7f
+    internal const val BASE_EXPOSURE_EV = 0.7f
 
     /**
      * Where the scene's key (geometric mean, decoded units: 1.0 = sensor clip) should land. Cameras
@@ -73,7 +73,7 @@ object AutoTone {
      * needed ~55/90, GFX 50R at 6400 ~30/40, clean Pixel shots ~5).
      */
     private const val LUMA_DENOISE_PER_STD = 2000f
-    private const val COLOR_DENOISE_PER_STD = 2600f
+    internal const val COLOR_DENOISE_PER_STD = 2600f
 
     /**
      * The measured auto Denoise (luma) is this much of what the fit above gives: the full amount read too smooth (owner,

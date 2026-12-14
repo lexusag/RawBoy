@@ -124,6 +124,11 @@ class LiveRawVideoRecorder(
         val gainOf: (RawPreviewFrame) -> Float = { f -> (f.postRawBoost / 100f).coerceIn(1f, 8f) },
         /** Thread name prefix (logs, profilers). */
         val threadName: String = "RawBoy-rawrec",
+        /**
+         * Demosaic by the 2x2 bin even when the file is larger than the binned frame (4K): softer noise (no 5x5
+         * demosaic sharpening it, a 2x upscale) and a cheaper first pass, for ~1080p detail. Camera's experimental high-ISO 4K setting (docs/high-iso-denoise.md).
+         */
+        val binnedDemosaic: Boolean = false,
     )
 
     data class Result(
@@ -564,6 +569,7 @@ class LiveRawVideoRecorder(
                             cropX = cropX,
                             cropY = cropY,
                             exposureGain = gain,
+                            binned = config.binnedDemosaic,
                         )
                     } else {
                         renderer.renderLogFrame(
@@ -573,6 +579,7 @@ class LiveRawVideoRecorder(
                             presentationTimeNs = ptsNs,
                             cropX = cropX,
                             cropY = cropY,
+                            binned = config.binnedDemosaic,
                         )
                     }
                     renderNs += System.nanoTime() - renderStart

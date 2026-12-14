@@ -3026,6 +3026,16 @@ private fun SettingsContent(settings: CameraSettings, vm: CameraViewModel, recor
                 accent = EXPERIMENTAL_ORANGE,
                 onChange = vm::setBurstHighlightBracket,
             )
+            if (video4k) {
+                SettingSwitch(
+                    title = "Softer 4K RAW video at high ISO",
+                    subtitle = "Flat 4K from RAW in low light: from the binned sensor, less noise, about 1080p detail",
+                    checked = settings.binnedHighIso4k,
+                    accent = EXPERIMENTAL_ORANGE,
+                    enabled = !recording,
+                    onChange = vm::setBinnedHighIso4k,
+                )
+            }
             // Every lens can save one: the AI estimate needs no depth stream. Sources the active lens lacks aren't listed.
             SettingSwitch(
                 title = "Save depth map in DNG",
