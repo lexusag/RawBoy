@@ -61,7 +61,9 @@ class TransferServer(
     }
 
     private var server: ServerSocket? = null
-    private val pool = Executors.newCachedThreadPool { r -> Thread(r, "RawBoy-transfer").apply { isDaemon = true } }
+    private val pool = Executors.newFixedThreadPool(MAX_CONNECTIONS) { r ->
+        Thread(r, "RawBoy-transfer").apply { isDaemon = true }
+    }
     private val active = AtomicInteger(0)
     private val sentTotal = AtomicLong(0)
 
@@ -71,21 +73,26 @@ class TransferServer(
     /** Bytes sent since the server started (not counting page requests). */
     val bytesSent: Long get() = sentTotal.get()
 
-    /** Starts listening, on [preferredPort] when it is free (a URL that stays the same between runs) else any port. */
-    fun start(preferredPort: Int = DEFAULT_PORT): Int {
+    /**
+     * Starts listening on [bindHost] (null = any interface, for tests), on [preferredPort] when it is free (a URL that
+     * stays the same between runs) else any port on the same address.
+     */
+    fun start(preferredPort: Int = DEFAULT_PORT, bindHost: String? = null): Int {
         check(server == null) { "already started" }
+        fun addr(port: Int) = if (bindHost != null) InetSocketAddress(bindHost, port) else InetSocketAddress(port)
         val s = try {
-            ServerSocket().apply { reuseAddress = true; bind(InetSocketAddress(preferredPort)) }
+            ServerSocket().apply { reuseAddress = true; bind(addr(preferredPort)) }
         } catch (_: java.io.IOException) {
-            ServerSocket().apply { reuseAddress = true; bind(InetSocketAddress(0)) }
+            ServerSocket().apply { reuseAddress = true; bind(addr(0)) }
         }
         server = s
-        pool.execute {
+        Thread({
             while (!s.isClosed) {
                 val c = try { s.accept() } catch (_: java.io.IOException) { break }
-                pool.execute { runCatching { serve(c) } }
+                runCatching { pool.execute { runCatching { serve(c) } } }
+                    .onFailure { runCatching { c.close() } }
             }
-        }
+        }, "RawBoy-transfer-accept").apply { isDaemon = true }.start()
         return s.localPort
     }
 
@@ -106,13 +113,16 @@ class TransferServer(
             return@use respond(out, 405, "Method Not Allowed", "text/plain", "Read-only.\n", head = false, extra = "Allow: GET, HEAD\r\n")
         }
         val head = req.method == "HEAD"
-        val parts = req.path.substringBefore('?').split('/').filter { it.isNotEmpty() }.map {
+        val rawPath = req.path.substringBefore('?')
+        val parts = rawPath.split('/').filter { it.isNotEmpty() }.map {
             runCatching { URLDecoder.decode(it.replace("+", "%2B"), "UTF-8") }.getOrDefault("")
         }
         if (parts.isEmpty() || !tokenMatches(parts[0])) {
             return@use respond(out, 404, "Not Found", "text/plain", "Not found.\n", head)
         }
         when {
+            parts.size == 1 && !rawPath.endsWith("/") ->
+                respond(out, 302, "Found", "text/plain", "", head, extra = "Location: /$token/\r\n")
             parts.size == 1 -> respond(out, 200, "OK", "text/html; charset=utf-8", TransferPage.index(catalog()), head)
             parts.size == 4 && parts[1] == "f" -> sendFile(out, req, parts[2], parts[3], head)
             else -> notFound(out, head)
@@ -202,6 +212,7 @@ class TransferServer(
 
     companion object {
         const val DEFAULT_PORT = 8765
+        private const val MAX_CONNECTIONS = 12
         private const val READ_TIMEOUT_MS = 30_000
         private const val BUFFER = 256 * 1024
         private const val REPORT_BYTES = 4L * 1024 * 1024

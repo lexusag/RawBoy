@@ -25,12 +25,13 @@ class TransferServerTest {
     private val server = TransferServer("secret", { listOf(ShareTake("VID_1", "14 Dec 2026", listOf(file))) })
     private var port = 0
 
-    @Before fun up() { port = server.start(0) }
+    @Before fun up() { port = server.start(0, bindHost = "127.0.0.1") }
     @After fun down() = server.stop()
 
-    private fun get(path: String, method: String = "GET", range: String? = null): HttpURLConnection =
+    private fun get(path: String, method: String = "GET", range: String? = null, followRedirects: Boolean = true): HttpURLConnection =
         (URL("http://127.0.0.1:$port$path").openConnection() as HttpURLConnection).apply {
             requestMethod = method
+            instanceFollowRedirects = followRedirects
             if (range != null) setRequestProperty("Range", range)
         }
 
@@ -40,6 +41,12 @@ class TransferServerTest {
         val html = c.inputStream.readBytes().decodeToString()
         assertTrue(html.contains("VID_1"))
         assertTrue(html.contains("href=\"f/VID_1/VID_1.rbraw\""))
+    }
+
+    @Test fun missingTrailingSlashRedirectsToIndex() {
+        val c = get("/secret", followRedirects = false)
+        assertEquals(302, c.responseCode)
+        assertEquals("/secret/", c.getHeaderField("Location"))
     }
 
     @Test fun wrongOrMissingTokenIsNotFound() {

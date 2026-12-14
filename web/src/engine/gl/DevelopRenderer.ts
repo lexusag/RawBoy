@@ -464,5 +464,7 @@ export class DevelopRenderer {
     this.inputs.release();
     this.quad.release();
     this.program.release();
+    // Return the WebGL2 context to the browser pool immediately (transient renderers like SplitCompare).
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
   }
 }

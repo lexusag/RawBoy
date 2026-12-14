@@ -74,8 +74,8 @@ export function SplitCompare({ image, params, frame, frameGrey, fraction, onFrac
   return (
     <div ref={boxRef} className="split-compare">
       <canvas ref={canvasRef} style={{ clipPath: `inset(0 ${(1 - f) * 100}% 0 0)` }} />
-      <div className="split-label split-label-left">Original</div>
-      <div className="split-label split-label-right">Edited</div>
+      {f >= 0.12 && <div className="split-label split-label-left">Original</div>}
+      {f <= 0.88 && <div className="split-label split-label-right">Edited</div>}
       <div
         className="split-handle"
         style={{ left: `${f * 100}%` }}

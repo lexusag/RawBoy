@@ -719,20 +719,21 @@ main {
   pointer-events: none;
 }
 
-/* RawBoy's before/after latch, top right of the photo. */
-.compare-toggle {
+/* RawBoy's before/after controls (Split and Compare), top right of the photo. */
+.compare-toggles {
   position: absolute;
   top: 8px;
   right: 8px;
   z-index: 5;
+  display: flex;
+  gap: 6px;
+}
+
+.compare-toggle {
   padding: 4px 10px;
   font-size: 12px;
   background: rgba(0, 0, 0, 0.6);
   border-color: transparent;
-}
-
-.compare-toggle.split-toggle {
-  right: 84px;
 }
 
 .compare-toggle.active {

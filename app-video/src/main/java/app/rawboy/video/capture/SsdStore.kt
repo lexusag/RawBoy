@@ -308,7 +308,14 @@ class SsdStore(private val context: Context) {
     fun openAt(uri: Uri, offset: Long): InputStream {
         val pfd = resolver.openFileDescriptor(uri, "r") ?: throw java.io.FileNotFoundException(uri.toString())
         val stream = ParcelFileDescriptor.AutoCloseInputStream(pfd)
-        if (offset > 0) stream.channel.position(offset)
+        if (offset > 0) {
+            try {
+                stream.channel.position(offset)
+            } catch (t: Throwable) {
+                runCatching { stream.close() }
+                throw t
+            }
+        }
         return stream
     }
 

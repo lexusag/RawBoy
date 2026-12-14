@@ -105,7 +105,10 @@ export function ProApp({ store, backToAuto, onSendToAuto }: { store: ProStore; b
       if (t instanceof HTMLTextAreaElement || (t instanceof HTMLInputElement && t.type !== 'range' && t.type !== 'checkbox')) return;
       if (!isTabShown('pro')) return;
       e.preventDefault();
-      setSplitOn((v) => !v);
+      setSplitOn((v) => {
+        if (!v) setCompareLatched(false);
+        return !v;
+      });
     };
     window.addEventListener('keydown', down);
     return () => window.removeEventListener('keydown', down);
@@ -338,7 +341,7 @@ export function ProApp({ store, backToAuto, onSendToAuto }: { store: ProStore; b
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [shown, state.defaults, session.lutData, session.filmData, session.lensInfo, session.base, session.bloomSources, session.bokehSource, session.flareSource, session.depthMap, skinMask, session.retouchMap, session.preview, maskView, checkView],
   );
-  const splitShown = splitOn && !showOriginal && !geometryMode && !masksMode && !leaksMode && !fxMode && !healMode && !censorMode
+  const splitShown = splitOn && !showOriginal && !autoWb && !geometryMode && !masksMode && !leaksMode && !fxMode && !healMode && !censorMode
     && !looksArmed && !session.zoomCenter && !!session.preview;
   const splitParams = useMemo(
     () => (splitShown && session.preview
@@ -1109,28 +1112,31 @@ export function ProApp({ store, backToAuto, onSendToAuto }: { store: ProStore; b
             />
           )}
           {session.preview && !state.loading && (
-            <button
-              type="button"
-              className={`compare-toggle split-toggle${splitOn ? ' active' : ''}`}
-              title="Before/after slider: drag the divider (Y)"
-              aria-pressed={splitOn}
-              onPointerDown={(e) => e.stopPropagation()}
-              onClick={() => setSplitOn(!splitOn)}
-            >
-              Split
-            </button>
-          )}
-          {session.preview && !state.loading && (
-            <button
-              type="button"
-              className={`compare-toggle${compareLatched ? ' active' : ''}`}
-              title={'Compare with the as-shot render (\\)'}
-              aria-pressed={compareLatched}
-              onPointerDown={(e) => e.stopPropagation()}
-              onClick={() => setCompareLatched(!compareLatched)}
-            >
-              {compareLatched ? 'Original' : 'Compare'}
-            </button>
+            <div className="compare-toggles">
+              <button
+                type="button"
+                className={`compare-toggle${splitOn ? ' active' : ''}`}
+                title="Before/after slider: drag the divider (Y)"
+                aria-pressed={splitOn}
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={() => {
+                  if (!splitOn) setCompareLatched(false);
+                  setSplitOn(!splitOn);
+                }}
+              >
+                Split
+              </button>
+              <button
+                type="button"
+                className={`compare-toggle${compareLatched ? ' active' : ''}`}
+                title={'Compare with the as-shot render (\\)'}
+                aria-pressed={compareLatched}
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={() => setCompareLatched(!compareLatched)}
+              >
+                {compareLatched ? 'Original' : 'Compare'}
+              </button>
+            </div>
           )}
           {state.exporting && <progress className="export-progress" value={state.exportProgress} max={1} />}
         </Preview>
