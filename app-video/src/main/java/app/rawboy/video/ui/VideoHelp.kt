@@ -55,6 +55,7 @@ val VIDEO_HELP_SECTIONS: List<HelpSection> = listOf(
             HelpItem("Clips", "Lists RAW takes on the connected SSD and phone, and the MP4s in Movies/RawBoy Video (Log HEVC/AV1 recordings and graded exports). Tap any take or video to inspect, re-grade live, or export."),
             HelpItem("Grade an MP4", "Tap a video under Videos, or Open video… for any clip on the phone. It plays with sound through the same looks, Exposure and Warmth as a RAW take; Input says how it is encoded (Apple Log for RawBoy's Log clips, Rec.709 for ordinary video, HLG for HDR). Export MP4 saves a graded H.264 copy with the original sound."),
             HelpItem("Export MP4 / Raw", "Export graded 1080p/4K MP4 (with optional stabilization: from the gyro when Gyro data was on, else from the picture) with the player's look, Exposure and Warmth, single-frame DNG, raw `.rbraw` + `.wav` to Downloads, or a CinemaDNG sequence."),
+            HelpItem("Send to PC", "In Clips, Send to PC shows an address and QR code. Open it in a browser on a PC on the same Wi-Fi (or on the phone's hotspot) and click the `.rbraw` and `.wav` of each take to download them. Takes are sent from where they are, with nothing copied, moved or deleted; sharing stops when you leave the screen. SSD takes are sent too, at the drive's speed."),
             HelpItem("Takes on the SSD", "Play and Save Frame as DNG work straight from the drive; Copy to phone first for MP4, RAW and CinemaDNG exports."),
         ),
     ),

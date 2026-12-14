@@ -43,6 +43,7 @@ import app.rawboy.video.playback.VideoClipPlayer
 import app.rawboy.video.playback.VideoClipRules
 import app.rawboy.video.playback.StabilizedMp4Exporter
 import app.rawboy.video.playback.PublicTakeExporter
+import app.rawboy.video.transfer.TransferSession
 import app.rawboy.video.playback.RawClipPlayer
 import app.rawboy.video.raw.RawVideoNative
 import app.rawboy.video.raw.RbrawFormat
@@ -67,7 +68,7 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.pow
 
 /** [VIDEO]: grading a recorded MP4 (a Log HEVC/AV1 clip or any video picked), see [VideoClipPlayer]. */
-enum class AppScreen { CAPTURE, CLIPS, PLAYER, VIDEO }
+enum class AppScreen { CAPTURE, CLIPS, PLAYER, VIDEO, TRANSFER }
 
 enum class MonitorMode(val label: String, val chipLabel: String) {
     /** Full Film/AgX shader live in standby and while recording. */
@@ -194,6 +195,8 @@ data class VideoUiState(
     val probeVerdicts: List<VerdictItem> = emptyList(),
     val probeBundleReady: Boolean = false,
     val probeIncludeSampleDng: Boolean = false,
+    /** Send to PC (AppScreen.TRANSFER). */
+    val transfer: TransferSession.State = TransferSession.State(),
     val toastMessage: String? = null,
 ) {
     val isCaptureFastActive: Boolean
@@ -231,6 +234,7 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
 
     private val takeStore = TakeStore(app)
     private val ssdStore = SsdStore(app)
+    private val transfer = TransferSession(app, ssdStore, viewModelScope)
     private val onboardingProbe = OnboardingProbeRunner(app, takeStore, ssdStore)
     private var probeCancelFlag = AtomicBoolean(false)
     private var lastProbeOutcome: OnboardingProbeRunner.Outcome? = null
@@ -301,6 +305,7 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
     private var lastAppliedBoostEv: Float = 0f
 
     init {
+        viewModelScope.launch { transfer.state.collect { s -> _ui.update { it.copy(transfer = s) } } }
         // Linked shader binaries on disk: without them every viewfinder (Capture, Player, each clip opened) compiled the
         // develop shader again, ~2.5 s of black on a Pixel 9 Pro.
         GlProgramCache.init(app.cacheDir)
@@ -1087,6 +1092,18 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     // --- Navigation & Clips / Playback ---
+
+    /** Send to PC: shares every RAW take (phone and SSD) over the local network until the screen is left. */
+    fun openTransfer() {
+        if (_ui.value.exportStatus != null) return
+        _ui.update { it.copy(screen = AppScreen.TRANSFER) }
+        transfer.start(_ui.value.takes + _ui.value.ssdTakes)
+    }
+
+    fun closeTransfer() {
+        transfer.stop()
+        _ui.update { it.copy(screen = AppScreen.CLIPS) }
+    }
 
     fun openClips() {
         if (_ui.value.recording) return
@@ -1894,6 +1911,7 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
 
     override fun onCleared() {
         statsJob?.cancel()
+        transfer.stop()
         if (_ui.value.recording) {
             if (recordingHwLog) {
                 camera.stopHwLogRecording()

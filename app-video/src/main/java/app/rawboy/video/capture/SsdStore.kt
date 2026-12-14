@@ -301,6 +301,17 @@ class SsdStore(private val context: Context) {
         resolver.openFileDescriptor(take.rbrawUri, "r")!!.detachFd()
     }.getOrDefault(-1)
 
+    /** Size of a drive document in bytes, or -1. */
+    fun sizeOf(uri: Uri): Long = runCatching { resolver.openFileDescriptor(uri, "r")!!.use { it.statSize } }.getOrDefault(-1L)
+
+    /** Read-only stream on a drive document starting at [offset] (resumable downloads over Wi-Fi). */
+    fun openAt(uri: Uri, offset: Long): InputStream {
+        val pfd = resolver.openFileDescriptor(uri, "r") ?: throw java.io.FileNotFoundException(uri.toString())
+        val stream = ParcelFileDescriptor.AutoCloseInputStream(pfd)
+        if (offset > 0) stream.channel.position(offset)
+        return stream
+    }
+
     fun openWav(take: SsdTake): InputStream? = take.wavUri?.let { runCatching { resolver.openInputStream(it) }.getOrNull() }
 
     /**

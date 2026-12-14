@@ -52,6 +52,7 @@ import app.rawboy.video.ui.ClipPlayerScreen
 import app.rawboy.video.ui.ExportDialog
 import app.rawboy.video.ui.PlayerScreen
 import app.rawboy.video.ui.RawBoyVideoTheme
+import app.rawboy.video.ui.TransferScreen
 import app.rawboy.video.ui.VideoColors
 
 class VideoActivity : ComponentActivity() {
@@ -191,6 +192,7 @@ class VideoActivity : ComponentActivity() {
                             },
                             onDelete = vm::deleteTake,
                             onCopyToPhone = vm::copySsdTakeToPhone,
+                            onSendToPc = vm::openTransfer,
                             onChooseSsd = ::chooseSsdFolder,
                             videos = state.videoClips,
                             onOpenVideo = vm::openVideoClip,
@@ -213,6 +215,10 @@ class VideoActivity : ComponentActivity() {
                             onExportRaw = { state.playerTake?.let(vm::exportRawToDownloads) },
                             onExportCinemaDng = vm::exportPlayerCinemaDng,
                             onCopyToPhone = { state.playerTake?.let(vm::copySsdTakeToPhone) },
+                        )
+                        AppScreen.TRANSFER -> TransferScreen(
+                            state = state.transfer,
+                            onBack = vm::closeTransfer,
                         )
                         AppScreen.VIDEO -> ClipPlayerScreen(
                             state = state,
