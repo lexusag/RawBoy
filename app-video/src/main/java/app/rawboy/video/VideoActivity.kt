@@ -279,6 +279,22 @@ class VideoActivity : ComponentActivity() {
                             onSetSsdFallback = vm::setSsdFallbackToPhone,
                             onRunSsdBenchmark = vm::runSsdBenchmark,
                             onChooseSsd = ::chooseSsdFolder,
+                            probeRunning = state.probeRunning,
+                            darkProbeRunning = state.darkProbeRunning,
+                            probeProgress = state.probeProgress,
+                            probeStatus = state.probeStatus,
+                            probeVerdicts = state.probeVerdicts,
+                            probeBundleReady = state.probeBundleReady,
+                            probeIncludeSampleDng = state.probeIncludeSampleDng,
+                            onToggleProbeIncludeSampleDng = vm::setProbeIncludeSampleDng,
+                            onRunOnboardingProbe = vm::runOnboardingProbe,
+                            onCancelOnboardingProbe = vm::cancelOnboardingProbe,
+                            onRunDarkFrameProbe = vm::runDarkFrameProbe,
+                            onShareOnboardingBundle = {
+                                vm.shareOnboardingBundleIntent()?.let { intent ->
+                                    startActivity(android.content.Intent.createChooser(intent, "Share Onboarding Bundle"))
+                                }
+                            },
                             onShare = {
                                 vm.shareDiagnosticsIntent()?.let { intent ->
                                     startActivity(android.content.Intent.createChooser(intent, "Share Diagnostics"))
