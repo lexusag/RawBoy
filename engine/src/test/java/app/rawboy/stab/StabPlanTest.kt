@@ -64,6 +64,25 @@ class StabPlanTest {
     }
 
     @Test
+    fun aLostFrameHoldsTheLastOneEvenWhenTheNextIsNearer() {
+        // Frames 0, 1, 3 encoded; frame 2's slot is nearer frame 3 by jitter (the Pixel's timestamps aren't exact).
+        val encT = longArrayOf(0L, frameNs, 3 * frameNs - 40_000L)
+        assertEquals(0, StabPlan.heldSource(encT, 0L, -1))
+        assertEquals(1, StabPlan.heldSource(encT, frameNs + 300_000L, 0)) // its own frame, a little off
+        assertEquals(1, StabPlan.heldSource(encT, 2 * frameNs + 50_000L, 1)) // lost: the last frame stays
+        assertEquals(2, StabPlan.heldSource(encT, 3 * frameNs, 1))
+    }
+
+    @Test
+    fun aHeldFrameKeepsTheVirtualCameraItWasShownWith() {
+        val plan = StabPlan.make(input(1920, 1440, 3), data(40, dropEvery = 10) { t -> doubleArrayOf(0.2 * kotlin.math.sin(9 * t), 0.1, 0.0) }, 0.7)!!
+        for (i in 1 until plan.outputs.size) if (plan.outputs[i].hold) {
+            assertEquals(plan.outputs[i - 1].source, plan.outputs[i].source)
+            assertTrue(plan.outputs[i - 1].virtual === plan.outputs[i].virtual)
+        }
+    }
+
+    @Test
     fun shakeIsTakenOut() {
         // A 4 Hz shake about the gyro's x axis (the camera's y: sideways in the picture), 0.5 deg amplitude.
         val amp = 0.5 * PI / 180 * 2 * PI * 4

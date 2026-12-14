@@ -277,6 +277,21 @@ class StabPlan private constructor(
             out[1] = y
         }
 
+        /** Camera and encoder timestamps of one frame differ by at most this much. */
+        internal const val SAME_FRAME_NS = 2_000_000L
+
+        /**
+         * The encoded frame (index into [encT]) a camera frame at [camT] shows: its own (within [SAME_FRAME_NS]), else
+         * [last], the frame shown before (the recorder lost this one), or the first encoded frame before [camT] when
+         * nothing was shown yet.
+         */
+        internal fun heldSource(encT: LongArray, camT: Long, last: Int): Int {
+            val k = encT.binarySearch(camT).let { if (it >= 0) return it else -it - 1 }
+            if (k < encT.size && encT[k] - camT <= SAME_FRAME_NS) return k
+            if (k > 0 && camT - encT[k - 1] <= SAME_FRAME_NS) return k - 1
+            return if (last >= 0) last else (k - 1).coerceAtLeast(0)
+        }
+
         /**
          * True when the lens's optical stabilization was on and sent no lens-shift samples (Pixel 9 Pro W, T2, T3): the
          * picture then moved by only part of what the gyro says (T2, 2026-11-21: 0.57 sideways, 0.80 up/down), so the
@@ -461,15 +476,16 @@ class StabPlan private constructor(
             // Last guard: never show the edge (rare small steps).
             v = Array(cm.size) { Quat.slerp(cm[it], v[it], alphaFor(cm[it], v[it], om[it])) }
 
-            // Each camera frame shows the encoded frame nearest in time; one the recorder lost repeats the last.
+            // Each camera frame shows its own encoded frame; one the recorder lost holds the last one shown, with the
+            // last virtual camera too, so the held picture stays still. Picking the nearest encoded frame instead let
+            // microsecond jitter choose the next one (18 of 29 lost frames in a Pixel 9 Pro take, 2026-12-14), which then
+            // showed early under the lost slot's own virtual camera: a 47 px jump and a 20 px twitch back.
             val outputs = ArrayList<Output>(camT.size)
-            var last = -1
             for (i in camT.indices) {
-                var j = encT.binarySearch(camT[i]).let { if (it >= 0) it else (-it - 1).coerceAtMost(encT.size - 1) }
-                // A tie (a lost frame halfway between two) shows the earlier: the last frame is held, never one from ahead.
-                if (j > 0 && kotlin.math.abs(encT[j - 1] - camT[i]) <= kotlin.math.abs(encT[j] - camT[i])) j--
-                outputs += Output(j, hold = j == last, ptsNs = camT[i] - ptsOffset, virtual = v[i])
-                last = j
+                val j = heldSource(encT, camT[i], outputs.lastOrNull()?.source ?: -1)
+                val prev = outputs.lastOrNull()
+                val hold = prev != null && j == prev.source
+                outputs += Output(j, hold = hold, ptsNs = camT[i] - ptsOffset, virtual = if (hold) prev!!.virtual else v[i])
             }
             return StabPlan(
                 input, crop, pixelScale, data.gyroT, orient, oisT, oisX, oisY, s,
