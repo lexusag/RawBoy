@@ -1,0 +1,4 @@
+**Split slider and Send to PC fixes (web, Android Video, 2026-12-14)**
+
+- Web Pro: the Split canvas gives its WebGL context back when it closes, so opening it many times no longer evicts the photo; the split canvas steps aside for the Auto white balance overlay; turning Split on clears Compare's latch; Split and Compare sit in one row; Original/Edited labels hide when the divider is dragged over them.
+- RawBoy Video Send to PC: the address without a trailing slash now redirects to the page, so download links work; leaving the screen while sharing starts no longer leaks the server or locks; the server listens on the shared Wi-Fi address only and serves at most 12 connections at once; the progress bar stays while another file is still downloading; a take on both phone and drive is listed once.

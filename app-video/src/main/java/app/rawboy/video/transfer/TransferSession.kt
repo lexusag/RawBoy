@@ -55,58 +55,75 @@ class TransferSession(
     private val _state = MutableStateFlow(State())
     val state: StateFlow<State> = _state.asStateFlow()
 
-    private var server: TransferServer? = null
+    private val lock = Any()
+    @Volatile private var server: TransferServer? = null
+    private var startJob: Job? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var watchdog: Job? = null
+    private val inFlight = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, Long>>()
     @Volatile private var lastActivityMs = 0L
     @Volatile private var catalog: List<ShareTake> = emptyList()
 
     /** Starts sharing [takes] (phone and drive). Safe to call again: it only refreshes the list while running. */
     fun start(takes: List<TakeSummary>) {
-        if (server != null) { update(takes); return }
-        scope.launch(Dispatchers.IO) {
-            val host = TransferRules.pickHost(localAddresses())
-            if (host == null) {
-                _state.value = State(notice = "Not on a local network. Join the same Wi-Fi as the PC, or turn on the phone's hotspot and join it from the PC.")
-                return@launch
-            }
-            catalog = buildCatalog(takes)
-            val token = TransferRules.newToken()
-            val srv = TransferServer(token, { catalog }, object : TransferServer.Listener {
-                override fun onRequest() { lastActivityMs = System.currentTimeMillis() }
-                override fun onProgress(name: String, sent: Long, total: Long, done: Boolean) {
-                    lastActivityMs = System.currentTimeMillis()
-                    _state.update {
-                        it.copy(
-                            currentFile = if (done) null else name,
-                            currentFraction = if (done || total <= 0) 0f else (sent.toDouble() / total).toFloat(),
-                            activeDownloads = server?.activeTransfers ?: 0,
-                            sentBytes = server?.bytesSent ?: it.sentBytes,
-                        )
-                    }
+        synchronized(lock) {
+            if (server != null) { update(takes); return }
+            if (startJob?.isActive == true) return
+            startJob = scope.launch(Dispatchers.IO) {
+                val host = TransferRules.pickHost(localAddresses())
+                if (!isActive) return@launch
+                if (host == null) {
+                    _state.value = State(notice = "Not on a local network. Join the same Wi-Fi as the PC, or turn on the phone's hotspot and join it from the PC.")
+                    return@launch
                 }
-            })
-            val port = runCatching { srv.start() }.getOrElse {
-                Log.w(TAG, "cannot listen", it)
-                _state.value = State(notice = "Could not start the transfer server: ${it.message ?: "unknown error"}")
-                return@launch
-            }
-            server = srv
-            lastActivityMs = System.currentTimeMillis()
-            acquireLocks()
-            _state.value = State(
-                running = true,
-                url = TransferRules.url(host, port, token),
-                takeCount = catalog.size,
-                totalBytes = catalog.sumOf { t -> t.files.sumOf { it.length } },
-            )
-            watchdog = scope.launch {
-                while (isActive) {
-                    delay(WATCH_MS)
-                    if (TransferRules.idleExpired(System.currentTimeMillis(), lastActivityMs, srv.activeTransfers, IDLE_TIMEOUT_MS)) {
-                        stop("Stopped sharing after 10 minutes without use.")
-                        break
+                val built = buildCatalog(takes)
+                if (!isActive) return@launch
+                catalog = built
+                val token = TransferRules.newToken()
+                val srv = TransferServer(token, { catalog }, object : TransferServer.Listener {
+                    override fun onRequest() { lastActivityMs = System.currentTimeMillis() }
+                    override fun onProgress(name: String, sent: Long, total: Long, done: Boolean) {
+                        lastActivityMs = System.currentTimeMillis()
+                        if (done) inFlight.remove(name) else inFlight[name] = sent to total
+                        val shown = if (!done) name to (sent to total) else inFlight.entries.firstOrNull()?.let { it.key to it.value }
+                        _state.update {
+                            it.copy(
+                                currentFile = shown?.first,
+                                currentFraction = shown?.second?.let { (s, t) -> if (t <= 0) 0f else (s.toDouble() / t).toFloat() } ?: 0f,
+                                activeDownloads = server?.activeTransfers ?: 0,
+                                sentBytes = server?.bytesSent ?: it.sentBytes,
+                            )
+                        }
+                    }
+                })
+                val port = runCatching { srv.start(bindHost = host) }.getOrElse {
+                    Log.w(TAG, "cannot listen", it)
+                    if (isActive) _state.value = State(notice = "Could not start the transfer server: ${it.message ?: "unknown error"}")
+                    return@launch
+                }
+                synchronized(lock) {
+                    if (!isActive) {
+                        srv.stop()
+                        return@launch
+                    }
+                    server = srv
+                    lastActivityMs = System.currentTimeMillis()
+                    acquireLocks()
+                    _state.value = State(
+                        running = true,
+                        url = TransferRules.url(host, port, token),
+                        takeCount = built.size,
+                        totalBytes = built.sumOf { t -> t.files.sumOf { it.length } },
+                    )
+                    watchdog = scope.launch {
+                        while (isActive) {
+                            delay(WATCH_MS)
+                            if (TransferRules.idleExpired(System.currentTimeMillis(), lastActivityMs, srv.activeTransfers, IDLE_TIMEOUT_MS)) {
+                                stop("Stopped sharing after 10 minutes without use.")
+                                break
+                            }
+                        }
                     }
                 }
             }
@@ -117,18 +134,25 @@ class TransferSession(
     fun update(takes: List<TakeSummary>) {
         if (server == null) return
         scope.launch(Dispatchers.IO) {
-            catalog = buildCatalog(takes)
-            _state.update { s -> s.copy(takeCount = catalog.size, totalBytes = catalog.sumOf { t -> t.files.sumOf { it.length } }) }
+            val built = buildCatalog(takes)
+            if (server == null) return@launch
+            catalog = built
+            _state.update { s -> s.copy(takeCount = built.size, totalBytes = built.sumOf { t -> t.files.sumOf { it.length } }) }
         }
     }
 
     fun stop(notice: String? = null) {
-        watchdog?.cancel()
-        watchdog = null
-        server?.stop()
-        server = null
-        releaseLocks()
-        _state.value = State(notice = notice)
+        synchronized(lock) {
+            startJob?.cancel()
+            startJob = null
+            watchdog?.cancel()
+            watchdog = null
+            server?.stop()
+            server = null
+            inFlight.clear()
+            releaseLocks()
+            _state.value = State(notice = notice)
+        }
     }
 
     private fun acquireLocks() {
@@ -154,7 +178,7 @@ class TransferSession(
         wakeLock = null
     }
 
-    private fun buildCatalog(takes: List<TakeSummary>): List<ShareTake> = takes.mapNotNull { take ->
+    private fun buildCatalog(takes: List<TakeSummary>): List<ShareTake> = takes.distinctBy { it.id }.mapNotNull { take ->
         val files = if (take.ssd != null) driveFiles(take) else phoneFiles(take)
         if (files.isEmpty()) null else ShareTake(take.id, subtitle(take), files)
     }
