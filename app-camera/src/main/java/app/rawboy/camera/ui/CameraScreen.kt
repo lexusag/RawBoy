@@ -397,7 +397,7 @@ fun CameraScreen(
         ) {
         val landscape = maxWidth > maxHeight
         val statusText = when {
-            videoSaving != null -> "⏳ " + videoSaving
+            videoSaving != null -> videoSaving
             recordingMs != null -> "● " + formatRecordingTime(recordingMs ?: 0L)
             longExposing -> tr("Long exposure %s% · tap to stop", ((longProgress ?: 0f) * 100).toInt())
             selfTimerLeft != null -> tr("Timer · tap to cancel")
@@ -1736,23 +1736,23 @@ private fun Shutter(
     val fill = if (!video) ring else if (enabled) Color(0xFFE53935) else Color.Gray
     val shape = if (stopping) RoundedCornerShape(8.dp) else CircleShape
     Box(modifier.size(size), contentAlignment = Alignment.Center) {
-    Box(
-        Modifier
-            .size(size)
-            .border(BorderStroke(4.dp, ring), CircleShape)
-            .padding(if (stopping) size * (20f / 76f) else 8.dp)
-            .clip(shape)
-            .background(fill)
-            .clickable(
-                enabled = enabled,
-                onClickLabel = stopLabel ?: if (video) tr("Start recording") else tr("Take a photo"),
-                role = Role.Button,
-                onClick = onClick,
-            )
-            .semantics { contentDescription = stopLabel ?: if (video) tr("Record") else tr("Shutter") },
-    )
-    // After Stop: the file is being finished; a spinning ring says the app is working, not frozen.
-    if (busy) CircularProgressIndicator(Modifier.size(size), color = MaterialTheme.colorScheme.primary, strokeWidth = 4.dp)
+        Box(
+            Modifier
+                .size(size)
+                .border(BorderStroke(4.dp, ring), CircleShape)
+                .padding(if (stopping) size * (20f / 76f) else 8.dp)
+                .clip(shape)
+                .background(fill)
+                .clickable(
+                    enabled = enabled,
+                    onClickLabel = stopLabel ?: if (video) tr("Start recording") else tr("Take a photo"),
+                    role = Role.Button,
+                    onClick = onClick,
+                )
+                .semantics { contentDescription = stopLabel ?: if (video) tr("Record") else tr("Shutter") },
+        )
+        // After Stop: the file is being finished; a spinning ring says the app is working, not frozen.
+        if (busy) CircularProgressIndicator(Modifier.size(size), color = MaterialTheme.colorScheme.primary, strokeWidth = 4.dp)
     }
 }
 

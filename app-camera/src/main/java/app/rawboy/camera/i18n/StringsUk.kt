@@ -715,11 +715,11 @@ internal val UKRAINIAN: Map<String, String> = mapOf(
     "Video recording doesn't work on this phone (%s)" to
         "Запис відео не працює на цьому телефоні (%s)",
     "Finishing the video file…" to
-        "Завершую відеофайл…",
+        "Завершення відеофайлу…",
     "Writing motion data…" to
-        "Записую дані руху…",
+        "Запис даних руху…",
     "Adding it to Gallery…" to
-        "Додаю до Галереї…",
+        "Додавання до Галереї…",
     "Saving video" to
         "Збереження відео",
     "Nothing was recorded" to
