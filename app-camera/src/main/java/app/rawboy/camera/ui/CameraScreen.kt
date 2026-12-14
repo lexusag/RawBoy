@@ -275,6 +275,7 @@ fun CameraScreen(
     val qrCode by vm.qrCode.collectAsStateWithLifecycle()
     val videoMode by vm.videoMode.collectAsStateWithLifecycle()
     val recordingMs by vm.recordingMs.collectAsStateWithLifecycle()
+    val videoSaving by vm.videoSaving.collectAsStateWithLifecycle()
     val videoSink by vm.videoSink.collectAsStateWithLifecycle()
     val video16x9Stream by vm.video16x9Stream.collectAsStateWithLifecycle()
     val thermalWarning by vm.thermalWarning.collectAsStateWithLifecycle()
@@ -396,6 +397,7 @@ fun CameraScreen(
         ) {
         val landscape = maxWidth > maxHeight
         val statusText = when {
+            videoSaving != null -> "⏳ " + videoSaving
             recordingMs != null -> "● " + formatRecordingTime(recordingMs ?: 0L)
             longExposing -> tr("Long exposure %s% · tap to stop", ((longProgress ?: 0f) * 100).toInt())
             selfTimerLeft != null -> tr("Timer · tap to cancel")
@@ -457,6 +459,7 @@ fun CameraScreen(
             }
         }
         val stopLabel = when {
+            videoSaving != null -> tr("Saving video")
             recordingMs != null -> tr("Stop recording")
             longExposing -> tr("Stop long exposure")
             selfTimerLeft != null -> tr("Cancel timer")
@@ -465,7 +468,8 @@ fun CameraScreen(
         val modeSwitchEnabled = recordingMs == null && !longExposing && selfTimerLeft == null
         val shutterButton = @Composable {
             Shutter(
-                enabled = selfTimerLeft != null || (status == CameraStatus.OPENING && !videoMode) || (status == CameraStatus.READY && (!merging || longExposing)),
+                enabled = videoSaving == null && (selfTimerLeft != null || (status == CameraStatus.OPENING && !videoMode) || (status == CameraStatus.READY && (!merging || longExposing))),
+                busy = videoSaving != null,
                 video = videoMode,
                 size = if (easy || street) EASY_SHUTTER_SIZE else 76.dp,
                 stopLabel = stopLabel,
@@ -1723,6 +1727,7 @@ private fun Shutter(
     video: Boolean = false,
     stopLabel: String? = null,
     queued: Boolean = false,
+    busy: Boolean = false,
     size: Dp = 76.dp,
 ) {
     val stopping = stopLabel != null
@@ -1730,8 +1735,9 @@ private fun Shutter(
     // Video: a red dot; while recording, shooting a long exposure, or counting down a timer, a stop square.
     val fill = if (!video) ring else if (enabled) Color(0xFFE53935) else Color.Gray
     val shape = if (stopping) RoundedCornerShape(8.dp) else CircleShape
+    Box(modifier.size(size), contentAlignment = Alignment.Center) {
     Box(
-        modifier
+        Modifier
             .size(size)
             .border(BorderStroke(4.dp, ring), CircleShape)
             .padding(if (stopping) size * (20f / 76f) else 8.dp)
@@ -1745,6 +1751,9 @@ private fun Shutter(
             )
             .semantics { contentDescription = stopLabel ?: if (video) tr("Record") else tr("Shutter") },
     )
+    // After Stop: the file is being finished; a spinning ring says the app is working, not frozen.
+    if (busy) CircularProgressIndicator(Modifier.size(size), color = MaterialTheme.colorScheme.primary, strokeWidth = 4.dp)
+    }
 }
 
 /** Amber Street mode badge in the top bar; tapping exits Street mode into the full camera. */
