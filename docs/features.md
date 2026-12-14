@@ -246,7 +246,9 @@ as-shot one, in the preview and exports; double-click resets), and **Export all 
 one to an MP4 in a folder you choose, with the grade and export settings on screen).
 
 Export range (**From** / **To** sliders, or **Start here** / **End here** at the frame shown; clips and RAW takes, both exports) and
-an optional **Stabilise** switch (off by default; fast export only, for clips and RAW takes): the browser has no gyro data, so it
+**Denoise (export)** for RAW takes (Off / Auto / Strong, Auto by default): temporal where the picture holds still, colour
+everywhere, from each frame's measured sensor noise; the same as the RawBoy Video app's MP4 export.
+An optional **Stabilise** switch (off by default; fast export only, for clips and RAW takes): the browser has no gyro data, so it
 measures the picture's own motion in a first pass, smooths it and crops about 9 %. Translation only: no rolling shutter or tilt.
 
 ## Desktop-only (no web equivalent)

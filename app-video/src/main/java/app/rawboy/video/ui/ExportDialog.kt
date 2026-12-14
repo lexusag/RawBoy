@@ -22,13 +22,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import app.rawboy.rawvideo.VideoDenoise
 import app.rawboy.video.capture.TakeSummary
 import app.rawboy.video.playback.ExportBitrate
 import app.rawboy.video.playback.ExportResolution
 import app.rawboy.video.playback.ExportSettings
 import app.rawboy.video.raw.RbrawFormat
 
-/** Size, bitrate and stabilization of an MP4 export of [take]; Export starts it with [settings]. */
+/** Size, bitrate, denoise and stabilization of an MP4 export of [take]; Export starts it with [settings]. */
 @Composable
 fun ExportDialog(
     take: TakeSummary,
@@ -49,6 +50,7 @@ fun ExportDialog(
     onExport = onExport,
     onDismiss = onDismiss,
     stabilizeNote = stabilizeNote,
+    canDenoise = true,
 )
 
 /** The same choices for any source: [subtitle] names it, [longEdge] (pixels) limits the sizes offered. */
@@ -63,6 +65,8 @@ fun ExportDialog(
     onDismiss: () -> Unit,
     /** Replaces the usual explanation while Stabilization is on (stabilizing from the picture, without gyro data). */
     stabilizeNote: String? = null,
+    /** Offers Denoise: RAW takes only (a recorded clip was denoised by the phone). */
+    canDenoise: Boolean = false,
 ) {
     val canStabilize = stabilizeUnavailableReason == null
     Dialog(onDismissRequest = onDismiss) {
@@ -122,6 +126,32 @@ fun ExportDialog(
                                 onClick = { onChange(settings.copy(bitrate = b)) },
                             )
                         }
+                    }
+                }
+
+                if (canDenoise) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Label("Denoise")
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            for (level in VideoDenoise.Level.entries) {
+                                CompactChip(
+                                    label = level.label,
+                                    selected = settings.denoise == level,
+                                    enabled = true,
+                                    onClick = { onChange(settings.copy(denoise = level)) },
+                                )
+                            }
+                        }
+                        Text(
+                            text = when (settings.denoise) {
+                                VideoDenoise.Level.OFF -> "The sensor's noise as recorded."
+                                VideoDenoise.Level.AUTO -> "Evens out noise from frame to frame where the picture holds still, and colour blotches everywhere. Follows each frame's measured noise, so clean low-ISO takes stay as they are."
+                                VideoDenoise.Level.STRONG -> "More of the same, for night takes: a still picture keeps about 30% of its noise instead of 40%, with a little more softening."
+                            },
+                            color = VideoColors.AshMuted,
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp,
+                        )
                     }
                 }
 

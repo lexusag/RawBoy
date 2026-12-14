@@ -6,6 +6,7 @@ import { VideoRenderer, rawOutputSize, type VideoGrade } from './render';
 import { frameRange } from './range';
 import { STAB_ZOOM, StabAnalyzer, analysisSize, toGrey } from './stab';
 import { readWav } from './wav';
+import { denoiseStrength, type VideoDenoiseLevel } from './denoise';
 
 /**
  * Exports a RAW take (`take.rbraw` + `take.wav`, e.g. straight from the SSD it was recorded on): reads one frame at a
@@ -21,6 +22,8 @@ export interface RawExportRequest {
   quality: QualityPreset;
   /** 2x2 binned, half size (a 4K take → 1080p), else the take's full size. */
   half: boolean;
+  /** Denoise (shaders/video_denoise.frag) at this level; omitted = off. */
+  denoise?: VideoDenoiseLevel;
   out: FileSystemFileHandle | null;
   /** Seconds of the take to export from and to (whole take when omitted). */
   start?: number;
@@ -42,7 +45,7 @@ self.onmessage = async (e: MessageEvent<RawExportRequest | { cancel: true }>) =>
     canceled = true;
     return;
   }
-  const { rbraw, wav, grade, codec: wanted, quality, half, out, start = 0, end = null, stabilize } = e.data;
+  const { rbraw, wav, grade, codec: wanted, quality, half, denoise = 'off', out, start = 0, end = null, stabilize } = e.data;
   let writable: FileSystemWritableFileStream | null = null;
   let output: Output | null = null;
   try {
@@ -90,6 +93,8 @@ self.onmessage = async (e: MessageEvent<RawExportRequest | { cancel: true }>) =>
       }
       stab = analyzer.finish(take.fps);
     }
+    // Only now: the motion pass above draws plain frames. The frames below follow each other, so the temporal part works.
+    renderer.denoise = denoiseStrength(denoise);
     writable = out ? await out.createWritable() : null;
     const target = writable ? new StreamTarget(writable as unknown as WritableStream, { chunked: true }) : new BufferTarget();
     output = new Output({ format: new Mp4OutputFormat(), target });

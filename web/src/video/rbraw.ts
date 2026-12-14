@@ -71,6 +71,8 @@ export interface RbrawFrameMeta {
   postRawBoost: number;
   blackLevel: number[];
   asShotNeutral: number[];
+  /** SENSOR_NOISE_PROFILE averaged over the channels: variance = S·x + O of the 0..1 raw signal; [0, 0] = none. */
+  noiseProfile: number[];
   flags: number;
 }
 
@@ -142,6 +144,7 @@ export function parseFrameMeta(v: DataView, at = 0): RbrawFrameMeta {
     postRawBoost: v.getUint32(at + 36, true),
     blackLevel: [0, 1, 2, 3].map((i) => v.getFloat32(at + 44 + i * 4, true)),
     asShotNeutral: [0, 1, 2].map((i) => v.getFloat32(at + 60 + i * 4, true)),
+    noiseProfile: [0, 1].map((i) => v.getFloat32(at + 72 + i * 4, true)),
     flags: v.getUint32(at + 92, true),
   };
 }
