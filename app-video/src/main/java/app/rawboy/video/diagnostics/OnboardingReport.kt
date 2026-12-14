@@ -165,15 +165,17 @@ data class LiveLensProbeResult(
     val raw10BusRowStride: Int = 0,
     val raw10BusNonZero: Boolean = false,
     val raw10BusError: String? = null,
+    /** 24p with AE on, at the AE target range the app asks for, in the session the app would use. */
     val timing24p: FrameTimingStats? = null,
     val timing30p: FrameTimingStats? = null,
+    /** 24p as the app records with manual exposure: AE off, `SENSOR_FRAME_DURATION` 1/24 s, boost 100. */
     val timingManual24p: FrameTimingStats? = null,
     val dynamicBlack: List<Float> = emptyList(),
     val staticBlack: List<Int> = emptyList(),
     val fractionalBlackMaxDiff: Float = 0f,
     val rollingShutterSkewNs: Long? = null,
     val postRawBoostSample: Int? = null,
-    /** Classified boost behavior under +1 EV nudge: BOOST_STAYS_DIGITAL, AE_GAIN_IN_RAW, FIXED_100, or UNKNOWN. */
+    /** Classified boost behaviour under +1 EV nudge: BOOST_STAYS_DIGITAL, AE_GAIN_IN_RAW, FIXED_100, or UNKNOWN. */
     val evBoostBehavior: String = "UNKNOWN",
     val oisSamplesObserved: Boolean = false,
     val oisSampleCount: Int = 0,
@@ -218,7 +220,8 @@ data class GlCodecProbeResult(
     val supportsContextPriority: Boolean,
     val supportsAndroidRecordable: Boolean,
     val supportsRgba16fRender: Boolean,
-    val supportsRgb10A2: Boolean,
+    /** An EGL config with 10-bit colour and `EGL_RECORDABLE_ANDROID` exists (what a 10-bit encoder surface needs). */
+    val hasRecordable10BitConfig: Boolean,
     val supportsExtYuvTarget: Boolean,
     val maxTextureSize: Int,
     val encoders: List<CodecInventoryEntry> = emptyList(),
@@ -249,9 +252,12 @@ data class AudioMotionProbeResult(
     val oisSamplesOnAnyLens: Boolean = false,
 )
 
-/** Storage sustained write speeds (initial vs tail to detect SLC cache cliffs) and filesystem types. */
+/**
+ * Storage sustained write speeds (initial vs tail to detect SLC cache cliffs) and filesystem types. The internal figures
+ * are a buffered write with `fsync` after each half, not the native UFS Bench's method, so they are reported apart.
+ */
 data class StorageProbeResult(
-    val internalDirectMBps: Double? = null,
+    val internalInitialMBps: Double? = null,
     val internalTailMBps: Double? = null,
     val internalFsType: String? = null,
     val fuseMBps: Double? = null,
@@ -439,7 +445,7 @@ object OnboardingReport {
     fun evaluateVerdicts(data: OnboardingReportData): List<VerdictItem> {
         val out = ArrayList<VerdictItem>()
 
-        // 1. RAW lenses & session 3A behavior
+        // 1. RAW lenses & session 3A behaviour
         val backRawCount = data.topology.count { it.lensLabel != null }
         if (backRawCount == 0 && data.liveLenses.isEmpty()) {
             out.add(
@@ -458,6 +464,8 @@ object OnboardingReport {
             val brokenAll = data.liveLenses.filter {
                 (!it.rawOnlyOk || it.rawOnlyBlackFrame) && (!it.rawPlusPreviewOk || it.rawPlusPreviewBlackFrame)
             }
+            val healthy = data.liveLenses.filter { it.rawOnlyOk && it.rawOnlyNeutralValid && !it.rawOnlyBlackFrame }
+            val noNeutral = data.liveLenses.filter { it !in brokenAll && it !in needPreview && it !in healthy }
             when {
                 brokenAll.isNotEmpty() -> out.add(
                     VerdictItem(
@@ -475,6 +483,15 @@ object OnboardingReport {
                         detail = "RAW-only session lacked 3A neutral/frames; RAW + SurfaceTexture preview succeeded. Add maker to needsPreviewStream.",
                     ),
                 )
+                noNeutral.isNotEmpty() -> out.add(
+                    VerdictItem(
+                        area = "RAW Session",
+                        status = VerdictStatus.WARN,
+                        summary = "No as-shot neutral (${noNeutral.joinToString { it.label }})",
+                        detail = "RAW frames came, but neither the RAW-only nor the RAW + preview session reported a usable " +
+                            "SENSOR_NEUTRAL_COLOR_POINT; white balance would fall back to the default neutral.",
+                    ),
+                )
                 data.liveLenses.isNotEmpty() -> out.add(
                     VerdictItem(
                         area = "RAW Session",
@@ -487,16 +504,39 @@ object OnboardingReport {
         }
 
         // 2. 24p / 30p cadence
-        val best24 = data.liveLenses.mapNotNull { it.timing24p ?: it.timingManual24p }
-        if (best24.isNotEmpty()) {
-            val worst = best24.minByOrNull { it.measuredFps }!!
-            val ok24 = worst.measuredFps in 22.0..26.0 && worst.droppedSlots <= 1
+        // Both ways the app records count (AE, and manual exposure); the worst window decides.
+        val all24 = data.liveLenses.flatMap { l ->
+            listOfNotNull(
+                l.timing24p?.let { Triple(l.label, "AE", it) },
+                l.timingManual24p?.let { Triple(l.label, "manual", it) },
+            )
+        }
+        if (all24.isNotEmpty()) {
+            fun ok(t: FrameTimingStats) = t.measuredFps in 22.0..26.0 && t.droppedSlots <= 1
+            val (label, mode, worst) = all24.minWith(
+                compareBy<Triple<String, String, FrameTimingStats>> { ok(it.third) }.thenBy { it.third.measuredFps },
+            )
+            val ok24 = ok(worst)
             out.add(
                 VerdictItem(
                     area = "24p Cadence",
                     status = if (ok24) VerdictStatus.PASS else VerdictStatus.WARN,
-                    summary = String.format(Locale.ROOT, "%.1f fps (p95 %.1f ms, drops %d)", worst.measuredFps, worst.p95DeltaMs, worst.droppedSlots),
-                    detail = if (ok24) "Steady 24 fps sensor delivery." else "Measured cadence drifted or dropped slots; check AE FPS range or manual SENSOR_FRAME_DURATION.",
+                    summary = String.format(
+                        Locale.ROOT,
+                        "%.1f fps (p95 %.1f ms, drops %d; %s %s)",
+                        worst.measuredFps,
+                        worst.p95DeltaMs,
+                        worst.droppedSlots,
+                        label,
+                        mode,
+                    ),
+                    detail = if (ok24) {
+                        "Steady 24 fps sensor delivery with AE and with manual exposure."
+                    } else if (mode == "manual") {
+                        "Manual 24p (AE off, SENSOR_FRAME_DURATION 1/24 s) drifted or dropped slots."
+                    } else {
+                        "24p with AE drifted or dropped slots; check the AE FPS range."
+                    },
                 ),
             )
         }
@@ -627,8 +667,8 @@ object OnboardingReport {
 
         // 6. Storage throughput
         val st = data.storage
-        if (st?.internalDirectMBps != null) {
-            val sustained = st.internalTailMBps ?: st.internalDirectMBps
+        if (st?.internalInitialMBps != null) {
+            val sustained = st.internalTailMBps ?: st.internalInitialMBps
             val (status, summary) = when {
                 sustained >= 260.0 -> VerdictStatus.PASS to String.format(Locale.ROOT, "%.0f MB/s tail — 4K L10 & P10 ready", sustained)
                 sustained >= 145.0 -> VerdictStatus.PASS to String.format(Locale.ROOT, "%.0f MB/s tail — 4K L10 ready", sustained)
@@ -641,7 +681,7 @@ object OnboardingReport {
                     status = status,
                     summary = summary,
                     detail = buildString {
-                        append(String.format(Locale.ROOT, "Initial %.0f MB/s, tail %.0f MB/s", st.internalDirectMBps, sustained))
+                        append(String.format(Locale.ROOT, "Initial %.0f MB/s, tail %.0f MB/s", st.internalInitialMBps, sustained))
                         st.internalFsType?.let { append(" ($it)") }
                         st.fuseMBps?.let { append(String.format(Locale.ROOT, ", FUSE %.0f MB/s", it)) }
                         st.ssdMBps?.let { append(String.format(Locale.ROOT, ", SSD %.0f MB/s (%s)", it, st.ssdFsType ?: "?")) }
@@ -825,7 +865,7 @@ object OnboardingReport {
             appendLine("gl.max_texture: ${gl.maxTextureSize}")
             appendLine(
                 "egl.caps: contextPriority=${gl.supportsContextPriority},recordable=${gl.supportsAndroidRecordable}," +
-                    "rgba16f=${gl.supportsRgba16fRender},rgb10a2=${gl.supportsRgb10A2},yuvTarget=${gl.supportsExtYuvTarget}",
+                    "rgba16f=${gl.supportsRgba16fRender},recordable10bit=${gl.hasRecordable10BitConfig},yuvTarget=${gl.supportsExtYuvTarget}",
             )
             gl.error?.let { appendLine("gl.error: $it") }
             for ((i, e) in gl.encoders.withIndex()) {
@@ -863,7 +903,7 @@ object OnboardingReport {
 
         data.storage?.let { st ->
             appendLine("[storage]")
-            st.internalDirectMBps?.let { appendLine(String.format(Locale.ROOT, "internal.direct_mbps: %.1f", it)) }
+            st.internalInitialMBps?.let { appendLine(String.format(Locale.ROOT, "internal.initial_mbps: %.1f", it)) }
             st.internalTailMBps?.let { appendLine(String.format(Locale.ROOT, "internal.tail_mbps: %.1f", it)) }
             st.internalFsType?.let { appendLine("internal.fs: $it") }
             st.fuseMBps?.let { appendLine(String.format(Locale.ROOT, "external.fuse_mbps: %.1f", it)) }
@@ -976,6 +1016,13 @@ object OnboardingReport {
                             put("droppedSlots", t.droppedSlots)
                         })
                     }
+                    l.timingManual24p?.let { t ->
+                        put("timingManual24p", JSONObject().apply {
+                            put("measuredFps", t.measuredFps)
+                            put("p95DeltaMs", t.p95DeltaMs)
+                            put("droppedSlots", t.droppedSlots)
+                        })
+                    }
                     l.darkBaseIso?.let { d ->
                         put("darkBaseIso", JSONObject().apply {
                             put("iso", d.iso)
@@ -1006,7 +1053,7 @@ object OnboardingReport {
                 put("supportsContextPriority", gl.supportsContextPriority)
                 put("supportsAndroidRecordable", gl.supportsAndroidRecordable)
                 put("supportsRgba16fRender", gl.supportsRgba16fRender)
-                put("supportsRgb10A2", gl.supportsRgb10A2)
+                put("hasRecordable10BitConfig", gl.hasRecordable10BitConfig)
                 put("supportsExtYuvTarget", gl.supportsExtYuvTarget)
                 put("maxTextureSize", gl.maxTextureSize)
                 put("smokeTests", JSONArray().apply {
@@ -1041,7 +1088,7 @@ object OnboardingReport {
 
         data.storage?.let { st ->
             root.put("storage", JSONObject().apply {
-                put("internalDirectMBps", st.internalDirectMBps ?: JSONObject.NULL)
+                put("internalInitialMBps", st.internalInitialMBps ?: JSONObject.NULL)
                 put("internalTailMBps", st.internalTailMBps ?: JSONObject.NULL)
                 put("internalFsType", st.internalFsType ?: JSONObject.NULL)
                 put("fuseMBps", st.fuseMBps ?: JSONObject.NULL)

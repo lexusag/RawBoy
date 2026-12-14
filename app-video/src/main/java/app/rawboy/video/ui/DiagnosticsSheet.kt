@@ -110,7 +110,7 @@ fun DiagnosticsDialog(
                     fontWeight = FontWeight.SemiBold,
                 )
                 Text(
-                    text = "Point at a lit scene (~20 s). Actively tests RAW-only vs preview 3A, 24p/30p cadence, EGL/HEVC/AV1 encoders, audio/gyro clocks, and /data speed into one shareable .zip.",
+                    text = "Point at a lit scene (~30-40 s). Actively tests RAW-only vs preview 3A, 24p/30p cadence, EGL/HEVC/AV1 encoders, audio/gyro clocks, and /data speed into one shareable .zip.",
                     color = VideoColors.AshMuted,
                     fontSize = 11.sp,
                     lineHeight = 15.sp,

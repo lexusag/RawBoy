@@ -298,7 +298,7 @@ bitrate presets, file names and stats on top of it. The warm-up rule is `Recorde
 ## 6h. Phone / chipset onboarding probe (2026-12-13)
 
 **Probe › Run Onboarding Probe** (`diagnostics/OnboardingProbeRunner.kt` + `diagnostics/OnboardingReport.kt`, UI in
-`ui/DiagnosticsSheet.kt`) runs a ~20 s automated active probe while the live viewfinder is paused and writes a single
+`ui/DiagnosticsSheet.kt`) runs a ~30-40 s automated active probe while the live viewfinder is paused and writes a single
 shareable `.zip` (`cache/reports/rawboy-video-onboard-<model>-<date>.zip`):
 
 1. **Identity & full Camera2 topology:** `Build.*` / `SOC_*`, RAM, thermal headroom API, battery temp, and every
@@ -306,20 +306,28 @@ shareable `.zip` (`cache/reports/rawboy-video-onboard-<model>-<date>.zip`):
    durations, `HLG10`, AE FPS ranges, session keys + vendor key count).
 2. **Live Camera2 session & 3A matrix** (per back RAW lens): opens both `RAW_SENSOR`-only and `RAW_SENSOR` + preview
    sessions to detect OnePlus-style HALs where RAW-only freezes 3A or outputs black frames; verifies `SENSOR_NEUTRAL_COLOR_POINT`,
-   lens shading map, dynamic vs static fractional black diff, 24p/30p actual cadence + p95 delta + drops, +1 EV boost
-   behavior (`BOOST_STAYS_DIGITAL` vs `AE_GAIN_IN_RAW`), `RAW10` bus delivery, `STATISTICS_OIS_SAMPLES`, and per-channel
-   Bayer pixel stats (plus an optional single-frame sample DNG when toggled on).
+   lens shading map, dynamic vs static fractional black diff, 24p/30p actual cadence + p95 delta + drops (AE as the app
+   asks for it, and manual 24p as the app records it: AE off, `SENSOR_FRAME_DURATION` 1/24 s, boost 100, AE's exposure
+   with the shutter capped to a frame), +1 EV boost behaviour (`BOOST_STAYS_DIGITAL` vs `AE_GAIN_IN_RAW`, from two windows
+   that each wait for AE to converge; UNKNOWN when it doesn't), `RAW10` bus delivery, `STATISTICS_OIS_SAMPLES`, and
+   per-channel Bayer pixel stats (plus an optional single-frame sample DNG when toggled on, with that frame's exposure,
+   ISO and noise profile). Cadence comes from the capture results' `SENSOR_TIMESTAMP`s (first 2 frames left out), and
+   raw buffers are taken on a thread of their own with one copy per window; pixel stats and the DNG are worked out
+   after the window, so that work can't show up as dropped frames.
 3. **GPU / EGL & hardware encoder surface smoke tests:** queries GL/EGL capabilities (`EGL_IMG_context_priority`,
-   `EGL_ANDROID_recordable`, `RGBA16F`, `RGB10_A2`, `GL_EXT_YUV_target`), inventories H.264/HEVC/AV1 encoders, and
-   actively renders 8 frames through an offscreen EGL context into each encoder's `createInputSurface()` to verify
+   `EGL_ANDROID_recordable`, `RGBA16F` rendering, a recordable 10-bit EGL config, `GL_EXT_YUV_target`), inventories H.264/HEVC/AV1 encoders, and
+   actively renders 8 frames through an offscreen EGL context into the default encoder's `createInputSurface()` for each
+   of HEVC 10-bit, HEVC 8-bit, H.264 and AV1 10-bit (`createEncoderByType`) to verify
    time-to-first-frame and surface acceptance.
 4. **Audio & motion clocks:** tests `AudioRecord` (`UNPROCESSED` → `CAMCORDER` → `MIC`) with `TIMEBASE_BOOTTIME` and
    samples `TYPE_GYROSCOPE_UNCALIBRATED` + `TYPE_ACCELEROMETER` to measure actual Hz and clock domain (`BOOTTIME` vs
    `MONOTONIC`).
-5. **Storage sustained write:** splits a 128 MB direct `/data` write into two fsynced halves (initial vs tail MB/s to
-   expose SLC cache cliffs) with `fstatfs` filesystem type, plus FUSE and remembered SSD rates.
+5. **Storage sustained write:** splits a 128 MB `/data` write (through the page cache, `fsync` after each half) into two
+   halves (initial vs tail MB/s to expose SLC cache cliffs) with `fstatfs` filesystem type, plus FUSE and remembered SSD
+   rates. Its figures are not the UFS Bench's (a different method), so the dialog's UFS Bench line keeps its own.
 6. **Optional covered-lens Dark Frame (+ Dark Frame):** captures base ISO and high ISO (up to 3200) dark frames on the
-   active lens to measure true black offsets, read noise, and black clipping, and updates the `.zip` bundle.
+   active lens to measure true black offsets, read noise, and black clipping, and updates the `.zip` bundle (the sample
+   DNGs stay in it).
 
 The `.zip` holds `report.txt` (fixed-order `Locale.ROOT` `key: value`, diffable against Pixel 9 Pro / OnePlus 11
 baselines, zero PII), `summary.json`, `verdict.txt`, `probe.log`, and optional `samples/*.dng`. JVM tests:

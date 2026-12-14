@@ -174,7 +174,7 @@ class OnboardingReportTest {
                 supportsContextPriority = true,
                 supportsAndroidRecordable = true,
                 supportsRgba16fRender = true,
-                supportsRgb10A2 = true,
+                hasRecordable10BitConfig = true,
                 supportsExtYuvTarget = true,
                 maxTextureSize = 16384,
                 encoders = listOf(
@@ -195,7 +195,7 @@ class OnboardingReportTest {
                 oisSamplesOnAnyLens = false,
             ),
             storage = StorageProbeResult(
-                internalDirectMBps = 420.0,
+                internalInitialMBps = 420.0,
                 internalTailMBps = 295.0,
                 internalFsType = "F2FS",
                 fuseMBps = 130.0,
@@ -228,5 +228,58 @@ class OnboardingReportTest {
         assertEquals("CPH2447", json.getJSONObject("identity").getString("model"))
         assertEquals(1, json.getJSONArray("liveLenses").length())
         assertTrue(json.getJSONArray("verdicts").length() >= 4)
+    }
+
+    private fun lensOnly(vararg lenses: LiveLensProbeResult) = OnboardingReportData(
+        identity = sampleIdentity(),
+        topology = emptyList(),
+        liveLenses = lenses.toList(),
+    )
+
+    @Test
+    fun rawSessionWithoutAnyNeutralIsNotHealthy() {
+        val lens = LiveLensProbeResult(
+            label = "W",
+            cameraId = "0",
+            physicalId = null,
+            rawOnlyOk = true,
+            rawOnlyFrames = 16,
+            rawOnlyNeutralValid = false,
+            rawPlusPreviewOk = true,
+            rawPlusPreviewFrames = 24,
+            rawPlusPreviewNeutralValid = false,
+        )
+        val rawSession = OnboardingReport.evaluateVerdicts(lensOnly(lens)).first { it.area == "RAW Session" }
+        assertEquals(VerdictStatus.WARN, rawSession.status)
+        assertTrue(rawSession.summary.contains("No as-shot neutral"))
+
+        val healthy = lens.copy(rawOnlyNeutralValid = true)
+        val ok = OnboardingReport.evaluateVerdicts(lensOnly(healthy)).first { it.area == "RAW Session" }
+        assertEquals(VerdictStatus.PASS, ok.status)
+    }
+
+    @Test
+    fun cadenceVerdictCountsManual24pToo() {
+        val lens = LiveLensProbeResult(
+            label = "W",
+            cameraId = "0",
+            physicalId = null,
+            rawOnlyOk = true,
+            rawOnlyNeutralValid = true,
+            timing24p = FrameTimingStats(24, 24, 24.0, 41.67, 42.1, 0),
+            timingManual24p = FrameTimingStats(24, 24, 20.5, 41.67, 83.4, 4),
+        )
+        val cadence = OnboardingReport.evaluateVerdicts(lensOnly(lens)).first { it.area == "24p Cadence" }
+        assertEquals(VerdictStatus.WARN, cadence.status)
+        assertTrue(cadence.summary.contains("manual"))
+
+        val steady = lens.copy(timingManual24p = FrameTimingStats(24, 30, 23.98, 41.7, 42.0, 0))
+        val ok = OnboardingReport.evaluateVerdicts(lensOnly(steady)).first { it.area == "24p Cadence" }
+        assertEquals(VerdictStatus.PASS, ok.status)
+
+        val json = JSONObject(OnboardingReport.renderJson(lensOnly(lens)))
+        val l0 = json.getJSONArray("liveLenses").getJSONObject(0)
+        assertEquals(4, l0.getJSONObject("timingManual24p").getInt("droppedSlots"))
+        assertTrue(OnboardingReport.renderText(lensOnly(lens)).contains("lens.W.timing_manual_24p:"))
     }
 }

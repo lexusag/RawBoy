@@ -63,7 +63,7 @@ import app.rawboy.video.raw.RbrawFormat
 import app.rawboy.video.raw.RbrawFrameMeta
 import app.rawboy.video.raw.RbrawHeader
 import java.io.BufferedOutputStream
-import java.io.ByteArrayOutputStream
+import java.io.FileInputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.RandomAccessFile
@@ -77,6 +77,7 @@ import java.util.concurrent.Executor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
@@ -89,7 +90,7 @@ import kotlin.math.min
  * Automated active phone/chipset onboarding probe for RawBoy Video.
  *
  * Runs off the main thread while the live viewfinder camera is paused, probes static capabilities,
- * live Camera2 RAW sessions (RAW-only vs RAW+preview, 24p/30p cadence, boost behavior, RAW10 bus,
+ * live Camera2 RAW sessions (RAW-only vs RAW+preview, 24p/30p cadence, boost behaviour, RAW10 bus,
  * OIS samples, Bayer pixel stats), EGL + hardware encoder input surfaces, AudioRecord BOOTTIME
  * alignment, gyro/accel sensors, and sustained storage throughput, then bundles everything into a
  * single shareable `.zip` under `cacheDir/reports/`.
@@ -113,12 +114,17 @@ class OnboardingProbeRunner(
         val zipFile: File,
         val logText: String,
         val cancelled: Boolean,
+        /** The opted-in sample DNGs (files under the cache), kept when "+ Dark Frame" rewrites the bundle. */
+        val samples: List<SampleDngCapture> = emptyList(),
     )
 
-    private class SampleDngCapture(
+    /** One lens's sample DNG, written to [file] under [samplesDir]. */
+    class SampleDngCapture(
         val label: String,
-        val dngBytes: ByteArray,
+        val file: File,
     )
+
+    private fun samplesDir(): File = File(context.cacheDir, "reports/onboard-samples").apply { mkdirs() }
 
     /**
      * Runs the full 5-phase onboarding probe. Caller must pause the live [RawVideoCameraController]
@@ -143,6 +149,8 @@ class OnboardingProbeRunner(
         }
 
         log("Starting full onboarding probe (includeSampleDng=$includeSampleDng)")
+        // Sample DNGs of an earlier probe go: a new bundle only carries this run's.
+        samplesDir().listFiles()?.forEach { it.delete() }
 
         // Phase 1: Static identity & full camera topology
         onProgress(Progress(0.05f, "Phase 1/5 · Reading SoC & Camera2 topology…"))
@@ -235,6 +243,7 @@ class OnboardingProbeRunner(
             zipFile = zipFile,
             logText = logText,
             cancelled = cancelled.get(),
+            samples = samples.toList(),
         )
     }
 
@@ -292,7 +301,9 @@ class OnboardingProbeRunner(
         val verdicts = OnboardingReport.evaluateVerdicts(newData)
         val reportText = OnboardingReport.renderText(newData)
         val logText = logBuf.toString()
-        val zipFile = writeBundleZip(newData, verdicts, reportText, logText, emptyList())
+        // The sample DNGs the user opted into stay in the bundle.
+        val samples = previous.samples.filter { it.file.exists() }
+        val zipFile = writeBundleZip(newData, verdicts, reportText, logText, samples)
         onProgress(Progress(1.0f, "Dark-frame check added to bundle"))
         return Outcome(
             data = newData,
@@ -301,6 +312,7 @@ class OnboardingProbeRunner(
             zipFile = zipFile,
             logText = logText,
             cancelled = cancelled.get(),
+            samples = samples,
         )
     }
 
@@ -515,24 +527,45 @@ class OnboardingProbeRunner(
 
     // --- Phase 2: Live Camera2 Session, 3A, Cadence & Pixel Stats ---
 
+    /** A fixed exposure for a window: what the app's manual exposure (AE off, frame duration set) requests. */
+    private data class ManualExposure(
+        val exposureNs: Long,
+        val iso: Int,
+        val frameDurationNs: Long,
+    )
+
+    /** The AE values of a window: settled ones when the window waited for AE, else the last result's. */
+    private data class AeSnapshot(
+        val exposureNs: Long,
+        val iso: Int,
+        val postRawBoost: Int?,
+    ) {
+        val expIsoProduct: Double get() = (exposureNs / 1_000_000_000.0) * iso.toDouble()
+    }
+
     private data class StreamWindowResult(
         val sessionSupported: Boolean?,
         val ok: Boolean,
         val frames: Int,
         val neutralValid: Boolean,
         val shadingPresent: Boolean,
+        /** Sensor timestamps from the capture results (in order), so a busy image thread can't fake drops. */
         val timestampsNs: List<Long>,
         val dynamicBlack: List<Float>,
         val rollingShutterSkewNs: Long?,
-        val postRawBoost: Int?,
-        val expIsoProduct: Double,
+        /** The last result's AE values (or the settled ones when the window waited for AE). */
+        val ae: AeSnapshot?,
+        /** AE reported CONVERGED (or LOCKED) on [AE_SETTLED_FRAMES] results in a row. */
+        val aeSettled: Boolean,
         val oisSampleCount: Int,
         val pixelStats: PixelChannelStats?,
         val raw10RowStride: Int,
         val raw10NonZero: Boolean,
         val error: String?,
         val sampleDng: SampleDngCapture?,
-    )
+    ) {
+        val postRawBoost: Int? get() = ae?.postRawBoost
+    }
 
     @SuppressLint("MissingPermission")
     private fun probeLensLive(
@@ -562,25 +595,38 @@ class OnboardingProbeRunner(
                 staticBlack = staticBlack,
             )
 
+        fun window(
+            withPreview: Boolean,
+            targetFps: Int = 24,
+            useRaw10: Boolean = false,
+            manual: ManualExposure? = null,
+            evComp: Int = 0,
+            waitForAe: Boolean = false,
+            maxFrames: Int,
+            timeoutMs: Long,
+            sample: Boolean = false,
+        ) = runStreamWindow(
+            device = device,
+            lens = lens,
+            withPreview = withPreview,
+            useRaw10 = useRaw10,
+            targetFps = targetFps,
+            manual = manual,
+            evComp = evComp,
+            waitForAe = waitForAe,
+            maxFrames = maxFrames,
+            timeoutMs = timeoutMs,
+            staticBlack = staticBlackF,
+            captureSampleDng = sample,
+            handler = handler,
+            executor = executor,
+            cancelled = cancelled,
+            log = log,
+        )
+
         try {
             // 2a. RAW-only session (no ISP preview)
-            val rawOnly = runStreamWindow(
-                device = device,
-                lens = lens,
-                withPreview = false,
-                useRaw10 = false,
-                targetFps = 24,
-                manual24 = false,
-                evComp = 0,
-                maxFrames = 16,
-                timeoutMs = 2200L,
-                staticBlack = staticBlackF,
-                captureSampleDng = false,
-                handler = handler,
-                executor = executor,
-                cancelled = cancelled,
-                log = log,
-            )
+            val rawOnly = window(withPreview = false, maxFrames = 16, timeoutMs = 2200L)
             log("Lens ${lens.label} RAW-only: ok=${rawOnly.ok}, frames=${rawOnly.frames}, neutral=${rawOnly.neutralValid}, black=${rawOnly.pixelStats?.looksBlackFrame}")
 
             if (cancelled.get()) {
@@ -600,90 +646,62 @@ class OnboardingProbeRunner(
             }
 
             // 2b. RAW + SurfaceTexture preview at 24p (and optional sample DNG)
-            val withPrev24 = runStreamWindow(
-                device = device,
-                lens = lens,
-                withPreview = true,
-                useRaw10 = false,
-                targetFps = 24,
-                manual24 = false,
-                evComp = 0,
-                maxFrames = 24,
-                timeoutMs = 2600L,
-                staticBlack = staticBlackF,
-                captureSampleDng = captureSampleDng,
-                handler = handler,
-                executor = executor,
-                cancelled = cancelled,
-                log = log,
-            )
+            val withPrev24 = window(withPreview = true, maxFrames = 24, timeoutMs = 2600L, sample = captureSampleDng)
             withPrev24.sampleDng?.let { samplesOut.add(it) }
             log("Lens ${lens.label} RAW+preview 24p: ok=${withPrev24.ok}, frames=${withPrev24.frames}, neutral=${withPrev24.neutralValid}, black=${withPrev24.pixelStats?.looksBlackFrame}")
 
+            // The session the app would stream on this lens: RAW-only unless it lacks 3A or frames.
             val usePreviewForFollowups = !rawOnly.ok || !rawOnly.neutralValid || rawOnly.pixelStats?.looksBlackFrame == true
+            val appWindow = if (usePreviewForFollowups) withPrev24 else rawOnly
 
-            // 2c. Brief +1 EV nudge to classify BOOST_STAYS_DIGITAL vs AE_GAIN_IN_RAW
+            // 2c. Manual 24p: the app's manual exposure (AE off, SENSOR_FRAME_DURATION 1/24 s, boost 100) at the
+            // exposure AE chose, the shutter capped to what fits in a frame and the ISO raised to make up for it.
+            var timingManual24: FrameTimingStats? = null
+            val aeRef = appWindow.ae ?: withPrev24.ae ?: rawOnly.ae
+            if (!cancelled.get()) {
+                val manual = manualExposureFor(lens, RbrawFormat.FrameRate.FPS_24, aeRef)
+                val m24 = window(withPreview = usePreviewForFollowups, manual = manual, maxFrames = 30, timeoutMs = 2600L)
+                timingManual24 = timingOf(m24.timestampsNs, 24)
+                log(
+                    "Lens ${lens.label} manual 24p (exp ${manual.exposureNs / 1000} us, ISO ${manual.iso}): " +
+                        "frames=${m24.frames}, timing=${timingManual24?.let { String.format(Locale.ROOT, "%.2f fps, drops %d", it.measuredFps, it.droppedSlots) }}",
+                )
+            }
+
+            // 2d. +1 EV nudge to classify BOOST_STAYS_DIGITAL vs AE_GAIN_IN_RAW. Both halves wait for AE to settle
+            // in the same kind of session; a window where AE never settles leaves the class UNKNOWN.
             var evBehavior = "UNKNOWN"
             val compStep = lens.characteristics.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP)
             val compRange = lens.characteristics.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE)
             if (!cancelled.get() && compStep != null && compRange != null && compStep.toFloat() > 0f) {
-                val stepsFor1Ev = (1f / compStep.toFloat()).toInt().coerceIn(compRange.lower, compRange.upper)
+                val stepsFor1Ev = Math.round(1f / compStep.toFloat()).coerceIn(compRange.lower, compRange.upper)
                 if (stepsFor1Ev > 0) {
-                    val plus1 = runStreamWindow(
-                        device = device,
-                        lens = lens,
-                        withPreview = usePreviewForFollowups,
-                        useRaw10 = false,
-                        targetFps = 24,
-                        manual24 = false,
-                        evComp = stepsFor1Ev,
-                        maxFrames = 14,
-                        timeoutMs = 1800L,
-                        staticBlack = staticBlackF,
-                        captureSampleDng = false,
-                        handler = handler,
-                        executor = executor,
-                        cancelled = cancelled,
-                        log = log,
-                    )
-                    val baseRef = if (usePreviewForFollowups) withPrev24 else rawOnly
-                    if (baseRef.postRawBoost != null && plus1.postRawBoost != null) {
+                    val base = window(withPreview = usePreviewForFollowups, waitForAe = true, maxFrames = 8, timeoutMs = 4000L)
+                    val plus1 = if (base.aeSettled && !cancelled.get()) {
+                        window(withPreview = usePreviewForFollowups, evComp = stepsFor1Ev, waitForAe = true, maxFrames = 8, timeoutMs = 4000L)
+                    } else null
+                    val b = base.ae
+                    val p = plus1?.ae
+                    if (base.aeSettled && plus1?.aeSettled == true && b?.postRawBoost != null && p?.postRawBoost != null) {
                         evBehavior = OnboardingReport.classifyBoostBehavior(
-                            baseBoost = baseRef.postRawBoost,
-                            plusEvBoost = plus1.postRawBoost,
-                            baseExpIso = baseRef.expIsoProduct,
-                            plusEvExpIso = plus1.expIsoProduct,
+                            baseBoost = b.postRawBoost,
+                            plusEvBoost = p.postRawBoost,
+                            baseExpIso = b.expIsoProduct,
+                            plusEvExpIso = p.expIsoProduct,
                         )
                     }
+                    log("Lens ${lens.label} +1 EV: base settled=${base.aeSettled} $b, +1 settled=${plus1?.aeSettled} $p -> $evBehavior")
                 }
             }
 
-            // 2d. 30p check (only if lens advertises 30 fps)
+            // 2e. 30p check (only if lens advertises 30 fps)
             var timing30: FrameTimingStats? = null
             if (!cancelled.get() && lens.aeFpsRanges.any { it.upper >= 30 }) {
-                val w30 = runStreamWindow(
-                    device = device,
-                    lens = lens,
-                    withPreview = usePreviewForFollowups,
-                    useRaw10 = false,
-                    targetFps = 30,
-                    manual24 = false,
-                    evComp = 0,
-                    maxFrames = 24,
-                    timeoutMs = 2000L,
-                    staticBlack = staticBlackF,
-                    captureSampleDng = false,
-                    handler = handler,
-                    executor = executor,
-                    cancelled = cancelled,
-                    log = log,
-                )
-                if (w30.timestampsNs.size >= 4) {
-                    timing30 = OnboardingReport.computeFrameTiming(w30.timestampsNs, 30)
-                }
+                val w30 = window(withPreview = usePreviewForFollowups, targetFps = 30, maxFrames = 30, timeoutMs = 2000L)
+                timing30 = timingOf(w30.timestampsNs, 30)
             }
 
-            // 2e. RAW10 bus check (if advertised at the lens's RAW_SENSOR size)
+            // 2f. RAW10 bus check (if advertised at the lens's RAW_SENSOR size)
             var raw10Tested = false
             var raw10Ok = false
             var raw10Stride = 0
@@ -691,23 +709,7 @@ class OnboardingProbeRunner(
             var raw10Err: String? = null
             if (!cancelled.get() && lens.raw10Sizes.any { it.width == lens.rawSize.width && it.height == lens.rawSize.height }) {
                 raw10Tested = true
-                val r10 = runStreamWindow(
-                    device = device,
-                    lens = lens,
-                    withPreview = usePreviewForFollowups,
-                    useRaw10 = true,
-                    targetFps = 24,
-                    manual24 = false,
-                    evComp = 0,
-                    maxFrames = 8,
-                    timeoutMs = 1800L,
-                    staticBlack = staticBlackF,
-                    captureSampleDng = false,
-                    handler = handler,
-                    executor = executor,
-                    cancelled = cancelled,
-                    log = log,
-                )
+                val r10 = window(withPreview = usePreviewForFollowups, useRaw10 = true, maxFrames = 8, timeoutMs = 1800L)
                 raw10Ok = r10.ok && r10.frames >= 2
                 raw10Stride = r10.raw10RowStride
                 raw10NonZero = r10.raw10NonZero
@@ -719,10 +721,6 @@ class OnboardingProbeRunner(
             val maxFracDiff = if (dynBlack.size == 4) {
                 (0 until 4).maxOf { c -> abs(dynBlack[c] - staticBlackF[c]) }
             } else 0f
-
-            val timing24 = if (primary.timestampsNs.size >= 4) {
-                OnboardingReport.computeFrameTiming(primary.timestampsNs, 24)
-            } else null
 
             return LiveLensProbeResult(
                 label = lens.label,
@@ -746,8 +744,9 @@ class OnboardingProbeRunner(
                 raw10BusRowStride = raw10Stride,
                 raw10BusNonZero = raw10NonZero,
                 raw10BusError = raw10Err,
-                timing24p = timing24,
+                timing24p = timingOf(appWindow.timestampsNs, 24),
                 timing30p = timing30,
+                timingManual24p = timingManual24,
                 dynamicBlack = dynBlack,
                 staticBlack = staticBlack,
                 fractionalBlackMaxDiff = maxFracDiff,
@@ -761,6 +760,31 @@ class OnboardingProbeRunner(
         } finally {
             runCatching { device.close() }
         }
+    }
+
+    /** Frame timing of a window, leaving out its first [WARMUP_FRAMES] (the session's start-up cadence). */
+    private fun timingOf(timestampsNs: List<Long>, fps: Int): FrameTimingStats? {
+        val ts = if (timestampsNs.size > WARMUP_FRAMES + 4) timestampsNs.drop(WARMUP_FRAMES) else timestampsNs
+        return if (ts.size >= 4) OnboardingReport.computeFrameTiming(ts, fps) else null
+    }
+
+    /**
+     * The manual exposure the app would stream at [rate] for the light AE measured ([ae]): the same shutter clamped to
+     * the frame (`maxExposureNs`) and the lens's range, the ISO scaled to keep exposure × ISO, as
+     * `RawVideoCameraController.buildRequestBuilder` does in manual mode (frame duration set, boost 100).
+     */
+    private fun manualExposureFor(
+        lens: RawVideoCameraController.RawLens,
+        rate: RbrawFormat.FrameRate,
+        ae: AeSnapshot?,
+    ): ManualExposure {
+        val defaultNs = RbrawFormat.ShutterPreset.ANGLE_180.exposureNs(rate.fps) ?: (rate.frameDurationNs / 2)
+        val wantNs = ae?.exposureNs?.takeIf { it > 0L } ?: defaultNs
+        val expNs = wantNs.coerceIn(lens.exposureRangeNs.lower, minOf(lens.exposureRangeNs.upper, rate.maxExposureNs))
+        val wantIso = ae?.iso?.takeIf { it > 0 } ?: 100
+        val iso = (wantIso.toDouble() * wantNs.toDouble() / expNs.toDouble()).toInt()
+            .coerceIn(lens.isoRange.lower, lens.isoRange.upper)
+        return ManualExposure(exposureNs = expNs, iso = iso, frameDurationNs = rate.frameDurationNs)
     }
 
     @SuppressLint("MissingPermission")
@@ -880,14 +904,20 @@ class OnboardingProbeRunner(
         }
     }
 
+    /**
+     * Streams one capture window and measures it. Frame timing comes from the capture results' sensor timestamps on
+     * [handler]; raw buffers are taken on a thread of their own and only one is copied (half way in), so neither the
+     * copy nor the pixel statistics and sample DNG (worked out here, after the window) can drop frames from the count.
+     */
     private fun runStreamWindow(
         device: CameraDevice,
         lens: RawVideoCameraController.RawLens,
         withPreview: Boolean,
         useRaw10: Boolean,
         targetFps: Int,
-        manual24: Boolean,
+        manual: ManualExposure?,
         evComp: Int,
+        waitForAe: Boolean,
         maxFrames: Int,
         timeoutMs: Long,
         staticBlack: FloatArray,
@@ -899,6 +929,8 @@ class OnboardingProbeRunner(
     ): StreamWindowResult {
         val imgFormat = if (useRaw10) ImageFormat.RAW10 else ImageFormat.RAW_SENSOR
         val reader = ImageReader.newInstance(lens.rawSize.width, lens.rawSize.height, imgFormat, 6)
+        val imageThread = HandlerThread("RawBoyVideo-probe-img").apply { start() }
+        val imageHandler = Handler(imageThread.looper)
         var st: SurfaceTexture? = null
         var prevSurface: Surface? = null
         var session: CameraCaptureSession? = null
@@ -940,68 +972,67 @@ class OnboardingProbeRunner(
             }
             session = sessionRef.get() ?: return emptyWindowResult(supported, "onConfigureFailed")
 
-            val timestamps = ArrayList<Long>(maxFrames)
-            val frameCount = AtomicInteger(0)
+            // Capture-result side (camera thread).
+            val timestamps = ArrayList<Long>(maxFrames + 8)
+            val resultCount = AtomicInteger(0)
             val doneLatch = CountDownLatch(1)
             val neutralValid = AtomicBoolean(false)
             val shadingPresent = AtomicBoolean(false)
             val dynBlackRef = AtomicReference<List<Float>>(emptyList())
             val neutralRef = AtomicReference<FloatArray>(floatArrayOf(1f, 1f, 1f))
             val rollingRef = AtomicReference<Long?>(null)
-            val boostRef = AtomicReference<Int?>(null)
-            val expIsoRef = AtomicReference(0.0)
+            val aeRef = AtomicReference<AeSnapshot?>(null)
+            val settledRef = AtomicReference<AeSnapshot?>(null)
+            val settledStreak = AtomicInteger(0)
             val oisCount = AtomicInteger(0)
-            val pixelStatsRef = AtomicReference<PixelChannelStats?>(null)
+            // Per-frame exposure, ISO and noise profile by sensor timestamp, for the copied frame's sample DNG.
+            val frameMeta = java.util.concurrent.ConcurrentHashMap<Long, FrameMeta>()
+
+            // Image side (its own thread): counts frames, copies one buffer, nothing more.
+            val imageCount = AtomicInteger(0)
+            val copyAt = max(4, maxFrames / 2)
+            val copiedShorts = AtomicReference<ShortArray?>(null)
+            val copiedTimestamp = AtomicLong(0L)
+            val copiedWidth = AtomicInteger(0)
+            val copiedHeight = AtomicInteger(0)
             val raw10Stride = AtomicInteger(0)
             val raw10NonZero = AtomicBoolean(false)
-            val sampleDngRef = AtomicReference<SampleDngCapture?>(null)
 
             reader.setOnImageAvailableListener({ r ->
-                val img = r.acquireLatestImage() ?: return@setOnImageAvailableListener
+                val img = runCatching { r.acquireNextImage() }.getOrNull() ?: return@setOnImageAvailableListener
                 try {
-                    val n = frameCount.incrementAndGet()
-                    synchronized(timestamps) { timestamps.add(img.timestamp) }
-                    if (n == max(4, maxFrames / 2) && pixelStatsRef.get() == null) {
+                    val n = imageCount.incrementAndGet()
+                    if (n == copyAt) {
                         val plane = img.planes[0]
                         if (useRaw10) {
                             raw10Stride.set(plane.rowStride)
                             val buf = plane.buffer.duplicate()
-                            var nonZero = false
                             val checkBytes = min(buf.remaining(), 8192)
-                            for (i in 0 until checkBytes) {
-                                if (buf.get(i).toInt() != 0) {
-                                    nonZero = true
-                                    break
-                                }
-                            }
-                            raw10NonZero.set(nonZero)
+                            raw10NonZero.set((0 until checkBytes).any { buf.get(it).toInt() != 0 })
                         } else {
-                            val shorts = extractShorts(plane.buffer, img.width, img.height, plane.rowStride)
-                            val bl = dynBlackRef.get().takeIf { it.size == 4 }?.toFloatArray() ?: staticBlack
-                            pixelStatsRef.set(OnboardingReport.computePixelStats(shorts, img.width, img.height, img.width, bl))
-                            if (captureSampleDng && sampleDngRef.get() == null) {
-                                sampleDngRef.set(buildSampleDng(lens, shorts, img.width, img.height, bl, neutralRef.get(), img.timestamp))
-                            }
+                            copiedShorts.set(extractShorts(plane.buffer, img.width, img.height, plane.rowStride))
+                            copiedWidth.set(img.width)
+                            copiedHeight.set(img.height)
+                            copiedTimestamp.set(img.timestamp)
                         }
-                    }
-                    if (n >= maxFrames || cancelled.get()) {
-                        doneLatch.countDown()
                     }
                 } finally {
                     img.close()
                 }
-            }, handler)
+            }, imageHandler)
 
             val reqBuilder = device.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
                 addTarget(reader.surface)
                 prevSurface?.let { addTarget(it) }
-                val fpsRange = pickFpsRange(lens.aeFpsRanges, targetFps)
-                set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, fpsRange)
-                if (manual24) {
+                set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO)
+                set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, appFpsRange(lens.aeFpsRanges, targetFps))
+                set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF)
+                if (manual != null) {
                     set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
-                    set(CaptureRequest.SENSOR_FRAME_DURATION, RbrawFormat.FRAME_DURATION_24_NS)
-                    set(CaptureRequest.SENSOR_EXPOSURE_TIME, (10_000_000L).coerceIn(lens.exposureRangeNs.lower, lens.exposureRangeNs.upper))
-                    set(CaptureRequest.SENSOR_SENSITIVITY, lens.isoRange.lower.coerceAtLeast(100))
+                    set(CaptureRequest.SENSOR_FRAME_DURATION, manual.frameDurationNs)
+                    set(CaptureRequest.SENSOR_EXPOSURE_TIME, manual.exposureNs)
+                    set(CaptureRequest.SENSOR_SENSITIVITY, manual.iso)
+                    set(CaptureRequest.CONTROL_POST_RAW_SENSITIVITY_BOOST, 100)
                 } else {
                     set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
                     if (evComp != 0) set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, evComp)
@@ -1019,6 +1050,8 @@ class OnboardingProbeRunner(
             session.setRepeatingRequest(reqBuilder.build(), object : CameraCaptureSession.CaptureCallback() {
                 override fun onCaptureCompleted(s: CameraCaptureSession, r: CaptureRequest, res: TotalCaptureResult) {
                     val pRes = lens.physicalId?.let { res.physicalCameraResults[it] } ?: res
+                    val ts = pRes.get(CaptureResult.SENSOR_TIMESTAMP) ?: res.get(CaptureResult.SENSOR_TIMESTAMP)
+                    if (ts != null) synchronized(timestamps) { timestamps.add(ts) }
                     val neutral = pRes.get(CaptureResult.SENSOR_NEUTRAL_COLOR_POINT)
                     if (neutral != null && neutral.size >= 3) {
                         val r0 = neutral[0].toFloat()
@@ -1034,22 +1067,72 @@ class OnboardingProbeRunner(
                     }
                     pRes.get(CaptureResult.SENSOR_DYNAMIC_BLACK_LEVEL)?.let { dynBlackRef.set(it.toList()) }
                     pRes.get(CaptureResult.SENSOR_ROLLING_SHUTTER_SKEW)?.let { rollingRef.set(it) }
-                    pRes.get(CaptureResult.CONTROL_POST_RAW_SENSITIVITY_BOOST)?.let { boostRef.set(it) }
                     val exp = pRes.get(CaptureResult.SENSOR_EXPOSURE_TIME)
                     val iso = pRes.get(CaptureResult.SENSOR_SENSITIVITY)
+                    val boost = pRes.get(CaptureResult.CONTROL_POST_RAW_SENSITIVITY_BOOST)
                     if (exp != null && iso != null && exp > 0L && iso > 0) {
-                        expIsoRef.set((exp / 1_000_000_000.0) * iso.toDouble())
+                        val snap = AeSnapshot(exp, iso, boost)
+                        aeRef.set(snap)
+                        if (ts != null) {
+                            val np = pRes.get(CaptureResult.SENSOR_NOISE_PROFILE)
+                            val noise = if (np != null && np.isNotEmpty()) {
+                                floatArrayOf(
+                                    np.map { it.first }.average().toFloat(),
+                                    np.map { it.second }.average().toFloat(),
+                                )
+                            } else null
+                            frameMeta[ts] = FrameMeta(exp, iso, boost ?: 100, noise)
+                        }
+                        val aeState = pRes.get(CaptureResult.CONTROL_AE_STATE)
+                        val settled = aeState == CameraMetadata.CONTROL_AE_STATE_CONVERGED ||
+                            aeState == CameraMetadata.CONTROL_AE_STATE_LOCKED ||
+                            aeState == CameraMetadata.CONTROL_AE_STATE_FLASH_REQUIRED
+                        if (settled) {
+                            if (settledStreak.incrementAndGet() >= AE_SETTLED_FRAMES && settledRef.get() == null) {
+                                settledRef.set(snap)
+                            }
+                        } else {
+                            settledStreak.set(0)
+                        }
                     }
                     val ois = pRes.get(CaptureResult.STATISTICS_OIS_SAMPLES)
                     if (ois != null && ois.isNotEmpty()) {
                         oisCount.addAndGet(ois.size)
                     }
+                    val n = resultCount.incrementAndGet()
+                    if ((n >= maxFrames && (!waitForAe || settledRef.get() != null)) || cancelled.get()) {
+                        doneLatch.countDown()
+                    }
                 }
             }, handler)
 
             doneLatch.await(timeoutMs, TimeUnit.MILLISECONDS)
-            val tsCopy = synchronized(timestamps) { timestamps.toList() }
-            val n = frameCount.get()
+            runCatching { session.stopRepeating() }
+            // The copied frame may still be on its way when the window ends on results.
+            val waitUntil = SystemClock.elapsedRealtime() + 400L
+            while (!useRaw10 && copiedShorts.get() == null && imageCount.get() < copyAt && imageCount.get() > 0 &&
+                SystemClock.elapsedRealtime() < waitUntil
+            ) {
+                Thread.sleep(20L)
+            }
+            val tsCopy = synchronized(timestamps) { timestamps.sorted() }
+            val n = imageCount.get()
+
+            // Pixel work, off the camera and image threads and after the timing window.
+            var pixelStats: PixelChannelStats? = null
+            var sampleDng: SampleDngCapture? = null
+            val shorts = copiedShorts.getAndSet(null)
+            if (shorts != null) {
+                val w = copiedWidth.get()
+                val h = copiedHeight.get()
+                val bl = dynBlackRef.get().takeIf { it.size == 4 }?.toFloatArray() ?: staticBlack
+                pixelStats = OnboardingReport.computePixelStats(shorts, w, h, w, bl)
+                if (captureSampleDng) {
+                    val meta = frameMeta[copiedTimestamp.get()]
+                    sampleDng = buildSampleDng(lens, shorts, w, h, bl, neutralRef.get(), copiedTimestamp.get(), meta, log)
+                }
+            }
+            val ae = if (waitForAe) settledRef.get() ?: aeRef.get() else aeRef.get()
             return StreamWindowResult(
                 sessionSupported = supported,
                 ok = n > 0,
@@ -1059,14 +1142,14 @@ class OnboardingProbeRunner(
                 timestampsNs = tsCopy,
                 dynamicBlack = dynBlackRef.get(),
                 rollingShutterSkewNs = rollingRef.get(),
-                postRawBoost = boostRef.get(),
-                expIsoProduct = expIsoRef.get(),
+                ae = ae,
+                aeSettled = settledRef.get() != null,
                 oisSampleCount = oisCount.get(),
-                pixelStats = pixelStatsRef.get(),
+                pixelStats = pixelStats,
                 raw10RowStride = raw10Stride.get(),
                 raw10NonZero = raw10NonZero.get(),
                 error = if (n == 0) "no frames within ${timeoutMs}ms" else null,
-                sampleDng = sampleDngRef.get(),
+                sampleDng = sampleDng,
             )
         } catch (t: Throwable) {
             log("Stream window failed (lens=${lens.label}, prev=$withPreview, raw10=$useRaw10): ${t.message}")
@@ -1075,10 +1158,20 @@ class OnboardingProbeRunner(
             runCatching { session?.stopRepeating() }
             runCatching { session?.close() }
             runCatching { reader.close() }
+            imageThread.quitSafely()
             runCatching { prevSurface?.release() }
             runCatching { st?.release() }
         }
     }
+
+    /** One frame's capture values, for the sample DNG. */
+    private class FrameMeta(
+        val exposureNs: Long,
+        val iso: Int,
+        val postRawBoost: Int,
+        /** Mean (S, O) over the channels of SENSOR_NOISE_PROFILE, or null when the result had none. */
+        val noiseProfile: FloatArray?,
+    )
 
     private fun emptyWindowResult(supported: Boolean?, err: String) = StreamWindowResult(
         sessionSupported = supported,
@@ -1089,8 +1182,8 @@ class OnboardingProbeRunner(
         timestampsNs = emptyList(),
         dynamicBlack = emptyList(),
         rollingShutterSkewNs = null,
-        postRawBoost = null,
-        expIsoProduct = 0.0,
+        ae = null,
+        aeSettled = false,
         oisSampleCount = 0,
         pixelStats = null,
         raw10RowStride = 0,
@@ -1131,12 +1224,12 @@ class OnboardingProbeRunner(
         return ref.get()
     }
 
-    private fun pickFpsRange(ranges: List<Range<Int>>, target: Int): Range<Int> {
-        ranges.firstOrNull { it.lower == target && it.upper == target }?.let { return it }
-        ranges.filter { it.lower <= target && it.upper >= target }
-            .minByOrNull { it.upper - it.lower }
-            ?.let { return it }
-        return ranges.firstOrNull() ?: Range(target, target)
+    /** The AE target range the app asks for at [fps] (`RawVideoCameraController.pickFpsRange`). */
+    private fun appFpsRange(ranges: List<Range<Int>>, fps: Int): Range<Int> {
+        val pick = RbrawFormat.pickFpsRange(ranges.map { it.lower to it.upper }, fps)
+        return ranges.firstOrNull { pick != null && it.lower == pick.first && it.upper == pick.second }
+            ?: ranges.firstOrNull { it.lower == 30 && it.upper == 30 }
+            ?: Range(fps, fps)
     }
 
     private fun extractShorts(buf: ByteBuffer, width: Int, height: Int, rowStrideBytes: Int): ShortArray {
@@ -1164,6 +1257,8 @@ class OnboardingProbeRunner(
         black: FloatArray,
         neutral: FloatArray,
         timestampNs: Long,
+        frame: FrameMeta?,
+        log: (String) -> Unit,
     ): SampleDngCapture? = runCatching {
         val raw16 = ByteBuffer.allocate(width * height * 2).order(ByteOrder.LITTLE_ENDIAN)
         raw16.asShortBuffer().put(shorts)
@@ -1213,23 +1308,24 @@ class OnboardingProbeRunner(
         val meta = RbrawFrameMeta(
             frameIndex = 0,
             timestampNs = timestampNs,
-            exposureTimeNs = 10_000_000L,
+            exposureTimeNs = frame?.exposureNs ?: 0L,
             frameDurationNs = RbrawFormat.FRAME_DURATION_24_NS,
-            iso = 100,
-            postRawBoost = 100,
+            iso = frame?.iso ?: 0,
+            postRawBoost = frame?.postRawBoost ?: 100,
             focusDistance = 0f,
             blackLevel = black.copyOf(4),
             asShotNeutral = neutral.copyOf(3),
-            noiseProfile = floatArrayOf(0f, 0f),
+            noiseProfile = frame?.noiseProfile ?: floatArrayOf(0f, 0f),
             flags = 0,
             shadingCols = 0,
             shadingRows = 0,
             shading = null,
         )
-        val baos = ByteArrayOutputStream(width * height * 2 + 8192)
-        DngFrameExporter.writeDng(baos, hdr, meta, raw16)
-        SampleDngCapture(lens.label, baos.toByteArray())
-    }.getOrNull()
+        // Straight to a file: a 12 MP frame is ~24 MB, and two of them stay on disk until the next probe, not on the heap.
+        val file = File(samplesDir(), "sample_${lens.label.lowercase(Locale.ROOT)}.dng")
+        BufferedOutputStream(FileOutputStream(file), 1 shl 20).use { DngFrameExporter.writeDng(it, hdr, meta, raw16) }
+        SampleDngCapture(lens.label, file)
+    }.onFailure { log("Sample DNG failed: ${it.javaClass.simpleName}: ${it.message}") }.getOrNull()
 
     // --- Phase 3: GPU / EGL & Active Hardware Encoder Surface Smoke Tests ---
 
@@ -1251,11 +1347,14 @@ class OnboardingProbeRunner(
         val dpy = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
         var ctx: EGLContext = EGL14.EGL_NO_CONTEXT
         var pbuf: EGLSurface = EGL14.EGL_NO_SURFACE
+        // eglTerminate only balances our own eglInitialize: the display is the process's, shared with the viewfinder.
+        var initialized = false
         try {
             val ver = IntArray(2)
             if (!EGL14.eglInitialize(dpy, ver, 0, ver, 1)) {
                 glErr = "eglInitialize failed"
             } else {
+                initialized = true
                 val eglExts = EGL14.eglQueryString(dpy, EGL14.EGL_EXTENSIONS).orEmpty()
                 hasPriority = eglExts.contains("EGL_IMG_context_priority")
                 hasRecordable = eglExts.contains("EGL_ANDROID_recordable")
@@ -1292,10 +1391,12 @@ class OnboardingProbeRunner(
         } catch (t: Throwable) {
             glErr = "${t.javaClass.simpleName}: ${t.message}"
         } finally {
-            runCatching { EGL14.eglMakeCurrent(dpy, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT) }
-            if (pbuf != EGL14.EGL_NO_SURFACE) runCatching { EGL14.eglDestroySurface(dpy, pbuf) }
-            if (ctx != EGL14.EGL_NO_CONTEXT) runCatching { EGL14.eglDestroyContext(dpy, ctx) }
-            runCatching { EGL14.eglTerminate(dpy) }
+            if (initialized) {
+                runCatching { EGL14.eglMakeCurrent(dpy, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT) }
+                if (pbuf != EGL14.EGL_NO_SURFACE) runCatching { EGL14.eglDestroySurface(dpy, pbuf) }
+                if (ctx != EGL14.EGL_NO_CONTEXT) runCatching { EGL14.eglDestroyContext(dpy, ctx) }
+                runCatching { EGL14.eglTerminate(dpy) }
+            }
         }
 
         val inventory = collectEncoderInventory()
@@ -1322,7 +1423,7 @@ class OnboardingProbeRunner(
             supportsContextPriority = hasPriority,
             supportsAndroidRecordable = hasRecordable,
             supportsRgba16fRender = hasRgba16f,
-            supportsRgb10A2 = hasRgb10a2,
+            hasRecordable10BitConfig = hasRgb10a2,
             supportsExtYuvTarget = hasYuvTarget,
             maxTextureSize = maxTex,
             encoders = inventory,
@@ -1417,7 +1518,10 @@ class OnboardingProbeRunner(
 
             dpy = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
             val ver = IntArray(2)
-            if (!EGL14.eglInitialize(dpy, ver, 0, ver, 1)) error("eglInitialize failed")
+            if (!EGL14.eglInitialize(dpy, ver, 0, ver, 1)) {
+                dpy = EGL14.EGL_NO_DISPLAY // nothing to undo in finally (no eglTerminate without our own initialize)
+                error("eglInitialize failed")
+            }
             val cfg = chooseEglConfig(dpy, tenBit = tenBit, recordable = true)
                 ?: chooseEglConfig(dpy, tenBit = false, recordable = true)
                 ?: error("no recordable EGLConfig")
@@ -1698,7 +1802,7 @@ class OnboardingProbeRunner(
         val ssdLabel = ssdStatus?.label
         val ssdMbps = ssdStore.measuredMBps
         return StorageProbeResult(
-            internalDirectMBps = internalInitial,
+            internalInitialMBps = internalInitial,
             internalTailMBps = internalTail,
             internalFsType = internalFs,
             fuseMBps = fuseMbps,
@@ -1771,8 +1875,8 @@ class OnboardingProbeRunner(
             putText("summary.json", OnboardingReport.renderJson(data))
             putText("probe.log", logText)
             for (s in samples) {
-                zos.putNextEntry(ZipEntry("samples/sample_${s.label.lowercase(Locale.ROOT)}.dng"))
-                zos.write(s.dngBytes)
+                zos.putNextEntry(ZipEntry("samples/${s.file.name}"))
+                FileInputStream(s.file).use { it.copyTo(zos, 1 shl 16) }
                 zos.closeEntry()
             }
         }
@@ -1783,5 +1887,11 @@ class OnboardingProbeRunner(
         private const val TAG = "RawBoyVideoProbe"
         private const val EGL_RECORDABLE_ANDROID = 0x3142
         private const val MAX_PROBED_LENSES = 4
+
+        /** Frames left out at the start of a window's cadence (the session's start-up). */
+        private const val WARMUP_FRAMES = 2
+
+        /** AE results in a row reporting CONVERGED / LOCKED before a window's exposure counts as settled. */
+        private const val AE_SETTLED_FRAMES = 3
     }
 }
