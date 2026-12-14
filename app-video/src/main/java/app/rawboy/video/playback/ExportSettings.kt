@@ -26,8 +26,8 @@ data class ExportSettings(
     val stabilize: Boolean = false,
     /** Extra clockwise rotation in degrees (0, 90, 180, 270) applied on top of the take's recorded orientation. */
     val extraRotationDeg: Int = 0,
-    /** RAW takes only (graded clips were denoised by the phone): Auto follows each frame's measured sensor noise. */
-    val denoise: VideoDenoise.Level = VideoDenoise.Level.AUTO,
+    /** RAW takes only (graded clips were denoised by the phone). Opt-in: Off exports the sensor's noise as recorded. */
+    val denoise: VideoDenoise.Level = VideoDenoise.Level.OFF,
 ) {
     val bitrateBps: Int get() = bitrateMbps(resolution, bitrate) * 1_000_000
 
