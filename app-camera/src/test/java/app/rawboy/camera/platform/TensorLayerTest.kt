@@ -32,6 +32,8 @@ class TensorLayerTest {
         assertEquals(true, tensor.preview.rawViewfinder)
         assertEquals(true, tensor.preview.rawViewfinderAlone)
         assertEquals(RawVideoStream.ALONE, tensor.preview.rawVideoStream)
+        // RAW video without the Experimental switch: tried on the Pixel 9 Pro.
+        assertEquals(true, tensor.preview.rawVideo)
         // The former lens list: cameras in the order the camera list names them.
         assertEquals(false, tensor.lenses.standaloneOverLogical)
         // Stabilization's fitted picture-per-gyro scale (2026-11-21 clips).
@@ -87,7 +89,7 @@ class TensorLayerTest {
                     defaultGuide = 1f, referenceFNumber = 9f, defaultGainNoDistance = 1f,
                     metering = FlashMetering.CAMERA_AE, cameraAeCompensationEv = -2f, screenFlashUntilExposed = true,
                 ),
-                preview = p.preview.copy(color = SrgbPreviewColor, curveAtEvenPoints = true, level = PreviewLevel.STILL_WHITE_BALANCED, liftsShadows = false, rawViewfinder = false, rawViewfinderAlone = false, rawVideoStream = RawVideoStream.WITH_PREVIEW),
+                preview = p.preview.copy(color = SrgbPreviewColor, curveAtEvenPoints = true, level = PreviewLevel.STILL_WHITE_BALANCED, liftsShadows = false, rawViewfinder = false, rawViewfinderAlone = false, rawVideoStream = RawVideoStream.WITH_PREVIEW, rawVideo = false),
                 lenses = p.lenses.copy(standaloneOverLogical = true),
             )
         }

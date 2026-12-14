@@ -37,6 +37,14 @@ class VideoCaptureEngineTest {
     }
 
     @Test
+    fun untestedPhonesRecordFromTheIspUnlessAllowed() {
+        assertEquals(IspReason.UNTESTED_PHONE, choose(pixelW.copy(allowed = false)).reason)
+        // The debug override still forces RAW, and a lens without a usable RAW stream keeps its own reason.
+        assertTrue(choose(pixelW.copy(allowed = false), override = VideoCaptureEngine.RAW).raw)
+        assertEquals(IspReason.NO_RAW, choose(pixelW.copy(raw = false, allowed = false)).reason)
+    }
+
+    @Test
     fun aRememberedFailureSendsTheLensToTheIsp() {
         for (f in RawVideoFailure.entries) assertEquals(IspReason.FELL_BACK, choose(pixelW, f).reason)
     }

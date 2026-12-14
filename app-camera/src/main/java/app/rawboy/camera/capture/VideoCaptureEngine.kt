@@ -20,6 +20,7 @@ enum class IspReason(val label: String) {
     LOW_MEMORY("under 4 GB of memory"),
     FELL_BACK("RAW video failed here before"),
     DEBUG("forced by video-debug.txt"),
+    UNTESTED_PHONE("not tried on this phone (Settings › Experimental)"),
 }
 
 /** What went wrong with RAW video on a lens; remembered so the lens records through the ISP from then on. */
@@ -51,6 +52,8 @@ data class RawVideoFacts(
     val hardwareEncoder: Boolean,
     /** `ActivityManager.MemoryInfo.totalMem`. */
     val totalMemoryBytes: Long,
+    /** The phone's profile allows RAW video (`PreviewProfile.rawVideo`) or the user switched it on for an untested phone. */
+    val allowed: Boolean = true,
 )
 
 /** [VideoCaptureEngines.choose]'s answer: the engine, and if it is [VideoCaptureEngine.ISP], why. */
@@ -141,6 +144,7 @@ object VideoCaptureEngines {
             VideoCaptureEngine.RAW -> return VideoEngineChoice(VideoCaptureEngine.RAW)
             null -> {}
         }
+        if (!facts.allowed) return isp(IspReason.UNTESTED_PHONE)
         if (!facts.hardwareEncoder) return isp(IspReason.NO_ENCODER)
         if (facts.totalMemoryBytes in 1 until MIN_MEMORY_BYTES) return isp(IspReason.LOW_MEMORY)
         if (failure != null) return isp(IspReason.FELL_BACK)

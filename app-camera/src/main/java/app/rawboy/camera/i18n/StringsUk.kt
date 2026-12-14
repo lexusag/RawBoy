@@ -390,6 +390,10 @@ internal val UKRAINIAN: Map<String, String> = mapOf(
         "Лише стабілізоване",
     "Original + stabilized" to
         "Оригінал + стабілізоване",
+    "Video from RAW" to
+        "Відео з RAW",
+    "Records video from the sensor's raw frames; not yet tried on this phone" to
+        "Записує відео з сирих кадрів сенсора; на цьому телефоні ще не перевірено",
     "Resolution" to
         "Роздільність",
     "Enhanced stabilization records 1080p" to

@@ -635,6 +635,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             fps24 = RawVideoFormat.supportsFps(ranges, minFrameNs, 24),
             hardwareEncoder = LiveRawVideoRecorder.queryHardwareEncoders().any,
             totalMemoryBytes = memory,
+            allowed = platform.preview.rawVideo || current.rawVideoUntested,
         )
         val failure = rawFallbackStore.read().failureOf(videoBuildKey, rawLensKey(inf))
         return VideoCaptureEngines.choose(facts, failure, DebugProbe.videoDebug(app)?.engine)
@@ -3543,6 +3544,16 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     /** Experimental: include 2 underexposed (-2 EV) frames in burst merges for linear highlight headroom. */
     fun setBurstHighlightBracket(on: Boolean) = change { it.copy(burstHighlightBracket = on) }
+
+    /** Settings offers *Video from RAW* under Experimental: the phone's profile doesn't allow it by itself. */
+    val rawVideoUntestedOffered: Boolean get() = !platform.preview.rawVideo
+
+    /** Experimental video from RAW on an untested phone; video mode picks its engine again. Not while recording. */
+    fun setRawVideoUntested(on: Boolean) {
+        if (_recordingMs.value != null) return
+        change { it.copy(rawVideoUntested = on) }
+        syncVideoSession()
+    }
 
     fun setGrain(on: Boolean) {
         change { it.copy(grain = on) }

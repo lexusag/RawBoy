@@ -25,12 +25,12 @@ class Cph2447LayerTest {
     }
 
     @Test
-    fun changesOnlyThePreviewColourTheBlackOffsetsTheSelfieNoiseAndTheFlashCompensation() {
+    fun changesOnlyThePreviewColourRawVideoTheBlackOffsetsTheSelfieNoiseAndTheFlashCompensation() {
         val below = onePlusLayer.patch.applyTo(neutralPlatform)
         val p = cph2447Layer.patch.applyTo(below)
         assertEquals(
             below.copy(
-                preview = below.preview.copy(color = p.preview.color),
+                preview = below.preview.copy(color = p.preview.color, rawVideo = true),
                 still = below.still.copy(blackOffsets = p.still.blackOffsets, aeGainCeilings = mapOf("1" to 240f)),
                 noise = below.noise.copy(frontIsoScale = 10f),
                 flash = below.flash.copy(cameraAeCompensationEv = -1f),

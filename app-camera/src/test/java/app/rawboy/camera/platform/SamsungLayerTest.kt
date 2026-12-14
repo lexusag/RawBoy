@@ -57,7 +57,7 @@ class SamsungLayerTest {
             val expected = before.copy(
                 layers = samsung(chip).layers,
                 lenses = before.lenses.copy(motionGain = emptyMap()),
-                preview = before.preview.copy(rawViewfinder = false, rawViewfinderAlone = false, rawVideoStream = RawVideoStream.PROBE),
+                preview = before.preview.copy(rawViewfinder = false, rawViewfinderAlone = false, rawVideoStream = RawVideoStream.PROBE, rawVideo = false),
             )
             assertEquals("$chip", expected, samsung(chip))
         }

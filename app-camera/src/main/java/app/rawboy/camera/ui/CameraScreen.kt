@@ -3007,6 +3007,17 @@ private fun SettingsContent(settings: CameraSettings, vm: CameraViewModel, recor
                     indent = true,
                 )
             }
+            // Phones whose profile doesn't allow RAW video yet (PreviewProfile.rawVideo).
+            if (vm.rawVideoUntestedOffered) {
+                SettingSwitch(
+                    title = "Video from RAW",
+                    subtitle = "Records video from the sensor's raw frames; not yet tried on this phone",
+                    checked = settings.rawVideoUntested,
+                    accent = EXPERIMENTAL_ORANGE,
+                    enabled = !recording,
+                    onChange = vm::setRawVideoUntested,
+                )
+            }
             if (DeviceMemory.heavyFeatures) {
             SettingSwitch(
                 title = "Highlight bracket in burst merge",
