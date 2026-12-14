@@ -124,6 +124,11 @@ class OnboardingReportTest {
         )
         assertEquals(
             "AE_GAIN_IN_RAW",
+            OnboardingReport.classifyBoostBehavior(baseBoost = 200, plusEvBoost = 200, baseExpIso = 10.0, plusEvExpIso = 20.0),
+        )
+        // Daylight: no boost at either step, AE adds the stop as shutter and ISO on any phone (the Pixel 9 Pro's probe).
+        assertEquals(
+            "NO_BOOST_IN_THIS_LIGHT",
             OnboardingReport.classifyBoostBehavior(baseBoost = 100, plusEvBoost = 100, baseExpIso = 10.0, plusEvExpIso = 20.0),
         )
         assertEquals(

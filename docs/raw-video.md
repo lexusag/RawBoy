@@ -309,7 +309,8 @@ shareable `.zip` (`cache/reports/rawboy-video-onboard-<model>-<date>.zip`):
    lens shading map, dynamic vs static fractional black diff, 24p/30p actual cadence + p95 delta + drops (AE as the app
    asks for it, and manual 24p as the app records it: AE off, `SENSOR_FRAME_DURATION` 1/24 s, boost 100, AE's exposure
    with the shutter capped to a frame), +1 EV boost behaviour (`BOOST_STAYS_DIGITAL` vs `AE_GAIN_IN_RAW`, from two windows
-   that each wait for AE to converge; UNKNOWN when it doesn't), `RAW10` bus delivery, `STATISTICS_OIS_SAMPLES`, and
+   that each wait for AE to converge; UNKNOWN when it doesn't; `NO_BOOST_IN_THIS_LIGHT` when the boost stays at 100 in
+   both, as in daylight, where every phone adds the stop as shutter and ISO: run it in dim light to classify), `RAW10` bus delivery, `STATISTICS_OIS_SAMPLES`, and
    per-channel Bayer pixel stats (plus an optional single-frame sample DNG when toggled on, with that frame's exposure,
    ISO and noise profile). Cadence comes from the capture results' `SENSOR_TIMESTAMP`s (first 2 frames left out), and
    raw buffers are taken on a thread of their own with one copy per window; pixel stats and the DNG are worked out
