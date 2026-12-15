@@ -589,7 +589,8 @@ Gradle modules: `:engine` (Android library, namespace `app.rawboy.engine`; Kotli
   (framework), `RawBoyAuto`, `RawBoyPro`, `RawBoyCamera` (apps), `RawBoyEngineTests`. `ios/Engine/app/rawboy/` is a file-for-file
   Swift port of the Kotlin engine (same names, `gl/` → `metal/`): a 4th copy to keep in step with Kotlin and TS.
 - Steps: `ios/native/build.sh` (C++ → `RawBoyNative.xcframework` + `RawBoyJpeg.xcframework`, engine sources in place,
-  C APIs `rawboy_native.h` / `rawboy_jpeg.h`), then `cd ios && xcodegen`, then
+  C APIs `rawboy_native.h` / `rawboy_jpeg.h`, including multi-frame `rb_burst_*` / `rb_long_exposure_*` and CFA clone
+  `rb_dng_extract_stage1` / `rb_dng_write_merged_cfa`), then `cd ios && xcodegen`, then
   `xcodebuild test -scheme RawBoyEngineTests -destination 'platform=iOS Simulator,name=iPhone 18 Pro Max'`.
   `xcode-select` points at the Command Line Tools here: export `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`.
 - Shaders: `ios/shaders/gen.sh` assembles the fragment shader as `Shaders.kt` does, glslang `-V -R` (relaxed rules pack the

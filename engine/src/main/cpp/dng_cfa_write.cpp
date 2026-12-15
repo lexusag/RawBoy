@@ -30,6 +30,26 @@
 
 namespace rawboy {
 
+namespace {
+
+bool validateLinearBayerIfd(const dng_ifd& ifd, std::string& error) {
+    if (!ifd.fActiveArea.IsEmpty() && ((ifd.fActiveArea.t & 1) != 0 || (ifd.fActiveArea.l & 1) != 0)) {
+        error = "DNG with odd ActiveArea origin is unsupported";
+        return false;
+    }
+    if (ifd.fLinearizationTableCount > 0) {
+        error = "DNG with LinearizationTable is unsupported";
+        return false;
+    }
+    if (ifd.fBlackLevelDeltaHCount > 0 || ifd.fBlackLevelDeltaVCount > 0) {
+        error = "DNG with BlackLevelDeltaH/V is unsupported";
+        return false;
+    }
+    return true;
+}
+
+}  // namespace
+
 bool extractDngStage1(const uint8_t* data, size_t size, DngStage1& out, std::string& error) {
     out = DngStage1{};
     if (!data || size == 0) {
@@ -44,6 +64,11 @@ bool extractDngStage1(const uint8_t* data, size_t size, DngStage1& out, std::str
         info.PostParse(host);
         if (!info.IsValidDNG()) {
             error = "not a DNG";
+            return false;
+        }
+
+        const dng_ifd& mainIfd = *info.fIFD[info.fMainIndex];
+        if (!validateLinearBayerIfd(mainIfd, error)) {
             return false;
         }
 
@@ -74,7 +99,6 @@ bool extractDngStage1(const uint8_t* data, size_t size, DngStage1& out, std::str
         dng_pixel_buffer buf(bounds, 0, 1, ttShort, pcInterleaved, out.pixels.data());
         stage1->Get(buf);
 
-        const dng_ifd& mainIfd = *info.fIFD[info.fMainIndex];
         const uint32 bRows = mainIfd.fBlackLevelRepeatRows;
         const uint32 bCols = mainIfd.fBlackLevelRepeatCols;
         for (uint32 r = 0; r < 2; ++r) {
@@ -158,6 +182,11 @@ bool writeMergedCfaDng(const uint8_t* refDng, size_t refDngSize, const uint16_t*
             return false;
         }
 
+        const dng_ifd& mainIfd = *info.fIFD[info.fMainIndex];
+        if (!validateLinearBayerIfd(mainIfd, error)) {
+            return false;
+        }
+
         AutoPtr<dng_negative> negative(host.Make_dng_negative());
         negative->Parse(host, stream, info);
         negative->PostParse(host, stream, info);
@@ -176,6 +205,11 @@ bool writeMergedCfaDng(const uint8_t* refDng, size_t refDngSize, const uint16_t*
         dng_pixel_buffer buf(bounds, 0, 1, ttShort, pcInterleaved, const_cast<uint16_t*>(pixels));
         stage1->Put(buf);
         negative->SetStage1Image(stage1);
+        // Drop any cached compressed tiles or raw digests from the reference so WriteDNG encodes the merged pixels
+        // freshly instead of emitting stale digests or original lossy tiles (see dng_pack.cpp).
+        negative->ClearRawLossyCompressedImage();
+        negative->ClearRawLossyCompressedImageDigest();
+        negative->ClearRawImageDigest();
 
         if (black4) {
             negative->SetQuadBlacks(black4[0], black4[1], black4[2], black4[3]);

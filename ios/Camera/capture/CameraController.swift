@@ -2924,6 +2924,7 @@ final class CameraController: NSObject, @unchecked Sendable {
                 let meteredIso = device.iso
                 let meteredGain = Double(meteredDurNs) / 1e9 * Double(meteredIso)
                 let effectiveBaseEv: Float = (self.hand != nil || self.exposureLocked) ? 0 : exposureEv
+                let effectiveTailOffsets: [Float] = extendHighlights ? tailEvOffsets : []
                 let maxBracket = self.photoOutput.maxBracketedCapturePhotoCount
                 let plan = BurstCapturePlan.build(
                     baseFrames: baseFrames,
@@ -2931,7 +2932,7 @@ final class CameraController: NSObject, @unchecked Sendable {
                     meteredDurationNs: meteredDurNs,
                     meteredIso: meteredIso,
                     baseEv: effectiveBaseEv,
-                    tailEvOffsets: tailEvOffsets,
+                    tailEvOffsets: effectiveTailOffsets,
                     limits: limits
                 )
                 let ois = self.photoOutput.isLensStabilizationDuringBracketedCaptureSupported
@@ -3169,7 +3170,7 @@ final class CameraController: NSObject, @unchecked Sendable {
 
         func ingest(
             photo: AVCapturePhoto,
-            spec: BurstFrameSpec,
+            gain: Double,
             gps: [String: Any]?,
             customizer: AVCapturePhotoFileDataRepresentationCustomizer
         ) -> Int {
@@ -3202,8 +3203,8 @@ final class CameraController: NSObject, @unchecked Sendable {
                             throw Failure(message: "failed to create BurstMerger")
                         }
                         m.setColor(cfa: s1.cfa, neutral: s1.asShotNeutral)
-                        let idx = m.addFrame(samples: s1.pixels, gain: spec.gain)
-                        if idx >= 0 { m.setGain(frame: idx, gain: spec.gain) }
+                        let idx = m.addFrame(samples: s1.pixels, gain: gain)
+                        if idx >= 0 { m.setGain(frame: idx, gain: gain) }
 
                         let pbMatches = Self.pixelBufferMatchesStage1(photo.pixelBuffer, stage1: s1)
                         return lock.withLock {
@@ -3232,9 +3233,9 @@ final class CameraController: NSObject, @unchecked Sendable {
                     defer { CVPixelBufferUnlockBaseAddress(pb, .readOnly) }
                     if let base = CVPixelBufferGetBaseAddress(pb) {
                         let rowStride = CVPixelBufferGetBytesPerRow(pb)
-                        let idx = activeMerger.addFrame(bytes: base, rowStride: rowStride, gain: spec.gain)
+                        let idx = activeMerger.addFrame(bytes: base, rowStride: rowStride, gain: gain)
                         if idx >= 0 {
-                            activeMerger.setGain(frame: idx, gain: spec.gain)
+                            activeMerger.setGain(frame: idx, gain: gain)
                             return lock.withLock {
                                 capturedCount += 1
                                 return capturedCount
@@ -3248,9 +3249,9 @@ final class CameraController: NSObject, @unchecked Sendable {
                 do {
                     let s1 = try MergedDngWriter.extractStage1(from: frameDng)
                     guard s1.width == expectedW, s1.height == expectedH else { return framesCaptured }
-                    let idx = activeMerger.addFrame(samples: s1.pixels, gain: spec.gain)
+                    let idx = activeMerger.addFrame(samples: s1.pixels, gain: gain)
                     if idx >= 0 {
-                        activeMerger.setGain(frame: idx, gain: spec.gain)
+                        activeMerger.setGain(frame: idx, gain: gain)
                         return lock.withLock {
                             capturedCount += 1
                             return capturedCount
@@ -3407,9 +3408,33 @@ final class CameraController: NSObject, @unchecked Sendable {
             let idx = slotIndex
             slotIndex += 1
             guard error == nil, photo.isRawPhoto else { return }
-            let spec = idx < chunk.count ? chunk[idx] : chunk.last!
-            let received = mergeSession.ingest(photo: photo, spec: spec, gps: gps, customizer: self)
+            let slot = max(0, min(photo.photoCount - 1, chunk.count - 1))
+            let fallbackSpec = (photo.photoCount >= 1 ? chunk[slot] : (idx < chunk.count ? chunk[idx] : chunk.last!))
+            let gain = Self.actualGain(from: photo, fallback: fallbackSpec.gain)
+            let received = mergeSession.ingest(photo: photo, gain: gain, gps: gps, customizer: self)
             onProgress(received, totalPlanned)
+        }
+
+        /** Actual exposure gain (t x ISO) from EXIF metadata, else `photo.bracketSettings`, else the planned fallback. */
+        private static func actualGain(from photo: AVCapturePhoto, fallback: Double) -> Double {
+            if let exif = photo.metadata[kCGImagePropertyExifDictionary as String] as? [String: Any],
+               let expTime = (exif[kCGImagePropertyExifExposureTime as String] as? NSNumber)?.doubleValue,
+               expTime.isFinite, expTime > 0 {
+                let isoVal: Double? =
+                    (exif[kCGImagePropertyExifISOSpeedRatings as String] as? [NSNumber])?.first?.doubleValue
+                    ?? (exif[kCGImagePropertyExifISOSpeedRatings as String] as? NSNumber)?.doubleValue
+                if let iso = isoVal, iso.isFinite, iso > 0 {
+                    return expTime * iso
+                }
+            }
+            if let manual = photo.bracketSettings as? AVCaptureManualExposureBracketedStillImageSettings {
+                let sec = manual.exposureDuration.seconds
+                let iso = Double(manual.iso)
+                if sec.isFinite, sec > 0, iso.isFinite, iso > 0 {
+                    return sec * iso
+                }
+            }
+            return fallback
         }
 
         func photoOutput(_ output: AVCapturePhotoOutput, didFinishCaptureFor resolvedSettings: AVCaptureResolvedPhotoSettings,

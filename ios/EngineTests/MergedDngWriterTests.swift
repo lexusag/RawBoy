@@ -17,7 +17,11 @@ enum SyntheticBayerDng {
         asShotNeutral: [(UInt32, UInt32)] = [(500, 1000), (1000, 1000), (750, 1000)],
         baselineExposure: Float = 0.25,
         orientation: UInt16 = 6,
-        noiseProfile: [Double] = [1e-4, 1e-6, 1e-4, 1e-6, 1e-4, 1e-6]
+        noiseProfile: [Double] = [1e-4, 1e-6, 1e-4, 1e-6, 1e-4, 1e-6],
+        activeArea: [UInt32]? = nil,
+        blackLevelDeltaH: [(Int32, Int32)]? = nil,
+        linearizationTable: [UInt16]? = nil,
+        rawImageDigest: Data? = nil
     ) -> Data {
         precondition(pixels.count == width * height)
         precondition(black.count == 4 && cfa.count == 4 && asShotNeutral.count == 3)
@@ -96,6 +100,19 @@ enum SyntheticBayerDng {
             Entry(tag: 50778, type: 3, count: 1, payload: le16(21)),                        // CalibrationIlluminant1 = D65
             Entry(tag: 51041, type: 12, count: UInt32(noiseProfile.count), payload: doubles(noiseProfile)), // NoiseProfile
         ]
+        if let linearizationTable, !linearizationTable.isEmpty {
+            entries.append(Entry(tag: 50712, type: 3, count: UInt32(linearizationTable.count), payload: shorts(linearizationTable)))
+        }
+        if let blackLevelDeltaH, !blackLevelDeltaH.isEmpty {
+            entries.append(Entry(tag: 50715, type: 10, count: UInt32(blackLevelDeltaH.count), payload: srationals(blackLevelDeltaH)))
+        }
+        if let activeArea, activeArea.count == 4 {
+            entries.append(Entry(tag: 50829, type: 4, count: 4, payload: longs(activeArea)))
+        }
+        if let rawImageDigest, rawImageDigest.count == 16 {
+            entries.append(Entry(tag: 50972, type: 1, count: 16, payload: rawImageDigest))
+        }
+        entries.sort { $0.tag < $1.tag }
 
         let ifdStart = 8
         let ifdSize = 2 + entries.count * 12 + 4
@@ -269,5 +286,63 @@ final class MergedDngWriterTests: XCTestCase {
         XCTAssertEqual(depth.width, 8)
         XCTAssertEqual(depth.height, 6)
         XCTAssertEqual(depth.focusDepth, 0.35, accuracy: 1e-3)
+    }
+
+    func testRejectsOddActiveAreaAndBlackLevelDeltaAndLinearizationTable() throws {
+        try XCTSkipUnless(RawImage.hasDngSdk, "built without Adobe DNG SDK")
+
+        let w = 32
+        let h = 24
+        let pixels = [UInt16](repeating: 1000, count: w * h)
+
+        // Odd ActiveArea top (1) would shift CFA/BlackLevel parity.
+        let oddActive = SyntheticBayerDng.build(
+            width: w, height: h, pixels: pixels,
+            activeArea: [1, 0, UInt32(h), UInt32(w)]
+        )
+        XCTAssertThrowsError(try MergedDngWriter.extractStage1(from: oddActive))
+        XCTAssertThrowsError(try MergedDngWriter.writeMergedCfa(referenceDng: oddActive, pixels: pixels, width: w, height: h))
+
+        // BlackLevelDeltaH present.
+        let withDeltaH = SyntheticBayerDng.build(
+            width: w, height: h, pixels: pixels,
+            blackLevelDeltaH: Array(repeating: (2, 1), count: w)
+        )
+        XCTAssertThrowsError(try MergedDngWriter.extractStage1(from: withDeltaH))
+
+        // LinearizationTable present.
+        let withLinTable = SyntheticBayerDng.build(
+            width: w, height: h, pixels: pixels,
+            linearizationTable: (0..<256).map { UInt16($0 * 16) }
+        )
+        XCTAssertThrowsError(try MergedDngWriter.extractStage1(from: withLinTable))
+    }
+
+    func testClearsStaleRawImageDigestOnMergedWrite() throws {
+        try XCTSkipUnless(RawImage.hasDngSdk, "built without Adobe DNG SDK")
+
+        let w = 32
+        let h = 24
+        let origPixels = [UInt16](repeating: 1000, count: w * h)
+        let staleDigest = Data((0..<16).map { UInt8(0xA0 + $0) })
+        let refWithDigest = SyntheticBayerDng.build(
+            width: w, height: h, pixels: origPixels,
+            rawImageDigest: staleDigest
+        )
+        XCTAssertNotNil(refWithDigest.range(of: staleDigest), "fixture should carry the dummy digest")
+
+        let modifiedPixels = [UInt16](repeating: 2000, count: w * h)
+        let merged = try MergedDngWriter.writeMergedCfa(
+            referenceDng: refWithDigest,
+            pixels: modifiedPixels,
+            width: w,
+            height: h
+        )
+        XCTAssertNil(merged.range(of: staleDigest), "stale reference RawImageDigest must be cleared on merged write")
+
+        let s1 = try MergedDngWriter.extractStage1(from: merged)
+        XCTAssertEqual(s1.pixels, modifiedPixels)
+        let img = try RawImage.open(data: merged)
+        img.close()
     }
 }
