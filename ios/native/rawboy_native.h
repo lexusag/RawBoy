@@ -169,7 +169,9 @@ RB_API void rb_pack_free(uint8_t* buffer);
 /**
  * Re-saves [dng], optionally embedding [previewJpeg] (an sRGB JPEG in the negative's native/sensor orientation,
  * matching IFD0's Orientation tag; pass NULL/0 to omit) and/or shifting DNG BaselineExposure by
- * [baselineExposureDelta] EV (0 = unchanged). Preserves orientation and any RawBoy Camera depth trailer ("RBDP").
+ * [baselineExposureDelta] EV (0 = unchanged; quantised to 0.01 EV by the DNG SDK). Note: WriteDNG re-encodes stage-1
+ * raw data and drops any previously embedded previews unless [previewJpeg] is supplied in the same call. Preserves
+ * orientation and any RawBoy Camera depth trailer ("RBDP").
  * Returns 0 on success (*out is a malloc'd buffer of *outSize bytes, free with rb_dng_free),
  * 1 if unchanged, 2 if built without the Adobe DNG SDK, or -1 on error (with [error] populated).
  */

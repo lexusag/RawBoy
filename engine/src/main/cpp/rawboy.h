@@ -277,7 +277,9 @@ enum class TranscodeResult { Done, NotApplicable, Failed };
  * Re-saves the DNG in [data] into [out], optionally compressing a 2x2 Bayer mosaic as lossy JPEG XL (DNG 1.7.1,
  * [lossyJxl] with libjxl [distance] and [effort] 1..9), embedding an already-encoded sRGB JPEG preview in the negative's
  * native/sensor orientation ([previewJpeg]/[previewSize]), and/or shifting DNG BaselineExposure by
- * [baselineExposureDelta] EV (0 = unchanged). Preserves orientation and any RawBoy Camera depth trailer ("RBDP").
+ * [baselineExposureDelta] EV (0 = unchanged; quantised to 0.01 EV by the DNG SDK). Note: WriteDNG re-encodes stage-1
+ * raw data and drops any previously embedded previews unless [previewJpeg] is supplied in the same call. Preserves
+ * orientation and any RawBoy Camera depth trailer ("RBDP").
  * NotApplicable: none of lossy JXL, a valid preview, or a non-zero baseline delta applied; [out] is untouched.
  * Failed: [error] says why.
  */

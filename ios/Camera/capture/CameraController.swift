@@ -73,6 +73,10 @@ final class CameraController: NSObject, @unchecked Sendable {
         let compensationEv: Float
         /** Taken with the LiDAR camera standing in for W: its raw doesn't calibrate W's viewfinder. */
         var lidar = false
+        #if DEBUG
+        /** True when this shot actually ran through the DEBUG ProRAW AE target-bias (.balanced) path. */
+        var usedTargetBias = false
+        #endif
     }
 
     /**
@@ -872,16 +876,20 @@ final class CameraController: NSObject, @unchecked Sendable {
                 }
                 let summary = self.activeVideoSummary
                 if !summary.isEmpty { lines.append("videoActive: \(summary)") }
+                #if DEBUG
                 lines.append(contentsOf: self.probeLensRawCapabilities())
+                #endif
                 c.resume(returning: lines)
             }
         }
     }
 
+    #if DEBUG
     /**
      * Probes every physical camera's Bayer and ProRAW `maxBracketedCapturePhotoCount` and available raw pixel formats
-     * without starting a second session. For the currently open lens in photo mode, reads directly from `photoOutput`
-     * (temporarily toggling `isAppleProRAWEnabled` only when idle); for other lenses, commits a scratch session
+     * without starting a second session. DEBUG-only so Release *Collect tuning data* never reconfigures the live
+     * session or stalls the camera queue. For the currently open lens in photo mode, reads directly from `photoOutput`
+     * (temporarily toggling `isAppleProRAWEnabled` only when fully idle); for other lenses, commits a scratch session
      * without calling `startRunning()`. Call on the queue.
      */
     private func probeLensRawCapabilities() -> [String] {
@@ -923,11 +931,6 @@ final class CameraController: NSObject, @unchecked Sendable {
             scratch.commitConfiguration()
 
             let proRawSupported = po.isAppleProRAWSupported
-            if proRawSupported && po.isAppleProRAWEnabled {
-                scratch.beginConfiguration()
-                po.isAppleProRAWEnabled = false
-                scratch.commitConfiguration()
-            }
             let bayerTypes = po.availableRawPhotoPixelFormatTypes.map(DeviceReport.fourcc)
             let bayerMax = po.maxBracketedCapturePhotoCount
             let bayerOis = po.isLensStabilizationDuringBracketedCaptureSupported
@@ -964,6 +967,8 @@ final class CameraController: NSObject, @unchecked Sendable {
         let proRawSupported = po.isAppleProRAWSupported
         let prevProRaw = po.isAppleProRAWEnabled
         let prevDims = po.maxPhotoDimensions
+        let canToggleLive = captures.isEmpty && (manual?.captures ?? 0) == 0
+            && proRawBiasCaptures == 0 && activeBurstProbe == nil
 
         var bayerTypes: [String] = []
         var bayerMax = 0
@@ -975,7 +980,7 @@ final class CameraController: NSObject, @unchecked Sendable {
             bayerTypes = po.availableRawPhotoPixelFormatTypes.map(DeviceReport.fourcc)
             bayerMax = po.maxBracketedCapturePhotoCount
             bayerOis = po.isLensStabilizationDuringBracketedCaptureSupported
-            if proRawSupported && captures.isEmpty {
+            if proRawSupported && canToggleLive {
                 session.beginConfiguration()
                 po.isAppleProRAWEnabled = true
                 session.commitConfiguration()
@@ -993,7 +998,7 @@ final class CameraController: NSObject, @unchecked Sendable {
                 .filter { AVCapturePhotoOutput.isAppleProRAWPixelFormat($0) }
                 .map(DeviceReport.fourcc)
             proRawMax = po.maxBracketedCapturePhotoCount
-            if captures.isEmpty {
+            if canToggleLive {
                 session.beginConfiguration()
                 po.isAppleProRAWEnabled = false
                 session.commitConfiguration()
@@ -1012,6 +1017,7 @@ final class CameraController: NSObject, @unchecked Sendable {
             + "proRawSupported=\(proRawSupported) proRawMaxBracket=\(proRawMax) "
             + "proRawTypes=[\(proRawTypes.joined(separator: ","))]"
     }
+    #endif
 
     /**
      * Starts (or switches to) [lens], recording [format] (falling back to the other raw format, then failing; with
@@ -1506,7 +1512,9 @@ final class CameraController: NSObject, @unchecked Sendable {
             session.removeInput(input)
             resetToPhotoState(of: input.device)
             #if DEBUG
-            clearExposureBias(input.device)
+            if proRawBiasCaptures > 0 {
+                clearExposureBias(input.device)
+            }
             #endif
             // A tapped focus point stays on the device otherwise, and is there again when the lens returns.
             releaseFocusArea(of: input.device)
@@ -2466,6 +2474,12 @@ final class CameraController: NSObject, @unchecked Sendable {
                     exposureEv: Float = 0, hiRes: Bool = false, onShutter: @escaping @Sendable () -> Void) async throws -> CaptureResult {
         try await withCheckedThrowingContinuation { (c: CheckedContinuation<CaptureResult, Error>) in
             queue.async {
+                #if DEBUG
+                guard self.activeBurstProbe == nil else {
+                    c.resume(throwing: Failure(message: "burst probe in progress"))
+                    return
+                }
+                #endif
                 let jpeg = self.shootsJpeg
                 guard self.rawType != nil || jpeg else {
                     c.resume(throwing: Failure(message: "camera not ready"))
@@ -2478,6 +2492,9 @@ final class CameraController: NSObject, @unchecked Sendable {
                    self.manual == nil, self.hand == nil, !self.exposureLocked,
                    let rawType = self.rawType, AVCapturePhotoOutput.isAppleProRAWPixelFormat(rawType) {
                     self.beginTargetBiasExposure(ev: exposureEv) { applied in
+                        if applied == nil {
+                            Self.log.warning("target bias \(exposureEv, privacy: .public) EV unavailable; falling back to plain AE (neither targetBias nor customExposure)")
+                        }
                         self.shoot(flash: flash, shutterSound: shutterSound, deviceDegrees: deviceDegrees, gps: gps,
                                    manualEv: nil, biasEv: applied, hiRes: hiRes, onShutter: onShutter, c)
                     }
@@ -2535,6 +2552,12 @@ final class CameraController: NSObject, @unchecked Sendable {
         let jpeg = self.shootsJpeg
         #if DEBUG
         let biasEpoch = self.proRawBiasEpoch
+        guard self.activeBurstProbe == nil else {
+            if manualEv != nil { self.endManualExposure() }
+            if biasEv != nil { self.endTargetBiasExposure(epoch: biasEpoch) }
+            c.resume(throwing: Failure(message: "burst probe in progress"))
+            return
+        }
         #endif
         // The shutter can land between an interruption starting and the status reaching the screen, or after a switch
         // to video took the photo output's connection away: capturePhoto on an inactive connection raises.
@@ -2631,8 +2654,13 @@ final class CameraController: NSObject, @unchecked Sendable {
             }
             switch result {
             case let .success(data):
+                #if DEBUG
+                c.resume(returning: CaptureResult(dng: data, iso: iso, exposureSeconds: exposureSeconds, compensationEv: compensation,
+                                                 lidar: onLidar, usedTargetBias: biasEv != nil))
+                #else
                 c.resume(returning: CaptureResult(dng: data, iso: iso, exposureSeconds: exposureSeconds, compensationEv: compensation,
                                                  lidar: onLidar))
+                #endif
             case let .failure(error): c.resume(throwing: error)
             }
         }
@@ -3010,13 +3038,9 @@ final class CameraController: NSObject, @unchecked Sendable {
         return Double(info.phys_footprint) / 1_048_576.0
     }
 
-    /** Remaining app memory headroom (`os_proc_available_memory`) in MiB, or -1 if unavailable. */
+    /** Remaining app memory headroom (`os_proc_available_memory`) in MiB. */
     private static func procAvailableMemoryMB() -> Double {
-        typealias Fn = @convention(c) () -> UInt
-        // RTLD_DEFAULT is `((void *) -2)` on Darwin; Swift cannot import the pointer-cast C macro directly.
-        let rtldDefault = UnsafeMutableRawPointer(bitPattern: -2)
-        guard let sym = dlsym(rtldDefault, "os_proc_available_memory") else { return -1 }
-        return Double(unsafeBitCast(sym, to: Fn.self)()) / 1_048_576.0
+        Double(os_proc_available_memory()) / 1_048_576.0
     }
     #endif
 }

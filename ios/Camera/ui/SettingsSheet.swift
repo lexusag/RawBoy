@@ -266,7 +266,7 @@ private struct SavingSettingsPage: View {
                     vm.runBayerBurstProbe()
                 } label: {
                     HStack {
-                        Text(verbatim: "Probe Bayer burst (3×8)")
+                        Text(verbatim: "Probe Bayer burst (3×max)")
                         if vm.burstProbeRunning { Spacer(); ProgressView() }
                     }
                 }

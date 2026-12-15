@@ -14,7 +14,12 @@ public enum DngPreview {
 
     /**
      * Rewrites [dng], optionally embedding [previewJpeg] (native/sensor orientation) and/or shifting DNG
-     * `BaselineExposure` by [baselineExposureDelta] EV.
+     * `BaselineExposure` by [baselineExposureDelta] EV (quantised by the DNG SDK to 0.01 EV).
+     *
+     * Note: `WriteDNG` re-encodes stage-1 raw data and drops any previously embedded previews unless [previewJpeg]
+     * is supplied in the same call. Callers shifting `BaselineExposure` should pass the freshly rendered preview in
+     * the same rewrite so the embedded preview is preserved and matches the new brightness.
+     *
      * Returns `nil` when unchanged or when built without the Adobe DNG SDK (callers keep the original DNG).
      */
     public static func rewrite(

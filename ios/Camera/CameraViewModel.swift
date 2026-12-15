@@ -3539,12 +3539,7 @@ final class CameraViewModel: ObservableObject {
         let viewfinderKey = flash == .off && s.exposureEv == 0 && manual == nil && !jpegLens ? live?.stats.key : nil
         // ProRAW through a manual exposure (Exposure != 0, ISO and shutter by hand, AE LOCK) is taken at .speed: its raw
         // isn't at the balanced captures' brightness previewScale knows, so it is matched to the viewfinder per shot.
-        #if DEBUG
-        let proRawUsesTargetBias = s.proRawExposureMode == .targetBias && s.exposureEv != 0 && manual == nil && !exposureHeld
-        #else
-        let proRawUsesTargetBias = false
-        #endif
-        let matchKey: Float? = recording == .proRaw && flash == .off && !jpegLens && !proRawUsesTargetBias
+        let matchKey: Float? = recording == .proRaw && flash == .off && !jpegLens
             && (s.exposureEv != 0 || manual != nil || exposureHeld)
             ? live.map { $0.stats.key * exp2f(-$0.captureEv) } ?? heldMatchKey : nil
         let mayHaveFace = !controller.frames.faces.isEmpty
@@ -3590,11 +3585,16 @@ final class CameraViewModel: ObservableObject {
                 let file = try await Task.detached(priority: .userInitiated) { try UnsavedStore.store(data, name: name) }.value
                 saver.release()
                 Perf.mark("shot.captured")
+                #if DEBUG
+                let effectiveMatchKey = result.usedTargetBias ? nil : matchKey
+                #else
+                let effectiveMatchKey = matchKey
+                #endif
                 // The LiDAR camera's frames don't calibrate W's viewfinder: its scale is learned on W's own.
                 saver.enqueue(CapturedShot(file: file, name: name, settings: s, viewfinderKey: result.lidar ? nil : viewfinderKey,
                                            iso: result.iso, exposureSeconds: result.exposureSeconds, compensationEv: result.compensationEv, mayHaveFace: mayHaveFace, viewfinder: live?.base, viewfinderExposure: live?.auto.exposure ?? 0, meter: meter, date: Date(), frameNumber: frameNumber, spotMetered: spotMetered, lockedExposureEv: manual?.lockedEv(compensationEv: result.compensationEv) ?? lockedEv,
                                            rawFormat: rawFormat, tuning: tuningNumber, tuningNote: tuningNote, digitalZoom: shotZoom,
-                                           setKelvin: setKelvin, byHand: manual != nil, matchKey: matchKey))
+                                           setKelvin: setKelvin, byHand: manual != nil, matchKey: effectiveMatchKey))
             } catch {
                 saver.release()
                 Self.log.error("capture: \(error.localizedDescription)")

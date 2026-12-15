@@ -62,6 +62,12 @@ final class DngRewriteTests: XCTestCase {
             XCTAssertTrue(gotMean.isFinite && gotMean > 0)
             XCTAssertEqual(gotMean, expectedMean, accuracy: max(0.01, expectedMean * 0.03), "pixel scale at +\(delta) EV")
         }
+        // Adobe DNG SDK's dng_negative::SetBaselineExposure quantises to 0.01 EV (Set_real64(ev, 100)).
+        let nonHundredth = SyntheticLinearDng.build(width: width, height: height, pixels: pixels, baselineExposure: 0.6923)
+        let rounded = try XCTUnwrap(DngPreview.rewrite(dng: nonHundredth, previewJpeg: nil, baselineExposureDelta: 1.0))
+        let roundedImg = try RawImage.open(data: rounded)
+        defer { roundedImg.close() }
+        XCTAssertEqual(roundedImg.baselineExposure, 1.6923, accuracy: 0.006, "0.01 EV DNG SDK quantisation")
     }
 
     func testPreservesOrientationAndDepthTrailer() throws {
@@ -117,7 +123,8 @@ final class DngRewriteTests: XCTestCase {
             XCTAssertEqual(img.width, origW)
             XCTAssertEqual(img.height, origH)
             XCTAssertEqual(img.lens.orientation, origOrientation)
-            XCTAssertEqual(img.baselineExposure, origEv + delta, accuracy: 1e-3, "\(fixture.lastPathComponent) +\(delta) EV")
+            // DNG SDK stores BaselineExposure quantised to 0.01 EV (max rounding error 0.005 EV).
+            XCTAssertEqual(img.baselineExposure, origEv + delta, accuracy: 0.006, "\(fixture.lastPathComponent) +\(delta) EV")
         }
     }
 }
