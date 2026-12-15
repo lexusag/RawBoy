@@ -16,7 +16,6 @@
 #include "dng_memory_stream.h"
 #include "dng_mosaic_info.h"
 #include "dng_negative.h"
-#include "dng_noise_profile.h"
 #include "dng_pixel_buffer.h"
 #include "dng_preview.h"
 #include "dng_rect.h"
