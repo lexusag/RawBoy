@@ -158,6 +158,10 @@ public enum AiDenoiser {
     private static let lock = NSLock()
     private static let predictLock = NSLock()
     nonisolated(unsafe) private static var loaded: MLModel?
+    nonisolated(unsafe) private static var activeRuns = 0
+    nonisolated(unsafe) private static var releaseWork: DispatchWorkItem?
+    /** The Core ML model is kept this long after the last denoise call, then dropped to free RAM. */
+    private static let idleSeconds = 30.0
 
     private static func model() throws -> MLModel {
         lock.lock()
@@ -173,42 +177,83 @@ public enum AiDenoiser {
         return m
     }
 
+    private static func beginRun() {
+        lock.lock()
+        releaseWork?.cancel()
+        releaseWork = nil
+        activeRuns += 1
+        lock.unlock()
+    }
+
+    private static func endRun() {
+        lock.lock()
+        activeRuns = max(0, activeRuns - 1)
+        if activeRuns == 0 && loaded != nil {
+            let work = DispatchWorkItem {
+                lock.lock()
+                if activeRuns == 0 {
+                    loaded = nil
+                    releaseWork = nil
+                }
+                lock.unlock()
+            }
+            releaseWork = work
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + idleSeconds, execute: work)
+        }
+        lock.unlock()
+    }
+
+    /** Drops the cached Core ML model immediately when idle (reloaded on the next call). */
+    public static func releaseModel() {
+        lock.lock()
+        releaseWork?.cancel()
+        releaseWork = nil
+        if activeRuns == 0 { loaded = nil }
+        lock.unlock()
+    }
+
     /**
      * Runs the tiled network on [pixels] (linear Rec.2020 half-float RGB, [width] x [height]): the 100%-AI result,
      * to be blended with [pixels] by Strength. Call off the main thread.
      */
     public static func denoise(_ pixels: [UInt16], width: Int, height: Int,
                                onProgress: ((Int, Int) -> Void)? = nil) throws -> [UInt16] {
+        beginRun()
+        defer { endRun() }
         let m = try model()
         let tile = tileSize
         let input = try MLMultiArray(shape: [1, 3, NSNumber(value: tile), NSNumber(value: tile)], dataType: .float32)
         let inPtr = input.dataPointer.bindMemory(to: Float.self, capacity: 3 * tile * tile)
         return try denoiseTiled(pixels, width: width, height: height, tile: tile, onProgress: onProgress) { buf in
             inPtr.update(from: buf, count: 3 * tile * tile)
-            let provider = try MLDictionaryFeatureProvider(dictionary: ["input": MLFeatureValue(multiArray: input)])
-            // One prediction at a time: the 100% view's tile and an export may both run.
-            predictLock.lock()
-            defer { predictLock.unlock() }
-            let out = try m.prediction(from: provider)
-            guard let array = out.featureValue(for: "output")?.multiArrayValue, array.dataType == .float32,
-                  array.shape.count == 4 else {
-                throw RawImageError(message: "AI denoise model returned no usable output")
-            }
-            // Copy by the array's own strides: Core ML may pad rows.
-            let st = array.strides.map(\.intValue)
-            let p = array.dataPointer.bindMemory(to: Float.self, capacity: array.count)
-            var planar = [Float](repeating: 0, count: 3 * tile * tile)
-            for c in 0..<3 {
-                for y in 0..<tile {
-                    let row = c * st[1] + y * st[2]
-                    let dst = (c * tile + y) * tile
-                    for x in 0..<tile { planar[dst + x] = p[row + x * st[3]] }
+            return try autoreleasepool {
+                let provider = try MLDictionaryFeatureProvider(dictionary: ["input": MLFeatureValue(multiArray: input)])
+                // One prediction at a time: the 100% view's tile and an export may both run.
+                predictLock.lock()
+                defer { predictLock.unlock() }
+                let out = try m.prediction(from: provider)
+                guard let array = out.featureValue(for: "output")?.multiArrayValue, array.dataType == .float32,
+                      array.shape.count == 4 else {
+                    throw RawImageError(message: "AI denoise model returned no usable output")
                 }
+                // Copy by the array's own strides: Core ML may pad rows.
+                let st = array.strides.map(\.intValue)
+                let p = array.dataPointer.bindMemory(to: Float.self, capacity: array.count)
+                var planar = [Float](repeating: 0, count: 3 * tile * tile)
+                for c in 0..<3 {
+                    for y in 0..<tile {
+                        let row = c * st[1] + y * st[2]
+                        let dst = (c * tile + y) * tile
+                        for x in 0..<tile { planar[dst + x] = p[row + x * st[3]] }
+                    }
+                }
+                return planar
             }
-            return planar
         }
     }
     #else
+    public static func releaseModel() {}
+
     public static func denoise(_ pixels: [UInt16], width: Int, height: Int,
                                onProgress: ((Int, Int) -> Void)? = nil) throws -> [UInt16] {
         throw RawImageError(message: "AI denoise is not available on this platform")
