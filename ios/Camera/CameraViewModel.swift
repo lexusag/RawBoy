@@ -237,6 +237,36 @@ final class CameraViewModel: ObservableObject {
         fakeThermal = level
         thermal.fakeLevel = level
     }
+
+    /** Debug Bayer burst probe state (Settings › Saving › Diagnostics). */
+    @Published private(set) var burstProbeRunning = false
+    @Published private(set) var burstProbeStatus = ""
+
+    /** Debug A/B switch for ProRAW exposure mode when exposureEv != 0. */
+    func setProRawExposureMode(_ mode: ProRawExposureMode) {
+        guard mode != settings.proRawExposureMode else { return }
+        change { $0.proRawExposureMode = mode }
+        controller.setProRawExposureMode(mode)
+    }
+
+    /** Runs 3 back-to-back 8-frame Bayer brackets (or maxBracketedCapturePhotoCount) and logs timings/memory/thermals. */
+    func runBayerBurstProbe() {
+        guard !burstProbeRunning, !videoMode, status == .ready else { return }
+        burstProbeRunning = true
+        burstProbeStatus = "Starting…"
+        Task {
+            await controller.waitForCaptures()
+            do {
+                let summary = try await controller.probeBayerBurst { [weak self] progress in
+                    Task { @MainActor in self?.burstProbeStatus = progress }
+                }
+                burstProbeStatus = summary
+            } catch {
+                burstProbeStatus = "Failed: \(error.localizedDescription)"
+            }
+            burstProbeRunning = false
+        }
+    }
     #endif
     /** The photo viewfinder leaves out grain, halation and bloom while the phone is hot (video keeps what it records). */
     private var thermalLight = false
@@ -529,6 +559,9 @@ final class CameraViewModel: ObservableObject {
         Strings.choose(settings.language)
         if saver.recovered > 0 { message = tr("Recovered %s unsaved shots from last time", saver.recovered) }
         motionFeed.setShowLevel(settings.showLevel)
+        #if DEBUG
+        controller.setProRawExposureMode(settings.proRawExposureMode)
+        #endif
         // UIDevice's orientation notifications are switched on with the tracking (startOrientationTracking) and off
         // with it again; here the scene's orientation seeds the tracker until then.
         seedOrientationFromSystem()
@@ -3506,7 +3539,12 @@ final class CameraViewModel: ObservableObject {
         let viewfinderKey = flash == .off && s.exposureEv == 0 && manual == nil && !jpegLens ? live?.stats.key : nil
         // ProRAW through a manual exposure (Exposure != 0, ISO and shutter by hand, AE LOCK) is taken at .speed: its raw
         // isn't at the balanced captures' brightness previewScale knows, so it is matched to the viewfinder per shot.
-        let matchKey: Float? = recording == .proRaw && flash == .off && !jpegLens
+        #if DEBUG
+        let proRawUsesTargetBias = s.proRawExposureMode == .targetBias && s.exposureEv != 0 && manual == nil && !exposureHeld
+        #else
+        let proRawUsesTargetBias = false
+        #endif
+        let matchKey: Float? = recording == .proRaw && flash == .off && !jpegLens && !proRawUsesTargetBias
             && (s.exposureEv != 0 || manual != nil || exposureHeld)
             ? live.map { $0.stats.key * exp2f(-$0.captureEv) } ?? heldMatchKey : nil
         let mayHaveFace = !controller.frames.faces.isEmpty
@@ -3601,6 +3639,15 @@ final class CameraViewModel: ObservableObject {
                     let img = try RawImage.open(data: raw)
                     defer { img.close() }
                     let decodeMs = Int(Date().timeIntervalSince(decodeStart) * 1000)
+                    #if DEBUG
+                    Self.log.notice(
+                        "decode[debug] \(shot.name, privacy: .public): format=\(shot.rawFormat.rawValue, privacy: .public) "
+                            + "mode=\(s.proRawExposureMode.rawValue, privacy: .public) iso=\(String(format: "%.0f", img.iso), privacy: .public) "
+                            + "dur=\(String(format: "%.5f", img.metadata.exposureTime.isFinite ? img.metadata.exposureTime : Double(shot.exposureSeconds)), privacy: .public)s "
+                            + "compEv=\(String(format: "%.2f", shot.compensationEv), privacy: .public) "
+                            + "baselineExposure=\(String(format: "%.3f", img.baselineExposure), privacy: .public)EV"
+                    )
+                    #endif
                     let proRaw = shot.rawFormat == .proRaw
                     let noiseKey = CameraSettings.lensKey(s.front, s.lens, shot.rawFormat)
                     let noiseScale = Self.noiseIsoScale(lensKey: noiseKey, front: s.front, proRaw: proRaw)

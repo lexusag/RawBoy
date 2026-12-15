@@ -253,6 +253,33 @@ private struct SavingSettingsPage: View {
             Section {
                 row("Geotag", "GPS position in the JPEG and DNG", Binding(get: { vm.settings.geotag }, set: vm.setGeotag))
             }
+            #if DEBUG
+            Section {
+                Picker(selection: Binding(get: { vm.settings.proRawExposureMode }, set: vm.setProRawExposureMode)) {
+                    ForEach(ProRawExposureMode.allCases, id: \.self) { mode in
+                        Text(verbatim: mode.label).tag(mode)
+                    }
+                } label: {
+                    Text(verbatim: "ProRAW EV mode (Debug)")
+                }
+                Button {
+                    vm.runBayerBurstProbe()
+                } label: {
+                    HStack {
+                        Text(verbatim: "Probe Bayer burst (3×8)")
+                        if vm.burstProbeRunning { Spacer(); ProgressView() }
+                    }
+                }
+                .disabled(vm.burstProbeRunning || vm.videoMode)
+                if !vm.burstProbeStatus.isEmpty {
+                    Text(verbatim: vm.burstProbeStatus)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            } header: {
+                Text(verbatim: "Diagnostics (Debug)")
+            }
+            #endif
         }
         .settingsPage(tr("Saving"))
     }
