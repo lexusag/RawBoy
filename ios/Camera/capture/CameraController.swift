@@ -97,6 +97,8 @@ final class CameraController: NSObject, @unchecked Sendable {
     private var manualEpoch = 0
     /** In-flight ProRAW target-bias captures sharing AE bias; cleared back to 0 when the last finishes. Queue-owned. */
     private var proRawBiasCaptures = 0
+    /** Pre-bias AE metered gain (s x ISO) shared across back-to-back target-bias shots. Queue-owned. */
+    private var proRawBiasMeteredGain: Double?
     /** Bumped on lens switch or mode switch so stale target-bias completions never clobber a newer state. Queue-owned. */
     private var proRawBiasEpoch = 0
     #if DEBUG
@@ -108,11 +110,15 @@ final class CameraController: NSObject, @unchecked Sendable {
             guard self.proRawExposureMode != mode else { return }
             self.proRawExposureMode = mode
             self.proRawBiasCaptures = 0
+            self.proRawBiasMeteredGain = nil
             self.proRawBiasEpoch += 1
             if mode == .customExposure, !self.shootsJpeg, let device = self.input?.device {
                 self.clearExposureBias(device)
                 if self.manual == nil && self.hand == nil {
-                    self.stateLock.withLock { self.state.compensationEv = 0 }
+                    self.stateLock.withLock {
+                        self.state.compensationEv = 0
+                        self.stillMeteredGain = nil
+                    }
                 }
             }
             Self.log.notice("ProRAW EV mode (Debug): \(mode.rawValue, privacy: .public)")
@@ -122,12 +128,17 @@ final class CameraController: NSObject, @unchecked Sendable {
 
     /**
      * Applies AE `setExposureTargetBias(ev)` while keeping continuous AE active (used for ProRAW Highlight Protection
-     * `.balanced` captures and Debug A/B testing). Calls [ready] on the queue with the clamped bias EV, or nil if
-     * unavailable. Each non-nil call must be matched by `endTargetBiasExposure(epoch:)`.
+     * `.balanced` captures and Debug A/B testing), then waits briefly for AE (`t x ISO`) to converge and calls [ready]
+     * on the queue with the actual measured EV change relative to the pre-bias metering (or nil if unavailable).
+     * Each non-nil call must be matched by `endTargetBiasExposure(epoch:)`.
      */
     private func beginTargetBiasExposure(ev: Float, ready: @escaping (Float?) -> Void) {
         guard let device = input?.device else { ready(nil); return }
         let target = min(max(ev, device.minExposureTargetBias), device.maxExposureTargetBias)
+        let curDur = device.exposureDuration.seconds
+        let curIso = device.iso
+        let meteredGain = proRawBiasMeteredGain ?? (curDur.isFinite && curDur > 0 && curIso > 0 ? curDur * Double(curIso) : 0)
+        guard meteredGain > 0, meteredGain.isFinite else { ready(nil); return }
         do {
             try device.lockForConfiguration()
         } catch {
@@ -136,24 +147,45 @@ final class CameraController: NSObject, @unchecked Sendable {
             return
         }
         proRawBiasCaptures += 1
+        proRawBiasMeteredGain = meteredGain
+        stateLock.withLock { stillMeteredGain = meteredGain }
         let epoch = proRawBiasEpoch
         if device.exposureMode != .continuousAutoExposure, device.isExposureModeSupported(.continuousAutoExposure) {
             device.exposureMode = .continuousAutoExposure
         }
         let once = Once()
-        let proceed = { [weak self] in
+        let finish = { [weak self] in
             guard let self, once.first() else { return }
             guard epoch == self.proRawBiasEpoch else { ready(nil); return }
-            let applied = device.exposureTargetBias
-            self.stateLock.withLock { self.state.compensationEv = applied }
-            Self.log.notice("target bias \(ev, privacy: .public) EV applied: device bias \(applied, privacy: .public) EV, ISO \(device.iso, privacy: .public), dur \(device.exposureDuration.seconds, privacy: .public)s")
-            ready(applied)
+            let measured = Self.capturedEv(device, meteredGain: meteredGain)
+            let bias = device.exposureTargetBias
+            self.stateLock.withLock { self.state.compensationEv = measured }
+            let msg = String(
+                format: "target bias %.2fEV converged: deviceBias=%.2fEV measured=%.2fEV iso=%.0f dur=%.5fs adjusting=%@",
+                ev, bias, measured, device.iso, device.exposureDuration.seconds,
+                device.isAdjustingExposure ? "true" : "false"
+            )
+            Self.log.notice("\(msg, privacy: .public)")
+            ready(measured)
+        }
+        // Poll until AE's actual t x ISO converges within 0.15 EV of target, settles, or hits the deadline (~0.75 s).
+        let deadline = DispatchTime.now() + 0.75
+        func waitForConvergence() {
+            guard epoch == self.proRawBiasEpoch else { finish(); return }
+            let measured = Self.capturedEv(device, meteredGain: meteredGain)
+            let close = abs(measured - target) <= 0.15
+            let settled = !device.isAdjustingExposure && abs(measured) >= 0.05
+            if close || settled || DispatchTime.now() >= deadline {
+                finish()
+                return
+            }
+            self.queue.asyncAfter(deadline: .now() + 0.04) { waitForConvergence() }
         }
         device.setExposureTargetBias(target) { [weak self] _ in
-            self?.queue.async { proceed() }
+            self?.queue.async { waitForConvergence() }
         }
         device.unlockForConfiguration()
-        queue.asyncAfter(deadline: .now() + 1) { proceed() }
+        queue.asyncAfter(deadline: .now() + 1) { finish() }
     }
 
     /** Restores AE exposure target bias to 0 once the last in-flight target-bias ProRAW shot finishes. Queue-owned. */
@@ -162,11 +194,15 @@ final class CameraController: NSObject, @unchecked Sendable {
         guard proRawBiasCaptures > 0 else { return }
         proRawBiasCaptures -= 1
         if proRawBiasCaptures > 0 { return }
+        proRawBiasMeteredGain = nil
         if !shootsJpeg, let device = input?.device {
             clearExposureBias(device)
         }
         if manual == nil && hand == nil && !shootsJpeg {
-            stateLock.withLock { state.compensationEv = 0 }
+            stateLock.withLock {
+                state.compensationEv = 0
+                stillMeteredGain = nil
+            }
         }
     }
 
@@ -1599,6 +1635,7 @@ final class CameraController: NSObject, @unchecked Sendable {
             manual = nil
             manualEpoch += 1
             proRawBiasCaptures = 0
+            proRawBiasMeteredGain = nil
             proRawBiasEpoch += 1
             hand = nil
             stateLock.withLock {
@@ -2035,7 +2072,9 @@ final class CameraController: NSObject, @unchecked Sendable {
                 if self.proRawBiasCaptures > 0 {
                     self.clearExposureBias(device)
                     self.proRawBiasCaptures = 0
+                    self.proRawBiasMeteredGain = nil
                     self.proRawBiasEpoch += 1
+                    self.stateLock.withLock { self.stillMeteredGain = nil }
                 }
                 self.releaseFocusArea(of: device)
             }

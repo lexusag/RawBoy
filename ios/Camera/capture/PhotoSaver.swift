@@ -234,35 +234,15 @@ final class PhotoSaver {
     private func process(_ shot: CapturedShot) async {
         let started = Date()
         if shot.settings.pureRaw {
-            // Pure RAW: no standalone JPEG and no embedded preview -> no decode, analysis or GPU develop.
-            // If Highlight Protection (`DR`) underexposed the capture, patch BaselineExposure so viewers open it normally.
+            // Pure RAW: no standalone JPEG and no embedded preview -> no decode, analysis, GPU develop, or DNG SDK
+            // rewrite (keeps Apple's embedded preview intact; DR BaselineExposure is not patched on Pure RAW or on
+            // crash-recovered queued raws).
             let thumb = await Task.detached(priority: .userInitiated) {
                 shot.viewfinder.flatMap { Self.viewfinderThumbnail($0, exposureEv: shot.viewfinderExposure) }
             }.value
             if let thumb { onThumbnail?(thumb) }
-            var dngSource = shot.file
-            if shot.drEv > 0 {
-                let drEv = shot.drEv
-                let src = shot.file
-                let name = shot.name
-                let patched: URL? = await Task.detached(priority: .userInitiated) {
-                    do {
-                        let data = try Data(contentsOf: src, options: .mappedIfSafe)
-                        guard let rewritten = try DngPreview.rewrite(dng: data, previewJpeg: nil,
-                                                                     baselineExposureDelta: drEv) else { return nil }
-                        let target = UnsavedStore.developedURL(name: name, ext: "dng")
-                        try rewritten.write(to: target, options: .atomic)
-                        return target
-                    } catch {
-                        Self.log.error("\(name, privacy: .public): pure RAW BaselineExposure rewrite failed: \(error.localizedDescription, privacy: .public)")
-                        return nil
-                    }
-                }.value
-                if let patched { dngSource = patched }
-            }
             // Staging moves the raw itself; when it can't, the raw stays in `queued` (recovered on the next start).
-            let raw = stage(dngSource)
-            if raw == nil, dngSource != shot.file { try? FileManager.default.removeItem(at: dngSource) }
+            let raw = stage(shot.file)
             if let raw, let error = await savePhotos(raw, preview: thumb, staged: true) { failed(shot.name, error) }
             finish(shot, deleteFile: raw != nil)
             Self.log.notice("saved pure RAW \(shot.name, privacy: .public) in \(Int(Date().timeIntervalSince(started) * 1000)) ms")

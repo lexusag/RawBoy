@@ -168,14 +168,5 @@ enum HighlightProtection: Int, CaseIterable, Sendable {
         guard requestedDrEv > 0, exposureEv.isFinite, actualCaptureEv.isFinite else { return 0 }
         return min(max(exposureEv - actualCaptureEv, 0), requestedDrEv)
     }
-
-    /**
-     * Effective develop exposure (EV) for a raw captured at `actualCaptureEv` over AE's metering, given AutoTone's
-     * uncompensated `autoEv` and user `exposureEv`. Matches `AutoTone.exposure` + `LookApplier.apply`:
-     * `autoEv - actualCaptureEv + exposureEv`, clamped to `[-5, 5]`.
-     */
-    static func developExposureEv(autoEv: Float, actualCaptureEv: Float, exposureEv: Float) -> Float {
-        min(max(autoEv - actualCaptureEv + exposureEv, -5), 5)
-    }
 }
 

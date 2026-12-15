@@ -57,20 +57,20 @@ struct ManualPanel: View {
     /** The dial, with the lock at its left end and AUTO at its right, on the ticks' line (or the 3-step DR selector). */
     @ViewBuilder
     private func dial(_ readout: CameraViewModel.ManualReadout) -> some View {
-        if current == .dr {
-            drPicker
-        } else {
+        if let s = scale(readout) {
             HStack(alignment: .top, spacing: 0) {
                 lock
                     .frame(width: Self.side, height: 44)
                     .padding(.top, DialScale.line - 22)
                 // A dial of its own for each value, so a drag never carries over to the next one.
-                dialView(scale(readout), readout).id(current)
+                dialView(s, readout).id(current)
                 auto
                     .frame(width: Self.side, height: 44)
                     .padding(.top, DialScale.line - 22)
             }
             .padding(.horizontal, 4)
+        } else {
+            drPicker
         }
     }
 
@@ -171,7 +171,7 @@ struct ManualPanel: View {
             return tr("Off while ISO and shutter are set by hand")
         }
         if control == .dr {
-            return isManual(.dr) ? tr("Set by hand") : tr("Off")
+            return isManual(.dr) ? tr("On") : tr("Off")
         }
         if !isManual(control) { return tr("Auto") }
         let byHand: Bool
@@ -275,7 +275,7 @@ struct ManualPanel: View {
         var reset: () -> Void
     }
 
-    private func scale(_ readout: CameraViewModel.ManualReadout) -> Scale {
+    private func scale(_ readout: CameraViewModel.ManualReadout) -> Scale? {
         switch current {
         case .iso:
             // Thirds of a stop; steps index `isoStops`.
@@ -326,11 +326,7 @@ struct ManualPanel: View {
                          set: isOff(.ev) ? nil : { setExposure(Float($0) / Float(thirds)) },
                          reset: { setExposure(0) })
         case .dr:
-            let all = HighlightProtection.allCases
-            return Scale(position: Double(vm.settings.highlightProtection.rawValue), steps: 0...(all.count - 1), major: 1,
-                         label: { (HighlightProtection(rawValue: $0) ?? .off).shortLabel },
-                         set: isOff(.dr) ? nil : { vm.setHighlightProtection(HighlightProtection(rawValue: $0) ?? .off) },
-                         reset: { vm.setHighlightProtection(.off) })
+            return nil
         }
     }
 
