@@ -355,7 +355,8 @@ names together, then open them with **Open RAW take…** on RawBoy Video's web p
   4 GiB, ZIP64 above) so downloads stream at full Wi-Fi speed with progress bars. Individual files also support
   `Range` so a browser or download manager can resume an interrupted take.
 - **Access:** every URL starts with a random 4-character token (case-insensitive, unambiguous alphabet, ~923k
-  combinations); any other path gets the same 404. The link is plain HTTP on the local network (a phone cannot get a
+  combinations); any other path gets the same 404. Wrong-token requests are limited to 10 a second (the rest are dropped)
+  and don't count as activity, so guessing can't enumerate the token or keep sharing alive. The link is plain HTTP on the local network (a phone cannot get a
   TLS certificate for a LAN address), so anyone on that network who has the link can download: the screen says so.
 - **Keep awake & battery:** the screen stays on (`keepScreenOn`) while Send to PC is open, and a `dataSync`
   foreground service (`transfer/TransferService.kt`) plus Wi-Fi and partial wake locks keep Android from putting the

@@ -71,6 +71,26 @@ class TransferServerTest {
         assertEquals(404, get("/other/all.zip").responseCode)
     }
 
+    @Test fun wrongTokenGuessesAreRationedAndDoNotKeepSharingAlive() {
+        var requests = 0
+        val s = TransferServer("k3x9", { takes }, object : TransferServer.Listener {
+            override fun onRequest() { requests++ }
+            override fun onProgress(name: String, sent: Long, total: Long, done: Boolean) {}
+        })
+        val p = s.start(0, bindHost = "127.0.0.1")
+        try {
+            fun code(path: String) = try {
+                (URL("http://127.0.0.1:$p$path").openConnection() as HttpURLConnection).responseCode
+            } catch (_: java.io.IOException) { -1 }
+            val codes = (0 until 40).map { code("/aaa$it/") }
+            assertEquals(0, requests)
+            assertTrue(codes.count { it == 404 } in 1..11)
+            assertTrue(codes.any { it == -1 })
+            assertEquals(200, code("/k3x9/"))
+            assertEquals(1, requests)
+        } finally { s.stop() }
+    }
+
     @Test fun servesWholeFile() {
         val c = get("/k3x9/f/VID_1/VID_1.rbraw")
         assertEquals(200, c.responseCode)
