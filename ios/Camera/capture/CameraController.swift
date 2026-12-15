@@ -2773,13 +2773,12 @@ final class CameraController: NSObject, @unchecked Sendable {
         let startAvail = Self.procAvailableMemoryMB()
         var peakFootprint = startFootprint
         var minAvail = startAvail
-        var thermalTransitions: [String] = [DeviceReport.thermal(startThermal)]
-        let thermalLock = NSLock()
+        let thermalBox = ThermalLogBox(initial: DeviceReport.thermal(startThermal))
         let thermalObs = NotificationCenter.default.addObserver(
             forName: ProcessInfo.thermalStateDidChangeNotification, object: nil, queue: nil
         ) { _ in
             let name = DeviceReport.thermal(ProcessInfo.processInfo.thermalState)
-            thermalLock.withLock { thermalTransitions.append(name) }
+            thermalBox.append(name)
             Self.log.notice("burstProbe thermal transition -> \(name, privacy: .public)")
         }
 
@@ -2841,7 +2840,7 @@ final class CameraController: NSObject, @unchecked Sendable {
         let totalSec = CFAbsoluteTimeGetCurrent() - probeStart
         let meanInterval = allIntervalsMs.isEmpty ? 0 : allIntervalsMs.reduce(0, +) / Double(allIntervalsMs.count)
         let meanPause = interBracketMs.isEmpty ? 0 : interBracketMs.reduce(0, +) / Double(interBracketMs.count)
-        let thermals = thermalLock.withLock { thermalTransitions.joined(separator: "->") }
+        let thermals = thermalBox.joined()
         let summary = String(
             format: "%dx%d (%d frames) in %.2fs · dt %.0fms · gap %.0fms · peak %.0fMB · minAvail %.0fMB · %@",
             totalBrackets, setup.frameCount, totalFrames, totalSec, meanInterval, meanPause,
@@ -2849,6 +2848,21 @@ final class CameraController: NSObject, @unchecked Sendable {
         )
         Self.log.notice("burstProbe done: \(summary, privacy: .public)")
         return summary
+    }
+
+    private final class ThermalLogBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var entries: [String]
+
+        init(initial: String) { entries = [initial] }
+
+        func append(_ entry: String) {
+            lock.withLock { entries.append(entry) }
+        }
+
+        func joined() -> String {
+            lock.withLock { entries.joined(separator: "->") }
+        }
     }
 
     private struct BracketProbeStats {
@@ -2997,7 +3011,9 @@ final class CameraController: NSObject, @unchecked Sendable {
     /** Remaining app memory headroom (`os_proc_available_memory`) in MiB, or -1 if unavailable. */
     private static func procAvailableMemoryMB() -> Double {
         typealias Fn = @convention(c) () -> UInt
-        guard let sym = dlsym(RTLD_DEFAULT, "os_proc_available_memory") else { return -1 }
+        // RTLD_DEFAULT is `((void *) -2)` on Darwin; Swift cannot import the pointer-cast C macro directly.
+        let rtldDefault = UnsafeMutableRawPointer(bitPattern: -2)
+        guard let sym = dlsym(rtldDefault, "os_proc_available_memory") else { return -1 }
         return Double(unsafeBitCast(sym, to: Fn.self)()) / 1_048_576.0
     }
     #endif
