@@ -352,8 +352,9 @@ names together, then open them with **Open RAW take…** on RawBoy Video's web p
 - **Nothing is copied, moved or deleted on the phone.** Files and `.zip` archives are streamed directly from where
   they are (the phone's `takes/` folder, or the SSD through its document URI), so a 10 GB take needs no free space.
   `StreamingZipWriter` emits uncompressed (`STORED`) ZIPs with exact upfront `Content-Length` (classic ZIP32 under
-  4 GiB, ZIP64 above) so downloads stream at full Wi-Fi speed with progress bars. Individual files also support
-  `Range` so a browser or download manager can resume an interrupted take.
+  4 GiB, ZIP64 above) and each take's files inside its own `<take>/` subfolder so downloads stream at full Wi-Fi speed
+  with progress bars. Individual files also support `Range` so a browser or download manager can resume an interrupted
+  take.
 - **Access:** every URL starts with a random 4-character token (case-insensitive, unambiguous alphabet, ~923k
   combinations); any other path gets the same 404. Wrong-token requests are limited to 10 a second (the rest are dropped)
   and don't count as activity, so guessing can't enumerate the token or keep sharing alive. The link is plain HTTP on the local network (a phone cannot get a
