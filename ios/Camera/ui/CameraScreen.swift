@@ -313,7 +313,7 @@ struct CameraScreen: View {
             vm.setPhotoFrame(.pentax645)
             vm.setRandomLightLeak(true)
         }
-        manual = what.contains("iso") ? .iso : what.contains("shutter") ? .shutter : what.contains("wb") ? .wb : .ev
+        manual = what.contains("iso") ? .iso : what.contains("shutter") ? .shutter : what.contains("wb") ? .wb : what.contains("dr") ? .dr : .ev
         if what.contains("ruler") {
             ruler = what.contains("manual")
                 ? SwipeValue(kind: .shutter, index: ViewfinderSwipe.nearestStop(16_666_667, in: ManualExposure.shutterStopsNs),

@@ -2076,6 +2076,22 @@ final class CameraViewModel: ObservableObject {
         change { $0.exposureEv = snapped }
     }
 
+    /** Highlight Protection (`DR`: Off / +1 / +2 EV) for photo mode. */
+    func setHighlightProtection(_ dr: HighlightProtection) {
+        guard dr != settings.highlightProtection else { return }
+        change { $0.highlightProtection = dr }
+    }
+
+    /** Whether the current lens shoots JPEG only (no RAW); DR is bypassed on such lenses. */
+    var isJpegOnly: Bool { controller.shootsJpeg }
+
+    /** Effective Highlight Protection EV for the next photo (0 when bypassed by video, flash, JPEG-only, or manual ISO/shutter). */
+    var activeDrEv: Float {
+        guard !videoMode else { return 0 }
+        return HighlightProtection.effectiveEv(settings.highlightProtection, flashOn: flashFires,
+                                               jpegOnly: controller.shootsJpeg, manualExposure: manualExposure != nil)
+    }
+
     /** The readout's shutter speed and ISO: a flash shot keeps the iPhone's own (flash) exposure, so it shows AE's. */
     struct ManualReadout {
         let exposure: ExposureProgram.Exposure?
@@ -2093,7 +2109,8 @@ final class CameraViewModel: ObservableObject {
         let exposure = manualExposure.map { m in
                 ExposureProgram.Exposure(exposureNs: m.exposureNs, iso: Int((m.autoIso ? frames.iso : m.iso).rounded()))
             }
-            ?? controller.stillExposure(ev: videoMode || flashFires ? 0 : settings.exposureEv)
+            ?? controller.stillExposure(ev: videoMode || flashFires ? 0
+                : HighlightProtection.captureTargetEv(exposureEv: settings.exposureEv, drEv: activeDrEv))
         return ManualReadout(exposure: exposure, kelvin: kelvin, isoRange: frames.isoRange,
                              exposureRangeNs: frames.exposureRangeNs)
     }
@@ -2117,6 +2134,7 @@ final class CameraViewModel: ObservableObject {
             $0.showHistogram = true
             $0.videoStabilization = !what.contains("nostab")
             $0.exposureEv = what.contains("ev") ? 2.0 / 3 : 0
+            $0.highlightProtection = what.contains("dr2") ? .ev2 : what.contains("dr1") ? .ev1 : .off
         }
         manualExposure = what.contains("manual")
             ? ManualExposure(shown: .init(exposureNs: 16_666_667, iso: 400), meteredGain: 4, autoEv: 0, exposureEv: 0,
@@ -2132,7 +2150,7 @@ final class CameraViewModel: ObservableObject {
     // MARK: - ISO and shutter by hand
 
     /** The flash is set to fire on this lens. */
-    private var flashFires: Bool { info?.hasFlash == true && settings.flash != .off }
+    var flashFires: Bool { info?.hasFlash == true && settings.flash != .off }
 
     var videoFps: Int { settings.videoFrameRate.rawValue }
 
@@ -3534,13 +3552,16 @@ final class CameraViewModel: ObservableObject {
         }()
         let flash = info?.hasFlash == true ? s.flash : .off
         // A flash shot's raw is lit by the flash, the viewfinder wasn't: no calibration from it. Nor from a shot exposed
-        // by hand (Exposure != 0): its raw isn't at the viewfinder's metering.
+        // by hand (Exposure != 0, DR != Off, manual ISO/shutter): its raw isn't at the viewfinder's metering.
         let manual = manualExposure
-        let viewfinderKey = flash == .off && s.exposureEv == 0 && manual == nil && !jpegLens ? live?.stats.key : nil
+        let effectiveDrEv = HighlightProtection.effectiveEv(s.highlightProtection, flashOn: flash != .off,
+                                                            jpegOnly: jpegLens, manualExposure: manual != nil)
+        let viewfinderKey = flash == .off && s.exposureEv == 0 && effectiveDrEv == 0 && manual == nil && !jpegLens
+            ? live?.stats.key : nil
         // ProRAW through a manual exposure (Exposure != 0, ISO and shutter by hand, AE LOCK) is taken at .speed: its raw
         // isn't at the balanced captures' brightness previewScale knows, so it is matched to the viewfinder per shot.
         let matchKey: Float? = recording == .proRaw && flash == .off && !jpegLens
-            && (s.exposureEv != 0 || manual != nil || exposureHeld)
+            && (s.exposureEv != 0 || effectiveDrEv > 0 || manual != nil || exposureHeld)
             ? live.map { $0.stats.key * exp2f(-$0.captureEv) } ?? heldMatchKey : nil
         let mayHaveFace = !controller.frames.faces.isEmpty
         // The photo is level with the horizon; the tap was on the (portrait) viewfinder.
@@ -3576,7 +3597,8 @@ final class CameraViewModel: ObservableObject {
             do {
                 let result = try await controller.captureDng(flash: flash, shutterSound: s.shutterSound,
                                                              deviceDegrees: degrees, gps: gps,
-                                                             exposureEv: s.exposureEv, hiRes: useHiRes) { [weak self] in
+                                                             exposureEv: s.exposureEv, drEv: effectiveDrEv,
+                                                             hiRes: useHiRes) { [weak self] in
                     Task { @MainActor in self?.shutterCount += 1 }
                 }
                 // On disk at once (off the main thread: 25-100 MB): from here on a kill, a crash or a long queue
@@ -3585,14 +3607,10 @@ final class CameraViewModel: ObservableObject {
                 let file = try await Task.detached(priority: .userInitiated) { try UnsavedStore.store(data, name: name) }.value
                 saver.release()
                 Perf.mark("shot.captured")
-                #if DEBUG
-                let effectiveMatchKey = result.usedTargetBias ? nil : matchKey
-                #else
-                let effectiveMatchKey = matchKey
-                #endif
+                let effectiveMatchKey = result.usedSpeedPrioritization ? matchKey : nil
                 // The LiDAR camera's frames don't calibrate W's viewfinder: its scale is learned on W's own.
                 saver.enqueue(CapturedShot(file: file, name: name, settings: s, viewfinderKey: result.lidar ? nil : viewfinderKey,
-                                           iso: result.iso, exposureSeconds: result.exposureSeconds, compensationEv: result.compensationEv, mayHaveFace: mayHaveFace, viewfinder: live?.base, viewfinderExposure: live?.auto.exposure ?? 0, meter: meter, date: Date(), frameNumber: frameNumber, spotMetered: spotMetered, lockedExposureEv: manual?.lockedEv(compensationEv: result.compensationEv) ?? lockedEv,
+                                           iso: result.iso, exposureSeconds: result.exposureSeconds, compensationEv: result.compensationEv, drEv: result.drEv, mayHaveFace: mayHaveFace, viewfinder: live?.base, viewfinderExposure: live?.auto.exposure ?? 0, meter: meter, date: Date(), frameNumber: frameNumber, spotMetered: spotMetered, lockedExposureEv: manual?.lockedEv(compensationEv: result.compensationEv) ?? lockedEv,
                                            rawFormat: rawFormat, tuning: tuningNumber, tuningNote: tuningNote, digitalZoom: shotZoom,
                                            setKelvin: setKelvin, byHand: manual != nil, matchKey: effectiveMatchKey))
             } catch {
@@ -3639,15 +3657,12 @@ final class CameraViewModel: ObservableObject {
                     let img = try RawImage.open(data: raw)
                     defer { img.close() }
                     let decodeMs = Int(Date().timeIntervalSince(decodeStart) * 1000)
-                    #if DEBUG
                     let durSec = img.metadata.exposureTime.isFinite ? img.metadata.exposureTime : Double(shot.exposureSeconds)
-                    let debugMsg = String(
-                        format: "decode[debug] %@: format=%@ mode=%@ iso=%.0f dur=%.5fs compEv=%.2f baselineExposure=%.3fEV",
-                        shot.name, shot.rawFormat.rawValue, s.proRawExposureMode.rawValue,
-                        img.iso, durSec, shot.compensationEv, img.baselineExposure
+                    let decodeMsg = String(
+                        format: "decode %@: format=%@ iso=%.0f dur=%.5fs compEv=%.2f drEv=%.2f baselineExposure=%.3fEV",
+                        shot.name, shot.rawFormat.rawValue, img.iso, durSec, shot.compensationEv, shot.drEv, img.baselineExposure
                     )
-                    Self.log.notice("\(debugMsg, privacy: .public)")
-                    #endif
+                    Self.log.notice("\(decodeMsg, privacy: .public)")
                     let proRaw = shot.rawFormat == .proRaw
                     let noiseKey = CameraSettings.lensKey(s.front, s.lens, shot.rawFormat)
                     let noiseScale = Self.noiseIsoScale(lensKey: noiseKey, front: s.front, proRaw: proRaw)
@@ -3833,21 +3848,28 @@ final class CameraViewModel: ObservableObject {
                     // The full frame (~73 MB at 12 MP) isn't needed past here: freed before the DNG is assembled.
                     img.close()
 
-                    // The DNG with the developed preview embedded, beside the folder Photos saves from (PhotoSaver moves it
-                    // in: written straight into `ready`, Retry could save and delete it before the shot's own save).
-                    // Without one (no preview, or the embed failed) the original raw goes in as it was captured.
+                    // The DNG with the developed preview embedded and/or DR BaselineExposure delta patched in one pass,
+                    // beside the folder Photos saves from (PhotoSaver moves it in: written straight into `ready`, Retry
+                    // could save and delete it before the shot's own save). Without a rewrite (no preview/DR or failure)
+                    // the original raw goes in as it was captured.
                     var dngFile: URL?
-                    if s.keepDng, let previewData {
+                    if s.keepDng, previewData != nil || shot.drEv > 0 {
                         let embedStart = Date()
                         do {
-                            if let embedded = try DngPreview.embed(previewData, in: raw) {
+                            if let rewritten = try DngPreview.rewrite(dng: raw, previewJpeg: previewData,
+                                                                      baselineExposureDelta: shot.drEv) {
                                 let target = UnsavedStore.developedURL(name: shot.name, ext: "dng")
-                                try embedded.write(to: target, options: .atomic)
+                                try rewritten.write(to: target, options: .atomic)
                                 dngFile = target
-                                Self.log.notice("\(shot.name, privacy: .public): embedded DNG preview (\(previewData.count / 1024) KB) in \(Int(Date().timeIntervalSince(embedStart) * 1000)) ms")
+                                let rewriteMsg = String(
+                                    format: "%@: rewrote DNG (preview %d KB, baseline +%.2f EV) in %d ms",
+                                    shot.name, (previewData?.count ?? 0) / 1024, shot.drEv,
+                                    Int(Date().timeIntervalSince(embedStart) * 1000)
+                                )
+                                Self.log.notice("\(rewriteMsg, privacy: .public)")
                             }
                         } catch {
-                            Self.log.error("\(shot.name, privacy: .public): DNG preview embed failed: \(error.localizedDescription, privacy: .public)")
+                            Self.log.error("\(shot.name, privacy: .public): DNG rewrite failed: \(error.localizedDescription, privacy: .public)")
                         }
                     }
                     #if DEBUG

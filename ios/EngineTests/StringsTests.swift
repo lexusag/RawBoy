@@ -49,4 +49,13 @@ final class StringsTests: XCTestCase {
         XCTAssertEqual(AppLanguage.of(AppLanguage.ukrainian.rawValue), .ukrainian)
         XCTAssertEqual(AppLanguage.ukrainian.label, "Українська")
     }
+
+    func testHighlightProtectionTranslations() {
+        Strings.choose(.ukrainian)
+        XCTAssertNotEqual(tr("Highlight protection"), "Highlight protection")
+        XCTAssertNotEqual(tr("Off while flash is on"), "Off while flash is on")
+        XCTAssertNotEqual(tr("RAW lenses only"), "RAW lenses only")
+        XCTAssertNotEqual(tr("Turns it off"), "Turns it off")
+        XCTAssertEqual(tr("Turn off %s", tr("Highlight protection")), "Вимкнути: Захист світлих тонів")
+    }
 }

@@ -17,11 +17,15 @@ struct ManualPanel: View {
     @ObservedObject var vm: CameraViewModel
     @Binding var selected: ManualControl
 
-    private var controls: [ManualControl] { ManualControl.allCases }
-    private var current: ManualControl { selected }
-    /** EV does nothing while ISO and shutter are set by hand; video's is digital and stays. */
+    private var controls: [ManualControl] { ManualControl.available(videoMode: vm.videoMode) }
+    private var current: ManualControl { controls.contains(selected) ? selected : .ev }
+    /** EV is off while ISO and shutter are set by hand (video stays digital); DR is off on video, flash, manual, or JPEG-only. */
     private func isOff(_ control: ManualControl) -> Bool {
-        control == .ev && vm.manualExposure != nil && !vm.videoMode
+        switch control {
+        case .ev: return vm.manualExposure != nil && !vm.videoMode
+        case .dr: return vm.videoMode || vm.manualExposure != nil || vm.flashFires || vm.isJpegOnly
+        default: return false
+        }
     }
 
     var body: some View {
@@ -50,19 +54,55 @@ struct ManualPanel: View {
                                    startPoint: .leading, endPoint: .trailing))
     }
 
-    /** The dial, with the lock at its left end and AUTO at its right, on the ticks' line. */
+    /** The dial, with the lock at its left end and AUTO at its right, on the ticks' line (or the 3-step DR selector). */
+    @ViewBuilder
     private func dial(_ readout: CameraViewModel.ManualReadout) -> some View {
-        HStack(alignment: .top, spacing: 0) {
-            lock
-                .frame(width: Self.side, height: 44)
-                .padding(.top, DialScale.line - 22)
-            // A dial of its own for each value, so a drag never carries over to the next one.
-            dialView(scale(readout), readout).id(current)
-            auto
-                .frame(width: Self.side, height: 44)
-                .padding(.top, DialScale.line - 22)
+        if let s = scale(readout) {
+            HStack(alignment: .top, spacing: 0) {
+                lock
+                    .frame(width: Self.side, height: 44)
+                    .padding(.top, DialScale.line - 22)
+                // A dial of its own for each value, so a drag never carries over to the next one.
+                dialView(s, readout).id(current)
+                auto
+                    .frame(width: Self.side, height: 44)
+                    .padding(.top, DialScale.line - 22)
+            }
+            .padding(.horizontal, 4)
+        } else {
+            drPicker
         }
-        .padding(.horizontal, 4)
+    }
+
+    /** 3-option Off / +1 / +2 selector for Highlight Protection (`DR`), matching `DialScale.height` so the panel doesn't jump. */
+    private var drPicker: some View {
+        let off = isOff(.dr)
+        return HStack(spacing: 12) {
+            ForEach(HighlightProtection.allCases, id: \.self) { option in
+                let isSelected = vm.settings.highlightProtection == option
+                Button {
+                    UISelectionFeedbackGenerator().selectionChanged()
+                    vm.setHighlightProtection(option)
+                } label: {
+                    Text(option.shortLabel)
+                        .font(.subheadline.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(isSelected ? Color.black : Color.white)
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 8)
+                        .background(Capsule().fill(isSelected ? NoticeColors.lock : Color.white.opacity(0.16)))
+                        .frame(minWidth: 64, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(off)
+                .accessibilityLabel("\(tr("Highlight protection")) \(option.spokenLabel)")
+                .accessibilityIdentifier("cam.dr.\(option.rawValue)")
+                .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+            }
+        }
+        .opacity(off ? 0.35 : 1)
+        .frame(maxWidth: .infinity)
+        .frame(height: DialScale.height)
     }
 
     /** The lock's and AUTO's width; the same on both sides, so the dial's pointer stays at the middle. */
@@ -76,6 +116,7 @@ struct ManualPanel: View {
         case .shutter: return tr("SHUTTER")
         case .wb: return tr("WB")
         case .ev: return "EV"
+        case .dr: return "DR"
         }
     }
 
@@ -85,6 +126,7 @@ struct ManualPanel: View {
         case .shutter: return tr("Shutter speed")
         case .wb: return tr("White balance")
         case .ev: return tr("Exposure")
+        case .dr: return tr("Highlight protection")
         }
     }
 
@@ -98,6 +140,7 @@ struct ManualPanel: View {
                 ?? ShutterAngle.angle(ns: exposure.exposureNs, fps: vm.videoFps))
         case .wb: return readout.kelvin.map(InfoReadout.kelvinText) ?? Self.none
         case .ev: return CameraScreen.formatExposure(vm.settings.exposureEv)
+        case .dr: return vm.settings.highlightProtection.shortLabel
         }
     }
 
@@ -114,17 +157,29 @@ struct ManualPanel: View {
         case .shutter: return vm.manualExposure != nil || vm.aeLock.isOn
         case .wb: return vm.whiteBalanceShownLocked
         case .ev: return vm.settings.exposureEv != 0 || vm.aeLock.isOn
+        case .dr: return vm.settings.highlightProtection != .off
         }
     }
 
     private func state(_ control: ManualControl) -> String {
-        if isOff(control) { return tr("Off while ISO and shutter are set by hand") }
+        if isOff(control) {
+            if control == .dr {
+                if vm.manualExposure != nil { return tr("Off while ISO and shutter are set by hand") }
+                if vm.flashFires { return tr("Off while flash is on") }
+                if vm.isJpegOnly { return tr("RAW lenses only") }
+            }
+            return tr("Off while ISO and shutter are set by hand")
+        }
+        if control == .dr {
+            return isManual(.dr) ? tr("On") : tr("Off")
+        }
         if !isManual(control) { return tr("Auto") }
         let byHand: Bool
         switch control {
         case .iso, .shutter: byHand = vm.manualExposure != nil
         case .wb: byHand = vm.manualWhite != nil
         case .ev: byHand = vm.settings.exposureEv != 0
+        case .dr: byHand = vm.settings.highlightProtection != .off
         }
         return byHand ? tr("Set by hand") : tr("Locked")
     }
@@ -150,7 +205,9 @@ struct ManualPanel: View {
                     .foregroundStyle(isSelected ? NoticeColors.lock : Self.autoGray)
                 HStack(alignment: .top, spacing: 1) {
                     Text(text).font(.body.weight(isSelected ? .semibold : .regular).monospacedDigit())
-                    if !manual && !off { Text(verbatim: "A").font(.system(size: 9, weight: .semibold)) }
+                    if !manual && !off && control != .dr {
+                        Text(verbatim: "A").font(.system(size: 9, weight: .semibold))
+                    }
                 }
                 .foregroundStyle(isSelected ? NoticeColors.lock
                                  : known && manual ? Color.white : Self.autoGray)
@@ -167,16 +224,21 @@ struct ManualPanel: View {
         .opacity(off ? 0.35 : 1)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(spokenName(control))
-        .accessibilityValue("\(text), \(state(control))")
+        .accessibilityValue("\(control == .dr ? vm.settings.highlightProtection.spokenLabel : text), \(state(control))")
         .accessibilityIdentifier("cam.value.\(control)")
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
-        .accessibilityHint(isSelected ? tr("Goes back to auto") : tr("Selects it"))
+        .accessibilityHint(isSelected ? (control == .dr ? tr("Turns it off") : tr("Goes back to auto")) : tr("Selects it"))
         .accessibilityActions {
-            if !off { Button(tr("Automatic %s", spokenName(control))) { returnToAuto(control) } }
+            if !off {
+                let actionLabel = control == .dr
+                    ? tr("Turn off %s", spokenName(control))
+                    : tr("Automatic %s", spokenName(control))
+                Button(actionLabel) { returnToAuto(control) }
+            }
         }
     }
 
-    /** `control` back to auto: the AUTO button and a second tap on its name. ISO and shutter go together, with EV. */
+    /** `control` back to auto (or Off for DR): the AUTO button and a second tap on its name. ISO and shutter go together, with EV. */
     private func returnToAuto(_ control: ManualControl) {
         switch control {
         // In video ISO alone goes back to auto, under the held shutter.
@@ -189,6 +251,8 @@ struct ManualPanel: View {
         case .ev:
             vm.setExposure(0)
             vm.releaseExposure()
+        case .dr:
+            vm.setHighlightProtection(.off)
         }
     }
 
@@ -211,7 +275,7 @@ struct ManualPanel: View {
         var reset: () -> Void
     }
 
-    private func scale(_ readout: CameraViewModel.ManualReadout) -> Scale {
+    private func scale(_ readout: CameraViewModel.ManualReadout) -> Scale? {
         switch current {
         case .iso:
             // Thirds of a stop; steps index `isoStops`.
@@ -261,6 +325,8 @@ struct ManualPanel: View {
                          label: label,
                          set: isOff(.ev) ? nil : { setExposure(Float($0) / Float(thirds)) },
                          reset: { setExposure(0) })
+        case .dr:
+            return nil
         }
     }
 
@@ -410,7 +476,7 @@ private struct DialScale: View {
 
     private static let bubble = CGSize(width: 64, height: 22)
     /** The ticks' and numbers' 56 pt under the bubble. */
-    private static let height: CGFloat = bubble.height + 56
+    static let height: CGFloat = bubble.height + 56
     private static let spacing: CGFloat = 16
     /** The ticks' middle line, from the top. */
     static let line: CGFloat = bubble.height + 16

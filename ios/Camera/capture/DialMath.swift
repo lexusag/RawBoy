@@ -58,8 +58,13 @@ enum DialMath {
 
 /** The values of the manual panel, in the order they stand in it. */
 enum ManualControl: CaseIterable {
-    case iso, shutter, wb, ev
+    case iso, shutter, wb, ev, dr
 
-    /** A tap on a name: on the highlighted one it goes back to auto (EV to 0); on another it only selects. */
+    /** Controls shown in the panel: `dr` is photo mode only. */
+    static func available(videoMode: Bool) -> [ManualControl] {
+        videoMode ? [.iso, .shutter, .wb, .ev] : allCases
+    }
+
+    /** A tap on a name: on the highlighted one it goes back to auto (EV to 0, DR to Off); on another it only selects. */
     static func tapReturnsToAuto(_ tapped: ManualControl, selected: ManualControl) -> Bool { tapped == selected }
 }

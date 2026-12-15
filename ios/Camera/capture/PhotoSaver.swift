@@ -17,8 +17,10 @@ struct CapturedShot {
     let iso: Float
     /** Exposure duration in seconds at the shutter (0 = unknown, falls back to DNG EXIF). */
     let exposureSeconds: Float
-    /** EV the raw got over AE's metering (Exposure's manual exposure), taken back out by the develop. */
+    /** EV the raw got over AE's metering (Exposure's manual exposure or ProRAW target bias), taken back out by the develop. */
     let compensationEv: Float
+    /** Highlight Protection (`DR`) underexposure applied during capture (EV >= 0); patched as DNG `BaselineExposure` delta. */
+    var drEv: Float = 0
     /** The camera saw a face at the shutter: run skin detection. */
     let mayHaveFace: Bool
     /** The viewfinder's 512 px copy at the shutter (debug snapshots and Pure RAW thumbnail). */
@@ -232,7 +234,9 @@ final class PhotoSaver {
     private func process(_ shot: CapturedShot) async {
         let started = Date()
         if shot.settings.pureRaw {
-            // Pure RAW: no standalone JPEG and no embedded preview -> no decode, analysis or GPU develop.
+            // Pure RAW: no standalone JPEG and no embedded preview -> no decode, analysis, GPU develop, or DNG SDK
+            // rewrite (keeps Apple's embedded preview intact; DR BaselineExposure is not patched on Pure RAW or on
+            // crash-recovered queued raws).
             let thumb = await Task.detached(priority: .userInitiated) {
                 shot.viewfinder.flatMap { Self.viewfinderThumbnail($0, exposureEv: shot.viewfinderExposure) }
             }.value

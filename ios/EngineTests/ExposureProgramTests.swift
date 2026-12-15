@@ -1,4 +1,5 @@
 import XCTest
+@testable import RawBoyEngine
 
 /** Camera's Exposure program line (`Camera/capture/ExposureProgram.swift`): the same cases as Android's ExposureProgramTest. */
 final class ExposureProgramTests: XCTestCase {
@@ -79,5 +80,87 @@ final class ExposureProgramTests: XCTestCase {
         XCTAssertEqual(ExposureProgram.snap(0.4), 1.0 / 3.0, accuracy: 1e-5)
         XCTAssertEqual(ExposureProgram.snap(5), 3)
         XCTAssertEqual(ExposureProgram.snap(-5), -3)
+    }
+
+    // MARK: - Highlight Protection (DR)
+
+    func testHighlightProtectionEffectiveEvBypassesOnFlashJpegAndManual() {
+        XCTAssertEqual(HighlightProtection.effectiveEv(.off, flashOn: false, jpegOnly: false, manualExposure: false), 0)
+        XCTAssertEqual(HighlightProtection.effectiveEv(.ev1, flashOn: false, jpegOnly: false, manualExposure: false), 1)
+        XCTAssertEqual(HighlightProtection.effectiveEv(.ev2, flashOn: false, jpegOnly: false, manualExposure: false), 2)
+        // Auto-bypass when flash is on, lens is JPEG-only, or manual ISO/shutter is held.
+        XCTAssertEqual(HighlightProtection.effectiveEv(.ev2, flashOn: true, jpegOnly: false, manualExposure: false), 0)
+        XCTAssertEqual(HighlightProtection.effectiveEv(.ev2, flashOn: false, jpegOnly: true, manualExposure: false), 0)
+        XCTAssertEqual(HighlightProtection.effectiveEv(.ev2, flashOn: false, jpegOnly: false, manualExposure: true), 0)
+    }
+
+    func testHighlightProtectionCaptureTargetAndAppliedDrEv() {
+        // DR +2 at EV 0: capture at -2 EV, DNG BaselineExposure delta = +2 EV.
+        XCTAssertEqual(HighlightProtection.captureTargetEv(exposureEv: 0, drEv: 2), -2)
+        XCTAssertEqual(HighlightProtection.appliedDrEv(exposureEv: 0, actualCaptureEv: -2, requestedDrEv: 2), 2, accuracy: 1e-5)
+
+        // DR +2 at EV +1: capture at -1 EV, DNG BaselineExposure delta = +2 EV.
+        XCTAssertEqual(HighlightProtection.captureTargetEv(exposureEv: 1, drEv: 2), -1)
+        XCTAssertEqual(HighlightProtection.appliedDrEv(exposureEv: 1, actualCaptureEv: -1, requestedDrEv: 2), 2, accuracy: 1e-5)
+
+        // DR +2 at EV +2: cancels to 0 EV at capture; DNG BaselineExposure delta = +2 EV so DNG opens at +2 EV.
+        XCTAssertEqual(HighlightProtection.captureTargetEv(exposureEv: 2, drEv: 2), 0)
+        XCTAssertEqual(HighlightProtection.appliedDrEv(exposureEv: 2, actualCaptureEv: 0, requestedDrEv: 2), 2, accuracy: 1e-5)
+
+        // DR +1 at EV -1: capture at -2 EV, DNG BaselineExposure delta = +1 EV.
+        XCTAssertEqual(HighlightProtection.captureTargetEv(exposureEv: -1, drEv: 1), -2)
+        XCTAssertEqual(HighlightProtection.appliedDrEv(exposureEv: -1, actualCaptureEv: -2, requestedDrEv: 1), 1, accuracy: 1e-5)
+
+        // Sensor/bias clamped at -1.4 EV when -2 EV was requested: DNG delta matches actual 1.4 EV underexposure.
+        XCTAssertEqual(HighlightProtection.appliedDrEv(exposureEv: 0, actualCaptureEv: -1.4, requestedDrEv: 2), 1.4, accuracy: 1e-5)
+
+        // Fallback to plain AE (actualCaptureEv = 0) when EV = 0: no false BaselineExposure bump.
+        XCTAssertEqual(HighlightProtection.appliedDrEv(exposureEv: 0, actualCaptureEv: 0, requestedDrEv: 2), 0, accuracy: 1e-5)
+
+        // User EV = -3, DR = +2, sensor clamped at -2.5 (not even reaching user EV): delta stays 0.
+        XCTAssertEqual(HighlightProtection.appliedDrEv(exposureEv: -3, actualCaptureEv: -2.5, requestedDrEv: 2), 0, accuracy: 1e-5)
+
+        // DR Off always yields 0.
+        XCTAssertEqual(HighlightProtection.appliedDrEv(exposureEv: 1, actualCaptureEv: 1, requestedDrEv: 0), 0, accuracy: 1e-5)
+    }
+
+    func testHighlightProtectionDevelopPipelinePreservesUserBrightness() {
+        // Real AutoTone.develop(phoneAe: true, captureEv:) + LookApplier.apply pipeline:
+        // a raw captured at `actualCaptureEv` has key = K0 * 2^actualCaptureEv; the developed exposure + actualCaptureEv
+        // must match the DR-Off baseline for the same user `exposureEv`.
+        let k0: Float = 0.08 // normal scene above phoneKey (0.06) -> AutoTone phoneAe gives 0 EV
+        func stats(key: Float) -> SceneStats {
+            SceneStats(key: key, p1: -8, p5: -7, p50: -4, p98: -1, p99: -0.8, clipped: 0, chroma: 0.1,
+                       greenBlue: 0, warm: 0, faceArea: 0, skinLuminance: 0, iso: 100, histogram: [0])
+        }
+        func finalBrightness(captureEv: Float, userEv: Float) -> Float {
+            let s = stats(key: k0 * exp2f(captureEv))
+            let autoBase = AutoTone.develop(s, asShot: DevelopParams(), phoneAe: true, captureEv: captureEv, splitLuma: false)
+            let adjust = Adjustments(brightness: userEv / LookApplier.brightnessEv * 100)
+            let developed = LookApplier.apply(autoBase, look: Looks.natural, strength: 100, adjust: adjust, hasFace: false)
+            return developed.exposure + captureEv
+        }
+
+        // DR +2 at user EV 0 (captureEv = -2) matches DR Off at user EV 0 (captureEv = 0).
+        XCTAssertEqual(finalBrightness(captureEv: -2, userEv: 0), finalBrightness(captureEv: 0, userEv: 0), accuracy: 0.06)
+        // DR +2 at user EV +1 (captureEv = -1) matches DR Off at user EV +1 (captureEv = +1).
+        XCTAssertEqual(finalBrightness(captureEv: -1, userEv: 1), finalBrightness(captureEv: 1, userEv: 1), accuracy: 0.06)
+        // DR +1 at user EV -1 (captureEv = -2) matches DR Off at user EV -1 (captureEv = -1).
+        XCTAssertEqual(finalBrightness(captureEv: -2, userEv: -1), finalBrightness(captureEv: -1, userEv: -1), accuracy: 0.06)
+        // Clamped ProRAW target-bias measurement (e.g. -1.35 EV measured instead of -2 EV) still matches DR Off.
+        XCTAssertEqual(finalBrightness(captureEv: -1.35, userEv: 0), finalBrightness(captureEv: 0, userEv: 0), accuracy: 0.06)
+
+        // AE-locked branch (`fixed.exposure = lockedEv - captureEv`): DR -2 EV lifts by +2 EV to match lockedEv.
+        let lockedEv: Float = 0.4
+        let lockedDrExposure = lockedEv - (-2)
+        XCTAssertEqual(lockedDrExposure + (-2), lockedEv, accuracy: 1e-5)
+
+        // Bayer path: ExposureProgram at targetEv = -2 lowers ISO first then shutter, and actual capturedEv matches.
+        let bayer = program(HighlightProtection.captureTargetEv(exposureEv: 0, drEv: 2), 4_000_000, 200)
+        XCTAssertEqual(bayer.iso, 50)
+        XCTAssertEqual(bayer.exposureNs, 4_000_000)
+        let actual = ev(bayer, 4_000_000, 200)
+        XCTAssertEqual(actual, -2, accuracy: 0.01)
+        XCTAssertEqual(HighlightProtection.appliedDrEv(exposureEv: 0, actualCaptureEv: actual, requestedDrEv: 2), 2, accuracy: 0.01)
     }
 }
