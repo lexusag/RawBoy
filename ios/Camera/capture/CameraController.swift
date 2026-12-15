@@ -2852,6 +2852,7 @@ final class CameraController: NSObject, @unchecked Sendable {
         struct BurstSetup {
             let bayerType: OSType
             let plan: BurstCapturePlan
+            let requestedFrames: Int
             let ois: Bool
             let meteredGain: Double
             let lidar: Bool
@@ -2936,10 +2937,12 @@ final class CameraController: NSObject, @unchecked Sendable {
                     limits: limits
                 )
                 let ois = self.photoOutput.isLensStabilizationDuringBracketedCaptureSupported
+                let requestedFrames = max(1, baseFrames) + effectiveTailOffsets.count
                 self.activeBayerBurst = true
                 c.resume(returning: BurstSetup(
                     bayerType: bayerType,
                     plan: plan,
+                    requestedFrames: requestedFrames,
                     ois: ois,
                     meteredGain: meteredGain,
                     lidar: self.standIn,
@@ -2990,7 +2993,7 @@ final class CameraController: NSObject, @unchecked Sendable {
             return BayerBurstResult(
                 dng: single.dng,
                 framesCaptured: 1,
-                requestedFrames: max(1, baseFrames + tailEvOffsets.count),
+                requestedFrames: setup.requestedFrames,
                 effectiveFrames: 1,
                 frameWeights: [],
                 extraBaselineEv: 0,
@@ -3016,8 +3019,8 @@ final class CameraController: NSObject, @unchecked Sendable {
         var fatalError: Error?
 
         for (chunkIdx, chunk) in setup.plan.chunks.enumerated() {
-            if chunkIdx > 0 && (shouldStop() || Task.isCancelled || interruptedFlag.isSet) {
-                wasCancelledEarly = true
+            if chunkIdx > 0 && (mergeSession.cannotMerge || shouldStop() || Task.isCancelled || interruptedFlag.isSet) {
+                if !mergeSession.cannotMerge { wasCancelledEarly = true }
                 break
             }
             do {
@@ -3043,6 +3046,9 @@ final class CameraController: NSObject, @unchecked Sendable {
                     break
                 }
             }
+            if mergeSession.cannotMerge {
+                break
+            }
             if shouldStop() || Task.isCancelled || interruptedFlag.isSet {
                 if mergeSession.framesCaptured < totalPlanned {
                     wasCancelledEarly = true
@@ -3059,6 +3065,7 @@ final class CameraController: NSObject, @unchecked Sendable {
             throw fatalError
         }
 
+        let fellBackToSingle = mergeSession.cannotMerge
         let finished = try mergeSession.finish()
         let baseSpec = setup.plan.baseExposure
         let compEv = (setup.hadHand || setup.hadExposureLock)
@@ -3067,16 +3074,17 @@ final class CameraController: NSObject, @unchecked Sendable {
 
         let weightStr = finished.weights.map { String(format: "%.2f", $0) }.joined(separator: ",")
         let logMsg = String(
-            format: "bayerBurst done: %d/%d frames eff=%.2f extraEv=%.2f weights=[%@] cancelled=%@ avail=%.0fMB",
+            format: "bayerBurst done: %d/%d frames eff=%.2f extraEv=%.2f weights=[%@] fallback=%@ cancelled=%@ avail=%.0fMB",
             finished.framesCaptured, totalPlanned, finished.effectiveFrames, finished.extraBaselineEv,
-            weightStr, wasCancelledEarly ? "true" : "false", Self.procAvailableMemoryMB()
+            weightStr, fellBackToSingle ? "true" : "false", wasCancelledEarly ? "true" : "false",
+            Self.procAvailableMemoryMB()
         )
         Self.log.notice("\(logMsg, privacy: .public)")
 
         return BayerBurstResult(
             dng: finished.dng,
             framesCaptured: finished.framesCaptured,
-            requestedFrames: totalPlanned,
+            requestedFrames: setup.requestedFrames,
             effectiveFrames: finished.effectiveFrames,
             frameWeights: finished.weights,
             extraBaselineEv: finished.extraBaselineEv,
@@ -3084,7 +3092,7 @@ final class CameraController: NSObject, @unchecked Sendable {
             exposureSeconds: Float(Double(baseSpec.exposureNs) / 1e9),
             compensationEv: compEv,
             lidar: setup.lidar,
-            wasFallbackSingleShot: false,
+            wasFallbackSingleShot: fellBackToSingle,
             wasCancelledEarly: wasCancelledEarly
         )
     }
@@ -3160,6 +3168,7 @@ final class CameraController: NSObject, @unchecked Sendable {
         private var canStreamPixelBuffer = false
         private var merger: BurstMerger?
         private var capturedCount = 0
+        private var fellBackToSingle = false
         private var ingestError: Error?
 
         init(extendHighlights: Bool) {
@@ -3167,6 +3176,7 @@ final class CameraController: NSObject, @unchecked Sendable {
         }
 
         var framesCaptured: Int { lock.withLock { capturedCount } }
+        var cannotMerge: Bool { lock.withLock { fellBackToSingle } }
 
         func ingest(
             photo: AVCapturePhoto,
@@ -3217,8 +3227,16 @@ final class CameraController: NSObject, @unchecked Sendable {
                             return capturedCount
                         }
                     } catch {
-                        lock.withLock { if ingestError == nil { ingestError = error } }
-                        return framesCaptured
+                        // Keep frame 0's raw DNG and save it as a single shot rather than losing the photo when
+                        // stage-1 validation rejects an unsupported DNG layout or merger allocation fails.
+                        CameraController.log.warning("bayerBurst reference cannot merge, keeping single shot: \(error.localizedDescription, privacy: .public)")
+                        return lock.withLock {
+                            refDng = dngData
+                            merger = nil
+                            capturedCount = 1
+                            fellBackToSingle = true
+                            return capturedCount
+                        }
                     }
                 }
 
