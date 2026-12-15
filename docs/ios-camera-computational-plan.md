@@ -1,0 +1,274 @@
+# RawBoy Camera (iOS) — Computational Capture Plan & Task Backlog
+
+Unified, dependency-ordered backlog for **RawBoy Camera (iOS)** combining three Dec 13, 2026 research tracks:
+1. **Deeper RAW** — Highlight protection (`DR`), `BaselineExposure` DNG patching, Bayer burst merge + highlight bracket.
+2. **Dark / Night Photography** — Manual Bayer burst merge, CoreMotion stability/tripod advisor, steady sigma-clip stacking, future neural/astro experiments.
+3. **ND-Free Long Exposure** — Unified Long Exposure mode with scene presets (Sky, Water, Remove People, Night Trails, Daytime Traffic), Bayer + Apple Log 30 fps Metal paths, 16-bit Linear RGB DNG.
+
+---
+
+## How Agents Update This File
+
+When working on a task or wave from this plan:
+1. **Before coding:** Read the **Status Tracker** below so you build on already-merged work and avoid duplicating completed tasks.
+2. **During/at the end of your PR:** Update this file in the same PR:
+   - Change the task status in the **Status Tracker** (`pending` → `done` with PR number, e.g. `done (#710)`), and check its box (`[ ]` → `[x]`).
+   - Add a brief line under **Implementation Notes** if you changed any file paths, API signatures, or discovered constraints that downstream tasks should know.
+3. **Workflow & testing reality:** There is no dedicated personal iPhone for lab profiling. The owner deploys builds one by one and runs quick 1–2 minute casual sanity checks on a borrowed iPhone. Therefore:
+   - **CI / macOS carries verification:** Verify pure-Swift logic, Metal kernels, C++ algorithms, and DNG write→decode round-trips with `tools/burst_merge/run.sh` (ASan/UBSan + TSan) and `xcodebuild test -scheme RawBoyEngineTestsMac -destination 'platform=macOS'`.
+   - **Defensive runtime adaptation:** Query `maxBracketedCapturePhotoCount`, `exposureRanges`, `thermalState`, and `#available` APIs dynamically at runtime with safe fallbacks rather than hardcoding per-model assumptions.
+   - **Safe everyday defaults:** Keep every new capture mode opt-in (off by default or explicit mode selection) so everyday ProRAW shooting never regresses.
+
+---
+
+## Global Rules (Apply to Every Task)
+
+Follow [`CLAUDE.md`](../CLAUDE.md) plus these plan-specific rules:
+- **Clean-room & licensing:** NEVER read, copy, or port GPL/AGPL/non-commercial repos (`hdr-plus-swift`, `hdrplus-python`, `MotionCam`, `HDRMerge`, `LED`, `BracketIRE`, `Magic Lantern cr2hdr`). Never bundle third-party neural weights without an explicit commercial weight licence.
+- **Naming:** Never use camera/film makers' trademarks in UI, code, or strings (no "Fujifilm", "DR200/DR400", "Night Sight", etc.). Use plain labels (`DR`, `Off / +1 / +2`, `Burst merge`, `Long exposure`).
+- **Localization & Help:** Add every user-facing string to both `ios/Camera/i18n/Strings.swift` and `ios/Camera/i18n/StringsUk.swift`, document user-visible controls in `ios/Camera/ui/Help.swift`, and keep `StringsTests` passing.
+- **Unit tests in `ios/project.yml`:** Register any new pure-Swift camera files under both `RawBoyEngineTests` and `RawBoyEngineTestsMac` so macOS CI compiles and tests them.
+- **User stays in control:** Stability/tripod helpers advise shutter/frame counts and never silently override the user's manual settings.
+- **Commercial release note (non-blocking for private builds):** Review patent `US9077913B2` (HDR+ / burst merge) before releasing multi-frame Bayer burst merge publicly on the App Store.
+
+---
+
+## Status Tracker
+
+| Wave | Task | Title | Size | Depends On | Verify | Status |
+| --- | --- | --- | --- | --- | --- | --- |
+| Wave 1 | `T0.1` | Extend `DeviceReport` + Debug multi-frame capability probe | S | — | CI / Debug | `in_progress` (assigned) |
+| Wave 1 | `T0.2` | Debug A/B helper for ProRAW `setExposureTargetBias` vs custom | S | — | CI / Debug | `in_progress` (assigned) |
+| Wave 1 | `T0.3` | Linear 16-bit DNG decode test + offline water script | S | — | CI | `in_progress` (assigned) |
+| Wave 1 | `T1.1` | Native `BaselineExposure` delta patching in DNG rewriter | S | — | CI | `in_progress` (assigned) |
+| Wave 2 | `T1.2` | Highlight Protection (`DR`: Off / +1 / +2 EV) capture & develop | M | `T1.1` | CI | `pending` |
+| Wave 2 | `T1.3` | Add `DR` control to `ManualPanel`, localization & Help | S | `T1.2` | **Phone 60s** | `pending` |
+| Wave 3 | `T2.1` | Port `burst_merge` & `long_exposure` to iOS `RawBoyNative` + entitlement | S | — | CI | `pending` |
+| Wave 3 | `T2.2` | Native merged/stacked 16-bit CFA DNG writer (reference-DNG clone) | M | `T2.1` | CI | `pending` |
+| Wave 3 | `T2.3` | Defensive Bayer bracket capture & streaming merge in `CameraController` | M | `T2.1`, `T2.2` | CI | `pending` |
+| Wave 4 | `T3.1` | Wire Bayer burst merge into `CameraViewModel`, `PhotoSaver` & Settings | M | `T2.2`, `T2.3` | **Phone 2m** | `pending` |
+| Wave 4 | `T3.2` | Add Highlight Bracket (`-2 EV` tail frames) to iOS burst merge | M | `T3.1` | **Phone 60s** | `pending` |
+| Wave 4 | `T3.3` | CoreMotion stability detector & exposure/frame advisor | S | — | CI | `pending` |
+| Wave 4 | `T3.4` | Multi-frame capture progress HUD & early-stop-keeping-result | S | — | **Phone 60s** | `pending` |
+| Wave 5 | `T4.1` | Upgrade `long_exposure.h` with sigma-clip & triple accumulator | M | `T2.1` | CI (C++ host) | `pending` |
+| Wave 5 | `T4.2` | Unified Long Exposure preset model & Bayer tripod capture loop | M | `T2.2`, `T3.4`, `T4.1` | CI | `pending` |
+| Wave 5 | `T4.3` | Micro-shake alignment & static `-2 EV` highlights for Bayer Long Exposure | M | `T4.2` | **Phone 60s** | `pending` |
+| Wave 5 | `T4.4` | Unified Long Exposure UI, preset picker & localization | S | `T4.2`, `T3.3` | **Phone 2m** | `pending` |
+| Wave 6 | `T5.1` | Native 16-bit Linear RGB DNG writer (Adobe DNG SDK) | M | `T0.3`, `T2.2` | CI | `pending` |
+| Wave 6 | `T5.2` | Metal live video accumulator (Apple Log 30 fps → Mean, Max, Diff + preview) | M | — | CI (Metal) | `pending` |
+| Wave 6 | `T5.3` | Wire 30 fps Video Water & Night Trails presets + post-capture look picker | M | `T5.1`, `T5.2`, `T4.4` | **Phone 2m** | `pending` |
+| Wave 7 | `T6.1` | Experimental: Daytime Traffic motion blur (`VTFrameProcessor`, iOS 26+) | L | `T5.2` | Phone 60s (opt) | `pending` |
+| Wave 7 | `T6.2` | Experimental: `CIRAWFilter` v9 on merged DNGs (iOS 27+) | S | `T3.1` | Optional | `pending` |
+| Wave 7 | `T6.3` | Optional: Clean-room local shadow lift for high-DR shots | M | `T1.2` / `T3.2` | Optional | `pending` |
+| Wave 7 | `T6.4` | Future spikes: Astro sky/ground split, own PMRID denoiser, ProRes RAW 60 fps | L | Wave 4–6 | Optional | `pending` |
+
+---
+
+## Dependency Overview
+
+```mermaid
+flowchart TD
+    W1["Wave 1: T0.1, T0.2, T0.3, T1.1 (In Progress)"] --> T12["T1.2: DR Highlight Protection"]
+    T12 --> T13["T1.3: DR in ManualPanel (Phone 60s)"]
+
+    T21["T2.1: Port burst_merge + long_exposure"] --> T22["T2.2: Merged CFA DNG Writer"]
+    T21 --> T23["T2.3: Bayer Bracket Capture"]
+    T22 --> T31["T3.1: Bayer Burst Merge + Settings (Phone 2m)"]
+    T23 --> T31
+    T31 --> T32["T3.2: -2 EV Highlight Bracket (Phone 60s)"]
+    T33["T3.3: CoreMotion Stability Advisor"] --> T44
+    T34["T3.4: Progress HUD & Early-Stop (Phone 60s)"] --> T42
+
+    T21 --> T41["T4.1: Sigma-Clip & Triple Accumulator C++"]
+    T41 --> T42["T4.2: Bayer Long Exposure Pipeline"]
+    T22 --> T42
+    T42 --> T43["T4.3: Micro-Shake Align + -2 EV (Phone 60s)"]
+    T42 --> T44["T4.4: Long Exposure Presets UI (Phone 2m)"]
+
+    W1 --> T51["T5.1: 16-bit Linear RGB DNG Writer"]
+    T22 --> T51
+    T52["T5.2: Metal 30 fps Apple Log Accumulator"] --> T53["T5.3: Video Water + Night Trails + Post-Pick (Phone 2m)"]
+    T51 --> T53
+    T44 --> T53
+
+    T53 --> W7["Wave 7: Experimental (T6.1 - T6.4)"]
+```
+
+---
+
+## Wave 1 — Diagnostics & DNG Rewrite Foundation (`in_progress`)
+
+- [ ] **T0.1 · Extend `DeviceReport` + Debug Multi-Frame Capability Probe** *(assigned)*
+  - Files: `ios/Camera/report/DeviceReport.swift`, `ios/Camera/capture/CameraController.swift`, `ios/Camera/ui/SettingsSheet.swift` (`#if DEBUG`)
+  - Scope: Report per-lens `maxBracketedCapturePhotoCount` (Bayer & ProRAW), available raw pixel formats, highest `CIRAWFilter.decoderVersion`, and `#available(iOS 26, *)` `VTFrameProcessor` motion blur availability; add `#if DEBUG` burst benchmark probe logging timings, memory, and `thermalState`.
+- [ ] **T0.2 · Debug A/B Helper for ProRAW `setExposureTargetBias` vs `setExposureModeCustom`** *(assigned)*
+  - Files: `ios/Camera/capture/CameraController.swift`, `ios/Camera/CameraSettings.swift`, `ios/Camera/ui/SettingsSheet.swift` (`#if DEBUG`)
+  - Scope: `#if DEBUG` toggle to test ProRAW AE target bias (`.balanced`) vs custom exposure (`.speed`), logging `isAppleProRAWEnabled`, `photoQualityPrioritization`, `exposureTargetBias`, `iso`, `duration`, and decoded `BaselineExposure`.
+- [ ] **T0.3 · Linear 16-bit DNG Decode Round-Trip Test + Offline Water Script** *(assigned)*
+  - Files: `ios/EngineTests/DecodeTests.swift` (or `LinearDngDecodeTests.swift`), `tools/long_exposure/eval_video_avg.py`
+  - Scope: Unit test decoding a synthetic 16-bit `LinearRaw` RGB DNG through `RawImage.open`; offline script comparing 30 fps vs 5 fps averaging of an Apple Log clip.
+- [ ] **T1.1 · Native `BaselineExposure` Delta Patching in DNG Rewriter** *(assigned)*
+  - Files: `engine/src/main/cpp/rawboy.h`, `engine/src/main/cpp/dng_transcode.cpp`, `ios/native/rawboy_native.h`, `ios/native/rawboy_native.cpp`, `ios/Engine/app/rawboy/export/DngPreview.swift`, `ios/EngineTests/DngRewriteTests.swift`
+  - Scope: Add `baselineExposureDelta` to `rewriteDng` / `rb_dng_rewrite` / `DngPreview.rewrite` (works with or without preview/lossy JXL, keeps orientation and depth trailer); verified by `DngRewriteTests`.
+
+---
+
+## Wave 2 — Deeper RAW: Highlight Protection (`DR` Mode)
+
+- [ ] **T1.2 · Implement Highlight Protection (`DR`: Off / +1 / +2 EV) Capture & Develop Pipeline**
+  - **Size:** M · **Depends on:** `T1.1` · **Verify:** CI / macOS tests
+  - **Files:** `ios/Camera/CameraSettings.swift`, `ios/Camera/capture/CameraController.swift`, `ios/Camera/CameraViewModel.swift`, `ios/EngineTests/ExposureProgramTests.swift`
+  - **Scope:**
+    - Add `HighlightProtection` (`.off`, `.ev1`, `.ev2`, default `.off`) to `CameraSettings`.
+    - On **ProRAW**, apply `-drEv` via `setExposureTargetBias` keeping `.balanced` quality prioritization so Apple's multi-frame fusion stays active; on **Bayer**, apply `-drEv` via `ExposureProgram` manual exposure. Reset bias cleanly on release/lens switch.
+    - Track `drEv` separately from user `exposureEv` in `CaptureResult`: develop lifts brightness back by `+drEv` (leaving user `exposureEv` untouched), and saved DNGs get `baselineExposureDelta: +drEv` via `DngPreview.rewrite` (in one pass with embedded preview if enabled).
+    - Auto-bypass `DR` when flash is on, lens is JPEG-only, or manual ISO/shutter is held; skip viewfinder scale calibration when `DR != .off`.
+    - Passively log `proRaw`, `prioritization`, `targetBias`, `iso`, `duration`, and decoded `BaselineExposure` in `OSLog`.
+  - **Done when:** Unit tests cover `exposureEv` + `drEv` math for develop and DNG `BaselineExposure`, and `RawBoyEngineTestsMac` passes.
+
+- [ ] **T1.3 · Add `DR` Control to `ManualPanel`, Localization & Help**
+  - **Size:** S · **Depends on:** `T1.2` · **Verify:** **Quick phone check (~60s)**
+  - **Files:** `ios/Camera/capture/DialMath.swift`, `ios/Camera/ui/ManualPanel.swift`, `ios/Camera/i18n/Strings.swift`, `ios/Camera/i18n/StringsUk.swift`, `ios/Camera/ui/Help.swift`, `ios/EngineTests/DialMathTests.swift`, `ios/EngineTests/StringsTests.swift`
+  - **Scope:**
+    - Add `.dr` to `ManualControl` (photo mode only; dimmed/disabled when flash or manual ISO/shutter is active). Plain label **`DR`**, values **`Off` / `+1` / `+2`** (no brand names), second tap returns to `Off`, VoiceOver labels, Help text (en + uk).
+  - **Quick 60s check on borrowed iPhone:** Point indoors at a bright window/lamp → snap `DR Off` vs `DR +2` → confirm viewfinder & JPEG brightness match while highlights hold more detail and DNG opens at normal brightness in Photos.
+
+---
+
+## Wave 3 — Shared Multi-Frame RAW Foundation (CI-Only)
+
+- [ ] **T2.1 · Port `burst_merge` & `long_exposure` to iOS `RawBoyNative` + Memory Entitlement**
+  - **Size:** S · **Depends on:** None · **Verify:** CI / macOS tests
+  - **Files:** `ios/native/CMakeLists.txt`, `ios/native/rawboy_native.h`, `ios/native/rawboy_native.cpp`, `ios/Engine/app/rawboy/raw/BurstMerger.swift`, `ios/Engine/app/rawboy/raw/LongExposureStacker.swift`, `ios/project.yml`, `ios/EngineTests/BurstMergeTests.swift`
+  - **Scope:**
+    - Compile `engine/src/main/cpp/burst_merge.cpp` into `rawboy_native`.
+    - Expose C APIs `rb_burst_*` (`create/add_frame/set_gain/set_levels/set_color/finish/output_levels/frame_weights/destroy`) and `rb_long_exposure_*` (`create/add_frame/finish/destroy`), exported as `_rb_*`.
+    - Add Swift wrappers (`deinit` destroys native handles) and add `com.apple.developer.kernel.increased-memory-limit: true` entitlement for `RawBoyCamera` in `ios/project.yml`.
+  - **Done when:** `BurstMergeTests` passes on macOS verifying ~√N noise reduction and highlight-extend `outputLevels`.
+
+- [ ] **T2.2 · Build Native Merged/Stacked 16-bit CFA DNG Writer (Reference-DNG Clone)**
+  - **Size:** M · **Depends on:** `T2.1` · **Verify:** CI / macOS tests
+  - **Files:** `engine/src/main/cpp/dng_cfa_write.cpp` (new), `engine/src/main/cpp/rawboy.h`, `ios/native/CMakeLists.txt`, `ios/native/rawboy_native.h`, `ios/native/rawboy_native.cpp`, `ios/Engine/app/rawboy/export/MergedDngWriter.swift` (new), `ios/EngineTests/MergedDngWriterTests.swift` (new)
+  - **Scope:**
+    - Add `rb_dng_extract_stage1(...)` to reliably extract 16-bit Bayer pixels, dimensions, `black[4]`, `white`, `cfa[4]`, and `asShotNeutral[3]` from an iOS Bayer DNG.
+    - Add `rb_dng_write_merged_cfa(...)`: clones reference frame's DNG via Adobe DNG SDK, swaps stage-1 image with merged `uint16_t` pixels (`dng_simple_image`), updates `BlackLevel`, `WhiteLevel`, `BaselineExposure += extraBaselineEv`, scales `NoiseProfile`, embeds optional JPEG preview, and writes lossless DNG preserving ColorMatrix, Calibration, OpcodeLists/GainMaps, EXIF, GPS, and Orientation.
+  - **Done when:** `MergedDngWriterTests` round-trips a fixture Bayer DNG with modified pixels + `+1.5 EV` `extraBaselineEv`, re-decodes with `RawImage.open`, and asserts dimensions, WB, orientation, `baselineExposure`, and pixel brightness.
+
+- [ ] **T2.3 · Defensive Bayer Bracket Capture & Streaming Merge in `CameraController`**
+  - **Size:** M · **Depends on:** `T2.1`, `T2.2` · **Verify:** CI / macOS tests
+  - **Files:** `ios/Camera/capture/BurstCapturePlan.swift` (new pure-Swift), `ios/Camera/capture/CameraController.swift`, `ios/EngineTests/BurstCapturePlanTests.swift` (new)
+  - **Scope:**
+    - `BurstCapturePlan` dynamically reads `photoOutput.maxBracketedCapturePhotoCount` (chunks into ≤ max bracket size; gracefully falls back to single shot if `< 2`), clamps ISO/duration to `exposureRanges`, and supports optional tail EV offsets.
+    - `CameraController.captureBayerBurst(...)` uses `AVCapturePhotoBracketSettings` + `AVCaptureManualExposureBracketedStillImageSettings`, keeps frame 0's full DNG as reference template, extracts each frame's 16-bit Bayer pixels, streams into `BurstMerger.addFrame` + `setGain` immediately, and releases each `AVCapturePhoto` buffer right away.
+    - Supports clean early cancellation returning frames captured so far and always restores AE/lens state on interruption.
+  - **Done when:** `BurstCapturePlanTests` covers chunking, clamping, fallback `< 2`, and tail EV offsets; `RawBoyEngineTestsMac` passes.
+
+---
+
+## Wave 4 — Night & High-DR Bayer Burst Merge
+
+- [ ] **T3.1 · Wire Bayer Burst Merge into `CameraViewModel`, `PhotoSaver` & Settings**
+  - **Size:** M · **Depends on:** `T2.2`, `T2.3` · **Verify:** **Quick phone check (~2 min)**
+  - **Files:** `ios/Camera/CameraSettings.swift`, `ios/Camera/CameraViewModel.swift`, `ios/Camera/ui/SettingsSheet.swift`, `ios/Camera/i18n/Strings.swift`, `ios/Camera/i18n/StringsUk.swift`, `ios/Camera/ui/Help.swift`
+  - **Scope:**
+    - Add `mergeBurst` (default off) and frame count (`4` / `8`) settings for Bayer RAW.
+    - Route Bayer + `mergeBurst` + flash-off shots through `captureBayerBurst` → `MergedDngWriter` → normal develop with `noiseIsoScale / effectiveFrames`.
+    - Lock shutter while merging (`isMerging`) to avoid back-to-back OOM kills; log timing, weights, and `os_proc_available_memory` in `OSLog`.
+  - **Quick 2-min check on borrowed iPhone:** Switch to **Bayer RAW**, enable **Burst merge**, snap 1 dim-room shot vs 1 single Bayer shot → confirm cleaner shadows, no crash, valid DNG/JPEG, then switch back to ProRAW.
+
+- [ ] **T3.2 · Add Highlight Bracket (`−2 EV` Tail Frames) to iOS Burst Merge**
+  - **Size:** M · **Depends on:** `T3.1` · **Verify:** **Quick phone check (~60s)**
+  - **Files:** `ios/Camera/CameraSettings.swift`, `ios/Camera/capture/BurstCapturePlan.swift`, `ios/Camera/capture/CameraController.swift`, `ios/Camera/CameraViewModel.swift`, `ios/Camera/ui/SettingsSheet.swift`, strings
+  - **Scope:**
+    - Experimental toggle `burstHighlightBracket` (off by default): appends 2 `−2 EV` frames within the bracket plan, enables `BurstMerger(..., extendHighlights: true)` + `setColor(cfa:neutral:)`, and writes 16-bit extended range + `extraBaselineEv` via `MergedDngWriter`.
+  - **Quick 60s check on borrowed iPhone:** Bayer + Burst merge + Highlight bracket facing a bright window/lamp → verify bright highlights recover cleanly without pink/clipped artifacts.
+
+- [ ] **T3.3 · CoreMotion Stability Detector & Exposure/Frame Advisor**
+  - **Size:** S · **Depends on:** None · **Verify:** CI / macOS tests (tested on phone with `T3.4`)
+  - **Files:** `ios/Camera/capture/StabilityAdvisor.swift` (new pure-Swift), `ios/Camera/CameraViewModel.swift` (extend existing `MotionFeed` — reuse `CMMotionManager`, no second instance), `ios/Camera/ui/CameraScreen.swift`, `ios/EngineTests/StabilityAdvisorTests.swift`, strings
+  - **Scope:**
+    - Classify sliding 1–2 s gyro + userAcceleration window with hysteresis into `.handheld`, `.braced`, `.tripod`.
+    - Suggest per-frame shutter ceiling and frame count in a subtle HUD hint — never silently overrides manual exposure.
+  - **Done when:** `StabilityAdvisorTests` covers jitter, braced, steady, and hysteresis edge cases.
+
+- [ ] **T3.4 · Multi-Frame Capture Progress HUD & Early-Stop-Keeping-Result**
+  - **Size:** S · **Depends on:** None · **Verify:** **Quick phone check (~60s)**
+  - **Files:** `ios/Camera/capture/StackProgress.swift` (new pure-Swift), `ios/Camera/ui/CameraScreen.swift`, `ios/Camera/CameraViewModel.swift`, `ios/EngineTests/StackProgressTests.swift`, strings
+  - **Scope:**
+    - Radial shutter progress ring + compact frame/time counter during multi-frame captures.
+    - Tapping shutter again (or `.critical` thermal state) stops cleanly and saves all frames captured so far (≥ 1), with VoiceOver announcements.
+  - **Quick 60s check on borrowed iPhone:** Hold in hand vs rest on a table (check stability hint from `T3.3`); tap shutter mid-burst to confirm clean early stop + save.
+
+---
+
+## Wave 5 — Unified Long Exposure Mode: Bayer Path
+
+- [ ] **T4.1 · Upgrade `long_exposure.h` with Sigma-Clip Outlier Rejection & Triple Accumulator**
+  - **Size:** M · **Depends on:** `T2.1` · **Verify:** CI / C++ host tests (`tools/burst_merge/run.sh`)
+  - **Files:** `engine/src/main/cpp/long_exposure.h`, `tools/burst_merge/long_exposure_test.cpp`, `ios/native/rawboy_native.h`, `ios/native/rawboy_native.cpp`, `ios/Engine/app/rawboy/raw/LongExposureStacker.swift`
+  - **Scope:**
+    - Keep existing Android `Average` and `Lighten` byte-identical.
+    - Add bounded-RAM **sigma-clip / outlier-rejecting mean** (for Remove People & tripod night stacking) and **triple-buffer mode** (`mean`, `max`, `diff`).
+  - **Done when:** `tools/burst_merge/run.sh` (ASan/UBSan + TSan) verifies synthetic mover crossing 20% of frames is erased, static noise drops by ~√N, and RAM stays bounded.
+
+- [ ] **T4.2 · Unified Long Exposure Preset Model & Bayer Tripod Capture Loop**
+  - **Size:** M · **Depends on:** `T2.2`, `T3.4`, `T4.1` · **Verify:** CI / macOS tests
+  - **Files:** `ios/Camera/capture/LongExposurePreset.swift` (new pure-Swift), `ios/Camera/capture/CameraController.swift`, `ios/Camera/CameraViewModel.swift`, `ios/EngineTests/LongExposurePresetTests.swift`
+  - **Scope:**
+    - Presets: `.water`, `.sky`, `.removePeople`, `.nightTrails`, `.traffic` (source, default duration, accumulation mode, exposure-below-clip policy).
+    - Chain Bayer captures at base ISO slightly below highlight clip (or up to 1 s/frame in dark scenes), streaming into `LongExposureStacker` with `StackProgress`, `ThermalPolicy` auto-stop, `IdlePolicy.tripod` keep-awake, and CFA DNG output via `MergedDngWriter`.
+
+- [ ] **T4.3 · Micro-Shake Alignment & Static Highlight Protection (`−2 EV`) for Bayer Long Exposure**
+  - **Size:** M · **Depends on:** `T4.2` · **Verify:** CI (C++ host) + **Quick phone check (~60s)**
+  - **Files:** `engine/src/main/cpp/burst_merge.h`, `burst_merge.cpp`, `long_exposure.h`, `tools/burst_merge/long_exposure_test.cpp`, `ios/Camera/capture/CameraController.swift`
+  - **Scope:**
+    - Add optional global/low-frequency Bayer-safe alignment (reusing 4-level grey pyramid) so static background aligns without rejecting moving water/clouds, plus optional 2 `−2 EV` tail frames for stationary sun/lamp highlights.
+  - **Quick 60s check on borrowed iPhone:** Braced handheld 5 s **Water** shot near a bright lamp/window → check static countertop/edges stay crisp while water blurs smoothly.
+
+- [ ] **T4.4 · Unified Long Exposure UI, Preset Picker & Localization**
+  - **Size:** S · **Depends on:** `T4.2`, `T3.3` · **Verify:** **Quick phone check (~2 min)**
+  - **Files:** `ios/Camera/ui/LongExposureBar.swift` (new), `ios/Camera/ui/CameraScreen.swift`, `ios/Camera/CameraSettings.swift`, `Strings.swift`, `StringsUk.swift`, `Help.swift`
+  - **Scope:**
+    - Compact Long Exposure mode switcher showing Bayer-backed presets (Sky, Water, Remove People, Night Steady), duration selector, and `StabilityAdvisor` hint; portrait + landscape layouts.
+  - **Quick 2-min check on borrowed iPhone:** Prop phone against a mug/book → run 5 s **Water** (kitchen faucet) + 10 s **Remove People** (wave hand across frame) + early stop test.
+
+---
+
+## Wave 6 — Long Exposure Mode: 30 fps Apple Log Video Path & Night Trails
+
+- [ ] **T5.1 · Build 16-bit Linear RGB DNG Writer (Native C++ via Adobe DNG SDK)**
+  - **Size:** M · **Depends on:** `T0.3`, `T2.2` · **Verify:** CI / macOS tests
+  - **Files:** `engine/src/main/cpp/dng_linear_write.cpp` (new), `rawboy.h`, `ios/native/CMakeLists.txt`, `rawboy_native.h`, `rawboy_native.cpp`, `ios/Engine/app/rawboy/export/LinearDngWriter.swift` (new), `ios/EngineTests/LinearDngWriterTests.swift` (new)
+  - **Scope:**
+    - Write `piLinearRaw` 3-channel 16-bit linear Rec.2020 DNG with exact XYZ D65 ↔ Rec.2020 `ColorMatrix1/2`, `AsShotNeutral = (1, 1, 1)`, `BaselineExposure`, EXIF/GPS, Orientation, and optional embedded JPEG preview.
+  - **Done when:** `LinearDngWriterTests` round-trips through `RawImage.open` with < 0.5% channel error.
+
+- [ ] **T5.2 · Build Metal Live Video Accumulator (Apple Log 30 fps → Mean, Max, Diff + Live Preview)**
+  - **Size:** M · **Depends on:** None (parallel with `T5.1`) · **Verify:** CI / macOS Metal tests
+  - **Files:** `ios/Engine/app/rawboy/metal/LongExposureAccumulator.swift` (new), `Helpers.metal` / `LongExposure.metal`, `ViewfinderRenderer.swift`, `ios/EngineTests/LongExposureMetalTests.swift` (new)
+  - **Scope:**
+    - Decode Apple Log → linear Rec.2020 on GPU into 3 running textures (`meanTex`, `maxTex`, `diffTex` motion mask), show evolving preview live in `ViewfinderRenderer`, and read back `uint16_t` linear Rec.2020 RGB on finish.
+
+- [ ] **T5.3 · Wire 30 fps Video Water & Night Trails Presets + Post-Capture Look Picker**
+  - **Size:** M · **Depends on:** `T5.1`, `T5.2`, `T4.4` · **Verify:** **Quick phone check (~2 min)**
+  - **Files:** `ios/Camera/capture/CameraController.swift`, `ios/Camera/CameraViewModel.swift`, `ios/Camera/ui/LongExposureResultSheet.swift` (new), `Strings.swift`, `StringsUk.swift`, `Help.swift`
+  - **Scope:**
+    - Wire `.water` (30 fps Apple Log, graceful SDR/HLG fallback) and `.nightTrails` (motion-masked max + mean) with a lightweight post-capture toggle (**Smooth / Trails / Hybrid**) before saving Linear DNG + JPEG and immediately freeing GPU textures.
+  - **Quick 2-min check on borrowed iPhone:** 5 s kitchen faucet (**Water 30 fps** live preview) + 5 s dim room waving a phone light (**Night Trails** + post-capture toggle); verify Linear DNG opens in RawBoy & Photos.
+
+---
+
+## Wave 7 — Optional / Experimental (Assign Only If Needed Later)
+
+- [ ] **T6.1 · Experimental: Daytime Traffic Synthetic Motion Blur (`VTFrameProcessor`, iOS 26+)** (`L`, depends on `T5.2`; guarded by `#available(iOS 26, *)` + Experimental flag, hidden if unsupported).
+- [ ] **T6.2 · Experimental: `CIRAWFilter` Version 9 Neural Demosaic/Denoise on Merged DNGs (iOS 27+)** (`S`, depends on `T3.1`, `#available(iOS 27, *)` `#if DEBUG` compare harness).
+- [ ] **T6.3 · Optional: Clean-Room Local Shadow Lift for High-DR Shots** (`M`, depends on `T1.2`/`T3.2`, guided/bilateral detail decomposition on 512 px base copy, zero GPL code).
+- [ ] **T6.4 · Future Spikes: Astro Sky/Ground Split, Own PMRID-Class RAW Denoiser & ProRes RAW 60 fps** (`L`, only if stacking falls short; never ship unlicensed weights).
+
+---
+
+## Implementation Notes
+
+*(Agents: append concise handoff notes here when closing a wave — e.g. actual file paths, C API signatures, or gotchas for the next wave.)*
+
+- **2026-12-15:** Plan initialized. Wave 1 (`T0.1`, `T0.2`, `T0.3`, `T1.1`) assigned in a separate session.
