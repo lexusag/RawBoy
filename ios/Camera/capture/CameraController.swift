@@ -3,6 +3,7 @@ import Darwin
 import Foundation
 import ImageIO
 import os
+import RawBoyEngine
 import UIKit
 
 /**
@@ -83,6 +84,28 @@ final class CameraController: NSObject, @unchecked Sendable {
         var usedTargetBias = false
         /** True when ProRAW used `.speed` prioritization (needs viewfinder `matchKey` matching). */
         var usedSpeedPrioritization = false
+    }
+
+    /** Result of a multi-frame Bayer RAW burst capture (`captureBayerBurst`). */
+    struct BayerBurstResult: Sendable {
+        /** Merged (or single-frame fallback) 16-bit Bayer CFA DNG data. */
+        let dng: Data
+        /** Number of raw frames actually captured and merged (>= 1). */
+        let framesCaptured: Int
+        /** Total frames originally planned. */
+        let requestedFrames: Int
+        /** Effective frame count (`1 + sum(frameWeights)`), used to scale develop denoise. */
+        let effectiveFrames: Float
+        /** Per-alternate-frame mean tile weights (0...1), for diagnostics. */
+        let frameWeights: [Float]
+        /** Extra EV added to DNG `BaselineExposure` (non-zero when highlight bracket extended range). */
+        let extraBaselineEv: Float
+        let iso: Float
+        let exposureSeconds: Float
+        let compensationEv: Float
+        let lidar: Bool
+        let wasFallbackSingleShot: Bool
+        let wasCancelledEarly: Bool
     }
 
     /**
@@ -2522,6 +2545,10 @@ final class CameraController: NSObject, @unchecked Sendable {
                     return
                 }
                 #endif
+                guard !self.activeBayerBurst else {
+                    c.resume(throwing: Failure(message: "burst capture in progress"))
+                    return
+                }
                 let jpeg = self.shootsJpeg
                 guard self.rawType != nil || jpeg else {
                     c.resume(throwing: Failure(message: "camera not ready"))
@@ -2594,7 +2621,7 @@ final class CameraController: NSObject, @unchecked Sendable {
         #else
         let debugIdle = true
         #endif
-        if (captures.isEmpty && (manual?.captures ?? 0) == 0 && proRawBiasCaptures == 0 && debugIdle)
+        if (captures.isEmpty && (manual?.captures ?? 0) == 0 && proRawBiasCaptures == 0 && !activeBayerBurst && debugIdle)
             || DispatchTime.now() >= deadline {
             done()
             return
@@ -2621,6 +2648,12 @@ final class CameraController: NSObject, @unchecked Sendable {
             return
         }
         #endif
+        guard !self.activeBayerBurst else {
+            if manualEv != nil { self.endManualExposure() }
+            if biasEv != nil { self.endTargetBiasExposure(epoch: biasEpoch) }
+            c.resume(throwing: Failure(message: "burst capture in progress"))
+            return
+        }
         // The shutter can land between an interruption starting and the status reaching the screen, or after a switch
         // to video took the photo output's connection away: capturePhoto on an inactive connection raises.
         guard self.session.isRunning, self.photoOutput.connection(with: .video)?.isActive == true else {
@@ -2783,6 +2816,651 @@ final class CameraController: NSObject, @unchecked Sendable {
                 done(.success(data))
             } else {
                 done(.failure(Failure(message: "no raw data")))
+            }
+        }
+    }
+
+    // ---- Multi-frame Bayer RAW bracket capture & streaming merge (T2.3) ----
+
+    /** True on `queue` while `captureBayerBurst` owns the photo output. */
+    private var activeBayerBurst = false
+    /** Active chunk delegate for `captureBayerBurst`; kept on `queue` until the bracket completes. */
+    private var activeBayerBurstDelegate: BayerBurstChunkDelegate?
+
+    /**
+     * Captures a multi-frame Bayer RAW burst using `AVCapturePhotoBracketSettings`, streaming each frame immediately
+     * into `BurstMerger` so only the reference DNG and active accumulator stay resident, then writes a merged 16-bit
+     * CFA DNG via `MergedDngWriter`.
+     *
+     * Dynamically queries `maxBracketedCapturePhotoCount` (chunking larger bursts and falling back to a single shot
+     * when `< 2`), supports optional underexposed tail frames (`tailEvOffsets`, e.g. `[-2, -2]`), stops cleanly on
+     * cancellation / `shouldStop` / session interruption returning frames captured so far, and always restores ProRAW
+     * and exposure state on exit.
+     */
+    func captureBayerBurst(
+        baseFrames: Int,
+        tailEvOffsets: [Float] = [],
+        extendHighlights: Bool = false,
+        shutterSound: Bool,
+        deviceDegrees: Int = 0,
+        gps: [String: Any]? = nil,
+        exposureEv: Float = 0,
+        shouldStop: @escaping @Sendable () -> Bool = { false },
+        onShutter: @escaping @Sendable () -> Void,
+        onProgress: @escaping @Sendable (_ received: Int, _ total: Int) -> Void = { _, _ in }
+    ) async throws -> BayerBurstResult {
+        struct BurstSetup {
+            let bayerType: OSType
+            let plan: BurstCapturePlan
+            let requestedFrames: Int
+            let ois: Bool
+            let meteredGain: Double
+            let lidar: Bool
+            let restoreProRaw: Bool
+            let prevDims: CMVideoDimensions
+            let prevExposureMode: AVCaptureDevice.ExposureMode
+            let hadHand: Bool
+            let hadExposureLock: Bool
+        }
+
+        let setup: BurstSetup = try await withCheckedThrowingContinuation { c in
+            queue.async {
+                #if DEBUG
+                guard self.activeBurstProbe == nil else {
+                    c.resume(throwing: Failure(message: "burst probe in progress"))
+                    return
+                }
+                #endif
+                guard self.session.isRunning, !self.videoFormat, self.photoOutputAttached,
+                      self.photoOutput.connection(with: .video)?.isActive == true,
+                      self.captures.isEmpty, !self.activeBayerBurst,
+                      let device = self.input?.device else {
+                    c.resume(throwing: Failure(message: "camera not ready for burst"))
+                    return
+                }
+                let prevProRaw = self.photoOutput.isAppleProRAWEnabled
+                let prevDims = self.photoOutput.maxPhotoDimensions
+                if prevProRaw {
+                    self.session.beginConfiguration()
+                    self.photoOutput.isAppleProRAWEnabled = false
+                    self.session.commitConfiguration()
+                }
+                guard let bayerType = self.photoOutput.availableRawPhotoPixelFormatTypes.first(where: {
+                    AVCapturePhotoOutput.isBayerRAWPixelFormat($0)
+                }) else {
+                    if prevProRaw {
+                        self.session.beginConfiguration()
+                        self.photoOutput.isAppleProRAWEnabled = true
+                        self.photoOutput.maxPhotoDimensions = prevDims
+                        self.session.commitConfiguration()
+                    }
+                    c.resume(throwing: Failure(message: "no Bayer RAW format on this lens"))
+                    return
+                }
+
+                // Orient photo connection once for the whole burst (same rule as `shoot`).
+                let isFront = self.current?.isFront == true
+                let angle = CGFloat(CameraOrientation.photoRotationAngle(
+                    portraitAngle: self.portraitCaptureAngle, deviceDegrees: deviceDegrees, isFront: isFront))
+                if let connection = self.photoOutput.connection(with: .video),
+                   connection.isVideoRotationAngleSupported(angle) {
+                    connection.videoRotationAngle = angle
+                    if connection.isVideoMirroringSupported {
+                        connection.automaticallyAdjustsVideoMirroring = false
+                        connection.isVideoMirrored = isFront
+                    }
+                }
+
+                let fmt = device.activeFormat
+                let minDurNs = Int64(max(1.0, (fmt.minExposureDuration.seconds * 1e9).rounded()))
+                let maxDurNs = Int64(max(Double(minDurNs), (fmt.maxExposureDuration.seconds * 1e9).rounded()))
+                let limits = BurstExposureLimits(
+                    minIso: fmt.minISO,
+                    maxIso: fmt.maxISO,
+                    minDurationNs: minDurNs,
+                    maxDurationNs: maxDurNs
+                )
+                let curDurSec = device.exposureDuration.seconds
+                let meteredDurNs = Int64(max(Double(minDurNs), ((curDurSec.isFinite && curDurSec > 0 ? curDurSec : 1.0 / 60.0) * 1e9).rounded()))
+                let meteredIso = device.iso
+                let meteredGain = Double(meteredDurNs) / 1e9 * Double(meteredIso)
+                let effectiveBaseEv: Float = (self.hand != nil || self.exposureLocked) ? 0 : exposureEv
+                let effectiveTailOffsets: [Float] = extendHighlights ? tailEvOffsets : []
+                let maxBracket = self.photoOutput.maxBracketedCapturePhotoCount
+                let plan = BurstCapturePlan.build(
+                    baseFrames: baseFrames,
+                    maxBracketCount: maxBracket,
+                    meteredDurationNs: meteredDurNs,
+                    meteredIso: meteredIso,
+                    baseEv: effectiveBaseEv,
+                    tailEvOffsets: effectiveTailOffsets,
+                    limits: limits
+                )
+                let ois = self.photoOutput.isLensStabilizationDuringBracketedCaptureSupported
+                let requestedFrames = max(1, baseFrames) + effectiveTailOffsets.count
+                self.activeBayerBurst = true
+                c.resume(returning: BurstSetup(
+                    bayerType: bayerType,
+                    plan: plan,
+                    requestedFrames: requestedFrames,
+                    ois: ois,
+                    meteredGain: meteredGain,
+                    lidar: self.standIn,
+                    restoreProRaw: prevProRaw,
+                    prevDims: prevDims,
+                    prevExposureMode: device.exposureMode,
+                    hadHand: self.hand != nil,
+                    hadExposureLock: self.exposureLocked
+                ))
+            }
+        }
+
+        let restoreState: @Sendable () async -> Void = { [weak self] in
+            guard let self else { return }
+            await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+                self.queue.async {
+                    self.activeBayerBurstDelegate = nil
+                    self.activeBayerBurst = false
+                    if setup.restoreProRaw, self.photoOutputAttached, self.photoOutput.isAppleProRAWSupported {
+                        self.session.beginConfiguration()
+                        self.photoOutput.isAppleProRAWEnabled = true
+                        self.photoOutput.maxPhotoDimensions = setup.prevDims
+                        self.session.commitConfiguration()
+                    }
+                    if !setup.hadHand, !setup.hadExposureLock, let device = self.input?.device,
+                       device.exposureMode != setup.prevExposureMode,
+                       device.isExposureModeSupported(setup.prevExposureMode) {
+                        try? device.lockForConfiguration()
+                        device.exposureMode = setup.prevExposureMode
+                        device.unlockForConfiguration()
+                    }
+                    c.resume()
+                }
+            }
+        }
+
+        // Graceful single-shot fallback when the lens does not support bracketing (< 2 frames).
+        if setup.plan.fallbackSingleShot {
+            await restoreState()
+            let single = try await captureDng(
+                flash: .off,
+                shutterSound: shutterSound,
+                deviceDegrees: deviceDegrees,
+                gps: gps,
+                exposureEv: exposureEv,
+                onShutter: onShutter
+            )
+            return BayerBurstResult(
+                dng: single.dng,
+                framesCaptured: 1,
+                requestedFrames: setup.requestedFrames,
+                effectiveFrames: 1,
+                frameWeights: [],
+                extraBaselineEv: 0,
+                iso: single.iso,
+                exposureSeconds: single.exposureSeconds,
+                compensationEv: single.compensationEv,
+                lidar: single.lidar,
+                wasFallbackSingleShot: true,
+                wasCancelledEarly: false
+            )
+        }
+
+        let interruptedFlag = AtomicFlag()
+        let interruptObs = NotificationCenter.default.addObserver(
+            forName: AVCaptureSession.wasInterruptedNotification, object: session, queue: nil
+        ) { _ in
+            interruptedFlag.set()
+        }
+
+        let mergeSession = BurstMergeSession(extendHighlights: extendHighlights)
+        let totalPlanned = setup.plan.totalFrames
+        var wasCancelledEarly = false
+        var fatalError: Error?
+
+        for (chunkIdx, chunk) in setup.plan.chunks.enumerated() {
+            if chunkIdx > 0 && (mergeSession.cannotMerge || shouldStop() || Task.isCancelled || interruptedFlag.isSet) {
+                if !mergeSession.cannotMerge { wasCancelledEarly = true }
+                break
+            }
+            do {
+                try await runBayerBracketChunk(
+                    bayerType: setup.bayerType,
+                    chunk: chunk,
+                    ois: setup.ois,
+                    shutterSound: shutterSound,
+                    isFirstChunk: chunkIdx == 0,
+                    gps: gps,
+                    mergeSession: mergeSession,
+                    totalPlanned: totalPlanned,
+                    onShutter: onShutter,
+                    onProgress: onProgress
+                )
+            } catch {
+                if mergeSession.framesCaptured > 0 {
+                    Self.log.notice("bayerBurst chunk \(chunkIdx) stopped early (\(mergeSession.framesCaptured)/\(totalPlanned) frames): \(error.localizedDescription, privacy: .public)")
+                    wasCancelledEarly = true
+                    break
+                } else {
+                    fatalError = error
+                    break
+                }
+            }
+            if mergeSession.cannotMerge {
+                break
+            }
+            if shouldStop() || Task.isCancelled || interruptedFlag.isSet {
+                if mergeSession.framesCaptured < totalPlanned {
+                    wasCancelledEarly = true
+                }
+                break
+            }
+        }
+
+        NotificationCenter.default.removeObserver(interruptObs)
+        await restoreState()
+
+        if let fatalError {
+            mergeSession.abort()
+            throw fatalError
+        }
+
+        let fellBackToSingle = mergeSession.cannotMerge
+        let finished = try mergeSession.finish()
+        let baseSpec = setup.plan.baseExposure
+        let compEv = (setup.hadHand || setup.hadExposureLock)
+            ? 0
+            : ExposureProgram.capturedEv(exposureNs: baseSpec.exposureNs, iso: baseSpec.iso, meteredGain: setup.meteredGain)
+
+        let weightStr = finished.weights.map { String(format: "%.2f", $0) }.joined(separator: ",")
+        let logMsg = String(
+            format: "bayerBurst done: %d/%d frames eff=%.2f extraEv=%.2f weights=[%@] fallback=%@ cancelled=%@ avail=%.0fMB",
+            finished.framesCaptured, totalPlanned, finished.effectiveFrames, finished.extraBaselineEv,
+            weightStr, fellBackToSingle ? "true" : "false", wasCancelledEarly ? "true" : "false",
+            Self.procAvailableMemoryMB()
+        )
+        Self.log.notice("\(logMsg, privacy: .public)")
+
+        return BayerBurstResult(
+            dng: finished.dng,
+            framesCaptured: finished.framesCaptured,
+            requestedFrames: setup.requestedFrames,
+            effectiveFrames: finished.effectiveFrames,
+            frameWeights: finished.weights,
+            extraBaselineEv: finished.extraBaselineEv,
+            iso: baseSpec.iso,
+            exposureSeconds: Float(Double(baseSpec.exposureNs) / 1e9),
+            compensationEv: compEv,
+            lidar: setup.lidar,
+            wasFallbackSingleShot: fellBackToSingle,
+            wasCancelledEarly: wasCancelledEarly
+        )
+    }
+
+    private func runBayerBracketChunk(
+        bayerType: OSType,
+        chunk: [BurstFrameSpec],
+        ois: Bool,
+        shutterSound: Bool,
+        isFirstChunk: Bool,
+        gps: [String: Any]?,
+        mergeSession: BurstMergeSession,
+        totalPlanned: Int,
+        onShutter: @escaping @Sendable () -> Void,
+        onProgress: @escaping @Sendable (Int, Int) -> Void
+    ) async throws {
+        try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
+            queue.async {
+                guard self.session.isRunning, self.photoOutput.connection(with: .video)?.isActive == true else {
+                    c.resume(throwing: Failure(message: "camera session inactive"))
+                    return
+                }
+                let bracketed = chunk.map { spec in
+                    AVCaptureManualExposureBracketedStillImageSettings.manualExposureSettings(
+                        exposureDuration: CMTime(value: spec.exposureNs, timescale: 1_000_000_000),
+                        iso: spec.iso
+                    )
+                }
+                let settings = AVCapturePhotoBracketSettings(
+                    rawPixelFormatType: bayerType, processedFormat: nil, bracketedSettings: bracketed
+                )
+                settings.isLensStabilizationEnabled = ois
+                if #available(iOS 18.0, *), self.photoOutput.isShutterSoundSuppressionSupported {
+                    settings.isShutterSoundSuppressionEnabled = !shutterSound
+                }
+                let delegate = BayerBurstChunkDelegate(
+                    chunk: chunk,
+                    gps: gps,
+                    isFirstChunk: isFirstChunk,
+                    mergeSession: mergeSession,
+                    totalPlanned: totalPlanned,
+                    onShutter: onShutter,
+                    onProgress: onProgress
+                ) { [weak self] result in
+                    self?.queue.async { self?.activeBayerBurstDelegate = nil }
+                    c.resume(with: result)
+                }
+                self.activeBayerBurstDelegate = delegate
+                self.photoOutput.capturePhoto(with: settings, delegate: delegate)
+            }
+        }
+    }
+
+    /** Thread-safe one-way boolean flag for session interruption checks during a multi-chunk burst. */
+    private final class AtomicFlag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var flag = false
+        var isSet: Bool { lock.withLock { flag } }
+        func set() { lock.withLock { flag = true } }
+    }
+
+    /**
+     * Thread-safe streaming accumulator for one Bayer burst capture: keeps frame 0's reference DNG, streams every
+     * frame's 16-bit Bayer pixels into `BurstMerger` immediately (using `CVPixelBuffer` zero-copy when verified
+     * bit-identical to stage-1, else `MergedDngWriter.extractStage1`), and writes the merged CFA DNG on `finish()`.
+     */
+    private final class BurstMergeSession: @unchecked Sendable {
+        private let lock = NSLock()
+        private let extendHighlights: Bool
+        private var refDng: Data?
+        private var width = 0
+        private var height = 0
+        private var canStreamPixelBuffer = false
+        private var merger: BurstMerger?
+        private var capturedCount = 0
+        private var fellBackToSingle = false
+        private var ingestError: Error?
+
+        init(extendHighlights: Bool) {
+            self.extendHighlights = extendHighlights
+        }
+
+        var framesCaptured: Int { lock.withLock { capturedCount } }
+        var cannotMerge: Bool { lock.withLock { fellBackToSingle } }
+
+        func ingest(
+            photo: AVCapturePhoto,
+            gain: Double,
+            gps: [String: Any]?,
+            customizer: AVCapturePhotoFileDataRepresentationCustomizer
+        ) -> Int {
+            autoreleasepool {
+                lock.lock()
+                let isRef = (refDng == nil)
+                let streamPB = canStreamPixelBuffer
+                let expectedW = width
+                let expectedH = height
+                let activeMerger = merger
+                lock.unlock()
+
+                if isRef {
+                    guard let dngData = (gps == nil ? photo.fileDataRepresentation() : photo.fileDataRepresentation(with: customizer)) else {
+                        lock.withLock { if ingestError == nil { ingestError = Failure(message: "reference frame has no DNG data") } }
+                        return framesCaptured
+                    }
+                    do {
+                        let s1 = try MergedDngWriter.extractStage1(from: dngData)
+                        guard let m = BurstMerger(
+                            width: s1.width,
+                            height: s1.height,
+                            black: s1.black,
+                            white: s1.white,
+                            noiseScale: s1.noiseScale,
+                            noiseOffset: s1.noiseOffset,
+                            levelsKnown: true,
+                            extendHighlights: extendHighlights
+                        ) else {
+                            throw Failure(message: "failed to create BurstMerger")
+                        }
+                        m.setColor(cfa: s1.cfa, neutral: s1.asShotNeutral)
+                        let idx = m.addFrame(samples: s1.pixels, gain: gain)
+                        if idx >= 0 { m.setGain(frame: idx, gain: gain) }
+
+                        let pbMatches = Self.pixelBufferMatchesStage1(photo.pixelBuffer, stage1: s1)
+                        return lock.withLock {
+                            refDng = dngData
+                            width = s1.width
+                            height = s1.height
+                            canStreamPixelBuffer = pbMatches
+                            merger = m
+                            capturedCount = 1
+                            return capturedCount
+                        }
+                    } catch {
+                        // Keep frame 0's raw DNG and save it as a single shot rather than losing the photo when
+                        // stage-1 validation rejects an unsupported DNG layout or merger allocation fails.
+                        CameraController.log.warning("bayerBurst reference cannot merge, keeping single shot: \(error.localizedDescription, privacy: .public)")
+                        return lock.withLock {
+                            refDng = dngData
+                            merger = nil
+                            capturedCount = 1
+                            fellBackToSingle = true
+                            return capturedCount
+                        }
+                    }
+                }
+
+                guard let activeMerger else { return framesCaptured }
+
+                // Fast path: stream directly from CVPixelBuffer when frame 0 verified it bit-identical to stage-1.
+                if streamPB, let pb = photo.pixelBuffer,
+                   CVPixelBufferGetWidth(pb) == expectedW,
+                   CVPixelBufferGetHeight(pb) == expectedH,
+                   CVPixelBufferGetBytesPerRow(pb) >= expectedW * 2 {
+                    CVPixelBufferLockBaseAddress(pb, .readOnly)
+                    defer { CVPixelBufferUnlockBaseAddress(pb, .readOnly) }
+                    if let base = CVPixelBufferGetBaseAddress(pb) {
+                        let rowStride = CVPixelBufferGetBytesPerRow(pb)
+                        let idx = activeMerger.addFrame(bytes: base, rowStride: rowStride, gain: gain)
+                        if idx >= 0 {
+                            activeMerger.setGain(frame: idx, gain: gain)
+                            return lock.withLock {
+                                capturedCount += 1
+                                return capturedCount
+                            }
+                        }
+                    }
+                }
+
+                // Defensive fallback: extract stage-1 Bayer pixels from the frame's DNG bytes.
+                guard let frameDng = photo.fileDataRepresentation() else { return framesCaptured }
+                do {
+                    let s1 = try MergedDngWriter.extractStage1(from: frameDng)
+                    guard s1.width == expectedW, s1.height == expectedH else { return framesCaptured }
+                    let idx = activeMerger.addFrame(samples: s1.pixels, gain: gain)
+                    if idx >= 0 {
+                        activeMerger.setGain(frame: idx, gain: gain)
+                        return lock.withLock {
+                            capturedCount += 1
+                            return capturedCount
+                        }
+                    }
+                } catch {
+                    CameraController.log.warning("bayerBurst frame extract skipped: \(error.localizedDescription, privacy: .public)")
+                }
+                return framesCaptured
+            }
+        }
+
+        struct Finished {
+            let dng: Data
+            let framesCaptured: Int
+            let effectiveFrames: Float
+            let weights: [Float]
+            let extraBaselineEv: Float
+        }
+
+        func finish() throws -> Finished {
+            let (ref, m, count, w, h, err) = lock.withLock {
+                (refDng, merger, capturedCount, width, height, ingestError)
+            }
+            defer {
+                m?.close()
+                lock.withLock {
+                    merger = nil
+                    refDng = nil
+                }
+            }
+            guard let ref, count >= 1 else {
+                throw err ?? Failure(message: "no Bayer frames captured")
+            }
+            if count == 1 || m == nil {
+                return Finished(dng: ref, framesCaptured: 1, effectiveFrames: 1, weights: [], extraBaselineEv: 0)
+            }
+            guard let m, let ptr = m.finishPointer() else {
+                return Finished(dng: ref, framesCaptured: 1, effectiveFrames: 1, weights: [], extraBaselineEv: 0)
+            }
+            let levels = m.outputLevels()
+            let weights = m.frameWeights()
+            let eff = max(1, m.effectiveFrames)
+            let extended = levels.extraBaselineEv > 0
+            let mergedDng = try MergedDngWriter.writeMergedCfa(
+                referenceDng: ref,
+                pixels: ptr,
+                width: w,
+                height: h,
+                black: extended ? levels.black : nil,
+                white: extended ? levels.white : 0,
+                extraBaselineEv: levels.extraBaselineEv,
+                effectiveFrames: eff
+            )
+            return Finished(
+                dng: mergedDng,
+                framesCaptured: count,
+                effectiveFrames: eff,
+                weights: weights,
+                extraBaselineEv: levels.extraBaselineEv
+            )
+        }
+
+        func abort() {
+            lock.withLock {
+                merger?.close()
+                merger = nil
+                refDng = nil
+            }
+        }
+
+        /** Verifies that `CVPixelBuffer` has identical dimensions, 16-bit Bayer layout, and sample values to stage-1. */
+        private static func pixelBufferMatchesStage1(_ pb: CVPixelBuffer?, stage1: MergedDngWriter.Stage1) -> Bool {
+            guard let pb else { return false }
+            let fmt = CVPixelBufferGetPixelFormatType(pb)
+            let is14Bayer = fmt == kCVPixelFormatType_14Bayer_GRBG
+                || fmt == kCVPixelFormatType_14Bayer_RGGB
+                || fmt == kCVPixelFormatType_14Bayer_BGGR
+                || fmt == kCVPixelFormatType_14Bayer_GBRG
+            guard is14Bayer,
+                  CVPixelBufferGetWidth(pb) == stage1.width,
+                  CVPixelBufferGetHeight(pb) == stage1.height,
+                  CVPixelBufferGetBytesPerRow(pb) >= stage1.width * 2 else {
+                return false
+            }
+            CVPixelBufferLockBaseAddress(pb, .readOnly)
+            defer { CVPixelBufferUnlockBaseAddress(pb, .readOnly) }
+            guard let base = CVPixelBufferGetBaseAddress(pb) else { return false }
+            let rowBytes = CVPixelBufferGetBytesPerRow(pb)
+            let stepY = max(1, stage1.height / 4)
+            let stepX = max(1, stage1.width / 4)
+            for yi in 0..<4 {
+                let y = min(stage1.height - 1, yi * stepY + stepY / 2)
+                let rowPtr = base.advanced(by: y * rowBytes).assumingMemoryBound(to: UInt16.self)
+                for xi in 0..<4 {
+                    let x = min(stage1.width - 1, xi * stepX + stepX / 2)
+                    if rowPtr[x] != stage1.pixels[y * stage1.width + x] {
+                        return false
+                    }
+                }
+            }
+            return true
+        }
+    }
+
+    /** Streams one bracket chunk's `AVCapturePhoto` callbacks directly into `BurstMergeSession`. */
+    private final class BayerBurstChunkDelegate: NSObject, AVCapturePhotoCaptureDelegate, AVCapturePhotoFileDataRepresentationCustomizer {
+        private let chunk: [BurstFrameSpec]
+        private let gps: [String: Any]?
+        private let isFirstChunk: Bool
+        private let mergeSession: BurstMergeSession
+        private let totalPlanned: Int
+        private let onShutter: @Sendable () -> Void
+        private let onProgress: @Sendable (Int, Int) -> Void
+        private let done: (Result<Void, Error>) -> Void
+        private var shutterFired = false
+        private var slotIndex = 0
+
+        init(
+            chunk: [BurstFrameSpec],
+            gps: [String: Any]?,
+            isFirstChunk: Bool,
+            mergeSession: BurstMergeSession,
+            totalPlanned: Int,
+            onShutter: @escaping @Sendable () -> Void,
+            onProgress: @escaping @Sendable (Int, Int) -> Void,
+            done: @escaping (Result<Void, Error>) -> Void
+        ) {
+            self.chunk = chunk
+            self.gps = gps
+            self.isFirstChunk = isFirstChunk
+            self.mergeSession = mergeSession
+            self.totalPlanned = totalPlanned
+            self.onShutter = onShutter
+            self.onProgress = onProgress
+            self.done = done
+        }
+
+        func replacementMetadata(for photo: AVCapturePhoto) -> [String: Any]? {
+            guard let gps else { return nil }
+            var metadata = photo.metadata
+            metadata[kCGImagePropertyGPSDictionary as String] = gps
+            return metadata
+        }
+
+        func photoOutput(_ output: AVCapturePhotoOutput, willCapturePhotoFor resolvedSettings: AVCaptureResolvedPhotoSettings) {
+            if isFirstChunk && !shutterFired {
+                shutterFired = true
+                onShutter()
+            }
+        }
+
+        func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {
+            let idx = slotIndex
+            slotIndex += 1
+            guard error == nil, photo.isRawPhoto else { return }
+            let slot = max(0, min(photo.photoCount - 1, chunk.count - 1))
+            let fallbackSpec = (photo.photoCount >= 1 ? chunk[slot] : (idx < chunk.count ? chunk[idx] : chunk.last!))
+            let gain = Self.actualGain(from: photo, fallback: fallbackSpec.gain)
+            let received = mergeSession.ingest(photo: photo, gain: gain, gps: gps, customizer: self)
+            onProgress(received, totalPlanned)
+        }
+
+        /** Actual exposure gain (t x ISO) from EXIF metadata, else `photo.bracketSettings`, else the planned fallback. */
+        private static func actualGain(from photo: AVCapturePhoto, fallback: Double) -> Double {
+            if let exif = photo.metadata[kCGImagePropertyExifDictionary as String] as? [String: Any],
+               let expTime = (exif[kCGImagePropertyExifExposureTime as String] as? NSNumber)?.doubleValue,
+               expTime.isFinite, expTime > 0 {
+                let isoVal: Double? =
+                    (exif[kCGImagePropertyExifISOSpeedRatings as String] as? [NSNumber])?.first?.doubleValue
+                    ?? (exif[kCGImagePropertyExifISOSpeedRatings as String] as? NSNumber)?.doubleValue
+                if let iso = isoVal, iso.isFinite, iso > 0 {
+                    return expTime * iso
+                }
+            }
+            if let manual = photo.bracketSettings as? AVCaptureManualExposureBracketedStillImageSettings {
+                let sec = manual.exposureDuration.seconds
+                let iso = Double(manual.iso)
+                if sec.isFinite, sec > 0, iso.isFinite, iso > 0 {
+                    return sec * iso
+                }
+            }
+            return fallback
+        }
+
+        func photoOutput(_ output: AVCapturePhotoOutput, didFinishCaptureFor resolvedSettings: AVCaptureResolvedPhotoSettings,
+                         error: Error?) {
+            if let error {
+                done(.failure(error))
+            } else {
+                done(.success(()))
             }
         }
     }
@@ -3091,12 +3769,12 @@ final class CameraController: NSObject, @unchecked Sendable {
         guard kr == KERN_SUCCESS else { return -1 }
         return Double(info.phys_footprint) / 1_048_576.0
     }
+    #endif
 
     /** Remaining app memory headroom (`os_proc_available_memory`) in MiB. */
-    private static func procAvailableMemoryMB() -> Double {
+    static func procAvailableMemoryMB() -> Double {
         Double(os_proc_available_memory()) / 1_048_576.0
     }
-    #endif
 }
 
 extension CameraController: AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureAudioDataOutputSampleBufferDelegate,

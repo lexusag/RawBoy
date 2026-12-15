@@ -211,6 +211,10 @@ targets:
         NSLocationWhenInUseUsageDescription: With Geotag on, RawBoy Camera saves where each photo was taken in the photo.
         NSPhotoLibraryUsageDescription: RawBoy Camera saves photos into its own albums in your library.
         NSPhotoLibraryAddUsageDescription: RawBoy Camera saves photos to your library.
+    entitlements:
+      path: build/info/Camera.entitlements
+      properties:
+        com.apple.developer.kernel.increased-memory-limit: true
     settings:
       base:
         # RB_ID_SUFFIX=.dev on the xcodebuild line installs a second copy beside the real app (CameraUITests/README.md).
@@ -255,6 +259,8 @@ targets:
       - path: Camera/capture/LidarChoice.swift
       # Camera's Exposure program line (pure Foundation).
       - path: Camera/capture/ExposureProgram.swift
+      # Camera's Bayer bracket capture planner (pure Foundation).
+      - path: Camera/capture/BurstCapturePlan.swift
       # Camera's exposure-only lock (pure Foundation).
       - path: Camera/capture/AeLock.swift
       # Camera's info readout and lock chip rules (pure).
@@ -468,6 +474,8 @@ targets:
       - path: Camera/capture/LidarChoice.swift
       # Camera's Exposure program line (pure Foundation).
       - path: Camera/capture/ExposureProgram.swift
+      # Camera's Bayer bracket capture planner (pure Foundation).
+      - path: Camera/capture/BurstCapturePlan.swift
       # Camera's exposure-only lock (pure Foundation).
       - path: Camera/capture/AeLock.swift
       # Camera's info readout and lock chip rules (pure).

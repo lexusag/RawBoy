@@ -290,6 +290,33 @@ TranscodeResult rewriteDng(const uint8_t* data, size_t size, bool lossyJxl, floa
 /** Convenience wrapper: lossy JPEG XL transcode without an embedded preview. */
 TranscodeResult transcodeToLossyJxlDng(const uint8_t* data, size_t size, float distance, int effort,
                                        std::vector<uint8_t>& out, std::string& error);
+
+/** Unpacked stage-1 16-bit Bayer CFA image and levels extracted from a DNG (dng_cfa_write.cpp). */
+struct DngStage1 {
+    int width = 0;
+    int height = 0;
+    float black[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float white = 0.0f;
+    int cfa[4] = {0, 1, 1, 2};
+    float asShotNeutral[3] = {1.0f, 1.0f, 1.0f};
+    float noiseScale = 0.0f;
+    float noiseOffset = 0.0f;
+    std::vector<uint16_t> pixels;
+};
+
+/** Extracts 16-bit single-plane Bayer pixels, levels, CFA pattern, neutral WB, and noise profile from a DNG. */
+bool extractDngStage1(const uint8_t* data, size_t size, DngStage1& out, std::string& error);
+
+/**
+ * Clones [refDng] via the Adobe DNG SDK, replaces its stage-1 image with [pixels] ([width] x [height] 16-bit CFA),
+ * optionally updates BlackLevel ([black4] if non-null), WhiteLevel ([white] if > 0), BaselineExposure (+=
+ * [extraBaselineEv]), scales NoiseProfile by headroom and [effectiveFrames], embeds an optional native-orientation
+ * JPEG preview, and writes a lossless DNG preserving ColorMatrix, Calibration, OpcodeLists, EXIF, GPS, Orientation,
+ * and any "RBDP" depth trailer.
+ */
+bool writeMergedCfaDng(const uint8_t* refDng, size_t refDngSize, const uint16_t* pixels, int width, int height,
+                       const float* black4, float white, float extraBaselineEv, float effectiveFrames,
+                       const uint8_t* previewJpeg, size_t previewSize, std::vector<uint8_t>& out, std::string& error);
 #endif
 
 /**

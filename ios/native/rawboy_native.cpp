@@ -3,6 +3,8 @@
 #include "rawboy_native.h"
 
 #include "blemish.h"
+#include "burst_merge.h"
+#include "long_exposure.h"
 #include "rawboy.h"
 
 #include <algorithm>
@@ -18,6 +20,26 @@ using rawboy::DecodedImage;
 
 struct RBImage {
     DecodedImage image;
+};
+
+struct RBBurstMerger {
+    int width;
+    int height;
+    rawboy::BurstMerger merger;
+
+    RBBurstMerger(int w, int h, const float black[4], float white, float noiseScale, float noiseOffset,
+                  bool levelsKnown, bool extendHighlights)
+        : width(w),
+          height(h),
+          merger(w, h, black, white, noiseScale, noiseOffset, levelsKnown, extendHighlights) {}
+};
+
+struct RBLongExposure {
+    int width;
+    int height;
+    rawboy::LongExposure stacker;
+
+    RBLongExposure(int w, int h, bool lighten) : width(w), height(h), stacker(w, h, lighten) {}
 };
 
 namespace {
@@ -310,5 +332,195 @@ int rb_dng_embed_preview(const uint8_t* dng, size_t dngSize, const uint8_t* prev
 }
 
 void rb_dng_free(uint8_t* buffer) { std::free(buffer); }
+
+int rb_dng_extract_stage1(const uint8_t* dng, size_t dngSize, RBDngStage1* out, char* error, size_t errorSize) {
+    if (out) std::memset(out, 0, sizeof(*out));
+#if RAWBOY_WITH_DNG_SDK
+    if (!dng || dngSize == 0 || !out) {
+        setError(error, errorSize, "invalid arguments");
+        return -1;
+    }
+    try {
+        rawboy::DngStage1 s1;
+        std::string err;
+        if (!rawboy::extractDngStage1(dng, dngSize, s1, err)) {
+            setError(error, errorSize, err);
+            return -1;
+        }
+        const size_t bytes = s1.pixels.size() * sizeof(uint16_t);
+        auto* buf = static_cast<uint16_t*>(std::malloc(bytes));
+        if (!buf) {
+            setError(error, errorSize, "out of memory");
+            return -1;
+        }
+        std::memcpy(buf, s1.pixels.data(), bytes);
+        out->width = s1.width;
+        out->height = s1.height;
+        std::memcpy(out->black, s1.black, sizeof(out->black));
+        out->white = s1.white;
+        std::memcpy(out->cfa, s1.cfa, sizeof(out->cfa));
+        std::memcpy(out->asShotNeutral, s1.asShotNeutral, sizeof(out->asShotNeutral));
+        out->noiseScale = s1.noiseScale;
+        out->noiseOffset = s1.noiseOffset;
+        out->pixels = buf;
+        return 0;
+    } catch (const std::exception& e) {
+        setError(error, errorSize, e.what());
+        return -1;
+    }
+#else
+    (void)dng;
+    (void)dngSize;
+    (void)error;
+    (void)errorSize;
+    return 2;
+#endif
+}
+
+void rb_dng_stage1_free(uint16_t* pixels) { std::free(pixels); }
+
+int rb_dng_write_merged_cfa(const uint8_t* refDng, size_t refDngSize, const uint16_t* pixels, int width, int height,
+                            const float* black4, float white, float extraBaselineEv, float effectiveFrames,
+                            const uint8_t* previewJpeg, size_t previewSize, uint8_t** out, size_t* outSize,
+                            char* error, size_t errorSize) {
+    if (out) *out = nullptr;
+    if (outSize) *outSize = 0;
+#if RAWBOY_WITH_DNG_SDK
+    if (!refDng || refDngSize == 0 || !pixels || width < 2 || height < 2 || !out || !outSize) {
+        setError(error, errorSize, "invalid arguments");
+        return -1;
+    }
+    try {
+        std::vector<uint8_t> result;
+        std::string err;
+        if (!rawboy::writeMergedCfaDng(refDng, refDngSize, pixels, width, height, black4, white, extraBaselineEv,
+                                       effectiveFrames, previewJpeg, previewSize, result, err)) {
+            setError(error, errorSize, err);
+            return -1;
+        }
+        auto* buf = static_cast<uint8_t*>(std::malloc(result.size()));
+        if (!buf) {
+            setError(error, errorSize, "out of memory");
+            return -1;
+        }
+        std::memcpy(buf, result.data(), result.size());
+        *out = buf;
+        *outSize = result.size();
+        return 0;
+    } catch (const std::exception& e) {
+        setError(error, errorSize, e.what());
+        return -1;
+    }
+#else
+    (void)refDng;
+    (void)refDngSize;
+    (void)pixels;
+    (void)width;
+    (void)height;
+    (void)black4;
+    (void)white;
+    (void)extraBaselineEv;
+    (void)effectiveFrames;
+    (void)previewJpeg;
+    (void)previewSize;
+    (void)error;
+    (void)errorSize;
+    return 2;
+#endif
+}
+
+RBBurstMerger* rb_burst_create(int width, int height, const float* black, float white, float noiseScale,
+                               float noiseOffset, bool levelsKnown, bool extendHighlights) {
+    if (width < 2 || height < 2 || !black) return nullptr;
+    try {
+        return new RBBurstMerger(width, height, black, white, noiseScale, noiseOffset, levelsKnown, extendHighlights);
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+int rb_burst_add_frame(RBBurstMerger* merger, const uint8_t* data, int rowStride, double gain) {
+    if (!merger || !data || rowStride < merger->width * 2) return -1;
+    try {
+        return merger->merger.addFrame(data, rowStride, gain);
+    } catch (...) {
+        return -1;
+    }
+}
+
+void rb_burst_set_gain(RBBurstMerger* merger, int frame, double gain) {
+    if (!merger) return;
+    merger->merger.setGain(frame, gain);
+}
+
+void rb_burst_set_levels(RBBurstMerger* merger, const float* black, float noiseScale, float noiseOffset) {
+    if (!merger) return;
+    merger->merger.setLevels(black, noiseScale, noiseOffset);
+}
+
+void rb_burst_set_color(RBBurstMerger* merger, const int* cfa, const float* neutral) {
+    if (!merger) return;
+    merger->merger.setColor(cfa, neutral);
+}
+
+const uint16_t* rb_burst_finish(RBBurstMerger* merger) {
+    if (!merger) return nullptr;
+    try {
+        return merger->merger.finish();
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+void rb_burst_output_levels(const RBBurstMerger* merger, float* out) {
+    if (!out) return;
+    std::fill(out, out + 6, 0.0f);
+    if (!merger) return;
+    const auto levels = merger->merger.outputLevels();
+    out[0] = levels.black[0];
+    out[1] = levels.black[1];
+    out[2] = levels.black[2];
+    out[3] = levels.black[3];
+    out[4] = levels.white;
+    out[5] = levels.extraBaselineEv;
+}
+
+size_t rb_burst_frame_weights(const RBBurstMerger* merger, float* out, size_t cap) {
+    if (!merger) return 0;
+    const std::vector<float> weights = merger->merger.frameWeights();
+    if (out && cap > 0 && !weights.empty()) {
+        std::copy_n(weights.data(), std::min(weights.size(), cap), out);
+    }
+    return weights.size();
+}
+
+int rb_burst_frames(const RBBurstMerger* merger) { return merger ? merger->merger.frames() : 0; }
+
+int rb_burst_max_queued(const RBBurstMerger* merger) { return merger ? merger->merger.maxQueued() : 0; }
+
+void rb_burst_destroy(RBBurstMerger* merger) { delete merger; }
+
+RBLongExposure* rb_long_exposure_create(int width, int height, bool lighten) {
+    if (width < 2 || height < 2) return nullptr;
+    try {
+        return new RBLongExposure(width, height, lighten);
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+int rb_long_exposure_add_frame(RBLongExposure* stacker, const uint8_t* data, int rowStride) {
+    if (!stacker || !data || rowStride < stacker->width * 2) return -1;
+    return stacker->stacker.addFrame(data, rowStride);
+}
+
+const uint16_t* rb_long_exposure_finish(RBLongExposure* stacker) {
+    if (!stacker) return nullptr;
+    return stacker->stacker.finish();
+}
+
+int rb_long_exposure_frames(const RBLongExposure* stacker) { return stacker ? stacker->stacker.frames() : 0; }
+
+void rb_long_exposure_destroy(RBLongExposure* stacker) { delete stacker; }
 
 }  // extern "C"

@@ -189,6 +189,78 @@ RB_API int rb_dng_embed_preview(const uint8_t* dng, size_t dngSize, const uint8_
 
 RB_API void rb_dng_free(uint8_t* buffer);
 
+/** Unpacked stage-1 16-bit Bayer CFA image and levels extracted from a DNG (free pixels with rb_dng_stage1_free). */
+typedef struct {
+    int width;
+    int height;
+    float black[4];
+    float white;
+    int cfa[4];
+    float asShotNeutral[3];
+    float noiseScale;
+    float noiseOffset;
+    uint16_t* pixels;
+} RBDngStage1;
+
+/**
+ * Extracts 16-bit Bayer stage-1 pixels, levels, CFA pattern, neutral WB, and noise profile from [dng].
+ * Returns 0 on success (free out->pixels with rb_dng_stage1_free), 2 if built without Adobe DNG SDK, -1 on error.
+ */
+RB_API int rb_dng_extract_stage1(const uint8_t* dng, size_t dngSize, RBDngStage1* out, char* error, size_t errorSize);
+RB_API void rb_dng_stage1_free(uint16_t* pixels);
+
+/**
+ * Clones [refDng], replaces its stage-1 image with [pixels] ([width] x [height] 16-bit Bayer), optionally updates
+ * BlackLevel ([black4] if non-NULL), WhiteLevel ([white] if > 0), BaselineExposure (+= [extraBaselineEv]), scales
+ * NoiseProfile by headroom and [effectiveFrames], embeds an optional native-orientation JPEG preview, and writes a
+ * lossless DNG preserving calibration, opcodes, EXIF, GPS, orientation, and any "RBDP" depth trailer.
+ * Returns 0 on success (*out is malloc'd, free with rb_dng_free), 2 if built without Adobe DNG SDK, -1 on error.
+ */
+RB_API int rb_dng_write_merged_cfa(const uint8_t* refDng, size_t refDngSize, const uint16_t* pixels, int width,
+                                   int height, const float* black4, float white, float extraBaselineEv,
+                                   float effectiveFrames, const uint8_t* previewJpeg, size_t previewSize,
+                                   uint8_t** out, size_t* outSize, char* error, size_t errorSize);
+
+// ---- Multi-frame Bayer burst merge & long-exposure stacking (RawBoy Camera) ----
+
+typedef struct RBBurstMerger RBBurstMerger;
+typedef struct RBLongExposure RBLongExposure;
+
+/**
+ * Creates a streaming Bayer burst merger (rawboy::BurstMerger). [black]: 4 per-CFA-site black levels (row-major 2x2).
+ * [noiseScale]/[noiseOffset]: variance = scale * signal + offset (0, 0 = estimate from frames). [levelsKnown]: false
+ * defers merging until rb_burst_set_levels is called. [extendHighlights]: true recovers clipped highlights from
+ * darker frames into a 16-bit extended range (see rb_burst_output_levels). Returns NULL on invalid input or OOM.
+ */
+RB_API RBBurstMerger* rb_burst_create(int width, int height, const float* black, float white, float noiseScale,
+                                      float noiseOffset, bool levelsKnown, bool extendHighlights);
+/** Copies one 16-bit Bayer plane ([rowStride] bytes/row); returns frame index (0 = reference) or -1 on error. */
+RB_API int rb_burst_add_frame(RBBurstMerger* merger, const uint8_t* data, int rowStride, double gain);
+/** Sets exposure gain (time x ISO) for [frame]; triggers streaming merge once levels are known. */
+RB_API void rb_burst_set_gain(RBBurstMerger* merger, int frame, double gain);
+/** Sets reference black levels (NULL = keep create's) and noise model; unblocks queued frames. */
+RB_API void rb_burst_set_levels(RBBurstMerger* merger, const float* black, float noiseScale, float noiseOffset);
+/** Sets 2x2 CFA channel map (0=R, 1=G, 2=B, row-major) and camera neutral [nR, nG, nB] for highlight fallback. */
+RB_API void rb_burst_set_color(RBBurstMerger* merger, const int* cfa, const float* neutral);
+/** Finishes merging and returns width x height 16-bit samples (valid until rb_burst_destroy), or NULL if empty. */
+RB_API const uint16_t* rb_burst_finish(RBBurstMerger* merger);
+/** Writes [black0, black1, black2, black3, white, extraBaselineEv] into out[6]; valid after rb_burst_finish. */
+RB_API void rb_burst_output_levels(const RBBurstMerger* merger, float* out);
+/** Copies up to [cap] per-frame mean tile weights (0..1) into [out]; returns total weight count. */
+RB_API size_t rb_burst_frame_weights(const RBBurstMerger* merger, float* out, size_t cap);
+RB_API int rb_burst_frames(const RBBurstMerger* merger);
+RB_API int rb_burst_max_queued(const RBBurstMerger* merger);
+RB_API void rb_burst_destroy(RBBurstMerger* merger);
+
+/** Creates a running Bayer long-exposure stacker (average when [lighten] is false, per-sample max when true). */
+RB_API RBLongExposure* rb_long_exposure_create(int width, int height, bool lighten);
+/** Folds one 16-bit Bayer plane ([rowStride] bytes/row) into the stack; returns total frame count or -1 on error. */
+RB_API int rb_long_exposure_add_frame(RBLongExposure* stacker, const uint8_t* data, int rowStride);
+/** Returns width x height 16-bit stacked samples (valid until rb_long_exposure_destroy), or NULL if no frames. */
+RB_API const uint16_t* rb_long_exposure_finish(RBLongExposure* stacker);
+RB_API int rb_long_exposure_frames(const RBLongExposure* stacker);
+RB_API void rb_long_exposure_destroy(RBLongExposure* stacker);
+
 #ifdef __cplusplus
 }
 #endif

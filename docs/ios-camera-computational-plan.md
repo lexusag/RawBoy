@@ -43,9 +43,9 @@ Follow [`CLAUDE.md`](../CLAUDE.md) plus these plan-specific rules:
 | Wave 1 | `T1.1` | Native `BaselineExposure` delta patching in DNG rewriter | S | — | CI | `done` (#710) |
 | Wave 2 | `T1.2` | Highlight Protection (`DR`: Off / +1 / +2 EV) capture & develop | M | `T1.1` | CI | `done` (#711) |
 | Wave 2 | `T1.3` | Add `DR` control to `ManualPanel`, localization & Help | S | `T1.2` | **Phone 60s** | `pending` (#711, phone check) |
-| Wave 3 | `T2.1` | Port `burst_merge` & `long_exposure` to iOS `RawBoyNative` + entitlement | S | — | CI | `pending` |
-| Wave 3 | `T2.2` | Native merged/stacked 16-bit CFA DNG writer (reference-DNG clone) | M | `T2.1` | CI | `pending` |
-| Wave 3 | `T2.3` | Defensive Bayer bracket capture & streaming merge in `CameraController` | M | `T2.1`, `T2.2` | CI | `pending` |
+| Wave 3 | `T2.1` | Port `burst_merge` & `long_exposure` to iOS `RawBoyNative` + entitlement | S | — | CI | `done` (#712) |
+| Wave 3 | `T2.2` | Native merged/stacked 16-bit CFA DNG writer (reference-DNG clone) | M | `T2.1` | CI | `done` (#712) |
+| Wave 3 | `T2.3` | Defensive Bayer bracket capture & streaming merge in `CameraController` | M | `T2.1`, `T2.2` | CI | `done` (#712) |
 | Wave 4 | `T3.1` | Wire Bayer burst merge into `CameraViewModel`, `PhotoSaver` & Settings | M | `T2.2`, `T2.3` | **Phone 2m** | `pending` |
 | Wave 4 | `T3.2` | Add Highlight Bracket (`-2 EV` tail frames) to iOS burst merge | M | `T3.1` | **Phone 60s** | `pending` |
 | Wave 4 | `T3.3` | CoreMotion stability detector & exposure/frame advisor | S | — | CI | `pending` |
@@ -135,9 +135,9 @@ flowchart TD
 
 ---
 
-## Wave 3 — Shared Multi-Frame RAW Foundation (CI-Only)
+## Wave 3 — Shared Multi-Frame RAW Foundation (`done`, #712)
 
-- [ ] **T2.1 · Port `burst_merge` & `long_exposure` to iOS `RawBoyNative` + Memory Entitlement**
+- [x] **T2.1 · Port `burst_merge` & `long_exposure` to iOS `RawBoyNative` + Memory Entitlement** *(#712)*
   - **Size:** S · **Depends on:** None · **Verify:** CI / macOS tests
   - **Files:** `ios/native/CMakeLists.txt`, `ios/native/rawboy_native.h`, `ios/native/rawboy_native.cpp`, `ios/Engine/app/rawboy/raw/BurstMerger.swift`, `ios/Engine/app/rawboy/raw/LongExposureStacker.swift`, `ios/project.yml`, `ios/EngineTests/BurstMergeTests.swift`
   - **Scope:**
@@ -146,7 +146,7 @@ flowchart TD
     - Add Swift wrappers (`deinit` destroys native handles) and add `com.apple.developer.kernel.increased-memory-limit: true` entitlement for `RawBoyCamera` in `ios/project.yml`.
   - **Done when:** `BurstMergeTests` passes on macOS verifying ~√N noise reduction and highlight-extend `outputLevels`.
 
-- [ ] **T2.2 · Build Native Merged/Stacked 16-bit CFA DNG Writer (Reference-DNG Clone)**
+- [x] **T2.2 · Build Native Merged/Stacked 16-bit CFA DNG Writer (Reference-DNG Clone)** *(#712)*
   - **Size:** M · **Depends on:** `T2.1` · **Verify:** CI / macOS tests
   - **Files:** `engine/src/main/cpp/dng_cfa_write.cpp` (new), `engine/src/main/cpp/rawboy.h`, `ios/native/CMakeLists.txt`, `ios/native/rawboy_native.h`, `ios/native/rawboy_native.cpp`, `ios/Engine/app/rawboy/export/MergedDngWriter.swift` (new), `ios/EngineTests/MergedDngWriterTests.swift` (new)
   - **Scope:**
@@ -154,7 +154,7 @@ flowchart TD
     - Add `rb_dng_write_merged_cfa(...)`: clones reference frame's DNG via Adobe DNG SDK, swaps stage-1 image with merged `uint16_t` pixels (`dng_simple_image`), updates `BlackLevel`, `WhiteLevel`, `BaselineExposure += extraBaselineEv`, scales `NoiseProfile`, embeds optional JPEG preview, and writes lossless DNG preserving ColorMatrix, Calibration, OpcodeLists/GainMaps, EXIF, GPS, and Orientation.
   - **Done when:** `MergedDngWriterTests` round-trips a fixture Bayer DNG with modified pixels + `+1.5 EV` `extraBaselineEv`, re-decodes with `RawImage.open`, and asserts dimensions, WB, orientation, `baselineExposure`, and pixel brightness.
 
-- [ ] **T2.3 · Defensive Bayer Bracket Capture & Streaming Merge in `CameraController`**
+- [x] **T2.3 · Defensive Bayer Bracket Capture & Streaming Merge in `CameraController`** *(#712)*
   - **Size:** M · **Depends on:** `T2.1`, `T2.2` · **Verify:** CI / macOS tests
   - **Files:** `ios/Camera/capture/BurstCapturePlan.swift` (new pure-Swift), `ios/Camera/capture/CameraController.swift`, `ios/EngineTests/BurstCapturePlanTests.swift` (new)
   - **Scope:**
@@ -285,3 +285,8 @@ flowchart TD
   - **`HighlightProtection` (`T1.2`):** Lives in `ios/Camera/capture/ExposureProgram.swift` (compiled in `RawBoyCamera`, `RawBoyEngineTests`, and `RawBoyEngineTestsMac`), with pure helpers `effectiveEv`, `captureTargetEv`, and `appliedDrEv`. Stored on `CameraSettings.highlightProtection` (`"camera.highlightProtection"` under `rememberLast`, default `.off`).
   - **Capture & DNG rewrite (`T1.2`):** `CameraController`'s `beginTargetBiasExposure`/`endTargetBiasExposure`, `CaptureResult.drEv`, `usedTargetBias`, `usedSpeedPrioritization`, and passive shoot/decode `OSLog` lines are active in Release too. ProRAW DR uses `setExposureTargetBias` + `.balanced` (or plain AE `.balanced` when `exposureEv - drEv == 0`), waiting up to 0.75 s for AE's `t × ISO` to converge and reporting the measured EV drop (while updating `stillMeteredGain` so live viewfinder frames track actual exposure smoothly). Bayer DR (and AE-locked ProRAW) uses `ExposureProgram` manual exposure. Developed DNGs patch `BaselineExposure` via `DngPreview.rewrite(dng:previewJpeg:baselineExposureDelta:)` in one pass; Pure RAW and crash-recovered queued raws keep the untouched captured DNG without rewriting.
   - **UI (`T1.3`):** `ManualControl.dr` is shown only in photo mode (`ManualControl.available(videoMode:)`), rendered as a 3-pill `Off` / `+1` / `+2` selector matching `DialScale.height` in `ManualPanel.swift`, dimmed/disabled when flash, manual ISO/shutter, or JPEG-only is active. Needs 60s phone check (DR Off vs +2 on ProRAW + Bayer, record `shoot:` / `decode` logs and Photos/Lightroom rendering of patched ProRAW).
+- **2026-12-15 (`#712`, Wave 3 done):**
+  - **Native multi-frame C API & Swift wrappers (`T2.1`):** `burst_merge.cpp` is compiled into `RawBoyNative`; C APIs `rb_burst_*` (`create`, `add_frame`, `set_gain`, `set_levels`, `set_color`, `finish`, `output_levels`, `frame_weights`, `frames`, `max_queued`, `destroy`) and `rb_long_exposure_*` (`create`, `add_frame`, `finish`, `frames`, `destroy`) are wrapped in `BurstMerger.swift` and `LongExposureStacker.swift` (both offer zero-copy `finishPointer()` and owned `finish()`). `RawBoyCamera` in `ios/project.yml` now generates `build/info/Camera.entitlements` with `com.apple.developer.kernel.increased-memory-limit: true`.
+  - **Merged 16-bit CFA DNG writer (`T2.2`):** `engine/src/main/cpp/dng_cfa_write.cpp` implements `extractDngStage1` (16-bit Bayer pixels, `black[4]`, `white`, `cfa[4]`, `asShotNeutral[3]`, mean `noiseScale`/`noiseOffset`) and `writeMergedCfaDng` (clones reference DNG, swaps stage-1 via `host.Make_dng_image`, clears stale `RawImageDigest` / `RawLossyCompressedImage` / `RawLossyCompressedImageDigest`, updates quad blacks / `WhiteLevel` / `BaselineExposure += extraBaselineEv`, scales `NoiseProfile` by `headroom * effectiveFrames` / `headroom^2 * effectiveFrames`, embeds optional native-orientation JPEG preview, preserves `"RBDP"` depth trailer). Rejects odd `ActiveArea`, `LinearizationTable`, and `BlackLevelDeltaH/V` so callers fall back cleanly. Exposed via `rb_dng_extract_stage1` / `rb_dng_write_merged_cfa` and `MergedDngWriter.swift`. `SyntheticBayerDng` in `MergedDngWriterTests.swift` is reusable for future Bayer DNG tests.
+  - **Bayer bracket capture (`T2.3`, ready for `T3.1`/`T3.2`/`T3.4`):** Pure-Swift `BurstCapturePlan` (`ios/Camera/capture/BurstCapturePlan.swift`, in both `RawBoyEngineTests` and `RawBoyEngineTestsMac`) chunks frames to `maxBracketedCapturePhotoCount`, falls back to single shot when `< 2`, clamps ISO/duration, and supports `tailEvOffsets` (gated on `extendHighlights` in `captureBayerBurst`). `CameraController.captureBayerBurst(...)` streams frames into `BurstMerger` inside `autoreleasepool` with per-frame gain read from EXIF `ExposureTime × ISO` (falling back to `photo.bracketSettings` then plan), uses zero-copy `CVPixelBuffer` when frame 0 spot-checks bit-identical to stage-1 (else `MergedDngWriter.extractStage1` fallback), supports early stop via `shouldStop` / `Task.isCancelled` / session interruption, and always restores ProRAW and exposure mode. `CameraController.procAvailableMemoryMB()` is available in Release builds for `T3.1` memory logging.
+    - *Follow-ups for `T3.1` / phone check:* block lens/mode switches while `activeBayerBurst` runs, confirm Personal Team provisioning accepts `increased-memory-limit`, and check locked-AE viewfinder exposure after a `-2 EV` tail burst.
