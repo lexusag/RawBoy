@@ -338,33 +338,36 @@ The `.zip` holds `report.txt` (fixed-order `Locale.ROOT` `key: value`, diffable 
 baselines, zero PII), `summary.json`, `verdict.txt`, `probe.log`, and optional `samples/*.dng`. JVM tests:
 `OnboardingReportTest`.
 
-## 6i. Send to PC (2026-12-14)
+## 6i. Send to PC (2026-12-14, updated 2026-12-15)
 
 **Clips › Send to PC** copies RAW takes to a computer over Wi-Fi with no cable, cloud or extra copy on the phone.
 The phone runs a small read-only HTTP server (`transfer/TransferServer.kt`, plain `ServerSocket`, no new network
-library) for as long as the Send to PC screen is open. The screen shows an address like
-`http://192.168.1.20:8765/k3x9…/` and a QR code; opening it in any browser on the same Wi-Fi (or on the phone's
-hotspot, with the PC joined to it) lists every RAW take, phone and SSD, with one download link per file:
+library) for as long as the Send to PC screen is open. The screen shows a short address like
+`192.168.1.20:8765/k3x9` (with a **Copy** button to copy `http://192.168.1.20:8765/k3x9` as text) and a QR code;
+opening it in any browser on the same Wi-Fi (or on the phone's hotspot, with the PC joined to it) lists every RAW
+take, phone and SSD, with **Download all (.zip)**, a per-take **Download .zip**, and individual links for
 `<take>.rbraw`, `<take>.wav`, `<take>.json` and `<take>.motion` when the take has them. Keep the `.rbraw` and `.wav`
 names together, then open them with **Open RAW take…** on RawBoy Video's web page or run `tools/rbraw/unpack_cdng.py`.
 
-- **Nothing is copied, moved or deleted on the phone.** Files are streamed from where they are (the phone's `takes/`
-  folder, or the SSD through its document URI), so a 10 GB take needs no free space. The server only answers `GET`
-  and `HEAD`, serves files by take and file name from the current list (never by path) and supports `Range`, so a
-  browser or download manager can resume an interrupted take.
-- **Access:** every URL starts with a random 12-character token; any other path gets the same 404. The link is plain
-  HTTP on the local network (a phone cannot get a TLS certificate for a LAN address), so anyone on that network who
-  has the link can download: the screen says so.
-- **Battery:** the server runs only while the screen is open (the app already keeps the screen on), holds a Wi-Fi
-  lock and a partial wake lock meanwhile, and stops by itself after 10 minutes with no request and no download running
-  (`TransferRules.idleExpired`), or when you leave the screen. Mobile data and VPN interfaces are never offered
-  (`TransferRules.pickHost`); with no Wi-Fi or hotspot the screen says so.
-- Code: `transfer/` (`TransferServer`, `TransferPage`, `TransferRules`, `TransferSession`), `ui/TransferScreen.kt`;
-  permissions `INTERNET` and `ACCESS_WIFI_STATE` (both normal, granted at install). JVM tests: `TransferServerTest`.
-- Not checked on a phone yet. Left out on purpose: the Android share sheet for multi-GB files (a Share button on a
-  take exists, but receiving apps copy the file first), a USB cable copy (still works from `Downloads/RawBoy Video`
-  through the player's menu), a zip per take (Windows and macOS disagree on streamed zip64), and pairing with RawBoy
-  Desktop.
+- **Nothing is copied, moved or deleted on the phone.** Files and `.zip` archives are streamed directly from where
+  they are (the phone's `takes/` folder, or the SSD through its document URI), so a 10 GB take needs no free space.
+  `StreamingZipWriter` emits uncompressed (`STORED`) ZIPs with exact upfront `Content-Length` (classic ZIP32 under
+  4 GiB, ZIP64 above) so downloads stream at full Wi-Fi speed with progress bars. Individual files also support
+  `Range` so a browser or download manager can resume an interrupted take.
+- **Access:** every URL starts with a random 4-character token (case-insensitive, unambiguous alphabet, ~923k
+  combinations); any other path gets the same 404. The link is plain HTTP on the local network (a phone cannot get a
+  TLS certificate for a LAN address), so anyone on that network who has the link can download: the screen says so.
+- **Keep awake & battery:** the screen stays on (`keepScreenOn`) while Send to PC is open, and a `dataSync`
+  foreground service (`transfer/TransferService.kt`) plus Wi-Fi and partial wake locks keep Android from putting the
+  app to sleep if you switch apps to paste the address or lock the screen during a download. Sharing stops when you
+  leave the screen, or after 10 minutes with no request and no download running (`TransferRules.idleExpired`). Mobile
+  data and VPN interfaces are never offered (`TransferRules.pickHost`); with no Wi-Fi or hotspot the screen says so.
+- Code: `transfer/` (`TransferServer`, `StreamingZipWriter`, `TransferPage`, `TransferRules`, `TransferSession`,
+  `TransferService`), `ui/TransferScreen.kt`; permissions `INTERNET`, `ACCESS_WIFI_STATE`, `FOREGROUND_SERVICE`, and
+  `FOREGROUND_SERVICE_DATA_SYNC` (all normal, granted at install). JVM tests: `TransferServerTest`.
+- Left out on purpose: the Android share sheet for multi-GB files (a Share button on a take exists, but receiving
+  apps copy the file first), a USB cable copy (still works from `Downloads/RawBoy Video` through the player's menu),
+  and pairing with RawBoy Desktop.
 
 ## 6j. Torch (2026-12-14)
 

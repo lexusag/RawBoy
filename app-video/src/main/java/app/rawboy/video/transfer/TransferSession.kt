@@ -109,10 +109,12 @@ class TransferSession(
                     }
                     server = srv
                     lastActivityMs = System.currentTimeMillis()
+                    val url = TransferRules.url(host, port, token)
                     acquireLocks()
+                    TransferService.start(context, TransferRules.displayUrl(url))
                     _state.value = State(
                         running = true,
-                        url = TransferRules.url(host, port, token),
+                        url = url,
                         takeCount = built.size,
                         totalBytes = built.sumOf { t -> t.files.sumOf { it.length } },
                     )
@@ -150,6 +152,7 @@ class TransferSession(
             server?.stop()
             server = null
             inFlight.clear()
+            TransferService.stop(context)
             releaseLocks()
             _state.value = State(notice = notice)
         }
