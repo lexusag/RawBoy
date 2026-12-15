@@ -124,6 +124,39 @@ private final class MotionFeed: @unchecked Sendable {
         shown = next
         return .set(next)
     }
+
+    /** Sliding-window motion stability classifier (`StabilityAdvisor`), sharing the same CoreMotion stream. */
+    private var stability = StabilityAdvisor()
+    private var shownStability: StabilityState = .handheld
+
+    /** Feeds gyro + userAcceleration samples; returns the new `StabilityState` only when it changes. */
+    func stabilitySample(
+        time: Double,
+        rx: Double, ry: Double, rz: Double,
+        ax: Double, ay: Double, az: Double
+    ) -> StabilityState? {
+        lock.lock()
+        defer { lock.unlock() }
+        let next = stability.update(time: time, rx: rx, ry: ry, rz: rz, ax: ax, ay: ay, az: az)
+        guard next != shownStability else { return nil }
+        shownStability = next
+        return next
+    }
+
+    func resetStability() {
+        lock.lock()
+        defer { lock.unlock() }
+        stability.reset()
+        shownStability = .handheld
+    }
+}
+
+/** Thread-safe one-way stop flag for multi-frame capture early stop (`T3.4`). */
+private final class BurstStopFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stopped = false
+    var isStopped: Bool { lock.withLock { stopped } }
+    func stop() { lock.withLock { stopped = true } }
 }
 
 /**
@@ -150,6 +183,24 @@ final class CameraViewModel: ObservableObject {
     @Published private(set) var pending = 0 {
         didSet { renderer.holdQuality = pending > 0 }
     }
+    /** Active multi-frame capture progress (Bayer burst merge); non-nil locks shutter/switches until the merged DNG is written. */
+    @Published private(set) var stackProgress: StackProgress?
+    /** True while a multi-frame capture or merge is in progress (`T3.1` / `T3.4`). */
+    var isMerging: Bool { stackProgress != nil }
+    /** True when the next photo shutter press will run Bayer burst merge (Bayer RAW + mergeBurst + flash off + photo mode). */
+    var bayerBurstActive: Bool {
+        !videoMode && recording == .bayer && settings.mergeBurst && !controller.shootsJpeg
+            && (info?.hasFlash != true || settings.flash == .off)
+    }
+    /** Classified holding stability from CoreMotion (`T3.3`); advisory only, never overrides manual exposure. */
+    @Published private(set) var stabilityState: StabilityState = .handheld
+    /** True while `CMDeviceMotion` is delivering gyro + userAcceleration samples (false on accelerometer fallback). */
+    @Published private(set) var stabilityAvailable = false
+    var stabilityAdvice: StabilityAdvice { StabilityAdvisor.advice(for: stabilityState) }
+    private var burstStopFlag: BurstStopFlag?
+    private var burstStoppedByThermal = false
+    private var burstStartedAt: Date?
+    private var burstTimer: Task<Void, Never>?
     /** Settings › Collect tuning data (TuningData): shots still to collect and shots collected. */
     @Published private(set) var tuning = TuningData.state()
     /** The newest saved photo or video thumbnail, for the button next to the shutter. */
@@ -808,6 +859,9 @@ final class CameraViewModel: ObservableObject {
         thermalHot = actions.indicator
         updateLensSmudge()
         thermalCritical = actions.pauseDevelop
+        if actions.pauseDevelop, stackProgress?.canStopEarly == true {
+            stopBurstEarly(thermal: true)
+        }
         renderer.thermalLimited = actions.throttleFps24
         saver.setThermalHold(actions.pauseDevelop)
         // A followed subject costs less: fewer tracked frames, no whole-frame search after a loss.
@@ -1597,11 +1651,11 @@ final class CameraViewModel: ObservableObject {
 
         // Pinching out below the active lens's native factor would freeze the preview at 1.0x until finger lift;
         // switch down to the wider lens immediately once past the downward hysteresis threshold.
-        let pinchNeedsWiderLens = !commitLensSwitch && recorder == nil && lenses.count > 1
+        let pinchNeedsWiderLens = !commitLensSwitch && recorder == nil && !isMerging && lenses.count > 1
             && clamped < current.zoomFactor * ZoomPolicy.downHysteresis
             && policyLenses.contains(where: { $0.factor < current.zoomFactor - 0.05 })
 
-        if (commitLensSwitch || pinchNeedsWiderLens) && recorder == nil && lenses.count > 1 {
+        if (commitLensSwitch || pinchNeedsWiderLens) && recorder == nil && !isMerging && lenses.count > 1 {
             let decision = ZoomPolicy.decide(targetZoom: clamped, lenses: policyLenses,
                                              currentLensId: current.label, lowLight: isLowLight)
             displayZoom = decision.displayZoom
@@ -1627,7 +1681,7 @@ final class CameraViewModel: ObservableObject {
 
     /** Taps a zoom preset pill (`0.5`, `1`, `2`, `5`...): always honours that preset's lens even in low light. */
     func selectZoomPreset(_ preset: ZoomPolicy.Preset) {
-        guard status == .ready else { return }
+        guard status == .ready, !isMerging else { return }
         if recorder != nil {
             // Cannot switch physical lenses while recording; zoom digitally if within the active lens.
             if let current = info, preset.factor >= current.zoomFactor * 0.99 {
@@ -1666,7 +1720,7 @@ final class CameraViewModel: ObservableObject {
 
     /** Switches to the lens labelled [label] (UW, W, T) on the current side (Lens switch mode). */
     func selectLens(_ label: String) {
-        guard recorder == nil, let lens = lenses.first(where: { $0.label == label }), lens != info else { return }
+        guard recorder == nil, !isMerging, let lens = lenses.first(where: { $0.label == label }), lens != info else { return }
         displayZoom = lens.zoomFactor
         pendingSwitchZoom = 1.0
         switchTo(lens)
@@ -1675,7 +1729,7 @@ final class CameraViewModel: ObservableObject {
 
     /** Back cameras <-> selfie camera. */
     func switchFacing() {
-        guard recorder == nil else { return }
+        guard recorder == nil, !isMerging else { return }
         let front = !settings.front
         let all = CameraController.lenses(front: front, nonRaw: settings.nonRawLenses)
         guard let lens = all.first(where: { $0.label == "W" }) ?? all.first else { return }
@@ -1690,7 +1744,7 @@ final class CameraViewModel: ObservableObject {
     }
 
     func setRawFormat(_ format: RawFormat) {
-        guard recorder == nil else { return }
+        guard recorder == nil, !isMerging else { return }
         change { $0.rawFormat = format }
         if let info { switchTo(info) }
     }
@@ -2292,6 +2346,18 @@ final class CameraViewModel: ObservableObject {
     func setKeepDng(_ keep: Bool) { change { $0.keepDng = keep } }
     func setRawWithJpeg(_ on: Bool) { change { $0.rawWithJpeg = on } }
     func setRawPreview(_ preview: RawPreview) { change { $0.rawPreview = preview } }
+    func setMergeBurst(_ on: Bool) {
+        guard !isMerging else { return }
+        change { $0.mergeBurst = on }
+    }
+    func setBurstFrameCount(_ count: Int) {
+        guard !isMerging, CameraSettings.burstFrameCounts.contains(count) else { return }
+        change { $0.burstFrameCount = count }
+    }
+    func setBurstHighlightBracket(_ on: Bool) {
+        guard !isMerging else { return }
+        change { $0.burstHighlightBracket = on }
+    }
     func setSmallExport(_ on: Bool) { change { $0.smallExport = on } }
 
     /**
@@ -2598,6 +2664,7 @@ final class CameraViewModel: ObservableObject {
      */
     private func startMotion() {
         if motion.isDeviceMotionAvailable {
+            stabilityAvailable = true
             guard !motion.isDeviceMotionActive else {
                 motion.deviceMotionUpdateInterval = motionInterval
                 return
@@ -2608,13 +2675,15 @@ final class CameraViewModel: ObservableObject {
                 DispatchQueue.main.async { MainActor.assumeIsolated { self.deviceMotionFailed(error) } }
             }
             motion.startDeviceMotionUpdates(to: motionQueue, withHandler: Self.deviceMotionHandler(
-                feed: motionFeed, onTilt: tiltSink(), onMove: moveSink(), onError: onError))
+                feed: motionFeed, onTilt: tiltSink(), onMove: moveSink(), onStability: stabilitySink(), onError: onError))
         } else {
+            stabilityAvailable = false
             startAccelerometer()
         }
     }
 
     private func startAccelerometer() {
+        stabilityAvailable = false
         guard active, motion.isAccelerometerAvailable else { return }
         guard !motion.isAccelerometerActive else {
             motion.accelerometerUpdateInterval = motionInterval
@@ -2632,14 +2701,26 @@ final class CameraViewModel: ObservableObject {
     /** The handlers are built outside the main actor: they run on `motionQueue`. */
     private nonisolated static func deviceMotionHandler(
         feed: MotionFeed, onTilt: @escaping @Sendable (MotionFeed.TiltChange) -> Void,
-        onMove: @escaping @Sendable () -> Void, onError: @escaping @Sendable (Error) -> Void
+        onMove: @escaping @Sendable () -> Void,
+        onStability: @escaping @Sendable (StabilityState) -> Void,
+        onError: @escaping @Sendable (Error) -> Void
     ) -> CMDeviceMotionHandler {
         { data, error in
             if let error { onError(error); return }
-            guard let g = data?.gravity else { return }
+            guard let data else { return }
+            let g = data.gravity
             if feed.moved(x: g.x, y: g.y, z: g.z) { onMove() }
             let change = feed.gravity(x: g.x, y: g.y, z: g.z)
             if change != .none { onTilt(change) }
+            let r = data.rotationRate
+            let a = data.userAcceleration
+            if let nextStability = feed.stabilitySample(
+                time: data.timestamp,
+                rx: r.x, ry: r.y, rz: r.z,
+                ax: a.x, ay: a.y, az: a.z
+            ) {
+                onStability(nextStability)
+            }
         }
     }
 
@@ -2661,6 +2742,16 @@ final class CameraViewModel: ObservableObject {
         { [weak self] in
             guard let self else { return }
             DispatchQueue.main.async { MainActor.assumeIsolated { self.userActivity() } }
+        }
+    }
+
+    /** Hands a classified stability change from `motionQueue` to the main thread. */
+    private func stabilitySink() -> @Sendable (StabilityState) -> Void {
+        { [weak self] next in
+            guard let self else { return }
+            DispatchQueue.main.async { MainActor.assumeIsolated {
+                if self.stabilityState != next { self.stabilityState = next }
+            } }
         }
     }
 
@@ -2700,6 +2791,9 @@ final class CameraViewModel: ObservableObject {
         if motion.isDeviceMotionActive { motion.stopDeviceMotionUpdates() }
         if motion.isAccelerometerActive { motion.stopAccelerometerUpdates() }
         clearTilt()
+        motionFeed.resetStability()
+        if stabilityState != .handheld { stabilityState = .handheld }
+        if stabilityAvailable { stabilityAvailable = false }
     }
 
     private func clearTilt() {
@@ -2892,8 +2986,8 @@ final class CameraViewModel: ObservableObject {
 
     /** Resets all user-configurable settings to defaults while keeping learned camera calibration. */
     func resetSettings() {
-        // A reset can restart the session (lens, format, frame rate): not under a recording.
-        guard recorder == nil else { return }
+        // A reset can restart the session (lens, format, frame rate): not under a recording or burst merge.
+        guard recorder == nil, !isMerging else { return }
         cancelPendingVideoStart()
         let prev = settings
         let next = prev.resetToDefaults()
@@ -3123,7 +3217,7 @@ final class CameraViewModel: ObservableObject {
     // MARK: - Video
 
     func setVideoMode(_ on: Bool) {
-        guard on != videoMode, recorder == nil, status == .ready, !switchingLens else { return }
+        guard on != videoMode, recorder == nil, !isMerging, status == .ready, !switchingLens else { return }
         cancelPendingVideoStart()
         // Photo and video keep their own ISO and shutter; the first visit to video starts from photo's. Never the
         // other way: a hand made in video has no photo develop exposure.
@@ -3538,6 +3632,12 @@ final class CameraViewModel: ObservableObject {
             return
         }
         guard status == .ready else { return }
+        if let progress = stackProgress {
+            // Tapping shutter again during a multi-frame capture stops cleanly and keeps frames captured so far;
+            // while stopping or merging, the shutter stays locked to avoid back-to-back OOM kills.
+            if progress.canStopEarly { stopBurstEarly(thermal: false) }
+            return
+        }
         if let refusal = saver.refusal() {
             if let state = refusal.state { warn(refusal.text, about: state) } else { message = refusal.text }
             return
@@ -3576,6 +3676,7 @@ final class CameraViewModel: ObservableObject {
         let lockedEv = (exposureHeld && flash == .off) ? lockedExposureEv : nil
         let rawFormat = recording
         let setKelvin = manualWhite?.kelvin
+        let useBayerBurst = !jpegLens && rawFormat == .bayer && s.mergeBurst && flash == .off
         // Automatic 48 MP ProRAW sensor crop when digitally zoomed on a 48 MP sensor (>= 1.4x).
         let useHiRes = s.zoomMode == .zoom && rawFormat == .proRaw && !jpegLens
             && (info?.maxPhotoPixels ?? 0) >= ZoomPolicy.hiResMinPixels
@@ -3593,6 +3694,103 @@ final class CameraViewModel: ObservableObject {
         Perf.mark("shot.press")
         pending += 1
         saver.reserve()
+
+        if useBayerBurst {
+            let extendHighlights = s.burstHighlightBracket
+            let tailOffsets = extendHighlights ? BurstCapturePlan.highlightBracketTailOffsets : []
+            // Highlight bracket already protects highlights with -2 EV tail frames; skip extra DR underexposure.
+            let burstDrEv: Float = extendHighlights ? 0 : effectiveDrEv
+            let plannedTotal = s.burstFrameCount + tailOffsets.count
+            let stopFlag = BurstStopFlag()
+            let started = Date()
+            burstStopFlag = stopFlag
+            burstStoppedByThermal = false
+            burstStartedAt = started
+            stackProgress = StackProgress.start(total: plannedTotal)
+            startBurstTimer(started: started)
+            let startMsg = String(
+                format: "burst %@ start: frames=%d tail=%d drEv=%.1f avail=%.0fMB",
+                name, s.burstFrameCount, tailOffsets.count, burstDrEv, CameraController.procAvailableMemoryMB()
+            )
+            Self.log.notice("\(startMsg, privacy: .public)")
+            UIAccessibility.post(notification: .announcement, argument: tr("Capturing %s frames", plannedTotal))
+            let vfBase = live?.base
+            let vfExp = live?.auto.exposure ?? 0
+            Task {
+                do {
+                    let result = try await controller.captureBayerBurst(
+                        baseFrames: s.burstFrameCount,
+                        tailEvOffsets: tailOffsets,
+                        extendHighlights: extendHighlights,
+                        shutterSound: s.shutterSound,
+                        deviceDegrees: degrees,
+                        gps: gps,
+                        exposureEv: s.exposureEv,
+                        drEv: burstDrEv,
+                        shouldStop: { stopFlag.isStopped },
+                        onShutter: { [weak self] in
+                            Task { @MainActor in self?.shutterCount += 1 }
+                        },
+                        onProgress: { [weak self] received, total in
+                            Task { @MainActor in
+                                guard let self else { return }
+                                self.stackProgress?.advance(
+                                    captured: received,
+                                    total: total,
+                                    elapsedSeconds: Date().timeIntervalSince(started)
+                                )
+                            }
+                        },
+                        onMerging: { [weak self] in
+                            Task { @MainActor in
+                                self?.stackProgress?.beginMerging(elapsedSeconds: Date().timeIntervalSince(started))
+                            }
+                        }
+                    )
+                    let totalMs = Int(Date().timeIntervalSince(started) * 1000)
+                    let weightStr = result.frameWeights.map { String(format: "%.2f", $0) }.joined(separator: ",")
+                    let logMsg = String(
+                        format: "burst %@: %d/%d frames eff=%.2f drEv=%.2f extraEv=%.2f weights=[%@] time=%dms avail=%.0fMB cancelled=%@ fallback=%@",
+                        name, result.framesCaptured, result.requestedFrames, result.effectiveFrames,
+                        result.drEv, result.extraBaselineEv, weightStr, totalMs, CameraController.procAvailableMemoryMB(),
+                        result.wasCancelledEarly ? "true" : "false", result.wasFallbackSingleShot ? "true" : "false"
+                    )
+                    Self.log.notice("\(logMsg, privacy: .public)")
+                    let data = result.dng
+                    let file = try await Task.detached(priority: .userInitiated) { try UnsavedStore.store(data, name: name) }.value
+                    let stoppedByThermal = burstStoppedByThermal
+                    finishBurstUI()
+                    saver.release()
+                    Perf.mark("shot.captured")
+                    if result.wasCancelledEarly {
+                        let note = tr("Saved %s of %s frames", result.framesCaptured, result.requestedFrames)
+                        // Keep the critical thermal notice unobstructed when heat stopped the capture.
+                        if !stoppedByThermal { message = note }
+                        UIAccessibility.post(notification: .announcement, argument: note)
+                    }
+                    let calKey = (result.lidar || result.extraBaselineEv > 0 || result.drEv > 0 || result.wasCancelledEarly) ? nil : viewfinderKey
+                    saver.enqueue(CapturedShot(
+                        file: file, name: name, settings: s, viewfinderKey: calKey,
+                        iso: result.iso, exposureSeconds: result.exposureSeconds,
+                        compensationEv: result.compensationEv, drEv: result.drEv,
+                        mayHaveFace: mayHaveFace, viewfinder: vfBase, viewfinderExposure: vfExp,
+                        meter: meter, date: Date(), frameNumber: frameNumber, spotMetered: spotMetered,
+                        lockedExposureEv: manual?.lockedEv(compensationEv: result.compensationEv) ?? lockedEv,
+                        rawFormat: rawFormat, tuning: tuningNumber, tuningNote: tuningNote,
+                        digitalZoom: shotZoom, setKelvin: setKelvin, byHand: manual != nil, matchKey: nil,
+                        effectiveFrames: result.effectiveFrames, burstExtraBaselineEv: result.extraBaselineEv
+                    ))
+                } catch {
+                    finishBurstUI()
+                    saver.release()
+                    Self.log.error("burst capture: \(error.localizedDescription)")
+                    fail(tr("Capture failed: %s", error.localizedDescription))
+                    pending -= 1
+                }
+            }
+            return
+        }
+
         Task {
             do {
                 let result = try await controller.captureDng(flash: flash, shutterSound: s.shutterSound,
@@ -3620,6 +3818,43 @@ final class CameraViewModel: ObservableObject {
                 pending -= 1
             }
         }
+    }
+
+    /** Stops an active multi-frame burst capture cleanly, keeping all frames captured so far (`T3.4`). */
+    private func stopBurstEarly(thermal: Bool) {
+        guard stackProgress?.canStopEarly == true else { return }
+        if thermal { burstStoppedByThermal = true }
+        burstStopFlag?.stop()
+        stackProgress?.requestStop()
+        let captured = stackProgress?.captured ?? 0
+        if thermal {
+            let note = tr("Capture stopped: the phone is too hot")
+            fail(note, about: .thermal)
+            UIAccessibility.post(notification: .announcement, argument: note)
+        } else {
+            let note = tr("Stopping capture, keeping %s frames", captured)
+            UIAccessibility.post(notification: .announcement, argument: note)
+        }
+    }
+
+    private func startBurstTimer(started: Date) {
+        burstTimer?.cancel()
+        burstTimer = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(200))
+                guard let self, !Task.isCancelled, self.stackProgress != nil else { break }
+                self.stackProgress?.tick(elapsedSeconds: Date().timeIntervalSince(started))
+            }
+        }
+    }
+
+    private func finishBurstUI() {
+        burstTimer?.cancel()
+        burstTimer = nil
+        burstStopFlag = nil
+        burstStoppedByThermal = false
+        burstStartedAt = nil
+        stackProgress = nil
     }
 
     private func cancelPendingVideoStart() {
@@ -3658,9 +3893,11 @@ final class CameraViewModel: ObservableObject {
                     defer { img.close() }
                     let decodeMs = Int(Date().timeIntervalSince(decodeStart) * 1000)
                     let durSec = img.metadata.exposureTime.isFinite ? img.metadata.exposureTime : Double(shot.exposureSeconds)
+                    let effFrames = max(Float(1), shot.effectiveFrames)
                     let decodeMsg = String(
-                        format: "decode %@: format=%@ iso=%.0f dur=%.5fs compEv=%.2f drEv=%.2f baselineExposure=%.3fEV",
-                        shot.name, shot.rawFormat.rawValue, img.iso, durSec, shot.compensationEv, shot.drEv, img.baselineExposure
+                        format: "decode %@: format=%@ iso=%.0f dur=%.5fs compEv=%.2f drEv=%.2f eff=%.2f extraEv=%.2f baselineExposure=%.3fEV",
+                        shot.name, shot.rawFormat.rawValue, img.iso, durSec, shot.compensationEv, shot.drEv,
+                        effFrames, shot.burstExtraBaselineEv, img.baselineExposure
                     )
                     Self.log.notice("\(decodeMsg, privacy: .public)")
                     let proRaw = shot.rawFormat == .proRaw
@@ -3669,7 +3906,7 @@ final class CameraViewModel: ObservableObject {
                     // Luma follows the shot's measured noise on lenses nobody fitted (see followsMeasuredLuma).
                     let model = DeviceReport.modelIdentifier
                     let measuredLuma = NoiseSelfTuning.followsMeasuredLuma(lensKey: noiseKey, model: model, proRaw: proRaw)
-                    let lumaScale = measuredLuma ? NoiseSelfTuning.defaultScale(front: s.front) : noiseScale
+                    let lumaScale = (measuredLuma ? NoiseSelfTuning.defaultScale(front: s.front) : noiseScale) / effFrames
                     // The phone's auto exposure already metered the raw (ProRAW's or Bayer's BaselineExposure carries
                     // its boost): keep it, but lift it where the AE protected a highlight and took the scene down
                     // (AutoTone.phoneKey). Re-metering it to Auto's camera-raw target put ordinary rooms 1-2 EV under
@@ -3745,9 +3982,11 @@ final class CameraViewModel: ObservableObject {
                         }
                         params.colorDenoise = max(Self.measuredColorDenoise(noise, exposure: params.exposure, denoise: params.denoise) ?? params.denoise,
                                                   params.colorDenoise ?? 0)
-                        // This shot's noise teaches the lens's scale for the next ones (untested iPhones' Bayer RAW only).
-                        learned = NoiseSelfTuning.learn(lensKey: noiseKey, front: s.front, model: DeviceReport.modelIdentifier,
-                                                        proRaw: proRaw, noise: noise, iso: a.stats.iso)
+                        // Single-frame shots teach the lens's scale; merged bursts are already cleaner and must not skew it.
+                        if effFrames <= 1.01 {
+                            learned = NoiseSelfTuning.learn(lensKey: noiseKey, front: s.front, model: DeviceReport.modelIdentifier,
+                                                            proRaw: proRaw, noise: noise, iso: a.stats.iso)
+                        }
                     }
                     let noiseLine = "noise luma \(noise.luma) chroma \(noise.chroma) iso \(a.stats.iso) scale \(noiseScale) luma scale \(lumaScale) -> "
                         + "\(learned.map { "\($0.scale) (\($0.shots) shots)" } ?? "unchanged"), denoise \(params.denoise) colour \(params.colorDenoise ?? -1)"

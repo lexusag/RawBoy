@@ -60,7 +60,33 @@ struct BurstCapturePlan: Equatable, Sendable {
     /** Base exposure used for normal frames (frame 0). */
     let baseExposure: BurstFrameSpec
 
+    /** Default tail EV offsets for Highlight Bracket (`T3.2`): two `-2 EV` frames appended to the burst. */
+    static let highlightBracketTailOffsets: [Float] = [-2, -2]
+
     var totalFrames: Int { chunks.reduce(0) { $0 + $1.count } }
+
+    /** True when the plan includes at least one underexposed highlight-bracket tail frame. */
+    var hasHighlightBracket: Bool { chunks.contains { $0.contains { $0.evOffset < 0 } } }
+
+    /**
+     * Computes the actual Highlight Protection (`DR`) headroom achieved by a Bayer burst so DNG `BaselineExposure`
+     * patching matches what really reached the raw:
+     * - Returns `0` when manual ISO/shutter or AE lock was active (DR was bypassed) or `requestedDrEv <= 0`.
+     * - Otherwise delegates to `HighlightProtection.appliedDrEv`, accounting for ISO/duration clamping.
+     */
+    static func appliedDrEv(
+        exposureEv: Float,
+        actualCaptureEv: Float,
+        requestedDrEv: Float,
+        manualOrLocked: Bool
+    ) -> Float {
+        guard !manualOrLocked, requestedDrEv > 0 else { return 0 }
+        return HighlightProtection.appliedDrEv(
+            exposureEv: exposureEv,
+            actualCaptureEv: actualCaptureEv,
+            requestedDrEv: requestedDrEv
+        )
+    }
 
     /**
      * Builds a defensive bracket plan.

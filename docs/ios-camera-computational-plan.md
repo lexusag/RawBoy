@@ -46,10 +46,10 @@ Follow [`CLAUDE.md`](../CLAUDE.md) plus these plan-specific rules:
 | Wave 3 | `T2.1` | Port `burst_merge` & `long_exposure` to iOS `RawBoyNative` + entitlement | S | — | CI | `done` (#712) |
 | Wave 3 | `T2.2` | Native merged/stacked 16-bit CFA DNG writer (reference-DNG clone) | M | `T2.1` | CI | `done` (#712) |
 | Wave 3 | `T2.3` | Defensive Bayer bracket capture & streaming merge in `CameraController` | M | `T2.1`, `T2.2` | CI | `done` (#712) |
-| Wave 4 | `T3.1` | Wire Bayer burst merge into `CameraViewModel`, `PhotoSaver` & Settings | M | `T2.2`, `T2.3` | **Phone 2m** | `pending` |
-| Wave 4 | `T3.2` | Add Highlight Bracket (`-2 EV` tail frames) to iOS burst merge | M | `T3.1` | **Phone 60s** | `pending` |
-| Wave 4 | `T3.3` | CoreMotion stability detector & exposure/frame advisor | S | — | CI | `pending` |
-| Wave 4 | `T3.4` | Multi-frame capture progress HUD & early-stop-keeping-result | S | — | **Phone 60s** | `pending` |
+| Wave 4 | `T3.1` | Wire Bayer burst merge into `CameraViewModel`, `PhotoSaver` & Settings | M | `T2.2`, `T2.3` | **Phone 2m** | `pending` (#715, phone check) |
+| Wave 4 | `T3.2` | Add Highlight Bracket (`-2 EV` tail frames) to iOS burst merge | M | `T3.1` | **Phone 60s** | `pending` (#715, phone check) |
+| Wave 4 | `T3.3` | CoreMotion stability detector & exposure/frame advisor | S | — | CI | `done` (#715) |
+| Wave 4 | `T3.4` | Multi-frame capture progress HUD & early-stop-keeping-result | S | — | **Phone 60s** | `pending` (#715, phone check) |
 | Wave 5 | `T4.1` | Upgrade `long_exposure.h` with sigma-clip & triple accumulator | M | `T2.1` | CI (C++ host) | `pending` |
 | Wave 5 | `T4.2` | Unified Long Exposure preset model & Bayer tripod capture loop | M | `T2.2`, `T3.4`, `T4.1` | CI | `pending` |
 | Wave 5 | `T4.3` | Micro-shake alignment & static `-2 EV` highlights for Bayer Long Exposure | M | `T4.2` | **Phone 60s** | `pending` |
@@ -167,7 +167,7 @@ flowchart TD
 
 ## Wave 4 — Night & High-DR Bayer Burst Merge
 
-- [ ] **T3.1 · Wire Bayer Burst Merge into `CameraViewModel`, `PhotoSaver` & Settings**
+- [ ] **T3.1 · Wire Bayer Burst Merge into `CameraViewModel`, `PhotoSaver` & Settings** *(code implemented; awaiting 2m phone check)*
   - **Size:** M · **Depends on:** `T2.2`, `T2.3` · **Verify:** **Quick phone check (~2 min)**
   - **Files:** `ios/Camera/CameraSettings.swift`, `ios/Camera/CameraViewModel.swift`, `ios/Camera/ui/SettingsSheet.swift`, `ios/Camera/i18n/Strings.swift`, `ios/Camera/i18n/StringsUk.swift`, `ios/Camera/ui/Help.swift`
   - **Scope:**
@@ -176,14 +176,14 @@ flowchart TD
     - Lock shutter while merging (`isMerging`) to avoid back-to-back OOM kills; log timing, weights, and `os_proc_available_memory` in `OSLog`.
   - **Quick 2-min check on borrowed iPhone:** Switch to **Bayer RAW**, enable **Burst merge**, snap 1 dim-room shot vs 1 single Bayer shot → confirm cleaner shadows, no crash, valid DNG/JPEG, then switch back to ProRAW.
 
-- [ ] **T3.2 · Add Highlight Bracket (`−2 EV` Tail Frames) to iOS Burst Merge**
+- [ ] **T3.2 · Add Highlight Bracket (`−2 EV` Tail Frames) to iOS Burst Merge** *(code implemented; awaiting 60s phone check)*
   - **Size:** M · **Depends on:** `T3.1` · **Verify:** **Quick phone check (~60s)**
   - **Files:** `ios/Camera/CameraSettings.swift`, `ios/Camera/capture/BurstCapturePlan.swift`, `ios/Camera/capture/CameraController.swift`, `ios/Camera/CameraViewModel.swift`, `ios/Camera/ui/SettingsSheet.swift`, strings
   - **Scope:**
     - Experimental toggle `burstHighlightBracket` (off by default): appends 2 `−2 EV` frames within the bracket plan, enables `BurstMerger(..., extendHighlights: true)` + `setColor(cfa:neutral:)`, and writes 16-bit extended range + `extraBaselineEv` via `MergedDngWriter`.
   - **Quick 60s check on borrowed iPhone:** Bayer + Burst merge + Highlight bracket facing a bright window/lamp → verify bright highlights recover cleanly without pink/clipped artifacts.
 
-- [ ] **T3.3 · CoreMotion Stability Detector & Exposure/Frame Advisor**
+- [x] **T3.3 · CoreMotion Stability Detector & Exposure/Frame Advisor**
   - **Size:** S · **Depends on:** None · **Verify:** CI / macOS tests (tested on phone with `T3.4`)
   - **Files:** `ios/Camera/capture/StabilityAdvisor.swift` (new pure-Swift), `ios/Camera/CameraViewModel.swift` (extend existing `MotionFeed` — reuse `CMMotionManager`, no second instance), `ios/Camera/ui/CameraScreen.swift`, `ios/EngineTests/StabilityAdvisorTests.swift`, strings
   - **Scope:**
@@ -191,7 +191,7 @@ flowchart TD
     - Suggest per-frame shutter ceiling and frame count in a subtle HUD hint — never silently overrides manual exposure.
   - **Done when:** `StabilityAdvisorTests` covers jitter, braced, steady, and hysteresis edge cases.
 
-- [ ] **T3.4 · Multi-Frame Capture Progress HUD & Early-Stop-Keeping-Result**
+- [ ] **T3.4 · Multi-Frame Capture Progress HUD & Early-Stop-Keeping-Result** *(code implemented; awaiting 60s phone check)*
   - **Size:** S · **Depends on:** None · **Verify:** **Quick phone check (~60s)**
   - **Files:** `ios/Camera/capture/StackProgress.swift` (new pure-Swift), `ios/Camera/ui/CameraScreen.swift`, `ios/Camera/CameraViewModel.swift`, `ios/EngineTests/StackProgressTests.swift`, strings
   - **Scope:**
@@ -290,3 +290,7 @@ flowchart TD
   - **Merged 16-bit CFA DNG writer (`T2.2`):** `engine/src/main/cpp/dng_cfa_write.cpp` implements `extractDngStage1` (16-bit Bayer pixels, `black[4]`, `white`, `cfa[4]`, `asShotNeutral[3]`, mean `noiseScale`/`noiseOffset`) and `writeMergedCfaDng` (clones reference DNG, swaps stage-1 via `host.Make_dng_image`, clears stale `RawImageDigest` / `RawLossyCompressedImage` / `RawLossyCompressedImageDigest`, updates quad blacks / `WhiteLevel` / `BaselineExposure += extraBaselineEv`, scales `NoiseProfile` by `headroom * effectiveFrames` / `headroom^2 * effectiveFrames`, embeds optional native-orientation JPEG preview, preserves `"RBDP"` depth trailer). Rejects odd `ActiveArea`, `LinearizationTable`, and `BlackLevelDeltaH/V` so callers fall back cleanly. Exposed via `rb_dng_extract_stage1` / `rb_dng_write_merged_cfa` and `MergedDngWriter.swift`. `SyntheticBayerDng` in `MergedDngWriterTests.swift` is reusable for future Bayer DNG tests.
   - **Bayer bracket capture (`T2.3`, ready for `T3.1`/`T3.2`/`T3.4`):** Pure-Swift `BurstCapturePlan` (`ios/Camera/capture/BurstCapturePlan.swift`, in both `RawBoyEngineTests` and `RawBoyEngineTestsMac`) chunks frames to `maxBracketedCapturePhotoCount`, falls back to single shot when `< 2`, clamps ISO/duration, and supports `tailEvOffsets` (gated on `extendHighlights` in `captureBayerBurst`). `CameraController.captureBayerBurst(...)` streams frames into `BurstMerger` inside `autoreleasepool` with per-frame gain read from EXIF `ExposureTime × ISO` (falling back to `photo.bracketSettings` then plan), uses zero-copy `CVPixelBuffer` when frame 0 spot-checks bit-identical to stage-1 (else `MergedDngWriter.extractStage1` fallback), supports early stop via `shouldStop` / `Task.isCancelled` / session interruption, and always restores ProRAW and exposure mode. `CameraController.procAvailableMemoryMB()` is available in Release builds for `T3.1` memory logging.
     - *Follow-ups for `T3.1` / phone check:* block lens/mode switches while `activeBayerBurst` runs, confirm Personal Team provisioning accepts `increased-memory-limit`, and check locked-AE viewfinder exposure after a `-2 EV` tail burst.
+- **2026-12-15 (`#715`, Wave 4 implemented; `T3.3` done, `T3.1`/`T3.2`/`T3.4` awaiting phone check):**
+  - **Bayer burst merge & highlight bracket (`T3.1`, `T3.2`):** Added `CameraSettings.mergeBurst` (default `false`), `burstFrameCount` (`4` / `8`, default `8`), and `burstHighlightBracket` (default `false`) persisted in `CameraSettingsStore` and shown under Settings › Saving › RAW when `rawFormat == .bayer`. `CameraViewModel.shutter()` routes Bayer + `mergeBurst` + flash-off shots through `CameraController.captureBayerBurst(...)` (passing `BurstCapturePlan.highlightBracketTailOffsets = [-2, -2]` and `extendHighlights: true` when `burstHighlightBracket` is on), logs start/end `procAvailableMemoryMB()`, timing, weights, `drEv`, and `extraEv`, and develops with `lumaScale / effectiveFrames` (skipping single-frame `NoiseSelfTuning.learn` when `effectiveFrames > 1.01`). `BayerBurstResult.drEv` uses `BurstCapturePlan.appliedDrEv` so DNG `BaselineExposure` patching reflects the actual underexposure achieved (0 when locked/manual or clamped). Lens, facing, RAW format, video mode, and settings reset switches are blocked while `isMerging`, and `restoreState` reads live `hand`/`exposureLocked` on `queue` (`applyManualExposure()` for manual, clamped `prevDuration`/`prevIso` for locked AE, auto mode otherwise).
+  - **Stability advisor (`T3.3`, reusable for `T4.4`):** Pure-Swift `StabilityAdvisor` (`ios/Camera/capture/StabilityAdvisor.swift`, in `RawBoyEngineTests` and `RawBoyEngineTestsMac`) classifies a 1.5 s sliding window of `rotationRate` + `userAcceleration` with hysteresis and fast spike drop into `.handheld` (`1/30s`, 4f), `.braced` (`1/8s`, 8f), `.tripod` (`1s`, 8f). Wired into the existing `MotionFeed` in `CameraViewModel` (reusing the single `CMMotionManager`) and displayed as an advisory HUD pill when `bayerBurstActive && stabilityAvailable` (hidden when flash is on or on accelerometer fallback).
+  - **Progress HUD & early-stop (`T3.4`, reusable for `T4.2`):** Pure-Swift `StackProgress` (`ios/Camera/capture/StackProgress.swift`, in `RawBoyEngineTests` and `RawBoyEngineTestsMac`) drives the radial shutter progress ring, top-bar frame/time counter, and early-stop state machine (`.capturing` → `.stopping` → `.merging`). Tapping shutter mid-burst (or reaching `.critical` thermal state) stops cleanly after the current bracket chunk finishes (typically 3–4 frames) and saves all frames captured so far with VoiceOver announcements; shutter stays locked during `.stopping`/`.merging`.

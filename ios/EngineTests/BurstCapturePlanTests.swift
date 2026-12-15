@@ -129,5 +129,56 @@ final class BurstCapturePlanTests: XCTestCase {
         XCTAssertEqual(plan.baseExposure.gain, meteredGain * 0.5, accuracy: meteredGain * 0.02)
         let tail = plan.chunks.flatMap { $0 }.last!
         XCTAssertEqual(tail.gain, meteredGain * 0.125, accuracy: meteredGain * 0.02)
+        XCTAssertTrue(plan.hasHighlightBracket)
+    }
+
+    func testHighlightBracketDefaults() {
+        XCTAssertEqual(BurstCapturePlan.highlightBracketTailOffsets, [-2, -2])
+        let plain = BurstCapturePlan.build(
+            baseFrames: 4,
+            maxBracketCount: 4,
+            meteredDurationNs: 10_000_000,
+            meteredIso: 200,
+            limits: limits
+        )
+        XCTAssertFalse(plain.hasHighlightBracket)
+        let bracketed = BurstCapturePlan.build(
+            baseFrames: 4,
+            maxBracketCount: 4,
+            meteredDurationNs: 10_000_000,
+            meteredIso: 200,
+            tailEvOffsets: BurstCapturePlan.highlightBracketTailOffsets,
+            limits: limits
+        )
+        XCTAssertTrue(bracketed.hasHighlightBracket)
+        XCTAssertEqual(bracketed.totalFrames, 6)
+        XCTAssertEqual(bracketed.chunks.map(\.count), [4, 2])
+    }
+
+    func testAppliedDrEvForBurst() {
+        // AE lock or manual ISO/shutter bypasses DR completely -> 0 EV patched.
+        XCTAssertEqual(
+            BurstCapturePlan.appliedDrEv(exposureEv: 0, actualCaptureEv: 0, requestedDrEv: 2, manualOrLocked: true),
+            0, accuracy: 1e-6
+        )
+        XCTAssertEqual(
+            BurstCapturePlan.appliedDrEv(exposureEv: 1, actualCaptureEv: 0, requestedDrEv: 2, manualOrLocked: true),
+            0, accuracy: 1e-6
+        )
+        // Normal DR +2 EV at 0 user EV: raw captured at -2 EV -> 2 EV applied.
+        XCTAssertEqual(
+            BurstCapturePlan.appliedDrEv(exposureEv: 0, actualCaptureEv: -2, requestedDrEv: 2, manualOrLocked: false),
+            2, accuracy: 1e-6
+        )
+        // Clamped ISO/duration only achieved -1.25 EV -> only 1.25 EV applied.
+        XCTAssertEqual(
+            BurstCapturePlan.appliedDrEv(exposureEv: 0, actualCaptureEv: -1.25, requestedDrEv: 2, manualOrLocked: false),
+            1.25, accuracy: 1e-6
+        )
+        // DR Off -> 0 EV.
+        XCTAssertEqual(
+            BurstCapturePlan.appliedDrEv(exposureEv: -1, actualCaptureEv: -1, requestedDrEv: 0, manualOrLocked: false),
+            0, accuracy: 1e-6
+        )
     }
 }

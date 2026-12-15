@@ -462,7 +462,7 @@ struct CameraScreen: View {
     }
 
     /** The bar has a status to show next to the flash: the recording timer, Retry or Saving. */
-    private var statusShown: Bool { vm.recordingSeconds != nil || vm.pending > 0 || vm.unsaved > 0 }
+    private var statusShown: Bool { vm.recordingSeconds != nil || vm.stackProgress != nil || vm.pending > 0 || vm.unsaved > 0 }
 
     /**
      * Shutter speed, ISO and white balance of the next photo, one line: in the top bar, or over the picture in
@@ -582,6 +582,21 @@ struct CameraScreen: View {
                 .font(.caption.monospacedDigit().weight(.semibold)).foregroundStyle(NoticeColors.critical)
                 .lineLimit(1).minimumScaleFactor(0.7)
                 .accessibilityLabel(tr("Recording %s seconds", seconds))
+        } else if let progress = vm.stackProgress {
+            let label: String = {
+                switch progress.phase {
+                case .capturing: return progress.counterText
+                case .stopping: return tr("Stopping… %s", progress.counterText)
+                case .merging: return tr("Merging…")
+                }
+            }()
+            Text(label)
+                .font(.caption.monospacedDigit().weight(.semibold))
+                .foregroundStyle(Color.cameraAccent)
+                .lineLimit(1).minimumScaleFactor(0.7)
+                .accessibilityLabel(progress.phase == .merging
+                    ? tr("Merging frames")
+                    : tr("Capturing %s of %s frames", progress.captured, progress.total))
         } else if vm.pending == 0 && vm.unsaved > 0 {
             // Photos refused some files (no access, no space): they are kept on the phone, one tap saves them again.
             Button(action: vm.retryUnsaved) {
@@ -1264,6 +1279,26 @@ struct CameraScreen: View {
                             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                             .allowsHitTesting(false)
                     }
+                    if vm.bayerBurstActive && vm.stabilityAvailable && vm.stackProgress == nil {
+                        let advice = vm.stabilityAdvice
+                        HStack(spacing: 4) {
+                            Image(systemName: advice.state.systemImage)
+                                .font(.caption2)
+                            Text("\(tr(advice.state.labelKey)) · ≤\(advice.maxShutterLabel) · \(tr("%s f", advice.suggestedFrames))")
+                                .font(.caption2.monospacedDigit().weight(.medium))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
+                        }
+                        .foregroundStyle(advice.state == .handheld ? .white.opacity(0.85) : Color.cameraAccent)
+                        .padding(.horizontal, 8)
+                        .frame(height: 22)
+                        .background(Color.black.opacity(0.55), in: Capsule())
+                        .padding(.top, vm.tripod ? 84 : 56)
+                        .padding(.leading, 8)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                        .allowsHitTesting(false)
+                        .accessibilityLabel(tr("%s, up to %s, %s", tr(advice.state.labelKey), advice.maxShutterLabel, trFrames(advice.suggestedFrames)))
+                    }
                 }
                 infoWidget(landscape: landscape, narrow: narrow)
                 if landscape { readoutPill(narrow: narrow) }
@@ -1645,6 +1680,17 @@ struct CameraScreen: View {
 
     private var shutterButton: some View {
         let ready = vm.status == .ready && !vm.switchingLens
+        let progress = vm.stackProgress
+        let shutterEnabled = ready && (progress == nil || progress?.canStopEarly == true)
+        let accessibilityLabelText: String = {
+            if let progress {
+                return progress.canStopEarly ? tr("Stop capture") : tr("Merging frames")
+            }
+            if vm.videoMode {
+                return vm.recordingSeconds != nil ? tr("Stop recording") : tr("Record")
+            }
+            return tr("Shutter")
+        }()
         return Button(action: vm.shutter) {
             Group {
                 if vm.videoMode {
@@ -1655,6 +1701,21 @@ struct CameraScreen: View {
                             RoundedRectangle(cornerRadius: 8).fill(Self.recordRed).padding(24)
                         } else {
                             Circle().fill(ready ? Self.recordRed : .gray).padding(8)
+                        }
+                    }
+                } else if let progress {
+                    // Multi-frame capture: radial progress ring; tap again while capturing to stop early & keep frames.
+                    ZStack {
+                        Circle().stroke(Color.white.opacity(0.28), lineWidth: 4)
+                        Circle()
+                            .trim(from: 0, to: CGFloat(progress.fraction))
+                            .stroke(Color.cameraAccent, style: StrokeStyle(lineWidth: 4, lineCap: .round))
+                            .rotationEffect(.degrees(-90))
+                            .animation(.linear(duration: 0.15), value: progress.fraction)
+                        if progress.canStopEarly {
+                            RoundedRectangle(cornerRadius: 8).fill(Color.white).padding(24)
+                        } else {
+                            ProgressView().tint(.white)
                         }
                     }
                 } else {
@@ -1678,15 +1739,17 @@ struct CameraScreen: View {
                     .accessibilityLabel(tr("The phone is hot"))
             }
         }
-        .disabled(!ready)
+        .disabled(!shutterEnabled)
         .scaleEffect(shutterScale)
-        .accessibilityLabel(vm.videoMode ? (vm.recordingSeconds != nil ? tr("Stop recording") : tr("Record")) : tr("Shutter"))
+        .accessibilityLabel(accessibilityLabelText)
+        .accessibilityValue(progress.map { tr("%s of %s frames", $0.captured, $0.total) } ?? "")
         .accessibilityIdentifier("cam.shutter")
     }
 
-    /** PHOTO / VIDEO by the shutter: the active side sits in a capsule. Not while recording. */
+    /** PHOTO / VIDEO by the shutter: the active side sits in a capsule. Not while recording or merging. */
     private func modeSwitch(vertical: Bool) -> some View {
-        Group {
+        let locked = vm.recordingSeconds != nil || vm.isMerging
+        return Group {
             if vertical {
                 VStack(spacing: 0) {
                     modeItem("PHOTO", video: false, accent: NoticeColors.lock)
@@ -1696,8 +1759,8 @@ struct CameraScreen: View {
                 HStack(spacing: 8) { modeItem("PHOTO", video: false); modeItem("VIDEO", video: true) }
             }
         }
-        .disabled(vm.recordingSeconds != nil || vm.status != .ready || vm.switchingLens)
-        .opacity(vm.recordingSeconds != nil ? 0.4 : 1)
+        .disabled(locked || vm.status != .ready || vm.switchingLens)
+        .opacity(locked ? 0.4 : 1)
     }
 
     private func modeItem(_ title: String, video: Bool, accent: Color = .white) -> some View {
@@ -1725,7 +1788,7 @@ struct CameraScreen: View {
                         .background(Circle().fill(Color(white: 0.16)).padding(4))
                 }
                 .buttonStyle(.plain)
-                .disabled(vm.status == .opening || vm.switchingLens || vm.recordingSeconds != nil)
+                .disabled(vm.status == .opening || vm.switchingLens || vm.recordingSeconds != nil || vm.isMerging)
                 .accessibilityLabel(vm.settings.front ? tr("Back camera") : tr("Selfie camera"))
             } else {
                 Color.clear

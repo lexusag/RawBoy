@@ -240,6 +240,23 @@ private struct SavingSettingsPage: View {
                     Text(tr("ProRAW: cleaner in low light")).tag(RawFormat.proRaw)
                     Text(tr("RAW: single exposure")).tag(RawFormat.bayer)
                 }
+                .disabled(vm.recordingSeconds != nil || vm.isMerging)
+                if vm.settings.rawFormat == .bayer {
+                    row("Burst merge", "Merges multiple Bayer RAW frames for cleaner shadows (flash off)",
+                        Binding(get: { vm.settings.mergeBurst }, set: vm.setMergeBurst))
+                        .disabled(vm.isMerging)
+                    if vm.settings.mergeBurst {
+                        Picker(tr("Burst frames"), selection: Binding(get: { vm.settings.burstFrameCount }, set: vm.setBurstFrameCount)) {
+                            ForEach(CameraSettings.burstFrameCounts, id: \.self) { count in
+                                Text(trFrames(count)).tag(count)
+                            }
+                        }
+                        .disabled(vm.isMerging)
+                        row("Highlight bracket (Experimental)", "Adds two −2 EV frames to recover bright highlights",
+                            Binding(get: { vm.settings.burstHighlightBracket }, set: vm.setBurstHighlightBracket))
+                            .disabled(vm.isMerging)
+                    }
+                }
                 if vm.settings.keepDng {
                     row("Also save JPEG", "Save a developed JPEG alongside each DNG",
                         Binding(get: { vm.settings.rawWithJpeg }, set: vm.setRawWithJpeg))
@@ -316,7 +333,7 @@ private struct GeneralSettingsPage: View {
             }
             Section {
                 Button(tr("Reset settings to defaults"), role: .destructive) { confirmReset = true }
-                    .disabled(vm.recordingSeconds != nil)
+                    .disabled(vm.recordingSeconds != nil || vm.isMerging)
                     .confirmationDialog(tr("Reset settings to defaults?"), isPresented: $confirmReset, titleVisibility: .visible) {
                         Button(tr("Reset"), role: .destructive) { vm.resetSettings() }
                         Button(tr("Cancel"), role: .cancel) {}

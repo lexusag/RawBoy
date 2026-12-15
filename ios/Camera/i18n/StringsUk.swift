@@ -1363,4 +1363,48 @@ let ukrainian: [String: String] = [
         "Вимкнути: %s",
     "DR (+1 or +2) underexposes the raw to protect bright highlights, then lifts the picture back to normal brightness.":
         "DR (+1 або +2) недоекспонує raw, щоб зберегти яскраві світлі тони, а потім повертає нормальну яскравість кадру.",
+    "Burst merge":
+        "Об’єднання серії",
+    "Merges multiple Bayer RAW frames for cleaner shadows (flash off)":
+        "Об’єднує кілька кадрів Bayer RAW для чистіших тіней (без спалаху)",
+    "Burst frames":
+        "Кадри в серії",
+    "%s frames":
+        "%s кадрів",
+    "Highlight bracket (Experimental)":
+        "Брекетинг світлих тонів (експериментально)",
+    "Adds two −2 EV frames to recover bright highlights":
+        "Додає два кадри −2 EV для відновлення яскравих світлих тонів",
+    "Handheld":
+        "З рук",
+    "Braced":
+        "З опорою",
+    "%s f":
+        "%s к.",
+    "%s, up to %s, %s":
+        "%s, до %s, %s",
+    "Capturing %s frames":
+        "Зйомка %s кадрів",
+    "Capturing %s of %s frames":
+        "Зйомка %s з %s кадрів",
+    "Stopping… %s":
+        "Зупинка… %s",
+    "Merging…":
+        "Об’єднання…",
+    "Merging frames":
+        "Об’єднання кадрів",
+    "Stop capture":
+        "Зупинити зйомку",
+    "%s of %s frames":
+        "%s з %s кадрів",
+    "Stopping capture, keeping %s frames":
+        "Зупинка зйомки, зберігається %s кадрів",
+    "Capture stopped: the phone is too hot":
+        "Зйомку зупинено: телефон занадто гарячий",
+    "Saved %s of %s frames":
+        "Збережено %s з %s кадрів",
+    "With Bayer RAW, Burst merge in Settings combines 4 or 8 frames for cleaner shadows; tap the shutter again mid-burst to stop after the current bracket chunk and keep the frames captured so far.":
+        "У Bayer RAW «Об’єднання серії» в Налаштуваннях поєднує 4 або 8 кадрів для чистіших тіней; торкніться затвора ще раз під час серії, щоб зупинити після поточного блоку брекетингу й зберегти вже зняті кадри.",
+    "Highlight bracket (Experimental) adds two −2 EV frames to recover bright highlights, and the stability hint suggests shutter speed and frame count without changing your manual settings.":
+        "«Брекетинг світлих тонів (експериментально)» додає два кадри −2 EV для відновлення яскравих світлих тонів, а підказка стабільності радить витримку й кількість кадрів, не змінюючи ручних налаштувань.",
 ]
