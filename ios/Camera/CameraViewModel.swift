@@ -3640,13 +3640,13 @@ final class CameraViewModel: ObservableObject {
                     defer { img.close() }
                     let decodeMs = Int(Date().timeIntervalSince(decodeStart) * 1000)
                     #if DEBUG
-                    Self.log.notice(
-                        "decode[debug] \(shot.name, privacy: .public): format=\(shot.rawFormat.rawValue, privacy: .public) "
-                            + "mode=\(s.proRawExposureMode.rawValue, privacy: .public) iso=\(String(format: "%.0f", img.iso), privacy: .public) "
-                            + "dur=\(String(format: "%.5f", img.metadata.exposureTime.isFinite ? img.metadata.exposureTime : Double(shot.exposureSeconds)), privacy: .public)s "
-                            + "compEv=\(String(format: "%.2f", shot.compensationEv), privacy: .public) "
-                            + "baselineExposure=\(String(format: "%.3f", img.baselineExposure), privacy: .public)EV"
+                    let durSec = img.metadata.exposureTime.isFinite ? img.metadata.exposureTime : Double(shot.exposureSeconds)
+                    let debugMsg = String(
+                        format: "decode[debug] %@: format=%@ mode=%@ iso=%.0f dur=%.5fs compEv=%.2f baselineExposure=%.3fEV",
+                        shot.name, shot.rawFormat.rawValue, s.proRawExposureMode.rawValue,
+                        img.iso, durSec, shot.compensationEv, img.baselineExposure
                     )
+                    Self.log.notice("\(debugMsg, privacy: .public)")
                     #endif
                     let proRaw = shot.rawFormat == .proRaw
                     let noiseKey = CameraSettings.lensKey(s.front, s.lens, shot.rawFormat)

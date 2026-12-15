@@ -2607,13 +2607,14 @@ final class CameraController: NSObject, @unchecked Sendable {
         case .quality: "quality"
         @unknown default: "\(settings.photoQualityPrioritization.rawValue)"
         }
-        Self.log.notice(
-            "shoot[debug]: proRawEnabled=\(self.photoOutput.isAppleProRAWEnabled) prio=\(prioLabel, privacy: .public) "
-                + "bias=\(String(format: "%.2f", deviceBias), privacy: .public)EV "
-                + "iso=\(String(format: "%.0f", iso), privacy: .public) dur=\(String(format: "%.5f", exposureSeconds), privacy: .public)s "
-                + "manualEv=\(manualEv.map { String(format: "%.2f", $0) } ?? "nil", privacy: .public) "
-                + "biasEv=\(biasEv.map { String(format: "%.2f", $0) } ?? "nil", privacy: .public)"
+        let manualStr = manualEv.map { String(format: "%.2f", $0) } ?? "nil"
+        let biasStr = biasEv.map { String(format: "%.2f", $0) } ?? "nil"
+        let shootMsg = String(
+            format: "shoot[debug]: proRawEnabled=%@ prio=%@ bias=%.2fEV iso=%.0f dur=%.5fs manualEv=%@ biasEv=%@",
+            self.photoOutput.isAppleProRAWEnabled ? "true" : "false", prioLabel,
+            deviceBias, iso, exposureSeconds, manualStr, biasStr
         )
+        Self.log.notice("\(shootMsg, privacy: .public)")
         #endif
         // What the photo carries over AE's metering: a raw's manual exposure, a DEBUG target bias, or a JPEG lens's AE bias.
         let compensation = manualEv ?? biasEv ?? (jpeg ? stateLock.withLock { state.compensationEv } : 0)
@@ -2782,12 +2783,13 @@ final class CameraController: NSObject, @unchecked Sendable {
             Self.log.notice("burstProbe thermal transition -> \(name, privacy: .public)")
         }
 
-        Self.log.notice(
-            "burstProbe start: lens=\(setup.lensDesc, privacy: .public) fmt=\(DeviceReport.fourcc(setup.bayerType), privacy: .public) "
-                + "brackets=\(totalBrackets)x\(setup.frameCount) iso=\(Int(setup.iso)) dur=\(String(format: "%.4fs", setup.duration.seconds), privacy: .public) "
-                + "ois=\(setup.ois) footprint=\(String(format: "%.1f", startFootprint), privacy: .public)MB "
-                + "avail=\(String(format: "%.1f", startAvail), privacy: .public)MB thermal=\(DeviceReport.thermal(startThermal), privacy: .public)"
+        let startMsg = String(
+            format: "burstProbe start: lens=%@ fmt=%@ brackets=%dx%d iso=%d dur=%.4fs ois=%@ footprint=%.1fMB avail=%.1fMB thermal=%@",
+            setup.lensDesc, DeviceReport.fourcc(setup.bayerType), totalBrackets, setup.frameCount,
+            Int(setup.iso), setup.duration.seconds, setup.ois ? "true" : "false",
+            startFootprint, startAvail, DeviceReport.thermal(startThermal)
         )
+        Self.log.notice("\(startMsg, privacy: .public)")
 
         var totalFrames = 0
         var allIntervalsMs: [Double] = []
@@ -2961,12 +2963,12 @@ final class CameraController: NSObject, @unchecked Sendable {
             }
             let idx = framesReceived
             framesReceived += 1
-            CameraController.log.notice(
-                "burstProbe b\(self.bracketIndex) f\(idx): dt=\(String(format: "%.1f", dtMs), privacy: .public)ms "
-                    + "pb=\(dims, privacy: .public) footprint=\(String(format: "%.1f", fp), privacy: .public)MB "
-                    + "avail=\(String(format: "%.1f", av), privacy: .public)MB "
-                    + "thermal=\(DeviceReport.thermal(ProcessInfo.processInfo.thermalState), privacy: .public)"
+            let frameMsg = String(
+                format: "burstProbe b%d f%d: dt=%.1fms pb=%@ footprint=%.1fMB avail=%.1fMB thermal=%@",
+                bracketIndex, idx, dtMs, dims, fp, av,
+                DeviceReport.thermal(ProcessInfo.processInfo.thermalState)
             )
+            CameraController.log.notice("\(frameMsg, privacy: .public)")
         }
 
         func photoOutput(_ output: AVCapturePhotoOutput, didFinishCaptureFor resolvedSettings: AVCaptureResolvedPhotoSettings,
@@ -2979,11 +2981,11 @@ final class CameraController: NSObject, @unchecked Sendable {
             }
             let pauseMs = prevBracketEnd.map { (firstCaptureAt ?? startedAt) - $0 }.map { $0 * 1000 }
             let elapsedMs = (finishedAt - startedAt) * 1000
-            CameraController.log.notice(
-                "burstProbe b\(self.bracketIndex) done: \(self.framesReceived) frames in \(String(format: "%.1f", elapsedMs), privacy: .public)ms "
-                    + "peak=\(String(format: "%.1f", self.peakFootprintMB), privacy: .public)MB "
-                    + "minAvail=\(String(format: "%.1f", self.minAvailMB), privacy: .public)MB"
+            let doneMsg = String(
+                format: "burstProbe b%d done: %d frames in %.1fms peak=%.1fMB minAvail=%.1fMB",
+                bracketIndex, framesReceived, elapsedMs, peakFootprintMB, minAvailMB
             )
+            CameraController.log.notice("\(doneMsg, privacy: .public)")
             done(.success(BracketProbeStats(
                 framesReceived: framesReceived,
                 frameIntervalsMs: frameIntervalsMs,
