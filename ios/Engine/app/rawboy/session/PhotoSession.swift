@@ -373,6 +373,7 @@ public final class PhotoSession: ObservableObject {
             aiRunningFor = nil
             aiDenoiseWorking = false
             aiDetail = nil
+            aiResult = nil
             return
         }
         let luma = Float(params.denoise.rounded()) / 100
@@ -393,6 +394,7 @@ public final class PhotoSession: ObservableObject {
         }
         aiDetail = nil
         if let running = aiRunningFor, running.texture === tile.texture, running.key == key { return }  // Strength moved meanwhile
+        aiResult = nil
         aiDenoiseWork?.cancel()
         aiRunningFor = (tile.texture, key)
         aiDenoiseWorking = true
@@ -1009,6 +1011,11 @@ public final class PhotoSession: ObservableObject {
     public func close() {
         depthTask?.cancel()
         aiDenoiseWork?.cancel()
+        aiDenoiseWork = nil
+        aiRunningFor = nil
+        aiDenoiseWorking = false
+        aiDetail = nil
+        aiResult = nil
         image?.close()
         image = nil
         cachedNoise = nil

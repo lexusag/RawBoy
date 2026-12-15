@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { floatToHalf, halfToFloat } from '../util/half';
 import {
+  AI_DENOISE_IDLE_MS,
   AI_DENOISE_MARGIN,
   AI_DENOISE_OUT_BIAS,
   AI_DENOISE_OUT_SCALE,
@@ -8,6 +9,7 @@ import {
   blendHalfRgb,
   denoiseTiled,
   reflectIndex,
+  runAiDenoise,
   tileStarts,
   tileWeights1D,
   type AiTileRunner,
@@ -126,5 +128,59 @@ describe('AiDenoiser', () => {
     expect(halfToFloat(mid[0])).toBeCloseTo(0.5, 2);
     expect(halfToFloat(mid[1])).toBeCloseTo(0.4, 2);
     expect(halfToFloat(mid[2])).toBeCloseTo(0.3, 2);
+  });
+
+  it('releases and terminates the worker after idle and respawns it on the next call', async () => {
+    vi.useFakeTimers();
+    const workers: FakeWorker[] = [];
+    class FakeWorker {
+      onmessage: ((ev: MessageEvent) => void) | null = null;
+      onerror: ((ev: ErrorEvent) => void) | null = null;
+      posted: unknown[] = [];
+      terminated = false;
+      constructor() {
+        workers.push(this);
+      }
+      postMessage(msg: { type: string; id?: number; pixels?: Uint16Array }) {
+        this.posted.push(msg);
+        if (msg.type === 'run') {
+          this.onmessage?.({
+            data: { id: msg.id, type: 'done', pixels: msg.pixels, elapsedMs: 1, provider: 'webgpu', tiles: 1 },
+          } as MessageEvent);
+        } else if (msg.type === 'release') {
+          this.onmessage?.({ data: { type: 'released' } } as MessageEvent);
+        }
+      }
+      terminate() {
+        this.terminated = true;
+      }
+    }
+    vi.stubGlobal('Worker', FakeWorker);
+    try {
+      const px = new Uint16Array(3);
+      await runAiDenoise(px, 1, 1).promise;
+      expect(workers).toHaveLength(1);
+      expect(workers[0].terminated).toBe(false);
+
+      // A second call before the idle timeout reuses the warm worker.
+      vi.advanceTimersByTime(AI_DENOISE_IDLE_MS - 1000);
+      await runAiDenoise(px, 1, 1).promise;
+      expect(workers).toHaveLength(1);
+      expect(workers[0].terminated).toBe(false);
+
+      // After the idle timeout, the worker is asked to release and terminated.
+      vi.advanceTimersByTime(AI_DENOISE_IDLE_MS);
+      expect(workers[0].posted.some((m) => (m as { type: string }).type === 'release')).toBe(true);
+      expect(workers[0].terminated).toBe(true);
+
+      // A subsequent call spawns a fresh worker.
+      await runAiDenoise(px, 1, 1).promise;
+      expect(workers).toHaveLength(2);
+      expect(workers[1].terminated).toBe(false);
+    } finally {
+      vi.advanceTimersByTime(AI_DENOISE_IDLE_MS);
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
   });
 });

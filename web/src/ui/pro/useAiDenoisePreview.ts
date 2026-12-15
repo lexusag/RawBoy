@@ -44,7 +44,8 @@ export function useAiDenoisePreview(session: SessionState, params: DevelopParams
 
   useEffect(() => {
     if (!enabled || !detail) {
-      setStatus({ kind: 'idle' });
+      done.current = null;
+      setStatus((s) => (s.kind === 'idle' ? s : { kind: 'idle' }));
       return;
     }
     if (done.current?.tile === detail && done.current.key === denoiseKey) return;

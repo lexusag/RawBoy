@@ -190,8 +190,43 @@ export async function denoiseTiled(
 type Ort = typeof import('onnxruntime-web/jspi');
 type Session = import('onnxruntime-web/jspi').InferenceSession;
 
+/** How long the ONNX session and worker stay warm after the last denoise finishes before releasing RAM. */
+export const AI_DENOISE_IDLE_MS = 30_000;
+
 let ortPromise: Promise<Ort> | null = null;
 let sessionPromise: Promise<{ ort: Ort; session: Session; provider: 'webgpu' | 'wasm' }> | null = null;
+let activeRuns = 0;
+let sessionIdleTimer: ReturnType<typeof setTimeout> | null = null;
+
+function cancelSessionIdleTimer() {
+  if (sessionIdleTimer != null) {
+    clearTimeout(sessionIdleTimer);
+    sessionIdleTimer = null;
+  }
+}
+
+function scheduleSessionIdleRelease() {
+  cancelSessionIdleTimer();
+  if (activeRuns > 0 || sessionPromise == null) return;
+  sessionIdleTimer = setTimeout(() => {
+    sessionIdleTimer = null;
+    if (activeRuns === 0) void releaseAiDenoiseSession();
+  }, AI_DENOISE_IDLE_MS);
+}
+
+/** Releases the cached ONNX Runtime session (WebGPU/WASM buffers); reloaded on the next call. */
+export async function releaseAiDenoiseSession(): Promise<void> {
+  cancelSessionIdleTimer();
+  const pending = sessionPromise;
+  sessionPromise = null;
+  if (!pending) return;
+  try {
+    const { session } = await pending;
+    await session.release();
+  } catch {
+    // Session failed to initialise or was already released.
+  }
+}
 
 function getSession(baseUrl: string) {
   return (sessionPromise ??= (async () => {
@@ -223,25 +258,32 @@ export async function denoiseHere(
   onProgress?: (p: AiDenoiseProgress) => void,
   isCancelled?: () => boolean,
 ): Promise<AiDenoiseResult> {
-  const t0 = performance.now();
-  const total = tileStarts(width).length * tileStarts(height).length;
-  onProgress?.({ done: 0, total, provider: 'loading' });
-  const { ort, session, provider } = await getSession(baseUrl);
-  if (isCancelled?.()) throw new Error('cancelled');
-  onProgress?.({ done: 0, total, provider });
-  const inputName = session.inputNames[0];
-  const outputName = session.outputNames[0];
-  const runTile: AiTileRunner = async (input, tile) => {
-    const tensor = new ort.Tensor('float32', input, [1, 3, tile, tile]);
-    const outputs = await session.run({ [inputName]: tensor });
-    const out = outputs[outputName];
-    const data = (await out.getData()) as Float32Array;
-    tensor.dispose();
-    out.dispose();
-    return data;
-  };
-  const out = await denoiseTiled(pixels, width, height, runTile, (done) => onProgress?.({ done, total, provider }), isCancelled);
-  return { pixels: out, elapsedMs: Math.round(performance.now() - t0), provider, tiles: total };
+  cancelSessionIdleTimer();
+  activeRuns++;
+  try {
+    const t0 = performance.now();
+    const total = tileStarts(width).length * tileStarts(height).length;
+    onProgress?.({ done: 0, total, provider: 'loading' });
+    const { ort, session, provider } = await getSession(baseUrl);
+    if (isCancelled?.()) throw new Error('cancelled');
+    onProgress?.({ done: 0, total, provider });
+    const inputName = session.inputNames[0];
+    const outputName = session.outputNames[0];
+    const runTile: AiTileRunner = async (input, tile) => {
+      const tensor = new ort.Tensor('float32', input, [1, 3, tile, tile]);
+      const outputs = await session.run({ [inputName]: tensor });
+      const out = outputs[outputName];
+      const data = (await out.getData()) as Float32Array;
+      tensor.dispose();
+      out.dispose();
+      return data;
+    };
+    const out = await denoiseTiled(pixels, width, height, runTile, (done) => onProgress?.({ done, total, provider }), isCancelled);
+    return { pixels: out, elapsedMs: Math.round(performance.now() - t0), provider, tiles: total };
+  } finally {
+    activeRuns = Math.max(0, activeRuns - 1);
+    scheduleSessionIdleRelease();
+  }
 }
 
 let gpuCheck: Promise<boolean> | null = null;
@@ -269,7 +311,8 @@ export function aiDenoiseFast(): Promise<boolean> {
 type WorkerOut =
   | { id: number; type: 'progress'; done: number; total: number; provider: 'webgpu' | 'wasm' | 'loading' }
   | { id: number; type: 'done'; pixels: Uint16Array; elapsedMs: number; provider: 'webgpu' | 'wasm'; tiles: number }
-  | { id: number; type: 'error'; error: string };
+  | { id: number; type: 'error'; error: string }
+  | { type: 'released' };
 
 interface PendingJob {
   resolve: (r: AiDenoiseResult) => void;
@@ -281,11 +324,18 @@ class DenoiseWorkerClient {
   private readonly worker: Worker;
   private nextId = 1;
   private readonly pending = new Map<number, PendingJob>();
+  private idleTimer: ReturnType<typeof setTimeout> | null = null;
+  private terminateTimer: ReturnType<typeof setTimeout> | null = null;
+  private closing = false;
 
   constructor() {
     this.worker = new Worker(new URL('../../worker/denoise.worker.ts', import.meta.url), { type: 'module' });
     this.worker.onmessage = (ev: MessageEvent<WorkerOut>) => {
       const msg = ev.data;
+      if (msg.type === 'released') {
+        this.finishTerminate();
+        return;
+      }
       const job = this.pending.get(msg.id);
       if (!job) return;
       if (msg.type === 'progress') {
@@ -298,12 +348,48 @@ class DenoiseWorkerClient {
       } else {
         job.reject(new Error(msg.error));
       }
+      this.scheduleIdleRelease();
     };
     this.worker.onerror = (ev) => {
       const err = new Error(ev.message || 'AI denoise worker failed');
       for (const job of this.pending.values()) job.reject(err);
       this.pending.clear();
+      this.clearIdleTimer();
+      this.closing = true;
+      if (client === this) client = null;
+      this.finishTerminate();
     };
+  }
+
+  private clearIdleTimer() {
+    if (this.idleTimer != null) {
+      clearTimeout(this.idleTimer);
+      this.idleTimer = null;
+    }
+  }
+
+  private scheduleIdleRelease() {
+    if (this.pending.size > 0 || this.closing) return;
+    this.clearIdleTimer();
+    this.idleTimer = setTimeout(() => this.releaseNow(), AI_DENOISE_IDLE_MS);
+  }
+
+  /** Asks the worker to release its ONNX/WebGPU session, then terminates it to return WASM linear memory to the OS. */
+  releaseNow() {
+    this.clearIdleTimer();
+    if (this.pending.size > 0 || this.closing) return;
+    this.closing = true;
+    if (client === this) client = null;
+    this.worker.postMessage({ type: 'release' });
+    this.terminateTimer = setTimeout(() => this.finishTerminate(), 5_000);
+  }
+
+  private finishTerminate() {
+    if (this.terminateTimer != null) {
+      clearTimeout(this.terminateTimer);
+      this.terminateTimer = null;
+    }
+    this.worker.terminate();
   }
 
   run(
@@ -312,6 +398,7 @@ class DenoiseWorkerClient {
     height: number,
     onProgress?: (p: AiDenoiseProgress) => void,
   ): { promise: Promise<AiDenoiseResult>; cancel: () => void } {
+    this.clearIdleTimer();
     const id = this.nextId++;
     const copy = pixels.slice();
     const baseUrl = typeof document !== 'undefined' ? document.baseURI : '';
@@ -326,6 +413,7 @@ class DenoiseWorkerClient {
         job.reject(new Error('cancelled'));
       }
       this.worker.postMessage({ type: 'cancel', id });
+      this.scheduleIdleRelease();
     };
     return { promise, cancel };
   }
