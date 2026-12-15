@@ -15,6 +15,26 @@ enum RawFormat: String, CaseIterable {
 
 enum FlashMode: String { case off, on }
 
+#if DEBUG
+/**
+ * Debug A/B switch for ProRAW captures when `exposureEv != 0`:
+ * - `customExposure`: production path (`setExposureModeCustom` + `.speed` prioritization).
+ * - `targetBias`: leaves AE running with `setExposureTargetBias(ev)` and `.balanced` prioritization to test
+ *   whether Apple ProRAW keeps multi-frame fusion under EV bias.
+ */
+enum ProRawExposureMode: String, CaseIterable, Sendable {
+    case customExposure
+    case targetBias
+
+    var label: String {
+        switch self {
+        case .customExposure: "Custom exposure (.speed)"
+        case .targetBias: "AE target bias (.balanced)"
+        }
+    }
+}
+#endif
+
 /**
  * How the user changes focal length: continuous pinch zoom across lenses (default, utilising the bigger sensor and
  * high-res sensor crop where possible), or classic discrete lens switching (UW / W / T) with no digital crop.
@@ -179,6 +199,8 @@ struct CameraSettings: Equatable {
     #if DEBUG
     /** Debug override for the video capture tier (Auto / Apple Log / 10-bit HLG / SDR), for A/B testing on one phone. */
     var videoTierPreference = VideoTierPreference.auto
+    /** Debug A/B mode for ProRAW captures at exposureEv != 0 (production always uses custom exposure). */
+    var proRawExposureMode = ProRawExposureMode.customExposure
     #endif
     /** Effective video tier preference: always `.auto` in Release, user-selectable in Debug. */
     var effectiveVideoTier: VideoTierPreference {
@@ -396,6 +418,8 @@ enum CameraSettingsStore {
         #if DEBUG
         s.videoTierPreference = d.string(forKey: "camera.videoTierPreference")
             .flatMap(VideoTierPreference.init(rawValue:)) ?? def.videoTierPreference
+        s.proRawExposureMode = d.string(forKey: "camera.proRawExposureMode")
+            .flatMap(ProRawExposureMode.init(rawValue:)) ?? def.proRawExposureMode
         #endif
         s.grain = d.object(forKey: "camera.grain") as? Bool ?? def.grain
         s.trackFocus = d.object(forKey: "camera.trackFocus") as? Bool ?? def.trackFocus
@@ -496,6 +520,7 @@ enum CameraSettingsStore {
         d.set(s.videoStabilization, forKey: "camera.videoStabilization")
         #if DEBUG
         d.set(s.videoTierPreference.rawValue, forKey: "camera.videoTierPreference")
+        d.set(s.proRawExposureMode.rawValue, forKey: "camera.proRawExposureMode")
         #endif
         d.set(s.grain, forKey: "camera.grain")
         d.set(s.trackFocus, forKey: "camera.trackFocus")

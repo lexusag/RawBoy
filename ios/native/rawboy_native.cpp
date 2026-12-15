@@ -253,16 +253,20 @@ size_t rb_sync_heal(RBImage* image, const float* spots, size_t spotCount, const 
     }
 }
 
-int rb_dng_embed_preview(const uint8_t* dng, size_t dngSize, const uint8_t* previewJpeg, size_t previewSize,
-                         uint8_t** out, size_t* outSize, char* error, size_t errorSize) {
+int rb_dng_rewrite(const uint8_t* dng, size_t dngSize, const uint8_t* previewJpeg, size_t previewSize,
+                   float baselineExposureDelta, uint8_t** out, size_t* outSize, char* error, size_t errorSize) {
     if (out) *out = nullptr;
     if (outSize) *outSize = 0;
 #if RAWBOY_WITH_DNG_SDK
-    if (!dng || dngSize == 0 || !previewJpeg || previewSize == 0 || !out || !outSize) return 1;
+    const bool hasPreview = previewJpeg != nullptr && previewSize > 0;
+    const bool hasBaseline = std::isfinite(baselineExposureDelta) && baselineExposureDelta != 0.0f;
+    if (!dng || dngSize == 0 || (!hasPreview && !hasBaseline) || !out || !outSize) return 1;
     try {
         std::vector<uint8_t> result;
         std::string err;
-        const auto r = rawboy::rewriteDng(dng, dngSize, false, 0.2f, 5, previewJpeg, previewSize, result, err);
+        const auto r = rawboy::rewriteDng(dng, dngSize, false, 0.2f, 5, hasPreview ? previewJpeg : nullptr,
+                                          hasPreview ? previewSize : 0, result, err,
+                                          hasBaseline ? baselineExposureDelta : 0.0f);
         if (r == rawboy::TranscodeResult::NotApplicable) return 1;
         if (r == rawboy::TranscodeResult::Failed) {
             if (error && errorSize > 0) {
@@ -288,10 +292,21 @@ int rb_dng_embed_preview(const uint8_t* dng, size_t dngSize, const uint8_t* prev
     (void)dngSize;
     (void)previewJpeg;
     (void)previewSize;
+    (void)baselineExposureDelta;
     (void)error;
     (void)errorSize;
     return 2;
 #endif
+}
+
+int rb_dng_embed_preview(const uint8_t* dng, size_t dngSize, const uint8_t* previewJpeg, size_t previewSize,
+                         uint8_t** out, size_t* outSize, char* error, size_t errorSize) {
+    if (!previewJpeg || previewSize == 0) {
+        if (out) *out = nullptr;
+        if (outSize) *outSize = 0;
+        return 1;
+    }
+    return rb_dng_rewrite(dng, dngSize, previewJpeg, previewSize, 0.0f, out, outSize, error, errorSize);
 }
 
 void rb_dng_free(uint8_t* buffer) { std::free(buffer); }

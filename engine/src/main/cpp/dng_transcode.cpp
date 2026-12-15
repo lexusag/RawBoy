@@ -19,6 +19,7 @@
 #include "dng_preview.h"
 #include "dng_stream.h"
 
+#include <cmath>
 #include <cstring>
 #include <new>
 
@@ -50,9 +51,10 @@ private:
 
 TranscodeResult rewriteDng(const uint8_t* data, size_t size, bool lossyJxl, float distance, int effort,
                            const uint8_t* previewJpeg, size_t previewSize, std::vector<uint8_t>& out,
-                           std::string& error) {
+                           std::string& error, float baselineExposureDelta) {
     const bool wantPreview = previewJpeg != nullptr && previewSize > 0;
-    if (!lossyJxl && !wantPreview) return TranscodeResult::NotApplicable;
+    const bool wantBaseline = std::isfinite(baselineExposureDelta) && baselineExposureDelta != 0.0f;
+    if (!lossyJxl && !wantPreview && !wantBaseline) return TranscodeResult::NotApplicable;
     try {
         TranscodeHost host(distance, static_cast<uint32>(effort));
         host.SetSaveDNGVersion(dngVersion_SaveDefault);
@@ -80,7 +82,7 @@ TranscodeResult rewriteDng(const uint8_t* data, size_t size, bool lossyJxl, floa
         if (lossyJxl) {
             negative->BuildStage2Image(host);
             // A DNG that isn't a 2x2 CFA mosaic (or is already lossy JPEG XL) skips lossy compression; if no preview
-            // was requested either, leave the original file untouched.
+            // or baseline shift was requested either, leave the original file untouched.
             if (negative->NeedLossyCompressMosaicJXL(host)) {
                 negative->BuildStage3Image(host);
                 negative->LossyCompressMosaicJXL(host, writer);
@@ -98,7 +100,13 @@ TranscodeResult rewriteDng(const uint8_t* data, size_t size, bool lossyJxl, floa
             previewAdded = appendJpegPreview(host, previewJpeg, previewSize, "RawBoy Camera", previews);
         }
 
-        if (!compressed && !previewAdded) return TranscodeResult::NotApplicable;
+        bool baselinePatched = false;
+        if (wantBaseline) {
+            negative->SetBaselineExposure(negative->BaselineExposure() + static_cast<real64>(baselineExposureDelta));
+            baselinePatched = true;
+        }
+
+        if (!compressed && !previewAdded && !baselinePatched) return TranscodeResult::NotApplicable;
 
         dng_memory_stream outStream(host.Allocator());
         outStream.SetBigEndian(false);

@@ -1,4 +1,5 @@
 @preconcurrency import AVFoundation
+import Darwin
 import Foundation
 import ImageIO
 import os
@@ -72,6 +73,10 @@ final class CameraController: NSObject, @unchecked Sendable {
         let compensationEv: Float
         /** Taken with the LiDAR camera standing in for W: its raw doesn't calibrate W's viewfinder. */
         var lidar = false
+        #if DEBUG
+        /** True when this shot actually ran through the DEBUG ProRAW AE target-bias (.balanced) path. */
+        var usedTargetBias = false
+        #endif
     }
 
     /**
@@ -84,6 +89,80 @@ final class CameraController: NSObject, @unchecked Sendable {
      * started before it must not then write its stale compensation. The camera queue's own.
      */
     private var manualEpoch = 0
+    #if DEBUG
+    /** Debug A/B mode for ProRAW shots when exposureEv != 0 (`CameraSettings.proRawExposureMode`). Queue-owned. */
+    private var proRawExposureMode = ProRawExposureMode.customExposure
+    /** In-flight ProRAW target-bias captures sharing AE bias; cleared back to 0 when the last finishes. Queue-owned. */
+    private var proRawBiasCaptures = 0
+    /** Bumped on lens switch or mode switch so stale target-bias completions never clobber a newer state. Queue-owned. */
+    private var proRawBiasEpoch = 0
+
+    func setProRawExposureMode(_ mode: ProRawExposureMode) {
+        queue.async {
+            guard self.proRawExposureMode != mode else { return }
+            self.proRawExposureMode = mode
+            self.proRawBiasCaptures = 0
+            self.proRawBiasEpoch += 1
+            if mode == .customExposure, !self.shootsJpeg, let device = self.input?.device {
+                self.clearExposureBias(device)
+                if self.manual == nil && self.hand == nil {
+                    self.stateLock.withLock { self.state.compensationEv = 0 }
+                }
+            }
+            Self.log.notice("ProRAW EV mode (Debug): \(mode.rawValue, privacy: .public)")
+        }
+    }
+
+    /**
+     * Applies AE `setExposureTargetBias(ev)` while keeping continuous AE active (for ProRAW `.balanced` A/B testing).
+     * Calls [ready] on the queue with the clamped bias EV, or nil if unavailable. Each non-nil call must be matched by
+     * `endTargetBiasExposure(epoch:)`.
+     */
+    private func beginTargetBiasExposure(ev: Float, ready: @escaping (Float?) -> Void) {
+        guard let device = input?.device else { ready(nil); return }
+        let target = min(max(ev, device.minExposureTargetBias), device.maxExposureTargetBias)
+        do {
+            try device.lockForConfiguration()
+        } catch {
+            Self.log.error("target bias exposure: \(error.localizedDescription, privacy: .public)")
+            ready(nil)
+            return
+        }
+        proRawBiasCaptures += 1
+        let epoch = proRawBiasEpoch
+        if device.exposureMode != .continuousAutoExposure, device.isExposureModeSupported(.continuousAutoExposure) {
+            device.exposureMode = .continuousAutoExposure
+        }
+        let once = Once()
+        let proceed = { [weak self] in
+            guard let self, once.first() else { return }
+            guard epoch == self.proRawBiasEpoch else { ready(nil); return }
+            let applied = device.exposureTargetBias
+            self.stateLock.withLock { self.state.compensationEv = applied }
+            Self.log.notice("target bias \(ev, privacy: .public) EV applied: device bias \(applied, privacy: .public) EV, ISO \(device.iso, privacy: .public), dur \(device.exposureDuration.seconds, privacy: .public)s")
+            ready(applied)
+        }
+        device.setExposureTargetBias(target) { [weak self] _ in
+            self?.queue.async { proceed() }
+        }
+        device.unlockForConfiguration()
+        queue.asyncAfter(deadline: .now() + 1) { proceed() }
+    }
+
+    /** Restores AE exposure target bias to 0 once the last in-flight target-bias ProRAW shot finishes. Queue-owned. */
+    private func endTargetBiasExposure(epoch: Int) {
+        guard epoch == proRawBiasEpoch else { return }
+        guard proRawBiasCaptures > 0 else { return }
+        proRawBiasCaptures -= 1
+        if proRawBiasCaptures > 0 { return }
+        if !shootsJpeg, let device = input?.device {
+            clearExposureBias(device)
+        }
+        if manual == nil && hand == nil && !shootsJpeg {
+            stateLock.withLock { state.compensationEv = 0 }
+        }
+    }
+    #endif
 
     /** White balance set by hand (CIE xy of the chosen kelvin), locked as device gains; nil = AE/WB LOCK or auto. The queue's own. */
     private var manualWhite: [Double]?
@@ -770,8 +849,8 @@ final class CameraController: NSObject, @unchecked Sendable {
     }
 
     /**
-     * The tuning data's device report: the current lens's raw formats as the photo output lists them, ProRAW support
-     * and the still size in use (they're only known with a session configured).
+     * The tuning data's device report: the current lens's raw formats as the photo output lists them, ProRAW support,
+     * the still size in use, and per-lens Bayer/ProRAW bracket limits and raw pixel formats.
      */
     func outputReport() async -> [String] {
         await withCheckedContinuation { (c: CheckedContinuation<[String], Never>) in
@@ -785,6 +864,8 @@ final class CameraController: NSObject, @unchecked Sendable {
                     "rawTypes: \(types.joined(separator: ", "))",
                     "proRawSupported: \(self.photoOutput.isAppleProRAWSupported)",
                     "stillSize: \(d.width)x\(d.height)",
+                    "currentMaxBracket: \(self.photoOutput.maxBracketedCapturePhotoCount)",
+                    "currentBracketOis: \(self.photoOutput.isLensStabilizationDuringBracketedCaptureSupported)",
                 ]
                 if let device = self.input?.device {
                     let candidates = Self.videoCandidates(for: device, targetFps: self.videoFps)
@@ -795,10 +876,148 @@ final class CameraController: NSObject, @unchecked Sendable {
                 }
                 let summary = self.activeVideoSummary
                 if !summary.isEmpty { lines.append("videoActive: \(summary)") }
+                #if DEBUG
+                lines.append(contentsOf: self.probeLensRawCapabilities())
+                #endif
                 c.resume(returning: lines)
             }
         }
     }
+
+    #if DEBUG
+    /**
+     * Probes every physical camera's Bayer and ProRAW `maxBracketedCapturePhotoCount` and available raw pixel formats
+     * without starting a second session. DEBUG-only so Release *Collect tuning data* never reconfigures the live
+     * session or stalls the camera queue. For the currently open lens in photo mode, reads directly from `photoOutput`
+     * (temporarily toggling `isAppleProRAWEnabled` only when fully idle); for other lenses, commits a scratch session
+     * without calling `startRunning()`. Call on the queue.
+     */
+    private func probeLensRawCapabilities() -> [String] {
+        let types: [AVCaptureDevice.DeviceType] = [
+            .builtInUltraWideCamera, .builtInWideAngleCamera, .builtInTelephotoCamera,
+        ]
+        let devices = AVCaptureDevice.DiscoverySession(deviceTypes: types, mediaType: .video, position: .unspecified).devices
+        var lines: [String] = []
+        let activeId = input?.device.uniqueID
+        for device in devices {
+            let side = device.position == .front ? "front" : device.position == .back ? "back" : "other"
+            let label: String = switch device.deviceType {
+            case .builtInUltraWideCamera: "UW"
+            case .builtInTelephotoCamera: "T"
+            default: "W"
+            }
+            if device.uniqueID == activeId, !videoFormat, photoOutputAttached {
+                lines.append(formatLensCapabilityLine(side: side, label: label, fromLiveOutput: photoOutput))
+                continue
+            }
+            if device.uniqueID == activeId {
+                lines.append("lensRaw \(side) \(label): activeInVideoMode=true")
+                continue
+            }
+            let scratch = AVCaptureSession()
+            scratch.beginConfiguration()
+            if scratch.canSetSessionPreset(.photo) { scratch.sessionPreset = .photo }
+            guard let devInput = try? AVCaptureDeviceInput(device: device), scratch.canAddInput(devInput) else {
+                scratch.commitConfiguration()
+                continue
+            }
+            let po = AVCapturePhotoOutput()
+            guard scratch.canAddOutput(po) else {
+                scratch.commitConfiguration()
+                continue
+            }
+            scratch.addInput(devInput)
+            scratch.addOutput(po)
+            scratch.commitConfiguration()
+
+            let proRawSupported = po.isAppleProRAWSupported
+            let bayerTypes = po.availableRawPhotoPixelFormatTypes.map(DeviceReport.fourcc)
+            let bayerMax = po.maxBracketedCapturePhotoCount
+            let bayerOis = po.isLensStabilizationDuringBracketedCaptureSupported
+
+            var proRawTypes: [String] = []
+            var proRawMax = 0
+            if proRawSupported {
+                scratch.beginConfiguration()
+                po.isAppleProRAWEnabled = true
+                scratch.commitConfiguration()
+                proRawTypes = po.availableRawPhotoPixelFormatTypes
+                    .filter { AVCapturePhotoOutput.isAppleProRAWPixelFormat($0) }
+                    .map(DeviceReport.fourcc)
+                proRawMax = po.maxBracketedCapturePhotoCount
+            }
+
+            scratch.beginConfiguration()
+            scratch.removeOutput(po)
+            scratch.removeInput(devInput)
+            scratch.commitConfiguration()
+
+            lines.append(
+                "lensRaw \(side) \(label): bayerMaxBracket=\(bayerMax) bayerOis=\(bayerOis) "
+                    + "bayerTypes=[\(bayerTypes.joined(separator: ","))] "
+                    + "proRawSupported=\(proRawSupported) proRawMaxBracket=\(proRawMax) "
+                    + "proRawTypes=[\(proRawTypes.joined(separator: ","))]"
+            )
+        }
+        return lines
+    }
+
+    /** Reads both Bayer and ProRAW bracket limits from the live photo output, restoring its state afterwards. */
+    private func formatLensCapabilityLine(side: String, label: String, fromLiveOutput po: AVCapturePhotoOutput) -> String {
+        let proRawSupported = po.isAppleProRAWSupported
+        let prevProRaw = po.isAppleProRAWEnabled
+        let prevDims = po.maxPhotoDimensions
+        let canToggleLive = captures.isEmpty && (manual?.captures ?? 0) == 0
+            && proRawBiasCaptures == 0 && activeBurstProbe == nil
+
+        var bayerTypes: [String] = []
+        var bayerMax = 0
+        var bayerOis = false
+        var proRawTypes: [String] = []
+        var proRawMax = 0
+
+        if !prevProRaw {
+            bayerTypes = po.availableRawPhotoPixelFormatTypes.map(DeviceReport.fourcc)
+            bayerMax = po.maxBracketedCapturePhotoCount
+            bayerOis = po.isLensStabilizationDuringBracketedCaptureSupported
+            if proRawSupported && canToggleLive {
+                session.beginConfiguration()
+                po.isAppleProRAWEnabled = true
+                session.commitConfiguration()
+                proRawTypes = po.availableRawPhotoPixelFormatTypes
+                    .filter { AVCapturePhotoOutput.isAppleProRAWPixelFormat($0) }
+                    .map(DeviceReport.fourcc)
+                proRawMax = po.maxBracketedCapturePhotoCount
+                session.beginConfiguration()
+                po.isAppleProRAWEnabled = prevProRaw
+                po.maxPhotoDimensions = prevDims
+                session.commitConfiguration()
+            }
+        } else {
+            proRawTypes = po.availableRawPhotoPixelFormatTypes
+                .filter { AVCapturePhotoOutput.isAppleProRAWPixelFormat($0) }
+                .map(DeviceReport.fourcc)
+            proRawMax = po.maxBracketedCapturePhotoCount
+            if canToggleLive {
+                session.beginConfiguration()
+                po.isAppleProRAWEnabled = false
+                session.commitConfiguration()
+                bayerTypes = po.availableRawPhotoPixelFormatTypes.map(DeviceReport.fourcc)
+                bayerMax = po.maxBracketedCapturePhotoCount
+                bayerOis = po.isLensStabilizationDuringBracketedCaptureSupported
+                session.beginConfiguration()
+                po.isAppleProRAWEnabled = prevProRaw
+                po.maxPhotoDimensions = prevDims
+                session.commitConfiguration()
+            }
+        }
+
+        return "lensRaw \(side) \(label): bayerMaxBracket=\(bayerMax) bayerOis=\(bayerOis) "
+            + "bayerTypes=[\(bayerTypes.joined(separator: ","))] "
+            + "proRawSupported=\(proRawSupported) proRawMaxBracket=\(proRawMax) "
+            + "proRawTypes=[\(proRawTypes.joined(separator: ","))]"
+    }
+    #endif
 
     /**
      * Starts (or switches to) [lens], recording [format] (falling back to the other raw format, then failing; with
@@ -1292,6 +1511,11 @@ final class CameraController: NSObject, @unchecked Sendable {
             detachDepth()
             session.removeInput(input)
             resetToPhotoState(of: input.device)
+            #if DEBUG
+            if proRawBiasCaptures > 0 {
+                clearExposureBias(input.device)
+            }
+            #endif
             // A tapped focus point stays on the device otherwise, and is there again when the lens returns.
             releaseFocusArea(of: input.device)
             self.input = nil
@@ -1370,6 +1594,10 @@ final class CameraController: NSObject, @unchecked Sendable {
         if !keep {
             manual = nil
             manualEpoch += 1
+            #if DEBUG
+            proRawBiasCaptures = 0
+            proRawBiasEpoch += 1
+            #endif
             hand = nil
             stateLock.withLock {
                 state.compensationEv = 0
@@ -1801,7 +2029,16 @@ final class CameraController: NSObject, @unchecked Sendable {
             self.exposureLocked = false
             self.whiteBalanceLocked = false
             self.asleep = false
-            if let device = self.input?.device { self.releaseFocusArea(of: device) }
+            if let device = self.input?.device {
+                #if DEBUG
+                if self.proRawBiasCaptures > 0 {
+                    self.clearExposureBias(device)
+                    self.proRawBiasCaptures = 0
+                    self.proRawBiasEpoch += 1
+                }
+                #endif
+                self.releaseFocusArea(of: device)
+            }
             if self.session.isRunning { self.session.stopRunning() }
         }
     }
@@ -2237,6 +2474,12 @@ final class CameraController: NSObject, @unchecked Sendable {
                     exposureEv: Float = 0, hiRes: Bool = false, onShutter: @escaping @Sendable () -> Void) async throws -> CaptureResult {
         try await withCheckedThrowingContinuation { (c: CheckedContinuation<CaptureResult, Error>) in
             queue.async {
+                #if DEBUG
+                guard self.activeBurstProbe == nil else {
+                    c.resume(throwing: Failure(message: "burst probe in progress"))
+                    return
+                }
+                #endif
                 let jpeg = self.shootsJpeg
                 guard self.rawType != nil || jpeg else {
                     c.resume(throwing: Failure(message: "camera not ready"))
@@ -2244,6 +2487,20 @@ final class CameraController: NSObject, @unchecked Sendable {
                 }
                 // A shot in flight still holds a manual exposure: this one goes through it too (at its own EV). A JPEG
                 // lens keeps AE, biased by the Exposure (applyJpegBias).
+                #if DEBUG
+                if self.proRawExposureMode == .targetBias, exposureEv != 0, flash == .off, !jpeg,
+                   self.manual == nil, self.hand == nil, !self.exposureLocked,
+                   let rawType = self.rawType, AVCapturePhotoOutput.isAppleProRAWPixelFormat(rawType) {
+                    self.beginTargetBiasExposure(ev: exposureEv) { applied in
+                        if applied == nil {
+                            Self.log.warning("target bias \(exposureEv, privacy: .public) EV unavailable; falling back to plain AE (neither targetBias nor customExposure)")
+                        }
+                        self.shoot(flash: flash, shutterSound: shutterSound, deviceDegrees: deviceDegrees, gps: gps,
+                                   manualEv: nil, biasEv: applied, hiRes: hiRes, onShutter: onShutter, c)
+                    }
+                    return
+                }
+                #endif
                 if (exposureEv != 0 || self.manual != nil || self.hand != nil) && flash == .off && !jpeg {
                     self.beginManualExposure(ev: exposureEv) { applied in
                         self.shoot(flash: flash, shutterSound: shutterSound, deviceDegrees: deviceDegrees, gps: gps,
@@ -2273,7 +2530,12 @@ final class CameraController: NSObject, @unchecked Sendable {
 
     /** On the queue: calls [done] once nothing is in flight, or at [deadline]. */
     private func pollCaptures(until deadline: DispatchTime, _ done: @escaping () -> Void) {
-        if (captures.isEmpty && (manual?.captures ?? 0) == 0) || DispatchTime.now() >= deadline {
+        #if DEBUG
+        let debugIdle = proRawBiasCaptures == 0 && activeBurstProbe == nil
+        #else
+        let debugIdle = true
+        #endif
+        if (captures.isEmpty && (manual?.captures ?? 0) == 0 && debugIdle) || DispatchTime.now() >= deadline {
             done()
             return
         }
@@ -2282,16 +2544,29 @@ final class CameraController: NSObject, @unchecked Sendable {
 
     /**
      * Takes the still now, on the queue. [manualEv]: the EV a manual exposure (beginManualExposure) gave the raw, nil
-     * at AE's own exposure; a manual shot ends it when done.
+     * at AE's own exposure; a manual shot ends it when done. [biasEv]: DEBUG-only ProRAW AE target bias EV.
      */
     private func shoot(flash: FlashMode, shutterSound: Bool, deviceDegrees: Int, gps: [String: Any]?, manualEv: Float?,
-                       hiRes: Bool, onShutter: @escaping @Sendable () -> Void, _ c: CheckedContinuation<CaptureResult, Error>) {
+                       biasEv: Float? = nil, hiRes: Bool, onShutter: @escaping @Sendable () -> Void,
+                       _ c: CheckedContinuation<CaptureResult, Error>) {
         let jpeg = self.shootsJpeg
+        #if DEBUG
+        let biasEpoch = self.proRawBiasEpoch
+        guard self.activeBurstProbe == nil else {
+            if manualEv != nil { self.endManualExposure() }
+            if biasEv != nil { self.endTargetBiasExposure(epoch: biasEpoch) }
+            c.resume(throwing: Failure(message: "burst probe in progress"))
+            return
+        }
+        #endif
         // The shutter can land between an interruption starting and the status reaching the screen, or after a switch
         // to video took the photo output's connection away: capturePhoto on an inactive connection raises.
         guard self.session.isRunning, self.photoOutput.connection(with: .video)?.isActive == true else {
             Self.log.notice("shoot: session not running or photo connection inactive")
             if manualEv != nil { self.endManualExposure() }
+            #if DEBUG
+            if biasEv != nil { self.endTargetBiasExposure(epoch: biasEpoch) }
+            #endif
             c.resume(throwing: Failure(message: "camera not ready"))
             return
         }
@@ -2304,7 +2579,9 @@ final class CameraController: NSObject, @unchecked Sendable {
             // exposure (ISO and shutter by hand, or Exposure != 0) asks for speed, so the raw is the exposure set.
             // AE LOCK too, at Exposure 0 as well: a merged capture would override the held exposure, and the shot is
             // matched to the viewfinder as a manual one.
-            if manualEv != nil || (self.exposureLocked && flash == .off), AVCapturePhotoOutput.isAppleProRAWPixelFormat(rawType) {
+            if biasEv != nil, AVCapturePhotoOutput.isAppleProRAWPixelFormat(rawType) {
+                settings.photoQualityPrioritization = .balanced
+            } else if manualEv != nil || (self.exposureLocked && flash == .off), AVCapturePhotoOutput.isAppleProRAWPixelFormat(rawType) {
                 settings.photoQualityPrioritization = .speed
             }
         } else if jpeg {
@@ -2316,6 +2593,9 @@ final class CameraController: NSObject, @unchecked Sendable {
             settings.photoQualityPrioritization = self.photoOutput.maxPhotoQualityPrioritization
         } else {
             if manualEv != nil { self.endManualExposure() }
+            #if DEBUG
+            if biasEv != nil { self.endTargetBiasExposure(epoch: biasEpoch) }
+            #endif
             c.resume(throwing: Failure(message: "camera not ready"))
             return
         }
@@ -2342,8 +2622,25 @@ final class CameraController: NSObject, @unchecked Sendable {
         let iso = self.input?.device.iso ?? 0
         let rawDur = self.input?.device.exposureDuration.seconds ?? 0
         let exposureSeconds: Float = rawDur.isFinite && rawDur > 0 ? Float(rawDur) : 0
-        // What the photo carries over AE's metering: a raw's manual exposure, or a JPEG lens's AE bias.
-        let compensation = manualEv ?? (jpeg ? stateLock.withLock { state.compensationEv } : 0)
+        #if DEBUG
+        let deviceBias = self.input?.device.exposureTargetBias ?? 0
+        let prioLabel: String = switch settings.photoQualityPrioritization {
+        case .speed: "speed"
+        case .balanced: "balanced"
+        case .quality: "quality"
+        @unknown default: "\(settings.photoQualityPrioritization.rawValue)"
+        }
+        let manualStr = manualEv.map { String(format: "%.2f", $0) } ?? "nil"
+        let biasStr = biasEv.map { String(format: "%.2f", $0) } ?? "nil"
+        let shootMsg = String(
+            format: "shoot[debug]: proRawEnabled=%@ prio=%@ bias=%.2fEV iso=%.0f dur=%.5fs manualEv=%@ biasEv=%@",
+            self.photoOutput.isAppleProRAWEnabled ? "true" : "false", prioLabel,
+            deviceBias, iso, exposureSeconds, manualStr, biasStr
+        )
+        Self.log.notice("\(shootMsg, privacy: .public)")
+        #endif
+        // What the photo carries over AE's metering: a raw's manual exposure, a DEBUG target bias, or a JPEG lens's AE bias.
+        let compensation = manualEv ?? biasEv ?? (jpeg ? stateLock.withLock { state.compensationEv } : 0)
         let onLidar = self.standIn
         let delegate = PhotoDelegate(gps: gps, processed: jpeg, onShutter: onShutter) { [weak self] result in
             self?.queue.async {
@@ -2351,11 +2648,19 @@ final class CameraController: NSObject, @unchecked Sendable {
                 // A lens switch since this shot began reset the manual exposure (and counted it out): the next shot's
                 // may be in force now, and this one must not end it.
                 if manualEv != nil, let self, self.manualEpoch == epoch { self.endManualExposure() }
+                #if DEBUG
+                if biasEv != nil, let self { self.endTargetBiasExposure(epoch: biasEpoch) }
+                #endif
             }
             switch result {
             case let .success(data):
+                #if DEBUG
+                c.resume(returning: CaptureResult(dng: data, iso: iso, exposureSeconds: exposureSeconds, compensationEv: compensation,
+                                                 lidar: onLidar, usedTargetBias: biasEv != nil))
+                #else
                 c.resume(returning: CaptureResult(dng: data, iso: iso, exposureSeconds: exposureSeconds, compensationEv: compensation,
                                                  lidar: onLidar))
+                #endif
             case let .failure(error): c.resume(throwing: error)
             }
         }
@@ -2427,6 +2732,317 @@ final class CameraController: NSObject, @unchecked Sendable {
             }
         }
     }
+
+    #if DEBUG
+    /** Active delegate for `probeBayerBurst`; kept on `queue` until the bracket finishes. */
+    private var activeBurstProbe: BurstProbeDelegate?
+
+    /**
+     * Fires `brackets` back-to-back Bayer RAW brackets of up to `maxFramesPerBracket` (clamped to
+     * `maxBracketedCapturePhotoCount`), logging per-frame intervals, inter-bracket pauses, peak `phys_footprint` /
+     * minimum `os_proc_available_memory`, and thermal transitions via OSLog (`privacy: .public`).
+     */
+    func probeBayerBurst(brackets: Int = 3, maxFramesPerBracket: Int = 8,
+                         onProgress: @escaping @Sendable (String) -> Void = { _ in }) async throws -> String {
+        let totalBrackets = max(1, brackets)
+        let setup: (bayerType: OSType, frameCount: Int, duration: CMTime, iso: Float, ois: Bool,
+                    lensDesc: String, restoreProRaw: Bool, prevDims: CMVideoDimensions) =
+            try await withCheckedThrowingContinuation { c in
+                queue.async {
+                    guard self.session.isRunning, !self.videoFormat, self.photoOutputAttached,
+                          self.photoOutput.connection(with: .video)?.isActive == true,
+                          self.captures.isEmpty, self.activeBurstProbe == nil,
+                          let device = self.input?.device else {
+                        c.resume(throwing: Failure(message: "camera not ready for burst probe"))
+                        return
+                    }
+                    let prevProRaw = self.photoOutput.isAppleProRAWEnabled
+                    let prevDims = self.photoOutput.maxPhotoDimensions
+                    if prevProRaw {
+                        self.session.beginConfiguration()
+                        self.photoOutput.isAppleProRAWEnabled = false
+                        self.session.commitConfiguration()
+                    }
+                    guard let bayerType = self.photoOutput.availableRawPhotoPixelFormatTypes.first(where: {
+                        AVCapturePhotoOutput.isBayerRAWPixelFormat($0)
+                    }) else {
+                        if prevProRaw {
+                            self.session.beginConfiguration()
+                            self.photoOutput.isAppleProRAWEnabled = true
+                            self.photoOutput.maxPhotoDimensions = prevDims
+                            self.session.commitConfiguration()
+                        }
+                        c.resume(throwing: Failure(message: "no Bayer RAW format on this lens"))
+                        return
+                    }
+                    let maxCount = self.photoOutput.maxBracketedCapturePhotoCount
+                    guard maxCount > 0 else {
+                        if prevProRaw {
+                            self.session.beginConfiguration()
+                            self.photoOutput.isAppleProRAWEnabled = true
+                            self.photoOutput.maxPhotoDimensions = prevDims
+                            self.session.commitConfiguration()
+                        }
+                        c.resume(throwing: Failure(message: "bracketed capture not supported on this lens"))
+                        return
+                    }
+                    let frameCount = min(max(1, maxFramesPerBracket), maxCount)
+                    let fmt = device.activeFormat
+                    let dur = CMTimeMaximum(fmt.minExposureDuration, CMTimeMinimum(fmt.maxExposureDuration, device.exposureDuration))
+                    let iso = min(max(device.iso, fmt.minISO), fmt.maxISO)
+                    let ois = self.photoOutput.isLensStabilizationDuringBracketedCaptureSupported
+                    let lensDesc = "\(self.current?.label ?? "?")\(self.current?.isFront == true ? " front" : "")"
+                    c.resume(returning: (bayerType, frameCount, dur, iso, ois, lensDesc, prevProRaw, prevDims))
+                }
+            }
+
+        let probeStart = CFAbsoluteTimeGetCurrent()
+        let startThermal = ProcessInfo.processInfo.thermalState
+        let startFootprint = Self.processFootprintMB()
+        let startAvail = Self.procAvailableMemoryMB()
+        var peakFootprint = startFootprint
+        var minAvail = startAvail
+        let thermalBox = ThermalLogBox(initial: DeviceReport.thermal(startThermal))
+        let thermalObs = NotificationCenter.default.addObserver(
+            forName: ProcessInfo.thermalStateDidChangeNotification, object: nil, queue: nil
+        ) { _ in
+            let name = DeviceReport.thermal(ProcessInfo.processInfo.thermalState)
+            thermalBox.append(name)
+            Self.log.notice("burstProbe thermal transition -> \(name, privacy: .public)")
+        }
+
+        let startMsg = String(
+            format: "burstProbe start: lens=%@ fmt=%@ brackets=%dx%d iso=%d dur=%.4fs ois=%@ footprint=%.1fMB avail=%.1fMB thermal=%@",
+            setup.lensDesc, DeviceReport.fourcc(setup.bayerType), totalBrackets, setup.frameCount,
+            Int(setup.iso), setup.duration.seconds, setup.ois ? "true" : "false",
+            startFootprint, startAvail, DeviceReport.thermal(startThermal)
+        )
+        Self.log.notice("\(startMsg, privacy: .public)")
+
+        var totalFrames = 0
+        var allIntervalsMs: [Double] = []
+        var interBracketMs: [Double] = []
+        var prevBracketEnd: CFAbsoluteTime?
+        var probeError: Error?
+
+        for b in 0..<totalBrackets {
+            onProgress("Bracket \(b + 1)/\(totalBrackets) (\(setup.frameCount) frames)…")
+            do {
+                let stats = try await runSingleBayerBracketProbe(
+                    bracketIndex: b,
+                    bayerType: setup.bayerType,
+                    frameCount: setup.frameCount,
+                    duration: setup.duration,
+                    iso: setup.iso,
+                    ois: setup.ois,
+                    prevBracketEnd: prevBracketEnd
+                )
+                totalFrames += stats.framesReceived
+                allIntervalsMs.append(contentsOf: stats.frameIntervalsMs)
+                if let pause = stats.interBracketPauseMs { interBracketMs.append(pause) }
+                if stats.peakFootprintMB > peakFootprint { peakFootprint = stats.peakFootprintMB }
+                if stats.minAvailMB >= 0 && (minAvail < 0 || stats.minAvailMB < minAvail) { minAvail = stats.minAvailMB }
+                prevBracketEnd = stats.finishedAt
+            } catch {
+                probeError = error
+                Self.log.error("burstProbe bracket \(b) failed: \(error.localizedDescription, privacy: .public)")
+                break
+            }
+        }
+
+        NotificationCenter.default.removeObserver(thermalObs)
+        if setup.restoreProRaw {
+            await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+                queue.async {
+                    if self.photoOutputAttached, self.photoOutput.isAppleProRAWSupported {
+                        self.session.beginConfiguration()
+                        self.photoOutput.isAppleProRAWEnabled = true
+                        self.photoOutput.maxPhotoDimensions = setup.prevDims
+                        self.session.commitConfiguration()
+                    }
+                    c.resume()
+                }
+            }
+        }
+
+        if let probeError { throw probeError }
+
+        let totalSec = CFAbsoluteTimeGetCurrent() - probeStart
+        let meanInterval = allIntervalsMs.isEmpty ? 0 : allIntervalsMs.reduce(0, +) / Double(allIntervalsMs.count)
+        let meanPause = interBracketMs.isEmpty ? 0 : interBracketMs.reduce(0, +) / Double(interBracketMs.count)
+        let thermals = thermalBox.joined()
+        let summary = String(
+            format: "%dx%d (%d frames) in %.2fs · dt %.0fms · gap %.0fms · peak %.0fMB · minAvail %.0fMB · %@",
+            totalBrackets, setup.frameCount, totalFrames, totalSec, meanInterval, meanPause,
+            peakFootprint, minAvail, thermals
+        )
+        Self.log.notice("burstProbe done: \(summary, privacy: .public)")
+        return summary
+    }
+
+    private final class ThermalLogBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var entries: [String]
+
+        init(initial: String) { entries = [initial] }
+
+        func append(_ entry: String) {
+            lock.withLock { entries.append(entry) }
+        }
+
+        func joined() -> String {
+            lock.withLock { entries.joined(separator: "->") }
+        }
+    }
+
+    private struct BracketProbeStats {
+        let framesReceived: Int
+        let frameIntervalsMs: [Double]
+        let interBracketPauseMs: Double?
+        let peakFootprintMB: Double
+        let minAvailMB: Double
+        let finishedAt: CFAbsoluteTime
+    }
+
+    private func runSingleBayerBracketProbe(
+        bracketIndex: Int,
+        bayerType: OSType,
+        frameCount: Int,
+        duration: CMTime,
+        iso: Float,
+        ois: Bool,
+        prevBracketEnd: CFAbsoluteTime?
+    ) async throws -> BracketProbeStats {
+        try await withCheckedThrowingContinuation { c in
+            queue.async {
+                guard self.session.isRunning, self.photoOutput.connection(with: .video)?.isActive == true else {
+                    c.resume(throwing: Failure(message: "camera session inactive"))
+                    return
+                }
+                let bracketed = (0..<frameCount).map { _ in
+                    AVCaptureManualExposureBracketedStillImageSettings.manualExposureSettings(
+                        exposureDuration: duration, iso: iso
+                    )
+                }
+                let settings = AVCapturePhotoBracketSettings(
+                    rawPixelFormatType: bayerType, processedFormat: nil, bracketedSettings: bracketed
+                )
+                settings.isLensStabilizationEnabled = ois
+                let delegate = BurstProbeDelegate(bracketIndex: bracketIndex, prevBracketEnd: prevBracketEnd) { [weak self] result in
+                    self?.queue.async { self?.activeBurstProbe = nil }
+                    c.resume(with: result)
+                }
+                self.activeBurstProbe = delegate
+                self.photoOutput.capturePhoto(with: settings, delegate: delegate)
+            }
+        }
+    }
+
+    private final class BurstProbeDelegate: NSObject, AVCapturePhotoCaptureDelegate {
+        private let bracketIndex: Int
+        private let prevBracketEnd: CFAbsoluteTime?
+        private let startedAt = CFAbsoluteTimeGetCurrent()
+        private var lastFrameAt: CFAbsoluteTime?
+        private var firstCaptureAt: CFAbsoluteTime?
+        private var framesReceived = 0
+        private var frameIntervalsMs: [Double] = []
+        private var peakFootprintMB: Double = CameraController.processFootprintMB()
+        private var minAvailMB: Double = CameraController.procAvailableMemoryMB()
+        private let done: (Result<BracketProbeStats, Error>) -> Void
+
+        init(bracketIndex: Int, prevBracketEnd: CFAbsoluteTime?,
+             done: @escaping (Result<BracketProbeStats, Error>) -> Void) {
+            self.bracketIndex = bracketIndex
+            self.prevBracketEnd = prevBracketEnd
+            self.done = done
+        }
+
+        private func sampleMemory() -> (Double, Double) {
+            let fp = CameraController.processFootprintMB()
+            let av = CameraController.procAvailableMemoryMB()
+            if fp > peakFootprintMB { peakFootprintMB = fp }
+            if av >= 0 && (minAvailMB < 0 || av < minAvailMB) { minAvailMB = av }
+            return (fp, av)
+        }
+
+        func photoOutput(_ output: AVCapturePhotoOutput, willCapturePhotoFor resolvedSettings: AVCaptureResolvedPhotoSettings) {
+            if firstCaptureAt == nil {
+                firstCaptureAt = CFAbsoluteTimeGetCurrent()
+                if let prev = prevBracketEnd {
+                    let gapMs = (firstCaptureAt! - prev) * 1000
+                    CameraController.log.notice("burstProbe bracket \(self.bracketIndex) inter-bracket pause: \(String(format: "%.1f", gapMs), privacy: .public) ms")
+                }
+            }
+        }
+
+        func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {
+            let now = CFAbsoluteTimeGetCurrent()
+            let (fp, av) = sampleMemory()
+            if let error {
+                CameraController.log.error("burstProbe b\(self.bracketIndex) f\(self.framesReceived) error: \(error.localizedDescription, privacy: .public)")
+                return
+            }
+            let dtMs = lastFrameAt.map { (now - $0) * 1000 } ?? (now - startedAt) * 1000
+            if lastFrameAt != nil { frameIntervalsMs.append(dtMs) }
+            lastFrameAt = now
+            var dims = "no-pb"
+            if let pb = photo.pixelBuffer {
+                dims = "\(CVPixelBufferGetWidth(pb))x\(CVPixelBufferGetHeight(pb)) \(DeviceReport.fourcc(CVPixelBufferGetPixelFormatType(pb)))"
+            }
+            let idx = framesReceived
+            framesReceived += 1
+            let frameMsg = String(
+                format: "burstProbe b%d f%d: dt=%.1fms pb=%@ footprint=%.1fMB avail=%.1fMB thermal=%@",
+                bracketIndex, idx, dtMs, dims, fp, av,
+                DeviceReport.thermal(ProcessInfo.processInfo.thermalState)
+            )
+            CameraController.log.notice("\(frameMsg, privacy: .public)")
+        }
+
+        func photoOutput(_ output: AVCapturePhotoOutput, didFinishCaptureFor resolvedSettings: AVCaptureResolvedPhotoSettings,
+                         error: Error?) {
+            let finishedAt = CFAbsoluteTimeGetCurrent()
+            _ = sampleMemory()
+            if let error {
+                done(.failure(error))
+                return
+            }
+            let pauseMs = prevBracketEnd.map { (firstCaptureAt ?? startedAt) - $0 }.map { $0 * 1000 }
+            let elapsedMs = (finishedAt - startedAt) * 1000
+            let doneMsg = String(
+                format: "burstProbe b%d done: %d frames in %.1fms peak=%.1fMB minAvail=%.1fMB",
+                bracketIndex, framesReceived, elapsedMs, peakFootprintMB, minAvailMB
+            )
+            CameraController.log.notice("\(doneMsg, privacy: .public)")
+            done(.success(BracketProbeStats(
+                framesReceived: framesReceived,
+                frameIntervalsMs: frameIntervalsMs,
+                interBracketPauseMs: pauseMs,
+                peakFootprintMB: peakFootprintMB,
+                minAvailMB: minAvailMB,
+                finishedAt: finishedAt
+            )))
+        }
+    }
+
+    /** Current app physical memory footprint (`phys_footprint`) in MiB, or -1 if unavailable. */
+    private static func processFootprintMB() -> Double {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
+        let kr = withUnsafeMutablePointer(to: &info) { ptr in
+            ptr.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+            }
+        }
+        guard kr == KERN_SUCCESS else { return -1 }
+        return Double(info.phys_footprint) / 1_048_576.0
+    }
+
+    /** Remaining app memory headroom (`os_proc_available_memory`) in MiB. */
+    private static func procAvailableMemoryMB() -> Double {
+        Double(os_proc_available_memory()) / 1_048_576.0
+    }
+    #endif
 }
 
 extension CameraController: AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureAudioDataOutputSampleBufferDelegate,

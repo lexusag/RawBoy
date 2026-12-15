@@ -37,10 +37,10 @@ Follow [`CLAUDE.md`](../CLAUDE.md) plus these plan-specific rules:
 
 | Wave | Task | Title | Size | Depends On | Verify | Status |
 | --- | --- | --- | --- | --- | --- | --- |
-| Wave 1 | `T0.1` | Extend `DeviceReport` + Debug multi-frame capability probe | S | — | CI / Debug | `in_progress` (assigned) |
-| Wave 1 | `T0.2` | Debug A/B helper for ProRAW `setExposureTargetBias` vs custom | S | — | CI / Debug | `in_progress` (assigned) |
-| Wave 1 | `T0.3` | Linear 16-bit DNG decode test + offline water script | S | — | CI | `in_progress` (assigned) |
-| Wave 1 | `T1.1` | Native `BaselineExposure` delta patching in DNG rewriter | S | — | CI | `in_progress` (assigned) |
+| Wave 1 | `T0.1` | Extend `DeviceReport` + Debug multi-frame capability probe | S | — | CI / Debug | `done` (#710) |
+| Wave 1 | `T0.2` | Debug A/B helper for ProRAW `setExposureTargetBias` vs custom | S | — | CI / Debug | `done` (#710) |
+| Wave 1 | `T0.3` | Linear 16-bit DNG decode test + offline water script | S | — | CI | `done` (#710) |
+| Wave 1 | `T1.1` | Native `BaselineExposure` delta patching in DNG rewriter | S | — | CI | `done` (#710) |
 | Wave 2 | `T1.2` | Highlight Protection (`DR`: Off / +1 / +2 EV) capture & develop | M | `T1.1` | CI | `pending` |
 | Wave 2 | `T1.3` | Add `DR` control to `ManualPanel`, localization & Help | S | `T1.2` | **Phone 60s** | `pending` |
 | Wave 3 | `T2.1` | Port `burst_merge` & `long_exposure` to iOS `RawBoyNative` + entitlement | S | — | CI | `pending` |
@@ -68,7 +68,7 @@ Follow [`CLAUDE.md`](../CLAUDE.md) plus these plan-specific rules:
 
 ```mermaid
 flowchart TD
-    W1["Wave 1: T0.1, T0.2, T0.3, T1.1 (In Progress)"] --> T12["T1.2: DR Highlight Protection"]
+    W1["Wave 1: T0.1, T0.2, T0.3, T1.1 (Done #710)"] --> T12["T1.2: DR Highlight Protection"]
     T12 --> T13["T1.3: DR in ManualPanel (Phone 60s)"]
 
     T21["T2.1: Port burst_merge + long_exposure"] --> T22["T2.2: Merged CFA DNG Writer"]
@@ -96,20 +96,20 @@ flowchart TD
 
 ---
 
-## Wave 1 — Diagnostics & DNG Rewrite Foundation (`in_progress`)
+## Wave 1 — Diagnostics & DNG Rewrite Foundation (`done`, #710)
 
-- [ ] **T0.1 · Extend `DeviceReport` + Debug Multi-Frame Capability Probe** *(assigned)*
-  - Files: `ios/Camera/report/DeviceReport.swift`, `ios/Camera/capture/CameraController.swift`, `ios/Camera/ui/SettingsSheet.swift` (`#if DEBUG`)
-  - Scope: Report per-lens `maxBracketedCapturePhotoCount` (Bayer & ProRAW), available raw pixel formats, highest `CIRAWFilter.decoderVersion`, and `#available(iOS 26, *)` `VTFrameProcessor` motion blur availability; add `#if DEBUG` burst benchmark probe logging timings, memory, and `thermalState`.
-- [ ] **T0.2 · Debug A/B Helper for ProRAW `setExposureTargetBias` vs `setExposureModeCustom`** *(assigned)*
-  - Files: `ios/Camera/capture/CameraController.swift`, `ios/Camera/CameraSettings.swift`, `ios/Camera/ui/SettingsSheet.swift` (`#if DEBUG`)
-  - Scope: `#if DEBUG` toggle to test ProRAW AE target bias (`.balanced`) vs custom exposure (`.speed`), logging `isAppleProRAWEnabled`, `photoQualityPrioritization`, `exposureTargetBias`, `iso`, `duration`, and decoded `BaselineExposure`.
-- [ ] **T0.3 · Linear 16-bit DNG Decode Round-Trip Test + Offline Water Script** *(assigned)*
-  - Files: `ios/EngineTests/DecodeTests.swift` (or `LinearDngDecodeTests.swift`), `tools/long_exposure/eval_video_avg.py`
-  - Scope: Unit test decoding a synthetic 16-bit `LinearRaw` RGB DNG through `RawImage.open`; offline script comparing 30 fps vs 5 fps averaging of an Apple Log clip.
-- [ ] **T1.1 · Native `BaselineExposure` Delta Patching in DNG Rewriter** *(assigned)*
+- [x] **T0.1 · Extend `DeviceReport` + Debug Multi-Frame Capability Probe** *(#710)*
+  - Files: `ios/Camera/report/DeviceReport.swift`, `ios/Camera/capture/CameraController.swift`, `ios/Camera/CameraViewModel.swift`, `ios/Camera/ui/SettingsSheet.swift` (`#if DEBUG`)
+  - Scope: Report per-lens `maxBracketedCapturePhotoCount` (Bayer & ProRAW), available raw pixel formats, highest `CIRAWFilter.decoderVersion`, and `#available(iOS 26, *)` `VTFrameProcessor` motion blur availability (`VTMotionBlurConfiguration.isSupported`); add `#if DEBUG` 3×8 Bayer burst benchmark probe logging timings, `phys_footprint` / `os_proc_available_memory`, and `thermalState`.
+- [x] **T0.2 · Debug A/B Helper for ProRAW `setExposureTargetBias` vs `setExposureModeCustom`** *(#710)*
+  - Files: `ios/Camera/capture/CameraController.swift`, `ios/Camera/CameraSettings.swift`, `ios/Camera/CameraViewModel.swift`, `ios/Camera/ui/SettingsSheet.swift` (`#if DEBUG`)
+  - Scope: `#if DEBUG` toggle (`ProRawExposureMode`) to test ProRAW AE target bias (`.balanced`) vs custom exposure (`.speed`), logging `isAppleProRAWEnabled`, `photoQualityPrioritization`, `exposureTargetBias`, `iso`, `duration`, and decoded `BaselineExposure`. Release builds untouched.
+- [x] **T0.3 · Linear 16-bit DNG Decode Round-Trip Test + Offline Water Script** *(#710)*
+  - Files: `ios/EngineTests/LinearDngDecodeTests.swift`, `tools/long_exposure/eval_video_avg.py`
+  - Scope: Unit test decoding a synthetic 16-bit `LinearRaw` RGB DNG through `RawImage.open` (verifying dimensions, D65 white point, 4 color quadrants, and `+1 EV` `BaselineExposure` scaling); offline script comparing full-rate vs stride-subsampled (`--sub-fps 5`) Apple Log averaging (with `--self-test`).
+- [x] **T1.1 · Native `BaselineExposure` Delta Patching in DNG Rewriter** *(#710)*
   - Files: `engine/src/main/cpp/rawboy.h`, `engine/src/main/cpp/dng_transcode.cpp`, `ios/native/rawboy_native.h`, `ios/native/rawboy_native.cpp`, `ios/Engine/app/rawboy/export/DngPreview.swift`, `ios/EngineTests/DngRewriteTests.swift`
-  - Scope: Add `baselineExposureDelta` to `rewriteDng` / `rb_dng_rewrite` / `DngPreview.rewrite` (works with or without preview/lossy JXL, keeps orientation and depth trailer); verified by `DngRewriteTests`.
+  - Scope: Add `baselineExposureDelta` to `rewriteDng` / `rb_dng_rewrite` / `DngPreview.rewrite` (works with or without preview/lossy JXL, preserves `Orientation` and `"RBDP"` depth trailer); verified by `DngRewriteTests` on macOS CI with Adobe DNG SDK.
 
 ---
 
@@ -272,3 +272,12 @@ flowchart TD
 *(Agents: append concise handoff notes here when closing a wave — e.g. actual file paths, C API signatures, or gotchas for the next wave.)*
 
 - **2026-12-15:** Plan initialized. Wave 1 (`T0.1`, `T0.2`, `T0.3`, `T1.1`) assigned in a separate session.
+- **2026-12-15 (`#710`, Wave 1 done):**
+  - **DNG rewrite API (`T1.1`, ready for `T1.2`):** `rawboy::rewriteDng(..., float baselineExposureDelta = 0.0f)`, C ABI `rb_dng_rewrite(dng, dngSize, previewJpeg, previewSize, baselineExposureDelta, out, outSize, error, errorSize)` (`rb_dng_embed_preview` forwards to it), and Swift `DngPreview.rewrite(dng:previewJpeg:baselineExposureDelta:)`. Preserves `Orientation` and `"RBDP"` depth trailer; returns `nil` for no-op or no DNG SDK.
+    - *Gotcha for `T1.2`:* Adobe DNG SDK's `SetBaselineExposure` quantises to `0.01 EV` (max rounding 0.005 EV), and `WriteDNG` drops existing previews unless `previewJpeg` is passed in the same call — always pass the fresh preview JPEG alongside `baselineExposureDelta` in one rewrite.
+  - **Synthetic Linear DNG helper (`T0.3`, reusable for `T5.1`):** `SyntheticLinearDng` in `ios/EngineTests/LinearDngDecodeTests.swift` builds self-contained 16-bit `PhotometricInterpretation = 34892` Rec.2020 DNGs (`ColorMatrix1 = kXyzToRec2020`, `CalibrationIlluminant1 = 21`, `AsShotNeutral = (1, 1, 1)`) plus `"RBDP"` depth trailers so macOS CI tests run without `.raw/` fixtures.
+  - **iOS/Swift notes for downstream waves (`T1.2`, `T2.3`, `T3.1`):**
+    - `CameraController` has `#if DEBUG` `beginTargetBiasExposure(ev:ready:)` / `endTargetBiasExposure(epoch:)` with epoch-guarded bias restoration and `CaptureResult.usedTargetBias` as single source of truth (`T1.2` can promote this pattern to Release for `DR` on ProRAW).
+    - Per-lens `probeLensRawCapabilities()` is `#if DEBUG`-only so Release *Collect tuning data* never reconfigures the live session; Release `device.txt` still reports non-reconfiguring `currentMaxBracket`, `currentBracketOis`, `ciRawMaxDecoderVersion`, and `vtMotionBlurSupported`.
+    - `os_proc_available_memory()` is callable directly on iOS 13+ after `import os` (no `dlsym` needed).
+    - Do not concatenate `OSLogMessage` literals with `+`; pre-format into a `String` and log `"\(msg, privacy: .public)"`.

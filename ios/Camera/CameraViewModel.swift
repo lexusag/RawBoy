@@ -237,6 +237,36 @@ final class CameraViewModel: ObservableObject {
         fakeThermal = level
         thermal.fakeLevel = level
     }
+
+    /** Debug Bayer burst probe state (Settings › Saving › Diagnostics). */
+    @Published private(set) var burstProbeRunning = false
+    @Published private(set) var burstProbeStatus = ""
+
+    /** Debug A/B switch for ProRAW exposure mode when exposureEv != 0. */
+    func setProRawExposureMode(_ mode: ProRawExposureMode) {
+        guard mode != settings.proRawExposureMode else { return }
+        change { $0.proRawExposureMode = mode }
+        controller.setProRawExposureMode(mode)
+    }
+
+    /** Runs 3 back-to-back 8-frame Bayer brackets (or maxBracketedCapturePhotoCount) and logs timings/memory/thermals. */
+    func runBayerBurstProbe() {
+        guard !burstProbeRunning, !videoMode, status == .ready else { return }
+        burstProbeRunning = true
+        burstProbeStatus = "Starting…"
+        Task {
+            await controller.waitForCaptures()
+            do {
+                let summary = try await controller.probeBayerBurst { [weak self] progress in
+                    Task { @MainActor in self?.burstProbeStatus = progress }
+                }
+                burstProbeStatus = summary
+            } catch {
+                burstProbeStatus = "Failed: \(error.localizedDescription)"
+            }
+            burstProbeRunning = false
+        }
+    }
     #endif
     /** The photo viewfinder leaves out grain, halation and bloom while the phone is hot (video keeps what it records). */
     private var thermalLight = false
@@ -529,6 +559,9 @@ final class CameraViewModel: ObservableObject {
         Strings.choose(settings.language)
         if saver.recovered > 0 { message = tr("Recovered %s unsaved shots from last time", saver.recovered) }
         motionFeed.setShowLevel(settings.showLevel)
+        #if DEBUG
+        controller.setProRawExposureMode(settings.proRawExposureMode)
+        #endif
         // UIDevice's orientation notifications are switched on with the tracking (startOrientationTracking) and off
         // with it again; here the scene's orientation seeds the tracker until then.
         seedOrientationFromSystem()
@@ -3552,11 +3585,16 @@ final class CameraViewModel: ObservableObject {
                 let file = try await Task.detached(priority: .userInitiated) { try UnsavedStore.store(data, name: name) }.value
                 saver.release()
                 Perf.mark("shot.captured")
+                #if DEBUG
+                let effectiveMatchKey = result.usedTargetBias ? nil : matchKey
+                #else
+                let effectiveMatchKey = matchKey
+                #endif
                 // The LiDAR camera's frames don't calibrate W's viewfinder: its scale is learned on W's own.
                 saver.enqueue(CapturedShot(file: file, name: name, settings: s, viewfinderKey: result.lidar ? nil : viewfinderKey,
                                            iso: result.iso, exposureSeconds: result.exposureSeconds, compensationEv: result.compensationEv, mayHaveFace: mayHaveFace, viewfinder: live?.base, viewfinderExposure: live?.auto.exposure ?? 0, meter: meter, date: Date(), frameNumber: frameNumber, spotMetered: spotMetered, lockedExposureEv: manual?.lockedEv(compensationEv: result.compensationEv) ?? lockedEv,
                                            rawFormat: rawFormat, tuning: tuningNumber, tuningNote: tuningNote, digitalZoom: shotZoom,
-                                           setKelvin: setKelvin, byHand: manual != nil, matchKey: matchKey))
+                                           setKelvin: setKelvin, byHand: manual != nil, matchKey: effectiveMatchKey))
             } catch {
                 saver.release()
                 Self.log.error("capture: \(error.localizedDescription)")
@@ -3601,6 +3639,15 @@ final class CameraViewModel: ObservableObject {
                     let img = try RawImage.open(data: raw)
                     defer { img.close() }
                     let decodeMs = Int(Date().timeIntervalSince(decodeStart) * 1000)
+                    #if DEBUG
+                    let durSec = img.metadata.exposureTime.isFinite ? img.metadata.exposureTime : Double(shot.exposureSeconds)
+                    let debugMsg = String(
+                        format: "decode[debug] %@: format=%@ mode=%@ iso=%.0f dur=%.5fs compEv=%.2f baselineExposure=%.3fEV",
+                        shot.name, shot.rawFormat.rawValue, s.proRawExposureMode.rawValue,
+                        img.iso, durSec, shot.compensationEv, img.baselineExposure
+                    )
+                    Self.log.notice("\(debugMsg, privacy: .public)")
+                    #endif
                     let proRaw = shot.rawFormat == .proRaw
                     let noiseKey = CameraSettings.lensKey(s.front, s.lens, shot.rawFormat)
                     let noiseScale = Self.noiseIsoScale(lensKey: noiseKey, front: s.front, proRaw: proRaw)
