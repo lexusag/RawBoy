@@ -3690,7 +3690,7 @@ final class CameraViewModel: ObservableObject {
             let tailOffsets = extendHighlights ? BurstCapturePlan.highlightBracketTailOffsets : []
             // Highlight bracket already protects highlights with -2 EV tail frames; skip extra DR underexposure.
             let burstDrEv: Float = extendHighlights ? 0 : effectiveDrEv
-            let burstTargetEv = ExposureProgram.captureTargetEv(exposureEv: s.exposureEv, drEv: burstDrEv)
+            let burstTargetEv = HighlightProtection.captureTargetEv(exposureEv: s.exposureEv, drEv: burstDrEv)
             let plannedTotal = s.burstFrameCount + tailOffsets.count
             let stopFlag = BurstStopFlag()
             let started = Date()
