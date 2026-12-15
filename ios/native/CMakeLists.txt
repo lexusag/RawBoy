@@ -50,6 +50,7 @@ set(RAWBOY_IOS_LINK_OPTIONS -Wl,-exported_symbol,_rb_* -Wl,-dead_strip)
 set(NATIVE_SOURCES
     rawboy_native.cpp
     ${ENGINE_CPP}/blemish.cpp
+    ${ENGINE_CPP}/burst_merge.cpp
     ${ENGINE_CPP}/decode.cpp
     ${ENGINE_CPP}/decoder_libraw.cpp
     ${ENGINE_CPP}/libraw_parallel.cpp
@@ -62,7 +63,8 @@ set(NATIVE_SOURCES
     ${ENGINE_CPP}/noise.cpp
     ${ENGINE_CPP}/orientation.cpp)
 if(RAWBOY_WITH_DNG_SDK)
-    list(APPEND NATIVE_SOURCES ${ENGINE_CPP}/decoder_dng.cpp ${ENGINE_CPP}/dng_transcode.cpp)
+    list(APPEND NATIVE_SOURCES ${ENGINE_CPP}/decoder_dng.cpp ${ENGINE_CPP}/dng_transcode.cpp
+         ${ENGINE_CPP}/dng_cfa_write.cpp)
     # RawBoy Packer (RawBoy Desktop): the macOS slice only, the iPhone has no use for it.
     if(NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
         list(APPEND NATIVE_SOURCES rawboy_pack.cpp ${ENGINE_CPP}/dng_pack.cpp ${ENGINE_CPP}/camera_lens_data.cpp)

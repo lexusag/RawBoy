@@ -1,0 +1,149 @@
+import Foundation
+
+/**
+ * Sensor exposure bounds queried dynamically from `AVCaptureDevice.Format` (`minISO`/`maxISO`,
+ * `minExposureDuration`/`maxExposureDuration`), kept pure Foundation for macOS unit tests.
+ */
+struct BurstExposureLimits: Equatable, Sendable {
+    let minIso: Float
+    let maxIso: Float
+    let minDurationNs: Int64
+    let maxDurationNs: Int64
+    let maxStillNs: Int64
+
+    init(
+        minIso: Float,
+        maxIso: Float,
+        minDurationNs: Int64,
+        maxDurationNs: Int64,
+        maxStillNs: Int64 = ExposureProgram.maxStillNs
+    ) {
+        self.minIso = min(minIso, maxIso)
+        self.maxIso = max(minIso, maxIso)
+        self.minDurationNs = min(minDurationNs, maxDurationNs)
+        self.maxDurationNs = max(minDurationNs, maxDurationNs)
+        self.maxStillNs = maxStillNs
+    }
+
+    func clamp(durationNs: Int64, iso: Float) -> (durationNs: Int64, iso: Float) {
+        let clampedDur = min(max(durationNs, minDurationNs), maxDurationNs)
+        let safeIso = iso.isFinite ? iso : minIso
+        let clampedIso = min(max(safeIso, minIso), maxIso)
+        return (clampedDur, clampedIso)
+    }
+}
+
+/** One manual exposure slot inside a Bayer bracket chunk. */
+struct BurstFrameSpec: Equatable, Sendable {
+    let exposureNs: Int64
+    let iso: Float
+    /** Intended EV offset relative to the base frames (0 for normal frames, e.g. -2 for highlight tail frames). */
+    let evOffset: Float
+
+    /** Raw exposure gain (`durationSeconds * iso`), passed to `BurstMerger.addFrame` / `setGain`. */
+    var gain: Double { Double(exposureNs) / 1e9 * Double(iso) }
+}
+
+/**
+ * Pure planner for multi-frame Bayer RAW bracket capture (`AVCapturePhotoBracketSettings`).
+ *
+ * Dynamically adapts to `photoOutput.maxBracketedCapturePhotoCount` by chunking requested frames into slices of at
+ * most `maxBracketCount`, gracefully falling back to a single shot when `maxBracketCount < 2`, clamping every frame's
+ * ISO and duration to the lens's active format limits, and appending optional underexposed tail frames (e.g. `-2 EV`
+ * highlight bracket).
+ */
+struct BurstCapturePlan: Equatable, Sendable {
+    /** Bracket chunks to fire sequentially; each chunk has `1...maxBracketCount` frames. */
+    let chunks: [[BurstFrameSpec]]
+    /** True when the lens cannot bracket (`maxBracketCount < 2`) or only 1 total frame was requested. */
+    let fallbackSingleShot: Bool
+    /** Base exposure used for normal frames (frame 0). */
+    let baseExposure: BurstFrameSpec
+
+    var totalFrames: Int { chunks.reduce(0) { $0 + $1.count } }
+
+    /**
+     * Builds a defensive bracket plan.
+     * - Parameters:
+     *   - baseFrames: Number of normal-exposure frames requested (clamped to >= 1).
+     *   - maxBracketCount: `photoOutput.maxBracketedCapturePhotoCount` queried at runtime.
+     *   - meteredDurationNs: Current AE/manual exposure duration in nanoseconds.
+     *   - meteredIso: Current AE/manual ISO.
+     *   - baseEv: Exposure compensation EV applied to the base frames (0 = metered exposure).
+     *   - tailEvOffsets: Optional per-frame EV offsets appended after base frames (e.g. `[-2, -2]` for highlight bracket).
+     *   - limits: Active lens format exposure bounds.
+     */
+    static func build(
+        baseFrames: Int,
+        maxBracketCount: Int,
+        meteredDurationNs: Int64,
+        meteredIso: Float,
+        baseEv: Float = 0,
+        tailEvOffsets: [Float] = [],
+        limits: BurstExposureLimits
+    ) -> BurstCapturePlan {
+        let count = max(1, baseFrames)
+        let baseSpec = makeSpec(
+            ev: baseEv,
+            baseDurationNs: meteredDurationNs,
+            baseIso: meteredIso,
+            evOffset: 0,
+            limits: limits
+        )
+
+        let totalRequested = count + tailEvOffsets.count
+        guard maxBracketCount >= 2, totalRequested >= 2 else {
+            return BurstCapturePlan(chunks: [[baseSpec]], fallbackSingleShot: true, baseExposure: baseSpec)
+        }
+
+        var frames = [BurstFrameSpec](repeating: baseSpec, count: count)
+        for tailEv in tailEvOffsets {
+            let safeTail = tailEv.isFinite ? tailEv : 0
+            let tailSpec = makeSpec(
+                ev: safeTail,
+                baseDurationNs: baseSpec.exposureNs,
+                baseIso: baseSpec.iso,
+                evOffset: safeTail,
+                limits: limits
+            )
+            frames.append(tailSpec)
+        }
+
+        var chunks: [[BurstFrameSpec]] = []
+        chunks.reserveCapacity((frames.count + maxBracketCount - 1) / maxBracketCount)
+        var start = 0
+        while start < frames.count {
+            let end = min(start + maxBracketCount, frames.count)
+            chunks.append(Array(frames[start..<end]))
+            start = end
+        }
+        return BurstCapturePlan(chunks: chunks, fallbackSingleShot: false, baseExposure: baseSpec)
+    }
+
+    private static func makeSpec(
+        ev: Float,
+        baseDurationNs: Int64,
+        baseIso: Float,
+        evOffset: Float,
+        limits: BurstExposureLimits
+    ) -> BurstFrameSpec {
+        let clampedBase = limits.clamp(durationNs: baseDurationNs, iso: baseIso)
+        guard ev.isFinite, ev != 0 else {
+            return BurstFrameSpec(exposureNs: clampedBase.durationNs, iso: clampedBase.iso, evOffset: evOffset)
+        }
+        let isoMinInt = max(1, Int(limits.minIso.rounded(.up)))
+        let isoMaxInt = max(isoMinInt, Int(limits.maxIso.rounded(.down)))
+        let prog = ExposureProgram.compute(
+            ev: ev,
+            t0Ns: clampedBase.durationNs,
+            iso0: clampedBase.iso,
+            isoMin: isoMinInt,
+            isoMax: isoMaxInt,
+            expMin: limits.minDurationNs,
+            expMax: limits.maxDurationNs,
+            maxStillNs: limits.maxStillNs
+        )
+        let final = limits.clamp(durationNs: prog.exposureNs, iso: Float(prog.iso))
+        return BurstFrameSpec(exposureNs: final.durationNs, iso: final.iso, evOffset: evOffset)
+    }
+}
