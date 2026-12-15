@@ -1381,8 +1381,8 @@ let ukrainian: [String: String] = [
         "З опорою",
     "%s f":
         "%s к.",
-    "%s, up to %s, %s frames":
-        "%s, до %s, %s кадрів",
+    "%s, up to %s, %s":
+        "%s, до %s, %s",
     "Capturing %s frames":
         "Зйомка %s кадрів",
     "Capturing %s of %s frames":
@@ -1403,8 +1403,8 @@ let ukrainian: [String: String] = [
         "Зйомку зупинено: телефон занадто гарячий",
     "Saved %s of %s frames":
         "Збережено %s з %s кадрів",
-    "With Bayer RAW, Burst merge in Settings combines 4 or 8 frames for cleaner shadows; tap the shutter again mid-burst to stop early and keep the frames captured so far.":
-        "У Bayer RAW «Об’єднання серії» в Налаштуваннях поєднує 4 або 8 кадрів для чистіших тіней; торкніться затвора ще раз під час серії, щоб зупинити раніше й зберегти вже зняті кадри.",
+    "With Bayer RAW, Burst merge in Settings combines 4 or 8 frames for cleaner shadows; tap the shutter again mid-burst to stop after the current bracket chunk and keep the frames captured so far.":
+        "У Bayer RAW «Об’єднання серії» в Налаштуваннях поєднує 4 або 8 кадрів для чистіших тіней; торкніться затвора ще раз під час серії, щоб зупинити після поточного блоку брекетингу й зберегти вже зняті кадри.",
     "Highlight bracket (Experimental) adds two −2 EV frames to recover bright highlights, and the stability hint suggests shutter speed and frame count without changing your manual settings.":
         "«Брекетинг світлих тонів (експериментально)» додає два кадри −2 EV для відновлення яскравих світлих тонів, а підказка стабільності радить витримку й кількість кадрів, не змінюючи ручних налаштувань.",
 ]

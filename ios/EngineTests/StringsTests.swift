@@ -70,5 +70,12 @@ final class StringsTests: XCTestCase {
         XCTAssertNotEqual(tr("Stop capture"), "Stop capture")
         XCTAssertNotEqual(tr("Merging…"), "Merging…")
         XCTAssertEqual(tr("Saved %s of %s frames", 4, 8), "Збережено 4 з 8 кадрів")
+        XCTAssertEqual(trFrames(1), "1 кадр")
+        XCTAssertEqual(trFrames(4), "4 кадри")
+        XCTAssertEqual(trFrames(8), "8 кадрів")
+        Strings.choose(.english)
+        XCTAssertEqual(trFrames(1), "1 frame")
+        XCTAssertEqual(trFrames(4), "4 frames")
+        XCTAssertEqual(trFrames(8), "8 frames")
     }
 }

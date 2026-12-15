@@ -69,6 +69,26 @@ struct BurstCapturePlan: Equatable, Sendable {
     var hasHighlightBracket: Bool { chunks.contains { $0.contains { $0.evOffset < 0 } } }
 
     /**
+     * Computes the actual Highlight Protection (`DR`) headroom achieved by a Bayer burst so DNG `BaselineExposure`
+     * patching matches what really reached the raw:
+     * - Returns `0` when manual ISO/shutter or AE lock was active (DR was bypassed) or `requestedDrEv <= 0`.
+     * - Otherwise delegates to `HighlightProtection.appliedDrEv`, accounting for ISO/duration clamping.
+     */
+    static func appliedDrEv(
+        exposureEv: Float,
+        actualCaptureEv: Float,
+        requestedDrEv: Float,
+        manualOrLocked: Bool
+    ) -> Float {
+        guard !manualOrLocked, requestedDrEv > 0 else { return 0 }
+        return HighlightProtection.appliedDrEv(
+            exposureEv: exposureEv,
+            actualCaptureEv: actualCaptureEv,
+            requestedDrEv: requestedDrEv
+        )
+    }
+
+    /**
      * Builds a defensive bracket plan.
      * - Parameters:
      *   - baseFrames: Number of normal-exposure frames requested (clamped to >= 1).

@@ -94,3 +94,15 @@ enum Strings {
 
 /** Translate [text] into the language in force. */
 func tr(_ text: String, _ args: Any?...) -> String { Strings.translate(text, args) }
+
+/** Plural-aware frame count label (English: "1 frame" / "4 frames"; Ukrainian: "1 кадр" / "4 кадри" / "8 кадрів"). */
+func trFrames(_ count: Int) -> String {
+    if Strings.effective() == "uk" {
+        let mod100 = abs(count) % 100
+        let mod10 = abs(count) % 10
+        if mod10 == 1 && mod100 != 11 { return "\(count) кадр" }
+        if (2...4).contains(mod10) && !(12...14).contains(mod100) { return "\(count) кадри" }
+        return "\(count) кадрів"
+    }
+    return count == 1 ? "1 frame" : "\(count) frames"
+}

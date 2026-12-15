@@ -1279,7 +1279,7 @@ struct CameraScreen: View {
                             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                             .allowsHitTesting(false)
                     }
-                    if vm.bayerBurstActive && vm.stackProgress == nil {
+                    if vm.bayerBurstActive && vm.stabilityAvailable && vm.stackProgress == nil {
                         let advice = vm.stabilityAdvice
                         HStack(spacing: 4) {
                             Image(systemName: advice.state.systemImage)
@@ -1297,7 +1297,7 @@ struct CameraScreen: View {
                         .padding(.leading, 8)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                         .allowsHitTesting(false)
-                        .accessibilityLabel(tr("%s, up to %s, %s frames", tr(advice.state.labelKey), advice.maxShutterLabel, advice.suggestedFrames))
+                        .accessibilityLabel(tr("%s, up to %s, %s", tr(advice.state.labelKey), advice.maxShutterLabel, trFrames(advice.suggestedFrames)))
                     }
                 }
                 infoWidget(landscape: landscape, narrow: narrow)

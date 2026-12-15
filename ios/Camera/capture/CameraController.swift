@@ -103,6 +103,8 @@ final class CameraController: NSObject, @unchecked Sendable {
         let iso: Float
         let exposureSeconds: Float
         let compensationEv: Float
+        /** Actual Highlight Protection (`DR`) underexposure achieved (EV >= 0), accounting for locks/clamping. */
+        let drEv: Float
         let lidar: Bool
         let wasFallbackSingleShot: Bool
         let wasCancelledEarly: Bool
@@ -2845,6 +2847,7 @@ final class CameraController: NSObject, @unchecked Sendable {
         deviceDegrees: Int = 0,
         gps: [String: Any]? = nil,
         exposureEv: Float = 0,
+        drEv: Float = 0,
         shouldStop: @escaping @Sendable () -> Bool = { false },
         onShutter: @escaping @Sendable () -> Void,
         onProgress: @escaping @Sendable (_ received: Int, _ total: Int) -> Void = { _, _ in },
@@ -2927,7 +2930,8 @@ final class CameraController: NSObject, @unchecked Sendable {
                 let meteredDurNs = Int64(max(Double(minDurNs), ((curDurSec.isFinite && curDurSec > 0 ? curDurSec : 1.0 / 60.0) * 1e9).rounded()))
                 let meteredIso = device.iso
                 let meteredGain = Double(meteredDurNs) / 1e9 * Double(meteredIso)
-                let effectiveBaseEv: Float = (self.hand != nil || self.exposureLocked) ? 0 : exposureEv
+                let targetEv = HighlightProtection.captureTargetEv(exposureEv: exposureEv, drEv: drEv)
+                let effectiveBaseEv: Float = (self.hand != nil || self.exposureLocked) ? 0 : targetEv
                 let effectiveTailOffsets: [Float] = extendHighlights ? tailEvOffsets : []
                 let maxBracket = self.photoOutput.maxBracketedCapturePhotoCount
                 let plan = BurstCapturePlan.build(
@@ -2972,10 +2976,12 @@ final class CameraController: NSObject, @unchecked Sendable {
                         self.photoOutput.maxPhotoDimensions = setup.prevDims
                         self.session.commitConfiguration()
                     }
-                    if let device = self.input?.device {
-                        if setup.hadHand || setup.hadExposureLock {
-                            // A manual bracket (especially with -2 EV tail frames) can leave the device at the last
-                            // bracket slot's exposure; restore the held/manual duration & ISO explicitly.
+                    // Read live hand / exposureLocked state on `queue` (never stale setup flags) so mid-burst
+                    // AE-lock releases or manual ISO/shutter edits are respected instead of overwritten.
+                    if self.hand != nil {
+                        self.applyManualExposure()
+                    } else if let device = self.input?.device {
+                        if self.exposureLocked {
                             let fmt = device.activeFormat
                             let dur = CMTimeClampToRange(
                                 setup.prevDuration,
@@ -2987,11 +2993,16 @@ final class CameraController: NSObject, @unchecked Sendable {
                                 device.setExposureModeCustom(duration: dur, iso: iso)
                                 device.unlockForConfiguration()
                             }
-                        } else if device.exposureMode != setup.prevExposureMode,
-                                  device.isExposureModeSupported(setup.prevExposureMode) {
-                            try? device.lockForConfiguration()
-                            device.exposureMode = setup.prevExposureMode
-                            device.unlockForConfiguration()
+                        } else {
+                            let autoMode: AVCaptureDevice.ExposureMode =
+                                (setup.prevExposureMode == .autoExpose || setup.prevExposureMode == .continuousAutoExposure)
+                                ? setup.prevExposureMode
+                                : .continuousAutoExposure
+                            if device.exposureMode != autoMode, device.isExposureModeSupported(autoMode) {
+                                try? device.lockForConfiguration()
+                                device.exposureMode = autoMode
+                                device.unlockForConfiguration()
+                            }
                         }
                     }
                     c.resume()
@@ -3008,6 +3019,7 @@ final class CameraController: NSObject, @unchecked Sendable {
                 deviceDegrees: deviceDegrees,
                 gps: gps,
                 exposureEv: exposureEv,
+                drEv: drEv,
                 onShutter: onShutter
             )
             return BayerBurstResult(
@@ -3020,6 +3032,7 @@ final class CameraController: NSObject, @unchecked Sendable {
                 iso: single.iso,
                 exposureSeconds: single.exposureSeconds,
                 compensationEv: single.compensationEv,
+                drEv: single.drEv,
                 lidar: single.lidar,
                 wasFallbackSingleShot: true,
                 wasCancelledEarly: false
@@ -3089,14 +3102,21 @@ final class CameraController: NSObject, @unchecked Sendable {
         let fellBackToSingle = mergeSession.cannotMerge
         let finished = try mergeSession.finish()
         let baseSpec = setup.plan.baseExposure
-        let compEv = (setup.hadHand || setup.hadExposureLock)
+        let manualOrLocked = setup.hadHand || setup.hadExposureLock
+        let compEv = manualOrLocked
             ? 0
             : ExposureProgram.capturedEv(exposureNs: baseSpec.exposureNs, iso: baseSpec.iso, meteredGain: setup.meteredGain)
+        let appliedDr = BurstCapturePlan.appliedDrEv(
+            exposureEv: exposureEv,
+            actualCaptureEv: compEv,
+            requestedDrEv: drEv,
+            manualOrLocked: manualOrLocked
+        )
 
         let weightStr = finished.weights.map { String(format: "%.2f", $0) }.joined(separator: ",")
         let logMsg = String(
-            format: "bayerBurst done: %d/%d frames eff=%.2f extraEv=%.2f weights=[%@] fallback=%@ cancelled=%@ avail=%.0fMB",
-            finished.framesCaptured, totalPlanned, finished.effectiveFrames, finished.extraBaselineEv,
+            format: "bayerBurst done: %d/%d frames eff=%.2f drEv=%.2f extraEv=%.2f weights=[%@] fallback=%@ cancelled=%@ avail=%.0fMB",
+            finished.framesCaptured, totalPlanned, finished.effectiveFrames, appliedDr, finished.extraBaselineEv,
             weightStr, fellBackToSingle ? "true" : "false", wasCancelledEarly ? "true" : "false",
             Self.procAvailableMemoryMB()
         )
@@ -3112,6 +3132,7 @@ final class CameraController: NSObject, @unchecked Sendable {
             iso: baseSpec.iso,
             exposureSeconds: Float(Double(baseSpec.exposureNs) / 1e9),
             compensationEv: compEv,
+            drEv: appliedDr,
             lidar: setup.lidar,
             wasFallbackSingleShot: fellBackToSingle,
             wasCancelledEarly: wasCancelledEarly

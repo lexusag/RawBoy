@@ -187,12 +187,18 @@ final class CameraViewModel: ObservableObject {
     @Published private(set) var stackProgress: StackProgress?
     /** True while a multi-frame capture or merge is in progress (`T3.1` / `T3.4`). */
     var isMerging: Bool { stackProgress != nil }
-    /** True when the next photo shutter press will run Bayer burst merge (Bayer RAW + mergeBurst + photo mode). */
-    var bayerBurstActive: Bool { !videoMode && recording == .bayer && settings.mergeBurst && !controller.shootsJpeg }
+    /** True when the next photo shutter press will run Bayer burst merge (Bayer RAW + mergeBurst + flash off + photo mode). */
+    var bayerBurstActive: Bool {
+        !videoMode && recording == .bayer && settings.mergeBurst && !controller.shootsJpeg
+            && (info?.hasFlash != true || settings.flash == .off)
+    }
     /** Classified holding stability from CoreMotion (`T3.3`); advisory only, never overrides manual exposure. */
     @Published private(set) var stabilityState: StabilityState = .handheld
+    /** True while `CMDeviceMotion` is delivering gyro + userAcceleration samples (false on accelerometer fallback). */
+    @Published private(set) var stabilityAvailable = false
     var stabilityAdvice: StabilityAdvice { StabilityAdvisor.advice(for: stabilityState) }
     private var burstStopFlag: BurstStopFlag?
+    private var burstStoppedByThermal = false
     private var burstStartedAt: Date?
     private var burstTimer: Task<Void, Never>?
     /** Settings › Collect tuning data (TuningData): shots still to collect and shots collected. */
@@ -2658,6 +2664,7 @@ final class CameraViewModel: ObservableObject {
      */
     private func startMotion() {
         if motion.isDeviceMotionAvailable {
+            stabilityAvailable = true
             guard !motion.isDeviceMotionActive else {
                 motion.deviceMotionUpdateInterval = motionInterval
                 return
@@ -2670,11 +2677,13 @@ final class CameraViewModel: ObservableObject {
             motion.startDeviceMotionUpdates(to: motionQueue, withHandler: Self.deviceMotionHandler(
                 feed: motionFeed, onTilt: tiltSink(), onMove: moveSink(), onStability: stabilitySink(), onError: onError))
         } else {
+            stabilityAvailable = false
             startAccelerometer()
         }
     }
 
     private func startAccelerometer() {
+        stabilityAvailable = false
         guard active, motion.isAccelerometerAvailable else { return }
         guard !motion.isAccelerometerActive else {
             motion.accelerometerUpdateInterval = motionInterval
@@ -2784,6 +2793,7 @@ final class CameraViewModel: ObservableObject {
         clearTilt()
         motionFeed.resetStability()
         if stabilityState != .handheld { stabilityState = .handheld }
+        if stabilityAvailable { stabilityAvailable = false }
     }
 
     private func clearTilt() {
@@ -3690,14 +3700,19 @@ final class CameraViewModel: ObservableObject {
             let tailOffsets = extendHighlights ? BurstCapturePlan.highlightBracketTailOffsets : []
             // Highlight bracket already protects highlights with -2 EV tail frames; skip extra DR underexposure.
             let burstDrEv: Float = extendHighlights ? 0 : effectiveDrEv
-            let burstTargetEv = HighlightProtection.captureTargetEv(exposureEv: s.exposureEv, drEv: burstDrEv)
             let plannedTotal = s.burstFrameCount + tailOffsets.count
             let stopFlag = BurstStopFlag()
             let started = Date()
             burstStopFlag = stopFlag
+            burstStoppedByThermal = false
             burstStartedAt = started
             stackProgress = StackProgress.start(total: plannedTotal)
             startBurstTimer(started: started)
+            let startMsg = String(
+                format: "burst %@ start: frames=%d tail=%d drEv=%.1f avail=%.0fMB",
+                name, s.burstFrameCount, tailOffsets.count, burstDrEv, CameraController.procAvailableMemoryMB()
+            )
+            Self.log.notice("\(startMsg, privacy: .public)")
             UIAccessibility.post(notification: .announcement, argument: tr("Capturing %s frames", plannedTotal))
             let vfBase = live?.base
             let vfExp = live?.auto.exposure ?? 0
@@ -3710,7 +3725,8 @@ final class CameraViewModel: ObservableObject {
                         shutterSound: s.shutterSound,
                         deviceDegrees: degrees,
                         gps: gps,
-                        exposureEv: burstTargetEv,
+                        exposureEv: s.exposureEv,
+                        drEv: burstDrEv,
                         shouldStop: { stopFlag.isStopped },
                         onShutter: { [weak self] in
                             Task { @MainActor in self?.shutterCount += 1 }
@@ -3734,27 +3750,29 @@ final class CameraViewModel: ObservableObject {
                     let totalMs = Int(Date().timeIntervalSince(started) * 1000)
                     let weightStr = result.frameWeights.map { String(format: "%.2f", $0) }.joined(separator: ",")
                     let logMsg = String(
-                        format: "burst %@: %d/%d frames eff=%.2f extraEv=%.2f weights=[%@] time=%dms avail=%.0fMB cancelled=%@ fallback=%@",
+                        format: "burst %@: %d/%d frames eff=%.2f drEv=%.2f extraEv=%.2f weights=[%@] time=%dms avail=%.0fMB cancelled=%@ fallback=%@",
                         name, result.framesCaptured, result.requestedFrames, result.effectiveFrames,
-                        result.extraBaselineEv, weightStr, totalMs, CameraController.procAvailableMemoryMB(),
+                        result.drEv, result.extraBaselineEv, weightStr, totalMs, CameraController.procAvailableMemoryMB(),
                         result.wasCancelledEarly ? "true" : "false", result.wasFallbackSingleShot ? "true" : "false"
                     )
                     Self.log.notice("\(logMsg, privacy: .public)")
                     let data = result.dng
                     let file = try await Task.detached(priority: .userInitiated) { try UnsavedStore.store(data, name: name) }.value
+                    let stoppedByThermal = burstStoppedByThermal
                     finishBurstUI()
                     saver.release()
                     Perf.mark("shot.captured")
                     if result.wasCancelledEarly {
                         let note = tr("Saved %s of %s frames", result.framesCaptured, result.requestedFrames)
-                        message = note
+                        // Keep the critical thermal notice unobstructed when heat stopped the capture.
+                        if !stoppedByThermal { message = note }
                         UIAccessibility.post(notification: .announcement, argument: note)
                     }
-                    let calKey = (result.lidar || result.extraBaselineEv > 0 || result.wasCancelledEarly) ? nil : viewfinderKey
+                    let calKey = (result.lidar || result.extraBaselineEv > 0 || result.drEv > 0 || result.wasCancelledEarly) ? nil : viewfinderKey
                     saver.enqueue(CapturedShot(
                         file: file, name: name, settings: s, viewfinderKey: calKey,
                         iso: result.iso, exposureSeconds: result.exposureSeconds,
-                        compensationEv: result.compensationEv, drEv: burstDrEv,
+                        compensationEv: result.compensationEv, drEv: result.drEv,
                         mayHaveFace: mayHaveFace, viewfinder: vfBase, viewfinderExposure: vfExp,
                         meter: meter, date: Date(), frameNumber: frameNumber, spotMetered: spotMetered,
                         lockedExposureEv: manual?.lockedEv(compensationEv: result.compensationEv) ?? lockedEv,
@@ -3805,6 +3823,7 @@ final class CameraViewModel: ObservableObject {
     /** Stops an active multi-frame burst capture cleanly, keeping all frames captured so far (`T3.4`). */
     private func stopBurstEarly(thermal: Bool) {
         guard stackProgress?.canStopEarly == true else { return }
+        if thermal { burstStoppedByThermal = true }
         burstStopFlag?.stop()
         stackProgress?.requestStop()
         let captured = stackProgress?.captured ?? 0
@@ -3833,6 +3852,7 @@ final class CameraViewModel: ObservableObject {
         burstTimer?.cancel()
         burstTimer = nil
         burstStopFlag = nil
+        burstStoppedByThermal = false
         burstStartedAt = nil
         stackProgress = nil
     }

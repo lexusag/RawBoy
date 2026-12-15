@@ -248,7 +248,7 @@ private struct SavingSettingsPage: View {
                     if vm.settings.mergeBurst {
                         Picker(tr("Burst frames"), selection: Binding(get: { vm.settings.burstFrameCount }, set: vm.setBurstFrameCount)) {
                             ForEach(CameraSettings.burstFrameCounts, id: \.self) { count in
-                                Text(tr("%s frames", count)).tag(count)
+                                Text(trFrames(count)).tag(count)
                             }
                         }
                         .disabled(vm.isMerging)
