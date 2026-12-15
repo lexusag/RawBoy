@@ -113,16 +113,16 @@ class TransferServerTest {
         assertEquals(expectedLength, zipBytes.size.toLong())
 
         val extracted = readZipEntries(zipBytes)
-        assertEquals(setOf("VID_1.rbraw", "VID_1.wav"), extracted.keys)
-        assertTrue(extracted["VID_1.rbraw"]!!.contentEquals(data))
-        assertTrue(extracted["VID_1.wav"]!!.contentEquals(wavData))
+        assertEquals(setOf("VID_1/VID_1.rbraw", "VID_1/VID_1.wav"), extracted.keys)
+        assertTrue(extracted["VID_1/VID_1.rbraw"]!!.contentEquals(data))
+        assertTrue(extracted["VID_1/VID_1.wav"]!!.contentEquals(wavData))
 
         val tmp = File.createTempFile("rawboy-take", ".zip")
         try {
             tmp.writeBytes(zipBytes)
             ZipFile(tmp).use { zf ->
-                assertTrue(zf.getInputStream(zf.getEntry("VID_1.rbraw")).readBytes().contentEquals(data))
-                assertTrue(zf.getInputStream(zf.getEntry("VID_1.wav")).readBytes().contentEquals(wavData))
+                assertTrue(zf.getInputStream(zf.getEntry("VID_1/VID_1.rbraw")).readBytes().contentEquals(data))
+                assertTrue(zf.getInputStream(zf.getEntry("VID_1/VID_1.wav")).readBytes().contentEquals(wavData))
             }
         } finally {
             tmp.delete()
@@ -138,10 +138,18 @@ class TransferServerTest {
         assertEquals(c.getHeaderField("Content-Length").toLong(), zipBytes.size.toLong())
 
         val extracted = readZipEntries(zipBytes)
-        assertEquals(setOf("VID_1.rbraw", "VID_1.wav", "VID_2.rbraw"), extracted.keys)
-        assertTrue(extracted["VID_1.rbraw"]!!.contentEquals(data))
-        assertTrue(extracted["VID_1.wav"]!!.contentEquals(wavData))
-        assertTrue(extracted["VID_2.rbraw"]!!.contentEquals(take2Data))
+        assertEquals(setOf("VID_1/VID_1.rbraw", "VID_1/VID_1.wav", "VID_2/VID_2.rbraw"), extracted.keys)
+        assertTrue(extracted["VID_1/VID_1.rbraw"]!!.contentEquals(data))
+        assertTrue(extracted["VID_1/VID_1.wav"]!!.contentEquals(wavData))
+        assertTrue(extracted["VID_2/VID_2.rbraw"]!!.contentEquals(take2Data))
+    }
+
+    @Test fun zipEntryFolderNeverEscapes() {
+        val file = memFile("a.rbraw", ByteArray(1))
+        val names = StreamingZipWriter.entriesFor(
+            listOf("..", " ", "a/b", "ok").map { ShareTake(it, "", listOf(file)) },
+        ).map { it.name }
+        assertEquals(listOf("take/a.rbraw", "take/a.rbraw", "a_b/a.rbraw", "ok/a.rbraw"), names)
     }
 
     @Test fun zip64PlanActivatesAbove4GiB() {

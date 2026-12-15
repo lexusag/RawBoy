@@ -52,17 +52,12 @@ object StreamingZipWriter {
         return uncompressedSize + blocks * 5L
     }
 
-    /** Builds unique ZIP entry names for [takes]: flat `<file.name>` when unique, else `<take>/<file.name>`. */
-    fun entriesFor(takes: List<ShareTake>): List<Entry> {
-        val allNames = takes.flatMap { t -> t.files.map { it.name } }
-        val flatUnique = allNames.size == allNames.toSet().size
-        return takes.flatMap { take ->
-            val safeDir = take.title.replace('/', '_').replace('\\', '_')
-            take.files.map { file ->
-                val cleanName = file.name.replace('/', '_').replace('\\', '_')
-                val entryName = if (flatUnique) cleanName else "$safeDir/$cleanName"
-                Entry(entryName, file)
-            }
+    /** Builds ZIP entry paths for [takes], placing each take's files in its own `<take>/<file>` subfolder (a blank or dots-only title becomes `take`, so no entry climbs out with `..`). */
+    fun entriesFor(takes: List<ShareTake>): List<Entry> = takes.flatMap { take ->
+        val safeDir = take.title.replace('/', '_').replace('\\', '_').trim().let { if (it.isEmpty() || it.all { c -> c == '.' }) "take" else it }
+        take.files.map { file ->
+            val cleanName = file.name.replace('/', '_').replace('\\', '_')
+            Entry("$safeDir/$cleanName", file)
         }
     }
 
