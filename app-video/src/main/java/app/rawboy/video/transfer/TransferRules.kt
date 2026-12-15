@@ -36,11 +36,17 @@ object TransferRules {
 
     private const val ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789"
 
-    /** 12 characters of a 31-letter alphabet (~59 bits), without look-alikes (0/o, 1/l/i). */
+    /** 4 characters of a 31-letter alphabet (~923k combinations), without look-alikes (0/o, 1/l/i). */
     fun newToken(random: SecureRandom = SecureRandom()): String =
-        buildString { repeat(12) { append(ALPHABET[random.nextInt(ALPHABET.length)]) } }
+        buildString { repeat(TOKEN_LENGTH) { append(ALPHABET[random.nextInt(ALPHABET.length)]) } }
 
-    fun url(host: String, port: Int, token: String): String = "http://$host:$port/$token/"
+    const val TOKEN_LENGTH = 4
+
+    /** Full clickable URL (for QR code and clipboard); the server redirects `/<token>` to `/<token>/`. */
+    fun url(host: String, port: Int, token: String): String = "http://$host:$port/$token"
+
+    /** Shorter form to type into a browser address bar (without `http://`). */
+    fun displayUrl(url: String): String = url.removePrefix("http://")
 
     /** Sharing stops by itself after [timeoutMs] with no request and no download running (battery, and an open port). */
     fun idleExpired(nowMs: Long, lastActivityMs: Long, activeTransfers: Int, timeoutMs: Long): Boolean =

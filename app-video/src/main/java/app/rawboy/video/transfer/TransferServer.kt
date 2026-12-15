@@ -46,7 +46,7 @@ class TransferServer(
     private val listener: Listener = Listener.NONE,
 ) {
     interface Listener {
-        /** Any request arrived (keeps the idle timer fresh). */
+        /** A request with the right token arrived (keeps the idle timer fresh). */
         fun onRequest()
 
         /** A file is going out: [sent] of [total] bytes (the range's own length), [done] when it ended. */
@@ -108,7 +108,6 @@ class TransferServer(
         val input = sock.getInputStream().buffered(8192)
         val out = sock.getOutputStream()
         val req = try { readRequest(input) } catch (_: SocketTimeoutException) { return@use } ?: return@use
-        listener.onRequest()
         if (req.method != "GET" && req.method != "HEAD") {
             return@use respond(out, 405, "Method Not Allowed", "text/plain", "Read-only.\n", head = false, extra = "Allow: GET, HEAD\r\n")
         }
@@ -118,21 +117,85 @@ class TransferServer(
             runCatching { URLDecoder.decode(it.replace("+", "%2B"), "UTF-8") }.getOrDefault("")
         }
         if (parts.isEmpty() || !tokenMatches(parts[0])) {
+            // A 4-character token can be guessed, so wrong guesses are rationed (the connection is just dropped past
+            // the limit) and never count as activity: guessing cannot keep sharing alive.
+            if (!missAllowed(System.currentTimeMillis())) return@use
             return@use respond(out, 404, "Not Found", "text/plain", "Not found.\n", head)
         }
+        listener.onRequest()
         when {
             parts.size == 1 && !rawPath.endsWith("/") ->
                 respond(out, 302, "Found", "text/plain", "", head, extra = "Location: /$token/\r\n")
             parts.size == 1 -> respond(out, 200, "OK", "text/html; charset=utf-8", TransferPage.index(catalog()), head)
+            parts.size == 2 && parts[1] == ALL_ZIP_NAME -> sendAllZip(out, head)
+            parts.size == 3 && parts[1] == "z" && parts[2].endsWith(".zip") ->
+                sendTakeZip(out, parts[2].removeSuffix(".zip"), head)
             parts.size == 4 && parts[1] == "f" -> sendFile(out, req, parts[2], parts[3], head)
             else -> notFound(out, head)
         }
     }
 
+    private var missWindowStart = 0L
+    private var missCount = 0
+
+    /** At most [MAX_MISSES_PER_SECOND] wrong-token requests are answered each second; a good token is never limited. */
+    @Synchronized
+    private fun missAllowed(nowMs: Long): Boolean {
+        if (nowMs - missWindowStart >= 1000L) { missWindowStart = nowMs; missCount = 0 }
+        return ++missCount <= MAX_MISSES_PER_SECOND
+    }
+
     private fun notFound(out: OutputStream, head: Boolean) = respond(out, 404, "Not Found", "text/plain", "Not found.\n", head)
 
     private fun tokenMatches(candidate: String) =
-        MessageDigest.isEqual(candidate.toByteArray(), token.toByteArray())
+        MessageDigest.isEqual(candidate.lowercase(Locale.ROOT).toByteArray(), token.lowercase(Locale.ROOT).toByteArray())
+
+    private fun sendAllZip(out: OutputStream, head: Boolean) {
+        val takes = catalog().filter { it.files.isNotEmpty() }
+        if (takes.isEmpty()) return notFound(out, head)
+        sendZip(out, ALL_ZIP_DOWNLOAD_NAME, takes, head)
+    }
+
+    private fun sendTakeZip(out: OutputStream, takeTitle: String, head: Boolean) {
+        val take = catalog().firstOrNull { it.title == takeTitle && it.files.isNotEmpty() }
+            ?: return notFound(out, head)
+        val safeName = "${takeTitle.replace(Regex("[^A-Za-z0-9._-]"), "_")}.zip"
+        sendZip(out, safeName, listOf(take), head)
+    }
+
+    private fun sendZip(out: OutputStream, zipName: String, takes: List<ShareTake>, head: Boolean) {
+        val plan = StreamingZipWriter.plan(StreamingZipWriter.entriesFor(takes))
+        val total = plan.totalBytes
+        val header = buildString {
+            append("HTTP/1.1 200 OK\r\n")
+            append("Content-Type: application/zip\r\n")
+            append("Content-Length: $total\r\n")
+            append("Accept-Ranges: none\r\n")
+            append("Content-Disposition: attachment; filename=\"$zipName\"\r\n")
+            append("Cache-Control: no-store\r\nConnection: close\r\n\r\n")
+        }
+        out.write(header.toByteArray(Charsets.ISO_8859_1))
+        if (head) { out.flush(); return }
+
+        active.incrementAndGet()
+        var sent = 0L
+        var lastReport = 0L
+        var lastReportMs = 0L
+        try {
+            StreamingZipWriter.write(plan, out, BUFFER) { n ->
+                sent += n
+                sentTotal.addAndGet(n.toLong())
+                val now = System.currentTimeMillis()
+                if (sent - lastReport >= REPORT_BYTES && now - lastReportMs >= REPORT_MS) {
+                    lastReport = sent; lastReportMs = now
+                    listener.onProgress(zipName, sent, total, false)
+                }
+            }
+        } finally {
+            active.decrementAndGet()
+            listener.onProgress(zipName, sent, total, true)
+        }
+    }
 
     private fun sendFile(out: OutputStream, req: Request, takeTitle: String, fileName: String, head: Boolean) {
         val file = catalog().firstOrNull { it.title == takeTitle }?.files?.firstOrNull { it.name == fileName }
@@ -212,7 +275,10 @@ class TransferServer(
 
     companion object {
         const val DEFAULT_PORT = 8765
+        const val ALL_ZIP_NAME = "all.zip"
+        const val ALL_ZIP_DOWNLOAD_NAME = "rawboy-takes.zip"
         private const val MAX_CONNECTIONS = 12
+        private const val MAX_MISSES_PER_SECOND = 10
         private const val READ_TIMEOUT_MS = 30_000
         private const val BUFFER = 256 * 1024
         private const val REPORT_BYTES = 4L * 1024 * 1024
