@@ -245,6 +245,18 @@ struct CameraSettings: Equatable {
     var lens = "W"
     var flash = FlashMode.off
     var rawFormat = RawFormat.proRaw
+    /**
+     * Multi-frame Bayer RAW burst merge (`T3.1`): captures and merges multiple Bayer frames for cleaner shadows
+     * (flash off, Bayer RAW only). Off by default so everyday ProRAW shooting is untouched.
+     */
+    var mergeBurst = false
+    /** Number of base Bayer frames to merge when `mergeBurst` is on (`4` or `8`). */
+    var burstFrameCount = 8
+    /**
+     * Experimental Highlight Bracket (`T3.2`): appends two `-2 EV` tail frames to Bayer burst merge and extends
+     * the merged 16-bit DNG's highlight headroom (`extraBaselineEv`). Off by default.
+     */
+    var burstHighlightBracket = false
 
     /** The lens's key for per-lens values: the label, prefixed with "F" on the front side, "P" for ProRAW. */
     var lensKey: String { Self.lensKey(front, lens, rawFormat) }
@@ -346,6 +358,8 @@ struct CameraSettings: Equatable {
         return s
     }
 
+    /** Allowed base frame counts for Bayer RAW burst merge (`4` or `8`). */
+    static let burstFrameCounts = [4, 8]
     /** Length of a random light leak sequence (photos per cycle). */
     static let lightLeakSequenceSize = 5
     static let lightLeakRates = [1, 2, 3, 4, 5]
@@ -448,6 +462,10 @@ enum CameraSettingsStore {
         }
         s.flash = d.string(forKey: "camera.flash").flatMap(FlashMode.init(rawValue:)) ?? def.flash
         s.rawFormat = d.string(forKey: "camera.rawFormat").flatMap(RawFormat.init(rawValue:)) ?? def.rawFormat
+        s.mergeBurst = d.object(forKey: "camera.mergeBurst") as? Bool ?? def.mergeBurst
+        let savedBurstFrames = d.object(forKey: "camera.burstFrameCount") as? Int ?? def.burstFrameCount
+        s.burstFrameCount = CameraSettings.burstFrameCounts.contains(savedBurstFrames) ? savedBurstFrames : def.burstFrameCount
+        s.burstHighlightBracket = d.object(forKey: "camera.burstHighlightBracket") as? Bool ?? def.burstHighlightBracket
         // Whether B&W, its stock and filter, the light leak and the frame are on come back only with rememberLast, like
         // the film; the leak's frequency, sprockets and the effects button always do.
         if !s.rememberLast { return s }
@@ -543,6 +561,9 @@ enum CameraSettingsStore {
         d.set(s.lens, forKey: "camera.lens")
         d.set(s.flash.rawValue, forKey: "camera.flash")
         d.set(s.rawFormat.rawValue, forKey: "camera.rawFormat")
+        d.set(s.mergeBurst, forKey: "camera.mergeBurst")
+        d.set(s.burstFrameCount, forKey: "camera.burstFrameCount")
+        d.set(s.burstHighlightBracket, forKey: "camera.burstHighlightBracket")
         d.set(s.previewScales.map { "\($0.key)=\($0.value)" }.joined(separator: ";"), forKey: "camera.previewScales")
     }
 

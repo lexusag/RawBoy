@@ -261,6 +261,9 @@ targets:
       - path: Camera/capture/ExposureProgram.swift
       # Camera's Bayer bracket capture planner (pure Foundation).
       - path: Camera/capture/BurstCapturePlan.swift
+      # Camera's CoreMotion stability advisor and multi-frame capture progress (pure Foundation).
+      - path: Camera/capture/StabilityAdvisor.swift
+      - path: Camera/capture/StackProgress.swift
       # Camera's exposure-only lock (pure Foundation).
       - path: Camera/capture/AeLock.swift
       # Camera's info readout and lock chip rules (pure).
@@ -476,6 +479,9 @@ targets:
       - path: Camera/capture/ExposureProgram.swift
       # Camera's Bayer bracket capture planner (pure Foundation).
       - path: Camera/capture/BurstCapturePlan.swift
+      # Camera's CoreMotion stability advisor and multi-frame capture progress (pure Foundation).
+      - path: Camera/capture/StabilityAdvisor.swift
+      - path: Camera/capture/StackProgress.swift
       # Camera's exposure-only lock (pure Foundation).
       - path: Camera/capture/AeLock.swift
       # Camera's info readout and lock chip rules (pure).

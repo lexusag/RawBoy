@@ -54,6 +54,10 @@ struct CapturedShot {
      * captures previewScale is learned on, so the develop matches the shot to the viewfinder by it. nil: not such a shot.
      */
     var matchKey: Float? = nil
+    /** Effective frame count from Bayer burst merge (`1` for single shots); divides develop noise ISO scale. */
+    var effectiveFrames: Float = 1
+    /** Extra EV already added to the merged DNG's `BaselineExposure` by highlight-bracket merge (for logging). */
+    var burstExtraBaselineEv: Float = 0
 }
 
 /** What the develop made of a shot, as files (nothing big is held in memory). */

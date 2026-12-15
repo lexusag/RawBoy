@@ -2847,7 +2847,8 @@ final class CameraController: NSObject, @unchecked Sendable {
         exposureEv: Float = 0,
         shouldStop: @escaping @Sendable () -> Bool = { false },
         onShutter: @escaping @Sendable () -> Void,
-        onProgress: @escaping @Sendable (_ received: Int, _ total: Int) -> Void = { _, _ in }
+        onProgress: @escaping @Sendable (_ received: Int, _ total: Int) -> Void = { _, _ in },
+        onMerging: @escaping @Sendable () -> Void = {}
     ) async throws -> BayerBurstResult {
         struct BurstSetup {
             let bayerType: OSType
@@ -2859,6 +2860,8 @@ final class CameraController: NSObject, @unchecked Sendable {
             let restoreProRaw: Bool
             let prevDims: CMVideoDimensions
             let prevExposureMode: AVCaptureDevice.ExposureMode
+            let prevDuration: CMTime
+            let prevIso: Float
             let hadHand: Bool
             let hadExposureLock: Bool
         }
@@ -2949,6 +2952,8 @@ final class CameraController: NSObject, @unchecked Sendable {
                     restoreProRaw: prevProRaw,
                     prevDims: prevDims,
                     prevExposureMode: device.exposureMode,
+                    prevDuration: device.exposureDuration,
+                    prevIso: device.iso,
                     hadHand: self.hand != nil,
                     hadExposureLock: self.exposureLocked
                 ))
@@ -2967,12 +2972,27 @@ final class CameraController: NSObject, @unchecked Sendable {
                         self.photoOutput.maxPhotoDimensions = setup.prevDims
                         self.session.commitConfiguration()
                     }
-                    if !setup.hadHand, !setup.hadExposureLock, let device = self.input?.device,
-                       device.exposureMode != setup.prevExposureMode,
-                       device.isExposureModeSupported(setup.prevExposureMode) {
-                        try? device.lockForConfiguration()
-                        device.exposureMode = setup.prevExposureMode
-                        device.unlockForConfiguration()
+                    if let device = self.input?.device {
+                        if setup.hadHand || setup.hadExposureLock {
+                            // A manual bracket (especially with -2 EV tail frames) can leave the device at the last
+                            // bracket slot's exposure; restore the held/manual duration & ISO explicitly.
+                            let fmt = device.activeFormat
+                            let dur = CMTimeClampToRange(
+                                setup.prevDuration,
+                                range: CMTimeRange(start: fmt.minExposureDuration, end: fmt.maxExposureDuration)
+                            )
+                            let iso = min(max(setup.prevIso, fmt.minISO), fmt.maxISO)
+                            if device.isExposureModeSupported(.custom) {
+                                try? device.lockForConfiguration()
+                                device.setExposureModeCustom(duration: dur, iso: iso)
+                                device.unlockForConfiguration()
+                            }
+                        } else if device.exposureMode != setup.prevExposureMode,
+                                  device.isExposureModeSupported(setup.prevExposureMode) {
+                            try? device.lockForConfiguration()
+                            device.exposureMode = setup.prevExposureMode
+                            device.unlockForConfiguration()
+                        }
                     }
                     c.resume()
                 }
@@ -3065,6 +3085,7 @@ final class CameraController: NSObject, @unchecked Sendable {
             throw fatalError
         }
 
+        onMerging()
         let fellBackToSingle = mergeSession.cannotMerge
         let finished = try mergeSession.finish()
         let baseSpec = setup.plan.baseExposure

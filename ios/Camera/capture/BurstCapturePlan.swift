@@ -60,7 +60,13 @@ struct BurstCapturePlan: Equatable, Sendable {
     /** Base exposure used for normal frames (frame 0). */
     let baseExposure: BurstFrameSpec
 
+    /** Default tail EV offsets for Highlight Bracket (`T3.2`): two `-2 EV` frames appended to the burst. */
+    static let highlightBracketTailOffsets: [Float] = [-2, -2]
+
     var totalFrames: Int { chunks.reduce(0) { $0 + $1.count } }
+
+    /** True when the plan includes at least one underexposed highlight-bracket tail frame. */
+    var hasHighlightBracket: Bool { chunks.contains { $0.contains { $0.evOffset < 0 } } }
 
     /**
      * Builds a defensive bracket plan.
