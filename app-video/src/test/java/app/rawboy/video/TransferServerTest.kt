@@ -144,6 +144,14 @@ class TransferServerTest {
         assertTrue(extracted["VID_2/VID_2.rbraw"]!!.contentEquals(take2Data))
     }
 
+    @Test fun zipEntryFolderNeverEscapes() {
+        val file = memFile("a.rbraw", ByteArray(1))
+        val names = StreamingZipWriter.entriesFor(
+            listOf("..", " ", "a/b", "ok").map { ShareTake(it, "", listOf(file)) },
+        ).map { it.name }
+        assertEquals(listOf("take/a.rbraw", "take/a.rbraw", "a_b/a.rbraw", "ok/a.rbraw"), names)
+    }
+
     @Test fun zip64PlanActivatesAbove4GiB() {
         val fiveGiB = 5L * 1024 * 1024 * 1024
         val bigFile = object : ShareFile {
