@@ -67,16 +67,22 @@ final class CameraController: NSObject, @unchecked Sendable {
         /** Exposure duration in seconds at the shutter (0 = unknown, falls back to DNG EXIF). */
         let exposureSeconds: Float
         /**
-         * EV the raw got over AE's metered exposure (Exposure's manual exposure, as the camera applied it; 0 at the
-         * metered exposure): the develop takes it back out (AutoTone captureEv) and adds the Exposure setting.
+         * EV the raw got over AE's metered exposure (Exposure's manual exposure or ProRAW AE target bias, as the
+         * camera applied it; 0 at the metered exposure): the develop takes it back out (AutoTone captureEv) and adds
+         * the Exposure setting.
          */
         let compensationEv: Float
+        /**
+         * Highlight Protection (`DR`) underexposure actually achieved (EV >= 0), tracked separately from user
+         * `exposureEv` so saved DNGs get `baselineExposureDelta: +drEv`.
+         */
+        var drEv: Float = 0
         /** Taken with the LiDAR camera standing in for W: its raw doesn't calibrate W's viewfinder. */
         var lidar = false
-        #if DEBUG
-        /** True when this shot actually ran through the DEBUG ProRAW AE target-bias (.balanced) path. */
+        /** True when this shot ran through the ProRAW AE target-bias (.balanced) path. */
         var usedTargetBias = false
-        #endif
+        /** True when ProRAW used `.speed` prioritization (needs viewfinder `matchKey` matching). */
+        var usedSpeedPrioritization = false
     }
 
     /**
@@ -89,13 +95,13 @@ final class CameraController: NSObject, @unchecked Sendable {
      * started before it must not then write its stale compensation. The camera queue's own.
      */
     private var manualEpoch = 0
-    #if DEBUG
-    /** Debug A/B mode for ProRAW shots when exposureEv != 0 (`CameraSettings.proRawExposureMode`). Queue-owned. */
-    private var proRawExposureMode = ProRawExposureMode.customExposure
     /** In-flight ProRAW target-bias captures sharing AE bias; cleared back to 0 when the last finishes. Queue-owned. */
     private var proRawBiasCaptures = 0
     /** Bumped on lens switch or mode switch so stale target-bias completions never clobber a newer state. Queue-owned. */
     private var proRawBiasEpoch = 0
+    #if DEBUG
+    /** Debug A/B mode for ProRAW shots when exposureEv != 0 (`CameraSettings.proRawExposureMode`). Queue-owned. */
+    private var proRawExposureMode = ProRawExposureMode.customExposure
 
     func setProRawExposureMode(_ mode: ProRawExposureMode) {
         queue.async {
@@ -112,11 +118,12 @@ final class CameraController: NSObject, @unchecked Sendable {
             Self.log.notice("ProRAW EV mode (Debug): \(mode.rawValue, privacy: .public)")
         }
     }
+    #endif
 
     /**
-     * Applies AE `setExposureTargetBias(ev)` while keeping continuous AE active (for ProRAW `.balanced` A/B testing).
-     * Calls [ready] on the queue with the clamped bias EV, or nil if unavailable. Each non-nil call must be matched by
-     * `endTargetBiasExposure(epoch:)`.
+     * Applies AE `setExposureTargetBias(ev)` while keeping continuous AE active (used for ProRAW Highlight Protection
+     * `.balanced` captures and Debug A/B testing). Calls [ready] on the queue with the clamped bias EV, or nil if
+     * unavailable. Each non-nil call must be matched by `endTargetBiasExposure(epoch:)`.
      */
     private func beginTargetBiasExposure(ev: Float, ready: @escaping (Float?) -> Void) {
         guard let device = input?.device else { ready(nil); return }
@@ -162,7 +169,6 @@ final class CameraController: NSObject, @unchecked Sendable {
             stateLock.withLock { state.compensationEv = 0 }
         }
     }
-    #endif
 
     /** White balance set by hand (CIE xy of the chosen kelvin), locked as device gains; nil = AE/WB LOCK or auto. The queue's own. */
     private var manualWhite: [Double]?
@@ -1511,11 +1517,9 @@ final class CameraController: NSObject, @unchecked Sendable {
             detachDepth()
             session.removeInput(input)
             resetToPhotoState(of: input.device)
-            #if DEBUG
             if proRawBiasCaptures > 0 {
                 clearExposureBias(input.device)
             }
-            #endif
             // A tapped focus point stays on the device otherwise, and is there again when the lens returns.
             releaseFocusArea(of: input.device)
             self.input = nil
@@ -1594,10 +1598,8 @@ final class CameraController: NSObject, @unchecked Sendable {
         if !keep {
             manual = nil
             manualEpoch += 1
-            #if DEBUG
             proRawBiasCaptures = 0
             proRawBiasEpoch += 1
-            #endif
             hand = nil
             stateLock.withLock {
                 state.compensationEv = 0
@@ -2030,13 +2032,11 @@ final class CameraController: NSObject, @unchecked Sendable {
             self.whiteBalanceLocked = false
             self.asleep = false
             if let device = self.input?.device {
-                #if DEBUG
                 if self.proRawBiasCaptures > 0 {
                     self.clearExposureBias(device)
                     self.proRawBiasCaptures = 0
                     self.proRawBiasEpoch += 1
                 }
-                #endif
                 self.releaseFocusArea(of: device)
             }
             if self.session.isRunning { self.session.stopRunning() }
@@ -2468,10 +2468,13 @@ final class CameraController: NSObject, @unchecked Sendable {
      * phone is held clockwise from upright portrait (0, 90, 180, 270). [gps]: ImageIO's GPS dictionary for the DNG
      * (LocationTracker.gpsMetadata), or nil. [shutterSound] false silences the system's click where that is allowed
      * (shutterSoundRequired). [exposureEv]: the Exposure setting; a still without flash at != 0 is exposed by hand
-     * along ExposureProgram (flash shots keep the iPhone's flash AE, and the develop adds the whole EV).
+     * along ExposureProgram (flash shots keep the iPhone's flash AE, and the develop adds the whole EV). [drEv]:
+     * Highlight Protection headroom (0, 1, or 2 EV); underexposes ProRAW via AE target bias (.balanced) and Bayer via
+     * ExposureProgram manual exposure, auto-bypassed on flash, JPEG-only lenses, or manual ISO/shutter.
      */
     func captureDng(flash: FlashMode, shutterSound: Bool, deviceDegrees: Int = 0, gps: [String: Any]? = nil,
-                    exposureEv: Float = 0, hiRes: Bool = false, onShutter: @escaping @Sendable () -> Void) async throws -> CaptureResult {
+                    exposureEv: Float = 0, drEv: Float = 0, hiRes: Bool = false,
+                    onShutter: @escaping @Sendable () -> Void) async throws -> CaptureResult {
         try await withCheckedThrowingContinuation { (c: CheckedContinuation<CaptureResult, Error>) in
             queue.async {
                 #if DEBUG
@@ -2485,30 +2488,47 @@ final class CameraController: NSObject, @unchecked Sendable {
                     c.resume(throwing: Failure(message: "camera not ready"))
                     return
                 }
-                // A shot in flight still holds a manual exposure: this one goes through it too (at its own EV). A JPEG
-                // lens keeps AE, biased by the Exposure (applyJpegBias).
+                let effectiveDrEv: Float = (drEv > 0 && flash == .off && !jpeg && self.hand == nil) ? drEv : 0
+                let targetEv = HighlightProtection.captureTargetEv(exposureEv: exposureEv, drEv: effectiveDrEv)
+                let isProRaw = self.rawType.map { AVCapturePhotoOutput.isAppleProRAWPixelFormat($0) } ?? false
+                // ProRAW Highlight Protection (and Debug .targetBias A/B): keep continuous AE + .balanced so Apple's
+                // multi-frame fusion stays active while shifting exposure by targetEv via setExposureTargetBias.
                 #if DEBUG
-                if self.proRawExposureMode == .targetBias, exposureEv != 0, flash == .off, !jpeg,
-                   self.manual == nil, self.hand == nil, !self.exposureLocked,
-                   let rawType = self.rawType, AVCapturePhotoOutput.isAppleProRAWPixelFormat(rawType) {
-                    self.beginTargetBiasExposure(ev: exposureEv) { applied in
-                        if applied == nil {
-                            Self.log.warning("target bias \(exposureEv, privacy: .public) EV unavailable; falling back to plain AE (neither targetBias nor customExposure)")
+                let wantTargetBias = effectiveDrEv > 0 || (self.proRawExposureMode == .targetBias && exposureEv != 0)
+                #else
+                let wantTargetBias = effectiveDrEv > 0
+                #endif
+                if wantTargetBias, isProRaw, flash == .off, !jpeg,
+                   self.manual == nil, self.hand == nil, !self.exposureLocked {
+                    if targetEv != 0 {
+                        self.beginTargetBiasExposure(ev: targetEv) { applied in
+                            if applied == nil {
+                                Self.log.warning("target bias \(targetEv, privacy: .public) EV unavailable; falling back to plain AE")
+                            }
+                            self.shoot(flash: flash, shutterSound: shutterSound, deviceDegrees: deviceDegrees, gps: gps,
+                                       manualEv: nil, biasEv: applied, userExposureEv: exposureEv,
+                                       requestedDrEv: effectiveDrEv, hiRes: hiRes, onShutter: onShutter, c)
                         }
+                    } else {
+                        // exposureEv and drEv cancel to 0 EV: AE already sits at 0 EV with .balanced prioritization.
                         self.shoot(flash: flash, shutterSound: shutterSound, deviceDegrees: deviceDegrees, gps: gps,
-                                   manualEv: nil, biasEv: applied, hiRes: hiRes, onShutter: onShutter, c)
+                                   manualEv: nil, biasEv: nil, userExposureEv: exposureEv,
+                                   requestedDrEv: effectiveDrEv, hiRes: hiRes, onShutter: onShutter, c)
                     }
                     return
                 }
-                #endif
-                if (exposureEv != 0 || self.manual != nil || self.hand != nil) && flash == .off && !jpeg {
-                    self.beginManualExposure(ev: exposureEv) { applied in
+                // A shot in flight still holds a manual exposure: this one goes through it too (at its own EV). A JPEG
+                // lens keeps AE, biased by the Exposure (applyJpegBias).
+                if (targetEv != 0 || self.manual != nil || self.hand != nil) && flash == .off && !jpeg {
+                    self.beginManualExposure(ev: targetEv) { applied in
                         self.shoot(flash: flash, shutterSound: shutterSound, deviceDegrees: deviceDegrees, gps: gps,
-                                   manualEv: applied, hiRes: hiRes, onShutter: onShutter, c)
+                                   manualEv: applied, userExposureEv: exposureEv, requestedDrEv: effectiveDrEv,
+                                   hiRes: hiRes, onShutter: onShutter, c)
                     }
                 } else {
                     self.shoot(flash: flash, shutterSound: shutterSound, deviceDegrees: deviceDegrees, gps: gps,
-                               manualEv: nil, hiRes: hiRes, onShutter: onShutter, c)
+                               manualEv: nil, userExposureEv: exposureEv, requestedDrEv: effectiveDrEv,
+                               hiRes: hiRes, onShutter: onShutter, c)
                 }
             }
         }
@@ -2531,11 +2551,12 @@ final class CameraController: NSObject, @unchecked Sendable {
     /** On the queue: calls [done] once nothing is in flight, or at [deadline]. */
     private func pollCaptures(until deadline: DispatchTime, _ done: @escaping () -> Void) {
         #if DEBUG
-        let debugIdle = proRawBiasCaptures == 0 && activeBurstProbe == nil
+        let debugIdle = activeBurstProbe == nil
         #else
         let debugIdle = true
         #endif
-        if (captures.isEmpty && (manual?.captures ?? 0) == 0 && debugIdle) || DispatchTime.now() >= deadline {
+        if (captures.isEmpty && (manual?.captures ?? 0) == 0 && proRawBiasCaptures == 0 && debugIdle)
+            || DispatchTime.now() >= deadline {
             done()
             return
         }
@@ -2544,14 +2565,16 @@ final class CameraController: NSObject, @unchecked Sendable {
 
     /**
      * Takes the still now, on the queue. [manualEv]: the EV a manual exposure (beginManualExposure) gave the raw, nil
-     * at AE's own exposure; a manual shot ends it when done. [biasEv]: DEBUG-only ProRAW AE target bias EV.
+     * at AE's own exposure; a manual shot ends it when done. [biasEv]: ProRAW AE target bias EV (Highlight Protection
+     * or Debug A/B). [userExposureEv] and [requestedDrEv]: user Exposure setting and active DR EV for computing the
+     * actual DR headroom achieved.
      */
     private func shoot(flash: FlashMode, shutterSound: Bool, deviceDegrees: Int, gps: [String: Any]?, manualEv: Float?,
-                       biasEv: Float? = nil, hiRes: Bool, onShutter: @escaping @Sendable () -> Void,
-                       _ c: CheckedContinuation<CaptureResult, Error>) {
+                       biasEv: Float? = nil, userExposureEv: Float = 0, requestedDrEv: Float = 0, hiRes: Bool,
+                       onShutter: @escaping @Sendable () -> Void, _ c: CheckedContinuation<CaptureResult, Error>) {
         let jpeg = self.shootsJpeg
-        #if DEBUG
         let biasEpoch = self.proRawBiasEpoch
+        #if DEBUG
         guard self.activeBurstProbe == nil else {
             if manualEv != nil { self.endManualExposure() }
             if biasEv != nil { self.endTargetBiasExposure(epoch: biasEpoch) }
@@ -2564,14 +2587,13 @@ final class CameraController: NSObject, @unchecked Sendable {
         guard self.session.isRunning, self.photoOutput.connection(with: .video)?.isActive == true else {
             Self.log.notice("shoot: session not running or photo connection inactive")
             if manualEv != nil { self.endManualExposure() }
-            #if DEBUG
             if biasEv != nil { self.endTargetBiasExposure(epoch: biasEpoch) }
-            #endif
             c.resume(throwing: Failure(message: "camera not ready"))
             return
         }
         let epoch = self.manualEpoch
         let settings: AVCapturePhotoSettings
+        var usedSpeed = false
         if let rawType = self.rawType {
             settings = AVCapturePhotoSettings(rawPixelFormatType: rawType)
             // ProRAW at its default (balanced) prioritisation merges frames of its own choosing in low light: an ISO
@@ -2583,6 +2605,7 @@ final class CameraController: NSObject, @unchecked Sendable {
                 settings.photoQualityPrioritization = .balanced
             } else if manualEv != nil || (self.exposureLocked && flash == .off), AVCapturePhotoOutput.isAppleProRAWPixelFormat(rawType) {
                 settings.photoQualityPrioritization = .speed
+                usedSpeed = true
             }
         } else if jpeg {
             // A lens without RAW: the phone's own processed photo, as HEIF where offered (less compression damage
@@ -2593,9 +2616,7 @@ final class CameraController: NSObject, @unchecked Sendable {
             settings.photoQualityPrioritization = self.photoOutput.maxPhotoQualityPrioritization
         } else {
             if manualEv != nil { self.endManualExposure() }
-            #if DEBUG
             if biasEv != nil { self.endTargetBiasExposure(epoch: biasEpoch) }
-            #endif
             c.resume(throwing: Failure(message: "camera not ready"))
             return
         }
@@ -2622,7 +2643,10 @@ final class CameraController: NSObject, @unchecked Sendable {
         let iso = self.input?.device.iso ?? 0
         let rawDur = self.input?.device.exposureDuration.seconds ?? 0
         let exposureSeconds: Float = rawDur.isFinite && rawDur > 0 ? Float(rawDur) : 0
-        #if DEBUG
+        // What the photo carries over AE's metering: a raw's manual exposure, ProRAW target bias, or a JPEG lens's AE bias.
+        let compensation = manualEv ?? biasEv ?? (jpeg ? stateLock.withLock { state.compensationEv } : 0)
+        let appliedDr = HighlightProtection.appliedDrEv(exposureEv: userExposureEv, actualCaptureEv: compensation,
+                                                        requestedDrEv: requestedDrEv)
         let deviceBias = self.input?.device.exposureTargetBias ?? 0
         let prioLabel: String = switch settings.photoQualityPrioritization {
         case .speed: "speed"
@@ -2633,14 +2657,11 @@ final class CameraController: NSObject, @unchecked Sendable {
         let manualStr = manualEv.map { String(format: "%.2f", $0) } ?? "nil"
         let biasStr = biasEv.map { String(format: "%.2f", $0) } ?? "nil"
         let shootMsg = String(
-            format: "shoot[debug]: proRawEnabled=%@ prio=%@ bias=%.2fEV iso=%.0f dur=%.5fs manualEv=%@ biasEv=%@",
+            format: "shoot: proRaw=%@ prio=%@ targetBias=%.2fEV iso=%.0f dur=%.5fs manualEv=%@ biasEv=%@ drEv=%.2f",
             self.photoOutput.isAppleProRAWEnabled ? "true" : "false", prioLabel,
-            deviceBias, iso, exposureSeconds, manualStr, biasStr
+            deviceBias, iso, exposureSeconds, manualStr, biasStr, appliedDr
         )
         Self.log.notice("\(shootMsg, privacy: .public)")
-        #endif
-        // What the photo carries over AE's metering: a raw's manual exposure, a DEBUG target bias, or a JPEG lens's AE bias.
-        let compensation = manualEv ?? biasEv ?? (jpeg ? stateLock.withLock { state.compensationEv } : 0)
         let onLidar = self.standIn
         let delegate = PhotoDelegate(gps: gps, processed: jpeg, onShutter: onShutter) { [weak self] result in
             self?.queue.async {
@@ -2648,19 +2669,13 @@ final class CameraController: NSObject, @unchecked Sendable {
                 // A lens switch since this shot began reset the manual exposure (and counted it out): the next shot's
                 // may be in force now, and this one must not end it.
                 if manualEv != nil, let self, self.manualEpoch == epoch { self.endManualExposure() }
-                #if DEBUG
                 if biasEv != nil, let self { self.endTargetBiasExposure(epoch: biasEpoch) }
-                #endif
             }
             switch result {
             case let .success(data):
-                #if DEBUG
-                c.resume(returning: CaptureResult(dng: data, iso: iso, exposureSeconds: exposureSeconds, compensationEv: compensation,
-                                                 lidar: onLidar, usedTargetBias: biasEv != nil))
-                #else
-                c.resume(returning: CaptureResult(dng: data, iso: iso, exposureSeconds: exposureSeconds, compensationEv: compensation,
-                                                 lidar: onLidar))
-                #endif
+                c.resume(returning: CaptureResult(dng: data, iso: iso, exposureSeconds: exposureSeconds,
+                                                 compensationEv: compensation, drEv: appliedDr, lidar: onLidar,
+                                                 usedTargetBias: biasEv != nil, usedSpeedPrioritization: usedSpeed))
             case let .failure(error): c.resume(throwing: error)
             }
         }

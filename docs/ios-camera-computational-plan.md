@@ -41,8 +41,8 @@ Follow [`CLAUDE.md`](../CLAUDE.md) plus these plan-specific rules:
 | Wave 1 | `T0.2` | Debug A/B helper for ProRAW `setExposureTargetBias` vs custom | S | — | CI / Debug | `done` (#710) |
 | Wave 1 | `T0.3` | Linear 16-bit DNG decode test + offline water script | S | — | CI | `done` (#710) |
 | Wave 1 | `T1.1` | Native `BaselineExposure` delta patching in DNG rewriter | S | — | CI | `done` (#710) |
-| Wave 2 | `T1.2` | Highlight Protection (`DR`: Off / +1 / +2 EV) capture & develop | M | `T1.1` | CI | `pending` |
-| Wave 2 | `T1.3` | Add `DR` control to `ManualPanel`, localization & Help | S | `T1.2` | **Phone 60s** | `pending` |
+| Wave 2 | `T1.2` | Highlight Protection (`DR`: Off / +1 / +2 EV) capture & develop | M | `T1.1` | CI | `done` |
+| Wave 2 | `T1.3` | Add `DR` control to `ManualPanel`, localization & Help | S | `T1.2` | **Phone 60s** | `done` |
 | Wave 3 | `T2.1` | Port `burst_merge` & `long_exposure` to iOS `RawBoyNative` + entitlement | S | — | CI | `pending` |
 | Wave 3 | `T2.2` | Native merged/stacked 16-bit CFA DNG writer (reference-DNG clone) | M | `T2.1` | CI | `pending` |
 | Wave 3 | `T2.3` | Defensive Bayer bracket capture & streaming merge in `CameraController` | M | `T2.1`, `T2.2` | CI | `pending` |
@@ -113,11 +113,11 @@ flowchart TD
 
 ---
 
-## Wave 2 — Deeper RAW: Highlight Protection (`DR` Mode)
+## Wave 2 — Deeper RAW: Highlight Protection (`DR` Mode) (`done`)
 
-- [ ] **T1.2 · Implement Highlight Protection (`DR`: Off / +1 / +2 EV) Capture & Develop Pipeline**
+- [x] **T1.2 · Implement Highlight Protection (`DR`: Off / +1 / +2 EV) Capture & Develop Pipeline**
   - **Size:** M · **Depends on:** `T1.1` · **Verify:** CI / macOS tests
-  - **Files:** `ios/Camera/CameraSettings.swift`, `ios/Camera/capture/CameraController.swift`, `ios/Camera/CameraViewModel.swift`, `ios/EngineTests/ExposureProgramTests.swift`
+  - **Files:** `ios/Camera/capture/ExposureProgram.swift`, `ios/Camera/CameraSettings.swift`, `ios/Camera/capture/CameraController.swift`, `ios/Camera/capture/PhotoSaver.swift`, `ios/Camera/CameraViewModel.swift`, `ios/EngineTests/ExposureProgramTests.swift`
   - **Scope:**
     - Add `HighlightProtection` (`.off`, `.ev1`, `.ev2`, default `.off`) to `CameraSettings`.
     - On **ProRAW**, apply `-drEv` via `setExposureTargetBias` keeping `.balanced` quality prioritization so Apple's multi-frame fusion stays active; on **Bayer**, apply `-drEv` via `ExposureProgram` manual exposure. Reset bias cleanly on release/lens switch.
@@ -126,9 +126,9 @@ flowchart TD
     - Passively log `proRaw`, `prioritization`, `targetBias`, `iso`, `duration`, and decoded `BaselineExposure` in `OSLog`.
   - **Done when:** Unit tests cover `exposureEv` + `drEv` math for develop and DNG `BaselineExposure`, and `RawBoyEngineTestsMac` passes.
 
-- [ ] **T1.3 · Add `DR` Control to `ManualPanel`, Localization & Help**
+- [x] **T1.3 · Add `DR` Control to `ManualPanel`, Localization & Help**
   - **Size:** S · **Depends on:** `T1.2` · **Verify:** **Quick phone check (~60s)**
-  - **Files:** `ios/Camera/capture/DialMath.swift`, `ios/Camera/ui/ManualPanel.swift`, `ios/Camera/i18n/Strings.swift`, `ios/Camera/i18n/StringsUk.swift`, `ios/Camera/ui/Help.swift`, `ios/EngineTests/DialMathTests.swift`, `ios/EngineTests/StringsTests.swift`
+  - **Files:** `ios/Camera/capture/DialMath.swift`, `ios/Camera/ui/ManualPanel.swift`, `ios/Camera/ui/CameraScreen.swift`, `ios/Camera/i18n/Strings.swift`, `ios/Camera/i18n/StringsUk.swift`, `ios/Camera/ui/Help.swift`, `ios/EngineTests/DialMathTests.swift`, `ios/EngineTests/StringsTests.swift`
   - **Scope:**
     - Add `.dr` to `ManualControl` (photo mode only; dimmed/disabled when flash or manual ISO/shutter is active). Plain label **`DR`**, values **`Off` / `+1` / `+2`** (no brand names), second tap returns to `Off`, VoiceOver labels, Help text (en + uk).
   - **Quick 60s check on borrowed iPhone:** Point indoors at a bright window/lamp → snap `DR Off` vs `DR +2` → confirm viewfinder & JPEG brightness match while highlights hold more detail and DNG opens at normal brightness in Photos.
@@ -281,3 +281,7 @@ flowchart TD
     - Per-lens `probeLensRawCapabilities()` is `#if DEBUG`-only so Release *Collect tuning data* never reconfigures the live session; Release `device.txt` still reports non-reconfiguring `currentMaxBracket`, `currentBracketOis`, `ciRawMaxDecoderVersion`, and `vtMotionBlurSupported`.
     - `os_proc_available_memory()` is callable directly on iOS 13+ after `import os` (no `dlsym` needed).
     - Do not concatenate `OSLogMessage` literals with `+`; pre-format into a `String` and log `"\(msg, privacy: .public)"`.
+- **2026-12-15 (Wave 2 done):**
+  - **`HighlightProtection` (`T1.2`):** Lives in `ios/Camera/capture/ExposureProgram.swift` (already compiled in `RawBoyCamera`, `RawBoyEngineTests`, and `RawBoyEngineTestsMac`), with pure helpers `effectiveEv`, `captureTargetEv`, `appliedDrEv`, and `developExposureEv`. Stored on `CameraSettings.highlightProtection` (`"camera.highlightProtection"` under `rememberLast`, default `.off`).
+  - **Capture & DNG rewrite (`T1.2`):** `CameraController`'s `beginTargetBiasExposure`/`endTargetBiasExposure`, `CaptureResult.drEv`, `usedTargetBias`, `usedSpeedPrioritization`, and passive shoot/decode `OSLog` lines are now active in Release too. ProRAW DR uses `setExposureTargetBias` + `.balanced` (or plain AE `.balanced` when `exposureEv - drEv == 0`); Bayer DR (and AE-locked ProRAW) uses `ExposureProgram` manual exposure. Both developed and Pure RAW DNGs patch `BaselineExposure` via `DngPreview.rewrite(dng:previewJpeg:baselineExposureDelta:)` in one pass.
+  - **UI (`T1.3`):** `ManualControl.dr` is shown only in photo mode (`ManualControl.available(videoMode:)`), rendered as a 3-pill `Off` / `+1` / `+2` selector matching `DialScale.height` in `ManualPanel.swift`, dimmed/disabled when flash, manual ISO/shutter, or JPEG-only is active.

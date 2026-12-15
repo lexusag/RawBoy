@@ -109,6 +109,12 @@ struct CameraSettings: Equatable {
      * shot's compensationEv). Developed as the look's Brightness (EV / 3 x 100).
      */
     var exposureEv: Float = 0
+    /**
+     * Highlight Protection (`DR`: Off / +1 / +2 EV): underexposes RAW captures by 1 or 2 EV to preserve highlight
+     * detail, then lifts developed JPEGs and DNG `BaselineExposure` back to normal brightness. Photo mode only;
+     * auto-bypassed when flash is on, lens is JPEG-only, or manual ISO/shutter is held.
+     */
+    var highlightProtection = HighlightProtection.off
     var warmth: Float = 0
     /**
      * B&W mode (Edition.monoLooks): the photo is black and white, on monoLookId's stock seen through
@@ -458,6 +464,10 @@ enum CameraSettingsStore {
         } else if let brightness = d.object(forKey: "camera.brightness") as? Float {
             s.exposureEv = ExposureProgram.snap(brightness / 100 * LookApplier.brightnessEv)
         }
+        if let drRaw = d.object(forKey: "camera.highlightProtection") as? Int,
+           let dr = HighlightProtection(rawValue: drRaw) {
+            s.highlightProtection = dr
+        }
         s.warmth = min(max(d.object(forKey: "camera.warmth") as? Float ?? 0, -100), 100)
         s.film = d.object(forKey: "camera.film") as? Bool ?? def.film
         s.filmLookId = d.string(forKey: "camera.filmLook") ?? def.filmLookId
@@ -477,6 +487,7 @@ enum CameraSettingsStore {
         d.set(s.lookId, forKey: "camera.look")
         d.set(s.strength, forKey: "camera.strength")
         d.set(s.exposureEv, forKey: "camera.exposureEv")
+        d.set(s.highlightProtection.rawValue, forKey: "camera.highlightProtection")
         d.set(s.warmth, forKey: "camera.warmth")
         d.set(s.mono, forKey: "camera.mono")
         d.set(s.monoLookId, forKey: "camera.monoLook")

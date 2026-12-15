@@ -55,4 +55,22 @@ final class DialMathTests: XCTestCase {
         }
         for kelvin in DialMath.kelvinPresets { XCTAssertEqual(ManualWhite.snap(Double(kelvin)), Double(kelvin)) }
     }
+
+    func testManualControlIncludesDrOnlyInPhotoMode() {
+        XCTAssertTrue(ManualControl.available(videoMode: false).contains(.dr))
+        XCTAssertFalse(ManualControl.available(videoMode: true).contains(.dr))
+        XCTAssertTrue(ManualControl.tapReturnsToAuto(.dr, selected: .dr))
+        XCTAssertFalse(ManualControl.tapReturnsToAuto(.dr, selected: .ev))
+    }
+
+    func testHighlightProtectionLabels() {
+        Strings.choose(.english)
+        defer { Strings.choose(.system) }
+        XCTAssertEqual(HighlightProtection.off.shortLabel, "Off")
+        XCTAssertEqual(HighlightProtection.ev1.shortLabel, "+1")
+        XCTAssertEqual(HighlightProtection.ev2.shortLabel, "+2")
+        XCTAssertEqual(HighlightProtection.off.spokenLabel, "Off")
+        XCTAssertEqual(HighlightProtection.ev1.spokenLabel, "+1 EV")
+        XCTAssertEqual(HighlightProtection.ev2.spokenLabel, "+2 EV")
+    }
 }

@@ -107,3 +107,75 @@ enum ExposureProgram {
         return g > 0 && meteredGain > 0 ? Float(log2(g / meteredGain)) : 0
     }
 }
+
+/**
+ * Highlight Protection (`DR`): intentionally underexposes the raw capture by 1 or 2 EV to preserve bright highlight
+ * detail, then lifts the developed JPEG back to normal brightness and shifts the DNG's `BaselineExposure` by the
+ * matching delta so RAW viewers open it at normal brightness.
+ */
+enum HighlightProtection: Int, CaseIterable, Sendable {
+    case off = 0
+    case ev1 = 1
+    case ev2 = 2
+
+    /** Requested highlight headroom in EV (0, 1, or 2). */
+    var ev: Float { Float(rawValue) }
+
+    /** Short display value for the manual panel (`Off`, `+1`, `+2`). */
+    var shortLabel: String {
+        switch self {
+        case .off: return tr("Off")
+        case .ev1: return "+1"
+        case .ev2: return "+2"
+        }
+    }
+
+    /** VoiceOver value (`Off`, `+1 EV`, `+2 EV`). */
+    var spokenLabel: String {
+        switch self {
+        case .off: return tr("Off")
+        case .ev1: return "+1 EV"
+        case .ev2: return "+2 EV"
+        }
+    }
+
+    /**
+     * Effective DR EV for a photo capture. Auto-bypasses (returns 0) when flash is on, the lens is JPEG-only, or
+     * manual ISO/shutter is held.
+     */
+    static func effectiveEv(_ setting: HighlightProtection, flashOn: Bool, jpegOnly: Bool,
+                            manualExposure: Bool) -> Float {
+        guard setting != .off, !flashOn, !jpegOnly, !manualExposure else { return 0 }
+        return setting.ev
+    }
+
+    /**
+     * Capture target EV relative to AE's metering: user `exposureEv` minus the active highlight protection `drEv`.
+     * Developing with `captureEv = actualCaptureEv` in AutoTone then lifts the raw back by `-actualCaptureEv` before
+     * adding user `exposureEv`, restoring normal brightness while keeping the highlight headroom.
+     */
+    static func captureTargetEv(exposureEv: Float, drEv: Float) -> Float {
+        exposureEv - max(0, drEv)
+    }
+
+    /**
+     * Actual DR underexposure achieved during capture (EV >= 0), used as the `BaselineExposure` delta patched into
+     * saved DNGs so they open at the user's intended brightness (normal when `exposureEv == 0`, or shifted by
+     * `exposureEv` when the user set exposure compensation). Clamped to `0...requestedDrEv` so sensor/bias limits or
+     * target-bias fallbacks never over-brighten the DNG.
+     */
+    static func appliedDrEv(exposureEv: Float, actualCaptureEv: Float, requestedDrEv: Float) -> Float {
+        guard requestedDrEv > 0, exposureEv.isFinite, actualCaptureEv.isFinite else { return 0 }
+        return min(max(exposureEv - actualCaptureEv, 0), requestedDrEv)
+    }
+
+    /**
+     * Effective develop exposure (EV) for a raw captured at `actualCaptureEv` over AE's metering, given AutoTone's
+     * uncompensated `autoEv` and user `exposureEv`. Matches `AutoTone.exposure` + `LookApplier.apply`:
+     * `autoEv - actualCaptureEv + exposureEv`, clamped to `[-5, 5]`.
+     */
+    static func developExposureEv(autoEv: Float, actualCaptureEv: Float, exposureEv: Float) -> Float {
+        min(max(autoEv - actualCaptureEv + exposureEv, -5), 5)
+    }
+}
+

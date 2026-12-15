@@ -1351,4 +1351,16 @@ let ukrainian: [String: String] = [
         "Кнопка FX з іншого боку від затвора задає засвічення плівки й плівкову рамку; торкніться вибраної рамки ще раз, щоб вимкнути.",
     "Effects":
         "Ефекти",
+    "Highlight protection":
+        "Захист світлих тонів",
+    "Off while flash is on":
+        "Вимкнено, коли спалах увімкнено",
+    "RAW lenses only":
+        "Лише об’єктиви з RAW",
+    "Turns it off":
+        "Вимикає",
+    "Turn off %s":
+        "Вимкнути: %s",
+    "DR (+1 or +2) underexposes the raw to protect bright highlights, then lifts the picture back to normal brightness.":
+        "DR (+1 або +2) недоекспонує raw, щоб зберегти яскраві світлі тони, а потім повертає нормальну яскравість кадру.",
 ]

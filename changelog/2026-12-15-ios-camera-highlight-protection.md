@@ -1,0 +1,5 @@
+**Camera: Highlight Protection (DR: Off / +1 / +2 EV) (iOS, 2026-12-15)**
+
+- Added Highlight Protection (`DR`: **Off**, **+1**, **+2**) to iOS Camera's manual controls panel (photo mode only; dimmed/auto-bypassed when flash is on, lens is JPEG-only, or manual ISO/shutter is active).
+- ProRAW captures underexpose via `setExposureTargetBias` while keeping `.balanced` quality prioritization so Apple's multi-frame fusion stays active; Bayer captures underexpose via `ExposureProgram` manual exposure. Developed JPEGs are lifted back to normal brightness (preserving user `EV`), viewfinder scale calibration is skipped when `DR` is active, and saved DNGs (including Pure RAW) receive the matching `BaselineExposure` delta in one pass via `DngPreview.rewrite`.
+- Code: `ios/Camera/capture/ExposureProgram.swift`, `ios/Camera/CameraSettings.swift`, `ios/Camera/capture/CameraController.swift`, `ios/Camera/capture/PhotoSaver.swift`, `ios/Camera/CameraViewModel.swift`, `ios/Camera/capture/DialMath.swift`, `ios/Camera/ui/ManualPanel.swift`, `ios/Camera/ui/Help.swift`, `ios/Camera/i18n/StringsUk.swift`; Tests: `ExposureProgramTests`, `DialMathTests`, `StringsTests`.
