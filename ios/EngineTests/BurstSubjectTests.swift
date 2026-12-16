@@ -212,6 +212,38 @@ final class BurstSubjectTests: XCTestCase {
         XCTAssertEqual(Int(result.pixels[0]), 1400)
     }
 
+    func testProtectMapsTheReferenceIntoHighlightExtendedLevels() {
+        // Black 64, white 1023, 2 EV of headroom packed over a 256 pedestal, as `BurstMerger::finish` writes it.
+        let output = BurstSubject.Output(black: [256, 256, 256, 256], white: 65535, extraBaselineEv: 2)
+        let scale = (Float(65535) - 256) / ((layout.white - layout.black[0]) * 4)
+        func map(_ v: UInt16) -> UInt16 { UInt16((256 + (Float(v) - layout.black[0]) * scale).rounded()) }
+        var reference = [UInt16](repeating: 300, count: w * h)
+        var merged = reference.map(map)
+        // Block (0, 0): a mover. Block (2, 0): the reference clipped, the merge recovered more light there.
+        for i in [0, 1, w, w + 1] {
+            merged[i] = map(800)
+            reference[i + 2] = UInt16(layout.white)
+            merged[i + 2] = 40000
+        }
+        let mask = BurstSubject.Mask(width: w, height: h, values: [Float](repeating: 1, count: w * h))
+        let result = merged.withUnsafeBufferPointer { m in
+            reference.withUnsafeBufferPointer { r in
+                BurstSubject.protect(merged: m.baseAddress!, reference: r, layout: layout, noiseScale: 4e-4,
+                                     noiseOffset: 1e-6, mask: mask, output: output)
+            }
+        }
+        var expected = merged
+        for i in [0, 1, w, w + 1] { expected[i] = map(300) }
+        XCTAssertEqual(result.pixels, expected)
+        XCTAssertEqual(result.blended, 1 / Double(w / 2 * (h / 2)), accuracy: 1e-9)
+    }
+
+    func testEffectiveFramesFollowsTheBlendedShare() {
+        XCTAssertEqual(BurstSubject.effectiveFrames(8, blended: 0), 8, accuracy: 1e-5)
+        XCTAssertEqual(BurstSubject.effectiveFrames(8, blended: 1), 1, accuracy: 1e-5)
+        XCTAssertEqual(BurstSubject.effectiveFrames(4, blended: 0.5), 1.6, accuracy: 1e-5)
+    }
+
     // MARK: Mask shapes
 
     func testSensorMaskTurnsBackWithTheOrientation() {

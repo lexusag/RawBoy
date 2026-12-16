@@ -3132,7 +3132,7 @@ final class CameraController: NSObject, @unchecked Sendable {
 
         onMerging()
         let fellBackToSingle = mergeSession.cannotMerge
-        let finished = try mergeSession.finish()
+        let finished = try await mergeSession.finished()
         let baseSpec = setup.plan.baseExposure
         let manualOrLocked = setup.hadHand || setup.hadExposureLock
         let compEv = manualOrLocked
@@ -3508,8 +3508,7 @@ final class CameraController: NSObject, @unchecked Sendable {
             lock.withLock {
                 merger = m
                 window = nil
-                // The blend needs the merged plane in the reference's own levels, which a highlight extension changes.
-                if !extendHighlights, let first = resolved.frames.first {
+                if let first = resolved.frames.first {
                     protection = (first.pixels, first.seed)
                 }
             }
@@ -3542,11 +3541,10 @@ final class CameraController: NSObject, @unchecked Sendable {
          * (`BurstSubject.protect`), or nil when nothing applies: no reference kept, a highlight extension changed the
          * levels, no subject place, or nothing moved.
          */
-        private func subjectProtected(merged: UnsafePointer<UInt16>, levels: BurstMerger.OutputLevels) -> [UInt16]? {
+        private func subjectProtected(merged: UnsafePointer<UInt16>,
+                                      levels: BurstMerger.OutputLevels) -> (pixels: [UInt16], blended: Double)? {
             let (prot, meta) = lock.withLock { (protection, trackedMeta) }
-            guard let tracked, let prot, let meta, levels.extraBaselineEv == 0,
-                  abs(levels.white - meta.layout.white) < 0.5,
-                  zip(levels.black, meta.layout.black).allSatisfy({ abs($0 - $1) < 0.5 }),
+            guard let tracked, let prot, let meta,
                   let seed = prot.seed ?? tracked.seed.seed else { return nil }
             let started = Date()
             guard let made = BurstSubjectMask.make(
@@ -3559,11 +3557,13 @@ final class CameraController: NSObject, @unchecked Sendable {
             let result = prot.pixels.withUnsafeBufferPointer {
                 BurstSubject.protect(
                     merged: merged, reference: $0, layout: meta.layout, noiseScale: meta.noiseScale,
-                    noiseOffset: meta.noiseOffset, mask: made.mask)
+                    noiseOffset: meta.noiseOffset, mask: made.mask,
+                    output: BurstSubject.Output(
+                        black: levels.black, white: levels.white, extraBaselineEv: levels.extraBaselineEv))
             }
             CameraController.log.notice("bayerBurst tracked: subject \(made.kind.rawValue, privacy: .public) mask coverage=\(String(format: "%.3f", made.mask.coverage), privacy: .public) blended=\(String(format: "%.4f", result.blended), privacy: .public) in \(Int(Date().timeIntervalSince(started) * 1000), privacy: .public) ms")
             ObjectFinder.record("burst mask kind=\(made.kind.rawValue) coverage=\(String(format: "%.3f", made.mask.coverage)) blended=\(String(format: "%.4f", result.blended))")
-            return result.blended > 0 ? result.pixels : nil
+            return result.blended > 0 ? result : nil
         }
 
         struct Finished {
@@ -3574,7 +3574,16 @@ final class CameraController: NSObject, @unchecked Sendable {
             let extraBaselineEv: Float
         }
 
-        func finish() throws -> Finished {
+        private static let finishQueue = DispatchQueue(label: "app.rawboy.camera.burstFinish", qos: .userInitiated)
+
+        /** `finish` off the Swift concurrency pool: a Vision mask and a full-plane blend would hold one of its threads. */
+        func finished() async throws -> Finished {
+            try await withCheckedThrowingContinuation { c in
+                Self.finishQueue.async { c.resume(with: Result { try self.finish() }) }
+            }
+        }
+
+        private func finish() throws -> Finished {
             // The burst ended before the window filled: choose among what came.
             if tracked != nil { resolveWindow() }
             let (ref, m, count, w, h, err) = lock.withLock {
@@ -3600,10 +3609,11 @@ final class CameraController: NSObject, @unchecked Sendable {
             }
             let levels = m.outputLevels()
             let weights = m.frameWeights()
-            let eff = max(1, m.effectiveFrames)
+            var eff = max(1, m.effectiveFrames)
             let extended = levels.extraBaselineEv > 0
             // Tracking off (or nothing moved): nil, and the merged plane is written as it is.
             let patched = tracked == nil ? nil : subjectProtected(merged: ptr, levels: levels)
+            if let patched { eff = BurstSubject.effectiveFrames(eff, blended: patched.blended) }
             func write(_ pixels: UnsafePointer<UInt16>) throws -> Data {
                 try MergedDngWriter.writeMergedCfa(
                     referenceDng: ref,
@@ -3616,7 +3626,7 @@ final class CameraController: NSObject, @unchecked Sendable {
                     effectiveFrames: eff
                 )
             }
-            let mergedDng = try patched.map { try $0.withUnsafeBufferPointer { try write($0.baseAddress!) } } ?? write(ptr)
+            let mergedDng = try patched.map { try $0.pixels.withUnsafeBufferPointer { try write($0.baseAddress!) } } ?? write(ptr)
             return Finished(
                 dng: mergedDng,
                 framesCaptured: count,

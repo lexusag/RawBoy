@@ -323,22 +323,20 @@ public enum BurstSubject {
         let gains = (0..<3).map { nG / max(layout.neutral[$0], 1e-6) }
         var lin = [Float](repeating: 0, count: pw * ph * 3)
         var luma = 0.0
-        let offsets: [Double] = [0.25, 0.75]
         for j in 0..<ph {
             for i in 0..<pw {
-                var sum: [Float] = [0, 0, 0], count: [Float] = [0, 0, 0]
-                for oy in offsets {
-                    for ox in offsets {
-                        let d = CGPoint(x: (Double(i) + ox) / Double(pw), y: (Double(j) + oy) / Double(ph))
-                        let s = toSensor(d, orientation: orientation)
-                        let bx = min(bw - 1, max(0, Int(s.x * Double(bw)))), by = min(bh - 1, max(0, Int(s.y * Double(bh))))
-                        for site in 0..<4 {
-                            let at = (2 * by + site / 2) * layout.width + 2 * bx + site % 2
-                            let c = Int(layout.cfa[site])
-                            guard c >= 0, c < 3 else { continue }
-                            sum[c] += max(0, (Float(px[at]) - layout.black[site]) / range)
-                            count[c] += 1
-                        }
+                var sum = SIMD3<Float>(), count = SIMD3<Float>()
+                for q in 0..<4 {
+                    let oy = q < 2 ? 0.25 : 0.75, ox = q % 2 == 0 ? 0.25 : 0.75
+                    let d = CGPoint(x: (Double(i) + ox) / Double(pw), y: (Double(j) + oy) / Double(ph))
+                    let s = toSensor(d, orientation: orientation)
+                    let bx = min(bw - 1, max(0, Int(s.x * Double(bw)))), by = min(bh - 1, max(0, Int(s.y * Double(bh))))
+                    for site in 0..<4 {
+                        let at = (2 * by + site / 2) * layout.width + 2 * bx + site % 2
+                        let c = Int(layout.cfa[site])
+                        guard c >= 0, c < 3 else { continue }
+                        sum[c] += max(0, (Float(px[at]) - layout.black[site]) / range)
+                        count[c] += 1
                     }
                 }
                 let o = (j * pw + i) * 3
@@ -360,17 +358,42 @@ public enum BurstSubject {
 
     // MARK: Protecting the subject
 
+    /** The levels a highlight-extended merge writes (`BurstMerger.OutputLevels`). */
+    public struct Output: Sendable {
+        public let black: [Float]
+        public let white: Float
+        public let extraBaselineEv: Float
+
+        public init(black: [Float], white: Float, extraBaselineEv: Float) {
+            self.black = black
+            self.white = white
+            self.extraBaselineEv = extraBaselineEv
+        }
+    }
+
+    /**
+     * The merge's noise reduction over the whole picture once a share `blended` of it is one frame again: the DNG
+     * claims one noise level, so the variances (1 / frames) are averaged.
+     */
+    public static func effectiveFrames(_ merged: Float, blended: Double) -> Float {
+        let b = Float(min(max(blended, 0), 1))
+        return 1 / ((1 - b) / max(merged, 1) + b)
+    }
+
     /**
      * `merged` with the reference's own pixels put back where the subject moved: per 2x2 block the reference is blended in
      * by the mask times a motion gate (the block's mean differs from the merged one by more than the noise two frames
      * would show), so a still subject keeps the merge's lower noise and only movers, which the merge can only ghost or
      * smear, become one clean frame's worth. All four sites of a block take the same weight, so no colour fringes.
-     * Valid only when `merged` is in the reference's levels (not after a highlight extension).
+     * After a highlight extension (`output`), `merged` is in the output's levels: the noise gate compares in the
+     * reference's units and the reference is mapped into the output's. Blocks where the reference is near clipping
+     * keep the merge, which recovered highlights there.
      *
      * - Returns: the new plane and the mask-weighted share of blocks that took reference pixels.
      */
     public static func protect(merged: UnsafePointer<UInt16>, reference: UnsafeBufferPointer<UInt16>, layout: Layout,
-                               noiseScale: Float, noiseOffset: Float, mask: Mask) -> (pixels: [UInt16], blended: Double) {
+                               noiseScale: Float, noiseOffset: Float, mask: Mask,
+                               output: Output? = nil) -> (pixels: [UInt16], blended: Double) {
         let width = layout.width, height = layout.height
         var out = Array(UnsafeBufferPointer(start: merged, count: width * height))
         let bw = width / 2, bh = height / 2
@@ -379,15 +402,37 @@ public enum BurstSubject {
         let blackSum = layout.black.reduce(0, +)
         let haveNoise = noiseScale > 0 || noiseOffset > 0
         var blended = 0.0
+        // `merged = outBlack + (reference - black) * scale`, per site; identity without a highlight extension
+        // (the same mapping as `BurstMerger::finish` in burst_merge.cpp).
+        let extended = output.map { $0.extraBaselineEv > 0 && $0.black.count == 4 } ?? false
+        var black = SIMD4<Float>(), outBlack = SIMD4<Float>(), scale = SIMD4<Float>(repeating: 1)
+        for k in 0..<4 {
+            black[k] = layout.black[k]
+            outBlack[k] = black[k]
+            if extended, let output {
+                outBlack[k] = output.black[k]
+                scale[k] = (output.white - output.black[k]) / (range * exp2(output.extraBaselineEv))
+            }
+        }
+        let clip = extended ? black + (SIMD4<Float>(repeating: layout.white) - black) * 0.85
+                            : SIMD4<Float>(repeating: .infinity)
         for by in 0..<bh {
             let ny = (Double(by) + 0.5) / Double(bh)
             for bx in 0..<bw {
                 let m = mask.sample((Double(bx) + 0.5) / Double(bw), ny)
                 if m < 0.01 { continue }
                 let r0 = 2 * by * width + 2 * bx
-                let sites = [r0, r0 + 1, r0 + width, r0 + width + 1]
+                let sites = SIMD4<Int>(r0, r0 + 1, r0 + width, r0 + width + 1)
                 var mSum: Float = 0, rSum: Float = 0
-                for s in sites { mSum += Float(out[s]); rSum += Float(reference[s]) }
+                var clipped = false
+                for k in 0..<4 {
+                    let r = Float(reference[sites[k]])
+                    mSum += extended ? (Float(out[sites[k]]) - outBlack[k]) / scale[k] : Float(out[sites[k]])
+                    rSum += r
+                    if r >= clip[k] { clipped = true }
+                }
+                if clipped { continue }
+                if extended { mSum += blackSum }
                 let diff = abs(mSum - rSum) / (4 * range)
                 let level = max(0, rSum - blackSum) / (4 * range)
                 // The block mean of 4 sites has a quarter of one site's variance; the merge's own noise is lower but not 0.
@@ -398,8 +443,10 @@ public enum BurstSubject {
                 let w = m * (t * t * (3 - 2 * t))
                 if w <= 0 { continue }
                 blended += Double(w)
-                for s in sites {
-                    let v = Float(out[s]) + w * (Float(reference[s]) - Float(out[s]))
+                for k in 0..<4 {
+                    let s = sites[k]
+                    let r = extended ? outBlack[k] + (Float(reference[s]) - black[k]) * scale[k] : Float(reference[s])
+                    let v = Float(out[s]) + w * (r - Float(out[s]))
                     out[s] = UInt16(min(max(v.rounded(), 0), 65535))
                 }
             }
