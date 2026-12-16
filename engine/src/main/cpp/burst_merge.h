@@ -108,7 +108,7 @@ public:
     struct Plane {
         int w = 0, h = 0;
         std::vector<float> px;
-        std::vector<uint8_t> clipped;  // non-empty in extendHighlights mode: 1 if any pixel in this block neared clip
+        std::vector<uint8_t> clipped;  // extendHighlights mode: 1 if clipped (L0: any sample in 2x2; coarser: majority)
         float at(int x, int y) const {
             x = x < 0 ? 0 : (x >= w ? w - 1 : x);
             y = y < 0 ? 0 : (y >= h ? h - 1 : y);
@@ -137,7 +137,8 @@ private:
     std::vector<Shift> align(const std::vector<Plane>& alt, bool useClipResidual) const;
     float greyVar(float level) const;
     float altGreyVar(float refLevel, float relGain) const;
-    void desaturateClippedBlock(const float base[4], float out[4], float satLoFrac, float satHiFrac, float range) const;
+    void desaturateClippedBlock(const float base[4], float out[4], float satLoFrac, float satHiFrac, float range,
+                                bool capToRange = false) const;
     void denoiseUnderMerged(std::vector<uint16_t>& raw, float outScale, float outPedestal);
 
     const int width_, height_;

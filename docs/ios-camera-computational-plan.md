@@ -42,14 +42,14 @@ Follow [`CLAUDE.md`](../CLAUDE.md) plus these plan-specific rules:
 | Wave 1 | `T0.3` | Linear 16-bit DNG decode test + offline water script | S | — | CI | `done` (#710) |
 | Wave 1 | `T1.1` | Native `BaselineExposure` delta patching in DNG rewriter | S | — | CI | `done` (#710) |
 | Wave 2 | `T1.2` | Highlight Protection (`DR`: Off / +1 / +2 EV) capture & develop | M | `T1.1` | CI | `done` (#711) |
-| Wave 2 | `T1.3` | Add `DR` control to `ManualPanel`, localization & Help | S | `T1.2` | **Phone 60s** | `pending` (#711, phone check) |
+| Wave 2 | `T1.3` | Add `DR` control to `ManualPanel`, localization & Help | S | `T1.2` | **Phone 60s** | `done` (#711, phone ok) |
 | Wave 3 | `T2.1` | Port `burst_merge` & `long_exposure` to iOS `RawBoyNative` + entitlement | S | — | CI | `done` (#712) |
 | Wave 3 | `T2.2` | Native merged/stacked 16-bit CFA DNG writer (reference-DNG clone) | M | `T2.1` | CI | `done` (#712) |
 | Wave 3 | `T2.3` | Defensive Bayer bracket capture & streaming merge in `CameraController` | M | `T2.1`, `T2.2` | CI | `done` (#712) |
-| Wave 4 | `T3.1` | Wire Bayer burst merge into `CameraViewModel`, `PhotoSaver` & Settings | M | `T2.2`, `T2.3` | **Phone 2m** | `pending` (#715, phone check) |
-| Wave 4 | `T3.2` | Add Highlight Bracket (`-2 EV` tail frames) to iOS burst merge | M | `T3.1` | **Phone 60s** | `pending` (#715, phone check) |
+| Wave 4 | `T3.1` | Wire Bayer burst merge into `CameraViewModel`, `PhotoSaver` & Settings | M | `T2.2`, `T2.3` | **Phone 2m** | `done` (#715, phone ok) |
+| Wave 4 | `T3.2` | Add Highlight Bracket (`-2 EV` tail frames) to iOS burst merge | M | `T3.1` | **Phone 60s** | `done` (#715 + hl fix) |
 | Wave 4 | `T3.3` | CoreMotion stability detector & exposure/frame advisor | S | — | CI | `done` (#715) |
-| Wave 4 | `T3.4` | Multi-frame capture progress HUD & early-stop-keeping-result | S | — | **Phone 60s** | `pending` (#715, phone check) |
+| Wave 4 | `T3.4` | Multi-frame capture progress HUD & early-stop-keeping-result | S | — | **Phone 60s** | `done` (#715, phone ok) |
 | Wave 5 | `T4.1` | Upgrade `long_exposure.h` with sigma-clip & triple accumulator | M | `T2.1` | CI (C++ host) | `pending` |
 | Wave 5 | `T4.2` | Unified Long Exposure preset model & Bayer tripod capture loop | M | `T2.2`, `T3.4`, `T4.1` | CI | `pending` |
 | Wave 5 | `T4.3` | Micro-shake alignment & static `-2 EV` highlights for Bayer Long Exposure | M | `T4.2` | **Phone 60s** | `pending` |
@@ -126,7 +126,7 @@ flowchart TD
     - Passively log `proRaw`, `prioritization`, `targetBias`, `iso`, `duration`, and decoded `BaselineExposure` in `OSLog`.
   - **Done when:** Unit tests cover `exposureEv` + `drEv` math for develop and DNG `BaselineExposure`, and `RawBoyEngineTestsMac` passes.
 
-- [ ] **T1.3 · Add `DR` Control to `ManualPanel`, Localization & Help** *(code in #711; awaiting 60s phone check)*
+- [x] **T1.3 · Add `DR` Control to `ManualPanel`, Localization & Help** *(#711; verified on iPhone 17 Pro Max, 2026-12-16)*
   - **Size:** S · **Depends on:** `T1.2` · **Verify:** **Quick phone check (~60s)**
   - **Files:** `ios/Camera/capture/DialMath.swift`, `ios/Camera/ui/ManualPanel.swift`, `ios/Camera/ui/CameraScreen.swift`, `ios/Camera/i18n/Strings.swift`, `ios/Camera/i18n/StringsUk.swift`, `ios/Camera/ui/Help.swift`, `ios/EngineTests/DialMathTests.swift`, `ios/EngineTests/StringsTests.swift`
   - **Scope:**
@@ -167,7 +167,7 @@ flowchart TD
 
 ## Wave 4 — Night & High-DR Bayer Burst Merge
 
-- [ ] **T3.1 · Wire Bayer Burst Merge into `CameraViewModel`, `PhotoSaver` & Settings** *(code implemented; awaiting 2m phone check)*
+- [x] **T3.1 · Wire Bayer Burst Merge into `CameraViewModel`, `PhotoSaver` & Settings** *(#715 Bayer path verified on iPhone 17 Pro Max, 2026-12-16; Auto/On/Off + ProRAW-base follow-up unit/build-verified, awaiting quick phone check)*
   - **Size:** M · **Depends on:** `T2.2`, `T2.3` · **Verify:** **Quick phone check (~2 min)**
   - **Files:** `ios/Camera/CameraSettings.swift`, `ios/Camera/CameraViewModel.swift`, `ios/Camera/ui/SettingsSheet.swift`, `ios/Camera/i18n/Strings.swift`, `ios/Camera/i18n/StringsUk.swift`, `ios/Camera/ui/Help.swift`
   - **Scope:**
@@ -176,7 +176,7 @@ flowchart TD
     - Lock shutter while merging (`isMerging`) to avoid back-to-back OOM kills; log timing, weights, and `os_proc_available_memory` in `OSLog`.
   - **Quick 2-min check on borrowed iPhone:** Switch to **Bayer RAW**, enable **Burst merge**, snap 1 dim-room shot vs 1 single Bayer shot → confirm cleaner shadows, no crash, valid DNG/JPEG, then switch back to ProRAW.
 
-- [ ] **T3.2 · Add Highlight Bracket (`−2 EV` Tail Frames) to iOS Burst Merge** *(code implemented; awaiting 60s phone check)*
+- [x] **T3.2 · Add Highlight Bracket (`−2 EV` Tail Frames) to iOS Burst Merge** *(#715 + highlight edge/transition fix, 2026-12-16)*
   - **Size:** M · **Depends on:** `T3.1` · **Verify:** **Quick phone check (~60s)**
   - **Files:** `ios/Camera/CameraSettings.swift`, `ios/Camera/capture/BurstCapturePlan.swift`, `ios/Camera/capture/CameraController.swift`, `ios/Camera/CameraViewModel.swift`, `ios/Camera/ui/SettingsSheet.swift`, strings
   - **Scope:**
@@ -191,7 +191,7 @@ flowchart TD
     - Suggest per-frame shutter ceiling and frame count in a subtle HUD hint — never silently overrides manual exposure.
   - **Done when:** `StabilityAdvisorTests` covers jitter, braced, steady, and hysteresis edge cases.
 
-- [ ] **T3.4 · Multi-Frame Capture Progress HUD & Early-Stop-Keeping-Result** *(code implemented; awaiting 60s phone check)*
+- [x] **T3.4 · Multi-Frame Capture Progress HUD & Early-Stop-Keeping-Result** *(#715; verified on iPhone 17 Pro Max, 2026-12-16)*
   - **Size:** S · **Depends on:** None · **Verify:** **Quick phone check (~60s)**
   - **Files:** `ios/Camera/capture/StackProgress.swift` (new pure-Swift), `ios/Camera/ui/CameraScreen.swift`, `ios/Camera/CameraViewModel.swift`, `ios/EngineTests/StackProgressTests.swift`, strings
   - **Scope:**
@@ -294,3 +294,8 @@ flowchart TD
   - **Bayer burst merge & highlight bracket (`T3.1`, `T3.2`):** Added `CameraSettings.mergeBurst` (default `false`), `burstFrameCount` (`4` / `8`, default `8`), and `burstHighlightBracket` (default `false`) persisted in `CameraSettingsStore` and shown under Settings › Saving › RAW when `rawFormat == .bayer`. `CameraViewModel.shutter()` routes Bayer + `mergeBurst` + flash-off shots through `CameraController.captureBayerBurst(...)` (passing `BurstCapturePlan.highlightBracketTailOffsets = [-2, -2]` and `extendHighlights: true` when `burstHighlightBracket` is on), logs start/end `procAvailableMemoryMB()`, timing, weights, `drEv`, and `extraEv`, and develops with `lumaScale / effectiveFrames` (skipping single-frame `NoiseSelfTuning.learn` when `effectiveFrames > 1.01`). `BayerBurstResult.drEv` uses `BurstCapturePlan.appliedDrEv` so DNG `BaselineExposure` patching reflects the actual underexposure achieved (0 when locked/manual or clamped). Lens, facing, RAW format, video mode, and settings reset switches are blocked while `isMerging`, and `restoreState` reads live `hand`/`exposureLocked` on `queue` (`applyManualExposure()` for manual, clamped `prevDuration`/`prevIso` for locked AE, auto mode otherwise).
   - **Stability advisor (`T3.3`, reusable for `T4.4`):** Pure-Swift `StabilityAdvisor` (`ios/Camera/capture/StabilityAdvisor.swift`, in `RawBoyEngineTests` and `RawBoyEngineTestsMac`) classifies a 1.5 s sliding window of `rotationRate` + `userAcceleration` with hysteresis and fast spike drop into `.handheld` (`1/30s`, 4f), `.braced` (`1/8s`, 8f), `.tripod` (`1s`, 8f). Wired into the existing `MotionFeed` in `CameraViewModel` (reusing the single `CMMotionManager`) and displayed as an advisory HUD pill when `bayerBurstActive && stabilityAvailable` (hidden when flash is on or on accelerometer fallback).
   - **Progress HUD & early-stop (`T3.4`, reusable for `T4.2`):** Pure-Swift `StackProgress` (`ios/Camera/capture/StackProgress.swift`, in `RawBoyEngineTests` and `RawBoyEngineTestsMac`) drives the radial shutter progress ring, top-bar frame/time counter, and early-stop state machine (`.capturing` → `.stopping` → `.merging`). Tapping shutter mid-burst (or reaching `.critical` thermal state) stops cleanly after the current bracket chunk finishes (typically 3–4 frames) and saves all frames captured so far with VoiceOver announcements; shutter stays locked during `.stopping`/`.merging`.
+- **2026-12-16 (Phone check on iPhone 17 Pro Max `iPhone18,2`, iOS 27.2.1; Waves 2 & 4 verified + follow-up fixes):**
+  - **Device capabilities (`rawboy-camera-tuning-iPhone18-2.zip`):** All 5 lenses (`back W/UW/T`, `front W/UW`) report `bayerMaxBracket=8` and `proRawMaxBracket=8` (OIS on `back W`/`T`); `vtMotionBlurSupported=true`; `videoCapabilities: appleLog=false, hlg=true` on the default photo-mode probe (important for `T5.2`/`T5.3`: keep HLG/SDR fallback first-class); `ciRawMaxDecoderVersion: None`. `fit.py` across 10 Bayer highlight-bracket shots on W/UW/T/FW confirmed `vf/raw` channel balance within 1–5% (`0.95–1.02`).
+  - **DR (`T1.3`), Burst merge (`T3.1`), Progress HUD (`T3.4`):** UI and files verified on device. ProRAW `DR +1`/`+2` applied `targetBias` (`-0.96`/`-1.95 EV`) with `.balanced` prioritization and dropped decoded `baselineExposure` (`0.902` → `0.031`/`0.065 EV`), confirming Apple ProRAW fusion stayed active. 8-frame Bayer bursts ran in `1.21–1.38 s` (`eff=7.34–7.99`, `~290 MB` memory delta from `5755` → `5461 MB`), 10-frame highlight brackets (`8+2`) in `1.71–1.93 s` (`eff=6.84–8.36`, `extraEv=1.77–2.17 EV`), zero crashes, `increased-memory-limit` accepted.
+  - **Highlight bracket glitch fix (`T3.2`, `IMG_20261216_083838.DNG`):** Phone shot showed periodic 16-px purple dots along a dark lamp shade against a double-clipped wall and a grey-blue dip on warm highlight textures. Fixed in `engine/src/main/cpp/burst_merge.cpp` (with regression test in `tools/burst_merge/test.cpp`): (1) capped `av` at `1.0` in `residual()` and switched `downsample()` `clipped` from OR to majority (`clipCount * 2 >= f * f`) so dark silhouettes next to clipped walls don't bias block alignment; (2) added local 4-neighbor jump variance in `darkerFrame` weighting so ±0.5 grey-px sub-pixel shift doesn't collapse `tileW`/`pixW`; (3) desaturated clipped `hl` (`capToRange=true`) when blended below `WhiteLevel` and crossfaded `uBase * base + wHl * hlUse + wFallback * baseSafe` so valid static highlights don't dip through desaturated `baseSafe`.
+  - **Auto / On / Off Burst merge + base RAW format (`T3.1` follow-up; unit/build-verified, awaiting quick phone check of ProRAW→Bayer switch):** Added `BurstMode` (`.off` / `.auto` / `.on`, default `.auto` paired with `ProRAW` base, migrating legacy `camera.mergeBurst == true` to `.on` only when `rawFormat == .bayer`) and `LowLight` hysteresis (`enter 6.0`, `exit 4.0` on `ISO × exposureSeconds`, mirroring Android) in `BurstCapturePlan.swift`. Burst merge is now available regardless of whether the base RAW format is `ProRAW` or `Bayer RAW`: when merging, `CameraController.captureBayerBurst` temporarily switches to 12 MP Bayer and `CapturedShot` records `rawFormat: .bayer` (skipping ProRAW viewfinder scale calibration); in good light (`.auto`) or `.off`, shots use the chosen base format.

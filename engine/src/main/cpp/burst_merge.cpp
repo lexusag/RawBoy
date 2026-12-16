@@ -30,16 +30,16 @@ Plane downsample(const Plane& in, int f) {
         for (int y = y0; y < y1; ++y) {
             for (int x = 0; x < out.w; ++x) {
                 float s = 0.0f;
-                uint8_t c = 0;
+                int clipCount = 0;
                 for (int j = 0; j < f; ++j) {
                     for (int i = 0; i < f; ++i) {
                         s += in.at(x * f + i, y * f + j);
-                        if (hasClip) c |= in.isClipped(x * f + i, y * f + j);
+                        if (hasClip) clipCount += in.isClipped(x * f + i, y * f + j);
                     }
                 }
                 const size_t idx = static_cast<size_t>(y) * out.w + x;
                 out.px[idx] = s * inv;
-                if (hasClip) out.clipped[idx] = c;
+                if (hasClip) out.clipped[idx] = (clipCount * 2 >= f * f) ? 1 : 0;
             }
         }
     });
@@ -52,7 +52,9 @@ Plane downsample(const Plane& in, int f) {
  * a darker reading contradicts clipping and flags motion/misalignment.
  */
 inline float residual(float rv, uint8_t rClip, float av, uint8_t aClip) {
-    const float d = av - rv;
+    // Cap alternate at reference white (1.0) so a 4x highlight spilling onto a dark edge doesn't outweigh a dark
+    // edge spilling onto a clipped highlight by 16:1 and bias block alignment off dark silhouettes.
+    const float d = std::min(av, 1.0f) - rv;
     if (rClip && d > 0.0f) return 0.0f;
     if (aClip && d < 0.0f) return 0.0f;
     return d;
@@ -516,6 +518,7 @@ void BurstMerger::mergeFrame(Frame& f, size_t index) {
         parallelRows(rows, [&](int k0, int k1) {
             std::vector<float> pixW(GREY_TILE * GREY_TILE);
             std::vector<float> diff((GREY_TILE + 2) * (GREY_TILE + 2));
+            std::vector<float> subpix(darkerFrame ? (GREY_TILE + 2) * (GREY_TILE + 2) : 0);
             for (int k = k0; k < k1; ++k) {
                 const int tj = parity + 2 * k;
                 const int oy = -MERGE_STRIDE + tj * MERGE_STRIDE;
@@ -555,9 +558,32 @@ void BurstMerger::mergeFrame(Frame& f, size_t index) {
                                        : a.at(ax, ay) - r0.at(px, py))
                                 : 0.0f;
                             diff[(y + 1) * (GREY_TILE + 2) + (x + 1)] = d;
+                            float spVar = 0.0f;
+                            if (darkerFrame) {
+                                // Integer 2x2 block alignment leaves up to +/-0.5 grey-px sub-pixel shift in x and y.
+                                // Bound the expected step-edge residual by the local 4-neighbor jump in r0 or a so
+                                // static high-contrast edges (including diagonal silhouettes next to clipped highlights)
+                                // don't collapse tileW/pixW. Trade-off: a moving high-contrast edge also gets forgiven
+                                // right on the 1-px boundary, while flat interiors of moving objects keep spVar = 0 and
+                                // finish()'s consistConf still rejects mismatched pixels.
+                                const float rc = r0.at(px, py);
+                                float jump = std::max({std::abs(r0.at(px + 1, py) - rc),
+                                                       std::abs(r0.at(px - 1, py) - rc),
+                                                       std::abs(r0.at(px, py + 1) - rc),
+                                                       std::abs(r0.at(px, py - 1) - rc)});
+                                if (altIn) {
+                                    const float ac = a.at(ax, ay);
+                                    jump = std::max(jump, std::max({std::abs(a.at(ax + 1, ay) - ac),
+                                                                    std::abs(a.at(ax - 1, ay) - ac),
+                                                                    std::abs(a.at(ax, ay + 1) - ac),
+                                                                    std::abs(a.at(ax, ay - 1) - ac)}));
+                                }
+                                spVar = jump * jump;
+                                subpix[(y + 1) * (GREY_TILE + 2) + (x + 1)] = spVar;
+                            }
                             if (altIn && x >= 0 && y >= 0 && x < GREY_TILE && y < GREY_TILE && px >= 0 && py >= 0 &&
                                 px < r0.w && py < r0.h) {
-                                d2 += d * d;
+                                d2 += darkerFrame ? std::max(0.0f, d * d - spVar) : d * d;
                                 ++m;
                             }
                         }
@@ -570,11 +596,17 @@ void BurstMerger::mergeFrame(Frame& f, size_t index) {
                     for (int y = 0; y < GREY_TILE; ++y) {
                         for (int x = 0; x < GREY_TILE; ++x) {
                             float md = 0.0f;
+                            float msp = 0.0f;
                             for (int j = 0; j < 3; ++j) {
-                                for (int i = 0; i < 3; ++i) md += diff[(y + j) * (GREY_TILE + 2) + (x + i)];
+                                for (int i = 0; i < 3; ++i) {
+                                    const int idx = (y + j) * (GREY_TILE + 2) + (x + i);
+                                    md += diff[idx];
+                                    if (darkerFrame) msp += subpix[idx];
+                                }
                             }
                             md /= 9.0f;
-                            const float q = md * md / pixelVar;
+                            const float denomVar = darkerFrame ? (pixelVar + msp / 9.0f) : pixelVar;
+                            const float q = md * md / denomVar;
                             pixW[y * GREY_TILE + x] = tileW / (1.0f + q * q);
                         }
                     }
@@ -658,7 +690,7 @@ void BurstMerger::mergeFrame(Frame& f, size_t index) {
 }
 
 void BurstMerger::desaturateClippedBlock(const float base[4], float out[4], float satLoFrac, float satHiFrac,
-                                         float range) const {
+                                         float range, bool capToRange) const {
     for (int k = 0; k < 4; ++k) out[k] = base[k];
     float rawSum[3] = {0.0f, 0.0f, 0.0f};
     int cnt[3] = {0, 0, 0};
@@ -696,7 +728,17 @@ void BurstMerger::desaturateClippedBlock(const float base[4], float out[4], floa
     const float s0 = a0 * a0 + b0 * b0;
     const float ratio = s0 > 0.0f ? std::sqrt((a1 * a1 + b1 * b1) / s0) : 1.0f;
     const float l = (c[0] + c[1] + c[2]) / 3.0f, a = a0 * ratio / 3.0f, b = b0 * ratio / 3.0f;
-    const float blended[3] = {l + 0.8660254f * a - 0.5f * b, l - 0.8660254f * a - 0.5f * b, l + b};
+    float blended[3] = {l + 0.8660254f * a - 0.5f * b, l - 0.8660254f * a - 0.5f * b, l + b};
+    if (capToRange) {
+        // Keep every raw channel <= range so clamping at output WhiteLevel never introduces a colour cast when
+        // blending clipped -2 EV highlights with baseSafe.
+        float maxRawFrac = 0.0f;
+        for (int ch = 0; ch < 3; ++ch) maxRawFrac = std::max(maxRawFrac, blended[ch] * neutral_[ch]);
+        if (maxRawFrac > 1.0f) {
+            const float invMax = 1.0f / maxRawFrac;
+            for (int ch = 0; ch < 3; ++ch) blended[ch] *= invMax;
+        }
+    }
 
     float delta[3];
     for (int ch = 0; ch < 3; ++ch) {
@@ -766,8 +808,9 @@ const uint16_t* BurstMerger::finish() {
                         float baseSafe[4];
                         desaturateClippedBlock(base, baseSafe, satLoFrac, satHiFrac, range);
                         const float hd = hlDenom_[q];
-                        float wHl = 0.0f;
+                        float hlValid = 0.0f;
                         float hl[4] = {};
+                        float hlSafe[4] = {};
                         if (hd > 0.15f) {
                             const float motionConf = smoothstep(0.15f, 0.55f, hd);
                             float consistConf = 1.0f;
@@ -787,10 +830,22 @@ const uint16_t* BurstMerger::finish() {
                                     1.0f - uPix * smoothstep(tolHi, tolHi + 0.25f * range, hl[k] - base[k]);
                                 consistConf = std::min(consistConf, std::min(cLo, cHi));
                             }
-                            wHl = (1.0f - uBase) * motionConf * consistConf;
+                            hlValid = motionConf * consistConf;
+                            desaturateClippedBlock(hl, hlSafe, satLoFrac, satHiFrac, range * maxHeadroomSeen_,
+                                                   /*capToRange=*/true);
                         }
+                        const float wHl = (1.0f - uBase) * hlValid;
+                        const float wFallback = (1.0f - uBase) * (1.0f - hlValid);
+                        // Preserve the raw clipped ceiling when hl is used at full weight (wHl == 1) so downstream raw
+                        // decoders still see true WhiteLevel on double-clipped highlights instead of a desaturated
+                        // lower ceiling; whenever wHl < 1 pulls pixels below WhiteLevel, desaturate hl via hlSafe so
+                        // blended transitions never turn purple.
+                        const float keepRawHl = smoothstep(0.99f, 1.0f, wHl);
                         for (int k = 0; k < 4; ++k) {
-                            const float outLin = baseSafe[k] + (hl[k] - baseSafe[k]) * wHl;
+                            const float hlUse = hlSafe[k] + (hl[k] - hlSafe[k]) * keepRawHl;
+                            // Crossfade unclipped base -> hlUse directly when hl is valid (avoiding a desaturated
+                            // grey dip on warm highlight transitions); only use baseSafe where hl is rejected.
+                            const float outLin = uBase * base[k] + wHl * hlUse + wFallback * baseSafe[k];
                             const int y = 2 * qy + (k >> 1);
                             const int x = 2 * qx + (k & 1);
                             const size_t pi = static_cast<size_t>(y) * width_ + x;
