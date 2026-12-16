@@ -1748,18 +1748,18 @@ struct CameraScreen: View {
     }
 
     /** PHOTO / LONG / VIDEO by the shutter: the active side sits in a capsule. Not while recording or merging. */
-    private func modeSwitch(vertical: Bool) -> some View {
+    private func modeSwitch(vertical: Bool, itemHeight: CGFloat = cameraHitSize) -> some View {
         let locked = vm.recordingSeconds != nil || vm.isMerging
         return Group {
             if vertical {
                 VStack(spacing: 0) {
-                    modeItem("PHOTO", active: !vm.videoMode && !vm.longExposureMode, id: "photo", accent: NoticeColors.lock) {
+                    modeItem("PHOTO", active: !vm.videoMode && !vm.longExposureMode, id: "photo", accent: NoticeColors.lock, height: itemHeight) {
                         vm.setVideoMode(false)
                     }
-                    modeItem("LONG", active: vm.longExposureMode, id: "long", accent: NoticeColors.lock) {
+                    modeItem("LONG", active: vm.longExposureMode, id: "long", accent: NoticeColors.lock, height: itemHeight) {
                         vm.setLongExposureMode(true)
                     }
-                    modeItem("VIDEO", active: vm.videoMode, id: "video", accent: NoticeColors.lock) {
+                    modeItem("VIDEO", active: vm.videoMode, id: "video", accent: NoticeColors.lock, height: itemHeight) {
                         vm.setVideoMode(true)
                     }
                 }
@@ -1781,13 +1781,14 @@ struct CameraScreen: View {
         .opacity(locked ? 0.4 : 1)
     }
 
-    private func modeItem(_ title: String, active: Bool, id: String, accent: Color = .white, action: @escaping () -> Void) -> some View {
+    private func modeItem(_ title: String, active: Bool, id: String, accent: Color = .white, height: CGFloat = cameraHitSize,
+                          action: @escaping () -> Void) -> some View {
         return Button(action: action) {
             Text(tr(title)).font(.caption.weight(.semibold))
                 .foregroundStyle(active ? accent : .white.opacity(0.6))
-                .padding(.horizontal, 12).padding(.vertical, 8)
+                .padding(.horizontal, 12).padding(.vertical, height < cameraHitSize ? 6 : 8)
                 .background(Capsule().fill(active ? Color(white: 0.2) : .clear))
-                .frame(minHeight: cameraHitSize)
+                .frame(minHeight: height)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -1841,12 +1842,15 @@ struct CameraScreen: View {
     private func shutterColumn(height: CGFloat) -> some View {
         let roomy = height >= 400
         let recording = vm.recordingSeconds != nil
+        // Three modes and the flip button share the space above the shutter (40 pt half-height): on a phone held
+        // sideways 44 pt each put VIDEO under it.
+        let modeHeight = min(cameraHitSize, max(30, (height / 2 - 40 - (roomy ? 16 : 4) - 56) / 3))
         return ZStack {
             shutterButton
             VStack(spacing: 0) {
                 VStack(spacing: 0) {
                     switchButton
-                    modeSwitch(vertical: true)
+                    modeSwitch(vertical: true, itemHeight: modeHeight)
                 }
                 .hidden(when: recording)
                 Spacer(minLength: 0)
