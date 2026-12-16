@@ -277,3 +277,48 @@ struct HoldStillHint: Sendable {
     /** Tapped away: not again this launch. */
     mutating func dismiss() { dismissed = true }
 }
+
+/**
+ * When Long Exposure says the phone is hand held: only once it has settled that way in the mode, rarely (a minute
+ * apart, a few times a launch), and never again once tapped away.
+ */
+struct HandheldHint: Sendable {
+    /** How long in the mode (or back in the hand) before it says so: the advisor starts as hand held. */
+    static let settleSeconds = 2.0
+    static let showSeconds = 4.0
+    static let cooldownSeconds = 60.0
+    static let maxShows = 3
+
+    /** The screen's state after that time. */
+    struct Conditions: Sendable {
+        var longExposure: Bool
+        var state: StabilityState
+        var stabilityAvailable: Bool
+        var capturing: Bool
+        var manualPanelOpen: Bool
+        /** Settings or a result over the camera, or the screen winding down. */
+        var screenAway: Bool
+        var noticeUp: Bool
+
+        var allow: Bool {
+            longExposure && state == .handheld && stabilityAvailable && !capturing && !manualPanelOpen && !screenAway
+                && !noticeUp
+        }
+    }
+
+    private(set) var shows = 0
+    private(set) var dismissed = false
+    private var lastShown: Double?
+
+    /** True when the notice is to be posted now; that counts as one of the launch's shows. */
+    mutating func offer(at now: Double, _ conditions: Conditions) -> Bool {
+        guard conditions.allow, !dismissed, shows < Self.maxShows else { return false }
+        if let lastShown, now - lastShown < Self.cooldownSeconds { return false }
+        lastShown = now
+        shows += 1
+        return true
+    }
+
+    /** Tapped away: not again this launch. */
+    mutating func dismiss() { dismissed = true }
+}

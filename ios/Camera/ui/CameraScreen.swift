@@ -30,6 +30,8 @@ struct CameraScreen: View {
     @State private var stockTrayOpen = false
     /** The FX panel (the FX button, or its chip sideways): it takes the stock tray's place, so one of the two is open. */
     @State private var fxOpen = false
+    /** The Long Exposure choices, opened from their capsule; nil = collapsed. */
+    @State private var longMenu: LongExposureStep?
     /** The note over the viewfinder's top after the light leak setting changed, and the task that takes it away. */
     @State private var leakHint: String?
     @State private var leakHintTask: Task<Void, Never>?
@@ -181,7 +183,7 @@ struct CameraScreen: View {
     // MARK: - The viewfinder's drag (design page 17)
 
     private var swipeBlocked: Bool {
-        stockTrayOpen || fxShown || vm.compare || vm.recordingSeconds != nil || vm.dragPoint != nil || pinchBaseZoom != nil
+        stockTrayOpen || fxShown || longMenuOpen || vm.compare || vm.recordingSeconds != nil || vm.dragPoint != nil || pinchBaseZoom != nil
             || Date().timeIntervalSince(lastPinch) <= Self.pinchSwipeGap
     }
 
@@ -189,6 +191,8 @@ struct CameraScreen: View {
     private func swipeChanged(_ translation: CGSize, turns: Int) {
         let t = CameraOrientation.screenTranslation(dx: translation.width, dy: translation.height, turns: turns)
         if swipeBlocked {
+            // A drag on the picture puts the Long Exposure choices away, and does no more.
+            closeLongMenu()
             cancelSwipe()
             return
         }
@@ -361,7 +365,7 @@ struct CameraScreen: View {
                         Color.clear.allowsHitTesting(false)
                     } else {
                         // On the tall picture (video) the name steps aside for the manual panel.
-                        stockName(pill: tall).frame(maxHeight: .infinity)
+                        nameSlot(tall: tall).frame(maxHeight: .infinity)
                             .hidden(when: tall && panelShown)
                     }
                 }
@@ -375,6 +379,9 @@ struct CameraScreen: View {
                 }
                 .opacity(1 - vm.idleStage.dim)
             }
+            .overlayPreferenceValue(LongCapsuleAnchor.self) { anchor in
+                if landscape, longMenuOpen, let anchor { longCard(beside: anchor, mirrored: mirrored) }
+            }
             // Before `ignoresSafeArea`: the capture event's modifier hosts its content in a UIKit view, and no touch
             // reaches what lies outside that view. Around the whole screen it was as big as the safe area, and
             // landscape's columns, which lie beside it, couldn't be tapped.
@@ -384,6 +391,9 @@ struct CameraScreen: View {
         }
         .onAppear { orientation.start() }
         .onChange(of: stockChanges) { _, _ in runNameChange() }
+        // The Long Exposure choices give way to whatever else is opened, and to any other control.
+        .onChange(of: longMenuCovered) { _, covered in if covered { longMenu = nil } }
+        .onChange(of: longMenuContext) { _, _ in longMenu = nil }
         .onChange(of: fxAvailable) { _, available in if !available { fxOpen = false } }
         // 0 = off; a rate change while off says nothing (its chips are dimmed then). Not for the Settings sheet's own changes.
         .onChange(of: vm.settings.randomLightLeak ? vm.settings.randomLightLeakRate : 0) { _, value in
@@ -435,6 +445,97 @@ struct CameraScreen: View {
             blink = 0.85
             withAnimation(.easeOut(duration: 0.2)) { blink = 0 }
         }
+    }
+
+    // MARK: - The Long Exposure choices
+
+    private var longMenuOpen: Bool { longMenu != nil && vm.longExposureMode }
+
+    /** Something else is over the screen or under way. */
+    private var longMenuCovered: Bool {
+        stockTrayOpen || fxShown || panelOpen || showSettings || showGallery || vm.isMerging || vm.idleStage == .asleep
+    }
+
+    /** What the other controls change: any of it means one of them was used. */
+    private var longMenuContext: [String] {
+        let s = vm.settings
+        return [s.look.id, "\(s.monoMode)", "\(s.front)", s.lens, "\(s.flash)", "\(s.keepDng)", "\(vm.compare)",
+                "\(vm.longExposureMode)"]
+    }
+
+    private func closeLongMenu() {
+        guard longMenu != nil else { return }
+        withAnimation(.easeOut(duration: 0.16)) { longMenu = nil }
+    }
+
+    /** The capsule's tap: opens the choices, in the place of any panel or tray, or closes them. */
+    private func toggleLongMenu() {
+        UISelectionFeedbackGenerator().selectionChanged()
+        withAnimation(.easeOut(duration: 0.16)) {
+            if longMenuOpen {
+                longMenu = nil
+            } else {
+                stockTrayOpen = false
+                fxOpen = false
+                panelOpen = false
+                longMenu = .presets
+            }
+        }
+    }
+
+    /**
+     Upright, under the picture: the film's name; in Long Exposure the name and the exposure's capsule side by side, or
+     the presets, then the durations, in their place. Always as high as the name alone, so the picture doesn't move.
+     */
+    @ViewBuilder private func nameSlot(tall: Bool) -> some View {
+        if !vm.longExposureMode {
+            stockName(pill: tall)
+        } else {
+            // Over the tall picture the capsules need a darker backing.
+            let fill = tall ? Color.cameraSurface : Color(white: 0.16)
+            let locked = vm.isMerging || vm.switchingLens
+            Group {
+                switch longMenu {
+                case nil:
+                    HStack(spacing: 8) {
+                        stockName(pill: tall, paired: fill)
+                        LongExposurePill(vm: vm, fill: fill, open: toggleLongMenu)
+                    }
+                    .frame(maxWidth: .infinity)
+                    // What the stock is, for a moment after a change: under the row, taking no room.
+                    .overlay(alignment: .bottom) { stockAbout.offset(y: 8).allowsHitTesting(false) }
+                case .presets:
+                    LongExposurePresetRow(vm: vm, fill: fill) {
+                        withAnimation(.easeOut(duration: 0.16)) { longMenu = .durations }
+                    }
+                    .disabled(locked)
+                    .opacity(locked ? 0.5 : 1)
+                case .durations:
+                    LongExposureDurationRow(vm: vm, fill: fill, back: {
+                        withAnimation(.easeOut(duration: 0.16)) { longMenu = .presets }
+                    }, picked: closeLongMenu)
+                    .disabled(locked)
+                    .opacity(locked ? 0.5 : 1)
+                }
+            }
+            .padding(.horizontal, 8)
+            .frame(height: cameraHitSize)
+            .accessibilityAction(.escape, closeLongMenu)
+        }
+    }
+
+    /** Sideways: the card left of the LONG capsule (right of it when the columns have changed sides). */
+    private func longCard(beside anchor: Anchor<CGRect>, mirrored: Bool) -> some View {
+        GeometryReader { geo in
+            let capsule = geo[anchor]
+            let size = LongExposureCard.size
+            let x = mirrored ? capsule.maxX + 8 + size.width / 2 : capsule.minX - 8 - size.width / 2
+            let y = min(max(capsule.midY, size.height / 2 + 8), geo.size.height - size.height / 2 - 8)
+            LongExposureCard(vm: vm, close: closeLongMenu)
+                .position(x: x, y: y)
+        }
+        .opacity(1 - vm.idleStage.dim)
+        .transition(.opacity)
     }
 
     /** Flash, with the status next to it, at the left; RAW and Settings at the right; the info readout at the centre. */
@@ -950,6 +1051,7 @@ struct CameraScreen: View {
                     if vm.settings.zoomMode == .zoom && (vm.zoomPresets.count > 1 || vm.displayZoom > 1.05) {
                         ZoomSelector(presets: vm.zoomPresets, displayZoom: vm.displayZoom, onSelect: { preset in
                             UISelectionFeedbackGenerator().selectionChanged()
+                            closeLongMenu()
                             vm.selectZoomPreset(preset)
                         })
                         .padding(.bottom, panel || landscape ? 0 : 16)
@@ -1089,15 +1191,22 @@ struct CameraScreen: View {
                                 .gesture(
                                     LongPressGesture(minimumDuration: 0.5, maximumDistance: 12)
                                         .onEnded { _ in
-                                            guard !stockTrayOpen, !fxShown, pinchBaseZoom == nil else { return }
+                                            guard !stockTrayOpen, !fxShown, !longMenuOpen, pinchBaseZoom == nil else {
+                                                closeLongMenu()
+                                                return
+                                            }
                                             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                                             guard let at = pressAt else { return }
                                             vm.lockFocusAndExposure(at.x / geo.size.width, at.y / geo.size.height)
                                             lockPulse = LockPulse(at: at)
                                         }
                                         .exclusively(before: SpatialTapGesture().onEnded { tap in
-                                            if stockTrayOpen || fxShown {
-                                                withAnimation(.easeOut(duration: 0.16)) { stockTrayOpen = false; fxOpen = false }
+                                            if stockTrayOpen || fxShown || longMenuOpen {
+                                                withAnimation(.easeOut(duration: 0.16)) {
+                                                    stockTrayOpen = false
+                                                    fxOpen = false
+                                                    longMenu = nil
+                                                }
                                             } else if FocusTap.isSecond(
                                                 sinceLast: Date().timeIntervalSince(lastFocusTap),
                                                 last: CGPoint(x: lastFocusPoint.x * geo.size.width,
@@ -1173,7 +1282,7 @@ struct CameraScreen: View {
                                     }
                                 }
                                 // On the brackets' middle, where a followed subject's frame is drawn.
-                                if !stockTrayOpen && !fxShown {
+                                if !stockTrayOpen && !fxShown && !longMenuOpen {
                                     let mark = focusMark(p, geo.size)
                                     focusHandle(CGPoint(x: mark.midX, y: mark.midY), geo.size, turns: turns)
                                 }
@@ -1195,6 +1304,7 @@ struct CameraScreen: View {
                               MagnifyGesture()
                                   .onChanged { value in
                                       lastPinch = Date()
+                                      closeLongMenu()
                                       if swipe?.axis != nil { cancelSwipe() }
                                       guard vm.settings.zoomMode == .zoom, !stockTrayOpen else { return }
                                       if vm.compare { vm.setCompare(false) }
@@ -1313,14 +1423,6 @@ struct CameraScreen: View {
                     .padding(.horizontal, 16)
                     .allowsHitTesting(false)
                     .accessibilityIdentifier("cam.tapToContinue")
-            }
-            if vm.longExposureMode && !stockTrayOpen && !panelShown && vm.idleStage != .asleep {
-                LongExposureBar(vm: vm, landscape: landscape)
-                    .padding(.horizontal, 8)
-                    .padding(.bottom, bottomInset + (landscape ? 46 : 54))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-                    .opacity(1 - vm.idleStage.dim)
-                    .transition(.opacity)
             }
             bottomStack(landscape: landscape, bottomInset: bottomInset)
             // Over the bottom stack: sideways it stands at the foot, and stays when the columns hide in a recording.
@@ -1547,38 +1649,59 @@ struct CameraScreen: View {
         }
     }
 
-    /** The loaded stock or look: a tap opens the tray; VoiceOver steps it up and down. */
-    private func stockName(pill: Bool) -> some View {
+    /** Just stepped: the name is white, with what the stock is under it for a moment. */
+    private var stockFresh: Bool { stockHudVisible && !vm.compare }
+
+    private var stockAbout: some View {
         let look = vm.settings.look
-        // Just stepped: the name is white, with what the stock is under it for a moment.
-        let fresh = stockHudVisible && !vm.compare
         let about = ([tr(Looks.categoryLabel(look))] + [look.note.map { tr($0) }].compactMap { $0 })
             .joined(separator: " · ")
-        return Button(action: toggleStockTray) {
-            VStack(spacing: 2) {
-                ZStack {
-                    let slide = reduceMotion ? 0 : stockSlide
-                    if let old = oldStockName {
-                        stockNameText(old, fresh: fresh, pill: pill)
-                            .modifier(NameMotion(progress: nameProgress, incoming: false, slide: slide))
-                    }
-                    stockNameText(look.name, fresh: fresh, pill: pill)
-                        .modifier(NameMotion(progress: nameProgress, incoming: true, slide: slide))
-                }
-                .clipped()
-                // Its line is always there, so nothing moves when it comes and goes.
-                Text(about)
-                    .font(.caption)
-                    .foregroundStyle(.white.opacity(0.72))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
-                    .padding(.horizontal, 16)
-                    // The text is swapped at once, only its showing and going fade.
-                    .transaction(value: look.id) { $0.animation = nil }
-                    .opacity(fresh ? 1 : 0)
-                    .accessibilityHidden(true)
+        return Text(about)
+            .font(.caption)
+            .foregroundStyle(.white.opacity(0.72))
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
+            .padding(.horizontal, 16)
+            // The text is swapped at once, only its showing and going fade.
+            .transaction(value: look.id) { $0.animation = nil }
+            .opacity(stockFresh ? 1 : 0)
+            .accessibilityHidden(true)
+    }
+
+    /**
+     * The loaded stock or look: a tap opens the tray; VoiceOver steps it up and down. `paired`: a capsule of that
+     * fill, only as wide as the name, beside Long Exposure's; a long name is cut short there.
+     */
+    private func stockName(pill: Bool, paired: Color? = nil) -> some View {
+        let look = vm.settings.look
+        let fresh = stockFresh
+        let names = ZStack {
+            let slide = reduceMotion ? 0 : stockSlide
+            if let old = oldStockName {
+                stockNameText(old, fresh: fresh, pill: pill, paired: paired != nil)
+                    .modifier(NameMotion(progress: nameProgress, incoming: false, slide: slide))
             }
-            .frame(maxWidth: .infinity, minHeight: cameraHitSize)
+            stockNameText(look.name, fresh: fresh, pill: pill, paired: paired != nil)
+                .modifier(NameMotion(progress: nameProgress, incoming: true, slide: slide))
+        }
+        return Button(action: toggleStockTray) {
+            Group {
+                if let paired {
+                    names
+                        .padding(.horizontal, 14)
+                        .frame(height: 32)
+                        .background(paired)
+                        .clipShape(Capsule())
+                        .frame(minWidth: cameraHitSize, minHeight: cameraHitSize)
+                } else {
+                    VStack(spacing: 2) {
+                        names.clipped()
+                        // Its line is always there, so nothing moves when it comes and goes.
+                        stockAbout
+                    }
+                    .frame(maxWidth: .infinity, minHeight: cameraHitSize)
+                }
+            }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -1597,7 +1720,7 @@ struct CameraScreen: View {
     }
 
     /** The film's name, and while a frame is on " · its name" in a text of its own, so the slide moves the name alone as before. */
-    private func stockNameText(_ name: String, fresh: Bool, pill: Bool) -> some View {
+    private func stockNameText(_ name: String, fresh: Bool, pill: Bool, paired: Bool) -> some View {
         HStack(spacing: 0) {
             Text(name).lineLimit(1).minimumScaleFactor(0.8)
             if vm.settings.photoFrame != .none {
@@ -1605,12 +1728,12 @@ struct CameraScreen: View {
             }
         }
             .font(.subheadline.weight(fresh ? .semibold : .regular))
-            .foregroundStyle(.white.opacity(fresh ? 1 : 0.65))
-            .padding(.horizontal, 16)
-            .padding(.vertical, 3)
-            // Over the picture (upright video) it needs a backing.
-            .background(Capsule().fill(Color.black.opacity(pill ? 0.5 : 0)))
-            .frame(maxWidth: .infinity)
+            .foregroundStyle(.white.opacity(fresh ? 1 : paired ? 0.85 : 0.65))
+            .padding(.horizontal, paired ? 0 : 16)
+            .padding(.vertical, paired ? 0 : 3)
+            // Over the picture (upright video) it needs a backing; paired, the capsule around it is one.
+            .background(Capsule().fill(Color.black.opacity(pill && !paired ? 0.5 : 0)))
+            .frame(maxWidth: paired ? nil : .infinity)
     }
 
     private var lookButton: some View {
@@ -1756,8 +1879,12 @@ struct CameraScreen: View {
                     modeItem("PHOTO", active: !vm.videoMode && !vm.longExposureMode, id: "photo", accent: NoticeColors.lock, height: itemHeight) {
                         vm.setVideoMode(false)
                     }
-                    modeItem("LONG", active: vm.longExposureMode, id: "long", accent: NoticeColors.lock, height: itemHeight) {
-                        vm.setLongExposureMode(true)
+                    if vm.longExposureMode {
+                        longCapsule(height: itemHeight)
+                    } else {
+                        modeItem("LONG", active: false, id: "long", accent: NoticeColors.lock, height: itemHeight) {
+                            vm.setLongExposureMode(true)
+                        }
                     }
                     modeItem("VIDEO", active: vm.videoMode, id: "video", accent: NoticeColors.lock, height: itemHeight) {
                         vm.setVideoMode(true)
@@ -1795,6 +1922,35 @@ struct CameraScreen: View {
         .accessibilityLabel(tr(title.capitalized))
         .accessibilityAddTraits(active ? .isSelected : [])
         .accessibilityIdentifier("cam.mode.\(id)")
+    }
+
+    /** Sideways the chosen LONG says its duration, and a tap opens the card with the presets and durations. */
+    private func longCapsule(height: CGFloat) -> some View {
+        let preset = vm.settings.longExposurePreset
+        let seconds = vm.settings.longExposureDuration
+        return Button(action: toggleLongMenu) {
+            HStack(spacing: 3) {
+                Text("\(tr("LONG")) · \(seconds)s")
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                Image(systemName: "chevron.right").font(.system(size: 9, weight: .bold))
+            }
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(NoticeColors.lock)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 8)
+            .background(Capsule().fill(Color(white: 0.2)))
+            .frame(minWidth: cameraHitSize, minHeight: height)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .anchorPreference(key: LongCapsuleAnchor.self, value: .bounds) { $0 }
+        .accessibilityLabel(tr("Long exposure"))
+        .accessibilityValue("\(tr(preset.titleKey)), \(tr("%s seconds", seconds))")
+        .accessibilityHint(tr("Opens presets and durations"))
+        .accessibilityAddTraits(.isSelected)
+        .accessibilityIdentifier("cam.mode.long")
     }
 
     private var switchButton: some View {

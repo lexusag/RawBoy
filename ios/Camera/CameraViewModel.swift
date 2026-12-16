@@ -203,7 +203,9 @@ final class CameraViewModel: ObservableObject {
     /** True while a multi-frame capture or merge is in progress (`T3.1` / `T3.4`). */
     var isMerging: Bool { stackProgress != nil }
     /** Unified Long Exposure mode (Wave 5 Bayer + Wave 6 30 fps Video); starts off on launch so everyday shooting is untouched. */
-    @Published private(set) var longExposureMode = false
+    @Published private(set) var longExposureMode = false {
+        didSet { if oldValue != longExposureMode { handheldHintChanged() } }
+    }
     /** True when the active session runs the 30 fps video pipeline (Video mode or a 30 fps Long Exposure preset). */
     var usesVideoPipeline: Bool {
         videoMode || (longExposureMode && settings.longExposurePreset.usesVideoPipeline)
@@ -287,6 +289,9 @@ final class CameraViewModel: ObservableObject {
     }
     private var holdStill = HoldStillHint()
     private static let holdStillKey = "holdStill"
+    private var handheldHint = HandheldHint()
+    private var handheldHintTask: Task<Void, Never>?
+    private static let handheldKey = "handheld"
     private var burstStopFlag: BurstStopFlag?
     private var burstStoppedByThermal = false
     private var burstStartedAt: Date?
@@ -2863,7 +2868,10 @@ final class CameraViewModel: ObservableObject {
         { [weak self] next in
             guard let self else { return }
             DispatchQueue.main.async { MainActor.assumeIsolated {
-                if self.stabilityState != next { self.stabilityState = next }
+                if self.stabilityState != next {
+                    self.stabilityState = next
+                    self.handheldHintChanged()
+                }
             } }
         }
     }
@@ -2893,6 +2901,34 @@ final class CameraViewModel: ObservableObject {
             try? await Task.sleep(for: .seconds(HoldStillHint.showSeconds))
             guard let self, notices.contains(notice) else { return }
             Motion.animate { self.notices.clear(key: Self.holdStillKey) }
+        }
+    }
+
+    /**
+     * Long Exposure began, ended, or the hold changed: the hand-held note goes where it no longer holds, and is offered
+     * once the phone has stayed in the hand for a moment (`HandheldHint`).
+     */
+    private func handheldHintChanged() {
+        handheldHintTask?.cancel()
+        guard longExposureMode, stabilityState == .handheld else {
+            if notices.contains(where: { $0.key == Self.handheldKey }) { notices.clear(key: Self.handheldKey) }
+            return
+        }
+        handheldHintTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(HandheldHint.settleSeconds))
+            guard !Task.isCancelled, let self else { return }
+            let conditions = HandheldHint.Conditions(
+                longExposure: longExposureMode, state: stabilityState, stabilityAvailable: stabilityAvailable,
+                capturing: isMerging, manualPanelOpen: panelOpen,
+                screenAway: settingsOpen || idleStage != .awake || longExposureResult != nil,
+                noticeUp: !notices.isEmpty)
+            guard handheldHint.offer(at: ProcessInfo.processInfo.systemUptime, conditions) else { return }
+            let notice = Notice(tr("Handheld: rest the phone on something for a sharper picture"), key: Self.handheldKey,
+                                held: true, onTap: { [weak self] in self?.handheldHint.dismiss() })
+            notices.post(notice)
+            try? await Task.sleep(for: .seconds(HandheldHint.showSeconds))
+            // Also after a cancel: the note must not stay up for good.
+            if notices.contains(notice) { Motion.animate { self.notices.clear(key: Self.handheldKey) } }
         }
     }
 

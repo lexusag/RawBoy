@@ -182,4 +182,39 @@ final class StabilityAdvisorTests: XCTestCase {
         hint.dismiss()
         XCTAssertFalse(hint.offer(at: 500, conditions()))
     }
+
+    // MARK: - Long Exposure's hand-held note (HandheldHint)
+
+    private func handheld(_ change: (inout HandheldHint.Conditions) -> Void = { _ in }) -> HandheldHint.Conditions {
+        var c = HandheldHint.Conditions(
+            longExposure: true, state: .handheld, stabilityAvailable: true, capturing: false,
+            manualPanelOpen: false, screenAway: false, noticeUp: false)
+        change(&c)
+        return c
+    }
+
+    func testHandheldHintGates() {
+        let closed: [HandheldHint.Conditions] = [
+            handheld { $0.longExposure = false }, handheld { $0.state = .braced }, handheld { $0.state = .tripod },
+            handheld { $0.stabilityAvailable = false }, handheld { $0.capturing = true },
+            handheld { $0.manualPanelOpen = true }, handheld { $0.screenAway = true }, handheld { $0.noticeUp = true },
+        ]
+        var hint = HandheldHint()
+        for c in closed { XCTAssertFalse(hint.offer(at: 10, c)) }
+        XCTAssertEqual(hint.shows, 0)
+        XCTAssertTrue(hint.offer(at: 11, handheld()))
+    }
+
+    func testHandheldHintIsRare() {
+        var hint = HandheldHint()
+        XCTAssertTrue(hint.offer(at: 100, handheld()))
+        XCTAssertFalse(hint.offer(at: 159.9, handheld()))
+        XCTAssertTrue(hint.offer(at: 160, handheld()))
+        XCTAssertTrue(hint.offer(at: 220, handheld()))
+        XCTAssertFalse(hint.offer(at: 1000, handheld()))
+        var tapped = HandheldHint()
+        XCTAssertTrue(tapped.offer(at: 0, handheld()))
+        tapped.dismiss()
+        XCTAssertFalse(tapped.offer(at: 500, handheld()))
+    }
 }

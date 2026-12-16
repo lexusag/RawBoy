@@ -1381,6 +1381,10 @@ let ukrainian: [String: String] = [
         "Додає два кадри −2 EV для відновлення яскравих світлих тонів",
     "Handheld":
         "З рук",
+    "Handheld: rest the phone on something for a sharper picture":
+        "З рук: обіприть телефон на щось, щоб знімок був чіткішим",
+    "Opens presets and durations":
+        "Відкриває сцени й тривалість",
     "Braced":
         "З опорою",
     "Hold still: merging %s":

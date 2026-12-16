@@ -66,6 +66,9 @@ final class StringsTests: XCTestCase {
         XCTAssertNotEqual(tr("Highlight bracket (Experimental)"), "Highlight bracket (Experimental)")
         XCTAssertNotEqual(tr("Handheld"), "Handheld")
         XCTAssertNotEqual(tr("Braced"), "Braced")
+        XCTAssertNotEqual(tr("Handheld: rest the phone on something for a sharper picture"),
+                          "Handheld: rest the phone on something for a sharper picture")
+        XCTAssertNotEqual(tr("Opens presets and durations"), "Opens presets and durations")
         XCTAssertNotEqual(tr("Tripod"), "Tripod")
         XCTAssertNotEqual(tr("Stop capture"), "Stop capture")
         XCTAssertNotEqual(tr("Merging…"), "Merging…")
