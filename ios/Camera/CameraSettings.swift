@@ -259,6 +259,12 @@ struct CameraSettings: Equatable {
      * the merged 16-bit DNG's highlight headroom (`extraBaselineEv`). Off by default.
      */
     var burstHighlightBracket = false
+    /**
+     * With a subject tracked at the shutter, Bayer burst merge takes the subject's sharpest early frame as the
+     * reference and keeps the reference's pixels over the subject where it moved (no ghosting). Off by default;
+     * nothing extra runs while off or when no subject is tracked.
+     */
+    var burstTrackSubject = false
     /** Selected scene preset for unified Long Exposure mode (Wave 5 Bayer path; default `.water`). */
     var longExposurePreset = LongExposurePreset.water
     /** Target capture duration in seconds for Long Exposure mode (clamped to 2...60 s). */
@@ -484,6 +490,7 @@ enum CameraSettingsStore {
         let savedBurstFrames = d.object(forKey: "camera.burstFrameCount") as? Int ?? def.burstFrameCount
         s.burstFrameCount = CameraSettings.burstFrameCounts.contains(savedBurstFrames) ? savedBurstFrames : def.burstFrameCount
         s.burstHighlightBracket = d.object(forKey: "camera.burstHighlightBracket") as? Bool ?? def.burstHighlightBracket
+        s.burstTrackSubject = d.object(forKey: "camera.burstTrackSubject") as? Bool ?? def.burstTrackSubject
         if let leRaw = d.string(forKey: "camera.longExposurePreset"),
            let lePreset = LongExposurePreset(rawValue: leRaw),
            LongExposurePreset.availablePresets.contains(lePreset) {
@@ -591,6 +598,7 @@ enum CameraSettingsStore {
         d.removeObject(forKey: "camera.mergeBurst")
         d.set(s.burstFrameCount, forKey: "camera.burstFrameCount")
         d.set(s.burstHighlightBracket, forKey: "camera.burstHighlightBracket")
+        d.set(s.burstTrackSubject, forKey: "camera.burstTrackSubject")
         d.set(s.longExposurePreset.rawValue, forKey: "camera.longExposurePreset")
         d.set(s.longExposureDuration, forKey: "camera.longExposureDuration")
         d.set(s.longExposureHighlightBracket, forKey: "camera.longExposureHighlightBracket")

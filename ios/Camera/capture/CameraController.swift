@@ -2871,12 +2871,14 @@ final class CameraController: NSObject, @unchecked Sendable {
         gps: [String: Any]? = nil,
         exposureEv: Float = 0,
         drEv: Float = 0,
+        trackedSubject: BurstSubjectSeedBox? = nil,
         shouldStop: @escaping @Sendable () -> Bool = { false },
         onShutter: @escaping @Sendable () -> Void,
         onProgress: @escaping @Sendable (_ received: Int, _ total: Int) -> Void = { _, _ in },
         onMerging: @escaping @Sendable () -> Void = {}
     ) async throws -> BayerBurstResult {
         struct BurstSetup {
+            let front: Bool
             let bayerType: OSType
             let plan: BurstCapturePlan
             let requestedFrames: Int
@@ -2970,6 +2972,7 @@ final class CameraController: NSObject, @unchecked Sendable {
                 let requestedFrames = max(1, baseFrames) + effectiveTailOffsets.count
                 self.activeBayerBurst = true
                 c.resume(returning: BurstSetup(
+                    front: isFront,
                     bayerType: bayerType,
                     plan: plan,
                     requestedFrames: requestedFrames,
@@ -3069,7 +3072,13 @@ final class CameraController: NSObject, @unchecked Sendable {
             interruptedFlag.set()
         }
 
-        let mergeSession = BurstMergeSession(extendHighlights: extendHighlights)
+        // A subject tracked at the shutter (and the setting on, which the caller checked) picks the reference frame by
+        // the subject's sharpness and keeps its pixels over movers; nil leaves the plain streaming merge as it was.
+        let mergeSession = BurstMergeSession(
+            extendHighlights: extendHighlights,
+            tracked: trackedSubject.map {
+                BurstMergeSession.TrackedBurst(seed: $0, front: setup.front, availableMB: Self.procAvailableMemoryMB())
+            })
         let totalPlanned = setup.plan.totalFrames
         var wasCancelledEarly = false
         var fatalError: Error?
@@ -3236,8 +3245,31 @@ final class CameraController: NSObject, @unchecked Sendable {
         private var fellBackToSingle = false
         private var ingestError: Error?
 
-        init(extendHighlights: Bool) {
+        /**
+         * Subject-aware merge, set only when a subject was tracked at the shutter and `burstTrackSubject` is on; nil =
+         * every line below the `tracked` checks is skipped and the plain streaming path runs unchanged.
+         */
+        struct TrackedBurst: @unchecked Sendable {
+            let seed: BurstSubjectSeedBox
+            let front: Bool
+            let availableMB: Double
+        }
+        private struct TrackedMeta {
+            let layout: BurstSubject.Layout
+            let noiseScale: Float
+            let noiseOffset: Float
+            let orientation: Int
+        }
+        private let tracked: TrackedBurst?
+        /** The first frames, held until the reference is chosen; nil once chosen (or when not tracking). */
+        private var window: BurstReferenceWindow?
+        private var trackedMeta: TrackedMeta?
+        /** The chosen reference's plane and the subject's place when it arrived, kept for the subject blend. */
+        private var protection: (pixels: [UInt16], seed: BurstSubject.Seed?)?
+
+        init(extendHighlights: Bool, tracked: TrackedBurst? = nil) {
             self.extendHighlights = extendHighlights
+            self.tracked = tracked
         }
 
         var framesCaptured: Int { lock.withLock { capturedCount } }
@@ -3249,7 +3281,10 @@ final class CameraController: NSObject, @unchecked Sendable {
             gps: [String: Any]?,
             customizer: AVCapturePhotoFileDataRepresentationCustomizer
         ) -> Int {
-            autoreleasepool {
+            if let tracked, lock.withLock({ refDng == nil || window != nil }) {
+                return ingestTracked(photo: photo, gain: gain, gps: gps, customizer: customizer, tracked: tracked)
+            }
+            return autoreleasepool {
                 lock.lock()
                 let isRef = (refDng == nil)
                 let streamPB = canStreamPixelBuffer
@@ -3347,6 +3382,187 @@ final class CameraController: NSObject, @unchecked Sendable {
             }
         }
 
+        /**
+         * The tracked-subject path for the frames up to the reference choice: frame 0's DNG stays the template (every
+         * frame of a bracket chunk is exposed alike), and the first `capacity` frames' Bayer planes are held until
+         * `resolveWindow` hands the sharpest to the merger first. Returns the frames captured so far.
+         */
+        private func ingestTracked(
+            photo: AVCapturePhoto,
+            gain: Double,
+            gps: [String: Any]?,
+            customizer: AVCapturePhotoFileDataRepresentationCustomizer,
+            tracked: TrackedBurst
+        ) -> Int {
+            autoreleasepool {
+                lock.lock()
+                let isRef = (refDng == nil)
+                let streamPB = canStreamPixelBuffer
+                let expectedW = width
+                let expectedH = height
+                let held = window
+                lock.unlock()
+
+                if isRef {
+                    guard let dngData = (gps == nil ? photo.fileDataRepresentation() : photo.fileDataRepresentation(with: customizer)) else {
+                        lock.withLock { if ingestError == nil { ingestError = Failure(message: "reference frame has no DNG data") } }
+                        return framesCaptured
+                    }
+                    do {
+                        let s1 = try MergedDngWriter.extractStage1(from: dngData)
+                        let pbMatches = Self.pixelBufferMatchesStage1(photo.pixelBuffer, stage1: s1)
+                        let layout = BurstSubject.Layout(
+                            width: s1.width, height: s1.height, black: s1.black, white: s1.white, cfa: s1.cfa,
+                            neutral: s1.asShotNeutral)
+                        let capacity = BurstSubject.windowSize(
+                            width: s1.width, height: s1.height, availableMB: tracked.availableMB)
+                        if capacity < 2 {
+                            // No room to hold frames: stream from frame 0 as the plain path does.
+                            guard let m = BurstMerger(
+                                width: s1.width, height: s1.height, black: s1.black, white: s1.white,
+                                noiseScale: s1.noiseScale, noiseOffset: s1.noiseOffset, levelsKnown: true,
+                                extendHighlights: extendHighlights
+                            ) else {
+                                throw Failure(message: "failed to create BurstMerger")
+                            }
+                            m.setColor(cfa: s1.cfa, neutral: s1.asShotNeutral)
+                            let idx = m.addFrame(samples: s1.pixels, gain: gain)
+                            if idx >= 0 { m.setGain(frame: idx, gain: gain) }
+                            CameraController.log.notice("bayerBurst tracked: no room for a reference window (\(Int(tracked.availableMB), privacy: .public) MB free), frame 0 is the reference")
+                            return lock.withLock {
+                                refDng = dngData
+                                width = s1.width
+                                height = s1.height
+                                canStreamPixelBuffer = pbMatches
+                                merger = m
+                                capturedCount = 1
+                                return capturedCount
+                            }
+                        }
+                        let win = BurstReferenceWindow(capacity: capacity, layout: layout, front: tracked.front)
+                        win.add(pixels: s1.pixels, gain: gain, seed: tracked.seed.seed)
+                        let orientationTag = (photo.metadata[kCGImagePropertyOrientation as String] as? NSNumber)?.intValue ?? 1
+                        return lock.withLock {
+                            refDng = dngData
+                            width = s1.width
+                            height = s1.height
+                            canStreamPixelBuffer = pbMatches
+                            window = win
+                            trackedMeta = TrackedMeta(
+                                layout: layout, noiseScale: s1.noiseScale, noiseOffset: s1.noiseOffset,
+                                orientation: (1...8).contains(orientationTag) ? orientationTag : 1)
+                            capturedCount = 1
+                            return capturedCount
+                        }
+                    } catch {
+                        CameraController.log.warning("bayerBurst reference cannot merge, keeping single shot: \(error.localizedDescription, privacy: .public)")
+                        return lock.withLock {
+                            refDng = dngData
+                            merger = nil
+                            capturedCount = 1
+                            fellBackToSingle = true
+                            return capturedCount
+                        }
+                    }
+                }
+
+                guard let held, let pixels = Self.planePixels(of: photo, streamPixelBuffer: streamPB, width: expectedW, height: expectedH)
+                else { return framesCaptured }
+                held.add(pixels: pixels, gain: gain, seed: tracked.seed.seed)
+                let n = lock.withLock {
+                    capturedCount += 1
+                    return capturedCount
+                }
+                if held.isFull { resolveWindow() }
+                return n
+            }
+        }
+
+        /** Chooses the reference among the held frames and hands them to a new merger, the chosen one first. */
+        private func resolveWindow() {
+            let (held, meta) = lock.withLock { (window, trackedMeta) }
+            guard let held, let meta else { return }
+            let started = Date()
+            let resolved = held.resolve()
+            guard !resolved.frames.isEmpty,
+                  let m = BurstMerger(
+                    width: meta.layout.width, height: meta.layout.height, black: meta.layout.black,
+                    white: meta.layout.white, noiseScale: meta.noiseScale, noiseOffset: meta.noiseOffset,
+                    levelsKnown: true, extendHighlights: extendHighlights
+                  ) else {
+                lock.withLock {
+                    window = nil
+                    merger = nil
+                    fellBackToSingle = true
+                }
+                return
+            }
+            m.setColor(cfa: meta.layout.cfa, neutral: meta.layout.neutral)
+            for frame in resolved.frames {
+                let idx = m.addFrame(samples: frame.pixels, gain: frame.gain)
+                if idx >= 0 { m.setGain(frame: idx, gain: frame.gain) }
+            }
+            let scores = resolved.scores.map { String(format: "%.3g", $0) }.joined(separator: ",")
+            CameraController.log.notice("bayerBurst tracked: reference \(resolved.chosen, privacy: .public) of \(resolved.scores.count, privacy: .public) scores=[\(scores, privacy: .public)] in \(Int(Date().timeIntervalSince(started) * 1000), privacy: .public) ms")
+            lock.withLock {
+                merger = m
+                window = nil
+                // The blend needs the merged plane in the reference's own levels, which a highlight extension changes.
+                if !extendHighlights, let first = resolved.frames.first {
+                    protection = (first.pixels, first.seed)
+                }
+            }
+        }
+
+        /** A frame's Bayer plane from the pixel buffer when frame 0 verified it equals the DNG's, else from the DNG. */
+        private static func planePixels(of photo: AVCapturePhoto, streamPixelBuffer: Bool, width: Int, height: Int) -> [UInt16]? {
+            if streamPixelBuffer, let pb = photo.pixelBuffer,
+               CVPixelBufferGetWidth(pb) == width, CVPixelBufferGetHeight(pb) == height,
+               CVPixelBufferGetBytesPerRow(pb) >= width * 2 {
+                CVPixelBufferLockBaseAddress(pb, .readOnly)
+                defer { CVPixelBufferUnlockBaseAddress(pb, .readOnly) }
+                if let base = CVPixelBufferGetBaseAddress(pb) {
+                    let stride = CVPixelBufferGetBytesPerRow(pb)
+                    return [UInt16](unsafeUninitializedCapacity: width * height) { buf, count in
+                        for y in 0..<height {
+                            memcpy(buf.baseAddress! + y * width, base + y * stride, width * 2)
+                        }
+                        count = width * height
+                    }
+                }
+            }
+            guard let dng = photo.fileDataRepresentation(), let s1 = try? MergedDngWriter.extractStage1(from: dng),
+                  s1.width == width, s1.height == height else { return nil }
+            return s1.pixels
+        }
+
+        /**
+         * The merged plane with the reference's pixels put back over the tracked subject where it moved
+         * (`BurstSubject.protect`), or nil when nothing applies: no reference kept, a highlight extension changed the
+         * levels, no subject place, or nothing moved.
+         */
+        private func subjectProtected(merged: UnsafePointer<UInt16>, levels: BurstMerger.OutputLevels) -> [UInt16]? {
+            let (prot, meta) = lock.withLock { (protection, trackedMeta) }
+            guard let tracked, let prot, let meta, levels.extraBaselineEv == 0,
+                  abs(levels.white - meta.layout.white) < 0.5,
+                  zip(levels.black, meta.layout.black).allSatisfy({ abs($0 - $1) < 0.5 }),
+                  let seed = prot.seed ?? tracked.seed.seed else { return nil }
+            let started = Date()
+            guard let made = BurstSubjectMask.make(
+                reference: prot.pixels, layout: meta.layout, seed: seed, front: tracked.front,
+                orientation: meta.orientation) else {
+                CameraController.log.notice("bayerBurst tracked: no subject mask, merge kept as is")
+                return nil
+            }
+            let result = prot.pixels.withUnsafeBufferPointer {
+                BurstSubject.protect(
+                    merged: merged, reference: $0, layout: meta.layout, noiseScale: meta.noiseScale,
+                    noiseOffset: meta.noiseOffset, mask: made.mask)
+            }
+            CameraController.log.notice("bayerBurst tracked: subject \(made.kind.rawValue, privacy: .public) mask coverage=\(String(format: "%.3f", made.mask.coverage), privacy: .public) blended=\(String(format: "%.4f", result.blended), privacy: .public) in \(Int(Date().timeIntervalSince(started) * 1000), privacy: .public) ms")
+            return result.blended > 0 ? result.pixels : nil
+        }
+
         struct Finished {
             let dng: Data
             let framesCaptured: Int
@@ -3356,6 +3572,8 @@ final class CameraController: NSObject, @unchecked Sendable {
         }
 
         func finish() throws -> Finished {
+            // The burst ended before the window filled: choose among what came.
+            if tracked != nil { resolveWindow() }
             let (ref, m, count, w, h, err) = lock.withLock {
                 (refDng, merger, capturedCount, width, height, ingestError)
             }
@@ -3364,6 +3582,8 @@ final class CameraController: NSObject, @unchecked Sendable {
                 lock.withLock {
                     merger = nil
                     refDng = nil
+                    window = nil
+                    protection = nil
                 }
             }
             guard let ref, count >= 1 else {
@@ -3379,16 +3599,21 @@ final class CameraController: NSObject, @unchecked Sendable {
             let weights = m.frameWeights()
             let eff = max(1, m.effectiveFrames)
             let extended = levels.extraBaselineEv > 0
-            let mergedDng = try MergedDngWriter.writeMergedCfa(
-                referenceDng: ref,
-                pixels: ptr,
-                width: w,
-                height: h,
-                black: extended ? levels.black : nil,
-                white: extended ? levels.white : 0,
-                extraBaselineEv: levels.extraBaselineEv,
-                effectiveFrames: eff
-            )
+            // Tracking off (or nothing moved): nil, and the merged plane is written as it is.
+            let patched = tracked == nil ? nil : subjectProtected(merged: ptr, levels: levels)
+            func write(_ pixels: UnsafePointer<UInt16>) throws -> Data {
+                try MergedDngWriter.writeMergedCfa(
+                    referenceDng: ref,
+                    pixels: pixels,
+                    width: w,
+                    height: h,
+                    black: extended ? levels.black : nil,
+                    white: extended ? levels.white : 0,
+                    extraBaselineEv: levels.extraBaselineEv,
+                    effectiveFrames: eff
+                )
+            }
+            let mergedDng = try patched.map { try $0.withUnsafeBufferPointer { try write($0.baseAddress!) } } ?? write(ptr)
             return Finished(
                 dng: mergedDng,
                 framesCaptured: count,
@@ -3403,6 +3628,8 @@ final class CameraController: NSObject, @unchecked Sendable {
                 merger?.close()
                 merger = nil
                 refDng = nil
+                window = nil
+                protection = nil
             }
         }
 

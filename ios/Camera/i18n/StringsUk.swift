@@ -1379,6 +1379,10 @@ let ukrainian: [String: String] = [
         "Брекетинг світлих тонів (експериментально)",
     "Adds two −2 EV frames to recover bright highlights":
         "Додає два кадри −2 EV для відновлення яскравих світлих тонів",
+    "Sharp tracked subject (Experimental)":
+        "Різкий об'єкт стеження (експериментально)",
+    "With a subject tracked, merges around its sharpest frame and keeps it free of ghosts":
+        "Якщо стежить за об'єктом, склеює навколо його найрізкішого кадру і не лишає привидів",
     "Handheld":
         "З рук",
     "Braced":

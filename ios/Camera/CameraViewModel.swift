@@ -247,6 +247,10 @@ final class CameraViewModel: ObservableObject {
     private let leThumbRenderer = ThumbnailRenderer()
     /** The scene is dark enough for `BurstMode.auto` to merge Bayer frames (`LowLight`); follows the viewfinder exposure. */
     @Published private(set) var lowLight = false
+    /** The followed subject's box for a burst: the tracking frame's middle and size, else the locked point alone. */
+    private var currentSubjectSeed: BurstSubject.Seed {
+        BurstSubject.Seed(centre: trackMark?.centre ?? lockPoint, size: trackMark?.size)
+    }
     /** True when the next photo shutter press will run Bayer burst merge (burstMode merges + flash off + RAW lens + photo mode). */
     var bayerBurstActive: Bool {
         !videoMode && !longExposureMode && !controller.shootsJpeg && settings.burstMode.merges(lowLight: lowLight)
@@ -268,6 +272,8 @@ final class CameraViewModel: ObservableObject {
     private var burstStopFlag: BurstStopFlag?
     private var burstStoppedByThermal = false
     private var burstStartedAt: Date?
+    /** The tracked subject's place for a Bayer burst that merges around it (`burstTrackSubject`); nil otherwise. */
+    private var burstSubjectSeed: BurstSubjectSeedBox?
     private var burstTimer: Task<Void, Never>?
     /** Settings › Collect tuning data (TuningData): shots still to collect and shots collected. */
     @Published private(set) var tuning = TuningData.state()
@@ -1338,6 +1344,7 @@ final class CameraViewModel: ObservableObject {
         if tracking { trackingEndedAt = ProcessInfo.processInfo.systemUptime }
         defer { updateLidar() }
         subject.end()
+        burstSubjectSeed?.set(nil)
         controller.setDepthWanted(false)
         trackStarting = false
         tracking = false
@@ -1497,6 +1504,7 @@ final class CameraViewModel: ObservableObject {
             let relocked = found && searching
             if relocked { searching = false }
             lockPoint = CGPoint(x: x, y: y)
+            defer { burstSubjectSeed?.set(subjectHidden ? nil : currentSubjectSeed) }
             let vx = Self.onScreen(rezoom(x)), vy = Self.onScreen(rezoom(y))
             if relocked || abs(vx - point.x) >= Self.minFocusMove || abs(vy - point.y) >= Self.minFocusMove {
                 focusPoint = CGPoint(x: vx, y: vy)
@@ -1533,6 +1541,7 @@ final class CameraViewModel: ObservableObject {
             guard tracking, !searching else { return }
             searching = true
             subjectHidden = true
+            burstSubjectSeed?.set(nil)
             // Once, if the short miss before didn't already: the lens is held and exposure meters the centre.
             if !sentHidden {
                 sentHidden = true
@@ -2434,6 +2443,10 @@ final class CameraViewModel: ObservableObject {
     func setBurstHighlightBracket(_ on: Bool) {
         guard !isMerging else { return }
         change { $0.burstHighlightBracket = on }
+    }
+    func setBurstTrackSubject(_ on: Bool) {
+        guard !isMerging else { return }
+        change { $0.burstTrackSubject = on }
     }
     func setSmallExport(_ on: Bool) { change { $0.smallExport = on } }
 
@@ -4132,6 +4145,11 @@ final class CameraViewModel: ObservableObject {
             UIAccessibility.post(notification: .announcement, argument: tr("Capturing %s frames", plannedTotal))
             let vfBase = live?.base
             let vfExp = live?.auto.exposure ?? 0
+            // A subject followed at the shutter: the merge takes its sharpest early frame as the reference and keeps
+            // it over movers. Off (the default) or not tracking: the plain merge, nothing extra runs.
+            let trackedSubject: BurstSubjectSeedBox? = s.burstTrackSubject && tracking && !subjectHidden
+                ? BurstSubjectSeedBox(currentSubjectSeed) : nil
+            burstSubjectSeed = trackedSubject
             Task {
                 do {
                     let result = try await controller.captureBayerBurst(
@@ -4143,6 +4161,7 @@ final class CameraViewModel: ObservableObject {
                         gps: gps,
                         exposureEv: s.exposureEv,
                         drEv: burstDrEv,
+                        trackedSubject: trackedSubject,
                         shouldStop: { stopFlag.isStopped },
                         onShutter: { [weak self] in
                             Task { @MainActor in self?.shutterCount += 1 }
@@ -4273,6 +4292,7 @@ final class CameraViewModel: ObservableObject {
         burstStopFlag = nil
         burstStoppedByThermal = false
         burstStartedAt = nil
+        burstSubjectSeed = nil
         stackProgress = nil
     }
 
