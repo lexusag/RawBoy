@@ -64,6 +64,8 @@ public struct Notice: Identifiable, Equatable {
      by `key`, and neither its own time nor a newer info takes it away. A tap still does.
      */
     public let held: Bool
+    /** Run when the user taps the card away, and only then: not when its time, its owner or other notices take it. */
+    public let onTap: (() -> Void)?
 
     /** Seconds an info notice stays once shown. */
     public static let infoSeconds: Double = 2.5
@@ -73,7 +75,7 @@ public struct Notice: Identifiable, Equatable {
     public static let maxKept = 6
 
     public init(_ text: String, level: NoticeLevel = .info, icon: String? = nil, key: String? = nil,
-                action: NoticeAction? = nil, held: Bool = false) {
+                action: NoticeAction? = nil, held: Bool = false, onTap: (() -> Void)? = nil) {
         self.text = text
         self.level = level
         // A critical notice always has a symbol: its own state's, else a warning triangle.
@@ -81,6 +83,14 @@ public struct Notice: Identifiable, Equatable {
         self.key = key
         self.action = action
         self.held = held
+        self.onTap = onTap
+    }
+
+    /** The user's tap (or VoiceOver's activation) on the card: true when it takes the card away. */
+    public func tapped() -> Bool {
+        guard level != .critical else { return false }
+        onTap?()
+        return true
     }
 
     public static func == (a: Notice, b: Notice) -> Bool { a.id == b.id }
@@ -231,11 +241,11 @@ struct NoticeCard: View {
         .background(Self.cardColor, in: RoundedRectangle(cornerRadius: 12))
         .contentShape(Rectangle())
         // A tap takes away an info or a warning; a critical one needs its ✕ or button (a stray tap mustn't hide it).
-        .onTapGesture { if notice.level != .critical { dismiss() } }
+        .onTapGesture { if notice.tapped() { dismiss() } }
         // A card with a button or ✕ keeps it as an element of its own; the others are one button that dismisses.
         .accessibilityElement(children: ownControl ? .contain : .combine)
         .accessibilityAddTraits(ownControl ? [] : .isButton)
-        .accessibilityAction { if notice.level != .critical { dismiss() } }
+        .accessibilityAction { if notice.tapped() { dismiss() } }
         .task(id: notice.id) {
             AccessibilityNotification.Announcement(notice.text).post()  // VoiceOver reads it as it appears
             #if canImport(UIKit)

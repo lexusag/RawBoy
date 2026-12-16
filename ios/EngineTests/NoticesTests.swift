@@ -89,4 +89,25 @@ final class NoticesTests: XCTestCase {
         XCTAssertEqual(Notice("very hot", level: .critical, icon: "thermometer.medium").icon, "thermometer.medium")
         XCTAssertNil(Notice("saved", icon: "arrow.clockwise").icon)
     }
+
+    /** `onTap` means the user: taking a card away any other way says nothing (RawBoy Camera's "Hold still"). */
+    func testOnTapRunsOnlyForTheUsersTap() {
+        var taps = 0
+        let hint = Notice("hold still", key: "holdStill", held: true, onTap: { taps += 1 })
+        var n: [Notice] = [hint]
+        n.post(Notice("saved"))
+        n.post(Notice("hot", level: .warning, key: "thermal"))
+        n.post(Notice("failed", level: .critical))
+        n.message = nil
+        XCTAssertTrue(n.contains(hint))
+        // Past the limit the oldest info goes, and so does the owner's clear: neither is a tap.
+        for i in 0..<Notice.maxKept { n.post(Notice("warning \(i)", level: .warning, key: "w\(i)")) }
+        XCTAssertFalse(n.contains(hint))
+        n.clear(key: "holdStill")
+        XCTAssertEqual(taps, 0)
+        XCTAssertTrue(hint.tapped())
+        XCTAssertEqual(taps, 1)
+        XCTAssertFalse(Notice("failed", level: .critical, onTap: { taps += 1 }).tapped())
+        XCTAssertEqual(taps, 1)
+    }
 }

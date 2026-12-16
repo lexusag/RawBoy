@@ -2844,8 +2844,8 @@ final class CameraViewModel: ObservableObject {
     }
 
     /**
-     * Posts "Hold still" if `HoldStillHint` lets it. It is a held info, so this takes it away itself: a card that is
-     * gone before then was tapped, and the hint stays away until the next launch.
+     * Posts "Hold still" if `HoldStillHint` lets it. It is a held info, so this takes it away itself; a tap on it
+     * keeps the hint away until the next launch.
      */
     private func offerHoldStill() {
         let frames = plannedBurstFrames
@@ -2853,16 +2853,13 @@ final class CameraViewModel: ObservableObject {
             burstComing: frames != nil, capturing: stackProgress != nil, stabilityAvailable: stabilityAvailable,
             manualPanelOpen: panelOpen, screenAway: settingsOpen || idleStage != .awake, noticeUp: !notices.isEmpty)
         guard let frames, holdStill.offer(at: ProcessInfo.processInfo.systemUptime, conditions) else { return }
-        let notice = Notice(tr("Hold still: merging %s", trFrames(frames)), key: Self.holdStillKey, held: true)
+        let notice = Notice(tr("Hold still: merging %s", trFrames(frames)), key: Self.holdStillKey, held: true,
+                            onTap: { [weak self] in self?.holdStill.dismiss() })
         notices.post(notice)
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(HoldStillHint.showSeconds))
-            guard let self else { return }
-            if notices.contains(notice) {
-                Motion.animate { self.notices.clear(key: Self.holdStillKey) }
-            } else {
-                holdStill.dismiss()
-            }
+            guard let self, notices.contains(notice) else { return }
+            Motion.animate { self.notices.clear(key: Self.holdStillKey) }
         }
     }
 
