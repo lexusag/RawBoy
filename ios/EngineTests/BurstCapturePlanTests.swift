@@ -182,7 +182,7 @@ final class BurstCapturePlanTests: XCTestCase {
         )
     }
 
-    func testBurstModeMergesAndCycle() {
+    func testBurstModeMergesAndLegacyMigration() {
         XCTAssertFalse(BurstMode.off.merges(lowLight: false))
         XCTAssertFalse(BurstMode.off.merges(lowLight: true))
         XCTAssertFalse(BurstMode.auto.merges(lowLight: false))
@@ -190,9 +190,14 @@ final class BurstCapturePlanTests: XCTestCase {
         XCTAssertTrue(BurstMode.on.merges(lowLight: false))
         XCTAssertTrue(BurstMode.on.merges(lowLight: true))
 
-        XCTAssertEqual(BurstMode.on.next(), .auto)
-        XCTAssertEqual(BurstMode.auto.next(), .off)
-        XCTAssertEqual(BurstMode.off.next(), .on)
+        // Stored burstMode wins over legacy key.
+        XCTAssertEqual(BurstMode.migrate(storedRawValue: "auto", legacyMergeBurst: true, baseIsBayer: true), .auto)
+        XCTAssertEqual(BurstMode.migrate(storedRawValue: "off", legacyMergeBurst: true, baseIsBayer: true), .off)
+        // Legacy mergeBurst == true migrates to .on only when the user was on Bayer RAW.
+        XCTAssertEqual(BurstMode.migrate(storedRawValue: nil, legacyMergeBurst: true, baseIsBayer: true), .on)
+        XCTAssertEqual(BurstMode.migrate(storedRawValue: nil, legacyMergeBurst: true, baseIsBayer: false), .off)
+        XCTAssertEqual(BurstMode.migrate(storedRawValue: nil, legacyMergeBurst: false, baseIsBayer: true), .off)
+        XCTAssertEqual(BurstMode.migrate(storedRawValue: nil, legacyMergeBurst: nil, baseIsBayer: true), .off)
     }
 
     func testLowLightHysteresis() {

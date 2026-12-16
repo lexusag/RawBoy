@@ -464,12 +464,16 @@ enum CameraSettingsStore {
         }
         s.flash = d.string(forKey: "camera.flash").flatMap(FlashMode.init(rawValue:)) ?? def.flash
         s.rawFormat = d.string(forKey: "camera.rawFormat").flatMap(RawFormat.init(rawValue:)) ?? def.rawFormat
-        if let savedBurstMode = d.string(forKey: "camera.burstMode").flatMap(BurstMode.init(rawValue:)) {
-            s.burstMode = savedBurstMode
-        } else if let legacyMerge = d.object(forKey: "camera.mergeBurst") as? Bool {
-            s.burstMode = legacyMerge ? .on : .off
-        } else {
-            s.burstMode = def.burstMode
+        let storedBurstMode = d.string(forKey: "camera.burstMode")
+        let legacyMergeBurst = d.object(forKey: "camera.mergeBurst") as? Bool
+        s.burstMode = BurstMode.migrate(
+            storedRawValue: storedBurstMode,
+            legacyMergeBurst: legacyMergeBurst,
+            baseIsBayer: s.rawFormat == .bayer
+        )
+        if storedBurstMode == nil && legacyMergeBurst != nil {
+            d.set(s.burstMode.rawValue, forKey: "camera.burstMode")
+            d.removeObject(forKey: "camera.mergeBurst")
         }
         let savedBurstFrames = d.object(forKey: "camera.burstFrameCount") as? Int ?? def.burstFrameCount
         s.burstFrameCount = CameraSettings.burstFrameCounts.contains(savedBurstFrames) ? savedBurstFrames : def.burstFrameCount
@@ -570,6 +574,7 @@ enum CameraSettingsStore {
         d.set(s.flash.rawValue, forKey: "camera.flash")
         d.set(s.rawFormat.rawValue, forKey: "camera.rawFormat")
         d.set(s.burstMode.rawValue, forKey: "camera.burstMode")
+        d.removeObject(forKey: "camera.mergeBurst")
         d.set(s.burstFrameCount, forKey: "camera.burstFrameCount")
         d.set(s.burstHighlightBracket, forKey: "camera.burstHighlightBracket")
         d.set(s.previewScales.map { "\($0.key)=\($0.value)" }.joined(separator: ";"), forKey: "camera.previewScales")

@@ -191,21 +191,28 @@ enum BurstMode: String, CaseIterable, Sendable {
         self == .on || (self == .auto && lowLight)
     }
 
-    func next() -> BurstMode {
-        switch self {
-        case .on: return .auto
-        case .auto: return .off
-        case .off: return .on
+    /**
+     * Resolves persisted burst mode, migrating legacy `camera.mergeBurst == true` to `.on` only when the user was
+     * actively on Bayer RAW (a dormant toggle left behind after switching back to ProRAW stays `.off`).
+     */
+    static func migrate(storedRawValue: String?, legacyMergeBurst: Bool?, baseIsBayer: Bool) -> BurstMode {
+        if let raw = storedRawValue, let mode = BurstMode(rawValue: raw) {
+            return mode
         }
+        if legacyMergeBurst == true && baseIsBayer {
+            return .on
+        }
+        return .off
     }
 }
 
 /**
  * Low-light criteria for `BurstMode.auto` (mirrors Android's `LowLight`).
  *
- * Measures the viewfinder's exposure product `ISO × exposureSeconds` (higher = darker): sunny day ~0.1,
- * bright indoors ~1–3, dim indoors ~15–200+. A Schmitt trigger avoids flicker at the threshold: enters at
- * `>= enterProduct` (6.0, e.g. ISO 400 at 1/60 s) and exits only below `exitProduct` (4.0).
+ * Measures the viewfinder's live exposure product `ISO × exposureSeconds` (higher = darker; follows manual
+ * ISO/shutter too — switch Burst merge to Off for a single manual frame): sunny day ~0.1, bright indoors ~1–3,
+ * dim indoors ~15–200+. A Schmitt trigger avoids flicker at the threshold: enters at `>= enterProduct` (6.0,
+ * e.g. ISO 400 at 1/60 s) and exits only below `exitProduct` (4.0).
  */
 enum LowLight {
     static let enterProduct: Float = 6.0

@@ -563,7 +563,9 @@ void BurstMerger::mergeFrame(Frame& f, size_t index) {
                                 // Integer 2x2 block alignment leaves up to +/-0.5 grey-px sub-pixel shift in x and y.
                                 // Bound the expected step-edge residual by the local 4-neighbor jump in r0 or a so
                                 // static high-contrast edges (including diagonal silhouettes next to clipped highlights)
-                                // don't collapse tileW/pixW, while flat interiors of moving objects keep spVar = 0.
+                                // don't collapse tileW/pixW. Trade-off: a moving high-contrast edge also gets forgiven
+                                // right on the 1-px boundary, while flat interiors of moving objects keep spVar = 0 and
+                                // finish()'s consistConf still rejects mismatched pixels.
                                 const float rc = r0.at(px, py);
                                 float jump = std::max({std::abs(r0.at(px + 1, py) - rc),
                                                        std::abs(r0.at(px - 1, py) - rc),
@@ -834,8 +836,10 @@ const uint16_t* BurstMerger::finish() {
                         }
                         const float wHl = (1.0f - uBase) * hlValid;
                         const float wFallback = (1.0f - uBase) * (1.0f - hlValid);
-                        // Keep raw clipped ceiling intact when hl is used at full weight (so downstream decoders see
-                        // true WhiteLevel), and desaturate hl whenever it is blended down below WhiteLevel.
+                        // Preserve the raw clipped ceiling when hl is used at full weight (wHl == 1) so downstream raw
+                        // decoders still see true WhiteLevel on double-clipped highlights instead of a desaturated
+                        // lower ceiling; whenever wHl < 1 pulls pixels below WhiteLevel, desaturate hl via hlSafe so
+                        // blended transitions never turn purple.
                         const float keepRawHl = smoothstep(0.99f, 1.0f, wHl);
                         for (int k = 0; k < 4; ++k) {
                             const float hlUse = hlSafe[k] + (hl[k] - hlSafe[k]) * keepRawHl;

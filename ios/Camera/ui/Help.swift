@@ -64,7 +64,7 @@ private var helpTopics: [HelpTopic] {
             tr("With RAW crossed out, the camera saves a finished photo."),
             tr("With RAW on, it saves a DNG file for your own editing."),
             tr("To get a finished photo too, turn on Also save JPEG in Settings."),
-            tr("Burst merge in Settings (Off, Auto, or On) combines 4 or 8 Bayer RAW frames for cleaner shadows; Auto turns it on in low light and uses your base RAW format (ProRAW or Bayer RAW) in good light. Tap the shutter again mid-burst to stop after the current bracket chunk and keep the frames captured so far."),
+            tr("Burst merge in Settings (Off, Auto, or On) combines 4 or 8 12 MP Bayer RAW frames for cleaner shadows; Auto turns it on in low light and uses your base RAW format (ProRAW or Bayer RAW) in good light. Tap the shutter again mid-burst to stop after the current bracket chunk and keep the frames captured so far."),
             tr("Highlight bracket (Experimental) adds two −2 EV frames to recover bright highlights, and the stability hint suggests shutter speed and frame count without changing your manual settings."),
         ]),
     ]

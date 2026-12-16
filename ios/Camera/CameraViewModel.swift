@@ -3784,7 +3784,9 @@ final class CameraViewModel: ObservableObject {
                         if !stoppedByThermal { message = note }
                         UIAccessibility.post(notification: .announcement, argument: note)
                     }
-                    // Only calibrate Bayer's viewfinder scale when the viewfinder itself was running in Bayer mode.
+                    // When merging from a ProRAW base, the saved shot is intentionally `.bayer` while the viewfinder
+                    // was running in ProRAW (`PW`), so skip viewfinder scale calibration unless the viewfinder itself
+                    // was already in Bayer mode.
                     let calKey = (rawFormat != .bayer || result.lidar || result.extraBaselineEv > 0 || result.drEv > 0 || result.wasCancelledEarly) ? nil : viewfinderKey
                     saver.enqueue(CapturedShot(
                         file: file, name: name, settings: s, viewfinderKey: calKey,

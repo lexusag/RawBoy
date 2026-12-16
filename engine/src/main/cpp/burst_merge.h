@@ -108,7 +108,7 @@ public:
     struct Plane {
         int w = 0, h = 0;
         std::vector<float> px;
-        std::vector<uint8_t> clipped;  // non-empty in extendHighlights mode: 1 if any pixel in this block neared clip
+        std::vector<uint8_t> clipped;  // extendHighlights mode: 1 if clipped (L0: any sample in 2x2; coarser: majority)
         float at(int x, int y) const {
             x = x < 0 ? 0 : (x >= w ? w - 1 : x);
             y = y < 0 ? 0 : (y >= h ? h - 1 : y);
