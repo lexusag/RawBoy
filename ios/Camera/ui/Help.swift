@@ -65,7 +65,8 @@ private var helpTopics: [HelpTopic] {
             tr("With RAW on, it saves a DNG file for your own editing."),
             tr("To get a finished photo too, turn on Also save JPEG in Settings."),
             tr("Burst merge in Settings (Off, Auto, or On) combines 4 or 8 12 MP Bayer RAW frames for cleaner shadows; Auto turns it on in low light and uses your base RAW format (ProRAW or Bayer RAW) in good light. Tap the shutter again mid-burst to stop after the current bracket chunk and keep the frames captured so far."),
-            tr("Highlight bracket (Experimental) adds two −2 EV frames to recover bright highlights, and the stability hint suggests shutter speed and frame count without changing your manual settings."),
+            tr("RAW ×N at the top means the next photo merges N frames; if the phone shakes then, a Hold still note shows now and then, and a tap puts it away until the app is started again."),
+            tr("Highlight bracket (Experimental) adds two −2 EV frames to recover bright highlights."),
         ]),
         HelpTopic(tr("Long exposure"), tr("Smooth water, clouds, crowds, night"), [
             tr("Tap LONG by the shutter for long exposures: Water and Night trails run live at 30 fps and save a 16-bit Linear DNG; Sky, Remove people, and Night steady stack 12 MP Bayer RAW frames."),

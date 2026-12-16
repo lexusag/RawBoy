@@ -65,6 +65,11 @@ struct BurstCapturePlan: Equatable, Sendable {
 
     var totalFrames: Int { chunks.reduce(0) { $0 + $1.count } }
 
+    /** Frames a burst asks for with these settings: the base frames, and the highlight bracket's tail when on. */
+    static func plannedFrames(base: Int, highlightBracket: Bool) -> Int {
+        max(1, base) + (highlightBracket ? highlightBracketTailOffsets.count : 0)
+    }
+
     /** True when the plan includes at least one underexposed highlight-bracket tail frame. */
     var hasHighlightBracket: Bool { chunks.contains { $0.contains { $0.evOffset < 0 } } }
 

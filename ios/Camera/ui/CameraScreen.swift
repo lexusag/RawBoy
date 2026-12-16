@@ -648,16 +648,19 @@ struct CameraScreen: View {
             Button { vm.setKeepDng(!vm.settings.keepDng) } label: {
                 // Orange where the format being recorded isn't the chosen one (the lens has no ProRAW, or no Bayer RAW),
                 // whichever way round. Off records none, so it is only dim.
-                Text(rawMismatch && vm.recording == .proRaw ? "ProRAW" : "RAW")
-                    .font(.caption.bold()).strikethrough(!vm.settings.keepDng)
-                    .lineLimit(1).minimumScaleFactor(0.75)
+                // "×N" while the next shot merges N frames; the strike is about the DNG, so it stays on the name.
+                let name = Text(rawMismatch && vm.recording == .proRaw ? "ProRAW" : "RAW").strikethrough(!vm.settings.keepDng)
+                (vm.plannedBurstFrames.map { Text("\(name) ×\($0)") } ?? name)
+                    .font(.caption.bold())
+                    .lineLimit(1).minimumScaleFactor(0.6)
                     .foregroundStyle((rawMismatch && vm.settings.keepDng ? NoticeColors.warning : Color.white).opacity(vm.settings.keepDng ? 1 : 0.45))
                     .barHitArea()
             }
             .buttonStyle(.plain)
             .accessibilityLabel(tr("Keep RAW (DNG)"))
             .accessibilityValue((vm.settings.keepDng ? tr("On") : tr("Off"))
-                + (rawMismatch ? ", " + (vm.recording == .proRaw ? "ProRAW" : "RAW") : ""))
+                + (rawMismatch ? ", " + (vm.recording == .proRaw ? "ProRAW" : "RAW") : "")
+                + (vm.plannedBurstFrames.map { ", " + tr("merges %s", trFrames($0)) } ?? ""))
         } else {
             Color.clear.frame(width: cameraHitSize, height: cameraHitSize)
         }
@@ -1288,26 +1291,6 @@ struct CameraScreen: View {
                             .padding(.leading, 8)
                             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                             .allowsHitTesting(false)
-                    }
-                    if vm.bayerBurstActive && vm.stabilityAvailable && vm.stackProgress == nil {
-                        let advice = vm.stabilityAdvice
-                        HStack(spacing: 4) {
-                            Image(systemName: advice.state.systemImage)
-                                .font(.caption2)
-                            Text("\(tr(advice.state.labelKey)) · ≤\(advice.maxShutterLabel) · \(tr("%s f", advice.suggestedFrames))")
-                                .font(.caption2.monospacedDigit().weight(.medium))
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.75)
-                        }
-                        .foregroundStyle(advice.state == .handheld ? .white.opacity(0.85) : Color.cameraAccent)
-                        .padding(.horizontal, 8)
-                        .frame(height: 22)
-                        .background(Color.black.opacity(0.55), in: Capsule())
-                        .padding(.top, vm.tripod ? 84 : 56)
-                        .padding(.leading, 8)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                        .allowsHitTesting(false)
-                        .accessibilityLabel(tr("%s, up to %s, %s", tr(advice.state.labelKey), advice.maxShutterLabel, trFrames(advice.suggestedFrames)))
                     }
                 }
                 infoWidget(landscape: landscape, narrow: narrow)

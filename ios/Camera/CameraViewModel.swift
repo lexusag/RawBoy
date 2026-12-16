@@ -125,6 +125,20 @@ private final class MotionFeed: @unchecked Sendable {
         return .set(next)
     }
 
+    /** Real shaking, for the "Hold still" notice (`HoldStillHint`). */
+    private var shake = ShakeDetector()
+
+    /** True when a sustained shake is to be reported now. */
+    func shakeSample(
+        time: Double,
+        rx: Double, ry: Double, rz: Double,
+        ax: Double, ay: Double, az: Double
+    ) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return shake.update(time: time, rx: rx, ry: ry, rz: rz, ax: ax, ay: ay, az: az)
+    }
+
     /** Sliding-window motion stability classifier (`StabilityAdvisor`), sharing the same CoreMotion stream. */
     private var stability = StabilityAdvisor()
     private var shownStability: StabilityState = .handheld
@@ -148,6 +162,7 @@ private final class MotionFeed: @unchecked Sendable {
         defer { lock.unlock() }
         stability.reset()
         shownStability = .handheld
+        shake.reset()
     }
 }
 
@@ -242,6 +257,14 @@ final class CameraViewModel: ObservableObject {
     /** True while `CMDeviceMotion` is delivering gyro + userAcceleration samples (false on accelerometer fallback). */
     @Published private(set) var stabilityAvailable = false
     var stabilityAdvice: StabilityAdvice { StabilityAdvisor.advice(for: stabilityState) }
+    /** Frames the next shot will merge, nil when it is a single photo: the top bar's "RAW ×N" and "Hold still". */
+    var plannedBurstFrames: Int? {
+        // A lens with ProRAW only (chosen: Bayer) has no Bayer frames to merge.
+        guard status == .ready, bayerBurstActive, !(recording == .proRaw && settings.rawFormat == .bayer) else { return nil }
+        return BurstCapturePlan.plannedFrames(base: settings.burstFrameCount, highlightBracket: settings.burstHighlightBracket)
+    }
+    private var holdStill = HoldStillHint()
+    private static let holdStillKey = "holdStill"
     private var burstStopFlag: BurstStopFlag?
     private var burstStoppedByThermal = false
     private var burstStartedAt: Date?
@@ -2729,7 +2752,8 @@ final class CameraViewModel: ObservableObject {
                 DispatchQueue.main.async { MainActor.assumeIsolated { self.deviceMotionFailed(error) } }
             }
             motion.startDeviceMotionUpdates(to: motionQueue, withHandler: Self.deviceMotionHandler(
-                feed: motionFeed, onTilt: tiltSink(), onMove: moveSink(), onStability: stabilitySink(), onError: onError))
+                feed: motionFeed, onTilt: tiltSink(), onMove: moveSink(), onStability: stabilitySink(),
+                onShake: shakeSink(), onError: onError))
         } else {
             stabilityAvailable = false
             startAccelerometer()
@@ -2757,6 +2781,7 @@ final class CameraViewModel: ObservableObject {
         feed: MotionFeed, onTilt: @escaping @Sendable (MotionFeed.TiltChange) -> Void,
         onMove: @escaping @Sendable () -> Void,
         onStability: @escaping @Sendable (StabilityState) -> Void,
+        onShake: @escaping @Sendable () -> Void,
         onError: @escaping @Sendable (Error) -> Void
     ) -> CMDeviceMotionHandler {
         { data, error in
@@ -2775,6 +2800,7 @@ final class CameraViewModel: ObservableObject {
             ) {
                 onStability(nextStability)
             }
+            if feed.shakeSample(time: data.timestamp, rx: r.x, ry: r.y, rz: r.z, ax: a.x, ay: a.y, az: a.z) { onShake() }
         }
     }
 
@@ -2806,6 +2832,37 @@ final class CameraViewModel: ObservableObject {
             DispatchQueue.main.async { MainActor.assumeIsolated {
                 if self.stabilityState != next { self.stabilityState = next }
             } }
+        }
+    }
+
+    /** A sustained shake (from `motionQueue` to the main thread). */
+    private func shakeSink() -> @Sendable () -> Void {
+        { [weak self] in
+            guard let self else { return }
+            DispatchQueue.main.async { MainActor.assumeIsolated { self.offerHoldStill() } }
+        }
+    }
+
+    /**
+     * Posts "Hold still" if `HoldStillHint` lets it. It is a held info, so this takes it away itself: a card that is
+     * gone before then was tapped, and the hint stays away until the next launch.
+     */
+    private func offerHoldStill() {
+        let frames = plannedBurstFrames
+        let conditions = HoldStillHint.Conditions(
+            burstComing: frames != nil, capturing: stackProgress != nil, stabilityAvailable: stabilityAvailable,
+            manualPanelOpen: panelOpen, screenAway: settingsOpen || idleStage != .awake, noticeUp: !notices.isEmpty)
+        guard let frames, holdStill.offer(at: ProcessInfo.processInfo.systemUptime, conditions) else { return }
+        let notice = Notice(tr("Hold still: merging %s", trFrames(frames)), key: Self.holdStillKey, held: true)
+        notices.post(notice)
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(HoldStillHint.showSeconds))
+            guard let self else { return }
+            if notices.contains(notice) {
+                Motion.animate { self.notices.clear(key: Self.holdStillKey) }
+            } else {
+                holdStill.dismiss()
+            }
         }
     }
 
@@ -4061,7 +4118,7 @@ final class CameraViewModel: ObservableObject {
             let tailOffsets = extendHighlights ? BurstCapturePlan.highlightBracketTailOffsets : []
             // Highlight bracket already protects highlights with -2 EV tail frames; skip extra DR underexposure.
             let burstDrEv: Float = extendHighlights ? 0 : effectiveDrEv
-            let plannedTotal = s.burstFrameCount + tailOffsets.count
+            let plannedTotal = BurstCapturePlan.plannedFrames(base: s.burstFrameCount, highlightBracket: extendHighlights)
             let stopFlag = BurstStopFlag()
             let started = Date()
             burstStopFlag = stopFlag

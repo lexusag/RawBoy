@@ -91,4 +91,95 @@ final class StabilityAdvisorTests: XCTestCase {
         advisor.reset()
         XCTAssertEqual(advisor.state, .handheld)
     }
+
+    // MARK: - "Hold still" (ShakeDetector, HoldStillHint)
+
+    /** Feeds 20 Hz samples; the gyro flips sign each sample (shake) unless `pan`. Returns the times reported. */
+    private func shake(
+        _ detector: inout ShakeDetector, from start: Double = 0, duration: Double,
+        gyro: Double = 0, accel: Double = 0, pan: Bool = false
+    ) -> [Double] {
+        var reports: [Double] = []
+        for i in 0...Int((duration * 20).rounded()) {
+            let t = start + Double(i) / 20
+            let sign: Double = pan || i % 2 == 0 ? 1 : -1
+            if detector.update(time: t, rx: gyro * sign, ry: 0, rz: 0, ax: accel, ay: 0, az: 0) { reports.append(t) }
+        }
+        return reports
+    }
+
+    func testShakeThresholds() {
+        var detector = ShakeDetector()
+        XCTAssertTrue(shake(&detector, duration: 3, gyro: 0.12, accel: 0.05).isEmpty)
+        detector.reset()
+        XCTAssertFalse(shake(&detector, duration: 3, gyro: 0.2).isEmpty)
+        detector.reset()
+        XCTAssertFalse(shake(&detector, duration: 3, accel: 0.08).isEmpty)
+    }
+
+    func testSteadyPanIsNotShake() {
+        var detector = ShakeDetector()
+        XCTAssertTrue(shake(&detector, duration: 4, gyro: 0.8, pan: true).isEmpty)
+    }
+
+    func testShakeMustLastASecondThenRepeatsOncePerSecond() {
+        var detector = ShakeDetector()
+        XCTAssertTrue(shake(&detector, duration: 0.9, gyro: 0.3).isEmpty)
+        detector.reset()
+        let reports = shake(&detector, duration: 4, gyro: 0.3)
+        XCTAssertEqual(reports.count, 3)
+        XCTAssertGreaterThanOrEqual(reports[0], 1.0)
+        XCTAssertGreaterThanOrEqual(reports[1] - reports[0], 1.0 - 1e-9)
+    }
+
+    func testOneJoltDoesNotCount() {
+        var detector = ShakeDetector()
+        XCTAssertTrue(shake(&detector, duration: 1, gyro: 0.02).isEmpty)
+        XCTAssertTrue(shake(&detector, from: 1.05, duration: 0.1, gyro: 1.5, accel: 0.4).isEmpty)
+        XCTAssertTrue(shake(&detector, from: 1.2, duration: 2, gyro: 0.02).isEmpty)
+    }
+
+    func testGapInSamplesStartsAfresh() {
+        var detector = ShakeDetector()
+        XCTAssertTrue(shake(&detector, duration: 0.9, gyro: 0.3).isEmpty)
+        XCTAssertTrue(shake(&detector, from: 5, duration: 0.9, gyro: 0.3).isEmpty)
+    }
+
+    private func conditions(_ change: (inout HoldStillHint.Conditions) -> Void = { _ in }) -> HoldStillHint.Conditions {
+        var c = HoldStillHint.Conditions(
+            burstComing: true, capturing: false, stabilityAvailable: true,
+            manualPanelOpen: false, screenAway: false, noticeUp: false)
+        change(&c)
+        return c
+    }
+
+    func testHoldStillGates() {
+        let closed: [HoldStillHint.Conditions] = [
+            conditions { $0.burstComing = false }, conditions { $0.capturing = true },
+            conditions { $0.stabilityAvailable = false }, conditions { $0.manualPanelOpen = true },
+            conditions { $0.screenAway = true }, conditions { $0.noticeUp = true },
+        ]
+        var hint = HoldStillHint()
+        for c in closed { XCTAssertFalse(hint.offer(at: 10, c)) }
+        // A refused offer costs neither a show nor the cooldown.
+        XCTAssertEqual(hint.shows, 0)
+        XCTAssertTrue(hint.offer(at: 11, conditions()))
+    }
+
+    func testHoldStillCooldownAndMaxShows() {
+        var hint = HoldStillHint()
+        XCTAssertTrue(hint.offer(at: 100, conditions()))
+        XCTAssertFalse(hint.offer(at: 159.9, conditions()))
+        XCTAssertTrue(hint.offer(at: 160, conditions()))
+        XCTAssertTrue(hint.offer(at: 220, conditions()))
+        XCTAssertFalse(hint.offer(at: 1000, conditions()))
+        XCTAssertEqual(hint.shows, HoldStillHint.maxShows)
+    }
+
+    func testHoldStillDismissedStaysAway() {
+        var hint = HoldStillHint()
+        XCTAssertTrue(hint.offer(at: 0, conditions()))
+        hint.dismiss()
+        XCTAssertFalse(hint.offer(at: 500, conditions()))
+    }
 }

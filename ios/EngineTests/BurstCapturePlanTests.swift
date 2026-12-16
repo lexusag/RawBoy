@@ -132,6 +132,12 @@ final class BurstCapturePlanTests: XCTestCase {
         XCTAssertTrue(plan.hasHighlightBracket)
     }
 
+    func testPlannedFrames() {
+        XCTAssertEqual(BurstCapturePlan.plannedFrames(base: 4, highlightBracket: false), 4)
+        XCTAssertEqual(BurstCapturePlan.plannedFrames(base: 8, highlightBracket: true), 10)
+        XCTAssertEqual(BurstCapturePlan.plannedFrames(base: 0, highlightBracket: false), 1)
+    }
+
     func testHighlightBracketDefaults() {
         XCTAssertEqual(BurstCapturePlan.highlightBracketTailOffsets, [-2, -2])
         let plain = BurstCapturePlan.build(

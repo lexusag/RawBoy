@@ -1383,10 +1383,10 @@ let ukrainian: [String: String] = [
         "З рук",
     "Braced":
         "З опорою",
-    "%s f":
-        "%s к.",
-    "%s, up to %s, %s":
-        "%s, до %s, %s",
+    "Hold still: merging %s":
+        "Не рухайтеся: об’єднуємо %s",
+    "merges %s":
+        "об’єднує %s",
     "Capturing %s frames":
         "Зйомка %s кадрів",
     "Capturing %s of %s frames":
@@ -1409,8 +1409,10 @@ let ukrainian: [String: String] = [
         "Збережено %s з %s кадрів",
     "Burst merge in Settings (Off, Auto, or On) combines 4 or 8 12 MP Bayer RAW frames for cleaner shadows; Auto turns it on in low light and uses your base RAW format (ProRAW or Bayer RAW) in good light. Tap the shutter again mid-burst to stop after the current bracket chunk and keep the frames captured so far.":
         "«Об’єднання серії» в Налаштуваннях (Вимк., Авто або Увімк.) поєднує 4 або 8 12-МП кадрів Bayer RAW для чистіших тіней; у режимі «Авто» воно вмикається при слабкому світлі, а в хорошому світлі використовує базовий формат RAW (ProRAW або Bayer RAW). Торкніться затвора ще раз під час серії, щоб зупинити після поточного блоку брекетингу й зберегти вже зняті кадри.",
-    "Highlight bracket (Experimental) adds two −2 EV frames to recover bright highlights, and the stability hint suggests shutter speed and frame count without changing your manual settings.":
-        "«Брекетинг світлих тонів (експериментально)» додає два кадри −2 EV для відновлення яскравих світлих тонів, а підказка стабільності радить витримку й кількість кадрів, не змінюючи ручних налаштувань.",
+    "RAW ×N at the top means the next photo merges N frames; if the phone shakes then, a Hold still note shows now and then, and a tap puts it away until the app is started again.":
+        "RAW ×N угорі означає, що наступне фото об’єднає N кадрів; якщо телефон тоді тремтить, інколи з’являється підказка «Не рухайтеся», а дотик ховає її до наступного запуску застосунку.",
+    "Highlight bracket (Experimental) adds two −2 EV frames to recover bright highlights.":
+        "«Брекетинг світлих тонів (експериментально)» додає два кадри −2 EV для відновлення яскравих світлих тонів.",
     "LONG":
         "ДОВГА",
     "Long":
