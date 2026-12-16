@@ -3484,6 +3484,7 @@ final class CameraController: NSObject, @unchecked Sendable {
             guard let held, let meta else { return }
             let started = Date()
             let resolved = held.resolve()
+            ObjectFinder.record("burst window frames=\(resolved.frames.count) ms=\(Int(Date().timeIntervalSince(started) * 1000))")
             guard !resolved.frames.isEmpty,
                   let m = BurstMerger(
                     width: meta.layout.width, height: meta.layout.height, black: meta.layout.black,
@@ -3552,6 +3553,7 @@ final class CameraController: NSObject, @unchecked Sendable {
                 reference: prot.pixels, layout: meta.layout, seed: seed, front: tracked.front,
                 orientation: meta.orientation) else {
                 CameraController.log.notice("bayerBurst tracked: no subject mask, merge kept as is")
+                ObjectFinder.record("burst mask none")
                 return nil
             }
             let result = prot.pixels.withUnsafeBufferPointer {
@@ -3560,6 +3562,7 @@ final class CameraController: NSObject, @unchecked Sendable {
                     noiseOffset: meta.noiseOffset, mask: made.mask)
             }
             CameraController.log.notice("bayerBurst tracked: subject \(made.kind.rawValue, privacy: .public) mask coverage=\(String(format: "%.3f", made.mask.coverage), privacy: .public) blended=\(String(format: "%.4f", result.blended), privacy: .public) in \(Int(Date().timeIntervalSince(started) * 1000), privacy: .public) ms")
+            ObjectFinder.record("burst mask kind=\(made.kind.rawValue) coverage=\(String(format: "%.3f", made.mask.coverage)) blended=\(String(format: "%.4f", result.blended))")
             return result.blended > 0 ? result.pixels : nil
         }
 

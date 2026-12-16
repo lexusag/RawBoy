@@ -3871,6 +3871,7 @@ final class CameraViewModel: ObservableObject {
         )
         if lowLightNow != lowLight { lowLight = lowLightNow }
         let useBayerBurst = !jpegLens && s.burstMode.merges(lowLight: lowLightNow) && flash == .off
+        ObjectFinder.record("shot merge=\(useBayerBurst ? 1 : 0) mode=\(s.burstMode.rawValue) lowLight=\(lowLightNow ? 1 : 0) tracked=\(tracking && !subjectHidden ? 1 : 0) frames=\(s.burstFrameCount) base=\(rawFormat.rawValue)")
         // Automatic 48 MP ProRAW sensor crop when digitally zoomed on a 48 MP sensor (>= 1.4x).
         let useHiRes = !useBayerBurst && s.zoomMode == .zoom && rawFormat == .proRaw && !jpegLens
             && (info?.maxPhotoPixels ?? 0) >= ZoomPolicy.hiResMinPixels
