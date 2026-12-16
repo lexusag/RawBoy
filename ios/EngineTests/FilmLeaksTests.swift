@@ -123,4 +123,13 @@ final class FilmLeaksTests: XCTestCase {
         }
         XCTAssertEqual(seen, Set(FilmLeaks.cameraTypes))
     }
+
+    func testFitToZoomMapsIntoTheCentreCrop() {
+        let l = FilmLeaks.random(type: .edge, aspect: 1.333, seed: 0.3)
+        XCTAssertEqual(FilmLeaks.fitToZoom(l, zoom: 1).cx, l.cx)
+        let z = FilmLeaks.fitToZoom(l, zoom: 2)
+        // A crop of half the frame: image x = 0.25 + 0.5 * output x.
+        XCTAssertEqual(z.cx, 0.25 + 0.5 * l.cx, accuracy: 1e-6)
+        XCTAssertEqual(z.w, l.w / 2, accuracy: 1e-6)
+    }
 }
