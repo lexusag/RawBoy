@@ -1815,7 +1815,7 @@ struct CameraScreen: View {
         .frame(width: 56, height: 56)
     }
 
-    /** Landscape's narrow column (the island's side): flash and RAW at the top, Settings at the bottom. Film, B&W and FX are chips under the lenses. */
+    /** Landscape's narrow column (the island's side): flash and RAW at the top, the camera flip and Settings at the bottom. Film, B&W and FX are chips under the lenses. */
     private func sideColumn() -> some View {
         VStack(spacing: 0) {
             VStack(spacing: 11) {
@@ -1825,7 +1825,10 @@ struct CameraScreen: View {
             Spacer(minLength: 0)
             // In a stack of its own: alone beside the spacer it took the whole column as its accessibility frame (VoiceOver
             // would activate it in the middle of the empty column).
-            VStack(spacing: 6) { settingsButton }
+            VStack(spacing: 6) {
+                switchButton
+                settingsButton
+            }
         }
         .font(.title3)
         .padding(.top, 11)
@@ -1836,23 +1839,18 @@ struct CameraScreen: View {
     }
 
     /**
-     Landscape's shutter column: the camera flip and PHOTO / VIDEO at the top, the shutter at the middle, under the thumb,
+     Landscape's shutter column: PHOTO / LONG / VIDEO at the top, the shutter at the middle, under the thumb,
      the adjust button and the last photo at the bottom. `height` is the screen's: a low one draws them closer.
      */
     private func shutterColumn(height: CGFloat) -> some View {
         let roomy = height >= 400
         let recording = vm.recordingSeconds != nil
-        // Three modes and the flip button share the space above the shutter (40 pt half-height): on a phone held
-        // sideways 44 pt each put VIDEO under it.
-        let modeHeight = min(cameraHitSize, max(30, (height / 2 - 40 - (roomy ? 16 : 4) - 56) / 3))
         return ZStack {
             shutterButton
             VStack(spacing: 0) {
-                VStack(spacing: 0) {
-                    switchButton
-                    modeSwitch(vertical: true, itemHeight: modeHeight)
-                }
-                .hidden(when: recording)
+                // The flip button is in the other column: with it here, three 44 pt modes put VIDEO under the shutter.
+                modeSwitch(vertical: true)
+                    .hidden(when: recording)
                 Spacer(minLength: 0)
                 adjustButton
                 Color.clear.frame(height: roomy ? 28 : 8).allowsHitTesting(false)
