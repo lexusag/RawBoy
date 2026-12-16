@@ -797,10 +797,13 @@ int main() {
         };
         const float offsets[][2] = {{4, 0}, {6, 2}, {-4, 6}, {10, -6}};
         float minWallG = 100.0f;
+        int purple[2] = {0, 0};  // without and with the fill
         int holes = 0;
+        for (int fillOn = 0; fillOn < 2; ++fillOn)
         for (const auto& o : offsets) {
             BurstMerger m(W, H, black4, 4095.0f, 1e-5f, 1e-8f, true, /*extendHighlights=*/true);
             m.setColor(cfa, neutral);
+            m.highlightFill = fillOn != 0;
             for (int i = 0; i < 4; ++i) {
                 auto f = makeFrame(160.0f, 256.0f, 1.0f);
                 m.addFrame(reinterpret_cast<const uint8_t*>(f.data()), W * 2, 1.0);
@@ -815,15 +818,81 @@ int main() {
             const float outSpan = std::max(1.0f, levels.white - levels.black[0]);
             for (int y = 100; y < 412; y += 2) {
                 for (int x = 40; x < 290; x += 2) {
-                    if (std::hypot(x - 160.0f, y - 256.0f) < 96.0f) continue;
-                    const float g = (merged[static_cast<size_t>(y) * W + x + 1] - levels.black[1]) / outSpan * headroom;
+                    const float dist = std::hypot(x - 160.0f, y - 256.0f);
+                    if (dist < 90.0f) continue;
+                    const uint16_t rawG = merged[static_cast<size_t>(y) * W + x + 1];
+                    const float g = (rawG - levels.black[1]) / outSpan * headroom;
+                    // Highlights below WhiteLevel, the shade's edge band included. Bayer sampling of the sharp edge
+                    // makes some purple by itself, so the fill is held against the same merge without it.
+                    if (rawG < 65000 && g > 0.8f) {
+                        const float r = (merged[static_cast<size_t>(y + 1) * W + x + 1] - levels.black[3]) / outSpan *
+                                        headroom / neutral[0];
+                        const float b = (merged[static_cast<size_t>(y) * W + x] - levels.black[0]) / outSpan * headroom /
+                                        neutral[2];
+                        if (std::max(r, b) / g > 1.25f) ++purple[fillOn];
+                    }
+                    if (!fillOn || dist < 96.0f) continue;
                     minWallG = std::min(minWallG, g);
                     if (g < 3.2f) ++holes;
                 }
             }
         }
-        std::printf("bggr displaced shade: minWallG=%.2f holes=%d\n", minWallG, holes);
+        std::printf("bggr displaced shade: minWallG=%.2f holes=%d purple=%d (%d without fill)\n", minWallG, holes,
+                    purple[1], purple[0]);
+        check(purple[1] <= purple[0] + 10, "bggr hl: the fill adds no purple below WhiteLevel");
         check(holes == 0, "bggr hl: blocks where the -2 EV frames are rejected don't drop to the 0 EV clip");
+    }
+
+    // A saturated red patch with only R clipped, gone from there by the time of the -2 EV frames, next to a blown wall:
+    // the wall's level must not be filled into the patch's unclipped G and B.
+    {
+        constexpr int W = 512, H = 512;
+        const int cfa[4] = {2, 1, 1, 0};
+        const float neutral[3] = {0.594f, 1.0f, 0.349f};
+        const float span = 4095.0f - 256.0f;
+        const float black4[4] = {256.0f, 256.0f, 256.0f, 256.0f};
+        auto makeFrame = [&](int patchY, float relGain) {
+            std::vector<uint16_t> raw(static_cast<size_t>(W) * H);
+            for (int y = 0; y < H; ++y) {
+                for (int x = 0; x < W; ++x) {
+                    const int ch = cfa[(y & 1) * 2 + (x & 1)];
+                    float v;
+                    if (x < 200) {
+                        v = 6.0f * neutral[ch];
+                    } else if (x >= 224 && x < 288 && y >= patchY && y < patchY + 64) {
+                        const float red[3] = {1.3f, 0.10f, 0.05f};
+                        v = red[ch];
+                    } else {
+                        v = (0.25f + 0.15f * std::sin(x * 0.21f) * std::sin(y * 0.17f)) * neutral[ch];
+                    }
+                    const float dn = 256.0f + v * relGain * span;
+                    raw[static_cast<size_t>(y) * W + x] =
+                        static_cast<uint16_t>(std::clamp(std::lround(dn), 0L, 4095L));
+                }
+            }
+            return raw;
+        };
+        BurstMerger m(W, H, black4, 4095.0f, 1e-5f, 1e-8f, true, /*extendHighlights=*/true);
+        m.setColor(cfa, neutral);
+        for (int i = 0; i < 4; ++i) {
+            auto f = makeFrame(96, 1.0f);
+            m.addFrame(reinterpret_cast<const uint8_t*>(f.data()), W * 2, 1.0);
+        }
+        for (int i = 0; i < 2; ++i) {
+            auto f = makeFrame(4096, 0.25f);
+            m.addFrame(reinterpret_cast<const uint8_t*>(f.data()), W * 2, 0.25);
+        }
+        const uint16_t* merged = m.finish();
+        const auto levels = m.outputLevels();
+        const float headroom = std::exp2(levels.extraBaselineEv);
+        const float outSpan = std::max(1.0f, levels.white - levels.black[0]);
+        float maxG = 0.0f;
+        for (int y = 104; y < 152; y += 2) {
+            for (int x = 232; x < 280; x += 2)
+                maxG = std::max(maxG, (merged[static_cast<size_t>(y) * W + x + 1] - levels.black[1]) / outSpan * headroom);
+        }
+        std::printf("bggr red patch: maxG=%.2f\n", maxG);
+        check(maxG < 0.6f, "bggr hl: a red patch with only R clipped keeps its G next to a blown wall");
     }
 
     std::printf(failures ? "%d FAILED\n" : "all passed\n", failures);

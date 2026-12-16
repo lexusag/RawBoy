@@ -830,12 +830,17 @@ const uint16_t* BurstMerger::finish() {
             for (int cy = cy0; cy < cy1; ++cy) {
                 for (int qy = cy * CELL; qy < std::min(gh, (cy + 1) * CELL); ++qy) {
                     for (int qx = 0; qx < gw; ++qx) {
+                        if (!highlightFill || !(hlDenom_[static_cast<size_t>(qy) * gw + qx] > 0.15f)) continue;
                         float base[4], hl[4], uBase;
                         const float valid = evaluate(qx, qy, base, hl, uBase);
                         const float w = valid * (1.0f - uBase);
                         if (w < 0.9f) continue;
+                        // Desaturated: a filled value can land below WhiteLevel, where a raw clipped channel shows purple.
+                        float hlSafe[4];
+                        desaturateClippedBlock(hl, hlSafe, satLoFrac, satHiFrac, range * maxHeadroomSeen_,
+                                               /*capToRange=*/true);
                         Fill& c = fill[static_cast<size_t>(cy) * cw + qx / CELL];
-                        for (int k = 0; k < 4; ++k) c.v[k] += w * hl[k];
+                        for (int k = 0; k < 4; ++k) c.v[k] += w * hlSafe[k];
                         c.w += w;
                     }
                 }
@@ -846,8 +851,9 @@ const uint16_t* BurstMerger::finish() {
             for (float& v : c.v) v /= c.w;
             c.w = 1.0f;
         }
+        std::vector<Fill> next;
         for (int pass = 0; pass < REACH; ++pass) {
-            std::vector<Fill> next = fill;
+            next = fill;
             for (int cy = 0; cy < ch; ++cy) {
                 for (int cx = 0; cx < cw; ++cx) {
                     Fill& out = next[static_cast<size_t>(cy) * cw + cx];
@@ -904,8 +910,19 @@ const uint16_t* BurstMerger::finish() {
                         }
                         float fallback[4];
                         float around[4];
-                        const float fillT = smoothstep(0.7f, 1.0f, 1.0f - uBase);
+                        float fillT = smoothstep(0.7f, 1.0f, 1.0f - uBase);
                         const bool filled = fillT > 0.0f && fillAt(qx, qy, around);
+                        if (filled) {
+                            // uBase is the most clipped channel's. A channel that isn't clipped is measured, and the
+                            // level from around must not contradict it (a red light with only R clipped, by a white wall).
+                            float agree = 1.0f;
+                            for (int k = 0; k < 4; ++k) {
+                                const float uPix = unclippedWeight(base[k] + black_[k], satLo, satHi);
+                                agree = std::min(agree, 1.0f - uPix * smoothstep(0.18f * range, 0.43f * range,
+                                                                                around[k] - base[k]));
+                            }
+                            fillT *= agree;
+                        }
                         for (int k = 0; k < 4; ++k) {
                             fallback[k] = filled ? baseSafe[k] + std::max(0.0f, around[k] - baseSafe[k]) * fillT
                                                  : baseSafe[k];
