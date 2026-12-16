@@ -3246,7 +3246,7 @@ final class CameraController: NSObject, @unchecked Sendable {
         private var ingestError: Error?
 
         /**
-         * Subject-aware merge, set only when a subject was tracked at the shutter and `burstTrackSubject` is on; nil =
+         * Subject-aware merge, set only when a subject was tracked at the shutter; nil =
          * every line below the `tracked` checks is skipped and the plain streaming path runs unchanged.
          */
         struct TrackedBurst: @unchecked Sendable {

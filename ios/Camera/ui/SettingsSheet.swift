@@ -262,10 +262,6 @@ private struct SavingSettingsPage: View {
                     row("Highlight bracket (Experimental)", "Adds two −2 EV frames to recover bright highlights",
                         Binding(get: { vm.settings.burstHighlightBracket }, set: vm.setBurstHighlightBracket))
                         .disabled(vm.isMerging)
-                    row("Sharp tracked subject (Experimental)",
-                        "With a subject tracked, merges around its sharpest frame and keeps it free of ghosts",
-                        Binding(get: { vm.settings.burstTrackSubject }, set: vm.setBurstTrackSubject))
-                        .disabled(vm.isMerging)
                 }
                 if vm.settings.keepDng {
                     row("Also save JPEG", "Save a developed JPEG alongside each DNG",

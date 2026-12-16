@@ -272,7 +272,7 @@ final class CameraViewModel: ObservableObject {
     private var burstStopFlag: BurstStopFlag?
     private var burstStoppedByThermal = false
     private var burstStartedAt: Date?
-    /** The tracked subject's place for a Bayer burst that merges around it (`burstTrackSubject`); nil otherwise. */
+    /** The tracked subject's place for a Bayer burst that merges around it; nil otherwise. */
     private var burstSubjectSeed: BurstSubjectSeedBox?
     private var burstTimer: Task<Void, Never>?
     /** Settings › Collect tuning data (TuningData): shots still to collect and shots collected. */
@@ -2444,10 +2444,6 @@ final class CameraViewModel: ObservableObject {
         guard !isMerging else { return }
         change { $0.burstHighlightBracket = on }
     }
-    func setBurstTrackSubject(_ on: Bool) {
-        guard !isMerging else { return }
-        change { $0.burstTrackSubject = on }
-    }
     func setSmallExport(_ on: Bool) { change { $0.smallExport = on } }
 
     /**
@@ -4146,8 +4142,8 @@ final class CameraViewModel: ObservableObject {
             let vfBase = live?.base
             let vfExp = live?.auto.exposure ?? 0
             // A subject followed at the shutter: the merge takes its sharpest early frame as the reference and keeps
-            // it over movers. Off (the default) or not tracking: the plain merge, nothing extra runs.
-            let trackedSubject: BurstSubjectSeedBox? = s.burstTrackSubject && tracking && !subjectHidden
+            // it over movers. Not tracking: the plain merge, nothing extra runs.
+            let trackedSubject: BurstSubjectSeedBox? = tracking && !subjectHidden
                 ? BurstSubjectSeedBox(currentSubjectSeed) : nil
             burstSubjectSeed = trackedSubject
             Task {
