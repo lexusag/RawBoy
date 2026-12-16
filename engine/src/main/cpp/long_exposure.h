@@ -1,21 +1,26 @@
 #pragma once
 // Long exposure stacking (RawBoy Camera's Long exposure mode): raw frames of one long exposure are folded into a
-// bounded-RAM running accumulator as they arrive, so memory stays O(1) in frame count however long the capture runs.
-//
-// Modes:
+// running accumulator as they arrive, so memory is fixed per-pixel independent of frame count (not growing with N):
 //   Average:   running integer sum (uint32, 48 MB at 12 MP) divided by frame count at finish. Byte-identical to the
 //              original Android implementation when alignMicroShake == false and extendHighlights == false.
 //   Lighten:   per-sample maximum (uint16, 24 MB at 12 MP): moving lights leave trails, stars become star trails.
-//   SigmaClip: bounded-RAM 2-cluster majority outlier-rejecting mean (Remove People & tripod night stacking): erases
-//              transients crossing a minority of frames (whether at the start, middle, or end) while reducing static
-//              noise by ~sqrt(accepted frames).
-//   Triple:    running mean + max + diff (= max - mean) for smooth/trails/hybrid long exposures.
+//   SigmaClip: 2-cluster majority outlier-rejecting mean (14 B/px ≈ 168 MB at 12 MP; Remove People & tripod night
+//              stacking): erases transients crossing a minority of frames (start, middle, or end) while reducing
+//              static noise by ~sqrt(accepted frames). Callers on memory-constrained devices should gate on available
+//              RAM and fall back to Average.
+//   Triple:    running mean + max + diff (= max - mean), 72 MB during accumulation at 12 MP.
+//
+// Bayer 2x2 order: `black4` is indexed as `(y & 1) * 2 + (x & 1)` in unrotated sensor coordinates (even ActiveArea
+// origin, matching `extractDngStage1` and `BurstMerger`).
 //
 // Optional T4.3 features (opt-in, zero cost when disabled):
 //   alignMicroShake:  coarse-to-fine global Bayer-safe translation alignment (4-level grey pyramid, truncated L1 cost)
-//                     so braced handheld shots keep static edges crisp while water/clouds blur smoothly.
+//                     so braced handheld shots keep static edges crisp while water/clouds blur smoothly. Note: under
+//                     large shake, the narrow out-of-frame border strip receives fewer samples (SigmaClip's border
+//                     threshold seed can be slightly noisier than the interior).
 //   extendHighlights: optional underexposed (-2 EV) tail frames recover stationary sun/lamp highlights into a 16-bit
-//                     extended linear range ([256..65535]) with 2x2-block-coupled blending and outputLevels().
+//                     extended linear range ([256..65535]) with 2x2-block-coupled blending (+6 B/px ≈ 72 MB lazily
+//                     allocated at 12 MP while tail frames are folded) and outputLevels().
 #include "burst_merge.h"
 
 #include <algorithm>
@@ -313,6 +318,8 @@ public:
                 const uint16_t ca = countA_[i];
                 const uint16_t cb = countB_[i];
                 float val = 0.0f;
+                // With only 2 frames (1 vs 1), average both; for larger exact ties (e.g. a 50% bimodal mover), keep
+                // primary cluster A (the earlier/incumbent cluster) rather than blending two distinct scene values.
                 if (ca == 1 && cb == 1) {
                     val = 0.5f * (sumA_[i] + sumB_[i]);
                 } else if (ca > 0) {
@@ -377,6 +384,8 @@ private:
     void applyStaticHighlights() {
         const float bMean = blackMean();
         const float range = std::max(1.0f, white_ - bMean);
+        // `hlGainSum_` averages the measured per-frame `refGain / tailGain` (from EXIF t*ISO); clamping at 4.5 allows
+        // minor real-world exposure rounding above nominal 4.0 (-2 EV) while guarding against bad metadata.
         const float avgGain = hlGainSum_ / static_cast<float>(hlFrames_);
         const float headroom = std::clamp(avgGain, 1.0f, 4.5f);
         if (headroom <= 1.05f) {

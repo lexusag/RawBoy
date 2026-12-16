@@ -129,6 +129,7 @@ final class CameraController: NSObject, @unchecked Sendable {
         /** Actual highlight-protection / preset below-clip headroom achieved (EV >= 0). */
         let drEv: Float
         let lidar: Bool
+        let wasFallbackSingleShot: Bool
         let wasCancelledEarly: Bool
     }
 
@@ -3715,13 +3716,28 @@ final class CameraController: NSObject, @unchecked Sendable {
             interruptedFlag.set()
         }
 
-        let stackMode = LongExposureStacker.Mode(rawValue: setup.plan.preset.accumulation.rawValue) ?? .average
+        let availStartMB = Self.procAvailableMemoryMB()
+        var minAvailMB = availStartMB
+        // Gate memory-heavier modes on older/constrained iPhones: SigmaClip needs ~168 MB at 12 MP (vs ~48 MB for
+        // Average), and -2 EV static highlight tail lazily adds ~72 MB. Fall back cleanly when headroom is tight.
+        let requestedMode = LongExposureStacker.Mode(rawValue: setup.plan.preset.accumulation.rawValue) ?? .average
+        let stackMode: LongExposureStacker.Mode
+        if requestedMode == .sigmaClip && availStartMB > 0 && availStartMB < 450 {
+            Self.log.notice("bayerLongExp low memory (\(Int(availStartMB)) MB): downgrading SigmaClip to Average")
+            stackMode = .average
+        } else {
+            stackMode = requestedMode
+        }
+        let allowHighlightTail = !setup.plan.highlightTailSpecs.isEmpty && (availStartMB <= 0 || availStartMB >= 350)
+        if !setup.plan.highlightTailSpecs.isEmpty && !allowHighlightTail {
+            Self.log.notice("bayerLongExp low memory (\(Int(availStartMB)) MB): skipping -2 EV highlight tail")
+        }
         let stackSession = LongExposureStackSession(
             mode: stackMode,
             alignMicroShake: setup.plan.alignMicroShake,
-            extendHighlights: !setup.plan.highlightTailSpecs.isEmpty
+            extendHighlights: allowHighlightTail
         )
-        let totalPlanned = setup.plan.totalPlannedFrames
+        let totalPlanned = setup.plan.targetFrames + (allowHighlightTail ? setup.plan.highlightTailSpecs.count : 0)
         let started = Date()
         var wasCancelledEarly = false
         var fatalError: Error?
@@ -3765,12 +3781,14 @@ final class CameraController: NSObject, @unchecked Sendable {
                     break
                 }
             }
+            let curAvail = Self.procAvailableMemoryMB()
+            if curAvail > 0 { minAvailMB = min(minAvailMB, curAvail) }
             chunkIdx += 1
         }
 
-        // Optional -2 EV static highlight tail frames (T4.3) when not cancelled early.
+        // Optional -2 EV static highlight tail frames (T4.3) when not cancelled early and memory headroom allows.
         if fatalError == nil && !wasCancelledEarly && !stackSession.cannotStack
-            && !setup.plan.highlightTailSpecs.isEmpty && stackSession.normalFrames >= 1
+            && allowHighlightTail && stackSession.normalFrames >= 1
             && !shouldStop() && !Task.isCancelled && !interruptedFlag.isSet {
             do {
                 try await runLongExposureChunk(
@@ -3800,7 +3818,10 @@ final class CameraController: NSObject, @unchecked Sendable {
         }
 
         onMerging()
+        let fellBackToSingle = stackSession.cannotStack
         let finished = try stackSession.finish()
+        let endAvail = Self.procAvailableMemoryMB()
+        if endAvail > 0 { minAvailMB = min(minAvailMB, endAvail) }
         let spec = setup.plan.frameSpec
         let manualOrLocked = setup.hadHand || setup.hadExposureLock
         let compEv = manualOrLocked
@@ -3814,10 +3835,10 @@ final class CameraController: NSObject, @unchecked Sendable {
         )
 
         let logMsg = String(
-            format: "bayerLongExp done: preset=%@ %d+%d/%d frames dur=%ds align=%d drEv=%.2f extraEv=%.2f cancelled=%@ avail=%.0fMB",
-            preset.rawValue, finished.normalFrames, finished.highlightFrames, totalPlanned, setup.plan.durationSeconds,
-            setup.plan.alignMicroShake ? 1 : 0, appliedDr, finished.extraBaselineEv,
-            wasCancelledEarly ? "true" : "false", Self.procAvailableMemoryMB()
+            format: "bayerLongExp done: preset=%@ mode=%d %d+%d/%d frames dur=%ds align=%d drEv=%.2f extraEv=%.2f fallback=%@ cancelled=%@ minAvail=%.0fMB avail=%.0fMB",
+            preset.rawValue, stackMode.rawValue, finished.normalFrames, finished.highlightFrames, totalPlanned,
+            setup.plan.durationSeconds, setup.plan.alignMicroShake ? 1 : 0, appliedDr, finished.extraBaselineEv,
+            fellBackToSingle ? "true" : "false", wasCancelledEarly ? "true" : "false", minAvailMB, endAvail
         )
         Self.log.notice("\(logMsg, privacy: .public)")
 
@@ -3833,6 +3854,7 @@ final class CameraController: NSObject, @unchecked Sendable {
             compensationEv: compEv,
             drEv: appliedDr,
             lidar: setup.lidar,
+            wasFallbackSingleShot: fellBackToSingle,
             wasCancelledEarly: wasCancelledEarly
         )
     }

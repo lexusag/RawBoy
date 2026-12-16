@@ -4,7 +4,8 @@ import RawBoyNative
 /**
  * Running Bayer long-exposure stacker backed by `rawboy::LongExposure` (`long_exposure.h`).
  *
- * Folds each 16-bit Bayer frame into a bounded-RAM accumulator as it arrives so memory stays O(1) in frame count:
+ * Folds each 16-bit Bayer frame into a fixed per-pixel accumulator (memory does not grow with frame count; at 12 MP:
+ * ~48 MB `.average`, ~24 MB `.lighten`, ~168 MB `.sigmaClip`, ~72 MB `.triple`, +~72 MB lazily during `-2 EV` tail):
  * - `.average`: running integer mean (smooth water/clouds, √N noise reduction).
  * - `.lighten`: per-sample maximum (light & star trails).
  * - `.sigmaClip`: 2-cluster majority outlier-rejecting mean (Remove People & tripod night stacking).

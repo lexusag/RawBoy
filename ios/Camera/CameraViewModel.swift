@@ -3826,11 +3826,17 @@ final class CameraViewModel: ObservableObject {
                     finishBurstUI()
                     saver.release()
                     Perf.mark("shot.captured")
-                    if result.wasCancelledEarly {
+                    if result.wasFallbackSingleShot {
+                        let note = tr("Saved single frame (could not stack)")
+                        if !stoppedByThermal { message = note }
+                        UIAccessibility.post(notification: .announcement, argument: note)
+                    } else if result.wasCancelledEarly {
                         let note = tr("Saved %s of %s frames", result.framesCaptured, result.requestedFrames)
                         if !stoppedByThermal { message = note }
                         UIAccessibility.post(notification: .announcement, argument: note)
                     }
+                    // TODO: For SigmaClip, pixels with movers accept fewer frames than `framesCaptured`; consider
+                    // exporting mean accepted frame count from `LongExposure` if moving regions look under-denoised.
                     saver.enqueue(CapturedShot(
                         file: file, name: name, settings: s, viewfinderKey: nil,
                         iso: result.iso, exposureSeconds: result.exposureSeconds,

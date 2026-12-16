@@ -1449,4 +1449,6 @@ let ukrainian: [String: String] = [
         "Оберіть тривалість від 3 до 30 с, увімкніть −2 EV для захисту яскравих ламп чи неба та зафіксуйте телефон або скористайтеся штативом.",
     "Tap the shutter again at any time to stop early and save all frames captured so far.":
         "Торкніться затвора ще раз у будь-який момент, щоб зупинити раніше та зберегти вже зняті кадри.",
+    "Saved single frame (could not stack)":
+        "Збережено один кадр (не вдалося скласти)",
 ]

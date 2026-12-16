@@ -254,11 +254,115 @@ static void testMicroShakeAlignmentAndStaticHighlights() {
     std::printf("ok   micro-shake alignment & -2 EV static highlight protection\n");
 }
 
+static void testSigmaClipFiftyPercentTie() {
+    // 50% bimodal mover (5 frames at 300 DN, 5 frames at 820 DN): verifies exact-tie rule keeps incumbent cluster A
+    // (rather than blending to an artificial ~560 DN ghost).
+    const int w = 16, h = 16, stride = w * 2 + 6;
+    const float black[4] = {64.0f, 64.0f, 64.0f, 64.0f};
+    const float white = 1023.0f;
+    rawboy::LongExposure sc(w, h, rawboy::LongExposureMode::SigmaClip, black, white, 0.0f, 1e-4f);
+    std::vector<uint8_t> buf(static_cast<size_t>(stride) * h, 0);
+    for (int f = 0; f < 10; ++f) {
+        const uint16_t val = (f < 5) ? 300 : 820;
+        for (int y = 0; y < h; ++y) {
+            auto* row = reinterpret_cast<uint16_t*>(buf.data() + static_cast<size_t>(y) * stride);
+            for (int x = 0; x < w; ++x) row[x] = val;
+        }
+        sc.addFrame(buf.data(), stride);
+    }
+    const uint16_t* out = sc.finish();
+    CHECK(out && sc.frames() == 10);
+    for (int i = 0; i < w * h; ++i) CHECK(out[i] == 300);
+    std::printf("ok   sigma-clip 50%% tie keeps incumbent cluster without ghost blend\n");
+}
+
+static void testTinyPaddedAlignedPaths() {
+    // Tiny non-multiple-of-16 dimensions with padded rowStride > width * 2 across all aligned modes.
+    const int w = 14, h = 10, stride = w * 2 + 10;
+    const float black[4] = {64.0f, 64.0f, 64.0f, 64.0f};
+    const float white = 1023.0f;
+    const rawboy::LongExposureMode modes[4] = {
+        rawboy::LongExposureMode::Average,
+        rawboy::LongExposureMode::Lighten,
+        rawboy::LongExposureMode::SigmaClip,
+        rawboy::LongExposureMode::Triple,
+    };
+    std::vector<uint8_t> buf(static_cast<size_t>(stride) * h, 0xCC);
+    for (auto mode : modes) {
+        rawboy::LongExposure le(w, h, mode, black, white, 0.0f, 1e-4f, /*alignMicroShake=*/true);
+        for (int f = 0; f < 4; ++f) {
+            for (int y = 0; y < h; ++y) {
+                auto* row = reinterpret_cast<uint16_t*>(buf.data() + static_cast<size_t>(y) * stride);
+                for (int x = 0; x < w; ++x) row[x] = static_cast<uint16_t>(200 + x * 4 + y * 5 + (f == 2 ? 100 : 0));
+            }
+            le.addFrame(buf.data(), stride);
+        }
+        const uint16_t* out = le.finish();
+        CHECK(out && le.frames() == 4);
+        if (mode == rawboy::LongExposureMode::Triple) {
+            CHECK(le.finishMax() != nullptr);
+            CHECK(le.finishDiff() != nullptr);
+        }
+    }
+    std::printf("ok   tiny padded-stride frames across all aligned modes\n");
+}
+
+static void testAlignedTripleWithCount() {
+    // Exercises Triple mode's aligned `count_` path with known Bayer-safe micro-shake and a moving headlight.
+    const int w = 160, h = 128, stride = w * 2 + 8;
+    const float black[4] = {64.0f, 64.0f, 64.0f, 64.0f};
+    const float white = 1023.0f;
+    const int shifts[4][2] = {{0, 0}, {4, -2}, {-4, 4}, {2, 2}};
+
+    rawboy::LongExposure tri(w, h, rawboy::LongExposureMode::Triple, black, white, 0.0f, 0.0f,
+                             /*alignMicroShake=*/true);
+    std::vector<uint8_t> buf(static_cast<size_t>(stride) * h, 0);
+
+    for (int f = 0; f < 4; ++f) {
+        const int sx = shifts[f][0];
+        const int sy = shifts[f][1];
+        for (int y = 0; y < h; ++y) {
+            auto* row = reinterpret_cast<uint16_t*>(buf.data() + static_cast<size_t>(y) * stride);
+            for (int x = 0; x < w; ++x) {
+                const int ox = std::clamp(x - sx, 0, w - 1);
+                const int oy = std::clamp(y - sy, 0, h - 1);
+                uint16_t val = staticScenePixel(ox, oy);
+                // Moving headlight along oy == 60 at ox = 40 + f * 6.
+                if (oy == 60 && ox == 40 + f * 6) val = 1000;
+                row[x] = val;
+            }
+        }
+        tri.addFrame(buf.data(), stride);
+        const auto d = tri.lastShift();
+        CHECK(d.dx == sx && d.dy == sy);
+    }
+
+    const uint16_t* mean = tri.finish();
+    const uint16_t* mx = tri.finishMax();
+    const uint16_t* diff = tri.finishDiff();
+    CHECK(mean && mx && diff && tri.frames() == 4);
+
+    // Static interior pixel matches static scene cleanly with diff == 0.
+    const int sxPx = 60 * w + 25;
+    CHECK(mean[sxPx] == staticScenePixel(25, 60));
+    CHECK(mx[sxPx] == staticScenePixel(25, 60));
+    CHECK(diff[sxPx] == 0);
+
+    // Moving headlight pixel at f=1 (ox=46, oy=60): max == 1000, diff > 0.
+    const int hlPx = 60 * w + 46;
+    CHECK(mx[hlPx] == 1000);
+    CHECK(diff[hlPx] > 100);
+    std::printf("ok   aligned triple accumulator (count_ path + mean/max/diff)\n");
+}
+
 int main() {
     testLegacyAverageAndLighten();
     testSigmaClipMoverAndNoise();
     testTripleAccumulator();
     testMicroShakeAlignmentAndStaticHighlights();
+    testSigmaClipFiftyPercentTie();
+    testTinyPaddedAlignedPaths();
+    testAlignedTripleWithCount();
     std::printf(fails ? "FAILED (%d)\n" : "all long_exposure tests passed\n", fails);
     return fails ? 1 : 0;
 }
