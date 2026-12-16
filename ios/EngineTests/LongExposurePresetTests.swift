@@ -10,8 +10,15 @@ final class LongExposurePresetTests: XCTestCase {
         maxStillNs: 1_000_000_000
     )
 
-    func testBayerPresetsAndDefaults() {
-        XCTAssertEqual(LongExposurePreset.bayerPresets, [.water, .sky, .removePeople, .nightSteady])
+    func testPresetsAndDefaults() {
+        XCTAssertEqual(LongExposurePreset.availablePresets, [.water, .sky, .removePeople, .nightSteady, .nightTrails])
+        XCTAssertEqual(LongExposurePreset.bayerPresets, [.sky, .removePeople, .nightSteady])
+        XCTAssertEqual(LongExposurePreset.videoPresets, [.water, .nightTrails])
+        XCTAssertTrue(LongExposurePreset.water.usesVideoPipeline)
+        XCTAssertTrue(LongExposurePreset.nightTrails.usesVideoPipeline)
+        XCTAssertFalse(LongExposurePreset.sky.usesVideoPipeline)
+        XCTAssertEqual(LongExposurePreset.water.defaultLook, .smooth)
+        XCTAssertEqual(LongExposurePreset.nightTrails.defaultLook, .hybrid)
         XCTAssertEqual(LongExposurePreset.water.accumulation, .average)
         XCTAssertEqual(LongExposurePreset.sky.accumulation, .average)
         XCTAssertEqual(LongExposurePreset.removePeople.accumulation, .sigmaClip)
@@ -21,6 +28,17 @@ final class LongExposurePresetTests: XCTestCase {
         XCTAssertEqual(LongExposurePreset.sky.defaultDurationSeconds, 15)
         XCTAssertEqual(LongExposurePreset.removePeople.defaultDurationSeconds, 10)
         XCTAssertEqual(LongExposurePreset.nightSteady.defaultDurationSeconds, 10)
+        XCTAssertEqual(LongExposurePreset.nightTrails.defaultDurationSeconds, 15)
+    }
+
+    func testLinearDngOrientationMappings() {
+        XCTAssertEqual(LinearDngOrientation.exif(deviceDegrees: 0, isFront: false, mirrorSelfie: false), 1)
+        XCTAssertEqual(LinearDngOrientation.exif(deviceDegrees: 90, isFront: false, mirrorSelfie: false), 6)
+        XCTAssertEqual(LinearDngOrientation.exif(deviceDegrees: 180, isFront: false, mirrorSelfie: false), 3)
+        XCTAssertEqual(LinearDngOrientation.exif(deviceDegrees: 270, isFront: false, mirrorSelfie: false), 8)
+        XCTAssertEqual(LinearDngOrientation.exif(deviceDegrees: 0, isFront: true, mirrorSelfie: false), 2)
+        XCTAssertEqual(LinearDngOrientation.exif(deviceDegrees: 90, isFront: true, mirrorSelfie: false), 5)
+        XCTAssertEqual(LinearDngOrientation.exif(deviceDegrees: 0, isFront: true, mirrorSelfie: true), 1)
     }
 
     func testNightSteadyUsesBaseIsoUpToOneSecondInDarkScene() {

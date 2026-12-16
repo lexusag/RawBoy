@@ -486,7 +486,7 @@ enum CameraSettingsStore {
         s.burstHighlightBracket = d.object(forKey: "camera.burstHighlightBracket") as? Bool ?? def.burstHighlightBracket
         if let leRaw = d.string(forKey: "camera.longExposurePreset"),
            let lePreset = LongExposurePreset(rawValue: leRaw),
-           LongExposurePreset.bayerPresets.contains(lePreset) {
+           LongExposurePreset.availablePresets.contains(lePreset) {
             s.longExposurePreset = lePreset
         }
         let savedLeDur = d.object(forKey: "camera.longExposureDuration") as? Int ?? s.longExposurePreset.defaultDurationSeconds

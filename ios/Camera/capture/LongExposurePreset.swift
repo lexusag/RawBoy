@@ -1,4 +1,5 @@
 import Foundation
+import RawBoyEngine
 
 /** Capture source backing a unified Long Exposure preset. */
 enum LongExposureSource: String, Equatable, Sendable {
@@ -19,11 +20,11 @@ enum LongExposureAccumulation: Int32, Equatable, Sendable {
 }
 
 /**
- * Unified Long Exposure scene presets (T4.2).
+ * Unified Long Exposure scene presets (T4.2 & T5.3).
  *
- * Wave 5 wires the Bayer-backed presets (`bayerPresets`: Water, Sky, Remove People, Night Steady).
- * `.nightTrails` and `.traffic` are declared here so Wave 6 (30 fps Apple Log Metal) and Wave 7 (`VTFrameProcessor`)
- * plug into the same model without changing persisted identifiers.
+ * Wave 6 wires `.water` and `.nightTrails` through the 30 fps Apple Log / HLG / SDR Metal accumulator with a
+ * post-capture Smooth / Trails / Hybrid look picker and 16-bit Linear Rec.2020 DNG output, alongside Wave 5's
+ * 12 MP Bayer RAW presets (`.sky`, `.removePeople`, `.nightSteady`).
  */
 enum LongExposurePreset: String, CaseIterable, Equatable, Sendable, Identifiable {
     case water
@@ -35,8 +36,14 @@ enum LongExposurePreset: String, CaseIterable, Equatable, Sendable, Identifiable
 
     var id: String { rawValue }
 
-    /** Bayer-backed presets exposed in the Wave 5 Long Exposure bar. */
-    static let bayerPresets: [LongExposurePreset] = [.water, .sky, .removePeople, .nightSteady]
+    /** All presets exposed in the Long Exposure bar (Wave 5 Bayer + Wave 6 30 fps Video). */
+    static let availablePresets: [LongExposurePreset] = [.water, .sky, .removePeople, .nightSteady, .nightTrails]
+
+    /** Bayer-backed presets. */
+    static let bayerPresets: [LongExposurePreset] = [.sky, .removePeople, .nightSteady]
+
+    /** 30 fps Metal video-backed presets. */
+    static let videoPresets: [LongExposurePreset] = [.water, .nightTrails]
 
     /** Standard duration choices (seconds) shown in the Long Exposure duration selector. */
     static let durationOptions: [Int] = [3, 5, 10, 15, 30]
@@ -45,12 +52,23 @@ enum LongExposurePreset: String, CaseIterable, Equatable, Sendable, Identifiable
     static let minDurationSeconds = 2
     static let maxDurationSeconds = 60
 
-    /** Default capture source (`.bayer` for Wave 5 presets; `.video30fps`/`.videoMotionBlur` for Wave 6/7). */
+    /** Capture source for this preset. */
     var source: LongExposureSource {
         switch self {
-        case .water, .sky, .removePeople, .nightSteady: .bayer
-        case .nightTrails: .video30fps
+        case .water, .nightTrails: .video30fps
+        case .sky, .removePeople, .nightSteady: .bayer
         case .traffic: .videoMotionBlur
+        }
+    }
+
+    /** True when this preset runs on the 30 fps Metal video accumulator pipeline (Apple Log / HLG / SDR). */
+    var usesVideoPipeline: Bool { source == .video30fps }
+
+    /** Default live preview & post-capture look for 30 fps video presets. */
+    var defaultLook: LongExposureLook {
+        switch self {
+        case .nightTrails: .hybrid
+        default: .smooth
         }
     }
 
@@ -268,5 +286,34 @@ struct LongExposurePlan: Equatable, Sendable {
         let remaining = targetFrames - capturedFrames
         guard remaining > 0 else { return [] }
         return [BurstFrameSpec](repeating: frameSpec, count: min(chunkSize, remaining))
+    }
+}
+
+extension LongExposureLook {
+    /** Plain English localization key for the post-capture look picker (Smooth / Trails / Hybrid). */
+    var titleKey: String {
+        switch self {
+        case .smooth: "Smooth"
+        case .trails: "Trails"
+        case .hybrid: "Hybrid"
+        }
+    }
+}
+
+/** Maps upright portrait viewfinder frames + device hold angle to TIFF/EXIF Orientation (1..8) for Linear RGB DNGs. */
+enum LinearDngOrientation {
+    static func exif(deviceDegrees: Int, isFront: Bool, mirrorSelfie: Bool) -> Int {
+        let turns = CameraOrientation.videoTurns(deviceDegrees: deviceDegrees)
+        let unmirror = isFront && !mirrorSelfie
+        switch (turns, unmirror) {
+        case (0, false): return 1
+        case (1, false): return 6
+        case (2, false): return 3
+        case (3, false): return 8
+        case (0, true): return 2
+        case (1, true): return 5
+        case (2, true): return 4
+        default: return 7
+        }
     }
 }

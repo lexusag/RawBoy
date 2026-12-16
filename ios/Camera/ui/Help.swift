@@ -68,9 +68,9 @@ private var helpTopics: [HelpTopic] {
             tr("Highlight bracket (Experimental) adds two −2 EV frames to recover bright highlights, and the stability hint suggests shutter speed and frame count without changing your manual settings."),
         ]),
         HelpTopic(tr("Long exposure"), tr("Smooth water, clouds, crowds, night"), [
-            tr("Tap LONG by the shutter to stack 12 MP Bayer RAW frames into one long exposure."),
-            tr("Pick Water or Sky to smooth movement, Remove people to erase passersby, or Night steady for clean low-light tripod shots."),
-            tr("Choose a duration from 3 s to 30 s, turn on −2 EV for bright lamps or sky highlights, and brace the phone or use a tripod."),
+            tr("Tap LONG by the shutter for long exposures: Water and Night trails run live at 30 fps and save a 16-bit Linear DNG; Sky, Remove people, and Night steady stack 12 MP Bayer RAW frames."),
+            tr("For Water and Night trails, pick Smooth, Trails, or Hybrid right after capture before saving."),
+            tr("Choose a duration from 3 s to 30 s, turn on −2 EV on RAW presets for bright lamps or sky highlights, and brace the phone or use a tripod."),
             tr("Tap the shutter again at any time to stop early and save all frames captured so far."),
         ]),
     ]

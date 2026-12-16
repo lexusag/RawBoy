@@ -156,6 +156,8 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
     private var tail: MTLTexture?
     private var videoDeveloped: MTLTexture?
     private var latestVideoTexture: MTLTexture?
+    /** Active 30 fps GPU long-exposure accumulator (Wave 6 / T5.2); guarded by `lock`. */
+    private var longExposureState: (accumulator: LongExposureAccumulator, look: LongExposureLook, onFrame: (Int) -> Void)?
     /**
      * Bumped (under `lock`) whenever `latestVideoTexture` is cleared for a pipeline or format change: a video frame
      * completing after that must not put its texture back.
@@ -229,6 +231,28 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
     /** Mean GPU time per video frame during the current/last recording (ms), or 0 if none. */
     public var meanVideoGpuMs: Double {
         lock.withLock { videoGpuCount > 0 ? videoGpuSumMs / Double(videoGpuCount) : 0 }
+    }
+
+    /**
+     * Attaches a live 30 fps `LongExposureAccumulator` to the viewfinder pipeline (Wave 6 / T5.2): each incoming
+     * linearized Rec.2020 frame is accumulated on GPU and composed back into the viewfinder preview with [previewLook].
+     */
+    public func startLongExposure(
+        _ accumulator: LongExposureAccumulator,
+        previewLook: LongExposureLook,
+        onFrame: @escaping (Int) -> Void
+    ) {
+        lock.withLock {
+            longExposureState = (accumulator, previewLook, onFrame)
+        }
+    }
+
+    /** Detaches the live `LongExposureAccumulator` and drains `videoQueue` so no further frames are encoded. */
+    public func stopLongExposure() {
+        lock.withLock {
+            longExposureState = nil
+        }
+        videoQueue.sync {}
     }
 
     /**
@@ -1059,7 +1083,7 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
         let turned = rotation % 2 == 1
         let w = max(1, Int((Double(turned ? input.height : input.width) * scale).rounded()))
         let h = max(1, Int((Double(turned ? input.width : input.height) * scale).rounded()))
-        let linear = target(&self.linear, w, h, mipmapped: true, shared: false)
+        let linear = target(&self.linear, w, h, mipmapped: true, shared: false, shaderWrite: true)
 
         let digitalZoom = lock.withLock { zoomValue }
         switch input {
@@ -1096,6 +1120,17 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
                 cast: f.cast)
             draw(commands, linearizePipeline, into: linear, from: camera) { e in
                 e.setFragmentBytes(&params, length: MemoryLayout<LinearizeParams>.stride, index: 0)
+            }
+        }
+
+        // Live 30 fps long exposure: fold the linearized frame into the running GPU accumulator and show the evolving
+        // result right through the normal develop pipeline.
+        if let le = lock.withLock({ longExposureState }) {
+            let count = le.accumulator.encodeAccumulate(commandBuffer: commands, input: linear)
+            if count > 0 {
+                le.accumulator.encodeCompose(commandBuffer: commands, into: linear, look: le.look)
+                let cb = le.onFrame
+                commands.addCompletedHandler { _ in cb(count) }
             }
         }
 
@@ -1214,12 +1249,13 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
     // MARK: - Targets & draw helper
 
     /** A half-float target, reallocated when its size changes. */
-    private func target(_ slot: inout MTLTexture?, _ w: Int, _ h: Int, mipmapped: Bool, shared: Bool) -> MTLTexture {
+    private func target(_ slot: inout MTLTexture?, _ w: Int, _ h: Int, mipmapped: Bool, shared: Bool,
+                        shaderWrite: Bool = false) -> MTLTexture {
         // Slots are read from the display thread and the video queue: replace them under the same lock.
         texturesLock.withLock {
             if let t = slot, t.width == w, t.height == h { return t }
             let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: w, height: h, mipmapped: mipmapped)
-            d.usage = [.renderTarget, .shaderRead]
+            d.usage = shaderWrite ? [.renderTarget, .shaderRead, .shaderWrite] : [.renderTarget, .shaderRead]
             d.storageMode = shared ? .shared : .private
             let t = ctx.device.makeTexture(descriptor: d)!
             slot = t
