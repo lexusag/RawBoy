@@ -3867,6 +3867,7 @@ final class CameraViewModel: ObservableObject {
                     let isFront = info?.isFront ?? s.front
                     let shotIso = liveFrames.iso
                     let capturedAsShot = videoDefaults
+                    let videoGps = s.geotag ? location.current : nil
                     let shotDate = Date()
 
                     videoLongExposureTask?.cancel()
@@ -3921,7 +3922,7 @@ final class CameraViewModel: ObservableObject {
                             fNumber: fNum,
                             focalLength35mm: focal35,
                             iso: shotIso,
-                            gps: gps,
+                            gps: videoGps,
                             meter: meter,
                             spotMetered: spotMetered,
                             mayHaveFace: mayHaveFace,
@@ -4312,7 +4313,8 @@ final class CameraViewModel: ObservableObject {
                     let orient = LinearDngOrientation.exif(
                         deviceDegrees: pendingItem.deviceDegrees,
                         isFront: pendingItem.isFront,
-                        mirrorSelfie: pendingItem.settings.mirrorSelfie
+                        // iOS has no mirror-selfie setting: the mirrored viewfinder frames are saved as the true image.
+                        mirrorSelfie: false
                     )
                     return try LinearDngWriter.write(
                         pixels: linear16.pixels,
