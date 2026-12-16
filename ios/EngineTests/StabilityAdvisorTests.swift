@@ -183,6 +183,20 @@ final class StabilityAdvisorTests: XCTestCase {
         XCTAssertFalse(hint.offer(at: 500, conditions()))
     }
 
+    // MARK: - Long Exposure's sharp subject note (SharpSubjectNote)
+
+    func testSharpSubjectNoteOnEnteringOnly() {
+        var note = SharpSubjectNote()
+        XCTAssertFalse(note.update(applies: false, at: 0))
+        XCTAssertTrue(note.update(applies: true, at: 1))
+        XCTAssertFalse(note.update(applies: true, at: 100))
+        XCTAssertFalse(note.update(applies: false, at: 101))
+        XCTAssertTrue(note.update(applies: true, at: 102))
+        XCTAssertFalse(note.update(applies: false, at: 103))
+        // Back within the minute: quiet.
+        XCTAssertFalse(note.update(applies: true, at: 104))
+    }
+
     // MARK: - Long Exposure's hand-held note (HandheldHint)
 
     private func handheld(_ change: (inout HandheldHint.Conditions) -> Void = { _ in }) -> HandheldHint.Conditions {

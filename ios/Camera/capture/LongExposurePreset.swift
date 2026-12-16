@@ -159,6 +159,26 @@ enum LongExposurePreset: String, CaseIterable, Equatable, Sendable, Identifiable
 }
 
 /**
+ * When to say that Sharp subject needs Water or Trails: on coming into a Bayer preset with a subject tracked, at most
+ * once a minute.
+ */
+struct SharpSubjectNote: Sendable {
+    static let cooldownSeconds = 60.0
+
+    private var applied = false
+    private var lastShown: Double?
+
+    /** True when the note is to be posted now. */
+    mutating func update(applies: Bool, at time: Double) -> Bool {
+        defer { applied = applies }
+        guard applies, !applied else { return false }
+        if let lastShown, time - lastShown < Self.cooldownSeconds { return false }
+        lastShown = time
+        return true
+    }
+}
+
+/**
  * Pure capture plan for chained Bayer RAW long-exposure stacking (T4.2 & T4.3).
  *
  * Computes base-ISO / highlight-safe per-frame exposure (up to `preset.maxFrameDurationNs`, e.g. 1 s/frame for

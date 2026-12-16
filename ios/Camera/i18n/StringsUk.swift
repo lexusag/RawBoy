@@ -1467,14 +1467,10 @@ let ukrainian: [String: String] = [
         "Людину для різкості не знайдено",
     "Finding the person…":
         "Шукаємо людину…",
-    "Track a person before you press the shutter, and Sharp subject keeps them crisp at a moment you choose, with their motion trail around them.":
-        "Увімкніть стеження за людиною перед натисканням затвора, і «Різкий об’єкт» залишить її чіткою в обрану мить, а навколо буде слід руху.",
-    "Whole person":
-        "Уся людина",
-    "Face + still parts":
-        "Обличчя й нерухоме",
-    "Moment at %s":
-        "Мить на %s",
+    "In Water and Night trails, track a person before you press the shutter: Sharp subject keeps their face and still parts crisp, with their motion trail around them.":
+        "У режимах «Вода» та «Нічні сліди» увімкніть стеження за людиною перед натисканням затвора: «Різкий об’єкт» залишить обличчя й нерухоме чіткими, а навколо буде слід руху.",
+    "Sharp subject works in Water and Trails":
+        "Різкий об’єкт працює в режимах «Вода» та «Сліди»",
     "Tap LONG by the shutter for long exposures: Water and Night trails run live at 30 fps and save a 16-bit Linear DNG; Sky, Remove people, and Night steady stack 12 MP Bayer RAW frames.":
         "Торкніться ДОВГА біля затвора для довгих витримок: «Вода» й «Світлові сліди» працюють наживо при 30 к/с і зберігають 16-бітний Linear DNG; «Небо», «Прибрати людей» і «Ніч зі штатива» складають 12-МП кадри Bayer RAW.",
     "For Water and Night trails, pick Smooth, Trails, or Hybrid right after capture before saving.":

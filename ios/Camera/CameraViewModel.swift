@@ -204,7 +204,11 @@ final class CameraViewModel: ObservableObject {
     var isMerging: Bool { stackProgress != nil }
     /** Unified Long Exposure mode (Wave 5 Bayer + Wave 6 30 fps Video); starts off on launch so everyday shooting is untouched. */
     @Published private(set) var longExposureMode = false {
-        didSet { if oldValue != longExposureMode { handheldHintChanged() } }
+        didSet {
+            guard oldValue != longExposureMode else { return }
+            handheldHintChanged()
+            sharpSubjectNoteChanged()
+        }
     }
     /** True when the active session runs the 30 fps video pipeline (Video mode or a 30 fps Long Exposure preset). */
     var usesVideoPipeline: Bool {
@@ -222,14 +226,9 @@ final class CameraViewModel: ObservableObject {
         var isSaving: Bool = false
         /** The person is being looked for in the kept frames. */
         var isFindingSubject: Bool = false
-        /** When each frozen moment was, in seconds; empty without a person to keep sharp. */
-        var subjectMoments: [Double] = []
-        var subjectMoment = 0
+        /** A person was found to keep sharp. */
+        var hasSubject = false
         var sharpSubject = true
-        /** Keep only the face and what held still, not the whole person. */
-        var subjectStillParts = true
-        /** Which moments can tell what held still. */
-        var subjectStillAvailable: [Bool] = []
     }
     @Published private(set) var longExposureResult: LongExposureResultState?
     private struct PendingVideoLongExposure {
@@ -257,7 +256,8 @@ final class CameraViewModel: ObservableObject {
     private var videoLongExposureTask: Task<Void, Never>?
     /** Frames kept for a sharp subject, only while a long exposure that started with one tracked is running. */
     private var leSnapshots: LongExposureSnapshots?
-    private var leMoments: [LongExposureSubjectMoment] = []
+    /** The person to keep sharp: the best kept frame's face and still parts, the whole person where those can't be told. */
+    private var leMoment: LongExposureSubjectMoment?
     private var leSubjectTask: Task<Void, Never>?
     /** The kept frames still to be searched for the person, held until the search has run to its end. */
     private var leSearch: (snapshots: LongExposureSnapshots, accumulator: LongExposureAccumulator, orientation: Int)?
@@ -292,6 +292,8 @@ final class CameraViewModel: ObservableObject {
     private var handheldHint = HandheldHint()
     private var handheldHintTask: Task<Void, Never>?
     private static let handheldKey = "handheld"
+    private var sharpSubjectNote = SharpSubjectNote()
+    private static let sharpSubjectKey = "sharpSubject"
     private var burstStopFlag: BurstStopFlag?
     private var burstStoppedByThermal = false
     private var burstStartedAt: Date?
@@ -479,7 +481,9 @@ final class CameraViewModel: ObservableObject {
     /** Where the focus ring is being dragged (upright normalised, as shown), or nil; it focuses there on release. */
     @Published private(set) var dragPoint: CGPoint?
     /** focusPoint follows the tapped subject (settings.trackFocus); the lock ends by itself once it is lost. */
-    @Published private(set) var tracking = false
+    @Published private(set) var tracking = false {
+        didSet { if oldValue != tracking { sharpSubjectNoteChanged() } }
+    }
     /** The tracked subject was lost and the whole frame is being searched for it (`tracking` stays on). */
     @Published private(set) var searching = false
     /**
@@ -2932,6 +2936,16 @@ final class CameraViewModel: ObservableObject {
         }
     }
 
+    /** A tracked subject in a Bayer preset gets no sharp subject: said on coming into that state (`SharpSubjectNote`). */
+    private func sharpSubjectNoteChanged() {
+        let applies = longExposureMode && tracking && !settings.longExposurePreset.usesVideoPipeline
+        if sharpSubjectNote.update(applies: applies, at: ProcessInfo.processInfo.systemUptime) {
+            notices.post(Notice(tr("Sharp subject works in Water and Trails"), key: Self.sharpSubjectKey))
+        } else if !applies, notices.contains(where: { $0.key == Self.sharpSubjectKey }) {
+            notices.clear(key: Self.sharpSubjectKey)
+        }
+    }
+
     /** Hands a tilt change from `motionQueue` to the main thread. */
     private func tiltSink() -> @Sendable (MotionFeed.TiltChange) -> Void {
         { [weak self] change in
@@ -3466,6 +3480,7 @@ final class CameraViewModel: ObservableObject {
         settings.longExposurePreset = preset
         settings.longExposureDuration = preset.defaultDurationSeconds
         CameraSettingsStore.save(settings)
+        sharpSubjectNoteChanged()
         let nowVideo = usesVideoPipeline
         if longExposureMode && wasVideo != nowVideo {
             reconfigureLongExposurePipeline(video: nowVideo)
@@ -4411,49 +4426,32 @@ final class CameraViewModel: ObservableObject {
             snapshots.release()
             self.leSearch = nil
             self.leSubjectTask = nil
-            self.leMoments = moments
             self.longExposureResult?.isFindingSubject = false
             guard let best = LongExposureSubjectImage.best(moments.map { ($0.sharpness, $0.faceVisible) }) else {
                 self.notices.post(Notice(tr("No person found to keep sharp")))
                 return
             }
-            self.longExposureResult?.subjectMoments = moments.map(\.seconds)
-            self.longExposureResult?.subjectStillAvailable = moments.map { $0.stillMask != nil }
-            self.longExposureResult?.subjectMoment = best
+            self.leMoment = moments[best].keeping(stillParts: true)
+            self.longExposureResult?.hasSubject = true
             if let look = self.longExposureResult?.selectedLook { self.selectLongExposureLook(look) }
         }
     }
 
     /** The moment the sheet asks to keep sharp, if any. */
     private var chosenMoment: LongExposureSubjectMoment? {
-        guard let state = longExposureResult, state.sharpSubject, !state.subjectMoments.isEmpty,
-              leMoments.indices.contains(state.subjectMoment) else { return nil }
-        return leMoments[state.subjectMoment].keeping(stillParts: state.subjectStillParts)
+        longExposureResult?.sharpSubject == true ? leMoment : nil
     }
 
     private func dropSubject() {
         leSubjectTask?.cancel()
         leSubjectTask = nil
         leSearch = nil
-        leMoments = []
+        leMoment = nil
     }
 
     func setLongExposureSharpSubject(_ on: Bool) {
         guard let state = longExposureResult, !state.isSaving, state.sharpSubject != on else { return }
         longExposureResult?.sharpSubject = on
-        selectLongExposureLook(state.selectedLook)
-    }
-
-    func setLongExposureStillParts(_ on: Bool) {
-        guard let state = longExposureResult, !state.isSaving, state.subjectStillParts != on else { return }
-        longExposureResult?.subjectStillParts = on
-        selectLongExposureLook(state.selectedLook)
-    }
-
-    func selectLongExposureMoment(_ index: Int) {
-        guard let state = longExposureResult, !state.isSaving, state.subjectMoments.indices.contains(index) else { return }
-        longExposureResult?.subjectMoment = index
-        longExposureResult?.sharpSubject = true
         selectLongExposureLook(state.selectedLook)
     }
 
