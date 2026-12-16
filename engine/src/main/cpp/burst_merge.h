@@ -99,6 +99,8 @@ public:
     bool underMergedDenoise = true;
     /** Maximum linear highlight headroom ratio when [extendHighlights] is on (4.5 ≈ +2.17 EV). */
     float maxHighlightHeadroom = 4.5f;
+    /** Fill clipped blocks whose -2 EV samples were rejected from the trusted ones around them. Off only in tests. */
+    bool highlightFill = true;
 
     static constexpr int MERGE_TILE = 32;              // raw px
     static constexpr int MERGE_STRIDE = MERGE_TILE / 2;

@@ -788,51 +788,144 @@ const uint16_t* BurstMerger::finish() {
         for (int c = 0; c < 4; ++c) outputLevels_.black[c] = outPedestal;
         outputLevels_.white = outWhite;
         outputLevels_.extraBaselineEv = std::log2(maxHeadroomSeen_);
+        // One 2x2 block's merged 0 EV samples, how far below the clip it is (uBase), and the -2 EV samples with how far
+        // they can be trusted (the return value). Reads raw, so it only holds for blocks not yet written.
+        auto evaluate = [&](int qx, int qy, float base[4], float hl[4], float& uBase) -> float {
+            const size_t q = static_cast<size_t>(qy) * gw + qx;
+            const float bd = denom_[q];
+            uBase = 1.0f;
+            for (int k = 0; k < 4; ++k) {
+                const size_t pi = static_cast<size_t>(2 * qy + (k >> 1)) * width_ + 2 * qx + (k & 1);
+                const float b = black_[k];
+                base[k] = (raw[pi] >= sat) ? static_cast<float>(raw[pi]) - b : (num_[pi] / bd);
+                uBase = std::min(uBase, unclippedWeight(base[k] + b, satLo, satHi));
+            }
+            const float hd = hlDenom_[q];
+            if (!(uBase < 1.0f) || !(hd > 0.15f)) return 0.0f;
+            float consistConf = 1.0f;
+            for (int k = 0; k < 4; ++k) {
+                const size_t pi = static_cast<size_t>(2 * qy + (k >> 1)) * width_ + 2 * qx + (k & 1);
+                hl[k] = hlNum_[pi] / hd;
+                const float refLvl = std::clamp(base[k] / range, 0.0f, 1.0f);
+                const float altStd = std::sqrt(altGreyVar(refLvl, hlRelGain_) * 4.0f) * range;
+                const float tolLo = std::max(0.03f * range, 3.5f * altStd);
+                const float tolHi = std::max(0.18f * range, 4.0f * altStd);
+                const float uPix = unclippedWeight(base[k] + black_[k], satLo, satHi);
+                const float cLo = 1.0f - smoothstep(tolLo, tolLo + 0.15f * range, base[k] - hl[k]);
+                const float cHi = 1.0f - uPix * smoothstep(tolHi, tolHi + 0.25f * range, hl[k] - base[k]);
+                consistConf = std::min(consistConf, std::min(cLo, cHi));
+            }
+            return smoothstep(0.15f, 0.55f, hd) * consistConf;
+        };
+
+        // A clipped block whose -2 EV samples are rejected (the frame saw a dark edge there) still is at least as bright
+        // as the clip, usually far brighter: falling back to the 0 EV clip punched 2 EV holes into blown areas. It takes
+        // the level of the trusted clipped blocks around it, from a coarse grid spread over the gaps.
+        constexpr int CELL = 8;   // blocks
+        constexpr int REACH = 8;  // cells the levels spread into gaps
+        const int cw = (gw + CELL - 1) / CELL, ch = (gh + CELL - 1) / CELL;
+        struct Fill { float v[4]; float w; };
+        std::vector<Fill> fill(static_cast<size_t>(cw) * ch, Fill{});
+        parallelRows(ch, [&](int cy0, int cy1) {
+            for (int cy = cy0; cy < cy1; ++cy) {
+                for (int qy = cy * CELL; qy < std::min(gh, (cy + 1) * CELL); ++qy) {
+                    for (int qx = 0; qx < gw; ++qx) {
+                        if (!highlightFill || !(hlDenom_[static_cast<size_t>(qy) * gw + qx] > 0.15f)) continue;
+                        float base[4], hl[4], uBase;
+                        const float valid = evaluate(qx, qy, base, hl, uBase);
+                        const float w = valid * (1.0f - uBase);
+                        if (w < 0.9f) continue;
+                        // Desaturated: a filled value can land below WhiteLevel, where a raw clipped channel shows purple.
+                        float hlSafe[4];
+                        desaturateClippedBlock(hl, hlSafe, satLoFrac, satHiFrac, range * maxHeadroomSeen_,
+                                               /*capToRange=*/true);
+                        Fill& c = fill[static_cast<size_t>(cy) * cw + qx / CELL];
+                        for (int k = 0; k < 4; ++k) c.v[k] += w * hlSafe[k];
+                        c.w += w;
+                    }
+                }
+            }
+        });
+        for (Fill& c : fill) {
+            if (!(c.w > 0.0f)) continue;
+            for (float& v : c.v) v /= c.w;
+            c.w = 1.0f;
+        }
+        std::vector<Fill> next;
+        for (int pass = 0; pass < REACH; ++pass) {
+            next = fill;
+            for (int cy = 0; cy < ch; ++cy) {
+                for (int cx = 0; cx < cw; ++cx) {
+                    Fill& out = next[static_cast<size_t>(cy) * cw + cx];
+                    if (out.w > 0.0f) continue;
+                    int n = 0;
+                    for (int y = std::max(0, cy - 1); y <= std::min(ch - 1, cy + 1); ++y) {
+                        for (int x = std::max(0, cx - 1); x <= std::min(cw - 1, cx + 1); ++x) {
+                            const Fill& c = fill[static_cast<size_t>(y) * cw + x];
+                            if (!(c.w > 0.0f)) continue;
+                            for (int k = 0; k < 4; ++k) out.v[k] += c.v[k];
+                            ++n;
+                        }
+                    }
+                    if (n == 0) continue;
+                    for (float& v : out.v) v /= static_cast<float>(n);
+                    out.w = 1.0f;
+                }
+            }
+            fill.swap(next);
+        }
+        auto fillAt = [&](int qx, int qy, float out[4]) -> bool {
+            const float fx = (qx + 0.5f) / CELL - 0.5f, fy = (qy + 0.5f) / CELL - 0.5f;
+            const int x0 = static_cast<int>(std::floor(fx)), y0 = static_cast<int>(std::floor(fy));
+            float sum = 0.0f;
+            for (int k = 0; k < 4; ++k) out[k] = 0.0f;
+            for (int j = 0; j < 2; ++j) {
+                for (int i = 0; i < 2; ++i) {
+                    const Fill& c = fill[static_cast<size_t>(std::clamp(y0 + j, 0, ch - 1)) * cw +
+                                         std::clamp(x0 + i, 0, cw - 1)];
+                    const float w = c.w * (i ? fx - x0 : 1.0f - (fx - x0)) * (j ? fy - y0 : 1.0f - (fy - y0));
+                    for (int k = 0; k < 4; ++k) out[k] += w * c.v[k];
+                    sum += w;
+                }
+            }
+            if (!(sum > 1e-4f)) return false;
+            for (int k = 0; k < 4; ++k) out[k] /= sum;
+            return true;
+        };
+
         parallelRows(gh, [&](int qy0, int qy1) {
             for (int qy = qy0; qy < qy1; ++qy) {
                 for (int qx = 0; qx < gw; ++qx) {
-                    const size_t q = static_cast<size_t>(qy) * gw + qx;
-                    const float bd = denom_[q];
                     float base[4];
+                    float hl[4] = {};
                     float uBase = 1.0f;
-                    for (int k = 0; k < 4; ++k) {
-                        const int y = 2 * qy + (k >> 1);
-                        const int x = 2 * qx + (k & 1);
-                        const size_t pi = static_cast<size_t>(y) * width_ + x;
-                        const float b = black_[k];
-                        const float refLin = static_cast<float>(raw[pi]) - b;
-                        base[k] = (raw[pi] >= sat) ? refLin : (num_[pi] / bd);
-                        uBase = std::min(uBase, unclippedWeight(base[k] + b, satLo, satHi));
-                    }
+                    const float hlValid = evaluate(qx, qy, base, hl, uBase);
                     if (uBase < 1.0f) {
                         float baseSafe[4];
                         desaturateClippedBlock(base, baseSafe, satLoFrac, satHiFrac, range);
-                        const float hd = hlDenom_[q];
-                        float hlValid = 0.0f;
-                        float hl[4] = {};
                         float hlSafe[4] = {};
-                        if (hd > 0.15f) {
-                            const float motionConf = smoothstep(0.15f, 0.55f, hd);
-                            float consistConf = 1.0f;
-                            for (int k = 0; k < 4; ++k) {
-                                const int y = 2 * qy + (k >> 1);
-                                const int x = 2 * qx + (k & 1);
-                                const size_t pi = static_cast<size_t>(y) * width_ + x;
-                                hl[k] = hlNum_[pi] / hd;
-                                const float refLvl = std::clamp(base[k] / range, 0.0f, 1.0f);
-                                const float altStd = std::sqrt(altGreyVar(refLvl, hlRelGain_) * 4.0f) * range;
-                                const float tolLo = std::max(0.03f * range, 3.5f * altStd);
-                                const float tolHi = std::max(0.18f * range, 4.0f * altStd);
-                                const float uPix = unclippedWeight(base[k] + black_[k], satLo, satHi);
-                                const float cLo =
-                                    1.0f - smoothstep(tolLo, tolLo + 0.15f * range, base[k] - hl[k]);
-                                const float cHi =
-                                    1.0f - uPix * smoothstep(tolHi, tolHi + 0.25f * range, hl[k] - base[k]);
-                                consistConf = std::min(consistConf, std::min(cLo, cHi));
-                            }
-                            hlValid = motionConf * consistConf;
+                        if (hlDenom_[static_cast<size_t>(qy) * gw + qx] > 0.15f) {
                             desaturateClippedBlock(hl, hlSafe, satLoFrac, satHiFrac, range * maxHeadroomSeen_,
                                                    /*capToRange=*/true);
+                        }
+                        float fallback[4];
+                        float around[4];
+                        float fillT = smoothstep(0.7f, 1.0f, 1.0f - uBase);
+                        const bool filled = fillT > 0.0f && fillAt(qx, qy, around);
+                        if (filled) {
+                            // uBase is the most clipped channel's. A channel that isn't clipped is measured, and the
+                            // level from around must not contradict it (a red light with only R clipped, by a white wall).
+                            float agree = 1.0f;
+                            for (int k = 0; k < 4; ++k) {
+                                const float uPix = unclippedWeight(base[k] + black_[k], satLo, satHi);
+                                agree = std::min(agree, 1.0f - uPix * smoothstep(0.18f * range, 0.43f * range,
+                                                                                around[k] - base[k]));
+                            }
+                            fillT *= agree;
+                        }
+                        for (int k = 0; k < 4; ++k) {
+                            fallback[k] = filled ? baseSafe[k] + std::max(0.0f, around[k] - baseSafe[k]) * fillT
+                                                 : baseSafe[k];
                         }
                         const float wHl = (1.0f - uBase) * hlValid;
                         const float wFallback = (1.0f - uBase) * (1.0f - hlValid);
@@ -845,7 +938,7 @@ const uint16_t* BurstMerger::finish() {
                             const float hlUse = hlSafe[k] + (hl[k] - hlSafe[k]) * keepRawHl;
                             // Crossfade unclipped base -> hlUse directly when hl is valid (avoiding a desaturated
                             // grey dip on warm highlight transitions); only use baseSafe where hl is rejected.
-                            const float outLin = uBase * base[k] + wHl * hlUse + wFallback * baseSafe[k];
+                            const float outLin = uBase * base[k] + wHl * hlUse + wFallback * fallback[k];
                             const int y = 2 * qy + (k >> 1);
                             const int x = 2 * qx + (k & 1);
                             const size_t pi = static_cast<size_t>(y) * width_ + x;
