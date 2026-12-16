@@ -1314,7 +1314,7 @@ struct CameraScreen: View {
                     .allowsHitTesting(false)
                     .accessibilityIdentifier("cam.tapToContinue")
             }
-            if vm.longExposureMode && !stockTrayOpen && manual == nil && vm.idleStage != .asleep {
+            if vm.longExposureMode && !stockTrayOpen && !panelShown && vm.idleStage != .asleep {
                 LongExposureBar(vm: vm, landscape: landscape)
                     .padding(.horizontal, 8)
                     .padding(.bottom, bottomInset + (landscape ? 46 : 54))
