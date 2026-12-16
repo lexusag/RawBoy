@@ -4527,8 +4527,10 @@ final class CameraViewModel: ObservableObject {
                     // Random light leak: one generated leak on saved JPEGs/previews, as on Android (the DNG raw stays clean).
                     if s.randomLightLeak, CameraSettingsStore.nextLightLeak(rate: s.randomLightLeakRate) {
                         let aspect = Float(a.base.width) / Float(max(a.base.height, 1))
-                        params.filmLeaks = [FilmLeaks.randomForCamera(aspect: aspect, seed: FilmLeaks.newSeed(),
-                                                                      shortSideSprockets: s.shortSideSprockets)]
+                        let leak = FilmLeaks.randomForCamera(aspect: aspect, seed: FilmLeaks.newSeed(),
+                                                             shortSideSprockets: s.shortSideSprockets)
+                        // Drawn for the whole frame; digital zoom crops the JPEG, so move it into the crop.
+                        params.filmLeaks = [FilmLeaks.fitToZoom(leak, zoom: shot.digitalZoom)]
                     }
                     let shader = ShaderParams.from(params, asShot: a.defaults, lut: lut,
                                                    lens: LensTransform(info: img.lens, params: params), base: a.base,

@@ -697,7 +697,7 @@ internal object ShotSaver {
             val noise = img.measureNoise()
             val aspect = a.base.width.toFloat() / a.base.height.coerceAtLeast(1)
             val filmLeaks = if (s.randomLightLeak && CameraSettingsStore.nextLightLeak(app, s.randomLightLeakRate)) {
-                listOf(FilmLeaks.randomForCamera(aspect = aspect, seed = FilmLeaks.newSeed(), shortSideSprockets = s.shortSideSprockets))
+                listOf(FilmLeaks.fitToZoom(FilmLeaks.randomForCamera(aspect = aspect, seed = FilmLeaks.newSeed(), shortSideSprockets = s.shortSideSprockets), shot.digitalZoom))
             } else {
                 emptyList()
             }

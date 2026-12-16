@@ -359,6 +359,15 @@ object FilmLeaks {
         return random(type = type, aspect = aspect, seed = r.next(), grade = true, shortSideSprockets = shortSideSprockets)
     }
 
+    /**
+     * Moves a leak drawn for the whole frame into a centre crop of it ([zoom] > 1), so the crop shows the leak as drawn:
+     * leaks sit on the image content, and edge-hugging ones (edge, rebate, sprocket, start) fell in the cut-off border.
+     */
+    fun fitToZoom(l: FilmLeak, zoom: Float): FilmLeak {
+        if (zoom <= 1.001f) return l
+        return l.copy(cx = 0.5f + (l.cx - 0.5f) / zoom, cy = 0.5f + (l.cy - 0.5f) / zoom, w = l.w / zoom, h = l.h / zoom)
+    }
+
     fun newVariation(l: FilmLeak, seed: Float): FilmLeak = l.copy(seed = seed)
 
     fun sideMove(l: FilmLeak, turn: Int): FilmLeak {

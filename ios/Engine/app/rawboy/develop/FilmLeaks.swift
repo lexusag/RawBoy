@@ -432,6 +432,18 @@ public enum FilmLeaks {
         return Array(out.prefix(maxLeaks))
     }
 
+    /// Moves a leak drawn for the whole frame into a centre crop of it (`zoom` > 1) so the crop shows it as drawn:
+    /// leaks sit on the image content, and edge-hugging ones fell in the cut-off border.
+    public static func fitToZoom(_ l: FilmLeak, zoom: Float) -> FilmLeak {
+        guard zoom > 1.001 else { return l }
+        var c = l
+        c.cx = 0.5 + (l.cx - 0.5) / zoom
+        c.cy = 0.5 + (l.cy - 0.5) / zoom
+        c.w = l.w / zoom
+        c.h = l.h / zoom
+        return c
+    }
+
     public static func newVariation(_ l: FilmLeak, seed: Float) -> FilmLeak {
         var copy = l
         copy.seed = seed
