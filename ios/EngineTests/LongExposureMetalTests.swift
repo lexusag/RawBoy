@@ -312,6 +312,58 @@ final class LongExposureMetalTests: XCTestCase {
         XCTAssertNotNil(LongExposureSnapshots(duration: 5, availableMB: 4000))
     }
 
+    func testSubjectSoftEdgeStaysInsideThePersonAndScales() {
+        // A person 40% of the frame wide, down to its bottom edge, and the same frame at twice the size.
+        for scale in [1, 2] {
+            let w = 300 * scale, h = 600 * scale
+            let left = 90 * scale, right = 210 * scale
+            var mask = [Float](repeating: 0, count: w * h)
+            for y in (150 * scale)..<h {
+                for x in left..<right { mask[y * w + x] = 1 }
+            }
+            let soft = LongExposureSubjectImage.softEdge(mask, width: w, height: h)
+            let row = Array(soft[(400 * scale * w)..<(400 * scale * w + w)])
+            XCTAssertEqual(row[..<left].max(), 0, "no background of the single frame outside the person")
+            XCTAssertLessThan(row[left], 16)
+            XCTAssertEqual(row[w / 2], 255)
+            let ramp = row[left..<(w / 2)].filter { $0 > 12 && $0 < 243 }.count
+            XCTAssertGreaterThanOrEqual(ramp, h / 100, "a wide edge, growing with the frame")
+            XCTAssertLessThan(ramp, h / 40)
+            XCTAssertEqual(soft[(h - 1) * w + w / 2], 255, "the frame's edge doesn't cut the person")
+        }
+        // An arm a 24th of the frame's height wide is still there.
+        let w = 300, h = 600
+        var arm = [Float](repeating: 0, count: w * h)
+        for y in 100..<500 {
+            for x in 140..<165 { arm[y * w + x] = 1 }
+        }
+        XCTAssertGreaterThan(LongExposureSubjectImage.softEdge(arm, width: w, height: h)[300 * w + 152], 230)
+    }
+
+    func testKeepingFramesLeavesEveryLookAsWithout() throws {
+        guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else {
+            throw XCTSkip("Metal device unavailable")
+        }
+        let plain = try LongExposureAccumulator()
+        let tracked = try LongExposureAccumulator()
+        defer {
+            plain.release()
+            tracked.release()
+        }
+        let snapshots = LongExposureSnapshots(duration: 1.25, slots: 5)
+        snapshots.setPoint(CGPoint(x: 0.5, y: 0.5))
+        tracked.snapshots = snapshots
+        try run(plain, device: device, queue: queue)
+        try run(tracked, device: device, queue: queue)
+        XCTAssertFalse(snapshots.snapshots().isEmpty)
+        for look in LongExposureLook.allCases {
+            XCTAssertEqual(try plain.readbackLinear16(look: look).pixels,
+                           try tracked.readbackLinear16(look: look).pixels)
+            XCTAssertEqual(try plain.makePreviewImage(look: look).pixels,
+                           try tracked.makePreviewImage(look: look).pixels)
+        }
+    }
+
     func testSubjectPickerPrefersSharpFaces() {
         XCTAssertNil(LongExposureSubjectImage.best([]))
         XCTAssertEqual(LongExposureSubjectImage.best([(10, false), (40, false), (20, false)]), 1)

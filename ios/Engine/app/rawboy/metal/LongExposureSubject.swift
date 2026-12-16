@@ -347,6 +347,22 @@ public enum LongExposureSubjectImage {
         return a.map { UInt8(min(max($0, 0), 1) * 255 + 0.5) }
     }
 
+    /**
+     * The person mask with a wide soft edge that lies inside the person: around the frozen subject the picture is the
+     * long exposure alone, so none of the single frame's background rings it. The width follows the frame's size, less
+     * for a small subject so that it doesn't fade out.
+     */
+    public static func softEdge(_ mask: [Float], width: Int, height: Int) -> [UInt8] {
+        let area = mask.reduce(into: 0) { if $1 > 0.5 { $0 += 1 } }
+        let radius = max(1, min(max(width, height) / 75, Int(Double(area).squareRoot()) / 20))
+        // Two box blurs leave 0.5 on the mask's own edge: up to there nothing is frozen, and the rest rises over about
+        // 1.2 radii.
+        return feather(mask, width: width, height: height, radius: radius).map { value in
+            let t = min(max((Float(value) / 255 - 0.5) / 0.42, 0), 1)
+            return UInt8(t * t * (3 - 2 * t) * 255 + 0.5)
+        }
+    }
+
     /** The values of an `r16Float` `.shared` texture. */
     public static func luma(_ texture: MTLTexture) -> [Float] {
         let w = texture.width, h = texture.height
@@ -377,8 +393,9 @@ public enum LongExposureSubjectImage {
             return t * t * (3 - 2 * t)
         }
         let radius = max(1, max(width, height) / 120)
+        // Grown by one radius and softened over twice that: a wide ramp into what stays.
         return box(grown(moving, width: width, height: height, radius: radius),
-                   width: width, height: height, radius: radius)
+                   width: width, height: height, radius: 2 * radius)
     }
 
     /**

@@ -15,8 +15,6 @@ enum LongExposurePersonMask {
     /** Long side of the copy the person under the point is picked on, and of the one sharpness is measured on. */
     private static let pickDimension = 256
     private static let sharpnessDimension = 640
-    /** Soft edge of the cut: the blur radius is the frame's long side over this. */
-    private static let featherDivisor = 500
 
     /** One moment per snapshot with a person under the tracked point, in the snapshots' order. */
     static func moments(_ snapshots: [LongExposureSnapshot], orientation: Int) -> [LongExposureSubjectMoment] {
@@ -74,8 +72,7 @@ enum LongExposurePersonMask {
         let stored = LongExposureSubjectImage.restore(
             mask: soft, maskWidth: picture.width, maskHeight: picture.height, orientation: orientation,
             width: width, height: height)
-        let feathered = LongExposureSubjectImage.feather(
-            stored, width: width, height: height, radius: max(width, height) / featherDivisor)
+        let feathered = LongExposureSubjectImage.softEdge(stored, width: width, height: height)
         let still = snapshot.nextLuma.map { next in
             let w = next.width, h = next.height
             let motion = LongExposureSubjectImage.motion(
