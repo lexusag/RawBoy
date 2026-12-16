@@ -299,9 +299,17 @@ final class LongExposureMetalTests: XCTestCase {
     }
 
     func testSubjectMemoryGate() {
-        XCTAssertNil(LongExposureSnapshots.slots(availableMB: 500))
-        XCTAssertEqual(LongExposureSnapshots.slots(availableMB: 500 + 16 * 4), 0)
-        XCTAssertEqual(LongExposureSnapshots.slots(availableMB: 4000), LongExposureSnapshots.maxSlots)
+        func slots(_ mb: Double, _ width: Int = 1080) -> Int? {
+            LongExposureSnapshots.slots(availableMB: mb, width: width, height: 1920)
+        }
+        XCTAssertNil(slots(500))
+        XCTAssertEqual(slots(500 + 16 * 4), 0)
+        XCTAssertEqual(slots(4000), LongExposureSnapshots.maxSlots)
+        // A 4:3 frame is a third larger: fewer fit.
+        XCTAssertEqual(slots(500 + 80 * 4), 4)
+        XCTAssertEqual(slots(500 + 80 * 4, 1440), 2)
+        XCTAssertNil(LongExposureSnapshots(duration: 5, availableMB: 500 + 16 * 4))
+        XCTAssertNotNil(LongExposureSnapshots(duration: 5, availableMB: 4000))
     }
 
     func testSubjectPickerPrefersSharpFaces() {

@@ -76,7 +76,9 @@ public final class LongExposureSnapshots: @unchecked Sendable {
 
     private let lock = NSLock()
     private let duration: Double
-    private let slots: Int
+    /** Evenly spread frames to keep; worked out from the first frame's size when [availableMB] is given. */
+    private var slots: Int
+    private var availableMB: Double?
     private var point: CGPoint?
     private var start: Double?
     private var nextSlot = 0
@@ -86,18 +88,31 @@ public final class LongExposureSnapshots: @unchecked Sendable {
     /** Snapshots taken on the last frame, still waiting for the next one's luma. */
     private var awaiting: [Int] = []
     private var latestAwaits = false
-    private var lumaPipeline: MTLComputePipelineState?
+    /** Made up front: the frames are encoded under [lock] on the viewfinder's queue. */
+    private let lumaPipeline: MTLComputePipelineState?
 
     public init(duration: Double, slots: Int) {
         self.duration = max(0.1, duration)
         self.slots = max(0, min(slots, Self.maxSlots))
+        lumaPipeline = MetalContext.shared.library.makeFunction(name: "leSmallLumaKernel")
+            .flatMap { try? MetalContext.shared.device.makeComputePipelineState(function: $0) }
+    }
+
+    /**
+     * As many frames as `availableMB` of headroom allows at the size the frames turn out to have; nil when even one of
+     * the largest (1440 x 1920) is too much.
+     */
+    public convenience init?(duration: Double, availableMB: Double) {
+        guard Self.slots(availableMB: availableMB, width: 1440, height: 1920) != nil else { return nil }
+        self.init(duration: duration, slots: 0)
+        self.availableMB = availableMB
     }
 
     /**
      * Evenly spread frames the memory headroom allows (0...[maxSlots], the recent one comes on top), or nil when even
      * one frame is too much. A quarter of what is left above 500 MB may go to the frames.
      */
-    public static func slots(availableMB: Double, width: Int = 1080, height: Int = 1920) -> Int? {
+    public static func slots(availableMB: Double, width: Int, height: Int) -> Int? {
         let frameMB = Double(width * height * 8) / 1_048_576.0
         let frames = Int(max(0, availableMB - 500) / 4 / frameMB)
         return frames < 1 ? nil : min(frames - 1, maxSlots)
@@ -111,6 +126,10 @@ public final class LongExposureSnapshots: @unchecked Sendable {
     /** Copies `input` when a frame is due. `zoom`: the digital zoom `input` was made with. */
     func encode(commandBuffer: MTLCommandBuffer, input: MTLTexture, time: Double, zoom: Double) {
         lock.withLock {
+            if let availableMB {
+                slots = Self.slots(availableMB: availableMB, width: input.width, height: input.height) ?? 0
+                self.availableMB = nil
+            }
             let first = start ?? time
             start = first
             let elapsed = time - first
@@ -173,9 +192,6 @@ public final class LongExposureSnapshots: @unchecked Sendable {
     /** `input`'s luma, each pixel the mean of 4 x 4, into a new texture. */
     private func smallLuma(_ input: MTLTexture, commandBuffer: MTLCommandBuffer) -> MTLTexture? {
         let device = MetalContext.shared.device
-        if lumaPipeline == nil, let kernel = MetalContext.shared.library.makeFunction(name: "leSmallLumaKernel") {
-            lumaPipeline = try? device.makeComputePipelineState(function: kernel)
-        }
         let d = MTLTextureDescriptor.texture2DDescriptor(
             pixelFormat: .r16Float, width: (input.width + 3) / 4, height: (input.height + 3) / 4, mipmapped: false)
         d.usage = [.shaderRead, .shaderWrite]

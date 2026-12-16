@@ -257,6 +257,8 @@ final class CameraViewModel: ObservableObject {
     private var leSnapshots: LongExposureSnapshots?
     private var leMoments: [LongExposureSubjectMoment] = []
     private var leSubjectTask: Task<Void, Never>?
+    /** The kept frames still to be searched for the person, held until the search has run to its end. */
+    private var leSearch: (snapshots: LongExposureSnapshots, accumulator: LongExposureAccumulator, orientation: Int)?
     private var lePreviewTask: Task<Void, Never>?
     private let leThumbRenderer = ThumbnailRenderer()
     /** The scene is dark enough for `BurstMode.auto` to merge Bayer frames (`LowLight`); follows the viewfinder exposure. */
@@ -832,6 +834,7 @@ final class CameraViewModel: ObservableObject {
     /** Asks for camera access (once) and starts the camera. */
     func activate() {
         active = true
+        resumeLongExposureResult()
         startIdleWatch()
         updateIdleTimer()
         // Back in front: develops wait for the GPU, which is ours again, and files Photos refused are offered once more.
@@ -865,6 +868,7 @@ final class CameraViewModel: ObservableObject {
         cancelPendingVideoStart()
         stopRecording()
         if videoLongExposureTask != nil { burstStopFlag?.stop() }
+        pauseLongExposureResult()
         // No GPU in the background: the queue waits on disk until the app is back (a shot already developing may finish).
         saver.setForeground(false)
         thermal.stop()
@@ -3927,8 +3931,8 @@ final class CameraViewModel: ObservableObject {
                     stackProgress = StackProgress.start(total: plannedTotal)
                     startBurstTimer(started: started)
                     // A subject being tracked at the shutter stays sharp: keep a few frames to cut it from.
-                    if tracking, let slots = LongExposureSnapshots.slots(availableMB: CameraController.procAvailableMemoryMB()) {
-                        let snapshots = LongExposureSnapshots(duration: Double(duration), slots: slots)
+                    if tracking, let snapshots = LongExposureSnapshots(
+                        duration: Double(duration), availableMB: CameraController.procAvailableMemoryMB()) {
                         snapshots.setPoint(subjectHidden ? nil : lockPoint)
                         accumulator.snapshots = snapshots
                         leSnapshots = snapshots
@@ -3992,6 +3996,8 @@ final class CameraViewModel: ObservableObject {
                         if snapshots != nil {
                             self.leSnapshots = nil
                             self.syncLocks()
+                            // A subject lost meanwhile couldn't move the held metering point back to the centre.
+                            if self.focusPoint == nil { self.controller.releaseFocus() }
                             self.updateLidar()
                         }
                         let frames = accumulator.frameCount
@@ -4041,11 +4047,12 @@ final class CameraViewModel: ObservableObject {
                             isRenderingPreview: true,
                             isSaving: false
                         )
-                        self.selectLongExposureLook(preset.defaultLook)
                         if let snapshots {
-                            self.findSubject(in: snapshots, of: accumulator, orientation: LinearDngOrientation.exif(
+                            self.leSearch = (snapshots, accumulator, LinearDngOrientation.exif(
                                 deviceDegrees: degrees, isFront: isFront, mirrorSelfie: false))
+                            self.longExposureResult?.isFindingSubject = true
                         }
+                        self.resumeLongExposureResult()
                     }
                 } catch {
                     saver.release()
@@ -4336,18 +4343,36 @@ final class CameraViewModel: ObservableObject {
 
     // MARK: - 30 fps Video Long Exposure Post-Capture Look Picker (T5.3)
 
+    /**
+     * The result sheet's GPU and Vision work, only with the app in front: an exposure cut short by leaving the app gets
+     * its preview and person once it is back.
+     */
+    private func resumeLongExposureResult() {
+        guard active, let state = longExposureResult, !state.isSaving else { return }
+        if state.previewImage == nil || state.isRenderingPreview { selectLongExposureLook(state.selectedLook) }
+        if leSubjectTask == nil, leSearch != nil { findSubject() }
+    }
+
+    /** Stops that work on the way to the background; the kept frames stay for [resumeLongExposureResult]. */
+    private func pauseLongExposureResult() {
+        lePreviewTask?.cancel()
+        leSubjectTask?.cancel()
+        leSubjectTask = nil
+    }
+
     /** Looks for the tracked person in the kept frames; what it finds goes to the result sheet. */
-    private func findSubject(in snapshots: LongExposureSnapshots, of accumulator: LongExposureAccumulator,
-                             orientation: Int) {
-        longExposureResult?.isFindingSubject = true
+    private func findSubject() {
+        guard let (snapshots, accumulator, orientation) = leSearch else { return }
         leSubjectTask = Task { [weak self] in
             let search = Task.detached(priority: .userInitiated) {
-                LongExposurePersonMask.moments(snapshots.snapshots(), orientation: orientation)
+                Task.isCancelled ? [] : LongExposurePersonMask.moments(snapshots.snapshots(), orientation: orientation)
             }
             let moments = await withTaskCancellationHandler { await search.value } onCancel: { search.cancel() }
+            guard let self, !Task.isCancelled, self.pendingVideoLongExposure?.accumulator === accumulator else { return }
             // The frames without a person aren't needed any more, the others are held by their moments.
             snapshots.release()
-            guard let self, !Task.isCancelled, self.pendingVideoLongExposure?.accumulator === accumulator else { return }
+            self.leSearch = nil
+            self.leSubjectTask = nil
             self.leMoments = moments
             self.longExposureResult?.isFindingSubject = false
             guard let best = LongExposureSubjectImage.best(moments.map { ($0.sharpness, $0.faceVisible) }) else { return }
@@ -4368,6 +4393,7 @@ final class CameraViewModel: ObservableObject {
     private func dropSubject() {
         leSubjectTask?.cancel()
         leSubjectTask = nil
+        leSearch = nil
         leMoments = []
     }
 
@@ -4395,6 +4421,7 @@ final class CameraViewModel: ObservableObject {
         longExposureResult?.selectedLook = look
         longExposureResult?.isRenderingPreview = true
         lePreviewTask?.cancel()
+        guard active else { return }
 
         let s = pending.settings
         let tier = pending.tier
