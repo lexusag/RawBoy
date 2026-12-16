@@ -232,6 +232,16 @@ final class LongExposureMetalTests: XCTestCase {
         XCTAssertEqual(taken.count, 5)
         XCTAssertEqual(taken.map { Int(($0.seconds * 8).rounded()) }, [1, 3, 5, 7, 9])
 
+        // Each kept frame has its own small luma and the next frame's: frame 1's square at x 8..<12 has moved on.
+        XCTAssertEqual(taken[0].luma.width, 12)
+        let own = LongExposureSubjectImage.luma(taken[0].luma)
+        let next = LongExposureSubjectImage.luma(try XCTUnwrap(taken[0].nextLuma))
+        XCTAssertGreaterThan(own[2 * 12 + 2], 0.5)
+        XCTAssertEqual(next[2 * 12 + 2], 0.1, accuracy: 0.01)
+        XCTAssertGreaterThan(next[2 * 12 + 3], 0.5)
+        // Nothing followed the last frame.
+        XCTAssertNil(taken[4].nextLuma)
+
         // Keeping frames must not change the plain result.
         for look in LongExposureLook.allCases {
             XCTAssertEqual(try acc.readbackLinear16(look: look).pixels, try plain.readbackLinear16(look: look).pixels)
@@ -331,5 +341,70 @@ final class LongExposureMetalTests: XCTestCase {
         let all = [Bool](repeating: true, count: 400)
         XCTAssertGreaterThan(LongExposureSubjectImage.sharpness(grey: checks, mask: all, width: 20, height: 20),
                              LongExposureSubjectImage.sharpness(grey: ramp, mask: all, width: 20, height: 20))
+    }
+
+    func testStillMaskDropsMovingPartsButKeepsTheFace() {
+        let w = 40, h = 40
+        // The person fills x 8..<32. A patch at the bottom and one at the face change between the frames.
+        var person = [Float](repeating: 0, count: w * h)
+        var current = [Float](repeating: 0.1, count: w * h)
+        var next = current
+        for y in 0..<h {
+            for x in 8..<32 { person[y * w + x] = 1 }
+        }
+        for y in 28..<34 {
+            for x in 14..<20 { next[y * w + x] = 0.6 }
+        }
+        for y in 6..<12 {
+            for x in 16..<22 { current[y * w + x] = 0.6 }
+        }
+        let motion = LongExposureSubjectImage.motion(
+            current: current, next: next, person: person, width: w, height: h, gain: 1)
+        XCTAssertEqual(motion[31 * w + 17], 1, accuracy: 1e-3)
+        XCTAssertEqual(motion[20 * w + 20], 0, accuracy: 1e-3)
+
+        let whole = person.map { UInt8($0 * 255) }
+        let face = CGRect(x: 0.4, y: 0.15, width: 0.15, height: 0.15)
+        let still = LongExposureSubjectImage.still(
+            whole: whole, width: w, height: h, motion: motion, motionWidth: w, motionHeight: h, faces: [face])
+        XCTAssertEqual(still[31 * w + 17], 0, "the moving part goes to the long exposure")
+        XCTAssertEqual(still[20 * w + 20], 255, "the still torso stays")
+        XCTAssertEqual(still[9 * w + 19], 255, "the face stays although it moved")
+        XCTAssertEqual(still[31 * w + 2], 0, "outside the person nothing is frozen")
+    }
+
+    func testStillPartsChoiceUsesItsMaskAndFallsBackToTheWholePerson() throws {
+        guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else {
+            throw XCTSkip("Metal device unavailable")
+        }
+        let acc = try LongExposureAccumulator()
+        defer { acc.release() }
+        let snapshots = LongExposureSnapshots(duration: 1.25, slots: 5)
+        snapshots.setPoint(CGPoint(x: 0.5, y: 0.5))
+        acc.snapshots = snapshots
+        try run(acc, device: device, queue: queue)
+        let snapshot = try XCTUnwrap(snapshots.snapshots().first)
+        let mask = [UInt8](repeating: 255, count: 48 * 24)
+        let none = [UInt8](repeating: 0, count: 48 * 24)
+        let both = try XCTUnwrap(LongExposureSubjectMoment(
+            snapshot: snapshot, mask: mask, stillMask: none, width: 48, height: 24, sharpness: 1, faceVisible: false))
+        XCTAssertTrue(both.keeping(stillParts: false).mask === both.mask)
+        XCTAssertTrue(both.keeping(stillParts: true).mask === both.stillMask)
+        let wholeOnly = try XCTUnwrap(LongExposureSubjectMoment(
+            snapshot: snapshot, mask: mask, width: 48, height: 24, sharpness: 1, faceVisible: false))
+        XCTAssertNil(wholeOnly.stillMask)
+        XCTAssertTrue(wholeOnly.keeping(stillParts: true).mask === wholeOnly.mask)
+    }
+
+    func testVisionExposureComesFromAroundThePoint() {
+        // A dim picture with a very bright band far from the point: the band must not set the exposure.
+        let w = 100, h = 100
+        var halves = [UInt16](repeating: Float16(0.02).bitPattern, count: w * h * 4)
+        for i in 0..<(w * 10 * 4) { halves[i] = Float16(8).bitPattern }
+        let gain = LongExposureSubjectImage.gain(halves: halves, width: w, height: h, around: CGPoint(x: 0.5, y: 0.5))
+        XCTAssertEqual(gain, 40, accuracy: 0.5)
+        let picture = LongExposureSubjectImage.displayPicture(
+            halves: halves, width: w, height: h, orientation: 1, gain: gain)
+        XCTAssertGreaterThan(picture.pixels[(50 * w + 50) * 4], 200)
     }
 }

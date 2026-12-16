@@ -139,6 +139,22 @@ kernel void leComposeKernel(
     outTex.write(float4(max(rgb * p.gain, float3(0.0)), 1.0), gid);
 }
 
+/** A quarter-size luma copy of a frame, for telling what moved between it and the next. */
+kernel void leSmallLumaKernel(
+    texture2d<float, access::read> input [[texture(0)]],
+    texture2d<float, access::write> outTex [[texture(1)]],
+    uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= outTex.get_width() || gid.y >= outTex.get_height()) return;
+    uint2 last = uint2(input.get_width() - 1, input.get_height() - 1);
+    float sum = 0.0;
+    for (uint j = 0; j < 4; j++) {
+        for (uint i = 0; i < 4; i++) {
+            sum += dot(leSanitize(input.read(min(gid * 4 + uint2(i, j), last)).rgb), kLeRec2020Luma);
+        }
+    }
+    outTex.write(float4(sum / 16.0, 0.0, 0.0, 1.0), gid);
+}
+
 /** The composed look with the frozen subject mixed over it: `mask` is sampled, so it may be smaller than the frame. */
 kernel void leSubjectKernel(
     texture2d<float, access::read> meanTex [[texture(0)]],

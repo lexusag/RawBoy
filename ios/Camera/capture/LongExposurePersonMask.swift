@@ -7,7 +7,8 @@ import Vision
 
 /**
  * Cuts the tracked person out of the frames a video long exposure kept (Vision's person instance mask), once per
- * frame after the capture. Blocking: run off the main thread.
+ * frame after the capture, and a second mask without what was moving then (against the next frame), the face kept.
+ * Blocking: run off the main thread.
  */
 enum LongExposurePersonMask {
     private static let log = Logger(subsystem: "app.rawboy.camera", category: "longExposureSubject")
@@ -38,9 +39,10 @@ enum LongExposurePersonMask {
 
     private static func moment(_ snapshot: LongExposureSnapshot, orientation: Int) throws -> LongExposureSubjectMoment? {
         let width = snapshot.texture.width, height = snapshot.texture.height
+        let halves = LongExposureSubjectImage.halves(snapshot.texture)
+        let gain = LongExposureSubjectImage.gain(halves: halves, width: width, height: height, around: snapshot.point)
         let picture = LongExposureSubjectImage.displayPicture(
-            halves: LongExposureSubjectImage.halves(snapshot.texture), width: width, height: height,
-            orientation: orientation)
+            halves: halves, width: width, height: height, orientation: orientation, gain: gain)
         guard let image = image(picture.pixels, width: picture.width, height: picture.height) else { return nil }
         let point = LongExposureSubjectImage.upright(snapshot.point, orientation: orientation)
 
@@ -63,10 +65,10 @@ enum LongExposurePersonMask {
             return nil
         }
 
-        // Vision's boxes are measured from the bottom left.
-        let faceVisible = (faces.results ?? []).contains { face in
-            let x = min(picture.width - 1, max(0, Int(face.boundingBox.midX * CGFloat(picture.width))))
-            let y = min(picture.height - 1, max(0, Int((1 - face.boundingBox.midY) * CGFloat(picture.height))))
+        // The person's faces. Vision's boxes are measured from the bottom left.
+        let own = (faces.results ?? []).map(\.boundingBox).filter { box in
+            let x = min(picture.width - 1, max(0, Int(box.midX * CGFloat(picture.width))))
+            let y = min(picture.height - 1, max(0, Int((1 - box.midY) * CGFloat(picture.height))))
             return soft[y * picture.width + x] > 0.5
         }
         let stored = LongExposureSubjectImage.restore(
@@ -74,10 +76,26 @@ enum LongExposurePersonMask {
             width: width, height: height)
         let feathered = LongExposureSubjectImage.feather(
             stored, width: width, height: height, radius: max(width, height) / featherDivisor)
+        let still = snapshot.nextLuma.map { next in
+            let w = next.width, h = next.height
+            let motion = LongExposureSubjectImage.motion(
+                current: LongExposureSubjectImage.luma(snapshot.luma), next: LongExposureSubjectImage.luma(next),
+                person: LongExposureSubjectImage.restore(
+                    mask: soft, maskWidth: picture.width, maskHeight: picture.height, orientation: orientation,
+                    width: w, height: h),
+                width: w, height: h, gain: gain)
+            let kept = own.map { box in
+                let a = LongExposureSubjectImage.stored(CGPoint(x: box.minX, y: 1 - box.maxY), orientation: orientation)
+                let b = LongExposureSubjectImage.stored(CGPoint(x: box.maxX, y: 1 - box.minY), orientation: orientation)
+                return CGRect(x: min(a.x, b.x), y: min(a.y, b.y), width: abs(a.x - b.x), height: abs(a.y - b.y))
+            }
+            return LongExposureSubjectImage.still(whole: feathered, width: width, height: height, motion: motion,
+                                                  motionWidth: w, motionHeight: h, faces: kept)
+        }
         return LongExposureSubjectMoment(
-            snapshot: snapshot, mask: feathered, width: width, height: height,
+            snapshot: snapshot, mask: feathered, stillMask: still, width: width, height: height,
             sharpness: sharpness(picture.pixels, mask: soft, width: picture.width, height: picture.height),
-            faceVisible: faceVisible)
+            faceVisible: !own.isEmpty)
     }
 
     private static func sharpness(_ rgbx: [UInt8], mask: [Float], width: Int, height: Int) -> Double {

@@ -88,6 +88,10 @@ struct LongExposureResultSheet: View {
                 .accessibilityIdentifier("cam.longExposure.result.findingSubject")
             } else if let state, !state.subjectMoments.isEmpty {
                 subjectRow(state)
+                if state.sharpSubject, state.subjectStillAvailable.indices.contains(state.subjectMoment),
+                   state.subjectStillAvailable[state.subjectMoment] {
+                    stillPartsRow(state)
+                }
             }
 
             HStack(spacing: 8) {
@@ -144,6 +148,23 @@ struct LongExposureResultSheet: View {
             } else {
                 Spacer()
             }
+        }
+        .padding(.horizontal, 16)
+        .disabled(state.isSaving)
+    }
+
+    /** How much of the person stays sharp: all, or the face and what held still. */
+    private func stillPartsRow(_ state: CameraViewModel.LongExposureResultState) -> some View {
+        HStack(spacing: 8) {
+            capsule(tr("Whole person"), active: !state.subjectStillParts) {
+                vm.setLongExposureStillParts(false)
+            }
+            .accessibilityIdentifier("cam.longExposure.result.subject.whole")
+            capsule(tr("Face + still parts"), active: state.subjectStillParts) {
+                vm.setLongExposureStillParts(true)
+            }
+            .accessibilityIdentifier("cam.longExposure.result.subject.stillParts")
+            Spacer()
         }
         .padding(.horizontal, 16)
         .disabled(state.isSaving)

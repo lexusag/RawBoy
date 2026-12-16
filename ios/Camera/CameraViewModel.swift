@@ -224,6 +224,10 @@ final class CameraViewModel: ObservableObject {
         var subjectMoments: [Double] = []
         var subjectMoment = 0
         var sharpSubject = true
+        /** Keep only the face and what held still, not the whole person. */
+        var subjectStillParts = true
+        /** Which moments can tell what held still. */
+        var subjectStillAvailable: [Bool] = []
     }
     @Published private(set) var longExposureResult: LongExposureResultState?
     private struct PendingVideoLongExposure {
@@ -4348,6 +4352,7 @@ final class CameraViewModel: ObservableObject {
             self.longExposureResult?.isFindingSubject = false
             guard let best = LongExposureSubjectImage.best(moments.map { ($0.sharpness, $0.faceVisible) }) else { return }
             self.longExposureResult?.subjectMoments = moments.map(\.seconds)
+            self.longExposureResult?.subjectStillAvailable = moments.map { $0.stillMask != nil }
             self.longExposureResult?.subjectMoment = best
             if let look = self.longExposureResult?.selectedLook { self.selectLongExposureLook(look) }
         }
@@ -4357,7 +4362,7 @@ final class CameraViewModel: ObservableObject {
     private var chosenMoment: LongExposureSubjectMoment? {
         guard let state = longExposureResult, state.sharpSubject, !state.subjectMoments.isEmpty,
               leMoments.indices.contains(state.subjectMoment) else { return nil }
-        return leMoments[state.subjectMoment]
+        return leMoments[state.subjectMoment].keeping(stillParts: state.subjectStillParts)
     }
 
     private func dropSubject() {
@@ -4369,6 +4374,12 @@ final class CameraViewModel: ObservableObject {
     func setLongExposureSharpSubject(_ on: Bool) {
         guard let state = longExposureResult, !state.isSaving, state.sharpSubject != on else { return }
         longExposureResult?.sharpSubject = on
+        selectLongExposureLook(state.selectedLook)
+    }
+
+    func setLongExposureStillParts(_ on: Bool) {
+        guard let state = longExposureResult, !state.isSaving, state.subjectStillParts != on else { return }
+        longExposureResult?.subjectStillParts = on
         selectLongExposureLook(state.selectedLook)
     }
 

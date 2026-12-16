@@ -10,6 +10,10 @@ public struct LongExposureSnapshot: @unchecked Sendable {
     public let point: CGPoint
     /** Time since the exposure's first frame. */
     public let seconds: Double
+    /** `r16Float`, `.shared`, this frame's linear luma at a quarter of the size. */
+    public let luma: MTLTexture
+    /** The same of the very next frame, which shows what was moving just then; nil when none followed. */
+    public var nextLuma: MTLTexture?
 }
 
 /** A snapshot with the person cut out of it: what the composite freezes over the long exposure. */
@@ -17,12 +21,38 @@ public struct LongExposureSubjectMoment: @unchecked Sendable {
     public let snapshot: MTLTexture
     /** `r8Unorm`, feathered; sampled with normalised coordinates. */
     public let mask: MTLTexture
+    /** As `mask` without the parts that were moving, the face kept; nil when motion couldn't be judged. */
+    public let stillMask: MTLTexture?
     public let seconds: Double
     public let sharpness: Double
     public let faceVisible: Bool
 
-    public init?(snapshot: LongExposureSnapshot, mask: [UInt8], width: Int, height: Int,
+    public init?(snapshot: LongExposureSnapshot, mask: [UInt8], stillMask: [UInt8]? = nil, width: Int, height: Int,
                  sharpness: Double, faceVisible: Bool) {
+        guard let whole = Self.texture(mask, width: width, height: height) else { return nil }
+        self.snapshot = snapshot.texture
+        self.mask = whole
+        self.stillMask = stillMask.flatMap { Self.texture($0, width: width, height: height) }
+        self.seconds = snapshot.seconds
+        self.sharpness = sharpness
+        self.faceVisible = faceVisible
+    }
+
+    private init(moment: LongExposureSubjectMoment, mask: MTLTexture) {
+        snapshot = moment.snapshot
+        self.mask = mask
+        stillMask = moment.stillMask
+        seconds = moment.seconds
+        sharpness = moment.sharpness
+        faceVisible = moment.faceVisible
+    }
+
+    /** What to composite: the whole person, or with `stillParts` only what held still (the whole without it). */
+    public func keeping(stillParts: Bool) -> LongExposureSubjectMoment {
+        stillParts ? stillMask.map { LongExposureSubjectMoment(moment: self, mask: $0) } ?? self : self
+    }
+
+    private static func texture(_ mask: [UInt8], width: Int, height: Int) -> MTLTexture? {
         let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r8Unorm, width: width, height: height, mipmapped: false)
         d.usage = [.shaderRead]
         d.storageMode = .shared
@@ -30,11 +60,7 @@ public struct LongExposureSubjectMoment: @unchecked Sendable {
             return nil
         }
         texture.replace(region: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0, withBytes: mask, bytesPerRow: width)
-        self.snapshot = snapshot.texture
-        self.mask = texture
-        self.seconds = snapshot.seconds
-        self.sharpness = sharpness
-        self.faceVisible = faceVisible
+        return texture
     }
 }
 
@@ -57,6 +83,10 @@ public final class LongExposureSnapshots: @unchecked Sendable {
     private var sinceLatest = 0
     private var taken: [LongExposureSnapshot] = []
     private var latest: LongExposureSnapshot?
+    /** Snapshots taken on the last frame, still waiting for the next one's luma. */
+    private var awaiting: [Int] = []
+    private var latestAwaits = false
+    private var lumaPipeline: MTLComputePipelineState?
 
     public init(duration: Double, slots: Int) {
         self.duration = max(0.1, duration)
@@ -87,17 +117,31 @@ public final class LongExposureSnapshots: @unchecked Sendable {
             let due = slots == 0 ? 0 : min(slots, Int((elapsed * Double(slots) / duration + 0.5).rounded(.down)))
             let latestDue = latest == nil || sinceLatest + 1 >= Self.latestEvery
             sinceLatest += 1
+            var small: MTLTexture?
+            func luma() -> MTLTexture? {
+                if small == nil { small = smallLuma(input, commandBuffer: commandBuffer) }
+                return small
+            }
+            if !awaiting.isEmpty || latestAwaits, let next = luma() {
+                for i in awaiting { taken[i].nextLuma = next }
+                if latestAwaits { latest?.nextLuma = next }
+                awaiting = []
+                latestAwaits = false
+            }
             guard let p = point, due > nextSlot || latestDue else { return }
             let zoom = max(1, zoom)
             let q = CGPoint(x: 0.5 + (p.x - 0.5) * zoom, y: 0.5 + (p.y - 0.5) * zoom)
             guard (0...1).contains(q.x), (0...1).contains(q.y) else { return }
 
-            if due > nextSlot, let texture = copy(input, into: nil, commandBuffer: commandBuffer) {
-                taken.append(LongExposureSnapshot(texture: texture, point: q, seconds: elapsed))
+            if due > nextSlot, let own = luma(), let texture = copy(input, into: nil, commandBuffer: commandBuffer) {
+                taken.append(LongExposureSnapshot(texture: texture, point: q, seconds: elapsed, luma: own))
+                awaiting.append(taken.count - 1)
                 nextSlot = due
             }
-            if latestDue, let texture = copy(input, into: latest?.texture, commandBuffer: commandBuffer) {
-                latest = LongExposureSnapshot(texture: texture, point: q, seconds: elapsed)
+            if latestDue, let own = luma(),
+               let texture = copy(input, into: latest?.texture, commandBuffer: commandBuffer) {
+                latest = LongExposureSnapshot(texture: texture, point: q, seconds: elapsed, luma: own)
+                latestAwaits = true
                 sinceLatest = 0
             }
         }
@@ -121,7 +165,30 @@ public final class LongExposureSnapshots: @unchecked Sendable {
             taken.removeAll()
             latest = nil
             point = nil
+            awaiting = []
+            latestAwaits = false
         }
+    }
+
+    /** `input`'s luma, each pixel the mean of 4 x 4, into a new texture. */
+    private func smallLuma(_ input: MTLTexture, commandBuffer: MTLCommandBuffer) -> MTLTexture? {
+        let device = MetalContext.shared.device
+        if lumaPipeline == nil, let kernel = MetalContext.shared.library.makeFunction(name: "leSmallLumaKernel") {
+            lumaPipeline = try? device.makeComputePipelineState(function: kernel)
+        }
+        let d = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .r16Float, width: (input.width + 3) / 4, height: (input.height + 3) / 4, mipmapped: false)
+        d.usage = [.shaderRead, .shaderWrite]
+        d.storageMode = .shared
+        guard let lumaPipeline, let out = device.makeTexture(descriptor: d),
+              let enc = commandBuffer.makeComputeCommandEncoder() else { return nil }
+        enc.setComputePipelineState(lumaPipeline)
+        enc.setTexture(input, index: 0)
+        enc.setTexture(out, index: 1)
+        enc.dispatchThreadgroups(MTLSize(width: (out.width + 15) / 16, height: (out.height + 15) / 16, depth: 1),
+                                 threadsPerThreadgroup: MTLSize(width: 16, height: 16, depth: 1))
+        enc.endEncoding()
+        return out
     }
 
     private func copy(_ input: MTLTexture, into existing: MTLTexture?, commandBuffer: MTLCommandBuffer) -> MTLTexture? {
@@ -172,22 +239,38 @@ public enum LongExposureSubjectImage {
         return out
     }
 
+    /** The half float `bits` as a value, negatives as 0. */
+    private static func value(_ bits: UInt16) -> Float {
+        bits & 0x8000 != 0 ? 0 : Float(Float16(bitPattern: bits))
+    }
+
     /**
-     * An upright 8-bit RGBX picture of linear half floats for Vision: exposed so that the 99th percentile is white
-     * (a night scene would be black otherwise), with a square-root tone curve.
+     * The exposure gain for a frame, taken from around the tracked `point` (0...1) and not the whole picture: at night
+     * a few lamps would otherwise leave the person black. The box's 90th percentile lands a little under white.
      */
-    public static func displayPicture(halves: [UInt16], width: Int, height: Int,
-                                      orientation: Int) -> (width: Int, height: Int, pixels: [UInt8]) {
-        func value(_ bits: UInt16) -> Float { bits & 0x8000 != 0 ? 0 : Float(Float16(bitPattern: bits)) }
+    public static func gain(halves: [UInt16], width: Int, height: Int, around point: CGPoint) -> Float {
+        let reach = 0.12
+        let x0 = max(0, Int((point.x - reach) * Double(width))), x1 = min(width, Int((point.x + reach) * Double(width)) + 1)
+        let y0 = max(0, Int((point.y - reach) * Double(height))), y1 = min(height, Int((point.y + reach) * Double(height)) + 1)
         var peaks: [Float] = []
-        for i in stride(from: 0, to: width * height, by: 31) {
-            let v = max(value(halves[i * 4]), value(halves[i * 4 + 1]), value(halves[i * 4 + 2]))
-            if v.isFinite { peaks.append(v) }
+        for y in stride(from: y0, to: y1, by: 3) {
+            for x in stride(from: x0, to: x1, by: 3) {
+                let i = (y * width + x) * 4
+                let v = max(value(halves[i]), value(halves[i + 1]), value(halves[i + 2]))
+                if v.isFinite { peaks.append(v) }
+            }
         }
         peaks.sort()
-        let white = peaks.isEmpty ? 1 : peaks[min(peaks.count - 1, peaks.count * 99 / 100)]
-        let gain = 1 / max(white, 1.0 / 64)
+        let white = peaks.isEmpty ? 1 : peaks[min(peaks.count - 1, peaks.count * 9 / 10)]
+        return 0.8 / max(white, 1.0 / 256)
+    }
 
+    /**
+     * An upright 8-bit RGBX picture of linear half floats for Vision, scaled by `gain` (see [gain]), with a
+     * square-root tone curve.
+     */
+    public static func displayPicture(halves: [UInt16], width: Int, height: Int, orientation: Int,
+                                      gain: Float) -> (width: Int, height: Int, pixels: [UInt8]) {
         let turned = orientation >= 5
         let uw = turned ? height : width
         let uh = turned ? width : height
@@ -246,6 +329,102 @@ public enum LongExposureSubjectImage {
             }
         }
         return a.map { UInt8(min(max($0, 0), 1) * 255 + 0.5) }
+    }
+
+    /** The values of an `r16Float` `.shared` texture. */
+    public static func luma(_ texture: MTLTexture) -> [Float] {
+        let w = texture.width, h = texture.height
+        var half = [UInt16](repeating: 0, count: w * h)
+        texture.getBytes(&half, bytesPerRow: w * 2, from: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0)
+        return half.map(value)
+    }
+
+    /**
+     * What moved between a frame and the next, 0 (still) to 1, from their linear lumas. The threshold follows the
+     * difference outside the person (`person` under 0.5: noise, shake), and the result is grown and softened so that
+     * a moving part goes as a whole, without a hard edge.
+     */
+    public static func motion(current: [Float], next: [Float], person: [Float], width: Int, height: Int,
+                              gain: Float) -> [Float] {
+        func tone(_ values: [Float]) -> [Float] {
+            box(values.map { min(1, max(0, $0 * gain)).squareRoot() }, width: width, height: height, radius: 1)
+        }
+        let a = tone(current), b = tone(next)
+        let difference = a.indices.map { abs(a[$0] - b[$0]) }
+        var outside: [Float] = []
+        for i in stride(from: 0, to: difference.count, by: 7) where person[i] < 0.5 { outside.append(difference[i]) }
+        outside.sort()
+        let low = max(0.03, outside.isEmpty ? 0 : 3 * outside[outside.count / 2])
+        let high = low * 2.5
+        let moving = difference.map { d -> Float in
+            let t = min(1, max(0, (d - low) / (high - low)))
+            return t * t * (3 - 2 * t)
+        }
+        let radius = max(1, max(width, height) / 120)
+        return box(grown(moving, width: width, height: height, radius: radius),
+                   width: width, height: height, radius: radius)
+    }
+
+    /**
+     * `whole` (the person mask) without what moves (`motion`, any smaller size), except in `faces` (0...1 of the
+     * picture), which stay with a soft edge around them.
+     */
+    public static func still(whole: [UInt8], width: Int, height: Int, motion: [Float], motionWidth: Int,
+                             motionHeight: Int, faces: [CGRect]) -> [UInt8] {
+        var out = whole
+        for y in 0..<height {
+            let v = (Double(y) + 0.5) / Double(height)
+            let my = min(max(v * Double(motionHeight) - 0.5, 0), Double(motionHeight - 1))
+            let y0 = Int(my), y1 = min(y0 + 1, motionHeight - 1)
+            let fy = Float(my) - Float(y0)
+            for x in 0..<width where whole[y * width + x] > 0 {
+                let u = (Double(x) + 0.5) / Double(width)
+                let mx = min(max(u * Double(motionWidth) - 0.5, 0), Double(motionWidth - 1))
+                let x0 = Int(mx), x1 = min(x0 + 1, motionWidth - 1)
+                let fx = Float(mx) - Float(x0)
+                let top = motion[y0 * motionWidth + x0] * (1 - fx) + motion[y0 * motionWidth + x1] * fx
+                let bottom = motion[y1 * motionWidth + x0] * (1 - fx) + motion[y1 * motionWidth + x1] * fx
+                var move = top * (1 - fy) + bottom * fy
+                for face in faces {
+                    // 1 inside the face, falling to 0 a quarter of its size away.
+                    let dx = max(0, max(face.minX - u, u - face.maxX) / max(face.width / 4, 1e-6))
+                    let dy = max(0, max(face.minY - v, v - face.maxY) / max(face.height / 4, 1e-6))
+                    move *= Float(min(1, (dx * dx + dy * dy).squareRoot()))
+                }
+                out[y * width + x] = UInt8(Float(whole[y * width + x]) * (1 - min(max(move, 0), 1)) + 0.5)
+            }
+        }
+        return out
+    }
+
+    private static func box(_ values: [Float], width: Int, height: Int, radius: Int) -> [Float] {
+        filtered(values, width: width, height: height, radius: radius) { window in
+            window.reduce(0, +) / Float(window.count)
+        }
+    }
+
+    private static func grown(_ values: [Float], width: Int, height: Int, radius: Int) -> [Float] {
+        filtered(values, width: width, height: height, radius: radius) { $0.max() ?? 0 }
+    }
+
+    /** A separable filter over `2 * radius + 1` values, the edges repeated; for the small motion maps only. */
+    private static func filtered(_ values: [Float], width: Int, height: Int, radius: Int,
+                                 _ combine: (ArraySlice<Float>) -> Float) -> [Float] {
+        var out = values
+        var window = [Float](repeating: 0, count: 2 * radius + 1)
+        func pass(_ source: [Float], lines: Int, length: Int, step: Int, lineStep: Int) {
+            for line in 0..<lines {
+                for i in 0..<length {
+                    for k in -radius...radius {
+                        window[k + radius] = source[line * lineStep + min(max(i + k, 0), length - 1) * step]
+                    }
+                    out[line * lineStep + i * step] = combine(window[...])
+                }
+            }
+        }
+        pass(values, lines: height, length: width, step: 1, lineStep: width)
+        pass(out, lines: width, length: height, step: width, lineStep: 1)
+        return out
     }
 
     /**

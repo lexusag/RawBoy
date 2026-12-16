@@ -110,5 +110,7 @@ final class StringsTests: XCTestCase {
         XCTAssertNotEqual(tr("Sharp subject"), "Sharp subject")
         XCTAssertNotEqual(tr("Finding the person…"), "Finding the person…")
         XCTAssertNotEqual(tr("Moment at %s", "1.0s"), "Moment at 1.0s")
+        XCTAssertNotEqual(tr("Whole person"), "Whole person")
+        XCTAssertNotEqual(tr("Face + still parts"), "Face + still parts")
     }
 }
