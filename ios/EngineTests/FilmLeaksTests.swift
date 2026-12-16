@@ -130,6 +130,8 @@ final class FilmLeaksTests: XCTestCase {
         let z = FilmLeaks.fitToZoom(l, zoom: 2)
         // A crop of half the frame: image x = 0.25 + 0.5 * output x.
         XCTAssertEqual(z.cx, 0.25 + 0.5 * l.cx, accuracy: 1e-6)
+        XCTAssertEqual(z.cy, 0.25 + 0.5 * l.cy, accuracy: 1e-6)
         XCTAssertEqual(z.w, l.w / 2, accuracy: 1e-6)
+        XCTAssertEqual(z.h, l.h / 2, accuracy: 1e-6)
     }
 }

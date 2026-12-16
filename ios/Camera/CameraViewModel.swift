@@ -4530,7 +4530,7 @@ final class CameraViewModel: ObservableObject {
                         let leak = FilmLeaks.randomForCamera(aspect: aspect, seed: FilmLeaks.newSeed(),
                                                              shortSideSprockets: s.shortSideSprockets)
                         // Drawn for the whole frame; digital zoom crops the JPEG, so move it into the crop.
-                        params.filmLeaks = [FilmLeaks.fitToZoom(leak, zoom: Float(shot.digitalZoom))]
+                        params.filmLeaks = [FilmLeaks.fitToZoom(leak, zoom: shot.digitalZoom)]
                     }
                     let shader = ShaderParams.from(params, asShot: a.defaults, lut: lut,
                                                    lens: LensTransform(info: img.lens, params: params), base: a.base,

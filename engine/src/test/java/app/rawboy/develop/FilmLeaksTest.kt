@@ -172,6 +172,8 @@ class FilmLeaksTest {
         assertEquals(l.cx, FilmLeaks.fitToZoom(l, 1f).cx, 0f)
         val z = FilmLeaks.fitToZoom(l, 2f)
         assertEquals(0.25f + 0.5f * l.cx, z.cx, 1e-6f)
+        assertEquals(0.25f + 0.5f * l.cy, z.cy, 1e-6f)
         assertEquals(l.w / 2, z.w, 1e-6f)
+        assertEquals(l.h / 2, z.h, 1e-6f)
     }
 }
