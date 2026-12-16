@@ -765,6 +765,67 @@ int main() {
         check(minRampRG >= 1.08f, "bggr hl: warm highlight ramp keeps warm tint across satLo..satHi without grey dip");
     }
 
+    // Highlight bracket regression: the -2 EV frames see a dark lamp shade a few pixels away from where the reference has
+    // it (parallax, or an alignment a tile got wrong), so they are rejected on blocks the reference has clipped. Those
+    // blocks must take their level from the valid -2 EV blocks around them; falling back to the 0 EV clip left 2 EV
+    // deep holes in the white wall (iPhone, 2026-12-16).
+    {
+        constexpr int W = 512, H = 512;
+        const int cfa[4] = {2, 1, 1, 0};
+        const float neutral[3] = {0.594f, 1.0f, 0.349f};
+        const float span = 4095.0f - 256.0f;
+        const float black4[4] = {256.0f, 256.0f, 256.0f, 256.0f};
+        auto makeFrame = [&](float cx, float cy, float relGain) {
+            std::vector<uint16_t> raw(static_cast<size_t>(W) * H);
+            for (int y = 0; y < H; ++y) {
+                for (int x = 0; x < W; ++x) {
+                    const int ch = cfa[(y & 1) * 2 + (x & 1)];
+                    float lum;
+                    if (x < 320) {
+                        const float dist = std::hypot(x - cx, y - cy);
+                        lum = 0.01f + std::clamp((dist - 90.0f) * 0.5f, 0.0f, 1.0f) * 5.99f;
+                    } else {
+                        // Static texture, so the frame as a whole has something to align to.
+                        lum = 0.25f + 0.15f * std::sin(x * 0.21f) * std::sin(y * 0.17f);
+                    }
+                    const float dn = 256.0f + lum * neutral[ch] * relGain * span;
+                    raw[static_cast<size_t>(y) * W + x] =
+                        static_cast<uint16_t>(std::clamp(std::lround(dn), 0L, 4095L));
+                }
+            }
+            return raw;
+        };
+        const float offsets[][2] = {{4, 0}, {6, 2}, {-4, 6}, {10, -6}};
+        float minWallG = 100.0f;
+        int holes = 0;
+        for (const auto& o : offsets) {
+            BurstMerger m(W, H, black4, 4095.0f, 1e-5f, 1e-8f, true, /*extendHighlights=*/true);
+            m.setColor(cfa, neutral);
+            for (int i = 0; i < 4; ++i) {
+                auto f = makeFrame(160.0f, 256.0f, 1.0f);
+                m.addFrame(reinterpret_cast<const uint8_t*>(f.data()), W * 2, 1.0);
+            }
+            for (int i = 0; i < 2; ++i) {
+                auto f = makeFrame(160.0f + o[0], 256.0f + o[1], 0.25f);
+                m.addFrame(reinterpret_cast<const uint8_t*>(f.data()), W * 2, 0.25);
+            }
+            const uint16_t* merged = m.finish();
+            const auto levels = m.outputLevels();
+            const float headroom = std::exp2(levels.extraBaselineEv);
+            const float outSpan = std::max(1.0f, levels.white - levels.black[0]);
+            for (int y = 100; y < 412; y += 2) {
+                for (int x = 40; x < 290; x += 2) {
+                    if (std::hypot(x - 160.0f, y - 256.0f) < 96.0f) continue;
+                    const float g = (merged[static_cast<size_t>(y) * W + x + 1] - levels.black[1]) / outSpan * headroom;
+                    minWallG = std::min(minWallG, g);
+                    if (g < 3.2f) ++holes;
+                }
+            }
+        }
+        std::printf("bggr displaced shade: minWallG=%.2f holes=%d\n", minWallG, holes);
+        check(holes == 0, "bggr hl: blocks where the -2 EV frames are rejected don't drop to the 0 EV clip");
+    }
+
     std::printf(failures ? "%d FAILED\n" : "all passed\n", failures);
     return failures ? 1 : 0;
 }
