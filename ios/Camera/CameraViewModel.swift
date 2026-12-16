@@ -218,7 +218,7 @@ final class CameraViewModel: ObservableObject {
         var previewImage: UIImage?
         var isRenderingPreview: Bool = false
         var isSaving: Bool = false
-        /** The person is being looked for in the kept frames; Save waits for it. */
+        /** The person is being looked for in the kept frames. */
         var isFindingSubject: Bool = false
         /** When each frozen moment was, in seconds; empty without a person to keep sharp. */
         var subjectMoments: [Double] = []
@@ -269,9 +269,12 @@ final class CameraViewModel: ObservableObject {
     }
     /** True when the next photo shutter press will run Bayer burst merge (burstMode merges + flash off + RAW lens + photo mode). */
     var bayerBurstActive: Bool {
-        !videoMode && !longExposureMode && !controller.shootsJpeg && settings.burstMode.merges(lowLight: lowLight)
+        !videoMode && !longExposureMode && !controller.shootsJpeg && !bayerMissing
+            && settings.burstMode.merges(lowLight: lowLight)
             && (info?.hasFlash != true || settings.flash == .off)
     }
+    /** A lens with ProRAW only (chosen: Bayer) has no Bayer frames to merge. */
+    private var bayerMissing: Bool { recording == .proRaw && settings.rawFormat == .bayer }
     /** Classified holding stability from CoreMotion (`T3.3`); advisory only, never overrides manual exposure. */
     @Published private(set) var stabilityState: StabilityState = .handheld
     /** True while `CMDeviceMotion` is delivering gyro + userAcceleration samples (false on accelerometer fallback). */
@@ -279,8 +282,7 @@ final class CameraViewModel: ObservableObject {
     var stabilityAdvice: StabilityAdvice { StabilityAdvisor.advice(for: stabilityState) }
     /** Frames the next shot will merge, nil when it is a single photo: the top bar's "RAW ×N" and "Hold still". */
     var plannedBurstFrames: Int? {
-        // A lens with ProRAW only (chosen: Bayer) has no Bayer frames to merge.
-        guard status == .ready, bayerBurstActive, !(recording == .proRaw && settings.rawFormat == .bayer) else { return nil }
+        guard status == .ready, bayerBurstActive else { return nil }
         return BurstCapturePlan.plannedFrames(base: settings.burstFrameCount, highlightBracket: settings.burstHighlightBracket)
     }
     private var holdStill = HoldStillHint()
@@ -3896,7 +3898,7 @@ final class CameraViewModel: ObservableObject {
             exposureSeconds: liveFrames.exposureSeconds
         )
         if lowLightNow != lowLight { lowLight = lowLightNow }
-        let useBayerBurst = !jpegLens && s.burstMode.merges(lowLight: lowLightNow) && flash == .off
+        let useBayerBurst = !jpegLens && !bayerMissing && s.burstMode.merges(lowLight: lowLightNow) && flash == .off
         ObjectFinder.record("shot merge=\(useBayerBurst ? 1 : 0) mode=\(s.burstMode.rawValue) lowLight=\(lowLightNow ? 1 : 0) tracked=\(tracking && !subjectHidden ? 1 : 0) frames=\(s.burstFrameCount) base=\(rawFormat.rawValue)")
         // Automatic 48 MP ProRAW sensor crop when digitally zoomed on a 48 MP sensor (>= 1.4x).
         let useHiRes = !useBayerBurst && s.zoomMode == .zoom && rawFormat == .proRaw && !jpegLens
@@ -4375,7 +4377,10 @@ final class CameraViewModel: ObservableObject {
             self.leSubjectTask = nil
             self.leMoments = moments
             self.longExposureResult?.isFindingSubject = false
-            guard let best = LongExposureSubjectImage.best(moments.map { ($0.sharpness, $0.faceVisible) }) else { return }
+            guard let best = LongExposureSubjectImage.best(moments.map { ($0.sharpness, $0.faceVisible) }) else {
+                self.notices.post(Notice(tr("No person found to keep sharp")))
+                return
+            }
             self.longExposureResult?.subjectMoments = moments.map(\.seconds)
             self.longExposureResult?.subjectStillAvailable = moments.map { $0.stillMask != nil }
             self.longExposureResult?.subjectMoment = best
@@ -4471,8 +4476,11 @@ final class CameraViewModel: ObservableObject {
 
     func saveLongExposureResult() {
         guard let resultState = longExposureResult, !resultState.isSaving,
-              let pendingItem = pendingVideoLongExposure, !resultState.isFindingSubject else { return }
+              let pendingItem = pendingVideoLongExposure else { return }
         let moment = chosenMoment
+        // Saved while the person is still being looked for: without the sharp subject, and the search ends.
+        dropSubject()
+        longExposureResult?.isFindingSubject = false
         longExposureResult?.isSaving = true
         lePreviewTask?.cancel()
         lePreviewTask = nil

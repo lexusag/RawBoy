@@ -51,7 +51,7 @@ struct LongExposureResultSheet: View {
                     }
                 }
                 .background(Capsule().fill(Color.cameraAccent))
-                .disabled(state?.isSaving == true || state?.isFindingSubject == true)
+                .disabled(state?.isSaving == true)
                 .accessibilityIdentifier("cam.longExposure.result.save")
             }
             .padding(.horizontal, 16)
@@ -83,7 +83,7 @@ struct LongExposureResultSheet: View {
                         .font(.subheadline)
                         .foregroundStyle(.white.opacity(0.75))
                 }
-                .frame(minHeight: 38)
+                .frame(minHeight: 44)
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("cam.longExposure.result.findingSubject")
             } else if let state, !state.subjectMoments.isEmpty {
@@ -104,7 +104,7 @@ struct LongExposureResultSheet: View {
                         Text(tr(look.titleKey))
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(active ? Color.black : Color.white.opacity(0.85))
-                            .frame(maxWidth: .infinity, minHeight: 38)
+                            .frame(maxWidth: .infinity, minHeight: 44)
                             .background(
                                 Capsule().fill(active ? Color.cameraAccent : Color.white.opacity(0.14))
                             )
@@ -121,6 +121,8 @@ struct LongExposureResultSheet: View {
             .padding(.bottom, 18)
         }
         .background(Color.black.ignoresSafeArea())
+        // The camera's notices are behind the sheet: the same zone here, under Discard / Save.
+        .notices($vm.notices, topInset: 60, dismissLabel: tr("Dismiss"))
         .interactiveDismissDisabled(state?.isSaving == true)
     }
 
@@ -179,7 +181,7 @@ struct LongExposureResultSheet: View {
                 .font(.subheadline.weight(.semibold).monospacedDigit())
                 .foregroundStyle(active ? Color.black : Color.white.opacity(0.85))
                 .padding(.horizontal, 14)
-                .frame(minHeight: 38)
+                .frame(minHeight: 44)
                 .background(Capsule().fill(active ? Color.cameraAccent : Color.white.opacity(0.14)))
                 .contentShape(Rectangle())
         }
