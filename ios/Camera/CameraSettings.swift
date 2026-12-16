@@ -246,11 +246,13 @@ struct CameraSettings: Equatable {
     var flash = FlashMode.off
     var rawFormat = RawFormat.proRaw
     /**
-     * Multi-frame Bayer RAW burst merge (`T3.1`): captures and merges multiple Bayer frames for cleaner shadows
-     * (flash off, Bayer RAW only). Off by default so everyday ProRAW shooting is untouched.
+     * Multi-frame Bayer RAW burst merge mode (`Off` / `Auto` / `On`):
+     * - `.off` (default): single-shot in the chosen base `rawFormat` (`ProRAW` or `Bayer RAW`).
+     * - `.auto`: merges a Bayer RAW burst in low light (`LowLight`) and uses the base `rawFormat` in good light.
+     * - `.on`: always merges a Bayer RAW burst (flash off).
      */
-    var mergeBurst = false
-    /** Number of base Bayer frames to merge when `mergeBurst` is on (`4` or `8`). */
+    var burstMode = BurstMode.off
+    /** Number of base Bayer frames to merge when `burstMode` merges (`4` or `8`). */
     var burstFrameCount = 8
     /**
      * Experimental Highlight Bracket (`T3.2`): appends two `-2 EV` tail frames to Bayer burst merge and extends
@@ -462,7 +464,13 @@ enum CameraSettingsStore {
         }
         s.flash = d.string(forKey: "camera.flash").flatMap(FlashMode.init(rawValue:)) ?? def.flash
         s.rawFormat = d.string(forKey: "camera.rawFormat").flatMap(RawFormat.init(rawValue:)) ?? def.rawFormat
-        s.mergeBurst = d.object(forKey: "camera.mergeBurst") as? Bool ?? def.mergeBurst
+        if let savedBurstMode = d.string(forKey: "camera.burstMode").flatMap(BurstMode.init(rawValue:)) {
+            s.burstMode = savedBurstMode
+        } else if let legacyMerge = d.object(forKey: "camera.mergeBurst") as? Bool {
+            s.burstMode = legacyMerge ? .on : .off
+        } else {
+            s.burstMode = def.burstMode
+        }
         let savedBurstFrames = d.object(forKey: "camera.burstFrameCount") as? Int ?? def.burstFrameCount
         s.burstFrameCount = CameraSettings.burstFrameCounts.contains(savedBurstFrames) ? savedBurstFrames : def.burstFrameCount
         s.burstHighlightBracket = d.object(forKey: "camera.burstHighlightBracket") as? Bool ?? def.burstHighlightBracket
@@ -561,7 +569,7 @@ enum CameraSettingsStore {
         d.set(s.lens, forKey: "camera.lens")
         d.set(s.flash.rawValue, forKey: "camera.flash")
         d.set(s.rawFormat.rawValue, forKey: "camera.rawFormat")
-        d.set(s.mergeBurst, forKey: "camera.mergeBurst")
+        d.set(s.burstMode.rawValue, forKey: "camera.burstMode")
         d.set(s.burstFrameCount, forKey: "camera.burstFrameCount")
         d.set(s.burstHighlightBracket, forKey: "camera.burstHighlightBracket")
         d.set(s.previewScales.map { "\($0.key)=\($0.value)" }.joined(separator: ";"), forKey: "camera.previewScales")

@@ -667,6 +667,104 @@ int main() {
               "gbrg hl: static cloud edge stays neutral under sub-pixel shake and recovers headroom");
     }
 
+    // Highlight bracket regression (iPhone BGGR lamp-shade edge + warm highlight ramp):
+    // 1. Dark circular silhouette (0.01) next to a double-clipped wall (6.0x) with +/-1 raw px sub-pixel shift on -2 EV
+    //    frames must NOT produce periodic 16-px dark/purple dots along the silhouette edge.
+    // 2. Warm highlight ramp (R/G=1.12, B/G=0.86) crossing satLo..satHi must NOT dip toward neutral grey-blue.
+    {
+        constexpr int W = 512, H = 512;
+        const int bggrCfa[4] = {2, 1, 1, 0};  // B, G, G, R
+        const float tungstenNeutral[3] = {0.594f, 1.0f, 0.349f};
+        const float span = 4095.0f - 256.0f;
+        const float black4[4] = {256.0f, 256.0f, 256.0f, 256.0f};
+
+        auto sceneAt = [&](float x, float y, int ch) -> float {
+            // Left half: dark lamp disc (radius 90 centered at (130, 160)) on a 6x double-clipped bright wall.
+            if (x < 256.0f) {
+                const float dx = x - 130.0f, dy = y - 160.0f;
+                const float dist = std::sqrt(dx * dx + dy * dy);
+                const float edge = std::clamp((dist - 90.0f) * 0.5f, 0.0f, 1.0f);
+                const float lum = 0.01f + edge * 5.99f;
+                return lum * tungstenNeutral[ch];
+            }
+            // Right half: warm highlight ramp from 0.6x to 2.2x along x in [256, 512).
+            const float t = (x - 256.0f) / 256.0f;
+            const float lum = 0.6f + 1.6f * t;
+            const float tint[3] = {1.12f, 1.00f, 0.86f};
+            return lum * tint[ch] * tungstenNeutral[ch];
+        };
+
+        auto makeFrame = [&](float sx, float sy, float relGain) {
+            std::vector<uint16_t> raw(static_cast<size_t>(W) * H);
+            for (int y = 0; y < H; ++y) {
+                for (int x = 0; x < W; ++x) {
+                    const int k = (y & 1) * 2 + (x & 1);
+                    const int ch = bggrCfa[k];
+                    const float sig = sceneAt(x - sx, y - sy, ch) * relGain;
+                    const float dn = 256.0f + sig * span;
+                    raw[static_cast<size_t>(y) * W + x] =
+                        static_cast<uint16_t>(std::clamp(std::lround(dn), 0L, 4095L));
+                }
+            }
+            return raw;
+        };
+
+        BurstMerger m(W, H, black4, 4095.0f, 1e-5f, 1e-8f, true, /*extendHighlights=*/true);
+        m.setColor(bggrCfa, tungstenNeutral);
+        auto f0 = makeFrame(0.0f, 0.0f, 1.0f);
+        m.addFrame(reinterpret_cast<const uint8_t*>(f0.data()), W * 2, 1.0);
+        for (int i = 0; i < 3; ++i) {
+            auto fi = makeFrame(0.0f, 0.0f, 1.0f);
+            m.addFrame(reinterpret_cast<const uint8_t*>(fi.data()), W * 2, 1.0);
+        }
+        // Two -2 EV frames with 1 raw-pixel (= 0.5 grey-pixel) sub-pixel shift.
+        for (int i = 0; i < 2; ++i) {
+            auto fd = makeFrame(1.0f, 1.0f, 0.25f);
+            m.addFrame(reinterpret_cast<const uint8_t*>(fd.data()), W * 2, 0.25);
+        }
+        const uint16_t* merged = m.finish();
+        const auto levels = m.outputLevels();
+        const float headroom = std::exp2(levels.extraBaselineEv);
+        const float outSpan = std::max(1.0f, levels.white - levels.black[0]);
+
+        // Check outside the dark lamp disc (dist >= 96, well inside the 6x wall): no dark dots (< 3.2) and no purple.
+        float minWallG = 100.0f;
+        float maxNonClipPurple = 1.0f;
+        for (int y = 40; y < 280; y += 2) {
+            for (int x = 40; x < 236; x += 2) {
+                const float dx = x - 130.0f, dy = y - 160.0f;
+                if (std::sqrt(dx * dx + dy * dy) < 96.0f) continue;
+                const uint16_t rawB = merged[static_cast<size_t>(y) * W + x];
+                const uint16_t rawG = merged[static_cast<size_t>(y) * W + x + 1];
+                const uint16_t rawR = merged[static_cast<size_t>(y + 1) * W + x + 1];
+                const float g = (rawG - levels.black[1]) / outSpan * headroom;
+                minWallG = std::min(minWallG, g);
+                // Any pixel pulled below WhiteLevel must stay neutral (not purple).
+                if (rawG < 65000) {
+                    const float rWb = ((rawR - levels.black[3]) / outSpan * headroom) / tungstenNeutral[0];
+                    const float bWb = ((rawB - levels.black[0]) / outSpan * headroom) / tungstenNeutral[2];
+                    maxNonClipPurple = std::max(maxNonClipPurple, std::max(rWb, bWb) / std::max(0.1f, g));
+                }
+            }
+        }
+
+        // Check warm highlight ramp across the satLo..satHi crossfade (x in [290, 380]): R_wb/G_wb stays warm (>= 1.08).
+        float minRampRG = 10.0f;
+        for (int y = 128; y < 384; y += 2) {
+            for (int x = 290; x < 380; x += 2) {
+                const float g = (merged[static_cast<size_t>(y) * W + x + 1] - levels.black[1]) / outSpan * headroom;
+                const float r = (merged[static_cast<size_t>(y + 1) * W + x + 1] - levels.black[3]) / outSpan * headroom;
+                const float rg = (r / tungstenNeutral[0]) / std::max(0.1f, g);
+                minRampRG = std::min(minRampRG, rg);
+            }
+        }
+        std::printf("bggr lamp/ramp: minWallG=%.2f maxNonClipPurple=%.2f minRampRG=%.3f\n", minWallG, maxNonClipPurple,
+                    minRampRG);
+        check(minWallG >= 3.2f && maxNonClipPurple < 1.25f,
+              "bggr hl: dark silhouette next to double-clipped wall has no dark/purple dots under sub-pixel shift");
+        check(minRampRG >= 1.08f, "bggr hl: warm highlight ramp keeps warm tint across satLo..satHi without grey dip");
+    }
+
     std::printf(failures ? "%d FAILED\n" : "all passed\n", failures);
     return failures ? 1 : 0;
 }

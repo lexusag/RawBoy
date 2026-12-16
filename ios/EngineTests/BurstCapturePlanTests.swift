@@ -181,4 +181,36 @@ final class BurstCapturePlanTests: XCTestCase {
             0, accuracy: 1e-6
         )
     }
+
+    func testBurstModeMergesAndCycle() {
+        XCTAssertFalse(BurstMode.off.merges(lowLight: false))
+        XCTAssertFalse(BurstMode.off.merges(lowLight: true))
+        XCTAssertFalse(BurstMode.auto.merges(lowLight: false))
+        XCTAssertTrue(BurstMode.auto.merges(lowLight: true))
+        XCTAssertTrue(BurstMode.on.merges(lowLight: false))
+        XCTAssertTrue(BurstMode.on.merges(lowLight: true))
+
+        XCTAssertEqual(BurstMode.on.next(), .auto)
+        XCTAssertEqual(BurstMode.auto.next(), .off)
+        XCTAssertEqual(BurstMode.off.next(), .on)
+    }
+
+    func testLowLightHysteresis() {
+        // Sunny day / bright indoors stays false.
+        XCTAssertFalse(LowLight.next(previous: false, iso: 50, exposureSeconds: 0.008))
+        XCTAssertFalse(LowLight.next(previous: false, iso: 200, exposureSeconds: 1.0 / 60.0)) // 3.33
+        // Inside hysteresis band (4.0..6.0): stays off when previously off.
+        XCTAssertFalse(LowLight.next(previous: false, iso: 300, exposureSeconds: 1.0 / 60.0)) // 5.0
+        // Enters at >= 6.0 (e.g. ISO 400 at 1/60 s = 6.67).
+        XCTAssertTrue(LowLight.next(previous: false, iso: 400, exposureSeconds: 1.0 / 60.0))
+        // Stays on inside hysteresis band (4.0..6.0).
+        XCTAssertTrue(LowLight.next(previous: true, iso: 300, exposureSeconds: 1.0 / 60.0)) // 5.0
+        XCTAssertTrue(LowLight.next(previous: true, iso: 240, exposureSeconds: 1.0 / 60.0)) // 4.0
+        // Exits below 4.0.
+        XCTAssertFalse(LowLight.next(previous: true, iso: 200, exposureSeconds: 1.0 / 60.0)) // 3.33
+        // Invalid / unknown exposure preserves previous state.
+        XCTAssertTrue(LowLight.next(previous: true, iso: 0, exposureSeconds: 0.05))
+        XCTAssertFalse(LowLight.next(previous: false, iso: 800, exposureSeconds: 0))
+        XCTAssertTrue(LowLight.next(previous: true, iso: .nan, exposureSeconds: 0.05))
+    }
 }

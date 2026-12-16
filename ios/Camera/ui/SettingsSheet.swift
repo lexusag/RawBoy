@@ -241,21 +241,27 @@ private struct SavingSettingsPage: View {
                     Text(tr("RAW: single exposure")).tag(RawFormat.bayer)
                 }
                 .disabled(vm.recordingSeconds != nil || vm.isMerging)
-                if vm.settings.rawFormat == .bayer {
-                    row("Burst merge", "Merges multiple Bayer RAW frames for cleaner shadows (flash off)",
-                        Binding(get: { vm.settings.mergeBurst }, set: vm.setMergeBurst))
-                        .disabled(vm.isMerging)
-                    if vm.settings.mergeBurst {
-                        Picker(tr("Burst frames"), selection: Binding(get: { vm.settings.burstFrameCount }, set: vm.setBurstFrameCount)) {
-                            ForEach(CameraSettings.burstFrameCounts, id: \.self) { count in
-                                Text(trFrames(count)).tag(count)
-                            }
-                        }
-                        .disabled(vm.isMerging)
-                        row("Highlight bracket (Experimental)", "Adds two −2 EV frames to recover bright highlights",
-                            Binding(get: { vm.settings.burstHighlightBracket }, set: vm.setBurstHighlightBracket))
-                            .disabled(vm.isMerging)
+                VStack(alignment: .leading, spacing: 4) {
+                    Picker(tr("Burst merge"), selection: Binding(get: { vm.settings.burstMode }, set: vm.setBurstMode)) {
+                        Text(tr("Off")).tag(BurstMode.off)
+                        Text(tr("Auto")).tag(BurstMode.auto)
+                        Text(tr("On")).tag(BurstMode.on)
                     }
+                    .disabled(vm.isMerging)
+                    Text(burstModeSubtitle(vm.settings.burstMode))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                if vm.settings.burstMode != .off {
+                    Picker(tr("Burst frames"), selection: Binding(get: { vm.settings.burstFrameCount }, set: vm.setBurstFrameCount)) {
+                        ForEach(CameraSettings.burstFrameCounts, id: \.self) { count in
+                            Text(trFrames(count)).tag(count)
+                        }
+                    }
+                    .disabled(vm.isMerging)
+                    row("Highlight bracket (Experimental)", "Adds two −2 EV frames to recover bright highlights",
+                        Binding(get: { vm.settings.burstHighlightBracket }, set: vm.setBurstHighlightBracket))
+                        .disabled(vm.isMerging)
                 }
                 if vm.settings.keepDng {
                     row("Also save JPEG", "Save a developed JPEG alongside each DNG",
@@ -299,6 +305,17 @@ private struct SavingSettingsPage: View {
             #endif
         }
         .settingsPage(tr("Saving"))
+    }
+
+    private func burstModeSubtitle(_ mode: BurstMode) -> String {
+        switch mode {
+        case .off:
+            return tr("Uses the selected RAW format for every shot")
+        case .auto:
+            return tr("Merges Bayer RAW frames in low light; uses your RAW format in good light")
+        case .on:
+            return tr("Always merges Bayer RAW frames for cleaner shadows (flash off)")
+        }
     }
 }
 

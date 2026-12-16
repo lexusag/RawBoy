@@ -187,9 +187,11 @@ final class CameraViewModel: ObservableObject {
     @Published private(set) var stackProgress: StackProgress?
     /** True while a multi-frame capture or merge is in progress (`T3.1` / `T3.4`). */
     var isMerging: Bool { stackProgress != nil }
-    /** True when the next photo shutter press will run Bayer burst merge (Bayer RAW + mergeBurst + flash off + photo mode). */
+    /** The scene is dark enough for `BurstMode.auto` to merge Bayer frames (`LowLight`); follows the viewfinder exposure. */
+    @Published private(set) var lowLight = false
+    /** True when the next photo shutter press will run Bayer burst merge (burstMode merges + flash off + RAW lens + photo mode). */
     var bayerBurstActive: Bool {
-        !videoMode && recording == .bayer && settings.mergeBurst && !controller.shootsJpeg
+        !videoMode && !controller.shootsJpeg && settings.burstMode.merges(lowLight: lowLight)
             && (info?.hasFlash != true || settings.flash == .off)
     }
     /** Classified holding stability from CoreMotion (`T3.3`); advisory only, never overrides manual exposure. */
@@ -1894,6 +1896,12 @@ final class CameraViewModel: ObservableObject {
                 guard !self.switchingLens, self.frameGeneration == generation else { return }
                 // ISO and shutter were taken over or given back meanwhile: this was toned for the other state.
                 guard (handAtStart == nil) == (self.manualExposure == nil) else { return }
+                let nextLowLight = LowLight.next(
+                    previous: self.lowLight,
+                    iso: state.iso,
+                    exposureSeconds: state.exposureSeconds
+                )
+                if nextLowLight != self.lowLight { self.lowLight = nextLowLight }
                 // A new metering area (a tap, a release, a tracked subject hiding) can move the exposure by a stop at
                 // once; the viewfinder eases there over a few updates instead of snapping. A manual exposure's EV isn't
                 // eased (see easedExposure). While the exposure is locked, hold it without re-metering.
@@ -2346,9 +2354,9 @@ final class CameraViewModel: ObservableObject {
     func setKeepDng(_ keep: Bool) { change { $0.keepDng = keep } }
     func setRawWithJpeg(_ on: Bool) { change { $0.rawWithJpeg = on } }
     func setRawPreview(_ preview: RawPreview) { change { $0.rawPreview = preview } }
-    func setMergeBurst(_ on: Bool) {
+    func setBurstMode(_ mode: BurstMode) {
         guard !isMerging else { return }
-        change { $0.mergeBurst = on }
+        change { $0.burstMode = mode }
     }
     func setBurstFrameCount(_ count: Int) {
         guard !isMerging, CameraSettings.burstFrameCounts.contains(count) else { return }
@@ -3676,9 +3684,16 @@ final class CameraViewModel: ObservableObject {
         let lockedEv = (exposureHeld && flash == .off) ? lockedExposureEv : nil
         let rawFormat = recording
         let setKelvin = manualWhite?.kelvin
-        let useBayerBurst = !jpegLens && rawFormat == .bayer && s.mergeBurst && flash == .off
+        let liveFrames = controller.frames
+        let lowLightNow = LowLight.next(
+            previous: lowLight,
+            iso: liveFrames.iso,
+            exposureSeconds: liveFrames.exposureSeconds
+        )
+        if lowLightNow != lowLight { lowLight = lowLightNow }
+        let useBayerBurst = !jpegLens && s.burstMode.merges(lowLight: lowLightNow) && flash == .off
         // Automatic 48 MP ProRAW sensor crop when digitally zoomed on a 48 MP sensor (>= 1.4x).
-        let useHiRes = s.zoomMode == .zoom && rawFormat == .proRaw && !jpegLens
+        let useHiRes = !useBayerBurst && s.zoomMode == .zoom && rawFormat == .proRaw && !jpegLens
             && (info?.maxPhotoPixels ?? 0) >= ZoomPolicy.hiResMinPixels
             && shotZoom >= ZoomPolicy.hiResMinDigitalZoom
         // Tuning data: numbered at the shutter (the count is of shutters), with what the viewfinder showed then.
@@ -3709,8 +3724,9 @@ final class CameraViewModel: ObservableObject {
             stackProgress = StackProgress.start(total: plannedTotal)
             startBurstTimer(started: started)
             let startMsg = String(
-                format: "burst %@ start: frames=%d tail=%d drEv=%.1f avail=%.0fMB",
-                name, s.burstFrameCount, tailOffsets.count, burstDrEv, CameraController.procAvailableMemoryMB()
+                format: "burst %@ start: mode=%@ lowLight=%d base=%@ frames=%d tail=%d drEv=%.1f avail=%.0fMB",
+                name, s.burstMode.rawValue, lowLightNow ? 1 : 0, rawFormat.rawValue,
+                s.burstFrameCount, tailOffsets.count, burstDrEv, CameraController.procAvailableMemoryMB()
             )
             Self.log.notice("\(startMsg, privacy: .public)")
             UIAccessibility.post(notification: .announcement, argument: tr("Capturing %s frames", plannedTotal))
@@ -3768,7 +3784,8 @@ final class CameraViewModel: ObservableObject {
                         if !stoppedByThermal { message = note }
                         UIAccessibility.post(notification: .announcement, argument: note)
                     }
-                    let calKey = (result.lidar || result.extraBaselineEv > 0 || result.drEv > 0 || result.wasCancelledEarly) ? nil : viewfinderKey
+                    // Only calibrate Bayer's viewfinder scale when the viewfinder itself was running in Bayer mode.
+                    let calKey = (rawFormat != .bayer || result.lidar || result.extraBaselineEv > 0 || result.drEv > 0 || result.wasCancelledEarly) ? nil : viewfinderKey
                     saver.enqueue(CapturedShot(
                         file: file, name: name, settings: s, viewfinderKey: calKey,
                         iso: result.iso, exposureSeconds: result.exposureSeconds,
@@ -3776,7 +3793,7 @@ final class CameraViewModel: ObservableObject {
                         mayHaveFace: mayHaveFace, viewfinder: vfBase, viewfinderExposure: vfExp,
                         meter: meter, date: Date(), frameNumber: frameNumber, spotMetered: spotMetered,
                         lockedExposureEv: manual?.lockedEv(compensationEv: result.compensationEv) ?? lockedEv,
-                        rawFormat: rawFormat, tuning: tuningNumber, tuningNote: tuningNote,
+                        rawFormat: .bayer, tuning: tuningNumber, tuningNote: tuningNote,
                         digitalZoom: shotZoom, setKelvin: setKelvin, byHand: manual != nil, matchKey: nil,
                         effectiveFrames: result.effectiveFrames, burstExtraBaselineEv: result.extraBaselineEv
                     ))

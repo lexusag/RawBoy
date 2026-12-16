@@ -173,3 +173,52 @@ struct BurstCapturePlan: Equatable, Sendable {
         return BurstFrameSpec(exposureNs: final.durationNs, iso: final.iso, evOffset: evOffset)
     }
 }
+
+/**
+ * Multi-frame Bayer RAW burst merge mode (mirrors Android's `BurstMode`).
+ *
+ * - `.off`: always shoot a single frame in the user's chosen base RAW format (`ProRAW` or `Bayer RAW`).
+ * - `.auto`: automatically switch to Bayer RAW burst merge in low light (`LowLight`), and use the base RAW format
+ *   in good light.
+ * - `.on`: always capture a Bayer RAW burst merge (flash off).
+ */
+enum BurstMode: String, CaseIterable, Sendable {
+    case off
+    case auto
+    case on
+
+    func merges(lowLight: Bool) -> Bool {
+        self == .on || (self == .auto && lowLight)
+    }
+
+    func next() -> BurstMode {
+        switch self {
+        case .on: return .auto
+        case .auto: return .off
+        case .off: return .on
+        }
+    }
+}
+
+/**
+ * Low-light criteria for `BurstMode.auto` (mirrors Android's `LowLight`).
+ *
+ * Measures the viewfinder's exposure product `ISO × exposureSeconds` (higher = darker): sunny day ~0.1,
+ * bright indoors ~1–3, dim indoors ~15–200+. A Schmitt trigger avoids flicker at the threshold: enters at
+ * `>= enterProduct` (6.0, e.g. ISO 400 at 1/60 s) and exits only below `exitProduct` (4.0).
+ */
+enum LowLight {
+    static let enterProduct: Float = 6.0
+    static let exitProduct: Float = 4.0
+
+    static func product(iso: Float, exposureSeconds: Float) -> Float {
+        iso * exposureSeconds
+    }
+
+    /** Next low-light state given the previous one (hysteresis). Unknown exposure keeps `previous`. */
+    static func next(previous: Bool, iso: Float, exposureSeconds: Float) -> Bool {
+        guard iso.isFinite, iso > 0, exposureSeconds.isFinite, exposureSeconds > 0 else { return previous }
+        let v = product(iso: iso, exposureSeconds: exposureSeconds)
+        return previous ? v >= exitProduct : v >= enterProduct
+    }
+}

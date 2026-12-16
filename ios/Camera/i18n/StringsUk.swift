@@ -1365,8 +1365,12 @@ let ukrainian: [String: String] = [
         "DR (+1 або +2) недоекспонує raw, щоб зберегти яскраві світлі тони, а потім повертає нормальну яскравість кадру.",
     "Burst merge":
         "Об’єднання серії",
-    "Merges multiple Bayer RAW frames for cleaner shadows (flash off)":
-        "Об’єднує кілька кадрів Bayer RAW для чистіших тіней (без спалаху)",
+    "Uses the selected RAW format for every shot":
+        "Використовує обраний формат RAW для кожного кадру",
+    "Merges Bayer RAW frames in low light; uses your RAW format in good light":
+        "Об’єднує кадри Bayer RAW при слабкому світлі; у хорошому світлі використовує обраний RAW",
+    "Always merges Bayer RAW frames for cleaner shadows (flash off)":
+        "Завжди об’єднує кадри Bayer RAW для чистіших тіней (без спалаху)",
     "Burst frames":
         "Кадри в серії",
     "%s frames":
@@ -1403,8 +1407,8 @@ let ukrainian: [String: String] = [
         "Зйомку зупинено: телефон занадто гарячий",
     "Saved %s of %s frames":
         "Збережено %s з %s кадрів",
-    "With Bayer RAW, Burst merge in Settings combines 4 or 8 frames for cleaner shadows; tap the shutter again mid-burst to stop after the current bracket chunk and keep the frames captured so far.":
-        "У Bayer RAW «Об’єднання серії» в Налаштуваннях поєднує 4 або 8 кадрів для чистіших тіней; торкніться затвора ще раз під час серії, щоб зупинити після поточного блоку брекетингу й зберегти вже зняті кадри.",
+    "Burst merge in Settings (Off, Auto, or On) combines 4 or 8 Bayer RAW frames for cleaner shadows; Auto turns it on in low light and uses your base RAW format (ProRAW or Bayer RAW) in good light. Tap the shutter again mid-burst to stop after the current bracket chunk and keep the frames captured so far.":
+        "«Об’єднання серії» в Налаштуваннях (Вимк., Авто або Увімк.) поєднує 4 або 8 кадрів Bayer RAW для чистіших тіней; у режимі «Авто» воно вмикається при слабкому світлі, а в хорошому світлі використовує базовий формат RAW (ProRAW або Bayer RAW). Торкніться затвора ще раз під час серії, щоб зупинити після поточного блоку брекетингу й зберегти вже зняті кадри.",
     "Highlight bracket (Experimental) adds two −2 EV frames to recover bright highlights, and the stability hint suggests shutter speed and frame count without changing your manual settings.":
         "«Брекетинг світлих тонів (експериментально)» додає два кадри −2 EV для відновлення яскравих світлих тонів, а підказка стабільності радить витримку й кількість кадрів, не змінюючи ручних налаштувань.",
 ]

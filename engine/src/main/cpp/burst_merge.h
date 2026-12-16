@@ -137,7 +137,8 @@ private:
     std::vector<Shift> align(const std::vector<Plane>& alt, bool useClipResidual) const;
     float greyVar(float level) const;
     float altGreyVar(float refLevel, float relGain) const;
-    void desaturateClippedBlock(const float base[4], float out[4], float satLoFrac, float satHiFrac, float range) const;
+    void desaturateClippedBlock(const float base[4], float out[4], float satLoFrac, float satHiFrac, float range,
+                                bool capToRange = false) const;
     void denoiseUnderMerged(std::vector<uint16_t>& raw, float outScale, float outPedestal);
 
     const int width_, height_;
