@@ -71,6 +71,7 @@ private var helpTopics: [HelpTopic] {
         HelpTopic(tr("Long exposure"), tr("Smooth water, clouds, crowds, night"), [
             tr("Tap LONG by the shutter for long exposures: Water and Night trails run live at 30 fps and save a 16-bit Linear DNG; Sky, Remove people, and Night steady stack 12 MP Bayer RAW frames."),
             tr("For Water and Night trails, pick Smooth, Trails, or Hybrid right after capture before saving."),
+            tr("Track a person before you press the shutter, and Sharp subject keeps them crisp at a moment you choose, with their motion trail around them."),
             tr("Choose a duration from 3 s to 30 s, turn on −2 EV on RAW presets for bright lamps or sky highlights, and brace the phone or use a tripod."),
             tr("Tap the shutter again at any time to stop early and save all frames captured so far."),
         ]),

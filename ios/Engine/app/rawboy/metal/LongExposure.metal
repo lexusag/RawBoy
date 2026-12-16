@@ -139,6 +139,24 @@ kernel void leComposeKernel(
     outTex.write(float4(max(rgb * p.gain, float3(0.0)), 1.0), gid);
 }
 
+/** The composed look with the frozen subject mixed over it: `mask` is sampled, so it may be smaller than the frame. */
+kernel void leSubjectKernel(
+    texture2d<float, access::read> meanTex [[texture(0)]],
+    texture2d<float, access::read> maxTex [[texture(1)]],
+    texture2d<float, access::read> diffTex [[texture(2)]],
+    texture2d<float, access::write> outTex [[texture(3)]],
+    texture2d<float, access::read> snapshot [[texture(4)]],
+    texture2d<float, access::sample> mask [[texture(5)]],
+    constant LeComposeParams& p [[buffer(0)]],
+    uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= outTex.get_width() || gid.y >= outTex.get_height()) return;
+    constexpr sampler s(coord::normalized, address::clamp_to_edge, filter::linear);
+    float m = mask.sample(s, (float2(gid) + 0.5) / float2(outTex.get_width(), outTex.get_height()), level(0)).r;
+    float3 rgb = leComposePixel(meanTex.read(gid).rgb, maxTex.read(gid).rgb, diffTex.read(gid).r, p.look);
+    rgb = mix(rgb, leSanitize(snapshot.read(gid).rgb), m);
+    outTex.write(float4(max(rgb * p.gain, float3(0.0)), 1.0), gid);
+}
+
 /** Finds the per-threadgroup maximum RGB channel value of the composed image so HDR highlights pack cleanly. */
 kernel void leFindPeakKernel(
     texture2d<float, access::read> meanTex [[texture(0)]],

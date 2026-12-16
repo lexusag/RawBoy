@@ -1461,6 +1461,14 @@ let ukrainian: [String: String] = [
         "Зберегти",
     "no frames captured":
         "не знято жодного кадру",
+    "Sharp subject":
+        "Різкий об’єкт",
+    "Finding the person…":
+        "Шукаємо людину…",
+    "Track a person before you press the shutter, and Sharp subject keeps them crisp at a moment you choose, with their motion trail around them.":
+        "Увімкніть стеження за людиною перед натисканням затвора, і «Різкий об’єкт» залишить її чіткою в обрану мить, а навколо буде слід руху.",
+    "Moment at %s":
+        "Мить на %s",
     "Tap LONG by the shutter for long exposures: Water and Night trails run live at 30 fps and save a 16-bit Linear DNG; Sky, Remove people, and Night steady stack 12 MP Bayer RAW frames.":
         "Торкніться ДОВГА біля затвора для довгих витримок: «Вода» й «Світлові сліди» працюють наживо при 30 к/с і зберігають 16-бітний Linear DNG; «Небо», «Прибрати людей» і «Ніч зі штатива» складають 12-МП кадри Bayer RAW.",
     "For Water and Night trails, pick Smooth, Trails, or Hybrid right after capture before saving.":

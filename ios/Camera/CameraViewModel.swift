@@ -218,6 +218,12 @@ final class CameraViewModel: ObservableObject {
         var previewImage: UIImage?
         var isRenderingPreview: Bool = false
         var isSaving: Bool = false
+        /** The person is being looked for in the kept frames; Save waits for it. */
+        var isFindingSubject: Bool = false
+        /** When each frozen moment was, in seconds; empty without a person to keep sharp. */
+        var subjectMoments: [Double] = []
+        var subjectMoment = 0
+        var sharpSubject = true
     }
     @Published private(set) var longExposureResult: LongExposureResultState?
     private struct PendingVideoLongExposure {
@@ -243,6 +249,10 @@ final class CameraViewModel: ObservableObject {
     }
     private var pendingVideoLongExposure: PendingVideoLongExposure?
     private var videoLongExposureTask: Task<Void, Never>?
+    /** Frames kept for a sharp subject, only while a long exposure that started with one tracked is running. */
+    private var leSnapshots: LongExposureSnapshots?
+    private var leMoments: [LongExposureSubjectMoment] = []
+    private var leSubjectTask: Task<Void, Never>?
     private var lePreviewTask: Task<Void, Never>?
     private let leThumbRenderer = ThumbnailRenderer()
     /** The scene is dark enough for `BurstMode.auto` to merge Bayer frames (`LowLight`); follows the viewfinder exposure. */
@@ -1358,6 +1368,7 @@ final class CameraViewModel: ObservableObject {
         trackMark = nil
         subjectName = nil
         nameCue = SubjectPick.NameCue()
+        leSnapshots?.setPoint(nil)
         hideLabel()
     }
 
@@ -1374,7 +1385,8 @@ final class CameraViewModel: ObservableObject {
         i.tracking = tracking
         i.eligible = controller.lidarPossible
         i.onLidar = controller.lidarInUse
-        i.recording = recorder != nil || pendingVideoStart != nil
+        // A sharp-subject long exposure counts too: the swap back after a lost subject would move the frame under it.
+        i.recording = recorder != nil || pendingVideoStart != nil || leSnapshots != nil
         i.held = manualExposure != nil || manualWhite != nil || whiteBalanceLocked || exposureHeld
         i.hot = thermal.policy.level >= .serious
         i.sinceTracking = tracking ? 0 : trackingEndedAt.map { now - $0 } ?? .infinity
@@ -1513,6 +1525,7 @@ final class CameraViewModel: ObservableObject {
             let now = ProcessInfo.processInfo.systemUptime
             hiddenSince = found ? nil : (hiddenSince ?? now)
             subjectHidden = searching || (hiddenSince.map { now - $0 >= Self.hiddenGrace } ?? false)
+            leSnapshots?.setPoint(found ? CGPoint(x: x, y: y) : nil)
             // Back after being gone: say again what is followed.
             if nameCue.moved(found: found, hidden: subjectHidden, standIn: standIn) { showLabel() }
             // Each move reconfigures the device: a few a second keep the AF box on the subject, and the last one
@@ -1542,6 +1555,7 @@ final class CameraViewModel: ObservableObject {
             searching = true
             subjectHidden = true
             burstSubjectSeed?.set(nil)
+            leSnapshots?.setPoint(nil)
             // Once, if the short miss before didn't already: the lens is held and exposure meters the centre.
             if !sentHidden {
                 sentHidden = true
@@ -3517,7 +3531,11 @@ final class CameraViewModel: ObservableObject {
         } else if lockedExposureEv == nil {
             lockedExposureEv = live.map { $0.auto.exposure + $0.captureEv }
         }
-        controller.setLocks(exposure: exposureHeld, whiteBalance: whiteBalanceLocked, white: manualWhite?.xy ?? lockedWhite)
+        // A sharp-subject long exposure holds both too, so nothing the user releases meanwhile moves them: the frozen
+        // person's edge would show.
+        let shotHold = leSnapshots != nil
+        controller.setLocks(exposure: exposureHeld || shotHold, whiteBalance: whiteBalanceLocked || shotHold,
+                            white: whiteBalanceLocked ? manualWhite?.xy ?? lockedWhite : nil)
     }
 
     /** Not in the middle of a recording: the file's bitrate is fixed when it starts. */
@@ -3904,6 +3922,15 @@ final class CameraViewModel: ObservableObject {
                     burstStartedAt = started
                     stackProgress = StackProgress.start(total: plannedTotal)
                     startBurstTimer(started: started)
+                    // A subject being tracked at the shutter stays sharp: keep a few frames to cut it from.
+                    if tracking, let slots = LongExposureSnapshots.slots(availableMB: CameraController.procAvailableMemoryMB()) {
+                        let snapshots = LongExposureSnapshots(duration: Double(duration), slots: slots)
+                        snapshots.setPoint(subjectHidden ? nil : lockPoint)
+                        accumulator.snapshots = snapshots
+                        leSnapshots = snapshots
+                        // Exposure and white stay put while tracking goes on (syncLocks).
+                        syncLocks()
+                    }
                     let tier = activeVideoTier
                     let startMsg = String(
                         format: "longExpVideo %@ start: preset=%@ dur=%ds tier=%@ avail=%.0fMB",
@@ -3957,6 +3984,12 @@ final class CameraViewModel: ObservableObject {
                         }
                         self.renderer.stopLongExposure()
                         self.renderer.holdQuality = false
+                        let snapshots = self.leSnapshots
+                        if snapshots != nil {
+                            self.leSnapshots = nil
+                            self.syncLocks()
+                            self.updateLidar()
+                        }
                         let frames = accumulator.frameCount
                         let elapsed = max(0.1, Date().timeIntervalSince(started))
                         self.finishBurstUI()
@@ -4005,6 +4038,10 @@ final class CameraViewModel: ObservableObject {
                             isSaving: false
                         )
                         self.selectLongExposureLook(preset.defaultLook)
+                        if let snapshots {
+                            self.findSubject(in: snapshots, of: accumulator, orientation: LinearDngOrientation.exif(
+                                deviceDegrees: degrees, isFront: isFront, mirrorSelfie: false))
+                        }
                     }
                 } catch {
                     saver.release()
@@ -4295,6 +4332,53 @@ final class CameraViewModel: ObservableObject {
 
     // MARK: - 30 fps Video Long Exposure Post-Capture Look Picker (T5.3)
 
+    /** Looks for the tracked person in the kept frames; what it finds goes to the result sheet. */
+    private func findSubject(in snapshots: LongExposureSnapshots, of accumulator: LongExposureAccumulator,
+                             orientation: Int) {
+        longExposureResult?.isFindingSubject = true
+        leSubjectTask = Task { [weak self] in
+            let search = Task.detached(priority: .userInitiated) {
+                LongExposurePersonMask.moments(snapshots.snapshots(), orientation: orientation)
+            }
+            let moments = await withTaskCancellationHandler { await search.value } onCancel: { search.cancel() }
+            // The frames without a person aren't needed any more, the others are held by their moments.
+            snapshots.release()
+            guard let self, !Task.isCancelled, self.pendingVideoLongExposure?.accumulator === accumulator else { return }
+            self.leMoments = moments
+            self.longExposureResult?.isFindingSubject = false
+            guard let best = LongExposureSubjectImage.best(moments.map { ($0.sharpness, $0.faceVisible) }) else { return }
+            self.longExposureResult?.subjectMoments = moments.map(\.seconds)
+            self.longExposureResult?.subjectMoment = best
+            if let look = self.longExposureResult?.selectedLook { self.selectLongExposureLook(look) }
+        }
+    }
+
+    /** The moment the sheet asks to keep sharp, if any. */
+    private var chosenMoment: LongExposureSubjectMoment? {
+        guard let state = longExposureResult, state.sharpSubject, !state.subjectMoments.isEmpty,
+              leMoments.indices.contains(state.subjectMoment) else { return nil }
+        return leMoments[state.subjectMoment]
+    }
+
+    private func dropSubject() {
+        leSubjectTask?.cancel()
+        leSubjectTask = nil
+        leMoments = []
+    }
+
+    func setLongExposureSharpSubject(_ on: Bool) {
+        guard let state = longExposureResult, !state.isSaving, state.sharpSubject != on else { return }
+        longExposureResult?.sharpSubject = on
+        selectLongExposureLook(state.selectedLook)
+    }
+
+    func selectLongExposureMoment(_ index: Int) {
+        guard let state = longExposureResult, !state.isSaving, state.subjectMoments.indices.contains(index) else { return }
+        longExposureResult?.subjectMoment = index
+        longExposureResult?.sharpSubject = true
+        selectLongExposureLook(state.selectedLook)
+    }
+
     func selectLongExposureLook(_ look: LongExposureLook) {
         guard let pending = pendingVideoLongExposure, longExposureResult?.isSaving != true else { return }
         longExposureResult?.selectedLook = look
@@ -4317,6 +4401,7 @@ final class CameraViewModel: ObservableObject {
         let grainStrength = VideoDevelopPolicy.grainStrength(tier: tier, monoMode: s.monoMode, filmMono: s.filmMono)
         let accumulator = pending.accumulator
         let thumbRenderer = leThumbRenderer
+        let moment = chosenMoment
 
         lePreviewTask = Task { [weak self] in
             let lut = await lutId.asyncMap { [weak self] id in try? await self?.loadLut(id) } ?? nil
@@ -4324,7 +4409,7 @@ final class CameraViewModel: ObservableObject {
             guard !Task.isCancelled else { return }
             do {
                 let preview = try await Task.detached(priority: .userInitiated) {
-                    try accumulator.makePreviewImage(look: look)
+                    try accumulator.makePreviewImage(look: look, subject: moment)
                 }.value
                 guard !Task.isCancelled else { return }
                 let lens = LensTransform(info: LensInfo.none(width: preview.width, height: preview.height), params: devParams)
@@ -4348,7 +4433,8 @@ final class CameraViewModel: ObservableObject {
 
     func saveLongExposureResult() {
         guard let resultState = longExposureResult, !resultState.isSaving,
-              let pendingItem = pendingVideoLongExposure else { return }
+              let pendingItem = pendingVideoLongExposure, !resultState.isFindingSubject else { return }
+        let moment = chosenMoment
         longExposureResult?.isSaving = true
         lePreviewTask?.cancel()
         lePreviewTask = nil
@@ -4361,7 +4447,7 @@ final class CameraViewModel: ObservableObject {
         Task { [weak self] in
             do {
                 let dng: Data = try await Task.detached(priority: .userInitiated) {
-                    let linear16 = try pendingItem.accumulator.readbackLinear16(look: chosenLook)
+                    let linear16 = try pendingItem.accumulator.readbackLinear16(look: chosenLook, subject: moment)
                     // Immediately free GPU textures (~54 MB at 1080p) before DNG encoding and develop.
                     pendingItem.accumulator.release()
 
@@ -4404,6 +4490,7 @@ final class CameraViewModel: ObservableObject {
                 guard let self else { return }
                 self.pendingVideoLongExposure = nil
                 self.longExposureResult = nil
+                self.dropSubject()
                 self.saver.release()
                 Perf.mark("shot.captured")
                 let logMsg = String(
@@ -4429,6 +4516,7 @@ final class CameraViewModel: ObservableObject {
                 guard let self else { return }
                 self.pendingVideoLongExposure = nil
                 self.longExposureResult = nil
+                self.dropSubject()
                 self.saver.release()
                 self.pending -= 1
                 Self.log.error("longExpVideo save: \(error.localizedDescription)")
@@ -4447,6 +4535,7 @@ final class CameraViewModel: ObservableObject {
         pendingItem.accumulator.release()
         pendingVideoLongExposure = nil
         longExposureResult = nil
+        dropSubject()
         saver.release()
         pending -= 1
     }

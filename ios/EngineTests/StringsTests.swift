@@ -104,4 +104,11 @@ final class StringsTests: XCTestCase {
         XCTAssertNotEqual(tr("Save"), "Save")
         XCTAssertNotEqual(tr("no frames captured"), "no frames captured")
     }
+
+    func testLongExposureSharpSubjectTranslations() {
+        Strings.choose(.ukrainian)
+        XCTAssertNotEqual(tr("Sharp subject"), "Sharp subject")
+        XCTAssertNotEqual(tr("Finding the person…"), "Finding the person…")
+        XCTAssertNotEqual(tr("Moment at %s", "1.0s"), "Moment at 1.0s")
+    }
 }

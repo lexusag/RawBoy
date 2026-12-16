@@ -34,6 +34,9 @@ public struct LongExposureLinear16: Sendable {
  * Uses Tier-2 in-place `read_write` textures when supported (~54 MB at 1080p) and falls back cleanly to ping-pong
  * textures on GPUs without Tier-2 read-write texture support. Call `release()` immediately after reading back or
  * discarding so GPU memory is reclaimed right away.
+ *
+ * With a tracked subject, [snapshots] also keeps a few frames, and a chosen [LongExposureSubjectMoment] is composited
+ * over the look in the preview and the 16-bit readback.
  */
 public final class LongExposureAccumulator: @unchecked Sendable {
     private struct AccumParams {
@@ -59,6 +62,7 @@ public final class LongExposureAccumulator: @unchecked Sendable {
     private let findPeakPipeline: MTLComputePipelineState
     private let packLinear16Pipeline: MTLComputePipelineState
     private let appleLogDecodePipeline: MTLComputePipelineState
+    private let subjectPipeline: MTLComputePipelineState
 
     private var meanTex: [MTLTexture] = []
     private var maxTex: [MTLTexture] = []
@@ -67,6 +71,13 @@ public final class LongExposureAccumulator: @unchecked Sendable {
     private var widthValue = 0
     private var heightValue = 0
     private var frameCountValue = 0
+    private var snapshotsValue: LongExposureSnapshots?
+
+    /** Set before the first frame to keep frames for a sharp subject; nil keeps none. Freed by [release]. */
+    public var snapshots: LongExposureSnapshots? {
+        get { lock.withLock { snapshotsValue } }
+        set { lock.withLock { snapshotsValue = newValue } }
+    }
 
     public var width: Int { lock.withLock { widthValue } }
     public var height: Int { lock.withLock { heightValue } }
@@ -92,15 +103,18 @@ public final class LongExposureAccumulator: @unchecked Sendable {
         self.findPeakPipeline = try makeCompute("leFindPeakKernel")
         self.packLinear16Pipeline = try makeCompute("lePackLinear16Kernel")
         self.appleLogDecodePipeline = try makeCompute("leAppleLogDecodeKernel")
+        self.subjectPipeline = try makeCompute("leSubjectKernel")
     }
 
     /**
      * Encodes one incoming linear Rec.2020 `rgba16Float` frame into `commandBuffer`.
      * Allocates the running GPU textures lazily on the first frame; ignores mismatched dimensions.
-     * Returns the new 1-based frame count (or `0` if skipped).
+     * Returns the new 1-based frame count (or `0` if skipped). `time` (seconds) and `zoom` (the digital zoom `input`
+     * was made with) matter only to [snapshots].
      */
     @discardableResult
-    public func encodeAccumulate(commandBuffer: MTLCommandBuffer, input: MTLTexture) -> Int {
+    public func encodeAccumulate(commandBuffer: MTLCommandBuffer, input: MTLTexture,
+                                 time: Double = 0, zoom: Double = 1) -> Int {
         lock.withLock {
             let w = input.width
             let h = input.height
@@ -138,6 +152,7 @@ public final class LongExposureAccumulator: @unchecked Sendable {
                 currentSlot = next
             }
             enc.endEncoding()
+            snapshotsValue?.encode(commandBuffer: commandBuffer, input: input, time: time, zoom: zoom)
             return frameCountValue
         }
     }
@@ -194,8 +209,9 @@ public final class LongExposureAccumulator: @unchecked Sendable {
      * Reads back a composed 16-bit Linear Rec.2020 RGB buffer (`[UInt16]`) plus `baselineExposure` EV for HDR
      * headroom (`> 1.0` highlights preserved without clipping). Synchronous GPU wait; run off the main thread.
      */
-    public func readbackLinear16(look: LongExposureLook) throws -> LongExposureLinear16 {
-        let snapshot: (w: Int, h: Int, mean: MTLTexture, max: MTLTexture, diff: MTLTexture) = try lock.withLock {
+    public func readbackLinear16(look: LongExposureLook,
+                                 subject: LongExposureSubjectMoment? = nil) throws -> LongExposureLinear16 {
+        var snapshot: (w: Int, h: Int, mean: MTLTexture, max: MTLTexture, diff: MTLTexture) = try lock.withLock {
             guard frameCountValue > 0, !meanTex.isEmpty else {
                 throw MetalError(message: "long exposure accumulator has no frames")
             }
@@ -205,6 +221,14 @@ public final class LongExposureAccumulator: @unchecked Sendable {
 
         let w = snapshot.w
         let h = snapshot.h
+        var look = look
+        if let subject {
+            // Composed with the subject first; the smooth look then passes that picture through the kernels below.
+            let composite = try composite(subject, look: look, mean: snapshot.mean, max: snapshot.max,
+                                          diff: snapshot.diff, format: .rgba32Float, storage: .private)
+            snapshot.mean = composite
+            look = .smooth
+        }
         let tgW = 16
         let tgH = 16
         let groupsX = (w + tgW - 1) / tgW
@@ -269,7 +293,8 @@ public final class LongExposureAccumulator: @unchecked Sendable {
      * Composes a half-float `PreviewImage` (`rgba16Float` -> RGB `UInt16` half-floats) for the post-capture look
      * picker so switching between Smooth / Trails / Hybrid renders instantaneously through `OffscreenDeveloper`.
      */
-    public func makePreviewImage(look: LongExposureLook) throws -> PreviewImage {
+    public func makePreviewImage(look: LongExposureLook,
+                                 subject: LongExposureSubjectMoment? = nil) throws -> PreviewImage {
         let snapshot: (w: Int, h: Int, mean: MTLTexture, max: MTLTexture, diff: MTLTexture) = try lock.withLock {
             guard frameCountValue > 0, !meanTex.isEmpty else {
                 throw MetalError(message: "long exposure accumulator has no frames")
@@ -279,26 +304,33 @@ public final class LongExposureAccumulator: @unchecked Sendable {
         }
         let w = snapshot.w
         let h = snapshot.h
-        let td = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: w, height: h, mipmapped: false)
-        td.usage = [.shaderWrite, .shaderRead]
-        td.storageMode = .shared
-        guard let tex = ctx.device.makeTexture(descriptor: td),
-              let cmd = ctx.queue.makeCommandBuffer(),
-              let enc = cmd.makeComputeCommandEncoder() else {
-            throw MetalError(message: "failed to allocate preview texture")
+        let tex: MTLTexture
+        if let subject {
+            tex = try composite(subject, look: look, mean: snapshot.mean, max: snapshot.max, diff: snapshot.diff,
+                                format: .rgba16Float, storage: .shared)
+        } else {
+            let td = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: w, height: h, mipmapped: false)
+            td.usage = [.shaderWrite, .shaderRead]
+            td.storageMode = .shared
+            guard let plain = ctx.device.makeTexture(descriptor: td),
+                  let cmd = ctx.queue.makeCommandBuffer(),
+                  let enc = cmd.makeComputeCommandEncoder() else {
+                throw MetalError(message: "failed to allocate preview texture")
+            }
+            var params = ComposeParams(look: UInt32(look.rawValue), gain: 1.0)
+            enc.setComputePipelineState(composePipeline)
+            enc.setTexture(snapshot.mean, index: 0)
+            enc.setTexture(snapshot.max, index: 1)
+            enc.setTexture(snapshot.diff, index: 2)
+            enc.setTexture(plain, index: 3)
+            enc.setBytes(&params, length: MemoryLayout<ComposeParams>.stride, index: 0)
+            dispatch2D(enc, width: w, height: h)
+            enc.endEncoding()
+            cmd.commit()
+            cmd.waitUntilCompleted()
+            if let err = cmd.error { throw err }
+            tex = plain
         }
-        var params = ComposeParams(look: UInt32(look.rawValue), gain: 1.0)
-        enc.setComputePipelineState(composePipeline)
-        enc.setTexture(snapshot.mean, index: 0)
-        enc.setTexture(snapshot.max, index: 1)
-        enc.setTexture(snapshot.diff, index: 2)
-        enc.setTexture(tex, index: 3)
-        enc.setBytes(&params, length: MemoryLayout<ComposeParams>.stride, index: 0)
-        dispatch2D(enc, width: w, height: h)
-        enc.endEncoding()
-        cmd.commit()
-        cmd.waitUntilCompleted()
-        if let err = cmd.error { throw err }
 
         var rgba = [UInt16](repeating: 0, count: w * h * 4)
         tex.getBytes(&rgba, bytesPerRow: w * 8, from: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0)
@@ -311,12 +343,47 @@ public final class LongExposureAccumulator: @unchecked Sendable {
         return PreviewImage(width: w, height: h, pixels: rgb, fullWidth: w, fullHeight: h)
     }
 
-    /** Immediately releases all GPU textures (`meanTex`, `maxTex`, `diffTex`) and resets the frame count. */
+    /** The look with the subject's snapshot mixed over it by its mask, into a new texture. Waits for the GPU. */
+    private func composite(_ subject: LongExposureSubjectMoment, look: LongExposureLook,
+                           mean: MTLTexture, max: MTLTexture, diff: MTLTexture,
+                           format: MTLPixelFormat, storage: MTLStorageMode) throws -> MTLTexture {
+        let w = mean.width, h = mean.height
+        guard subject.snapshot.width == w, subject.snapshot.height == h else {
+            throw MetalError(message: "long exposure subject frame has a different size")
+        }
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: format, width: w, height: h, mipmapped: false)
+        d.usage = [.shaderWrite, .shaderRead]
+        d.storageMode = storage
+        guard let out = ctx.device.makeTexture(descriptor: d),
+              let cmd = ctx.queue.makeCommandBuffer(),
+              let enc = cmd.makeComputeCommandEncoder() else {
+            throw MetalError(message: "failed to allocate subject composite texture")
+        }
+        var params = ComposeParams(look: UInt32(look.rawValue), gain: 1.0)
+        enc.setComputePipelineState(subjectPipeline)
+        enc.setTexture(mean, index: 0)
+        enc.setTexture(max, index: 1)
+        enc.setTexture(diff, index: 2)
+        enc.setTexture(out, index: 3)
+        enc.setTexture(subject.snapshot, index: 4)
+        enc.setTexture(subject.mask, index: 5)
+        enc.setBytes(&params, length: MemoryLayout<ComposeParams>.stride, index: 0)
+        dispatch2D(enc, width: w, height: h)
+        enc.endEncoding()
+        cmd.commit()
+        cmd.waitUntilCompleted()
+        if let err = cmd.error { throw err }
+        return out
+    }
+
+    /** Immediately releases all GPU textures (`meanTex`, `maxTex`, `diffTex`, [snapshots]) and resets the frame count. */
     public func release() {
         lock.withLock {
             meanTex.removeAll()
             maxTex.removeAll()
             diffTex.removeAll()
+            snapshotsValue?.release()
+            snapshotsValue = nil
             currentSlot = 0
             widthValue = 0
             heightValue = 0

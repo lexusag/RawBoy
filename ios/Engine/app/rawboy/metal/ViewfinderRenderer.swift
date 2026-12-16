@@ -1126,7 +1126,8 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
         // Live 30 fps long exposure: fold the linearized frame into the running GPU accumulator and show the evolving
         // result right through the normal develop pipeline.
         if let le = lock.withLock({ longExposureState }) {
-            let count = le.accumulator.encodeAccumulate(commandBuffer: commands, input: linear)
+            let count = le.accumulator.encodeAccumulate(commandBuffer: commands, input: linear,
+                                                        time: time.seconds, zoom: Double(digitalZoom))
             if count > 0 {
                 le.accumulator.encodeCompose(commandBuffer: commands, into: linear, look: le.look)
                 let cb = le.onFrame

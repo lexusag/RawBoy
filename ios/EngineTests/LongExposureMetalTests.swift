@@ -196,4 +196,140 @@ final class LongExposureMetalTests: XCTestCase {
         XCTAssertEqual(Float(smooth.pixels[mid]) / 65535.0, 0.50, accuracy: 0.002)
         XCTAssertEqual(Float(trails.pixels[mid]) / 65535.0, 0.80, accuracy: 0.002)
     }
+
+    /** Feeds 10 frames of a square moving right over a dim background, 1/8 s apart. */
+    private func run(_ accumulator: LongExposureAccumulator, device: MTLDevice, queue: MTLCommandQueue) throws {
+        for f in 0..<10 {
+            let x0 = 4 + f * 4
+            let tex = try makeHalfTexture(device: device, width: 48, height: 24) { x, y in
+                (x0..<(x0 + 4)).contains(x) && (10..<14).contains(y) ? (3.0, 1.5, 0.75) : (0.1, 0.1, 0.1)
+            }
+            let cmd = try XCTUnwrap(queue.makeCommandBuffer())
+            accumulator.encodeAccumulate(commandBuffer: cmd, input: tex, time: 100 + Double(f) * 0.125)
+            cmd.commit()
+            cmd.waitUntilCompleted()
+        }
+    }
+
+    func testSharpSubjectCompositesSnapshotOverLook() throws {
+        guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else {
+            throw XCTSkip("Metal device unavailable")
+        }
+        let plain = try LongExposureAccumulator()
+        let acc = try LongExposureAccumulator()
+        defer {
+            plain.release()
+            acc.release()
+        }
+        let snapshots = LongExposureSnapshots(duration: 1.25, slots: 5)
+        snapshots.setPoint(CGPoint(x: 0.5, y: 0.5))
+        acc.snapshots = snapshots
+        try run(plain, device: device, queue: queue)
+        try run(acc, device: device, queue: queue)
+
+        // Slots every 1/4 s from 1/8 s are frames 1, 3, 5, 7 and 9; the recent copy is frame 0's, older.
+        let taken = snapshots.snapshots()
+        XCTAssertEqual(taken.count, 5)
+        XCTAssertEqual(taken.map { Int(($0.seconds * 8).rounded()) }, [1, 3, 5, 7, 9])
+
+        // Keeping frames must not change the plain result.
+        for look in LongExposureLook.allCases {
+            XCTAssertEqual(try acc.readbackLinear16(look: look).pixels, try plain.readbackLinear16(look: look).pixels)
+        }
+
+        // Frame 5's square is at x 24..<28; the mask covers it.
+        var mask = [UInt8](repeating: 0, count: 48 * 24)
+        for y in 10..<14 {
+            for x in 24..<28 { mask[y * 48 + x] = 255 }
+        }
+        let moment = try XCTUnwrap(LongExposureSubjectMoment(
+            snapshot: taken[2], mask: mask, width: 48, height: 24, sharpness: 1, faceVisible: false))
+        let plainOut = try plain.readbackLinear16(look: .smooth)
+        XCTAssertEqual(plainOut.baselineExposure, 0, accuracy: 1e-4)
+        let out = try acc.readbackLinear16(look: .smooth, subject: moment)
+        // The frozen person sets the peak: 3.0, where the mean alone stays below 1.
+        XCTAssertEqual(out.baselineExposure, log2(3.0), accuracy: 0.01)
+
+        let inside = (12 * 48 + 26) * 3
+        XCTAssertEqual(Float(out.pixels[inside]) / 65535 * 3, 3.0, accuracy: 0.01)
+        XCTAssertEqual(Float(out.pixels[inside + 1]) / 65535 * 3, 1.5, accuracy: 0.01)
+        for at in [(2, 2), (8, 12), (40, 12)] {
+            let i = (at.1 * 48 + at.0) * 3
+            XCTAssertEqual(Float(out.pixels[i]) / 65535 * 3, Float(plainOut.pixels[i]) / 65535, accuracy: 0.001)
+        }
+
+        let preview = try acc.makePreviewImage(look: .smooth, subject: moment)
+        XCTAssertEqual(Float(Float16(bitPattern: preview.pixels[inside])), 3.0, accuracy: 0.01)
+        XCTAssertEqual(Float(Float16(bitPattern: preview.pixels[(2 * 48 + 2) * 3])), 0.1, accuracy: 0.002)
+
+        acc.release()
+        XCTAssertNil(acc.snapshots)
+        XCTAssertTrue(snapshots.snapshots().isEmpty)
+    }
+
+    func testSnapshotsKeepOnlyKnownPointsAndARecentFrame() throws {
+        guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else {
+            throw XCTSkip("Metal device unavailable")
+        }
+        let acc = try LongExposureAccumulator()
+        defer { acc.release() }
+        // A 30 s plan stopped after 1 s: no slot is due yet, the recent frame stands in.
+        let early = LongExposureSnapshots(duration: 30, slots: 5)
+        early.setPoint(CGPoint(x: 0.5, y: 0.5))
+        acc.snapshots = early
+        try run(acc, device: device, queue: queue)
+        XCTAssertEqual(early.snapshots().count, 1)
+
+        // No subject seen, nothing kept.
+        acc.release()
+        let none = LongExposureSnapshots(duration: 1, slots: 5)
+        acc.snapshots = none
+        try run(acc, device: device, queue: queue)
+        XCTAssertTrue(none.snapshots().isEmpty)
+    }
+
+    func testSubjectMemoryGate() {
+        XCTAssertNil(LongExposureSnapshots.slots(availableMB: 500))
+        XCTAssertEqual(LongExposureSnapshots.slots(availableMB: 500 + 16 * 4), 0)
+        XCTAssertEqual(LongExposureSnapshots.slots(availableMB: 4000), LongExposureSnapshots.maxSlots)
+    }
+
+    func testSubjectPickerPrefersSharpFaces() {
+        XCTAssertNil(LongExposureSubjectImage.best([]))
+        XCTAssertEqual(LongExposureSubjectImage.best([(10, false), (40, false), (20, false)]), 1)
+        XCTAssertEqual(LongExposureSubjectImage.best([(40, false), (25, true), (30, true)]), 2)
+        // A face much blurrier than the sharpest frame doesn't win.
+        XCTAssertEqual(LongExposureSubjectImage.best([(100, false), (20, true)]), 0)
+    }
+
+    func testSubjectImageOrientationFeatherAndSharpness() {
+        let p = CGPoint(x: 0.2, y: 0.3)
+        for orientation in 1...8 {
+            let back = LongExposureSubjectImage.stored(
+                LongExposureSubjectImage.upright(p, orientation: orientation), orientation: orientation)
+            XCTAssertEqual(back.x, p.x, accuracy: 1e-9)
+            XCTAssertEqual(back.y, p.y, accuracy: 1e-9)
+        }
+        // EXIF 6 turns the stored picture clockwise: its top left ends up top right.
+        XCTAssertEqual(LongExposureSubjectImage.upright(.zero, orientation: 6), CGPoint(x: 1, y: 0))
+
+        // A 4 x 2 upright mask with its top left set, back onto the 2 x 4 stored picture (EXIF 6): bottom left.
+        var mask = [Float](repeating: 0, count: 8)
+        mask[0] = 1
+        let stored = LongExposureSubjectImage.restore(
+            mask: mask, maskWidth: 4, maskHeight: 2, orientation: 6, width: 2, height: 4)
+        XCTAssertEqual(stored, [0, 0, 0, 0, 0, 0, 1, 0])
+
+        let step: [Float] = (0..<64).map { $0 % 8 < 4 ? 0 : 1 }
+        let soft = LongExposureSubjectImage.feather(step, width: 8, height: 8, radius: 1)
+        XCTAssertEqual(soft[0], 0)
+        XCTAssertEqual(soft[7], 255)
+        XCTAssertTrue(soft[3] > 0 && soft[3] < 128 && soft[4] > 127 && soft[4] < 255)
+
+        let checks: [UInt8] = (0..<400).map { ($0 % 20 + $0 / 20) % 2 == 0 ? 200 : 50 }
+        let ramp: [UInt8] = (0..<400).map { UInt8($0 % 20 * 10) }
+        let all = [Bool](repeating: true, count: 400)
+        XCTAssertGreaterThan(LongExposureSubjectImage.sharpness(grey: checks, mask: all, width: 20, height: 20),
+                             LongExposureSubjectImage.sharpness(grey: ramp, mask: all, width: 20, height: 20))
+    }
 }
