@@ -174,4 +174,58 @@ final class BurstMergeTests: XCTestCase {
         XCTAssertEqual(lightOut[5], 900)
         XCTAssertEqual(lightOut[10], 1200)
     }
+
+    func testLongExposureSigmaClipTripleAndHighlights() throws {
+        let w = 32
+        let h = 24
+        let n = w * h
+        let black: [Float] = [64, 64, 64, 64]
+        let white: Float = 1023
+
+        // SigmaClip: 20 frames, mover occupies frames 0..3 (first 20%) on pixel 10; majority static 300 wins.
+        let sc = try XCTUnwrap(LongExposureStacker(
+            width: w, height: h, mode: .sigmaClip,
+            black: black, white: white, noiseScale: 0, noiseOffset: 1e-4
+        ))
+        for f in 0..<20 {
+            var frame = [UInt16](repeating: 300, count: n)
+            if f < 4 { frame[10] = 850 }
+            XCTAssertEqual(sc.addFrame(samples: frame), f + 1)
+        }
+        let scOut = try XCTUnwrap(sc.finish())
+        XCTAssertEqual(scOut[10], 300)
+        XCTAssertEqual(scOut[0], 300)
+
+        // Triple: mean, max, and diff (= max - mean).
+        let tri = try XCTUnwrap(LongExposureStacker(width: w, height: h, mode: .triple))
+        for f in 0..<10 {
+            var frame = [UInt16](repeating: 100, count: n)
+            if f == 3 { frame[7] = 900 }
+            tri.addFrame(samples: frame)
+        }
+        let mean = try XCTUnwrap(tri.finish())
+        let mx = try XCTUnwrap(tri.finishMax())
+        let diff = try XCTUnwrap(tri.finishDiff())
+        XCTAssertEqual(mean[7], 180)
+        XCTAssertEqual(mx[7], 900)
+        XCTAssertEqual(diff[7], 720)
+        XCTAssertEqual(diff[0], 0)
+
+        // Static highlight protection: clipped 0 EV + -2 EV tail extends outputLevels to +2 EV.
+        let hl = try XCTUnwrap(LongExposureStacker(
+            width: w, height: h, mode: .average,
+            black: black, white: white, extendHighlights: true
+        ))
+        let baseFrame = [UInt16](repeating: 1023, count: n)
+        hl.addFrame(samples: baseFrame)
+        hl.addFrame(samples: baseFrame)
+        // -2 EV reading of 2.5x clip = 64 + 0.625 * 959 = 663.
+        let darkFrame = [UInt16](repeating: 663, count: n)
+        XCTAssertEqual(hl.addHighlightFrame(samples: darkFrame, relGain: 4.0), 1)
+        XCTAssertEqual(hl.highlightFrames, 1)
+        _ = try XCTUnwrap(hl.finish())
+        let levels = hl.outputLevels()
+        XCTAssertEqual(levels.white, 65535, accuracy: 0.5)
+        XCTAssertEqual(levels.extraBaselineEv, 2.0, accuracy: 0.05)
+    }
 }

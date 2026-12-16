@@ -110,6 +110,28 @@ final class CameraController: NSObject, @unchecked Sendable {
         let wasCancelledEarly: Bool
     }
 
+    /** Result of a chained Bayer RAW long-exposure capture (`captureBayerLongExposure`, T4.2 & T4.3). */
+    struct BayerLongExposureResult: Sendable {
+        /** Stacked (or single-frame fallback) 16-bit Bayer CFA DNG data. */
+        let dng: Data
+        /** Number of 0 EV frames actually captured and stacked (>= 1). */
+        let framesCaptured: Int
+        /** Number of -2 EV static highlight tail frames captured (0 when highlight protection was off or stopped early). */
+        let highlightFramesCaptured: Int
+        /** Estimated total frames originally planned. */
+        let requestedFrames: Int
+        let preset: LongExposurePreset
+        /** Extra EV added to DNG `BaselineExposure` (non-zero when -2 EV highlight tail extended range). */
+        let extraBaselineEv: Float
+        let iso: Float
+        let exposureSeconds: Float
+        let compensationEv: Float
+        /** Actual highlight-protection / preset below-clip headroom achieved (EV >= 0). */
+        let drEv: Float
+        let lidar: Bool
+        let wasCancelledEarly: Bool
+    }
+
     /**
      * A still being exposed by hand (Exposure != 0): AE's metered exposure it started from, and how many captures
      * still use the manual exposure (back-to-back shots share it). The camera queue's own; nil = AE runs.
@@ -3476,6 +3498,687 @@ final class CameraController: NSObject, @unchecked Sendable {
         }
 
         /** Actual exposure gain (t x ISO) from EXIF metadata, else `photo.bracketSettings`, else the planned fallback. */
+        private static func actualGain(from photo: AVCapturePhoto, fallback: Double) -> Double {
+            if let exif = photo.metadata[kCGImagePropertyExifDictionary as String] as? [String: Any],
+               let expTime = (exif[kCGImagePropertyExifExposureTime as String] as? NSNumber)?.doubleValue,
+               expTime.isFinite, expTime > 0 {
+                let isoVal: Double? =
+                    (exif[kCGImagePropertyExifISOSpeedRatings as String] as? [NSNumber])?.first?.doubleValue
+                    ?? (exif[kCGImagePropertyExifISOSpeedRatings as String] as? NSNumber)?.doubleValue
+                if let iso = isoVal, iso.isFinite, iso > 0 {
+                    return expTime * iso
+                }
+            }
+            if let manual = photo.bracketSettings as? AVCaptureManualExposureBracketedStillImageSettings {
+                let sec = manual.exposureDuration.seconds
+                let iso = Double(manual.iso)
+                if sec.isFinite, sec > 0, iso.isFinite, iso > 0 {
+                    return sec * iso
+                }
+            }
+            return fallback
+        }
+
+        func photoOutput(_ output: AVCapturePhotoOutput, didFinishCaptureFor resolvedSettings: AVCaptureResolvedPhotoSettings,
+                         error: Error?) {
+            if let error {
+                done(.failure(error))
+            } else {
+                done(.success(()))
+            }
+        }
+    }
+
+    // ---- Chained Bayer RAW long-exposure stacking (T4.2 & T4.3) ----
+
+    /** Active chunk delegate for `captureBayerLongExposure`; kept on `queue` until each chunk finishes. */
+    private var activeLongExposureDelegate: LongExposureChunkDelegate?
+
+    /**
+     * Captures a chained Bayer RAW long exposure using `LongExposurePlan` and streams every frame immediately into
+     * `LongExposureStacker` (`Average`, `SigmaClip`, `Lighten`, or `Triple`) with optional Bayer-safe 4-level pyramid
+     * micro-shake alignment (`alignMicroShake`) and optional `-2 EV` static highlight tail frames (`highlightBracket`),
+     * then writes a 16-bit CFA DNG via `MergedDngWriter`.
+     */
+    func captureBayerLongExposure(
+        preset: LongExposurePreset,
+        durationSeconds: Int,
+        alignMicroShake: Bool = true,
+        highlightBracket: Bool = false,
+        shutterSound: Bool,
+        deviceDegrees: Int = 0,
+        gps: [String: Any]? = nil,
+        exposureEv: Float = 0,
+        drEv: Float = 0,
+        shouldStop: @escaping @Sendable () -> Bool = { false },
+        onShutter: @escaping @Sendable () -> Void,
+        onProgress: @escaping @Sendable (_ received: Int, _ total: Int) -> Void = { _, _ in },
+        onMerging: @escaping @Sendable () -> Void = {}
+    ) async throws -> BayerLongExposureResult {
+        struct LongExpSetup {
+            let bayerType: OSType
+            let plan: LongExposurePlan
+            let ois: Bool
+            let meteredGain: Double
+            let lidar: Bool
+            let restoreProRaw: Bool
+            let prevDims: CMVideoDimensions
+            let prevExposureMode: AVCaptureDevice.ExposureMode
+            let prevDuration: CMTime
+            let prevIso: Float
+            let hadHand: Bool
+            let hadExposureLock: Bool
+        }
+
+        let setup: LongExpSetup = try await withCheckedThrowingContinuation { c in
+            queue.async {
+                #if DEBUG
+                guard self.activeBurstProbe == nil else {
+                    c.resume(throwing: Failure(message: "burst probe in progress"))
+                    return
+                }
+                #endif
+                guard self.session.isRunning, !self.videoFormat, self.photoOutputAttached,
+                      self.photoOutput.connection(with: .video)?.isActive == true,
+                      self.captures.isEmpty, !self.activeBayerBurst,
+                      let device = self.input?.device else {
+                    c.resume(throwing: Failure(message: "camera not ready for long exposure"))
+                    return
+                }
+                let prevProRaw = self.photoOutput.isAppleProRAWEnabled
+                let prevDims = self.photoOutput.maxPhotoDimensions
+                if prevProRaw {
+                    self.session.beginConfiguration()
+                    self.photoOutput.isAppleProRAWEnabled = false
+                    self.session.commitConfiguration()
+                }
+                guard let bayerType = self.photoOutput.availableRawPhotoPixelFormatTypes.first(where: {
+                    AVCapturePhotoOutput.isBayerRAWPixelFormat($0)
+                }) else {
+                    if prevProRaw {
+                        self.session.beginConfiguration()
+                        self.photoOutput.isAppleProRAWEnabled = true
+                        self.photoOutput.maxPhotoDimensions = prevDims
+                        self.session.commitConfiguration()
+                    }
+                    c.resume(throwing: Failure(message: "no Bayer RAW format on this lens"))
+                    return
+                }
+
+                let isFront = self.current?.isFront == true
+                let angle = CGFloat(CameraOrientation.photoRotationAngle(
+                    portraitAngle: self.portraitCaptureAngle, deviceDegrees: deviceDegrees, isFront: isFront))
+                if let connection = self.photoOutput.connection(with: .video),
+                   connection.isVideoRotationAngleSupported(angle) {
+                    connection.videoRotationAngle = angle
+                    if connection.isVideoMirroringSupported {
+                        connection.automaticallyAdjustsVideoMirroring = false
+                        connection.isVideoMirrored = isFront
+                    }
+                }
+
+                let fmt = device.activeFormat
+                let minDurNs = Int64(max(1.0, (fmt.minExposureDuration.seconds * 1e9).rounded()))
+                let maxDurNs = Int64(max(Double(minDurNs), (fmt.maxExposureDuration.seconds * 1e9).rounded()))
+                let limits = BurstExposureLimits(
+                    minIso: fmt.minISO,
+                    maxIso: fmt.maxISO,
+                    minDurationNs: minDurNs,
+                    maxDurationNs: maxDurNs
+                )
+                let curDurSec = device.exposureDuration.seconds
+                let meteredDurNs = Int64(max(Double(minDurNs), ((curDurSec.isFinite && curDurSec > 0 ? curDurSec : 1.0 / 60.0) * 1e9).rounded()))
+                let meteredIso = device.iso
+                let meteredGain = Double(meteredDurNs) / 1e9 * Double(meteredIso)
+                let manualOrLocked = (self.hand != nil || self.exposureLocked)
+                let maxBracket = self.photoOutput.maxBracketedCapturePhotoCount
+                let plan = LongExposurePlan.build(
+                    preset: preset,
+                    durationSeconds: durationSeconds,
+                    maxBracketCount: maxBracket,
+                    meteredDurationNs: meteredDurNs,
+                    meteredIso: meteredIso,
+                    exposureEv: exposureEv,
+                    drEv: drEv,
+                    alignMicroShake: alignMicroShake,
+                    highlightBracket: highlightBracket,
+                    manualOrLocked: manualOrLocked,
+                    limits: limits
+                )
+                let ois = self.photoOutput.isLensStabilizationDuringBracketedCaptureSupported
+                self.activeBayerBurst = true
+                c.resume(returning: LongExpSetup(
+                    bayerType: bayerType,
+                    plan: plan,
+                    ois: ois,
+                    meteredGain: meteredGain,
+                    lidar: self.standIn,
+                    restoreProRaw: prevProRaw,
+                    prevDims: prevDims,
+                    prevExposureMode: device.exposureMode,
+                    prevDuration: device.exposureDuration,
+                    prevIso: device.iso,
+                    hadHand: self.hand != nil,
+                    hadExposureLock: self.exposureLocked
+                ))
+            }
+        }
+
+        let restoreState: @Sendable () async -> Void = { [weak self] in
+            guard let self else { return }
+            await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+                self.queue.async {
+                    self.activeLongExposureDelegate = nil
+                    self.activeBayerBurst = false
+                    if setup.restoreProRaw, self.photoOutputAttached, self.photoOutput.isAppleProRAWSupported {
+                        self.session.beginConfiguration()
+                        self.photoOutput.isAppleProRAWEnabled = true
+                        self.photoOutput.maxPhotoDimensions = setup.prevDims
+                        self.session.commitConfiguration()
+                    }
+                    if self.hand != nil {
+                        self.applyManualExposure()
+                    } else if let device = self.input?.device {
+                        if self.exposureLocked {
+                            let fmt = device.activeFormat
+                            let dur = CMTimeClampToRange(
+                                setup.prevDuration,
+                                range: CMTimeRange(start: fmt.minExposureDuration, end: fmt.maxExposureDuration)
+                            )
+                            let iso = min(max(setup.prevIso, fmt.minISO), fmt.maxISO)
+                            if device.isExposureModeSupported(.custom) {
+                                try? device.lockForConfiguration()
+                                device.setExposureModeCustom(duration: dur, iso: iso)
+                                device.unlockForConfiguration()
+                            }
+                        } else {
+                            let autoMode: AVCaptureDevice.ExposureMode =
+                                (setup.prevExposureMode == .autoExpose || setup.prevExposureMode == .continuousAutoExposure)
+                                ? setup.prevExposureMode
+                                : .continuousAutoExposure
+                            if device.exposureMode != autoMode, device.isExposureModeSupported(autoMode) {
+                                try? device.lockForConfiguration()
+                                device.exposureMode = autoMode
+                                device.unlockForConfiguration()
+                            }
+                        }
+                    }
+                    c.resume()
+                }
+            }
+        }
+
+        let interruptedFlag = AtomicFlag()
+        let interruptObs = NotificationCenter.default.addObserver(
+            forName: AVCaptureSession.wasInterruptedNotification, object: session, queue: nil
+        ) { _ in
+            interruptedFlag.set()
+        }
+
+        let stackMode = LongExposureStacker.Mode(rawValue: setup.plan.preset.accumulation.rawValue) ?? .average
+        let stackSession = LongExposureStackSession(
+            mode: stackMode,
+            alignMicroShake: setup.plan.alignMicroShake,
+            extendHighlights: !setup.plan.highlightTailSpecs.isEmpty
+        )
+        let totalPlanned = setup.plan.totalPlannedFrames
+        let started = Date()
+        var wasCancelledEarly = false
+        var fatalError: Error?
+        var chunkIdx = 0
+
+        // Chain normal-exposure Bayer bracket chunks until target duration or frame count is reached.
+        while true {
+            if chunkIdx > 0 {
+                if stackSession.cannotStack { break }
+                if shouldStop() || Task.isCancelled || interruptedFlag.isSet {
+                    wasCancelledEarly = true
+                    break
+                }
+                if stackSession.normalFrames >= 2 && Date().timeIntervalSince(started) >= Double(setup.plan.durationSeconds) {
+                    break
+                }
+            }
+            let chunk = setup.plan.nextNormalChunk(capturedFrames: stackSession.normalFrames)
+            if chunk.isEmpty { break }
+            do {
+                try await runLongExposureChunk(
+                    bayerType: setup.bayerType,
+                    chunk: chunk,
+                    isHighlightChunk: false,
+                    ois: setup.ois,
+                    shutterSound: shutterSound,
+                    isFirstChunk: chunkIdx == 0,
+                    gps: gps,
+                    stackSession: stackSession,
+                    totalPlanned: totalPlanned,
+                    onShutter: onShutter,
+                    onProgress: onProgress
+                )
+            } catch {
+                if stackSession.normalFrames > 0 {
+                    Self.log.notice("bayerLongExp chunk \(chunkIdx) stopped early (\(stackSession.normalFrames) frames): \(error.localizedDescription, privacy: .public)")
+                    wasCancelledEarly = true
+                    break
+                } else {
+                    fatalError = error
+                    break
+                }
+            }
+            chunkIdx += 1
+        }
+
+        // Optional -2 EV static highlight tail frames (T4.3) when not cancelled early.
+        if fatalError == nil && !wasCancelledEarly && !stackSession.cannotStack
+            && !setup.plan.highlightTailSpecs.isEmpty && stackSession.normalFrames >= 1
+            && !shouldStop() && !Task.isCancelled && !interruptedFlag.isSet {
+            do {
+                try await runLongExposureChunk(
+                    bayerType: setup.bayerType,
+                    chunk: setup.plan.highlightTailSpecs,
+                    isHighlightChunk: true,
+                    ois: setup.ois,
+                    shutterSound: false,
+                    isFirstChunk: false,
+                    gps: nil,
+                    stackSession: stackSession,
+                    totalPlanned: totalPlanned,
+                    onShutter: {},
+                    onProgress: onProgress
+                )
+            } catch {
+                Self.log.notice("bayerLongExp highlight tail skipped: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+
+        NotificationCenter.default.removeObserver(interruptObs)
+        await restoreState()
+
+        if let fatalError {
+            stackSession.abort()
+            throw fatalError
+        }
+
+        onMerging()
+        let finished = try stackSession.finish()
+        let spec = setup.plan.frameSpec
+        let manualOrLocked = setup.hadHand || setup.hadExposureLock
+        let compEv = manualOrLocked
+            ? 0
+            : ExposureProgram.capturedEv(exposureNs: spec.exposureNs, iso: spec.iso, meteredGain: setup.meteredGain)
+        let appliedDr = BurstCapturePlan.appliedDrEv(
+            exposureEv: exposureEv,
+            actualCaptureEv: compEv,
+            requestedDrEv: setup.plan.requestedHeadroomEv,
+            manualOrLocked: manualOrLocked
+        )
+
+        let logMsg = String(
+            format: "bayerLongExp done: preset=%@ %d+%d/%d frames dur=%ds align=%d drEv=%.2f extraEv=%.2f cancelled=%@ avail=%.0fMB",
+            preset.rawValue, finished.normalFrames, finished.highlightFrames, totalPlanned, setup.plan.durationSeconds,
+            setup.plan.alignMicroShake ? 1 : 0, appliedDr, finished.extraBaselineEv,
+            wasCancelledEarly ? "true" : "false", Self.procAvailableMemoryMB()
+        )
+        Self.log.notice("\(logMsg, privacy: .public)")
+
+        return BayerLongExposureResult(
+            dng: finished.dng,
+            framesCaptured: finished.normalFrames,
+            highlightFramesCaptured: finished.highlightFrames,
+            requestedFrames: totalPlanned,
+            preset: preset,
+            extraBaselineEv: finished.extraBaselineEv,
+            iso: spec.iso,
+            exposureSeconds: Float(Double(spec.exposureNs) / 1e9),
+            compensationEv: compEv,
+            drEv: appliedDr,
+            lidar: setup.lidar,
+            wasCancelledEarly: wasCancelledEarly
+        )
+    }
+
+    private func runLongExposureChunk(
+        bayerType: OSType,
+        chunk: [BurstFrameSpec],
+        isHighlightChunk: Bool,
+        ois: Bool,
+        shutterSound: Bool,
+        isFirstChunk: Bool,
+        gps: [String: Any]?,
+        stackSession: LongExposureStackSession,
+        totalPlanned: Int,
+        onShutter: @escaping @Sendable () -> Void,
+        onProgress: @escaping @Sendable (Int, Int) -> Void
+    ) async throws {
+        try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
+            queue.async {
+                guard self.session.isRunning, self.photoOutput.connection(with: .video)?.isActive == true else {
+                    c.resume(throwing: Failure(message: "camera session inactive"))
+                    return
+                }
+                let bracketed = chunk.map { spec in
+                    AVCaptureManualExposureBracketedStillImageSettings.manualExposureSettings(
+                        exposureDuration: CMTime(value: spec.exposureNs, timescale: 1_000_000_000),
+                        iso: spec.iso
+                    )
+                }
+                let settings = AVCapturePhotoBracketSettings(
+                    rawPixelFormatType: bayerType, processedFormat: nil, bracketedSettings: bracketed
+                )
+                settings.isLensStabilizationEnabled = ois
+                if #available(iOS 18.0, *), self.photoOutput.isShutterSoundSuppressionSupported {
+                    settings.isShutterSoundSuppressionEnabled = !shutterSound
+                }
+                let delegate = LongExposureChunkDelegate(
+                    chunk: chunk,
+                    isHighlightChunk: isHighlightChunk,
+                    gps: gps,
+                    isFirstChunk: isFirstChunk,
+                    stackSession: stackSession,
+                    totalPlanned: totalPlanned,
+                    onShutter: onShutter,
+                    onProgress: onProgress
+                ) { [weak self] result in
+                    self?.queue.async { self?.activeLongExposureDelegate = nil }
+                    c.resume(with: result)
+                }
+                self.activeLongExposureDelegate = delegate
+                self.photoOutput.capturePhoto(with: settings, delegate: delegate)
+            }
+        }
+    }
+
+    /**
+     * Thread-safe streaming accumulator for one Bayer long-exposure capture: keeps frame 0's reference DNG, streams
+     * every frame's 16-bit Bayer pixels into `LongExposureStacker` immediately (zero-copy `CVPixelBuffer` when verified
+     * bit-identical to stage-1, else `MergedDngWriter.extractStage1`), and writes the stacked CFA DNG on `finish()`.
+     */
+    private final class LongExposureStackSession: @unchecked Sendable {
+        private let lock = NSLock()
+        private let mode: LongExposureStacker.Mode
+        private let alignMicroShake: Bool
+        private let extendHighlights: Bool
+        private var refDng: Data?
+        private var refGain: Double = 1.0
+        private var width = 0
+        private var height = 0
+        private var canStreamPixelBuffer = false
+        private var stacker: LongExposureStacker?
+        private var normalCount = 0
+        private var hlCount = 0
+        private var fellBackToSingle = false
+        private var ingestError: Error?
+
+        init(mode: LongExposureStacker.Mode, alignMicroShake: Bool, extendHighlights: Bool) {
+            self.mode = mode
+            self.alignMicroShake = alignMicroShake
+            self.extendHighlights = extendHighlights
+        }
+
+        var normalFrames: Int { lock.withLock { normalCount } }
+        var totalFrames: Int { lock.withLock { normalCount + hlCount } }
+        var cannotStack: Bool { lock.withLock { fellBackToSingle } }
+
+        func ingest(
+            photo: AVCapturePhoto,
+            gain: Double,
+            isHighlight: Bool,
+            gps: [String: Any]?,
+            customizer: AVCapturePhotoFileDataRepresentationCustomizer
+        ) -> Int {
+            autoreleasepool {
+                lock.lock()
+                let isRef = (refDng == nil)
+                let streamPB = canStreamPixelBuffer
+                let expectedW = width
+                let expectedH = height
+                let activeStacker = stacker
+                let baseGain = refGain
+                lock.unlock()
+
+                if isRef {
+                    guard !isHighlight,
+                          let dngData = (gps == nil ? photo.fileDataRepresentation() : photo.fileDataRepresentation(with: customizer)) else {
+                        lock.withLock { if ingestError == nil { ingestError = Failure(message: "reference frame has no DNG data") } }
+                        return totalFrames
+                    }
+                    do {
+                        let s1 = try MergedDngWriter.extractStage1(from: dngData)
+                        guard let st = LongExposureStacker(
+                            width: s1.width,
+                            height: s1.height,
+                            mode: mode,
+                            black: s1.black,
+                            white: s1.white,
+                            noiseScale: s1.noiseScale,
+                            noiseOffset: s1.noiseOffset,
+                            alignMicroShake: alignMicroShake,
+                            extendHighlights: extendHighlights
+                        ) else {
+                            throw Failure(message: "failed to create LongExposureStacker")
+                        }
+                        _ = st.addFrame(samples: s1.pixels)
+                        let pbMatches = Self.pixelBufferMatchesStage1(photo.pixelBuffer, stage1: s1)
+                        return lock.withLock {
+                            refDng = dngData
+                            refGain = gain > 0 ? gain : 1.0
+                            width = s1.width
+                            height = s1.height
+                            canStreamPixelBuffer = pbMatches
+                            stacker = st
+                            normalCount = 1
+                            return normalCount + hlCount
+                        }
+                    } catch {
+                        CameraController.log.warning("bayerLongExp reference cannot stack, keeping single shot: \(error.localizedDescription, privacy: .public)")
+                        return lock.withLock {
+                            refDng = dngData
+                            stacker = nil
+                            normalCount = 1
+                            fellBackToSingle = true
+                            return normalCount + hlCount
+                        }
+                    }
+                }
+
+                guard let activeStacker else { return totalFrames }
+                let relGain = Float((gain > 0 && baseGain > 0) ? (baseGain / gain) : 4.0)
+
+                if streamPB, let pb = photo.pixelBuffer,
+                   CVPixelBufferGetWidth(pb) == expectedW,
+                   CVPixelBufferGetHeight(pb) == expectedH,
+                   CVPixelBufferGetBytesPerRow(pb) >= expectedW * 2 {
+                    CVPixelBufferLockBaseAddress(pb, .readOnly)
+                    defer { CVPixelBufferUnlockBaseAddress(pb, .readOnly) }
+                    if let base = CVPixelBufferGetBaseAddress(pb) {
+                        let rowStride = CVPixelBufferGetBytesPerRow(pb)
+                        let rc = isHighlight
+                            ? activeStacker.addHighlightFrame(bytes: base, rowStride: rowStride, relGain: relGain)
+                            : activeStacker.addFrame(bytes: base, rowStride: rowStride)
+                        if rc >= 0 {
+                            return lock.withLock {
+                                if isHighlight { hlCount += 1 } else { normalCount += 1 }
+                                return normalCount + hlCount
+                            }
+                        }
+                    }
+                }
+
+                guard let frameDng = photo.fileDataRepresentation() else { return totalFrames }
+                do {
+                    let s1 = try MergedDngWriter.extractStage1(from: frameDng)
+                    guard s1.width == expectedW, s1.height == expectedH else { return totalFrames }
+                    let rc = isHighlight
+                        ? activeStacker.addHighlightFrame(samples: s1.pixels, relGain: relGain)
+                        : activeStacker.addFrame(samples: s1.pixels)
+                    if rc >= 0 {
+                        return lock.withLock {
+                            if isHighlight { hlCount += 1 } else { normalCount += 1 }
+                            return normalCount + hlCount
+                        }
+                    }
+                } catch {
+                    CameraController.log.warning("bayerLongExp frame extract skipped: \(error.localizedDescription, privacy: .public)")
+                }
+                return totalFrames
+            }
+        }
+
+        struct Finished {
+            let dng: Data
+            let normalFrames: Int
+            let highlightFrames: Int
+            let extraBaselineEv: Float
+        }
+
+        func finish() throws -> Finished {
+            let (ref, st, nCount, hCount, w, h, err) = lock.withLock {
+                (refDng, stacker, normalCount, hlCount, width, height, ingestError)
+            }
+            defer {
+                st?.close()
+                lock.withLock {
+                    stacker = nil
+                    refDng = nil
+                }
+            }
+            guard let ref, nCount >= 1 else {
+                throw err ?? Failure(message: "no Bayer frames captured")
+            }
+            if (nCount == 1 && hCount == 0) || st == nil {
+                return Finished(dng: ref, normalFrames: 1, highlightFrames: 0, extraBaselineEv: 0)
+            }
+            guard let st, let ptr = st.finishPointer() else {
+                return Finished(dng: ref, normalFrames: 1, highlightFrames: 0, extraBaselineEv: 0)
+            }
+            let levels = st.outputLevels()
+            let extended = levels.extraBaselineEv > 0
+            let stackedDng = try MergedDngWriter.writeMergedCfa(
+                referenceDng: ref,
+                pixels: ptr,
+                width: w,
+                height: h,
+                black: extended ? levels.black : nil,
+                white: extended ? levels.white : 0,
+                extraBaselineEv: levels.extraBaselineEv,
+                effectiveFrames: Float(max(1, nCount))
+            )
+            return Finished(
+                dng: stackedDng,
+                normalFrames: nCount,
+                highlightFrames: hCount,
+                extraBaselineEv: levels.extraBaselineEv
+            )
+        }
+
+        func abort() {
+            lock.withLock {
+                stacker?.close()
+                stacker = nil
+                refDng = nil
+            }
+        }
+
+        private static func pixelBufferMatchesStage1(_ pb: CVPixelBuffer?, stage1: MergedDngWriter.Stage1) -> Bool {
+            guard let pb else { return false }
+            let fmt = CVPixelBufferGetPixelFormatType(pb)
+            let is14Bayer = fmt == kCVPixelFormatType_14Bayer_GRBG
+                || fmt == kCVPixelFormatType_14Bayer_RGGB
+                || fmt == kCVPixelFormatType_14Bayer_BGGR
+                || fmt == kCVPixelFormatType_14Bayer_GBRG
+            guard is14Bayer,
+                  CVPixelBufferGetWidth(pb) == stage1.width,
+                  CVPixelBufferGetHeight(pb) == stage1.height,
+                  CVPixelBufferGetBytesPerRow(pb) >= stage1.width * 2 else {
+                return false
+            }
+            CVPixelBufferLockBaseAddress(pb, .readOnly)
+            defer { CVPixelBufferUnlockBaseAddress(pb, .readOnly) }
+            guard let base = CVPixelBufferGetBaseAddress(pb) else { return false }
+            let rowBytes = CVPixelBufferGetBytesPerRow(pb)
+            let stepY = max(1, stage1.height / 4)
+            let stepX = max(1, stage1.width / 4)
+            for yi in 0..<4 {
+                let y = min(stage1.height - 1, yi * stepY + stepY / 2)
+                let rowPtr = base.advanced(by: y * rowBytes).assumingMemoryBound(to: UInt16.self)
+                for xi in 0..<4 {
+                    let x = min(stage1.width - 1, xi * stepX + stepX / 2)
+                    if rowPtr[x] != stage1.pixels[y * stage1.width + x] {
+                        return false
+                    }
+                }
+            }
+            return true
+        }
+    }
+
+    /** Streams one chained Bayer long-exposure chunk directly into `LongExposureStackSession`. */
+    private final class LongExposureChunkDelegate: NSObject, AVCapturePhotoCaptureDelegate, AVCapturePhotoFileDataRepresentationCustomizer {
+        private let chunk: [BurstFrameSpec]
+        private let isHighlightChunk: Bool
+        private let gps: [String: Any]?
+        private let isFirstChunk: Bool
+        private let stackSession: LongExposureStackSession
+        private let totalPlanned: Int
+        private let onShutter: @Sendable () -> Void
+        private let onProgress: @Sendable (Int, Int) -> Void
+        private let done: (Result<Void, Error>) -> Void
+        private var shutterFired = false
+        private var slotIndex = 0
+
+        init(
+            chunk: [BurstFrameSpec],
+            isHighlightChunk: Bool,
+            gps: [String: Any]?,
+            isFirstChunk: Bool,
+            stackSession: LongExposureStackSession,
+            totalPlanned: Int,
+            onShutter: @escaping @Sendable () -> Void,
+            onProgress: @escaping @Sendable (Int, Int) -> Void,
+            done: @escaping (Result<Void, Error>) -> Void
+        ) {
+            self.chunk = chunk
+            self.isHighlightChunk = isHighlightChunk
+            self.gps = gps
+            self.isFirstChunk = isFirstChunk
+            self.stackSession = stackSession
+            self.totalPlanned = totalPlanned
+            self.onShutter = onShutter
+            self.onProgress = onProgress
+            self.done = done
+        }
+
+        func replacementMetadata(for photo: AVCapturePhoto) -> [String: Any]? {
+            guard let gps else { return nil }
+            var metadata = photo.metadata
+            metadata[kCGImagePropertyGPSDictionary as String] = gps
+            return metadata
+        }
+
+        func photoOutput(_ output: AVCapturePhotoOutput, willCapturePhotoFor resolvedSettings: AVCaptureResolvedPhotoSettings) {
+            if isFirstChunk && !shutterFired {
+                shutterFired = true
+                onShutter()
+            }
+        }
+
+        func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {
+            let idx = slotIndex
+            slotIndex += 1
+            guard error == nil, photo.isRawPhoto else { return }
+            let slot = max(0, min(photo.photoCount - 1, chunk.count - 1))
+            let fallbackSpec = (photo.photoCount >= 1 ? chunk[slot] : (idx < chunk.count ? chunk[idx] : chunk.last!))
+            let gain = Self.actualGain(from: photo, fallback: fallbackSpec.gain)
+            let received = stackSession.ingest(
+                photo: photo,
+                gain: gain,
+                isHighlight: isHighlightChunk,
+                gps: gps,
+                customizer: self
+            )
+            onProgress(received, totalPlanned)
+        }
+
         private static func actualGain(from photo: AVCapturePhoto, fallback: Double) -> Double {
             if let exif = photo.metadata[kCGImagePropertyExifDictionary as String] as? [String: Any],
                let expTime = (exif[kCGImagePropertyExifExposureTime as String] as? NSNumber)?.doubleValue,

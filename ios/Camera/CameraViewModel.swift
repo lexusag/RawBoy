@@ -187,11 +187,13 @@ final class CameraViewModel: ObservableObject {
     @Published private(set) var stackProgress: StackProgress?
     /** True while a multi-frame capture or merge is in progress (`T3.1` / `T3.4`). */
     var isMerging: Bool { stackProgress != nil }
+    /** Unified Long Exposure mode (Wave 5 Bayer path); starts off on launch so everyday shooting is untouched. */
+    @Published private(set) var longExposureMode = false
     /** The scene is dark enough for `BurstMode.auto` to merge Bayer frames (`LowLight`); follows the viewfinder exposure. */
     @Published private(set) var lowLight = false
     /** True when the next photo shutter press will run Bayer burst merge (burstMode merges + flash off + RAW lens + photo mode). */
     var bayerBurstActive: Bool {
-        !videoMode && !controller.shootsJpeg && settings.burstMode.merges(lowLight: lowLight)
+        !videoMode && !longExposureMode && !controller.shootsJpeg && settings.burstMode.merges(lowLight: lowLight)
             && (info?.hasFlash != true || settings.flash == .off)
     }
     /** Classified holding stability from CoreMotion (`T3.3`); advisory only, never overrides manual exposure. */
@@ -2415,7 +2417,7 @@ final class CameraViewModel: ObservableObject {
     func updateIdleTimer() {
         let galleryLeft = galleryOpen && ProcessInfo.processInfo.systemUptime - galleryOpenedAt >= IdlePolicy.steps[2]
         let on = IdlePolicy.keepsScreenOn(
-            recording: recorder != nil || finishingRecordings > 0,
+            recording: recorder != nil || finishingRecordings > 0 || longExposureMode || isMerging,
             // Shots held back by heat don't count: the phone may lock and cool.
             saving: pending > 0 && !thermal.policy.actions.pauseDevelop,
             active: active, viewfinder: !galleryLeft && status != .needsPermission, charging: charging,
@@ -2500,7 +2502,7 @@ final class CameraViewModel: ObservableObject {
             || galleryOpen || settingsOpen || panelOpen || tuning.remaining > 0
             // Screen mirroring, AirPlay, a screen recording: somebody is watching.
             || scene?.screen.isCaptured == true
-        inputs.tripod = tripod
+        inputs.tripod = tripod || longExposureMode || isMerging
         inputs.charging = charging
         inputs.noSavingOnCharger = settings.noSavingOnCharger
         inputs.thermal = thermal.policy.level
@@ -3225,7 +3227,14 @@ final class CameraViewModel: ObservableObject {
     // MARK: - Video
 
     func setVideoMode(_ on: Bool) {
-        guard on != videoMode, recorder == nil, !isMerging, status == .ready, !switchingLens else { return }
+        guard recorder == nil, !isMerging, status == .ready, !switchingLens else { return }
+        if !on && longExposureMode {
+            longExposureMode = false
+            updateIdleTimer()
+            idleTick()
+        }
+        guard on != videoMode else { return }
+        if on { longExposureMode = false }
         cancelPendingVideoStart()
         // Photo and video keep their own ISO and shutter; the first visit to video starts from photo's. Never the
         // other way: a hand made in video has no photo develop exposure.
@@ -3255,6 +3264,38 @@ final class CameraViewModel: ObservableObject {
             if active, let info { switchTo(info) } else { switchingLens = false }
         }
         publish()
+    }
+
+    // MARK: - Long Exposure (Wave 5 Bayer path)
+
+    func setLongExposureMode(_ on: Bool) {
+        guard recorder == nil, !isMerging, status == .ready, !switchingLens else { return }
+        if on && videoMode {
+            setVideoMode(false)
+        }
+        guard on != longExposureMode else { return }
+        longExposureMode = on
+        updateIdleTimer()
+        idleTick()
+    }
+
+    func setLongExposurePreset(_ preset: LongExposurePreset) {
+        guard !isMerging, LongExposurePreset.bayerPresets.contains(preset) else { return }
+        settings.longExposurePreset = preset
+        settings.longExposureDuration = preset.defaultDurationSeconds
+        CameraSettingsStore.save(settings)
+    }
+
+    func setLongExposureDuration(_ seconds: Int) {
+        guard !isMerging else { return }
+        settings.longExposureDuration = min(max(seconds, LongExposurePreset.minDurationSeconds), LongExposurePreset.maxDurationSeconds)
+        CameraSettingsStore.save(settings)
+    }
+
+    func setLongExposureHighlightBracket(_ on: Bool) {
+        guard !isMerging else { return }
+        settings.longExposureHighlightBracket = on
+        CameraSettingsStore.save(settings)
     }
 
     private static func requestMicrophone() async -> Bool {
@@ -3709,6 +3750,108 @@ final class CameraViewModel: ObservableObject {
         Perf.mark("shot.press")
         pending += 1
         saver.reserve()
+
+        if longExposureMode {
+            if jpegLens {
+                saver.release()
+                pending -= 1
+                fail(tr("Long exposure requires a RAW lens"))
+                return
+            }
+            let preset = s.longExposurePreset
+            let duration = s.longExposureDuration
+            let hlBracket = s.longExposureHighlightBracket
+            let leDrEv: Float = hlBracket ? 0 : effectiveDrEv
+            let estTotal = max(2, Int((Double(duration) / max(Double(liveFrames.exposureSeconds), LongExposurePlan.minFrameCadenceSeconds)).rounded(.down)))
+                + (hlBracket ? BurstCapturePlan.highlightBracketTailOffsets.count : 0)
+            let plannedTotal = min(estTotal, LongExposurePlan.maxPlannedFrames + 2)
+            let stopFlag = BurstStopFlag()
+            let started = Date()
+            burstStopFlag = stopFlag
+            burstStoppedByThermal = false
+            burstStartedAt = started
+            stackProgress = StackProgress.start(total: plannedTotal)
+            startBurstTimer(started: started)
+            let startMsg = String(
+                format: "longExp %@ start: preset=%@ dur=%ds hl=%d drEv=%.1f avail=%.0fMB",
+                name, preset.rawValue, duration, hlBracket ? 1 : 0, leDrEv, CameraController.procAvailableMemoryMB()
+            )
+            Self.log.notice("\(startMsg, privacy: .public)")
+            UIAccessibility.post(notification: .announcement, argument: tr("Starting %s long exposure", tr(preset.titleKey)))
+            let vfBase = live?.base
+            let vfExp = live?.auto.exposure ?? 0
+            Task {
+                do {
+                    let result = try await controller.captureBayerLongExposure(
+                        preset: preset,
+                        durationSeconds: duration,
+                        alignMicroShake: preset.supportsMicroShakeAlign,
+                        highlightBracket: hlBracket,
+                        shutterSound: s.shutterSound,
+                        deviceDegrees: degrees,
+                        gps: gps,
+                        exposureEv: s.exposureEv,
+                        drEv: leDrEv,
+                        shouldStop: { stopFlag.isStopped },
+                        onShutter: { [weak self] in
+                            Task { @MainActor in self?.shutterCount += 1 }
+                        },
+                        onProgress: { [weak self] received, total in
+                            Task { @MainActor in
+                                guard let self else { return }
+                                self.stackProgress?.advance(
+                                    captured: received,
+                                    total: total,
+                                    elapsedSeconds: Date().timeIntervalSince(started)
+                                )
+                            }
+                        },
+                        onMerging: { [weak self] in
+                            Task { @MainActor in
+                                self?.stackProgress?.beginMerging(elapsedSeconds: Date().timeIntervalSince(started))
+                            }
+                        }
+                    )
+                    let totalMs = Int(Date().timeIntervalSince(started) * 1000)
+                    let logMsg = String(
+                        format: "longExp %@: preset=%@ %d+%d/%d frames drEv=%.2f extraEv=%.2f time=%dms avail=%.0fMB cancelled=%@",
+                        name, result.preset.rawValue, result.framesCaptured, result.highlightFramesCaptured,
+                        result.requestedFrames, result.drEv, result.extraBaselineEv, totalMs,
+                        CameraController.procAvailableMemoryMB(), result.wasCancelledEarly ? "true" : "false"
+                    )
+                    Self.log.notice("\(logMsg, privacy: .public)")
+                    let data = result.dng
+                    let file = try await Task.detached(priority: .userInitiated) { try UnsavedStore.store(data, name: name) }.value
+                    let stoppedByThermal = burstStoppedByThermal
+                    finishBurstUI()
+                    saver.release()
+                    Perf.mark("shot.captured")
+                    if result.wasCancelledEarly {
+                        let note = tr("Saved %s of %s frames", result.framesCaptured, result.requestedFrames)
+                        if !stoppedByThermal { message = note }
+                        UIAccessibility.post(notification: .announcement, argument: note)
+                    }
+                    saver.enqueue(CapturedShot(
+                        file: file, name: name, settings: s, viewfinderKey: nil,
+                        iso: result.iso, exposureSeconds: result.exposureSeconds,
+                        compensationEv: result.compensationEv, drEv: result.drEv,
+                        mayHaveFace: mayHaveFace, viewfinder: vfBase, viewfinderExposure: vfExp,
+                        meter: meter, date: Date(), frameNumber: frameNumber, spotMetered: spotMetered,
+                        lockedExposureEv: manual?.lockedEv(compensationEv: result.compensationEv) ?? lockedEv,
+                        rawFormat: .bayer, tuning: tuningNumber, tuningNote: tuningNote,
+                        digitalZoom: shotZoom, setKelvin: setKelvin, byHand: manual != nil, matchKey: nil,
+                        effectiveFrames: Float(max(1, result.framesCaptured)), burstExtraBaselineEv: result.extraBaselineEv
+                    ))
+                } catch {
+                    finishBurstUI()
+                    saver.release()
+                    Self.log.error("longExp capture: \(error.localizedDescription)")
+                    fail(tr("Capture failed: %s", error.localizedDescription))
+                    pending -= 1
+                }
+            }
+            return
+        }
 
         if useBayerBurst {
             let extendHighlights = s.burstHighlightBracket

@@ -243,4 +243,22 @@ private:
     uint64_t nextSeq_ = 1;
 };
 
+/**
+ * Builds a 4-level 2x2-averaged grey pyramid (L0 = half-res grey, L1 = /2, L2 = /4, L3 = /4) from a 16-bit Bayer plane.
+ * [relGain]: exposure scale relative to reference (1.0 for normal frames, ~4.0 for -2 EV highlight frames).
+ * [trackClipped]: true populates per-level saturation masks for one-sided clip-aware alignment.
+ */
+std::vector<BurstMerger::Plane> buildGreyPyramid(const uint8_t* plane, int rowStride, int width, int height,
+                                                 const float black[4], float white, float relGain = 1.0f,
+                                                 bool trackClipped = false);
+
+/**
+ * Coarse-to-fine global Bayer-safe translation alignment over a 4-level grey pyramid using truncated L1 cost so moving
+ * regions (water, clouds, pedestrians) saturate and do not pull the static background out of registration.
+ * Returns integer grey shift (dx, dy); raw shift is (2*dx, 2*dy), preserving CFA phase.
+ */
+BurstMerger::Shift alignGlobalPyramid(const std::vector<BurstMerger::Plane>& refPyr,
+                                      const std::vector<BurstMerger::Plane>& altPyr,
+                                      bool useClipResidual = false, float cap = 0.04f);
+
 }  // namespace rawboy
