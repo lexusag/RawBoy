@@ -259,6 +259,12 @@ struct CameraSettings: Equatable {
      * the merged 16-bit DNG's highlight headroom (`extraBaselineEv`). Off by default.
      */
     var burstHighlightBracket = false
+    /** Selected scene preset for unified Long Exposure mode (Wave 5 Bayer path; default `.water`). */
+    var longExposurePreset = LongExposurePreset.water
+    /** Target capture duration in seconds for Long Exposure mode (clamped to 2...60 s). */
+    var longExposureDuration = LongExposurePreset.water.defaultDurationSeconds
+    /** Append two `-2 EV` static highlight tail frames at the end of a Bayer Long Exposure (`T4.3`). Off by default. */
+    var longExposureHighlightBracket = false
 
     /** The lens's key for per-lens values: the label, prefixed with "F" on the front side, "P" for ProRAW. */
     var lensKey: String { Self.lensKey(front, lens, rawFormat) }
@@ -478,6 +484,14 @@ enum CameraSettingsStore {
         let savedBurstFrames = d.object(forKey: "camera.burstFrameCount") as? Int ?? def.burstFrameCount
         s.burstFrameCount = CameraSettings.burstFrameCounts.contains(savedBurstFrames) ? savedBurstFrames : def.burstFrameCount
         s.burstHighlightBracket = d.object(forKey: "camera.burstHighlightBracket") as? Bool ?? def.burstHighlightBracket
+        if let leRaw = d.string(forKey: "camera.longExposurePreset"),
+           let lePreset = LongExposurePreset(rawValue: leRaw),
+           LongExposurePreset.bayerPresets.contains(lePreset) {
+            s.longExposurePreset = lePreset
+        }
+        let savedLeDur = d.object(forKey: "camera.longExposureDuration") as? Int ?? s.longExposurePreset.defaultDurationSeconds
+        s.longExposureDuration = min(max(savedLeDur, LongExposurePreset.minDurationSeconds), LongExposurePreset.maxDurationSeconds)
+        s.longExposureHighlightBracket = d.object(forKey: "camera.longExposureHighlightBracket") as? Bool ?? def.longExposureHighlightBracket
         // Whether B&W, its stock and filter, the light leak and the frame are on come back only with rememberLast, like
         // the film; the leak's frequency, sprockets and the effects button always do.
         if !s.rememberLast { return s }
@@ -577,6 +591,9 @@ enum CameraSettingsStore {
         d.removeObject(forKey: "camera.mergeBurst")
         d.set(s.burstFrameCount, forKey: "camera.burstFrameCount")
         d.set(s.burstHighlightBracket, forKey: "camera.burstHighlightBracket")
+        d.set(s.longExposurePreset.rawValue, forKey: "camera.longExposurePreset")
+        d.set(s.longExposureDuration, forKey: "camera.longExposureDuration")
+        d.set(s.longExposureHighlightBracket, forKey: "camera.longExposureHighlightBracket")
         d.set(s.previewScales.map { "\($0.key)=\($0.value)" }.joined(separator: ";"), forKey: "camera.previewScales")
     }
 

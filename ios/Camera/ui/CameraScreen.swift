@@ -1321,6 +1321,14 @@ struct CameraScreen: View {
                     .allowsHitTesting(false)
                     .accessibilityIdentifier("cam.tapToContinue")
             }
+            if vm.longExposureMode && !stockTrayOpen && manual == nil && vm.idleStage != .asleep {
+                LongExposureBar(vm: vm, landscape: landscape)
+                    .padding(.horizontal, 8)
+                    .padding(.bottom, bottomInset + (landscape ? 46 : 54))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                    .opacity(1 - vm.idleStage.dim)
+                    .transition(.opacity)
+            }
             bottomStack(landscape: landscape, bottomInset: bottomInset)
             // Over the bottom stack: sideways it stands at the foot, and stays when the columns hide in a recording.
             // Not under the tray sideways, where the tray takes the whole foot.
@@ -1746,29 +1754,45 @@ struct CameraScreen: View {
         .accessibilityIdentifier("cam.shutter")
     }
 
-    /** PHOTO / VIDEO by the shutter: the active side sits in a capsule. Not while recording or merging. */
+    /** PHOTO / LONG / VIDEO by the shutter: the active side sits in a capsule. Not while recording or merging. */
     private func modeSwitch(vertical: Bool) -> some View {
         let locked = vm.recordingSeconds != nil || vm.isMerging
         return Group {
             if vertical {
                 VStack(spacing: 0) {
-                    modeItem("PHOTO", video: false, accent: NoticeColors.lock)
-                    modeItem("VIDEO", video: true, accent: NoticeColors.lock)
+                    modeItem("PHOTO", active: !vm.videoMode && !vm.longExposureMode, id: "photo", accent: NoticeColors.lock) {
+                        vm.setVideoMode(false)
+                    }
+                    modeItem("LONG", active: vm.longExposureMode, id: "long", accent: NoticeColors.lock) {
+                        vm.setLongExposureMode(true)
+                    }
+                    modeItem("VIDEO", active: vm.videoMode, id: "video", accent: NoticeColors.lock) {
+                        vm.setVideoMode(true)
+                    }
                 }
             } else {
-                HStack(spacing: 8) { modeItem("PHOTO", video: false); modeItem("VIDEO", video: true) }
+                HStack(spacing: 4) {
+                    modeItem("PHOTO", active: !vm.videoMode && !vm.longExposureMode, id: "photo") {
+                        vm.setVideoMode(false)
+                    }
+                    modeItem("LONG", active: vm.longExposureMode, id: "long") {
+                        vm.setLongExposureMode(true)
+                    }
+                    modeItem("VIDEO", active: vm.videoMode, id: "video") {
+                        vm.setVideoMode(true)
+                    }
+                }
             }
         }
         .disabled(locked || vm.status != .ready || vm.switchingLens)
         .opacity(locked ? 0.4 : 1)
     }
 
-    private func modeItem(_ title: String, video: Bool, accent: Color = .white) -> some View {
-        let active = vm.videoMode == video
-        return Button { vm.setVideoMode(video) } label: {
+    private func modeItem(_ title: String, active: Bool, id: String, accent: Color = .white, action: @escaping () -> Void) -> some View {
+        return Button(action: action) {
             Text(tr(title)).font(.caption.weight(.semibold))
                 .foregroundStyle(active ? accent : .white.opacity(0.6))
-                .padding(.horizontal, 16).padding(.vertical, 8)
+                .padding(.horizontal, 12).padding(.vertical, 8)
                 .background(Capsule().fill(active ? Color(white: 0.2) : .clear))
                 .frame(minHeight: cameraHitSize)
                 .contentShape(Rectangle())
@@ -1776,7 +1800,7 @@ struct CameraScreen: View {
         .buttonStyle(.plain)
         .accessibilityLabel(tr(title.capitalized))
         .accessibilityAddTraits(active ? .isSelected : [])
-        .accessibilityIdentifier("cam.mode.\(video ? "video" : "photo")")
+        .accessibilityIdentifier("cam.mode.\(id)")
     }
 
     private var switchButton: some View {

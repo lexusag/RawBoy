@@ -50,10 +50,10 @@ Follow [`CLAUDE.md`](../CLAUDE.md) plus these plan-specific rules:
 | Wave 4 | `T3.2` | Add Highlight Bracket (`-2 EV` tail frames) to iOS burst merge | M | `T3.1` | **Phone 60s** | `done` (#715 + hl fix) |
 | Wave 4 | `T3.3` | CoreMotion stability detector & exposure/frame advisor | S | — | CI | `done` (#715) |
 | Wave 4 | `T3.4` | Multi-frame capture progress HUD & early-stop-keeping-result | S | — | **Phone 60s** | `done` (#715, phone ok) |
-| Wave 5 | `T4.1` | Upgrade `long_exposure.h` with sigma-clip & triple accumulator | M | `T2.1` | CI (C++ host) | `pending` |
-| Wave 5 | `T4.2` | Unified Long Exposure preset model & Bayer tripod capture loop | M | `T2.2`, `T3.4`, `T4.1` | CI | `pending` |
-| Wave 5 | `T4.3` | Micro-shake alignment & static `-2 EV` highlights for Bayer Long Exposure | M | `T4.2` | **Phone 60s** | `pending` |
-| Wave 5 | `T4.4` | Unified Long Exposure UI, preset picker & localization | S | `T4.2`, `T3.3` | **Phone 2m** | `pending` |
+| Wave 5 | `T4.1` | Upgrade `long_exposure.h` with sigma-clip & triple accumulator | M | `T2.1` | CI (C++ host) | `done` |
+| Wave 5 | `T4.2` | Unified Long Exposure preset model & Bayer tripod capture loop | M | `T2.2`, `T3.4`, `T4.1` | CI | `done` |
+| Wave 5 | `T4.3` | Micro-shake alignment & static `-2 EV` highlights for Bayer Long Exposure | M | `T4.2` | **Phone 60s** | `done` (phone check pending) |
+| Wave 5 | `T4.4` | Unified Long Exposure UI, preset picker & localization | S | `T4.2`, `T3.3` | **Phone 2m** | `done` (phone check pending) |
 | Wave 6 | `T5.1` | Native 16-bit Linear RGB DNG writer (Adobe DNG SDK) | M | `T0.3`, `T2.2` | CI | `pending` |
 | Wave 6 | `T5.2` | Metal live video accumulator (Apple Log 30 fps → Mean, Max, Diff + preview) | M | — | CI (Metal) | `pending` |
 | Wave 6 | `T5.3` | Wire 30 fps Video Water & Night Trails presets + post-capture look picker | M | `T5.1`, `T5.2`, `T4.4` | **Phone 2m** | `pending` |
@@ -203,7 +203,7 @@ flowchart TD
 
 ## Wave 5 — Unified Long Exposure Mode: Bayer Path
 
-- [ ] **T4.1 · Upgrade `long_exposure.h` with Sigma-Clip Outlier Rejection & Triple Accumulator**
+- [x] **T4.1 · Upgrade `long_exposure.h` with Sigma-Clip Outlier Rejection & Triple Accumulator**
   - **Size:** M · **Depends on:** `T2.1` · **Verify:** CI / C++ host tests (`tools/burst_merge/run.sh`)
   - **Files:** `engine/src/main/cpp/long_exposure.h`, `tools/burst_merge/long_exposure_test.cpp`, `ios/native/rawboy_native.h`, `ios/native/rawboy_native.cpp`, `ios/Engine/app/rawboy/raw/LongExposureStacker.swift`
   - **Scope:**
@@ -211,21 +211,21 @@ flowchart TD
     - Add bounded-RAM **sigma-clip / outlier-rejecting mean** (for Remove People & tripod night stacking) and **triple-buffer mode** (`mean`, `max`, `diff`).
   - **Done when:** `tools/burst_merge/run.sh` (ASan/UBSan + TSan) verifies synthetic mover crossing 20% of frames is erased, static noise drops by ~√N, and RAM stays bounded.
 
-- [ ] **T4.2 · Unified Long Exposure Preset Model & Bayer Tripod Capture Loop**
+- [x] **T4.2 · Unified Long Exposure Preset Model & Bayer Tripod Capture Loop**
   - **Size:** M · **Depends on:** `T2.2`, `T3.4`, `T4.1` · **Verify:** CI / macOS tests
   - **Files:** `ios/Camera/capture/LongExposurePreset.swift` (new pure-Swift), `ios/Camera/capture/CameraController.swift`, `ios/Camera/CameraViewModel.swift`, `ios/EngineTests/LongExposurePresetTests.swift`
   - **Scope:**
     - Presets: `.water`, `.sky`, `.removePeople`, `.nightTrails`, `.traffic` (source, default duration, accumulation mode, exposure-below-clip policy).
     - Chain Bayer captures at base ISO slightly below highlight clip (or up to 1 s/frame in dark scenes), streaming into `LongExposureStacker` with `StackProgress`, `ThermalPolicy` auto-stop, `IdlePolicy.tripod` keep-awake, and CFA DNG output via `MergedDngWriter`.
 
-- [ ] **T4.3 · Micro-Shake Alignment & Static Highlight Protection (`−2 EV`) for Bayer Long Exposure**
+- [x] **T4.3 · Micro-Shake Alignment & Static Highlight Protection (`−2 EV`) for Bayer Long Exposure**
   - **Size:** M · **Depends on:** `T4.2` · **Verify:** CI (C++ host) + **Quick phone check (~60s)**
   - **Files:** `engine/src/main/cpp/burst_merge.h`, `burst_merge.cpp`, `long_exposure.h`, `tools/burst_merge/long_exposure_test.cpp`, `ios/Camera/capture/CameraController.swift`
   - **Scope:**
     - Add optional global/low-frequency Bayer-safe alignment (reusing 4-level grey pyramid) so static background aligns without rejecting moving water/clouds, plus optional 2 `−2 EV` tail frames for stationary sun/lamp highlights.
   - **Quick 60s check on borrowed iPhone:** Braced handheld 5 s **Water** shot near a bright lamp/window → check static countertop/edges stay crisp while water blurs smoothly.
 
-- [ ] **T4.4 · Unified Long Exposure UI, Preset Picker & Localization**
+- [x] **T4.4 · Unified Long Exposure UI, Preset Picker & Localization**
   - **Size:** S · **Depends on:** `T4.2`, `T3.3` · **Verify:** **Quick phone check (~2 min)**
   - **Files:** `ios/Camera/ui/LongExposureBar.swift` (new), `ios/Camera/ui/CameraScreen.swift`, `ios/Camera/CameraSettings.swift`, `Strings.swift`, `StringsUk.swift`, `Help.swift`
   - **Scope:**
@@ -299,3 +299,6 @@ flowchart TD
   - **DR (`T1.3`), Burst merge (`T3.1`), Progress HUD (`T3.4`):** UI and files verified on device. ProRAW `DR +1`/`+2` applied `targetBias` (`-0.96`/`-1.95 EV`) with `.balanced` prioritization and dropped decoded `baselineExposure` (`0.902` → `0.031`/`0.065 EV`), confirming Apple ProRAW fusion stayed active. 8-frame Bayer bursts ran in `1.21–1.38 s` (`eff=7.34–7.99`, `~290 MB` memory delta from `5755` → `5461 MB`), 10-frame highlight brackets (`8+2`) in `1.71–1.93 s` (`eff=6.84–8.36`, `extraEv=1.77–2.17 EV`), zero crashes, `increased-memory-limit` accepted.
   - **Highlight bracket glitch fix (`T3.2`, `IMG_20261216_083838.DNG`):** Phone shot showed periodic 16-px purple dots along a dark lamp shade against a double-clipped wall and a grey-blue dip on warm highlight textures. Fixed in `engine/src/main/cpp/burst_merge.cpp` (with regression test in `tools/burst_merge/test.cpp`): (1) capped `av` at `1.0` in `residual()` and switched `downsample()` `clipped` from OR to majority (`clipCount * 2 >= f * f`) so dark silhouettes next to clipped walls don't bias block alignment; (2) added local 4-neighbor jump variance in `darkerFrame` weighting so ±0.5 grey-px sub-pixel shift doesn't collapse `tileW`/`pixW`; (3) desaturated clipped `hl` (`capToRange=true`) when blended below `WhiteLevel` and crossfaded `uBase * base + wHl * hlUse + wFallback * baseSafe` so valid static highlights don't dip through desaturated `baseSafe`.
   - **Auto / On / Off Burst merge + base RAW format (`T3.1` follow-up; unit/build-verified, awaiting quick phone check of ProRAW→Bayer switch):** Added `BurstMode` (`.off` / `.auto` / `.on`, default `.auto` paired with `ProRAW` base, migrating legacy `camera.mergeBurst == true` to `.on` only when `rawFormat == .bayer`) and `LowLight` hysteresis (`enter 6.0`, `exit 4.0` on `ISO × exposureSeconds`, mirroring Android) in `BurstCapturePlan.swift`. Burst merge is now available regardless of whether the base RAW format is `ProRAW` or `Bayer RAW`: when merging, `CameraController.captureBayerBurst` temporarily switches to 12 MP Bayer and `CapturedShot` records `rawFormat: .bayer` (skipping ProRAW viewfinder scale calibration); in good light (`.auto`) or `.off`, shots use the chosen base format.
+- **2026-12-16 (Wave 5 implemented; C++ host + ASan/UBSan + TSan verified; `T4.3`/`T4.4` awaiting quick phone check):**
+  - **Native `LongExposure` & global Bayer-safe alignment (`T4.1`, `T4.3`):** `engine/src/main/cpp/long_exposure.h` keeps legacy `LongExposure(w, h, lighten)` byte-identical for Android while adding `LongExposureMode` (`Average`, `Lighten`, `SigmaClip`, `Triple`), fixed per-pixel RAM independent of frame count (~48 MB `Average`, ~168 MB `SigmaClip`, +~72 MB lazily during `−2 EV` tail at 12 MP), 2-cluster majority sigma-clip (erases 20% movers at start/middle/end and lowers static noise by ~√N), `Triple` (`finish()`, `finishMax()`, `finishDiff()`), optional global 4-level grey pyramid alignment (`buildGreyPyramid` / `alignGlobalPyramid` in `burst_merge.h/.cpp` using fixed-window truncated L1 so edge motion cannot bias shifts), and optional `-2 EV` static highlight tail frames (`addHighlightFrame` + 2×2-block-coupled 16-bit extended packing + `outputLevels()`). Exposed via `rb_long_exposure_create_ex`, `rb_long_exposure_add_highlight_frame`, `rb_long_exposure_finish_max`, `rb_long_exposure_finish_diff`, `rb_long_exposure_output_levels`, `rb_long_exposure_highlight_frames` in `rawboy_native.h/.cpp` and `LongExposureStacker.swift`. `tools/burst_merge/run.sh` now runs both `test.cpp` and `long_exposure_test.cpp` (ASan/UBSan + TSan clean).
+  - **Preset model, Bayer capture loop & UI (`T4.2`, `T4.4`):** Pure-Swift `LongExposurePreset` & `LongExposurePlan` (`ios/Camera/capture/LongExposurePreset.swift`, registered in `RawBoyEngineTests` and `RawBoyEngineTestsMac` with `LongExposurePresetTests.swift`) declare `.water`, `.sky`, `.removePeople`, `.nightSteady` (Wave 5 Bayer presets) plus `.nightTrails` and `.traffic` (ready for Wave 6/7). `CameraController.captureBayerLongExposure(...)` chains manual Bayer brackets at base ISO (up to 1 s/frame in dark scenes) with optional `-2 EV` highlight tail frames, gates `SigmaClip`/highlight tail on `procAvailableMemoryMB()` (falling back to `Average` on tight RAM) and logs `minAvail`, streams zero-copy into `LongExposureStacker`, and writes 16-bit CFA DNGs via `MergedDngWriter`. `CameraViewModel.longExposureMode` (off by default on launch) keeps `IdlePolicy.tripod` and screen-awake active, reuses `StackProgress` + early-stop + thermal stop, shows a notice on single-frame fallback, and `CameraScreen` adds `LONG` to the `PHOTO / LONG / VIDEO` mode switch with `LongExposureBar` (presets, 3–30 s duration, `−2 EV` toggle, and `StabilityAdvisor` hint in portrait & landscape) + Ukrainian localization and `Help.swift`.

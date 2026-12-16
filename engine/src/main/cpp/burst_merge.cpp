@@ -1132,4 +1132,130 @@ void RawRingBuffer::unpin() {
     unpinned_.notify_all();
 }
 
+std::vector<BurstMerger::Plane> buildGreyPyramid(const uint8_t* plane, int rowStride, int width, int height,
+                                                 const float black[4], float white, float relGain,
+                                                 bool trackClipped) {
+    Plane l0;
+    l0.w = width / 2;
+    l0.h = height / 2;
+    if (l0.w < 1 || l0.h < 1 || !plane) return {};
+    l0.px.assign(static_cast<size_t>(l0.w) * l0.h, 0.0f);
+    if (trackClipped) l0.clipped.assign(static_cast<size_t>(l0.w) * l0.h, 0);
+
+    const float b0 = black ? black[0] : 0.0f;
+    const float b1 = black ? black[1] : 0.0f;
+    const float b2 = black ? black[2] : 0.0f;
+    const float b3 = black ? black[3] : 0.0f;
+    const float bMean = 0.25f * (b0 + b1 + b2 + b3);
+    const float range = (white > bMean + 1.0f) ? (white - bMean) : 1023.0f;
+    const float invRange = (relGain > 0.0f ? relGain : 1.0f) / range;
+    const float clipCut = (white > bMean + 1.0f) ? (white - std::max(4.0f, 0.02f * range)) : 65535.0f;
+
+    parallelRows(l0.h, [&](int y0, int y1) {
+        for (int gy = y0; gy < y1; ++gy) {
+            const auto* r0 = reinterpret_cast<const uint16_t*>(plane + static_cast<size_t>(gy * 2) * rowStride);
+            const auto* r1 = reinterpret_cast<const uint16_t*>(plane + static_cast<size_t>(gy * 2 + 1) * rowStride);
+            float* dst = l0.px.data() + static_cast<size_t>(gy) * l0.w;
+            uint8_t* clp = trackClipped ? (l0.clipped.data() + static_cast<size_t>(gy) * l0.w) : nullptr;
+            for (int gx = 0; gx < l0.w; ++gx) {
+                const float s0 = static_cast<float>(r0[gx * 2]);
+                const float s1 = static_cast<float>(r0[gx * 2 + 1]);
+                const float s2 = static_cast<float>(r1[gx * 2]);
+                const float s3 = static_cast<float>(r1[gx * 2 + 1]);
+                const float avg = 0.25f * ((s0 - b0) + (s1 - b1) + (s2 - b2) + (s3 - b3));
+                dst[gx] = std::max(0.0f, avg) * invRange;
+                if (clp) {
+                    clp[gx] = (s0 >= clipCut || s1 >= clipCut || s2 >= clipCut || s3 >= clipCut) ? 1 : 0;
+                }
+            }
+        }
+    });
+    return pyramid(std::move(l0));
+}
+
+BurstMerger::Shift alignGlobalPyramid(const std::vector<BurstMerger::Plane>& refPyr,
+                                      const std::vector<BurstMerger::Plane>& altPyr,
+                                      bool useClipResidual, float cap) {
+    Shift best{0, 0};
+    if (refPyr.size() < 4 || altPyr.size() < 4) return best;
+    const float safeCap = std::max(1e-4f, cap);
+    static constexpr int kScaleDown[3] = {2, 4, 4};
+
+    bool initialized = false;
+    for (int lvl = 3; lvl >= 0; --lvl) {
+        const Plane& r = refPyr[static_cast<size_t>(lvl)];
+        const Plane& a = altPyr[static_cast<size_t>(lvl)];
+        if (r.w != a.w || r.h != a.h || r.w < 16 || r.h < 16) continue;
+
+        int radius;
+        if (!initialized) {
+            best = {0, 0};
+            const int baseRadius = (lvl == 3) ? 2 : (lvl == 2 ? 4 : 6);
+            radius = std::min(baseRadius, std::max(1, std::min(r.w, r.h) / 4));
+            initialized = true;
+        } else {
+            best.dx *= kScaleDown[lvl];
+            best.dy *= kScaleDown[lvl];
+            const int baseRadius = (lvl == 0) ? 2 : kScaleDown[lvl];
+            radius = std::min(baseRadius, std::max(1, std::min(r.w, r.h) / 4));
+        }
+
+        const int step = (lvl == 0 && static_cast<size_t>(r.w) * r.h > 250000) ? 2 : 1;
+        const bool clipMode = useClipResidual && !r.clipped.empty() && !a.clipped.empty();
+        // Evaluate every candidate on the same interior reference window so shifting a moving region (e.g. water at
+        // the bottom edge) out of frame cannot artificially reduce the mean residual.
+        const int maxAbsX = std::abs(best.dx) + radius;
+        const int maxAbsY = std::abs(best.dy) + radius;
+        const bool fixedWindow = (r.w > 2 * maxAbsX + 4) && (r.h > 2 * maxAbsY + 4);
+        const int64_t minOverlap = std::max<int64_t>(16, (static_cast<int64_t>(r.w / step) * (r.h / step)) / 4);
+
+        Shift lvlBest = best;
+        double bestCost = std::numeric_limits<double>::infinity();
+        for (int oy = -radius; oy <= radius; ++oy) {
+            for (int ox = -radius; ox <= radius; ++ox) {
+                const int sx = best.dx + ox;
+                const int sy = best.dy + oy;
+                const int x0 = fixedWindow ? maxAbsX : std::max(0, -sx);
+                const int x1 = fixedWindow ? (r.w - maxAbsX) : std::min(r.w, r.w - sx);
+                const int y0 = fixedWindow ? maxAbsY : std::max(0, -sy);
+                const int y1 = fixedWindow ? (r.h - maxAbsY) : std::min(r.h, r.h - sy);
+                if (x0 >= x1 || y0 >= y1) continue;
+
+                double sum = 0.0;
+                int64_t count = 0;
+                for (int y = y0; y < y1; y += step) {
+                    const float* rRow = r.px.data() + static_cast<size_t>(y) * r.w;
+                    const float* aRow = a.px.data() + static_cast<size_t>(y + sy) * a.w + sx;
+                    if (clipMode) {
+                        const uint8_t* rcRow = r.clipped.data() + static_cast<size_t>(y) * r.w;
+                        const uint8_t* acRow = a.clipped.data() + static_cast<size_t>(y + sy) * a.w + sx;
+                        for (int x = x0; x < x1; x += step) {
+                            const float d = std::fabs(residual(rRow[x], rcRow[x], aRow[x], acRow[x]));
+                            sum += std::min(d, safeCap);
+                            ++count;
+                        }
+                    } else {
+                        for (int x = x0; x < x1; x += step) {
+                            const float d = std::fabs(aRow[x] - rRow[x]);
+                            sum += std::min(d, safeCap);
+                            ++count;
+                        }
+                    }
+                }
+                if (!fixedWindow && count < minOverlap) continue;
+                if (count == 0) continue;
+                const double cost = sum / static_cast<double>(count);
+                const int dist = sx * sx + sy * sy;
+                const int bestDist = lvlBest.dx * lvlBest.dx + lvlBest.dy * lvlBest.dy;
+                if (cost + 1e-7 < bestCost || (std::fabs(cost - bestCost) <= 1e-7 && dist < bestDist)) {
+                    bestCost = cost;
+                    lvlBest = {sx, sy};
+                }
+            }
+        }
+        best = lvlBest;
+    }
+    return best;
+}
+
 }  // namespace rawboy

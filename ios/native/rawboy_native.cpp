@@ -40,6 +40,11 @@ struct RBLongExposure {
     rawboy::LongExposure stacker;
 
     RBLongExposure(int w, int h, bool lighten) : width(w), height(h), stacker(w, h, lighten) {}
+    RBLongExposure(int w, int h, rawboy::LongExposureMode mode, const float* black4, float white, float noiseScale,
+                   float noiseOffset, bool alignMicroShake, bool extendHighlights, float sigmaK)
+        : width(w),
+          height(h),
+          stacker(w, h, mode, black4, white, noiseScale, noiseOffset, alignMicroShake, extendHighlights, sigmaK) {}
 };
 
 namespace {
@@ -509,17 +514,81 @@ RBLongExposure* rb_long_exposure_create(int width, int height, bool lighten) {
     }
 }
 
+RBLongExposure* rb_long_exposure_create_ex(int width, int height, int mode, const float* black4, float white,
+                                           float noiseScale, float noiseOffset, bool alignMicroShake,
+                                           bool extendHighlights, float sigmaK) {
+    if (width < 2 || height < 2 || mode < 0 || mode > 3) return nullptr;
+    try {
+        return new RBLongExposure(width, height, static_cast<rawboy::LongExposureMode>(mode), black4, white,
+                                  noiseScale, noiseOffset, alignMicroShake, extendHighlights, sigmaK);
+    } catch (...) {
+        return nullptr;
+    }
+}
+
 int rb_long_exposure_add_frame(RBLongExposure* stacker, const uint8_t* data, int rowStride) {
     if (!stacker || !data || rowStride < stacker->width * 2) return -1;
-    return stacker->stacker.addFrame(data, rowStride);
+    try {
+        return stacker->stacker.addFrame(data, rowStride);
+    } catch (...) {
+        return -1;
+    }
+}
+
+int rb_long_exposure_add_highlight_frame(RBLongExposure* stacker, const uint8_t* data, int rowStride, float relGain) {
+    if (!stacker || !data || rowStride < stacker->width * 2) return -1;
+    try {
+        return stacker->stacker.addHighlightFrame(data, rowStride, relGain);
+    } catch (...) {
+        return -1;
+    }
 }
 
 const uint16_t* rb_long_exposure_finish(RBLongExposure* stacker) {
     if (!stacker) return nullptr;
-    return stacker->stacker.finish();
+    try {
+        return stacker->stacker.finish();
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+const uint16_t* rb_long_exposure_finish_max(RBLongExposure* stacker) {
+    if (!stacker) return nullptr;
+    try {
+        return stacker->stacker.finishMax();
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+const uint16_t* rb_long_exposure_finish_diff(RBLongExposure* stacker) {
+    if (!stacker) return nullptr;
+    try {
+        return stacker->stacker.finishDiff();
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+void rb_long_exposure_output_levels(const RBLongExposure* stacker, float* out) {
+    if (!out) return;
+    std::fill(out, out + 6, 0.0f);
+    if (!stacker) return;
+    const auto levels = stacker->stacker.outputLevels();
+    out[0] = levels.black[0];
+    out[1] = levels.black[1];
+    out[2] = levels.black[2];
+    out[3] = levels.black[3];
+    out[4] = levels.white;
+    out[5] = levels.extraBaselineEv;
 }
 
 int rb_long_exposure_frames(const RBLongExposure* stacker) { return stacker ? stacker->stacker.frames() : 0; }
+
+int rb_long_exposure_highlight_frames(const RBLongExposure* stacker) {
+    return stacker ? stacker->stacker.highlightFrames() : 0;
+}
 
 void rb_long_exposure_destroy(RBLongExposure* stacker) { delete stacker; }
 

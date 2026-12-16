@@ -78,4 +78,15 @@ final class StringsTests: XCTestCase {
         XCTAssertEqual(trFrames(4), "4 frames")
         XCTAssertEqual(trFrames(8), "8 frames")
     }
+
+    func testWave5LongExposureTranslations() {
+        Strings.choose(.ukrainian)
+        XCTAssertNotEqual(tr("LONG"), "LONG")
+        XCTAssertNotEqual(tr("Water"), "Water")
+        XCTAssertNotEqual(tr("Sky"), "Sky")
+        XCTAssertNotEqual(tr("Remove people"), "Remove people")
+        XCTAssertNotEqual(tr("Night steady"), "Night steady")
+        XCTAssertNotEqual(tr("Long exposure requires a RAW lens"), "Long exposure requires a RAW lens")
+        XCTAssertNotEqual(tr("Starting %s long exposure", tr("Water")), "Starting Water long exposure")
+    }
 }

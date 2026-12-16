@@ -254,11 +254,32 @@ RB_API void rb_burst_destroy(RBBurstMerger* merger);
 
 /** Creates a running Bayer long-exposure stacker (average when [lighten] is false, per-sample max when true). */
 RB_API RBLongExposure* rb_long_exposure_create(int width, int height, bool lighten);
+/**
+ * Creates a running Bayer long-exposure stacker with extended mode and T4.3 options:
+ * [mode]: 0 = Average, 1 = Lighten, 2 = SigmaClip (2-cluster majority outlier rejection), 3 = Triple (mean/max/diff).
+ * [black4]: optional 4 per-CFA-site black levels; [white]: clip level; [noiseScale]/[noiseOffset]: sensor noise model.
+ * [alignMicroShake]: true enables Bayer-safe 4-level grey pyramid global alignment.
+ * [extendHighlights]: true accepts underexposed tail frames via rb_long_exposure_add_highlight_frame.
+ * [sigmaK]: sigma rejection multiplier for SigmaClip (<= 0 defaults to 3.5).
+ */
+RB_API RBLongExposure* rb_long_exposure_create_ex(int width, int height, int mode, const float* black4, float white,
+                                                  float noiseScale, float noiseOffset, bool alignMicroShake,
+                                                  bool extendHighlights, float sigmaK);
 /** Folds one 16-bit Bayer plane ([rowStride] bytes/row) into the stack; returns total frame count or -1 on error. */
 RB_API int rb_long_exposure_add_frame(RBLongExposure* stacker, const uint8_t* data, int rowStride);
+/** Folds one underexposed static highlight frame ([relGain] = refGain / frameGain > 1.15); returns highlight count. */
+RB_API int rb_long_exposure_add_highlight_frame(RBLongExposure* stacker, const uint8_t* data, int rowStride,
+                                                float relGain);
 /** Returns width x height 16-bit stacked samples (valid until rb_long_exposure_destroy), or NULL if no frames. */
 RB_API const uint16_t* rb_long_exposure_finish(RBLongExposure* stacker);
+/** In Triple (or Lighten) mode, returns width x height 16-bit max samples after finish, or NULL. */
+RB_API const uint16_t* rb_long_exposure_finish_max(RBLongExposure* stacker);
+/** In Triple mode, returns width x height 16-bit diff (max - mean) samples after finish, or NULL. */
+RB_API const uint16_t* rb_long_exposure_finish_diff(RBLongExposure* stacker);
+/** Writes [black0, black1, black2, black3, white, extraBaselineEv] into out[6]; valid after rb_long_exposure_finish. */
+RB_API void rb_long_exposure_output_levels(const RBLongExposure* stacker, float* out);
 RB_API int rb_long_exposure_frames(const RBLongExposure* stacker);
+RB_API int rb_long_exposure_highlight_frames(const RBLongExposure* stacker);
 RB_API void rb_long_exposure_destroy(RBLongExposure* stacker);
 
 #ifdef __cplusplus

@@ -67,6 +67,12 @@ private var helpTopics: [HelpTopic] {
             tr("Burst merge in Settings (Off, Auto, or On) combines 4 or 8 12 MP Bayer RAW frames for cleaner shadows; Auto turns it on in low light and uses your base RAW format (ProRAW or Bayer RAW) in good light. Tap the shutter again mid-burst to stop after the current bracket chunk and keep the frames captured so far."),
             tr("Highlight bracket (Experimental) adds two −2 EV frames to recover bright highlights, and the stability hint suggests shutter speed and frame count without changing your manual settings."),
         ]),
+        HelpTopic(tr("Long exposure"), tr("Smooth water, clouds, crowds, night"), [
+            tr("Tap LONG by the shutter to stack 12 MP Bayer RAW frames into one long exposure."),
+            tr("Pick Water or Sky to smooth movement, Remove people to erase passersby, or Night steady for clean low-light tripod shots."),
+            tr("Choose a duration from 3 s to 30 s, turn on −2 EV for bright lamps or sky highlights, and brace the phone or use a tripod."),
+            tr("Tap the shutter again at any time to stop early and save all frames captured so far."),
+        ]),
     ]
 }
 

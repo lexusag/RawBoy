@@ -264,6 +264,7 @@ targets:
       # Camera's CoreMotion stability advisor and multi-frame capture progress (pure Foundation).
       - path: Camera/capture/StabilityAdvisor.swift
       - path: Camera/capture/StackProgress.swift
+      - path: Camera/capture/LongExposurePreset.swift
       # Camera's exposure-only lock (pure Foundation).
       - path: Camera/capture/AeLock.swift
       # Camera's info readout and lock chip rules (pure).
@@ -482,6 +483,7 @@ targets:
       # Camera's CoreMotion stability advisor and multi-frame capture progress (pure Foundation).
       - path: Camera/capture/StabilityAdvisor.swift
       - path: Camera/capture/StackProgress.swift
+      - path: Camera/capture/LongExposurePreset.swift
       # Camera's exposure-only lock (pure Foundation).
       - path: Camera/capture/AeLock.swift
       # Camera's info readout and lock chip rules (pure).

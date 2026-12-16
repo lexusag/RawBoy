@@ -1411,4 +1411,44 @@ let ukrainian: [String: String] = [
         "«Об’єднання серії» в Налаштуваннях (Вимк., Авто або Увімк.) поєднує 4 або 8 12-МП кадрів Bayer RAW для чистіших тіней; у режимі «Авто» воно вмикається при слабкому світлі, а в хорошому світлі використовує базовий формат RAW (ProRAW або Bayer RAW). Торкніться затвора ще раз під час серії, щоб зупинити після поточного блоку брекетингу й зберегти вже зняті кадри.",
     "Highlight bracket (Experimental) adds two −2 EV frames to recover bright highlights, and the stability hint suggests shutter speed and frame count without changing your manual settings.":
         "«Брекетинг світлих тонів (експериментально)» додає два кадри −2 EV для відновлення яскравих світлих тонів, а підказка стабільності радить витримку й кількість кадрів, не змінюючи ручних налаштувань.",
+    "LONG":
+        "ДОВГА",
+    "Long":
+        "Довга витримка",
+    "Water":
+        "Вода",
+    "Sky":
+        "Небо",
+    "Remove people":
+        "Прибрати людей",
+    "People":
+        "Люди",
+    "Night steady":
+        "Ніч зі штатива",
+    "Night":
+        "Ніч",
+    "Night trails":
+        "Світлові сліди",
+    "Trails":
+        "Сліди",
+    "Traffic":
+        "Трафік",
+    "%s, up to %s":
+        "%s, до %s",
+    "Long exposure requires a RAW lens":
+        "Довга витримка потребує об’єктива з RAW",
+    "Starting %s long exposure":
+        "Початок довгої витримки: %s",
+    "Smooth water, clouds, crowds, night":
+        "Плавна вода, хмари, без людей, ніч",
+    "Tap LONG by the shutter to stack 12 MP Bayer RAW frames into one long exposure.":
+        "Торкніться ДОВГА біля затвора, щоб скласти 12-МП кадри Bayer RAW в одну довгу витримку.",
+    "Pick Water or Sky to smooth movement, Remove people to erase passersby, or Night steady for clean low-light tripod shots.":
+        "Оберіть «Вода» або «Небо» для плавного руху, «Прибрати людей» — щоб прибрати перехожих, або «Ніч зі штатива» для чистих нічних кадрів.",
+    "Choose a duration from 3 s to 30 s, turn on −2 EV for bright lamps or sky highlights, and brace the phone or use a tripod.":
+        "Оберіть тривалість від 3 до 30 с, увімкніть −2 EV для захисту яскравих ламп чи неба та зафіксуйте телефон або скористайтеся штативом.",
+    "Tap the shutter again at any time to stop early and save all frames captured so far.":
+        "Торкніться затвора ще раз у будь-який момент, щоб зупинити раніше та зберегти вже зняті кадри.",
+    "Saved single frame (could not stack)":
+        "Збережено один кадр (не вдалося скласти)",
 ]
