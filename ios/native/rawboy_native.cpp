@@ -434,6 +434,81 @@ int rb_dng_write_merged_cfa(const uint8_t* refDng, size_t refDngSize, const uint
 #endif
 }
 
+int rb_dng_write_linear_rgb(const uint16_t* pixels, int width, int height, float baselineExposure, int orientation,
+                            const RBMetadata* metadata, const uint8_t* previewJpeg, size_t previewSize, uint8_t** out,
+                            size_t* outSize, char* error, size_t errorSize) {
+    if (out) *out = nullptr;
+    if (outSize) *outSize = 0;
+#if RAWBOY_WITH_DNG_SDK
+    if (!pixels || width < 2 || height < 2 || !out || !outSize) {
+        setError(error, errorSize, "invalid arguments");
+        return -1;
+    }
+    try {
+        rawboy::PhotoMetadata meta;
+        const rawboy::PhotoMetadata* metaPtr = nullptr;
+        if (metadata) {
+            if (metadata->make) meta.make = metadata->make;
+            if (metadata->model) meta.model = metadata->model;
+            if (metadata->lensMake) meta.lensMake = metadata->lensMake;
+            if (metadata->lensModel) meta.lensModel = metadata->lensModel;
+            if (metadata->artist) meta.artist = metadata->artist;
+            if (metadata->copyright) meta.copyright = metadata->copyright;
+            if (metadata->dateTimeOriginal) meta.dateTimeOriginal = metadata->dateTimeOriginal;
+            if (metadata->subSecTimeOriginal) meta.subSecTimeOriginal = metadata->subSecTimeOriginal;
+            if (metadata->offsetTimeOriginal) meta.offsetTimeOriginal = metadata->offsetTimeOriginal;
+            meta.exposureTime = metadata->exposureTime;
+            meta.fNumber = metadata->fNumber;
+            meta.exposureBias = metadata->exposureBias;
+            meta.focalLength = metadata->focalLength;
+            meta.focalLength35mm = metadata->focalLength35mm;
+            meta.iso = metadata->iso;
+            meta.hasGps = metadata->hasGps;
+            std::memcpy(meta.gpsLatitude, metadata->gpsLatitude, sizeof(meta.gpsLatitude));
+            std::memcpy(meta.gpsLongitude, metadata->gpsLongitude, sizeof(meta.gpsLongitude));
+            meta.gpsLatitudeRef = metadata->gpsLatitudeRef;
+            meta.gpsLongitudeRef = metadata->gpsLongitudeRef;
+            meta.gpsAltitude = metadata->gpsAltitude;
+            meta.gpsBelowSeaLevel = metadata->gpsBelowSeaLevel;
+            std::memcpy(meta.gpsTimeStamp, metadata->gpsTimeStamp, sizeof(meta.gpsTimeStamp));
+            if (metadata->gpsDateStamp) meta.gpsDateStamp = metadata->gpsDateStamp;
+            metaPtr = &meta;
+        }
+        std::vector<uint8_t> result;
+        std::string err;
+        if (!rawboy::writeLinearRgbDng(pixels, width, height, baselineExposure, orientation, metaPtr, previewJpeg,
+                                       previewSize, result, err)) {
+            setError(error, errorSize, err);
+            return -1;
+        }
+        auto* buf = static_cast<uint8_t*>(std::malloc(result.size()));
+        if (!buf) {
+            setError(error, errorSize, "out of memory");
+            return -1;
+        }
+        std::memcpy(buf, result.data(), result.size());
+        *out = buf;
+        *outSize = result.size();
+        return 0;
+    } catch (const std::exception& e) {
+        setError(error, errorSize, e.what());
+        return -1;
+    }
+#else
+    (void)pixels;
+    (void)width;
+    (void)height;
+    (void)baselineExposure;
+    (void)orientation;
+    (void)metadata;
+    (void)previewJpeg;
+    (void)previewSize;
+    (void)error;
+    (void)errorSize;
+    return 2;
+#endif
+}
+
 RBBurstMerger* rb_burst_create(int width, int height, const float* black, float white, float noiseScale,
                                float noiseOffset, bool levelsKnown, bool extendHighlights) {
     if (width < 2 || height < 2 || !black) return nullptr;

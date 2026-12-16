@@ -397,6 +397,16 @@ struct CameraScreen: View {
         .foregroundStyle(.white)
         // Messages (heat, errors, saving) show in the viewfinder's bottom stack, above the lenses, never over the controls.
         .sheet(isPresented: $showSettings) { SettingsSheet(vm: vm) }
+        .sheet(
+            isPresented: Binding(
+                get: { vm.longExposureResult != nil },
+                set: { if !$0 { vm.discardLongExposureResult() } }
+            )
+        ) {
+            LongExposureResultSheet(vm: vm)
+                .presentationDetents([.large])
+                .presentationBackground(.black)
+        }
         .onChange(of: showSettings) { _, open in vm.setSettingsOpen(open) }
         .onChange(of: panelShown, initial: true) { _, shown in vm.setPanelOpen(shown) }
         .background(TouchWatcher(onTouch: vm.touch).allowsHitTesting(false))

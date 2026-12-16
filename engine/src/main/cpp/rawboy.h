@@ -317,6 +317,16 @@ bool extractDngStage1(const uint8_t* data, size_t size, DngStage1& out, std::str
 bool writeMergedCfaDng(const uint8_t* refDng, size_t refDngSize, const uint16_t* pixels, int width, int height,
                        const float* black4, float white, float extraBaselineEv, float effectiveFrames,
                        const uint8_t* previewJpeg, size_t previewSize, std::vector<uint8_t>& out, std::string& error);
+
+/**
+ * Writes a 16-bit 3-channel LinearRaw DNG (PhotometricInterpretation = 34892) in linear Rec.2020 (D65) via the
+ * Adobe DNG SDK, with exact XYZ D65 -> Rec.2020 ColorMatrix1/2, AsShotNeutral = (1, 1, 1), BaselineExposure,
+ * TIFF/EXIF Orientation (1..8), optional EXIF/GPS metadata, and optional native-orientation sRGB JPEG preview.
+ * [pixels]: interleaved width * height * 3 uint16_t samples in [0..65535].
+ */
+bool writeLinearRgbDng(const uint16_t* pixels, int width, int height, float baselineExposure, int orientation,
+                       const PhotoMetadata* metadata, const uint8_t* previewJpeg, size_t previewSize,
+                       std::vector<uint8_t>& out, std::string& error);
 #endif
 
 /**

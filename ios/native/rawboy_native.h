@@ -221,6 +221,17 @@ RB_API int rb_dng_write_merged_cfa(const uint8_t* refDng, size_t refDngSize, con
                                    float effectiveFrames, const uint8_t* previewJpeg, size_t previewSize,
                                    uint8_t** out, size_t* outSize, char* error, size_t errorSize);
 
+/**
+ * Writes a 16-bit 3-channel LinearRaw DNG (PhotometricInterpretation = 34892) in linear Rec.2020 (D65) via the
+ * Adobe DNG SDK with exact XYZ D65 -> Rec.2020 ColorMatrix1/2, AsShotNeutral = (1, 1, 1), [baselineExposure],
+ * TIFF [orientation] (1..8), optional EXIF/GPS [metadata], and optional native-orientation sRGB JPEG preview.
+ * [pixels]: interleaved width * height * 3 uint16_t samples.
+ * Returns 0 on success (*out is malloc'd, free with rb_dng_free), 2 if built without Adobe DNG SDK, -1 on error.
+ */
+RB_API int rb_dng_write_linear_rgb(const uint16_t* pixels, int width, int height, float baselineExposure,
+                                   int orientation, const RBMetadata* metadata, const uint8_t* previewJpeg,
+                                   size_t previewSize, uint8_t** out, size_t* outSize, char* error, size_t errorSize);
+
 // ---- Multi-frame Bayer burst merge & long-exposure stacking (RawBoy Camera) ----
 
 typedef struct RBBurstMerger RBBurstMerger;

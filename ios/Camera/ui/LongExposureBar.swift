@@ -33,33 +33,35 @@ struct LongExposureBar: View {
     }
 
     private var presetRow: some View {
-        HStack(spacing: landscape ? 4 : 6) {
-            ForEach(LongExposurePreset.bayerPresets) { preset in
-                let active = vm.settings.longExposurePreset == preset
-                Button {
-                    vm.setLongExposurePreset(preset)
-                    UISelectionFeedbackGenerator().selectionChanged()
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: preset.systemImage)
-                            .font(.caption2.weight(.semibold))
-                        Text(tr(preset.shortTitleKey))
-                            .font(.caption2.weight(.semibold))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.75)
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: landscape ? 4 : 6) {
+                ForEach(LongExposurePreset.availablePresets) { preset in
+                    let active = vm.settings.longExposurePreset == preset
+                    Button {
+                        vm.setLongExposurePreset(preset)
+                        UISelectionFeedbackGenerator().selectionChanged()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: preset.systemImage)
+                                .font(.caption2.weight(.semibold))
+                            Text(tr(preset.shortTitleKey))
+                                .font(.caption2.weight(.semibold))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
+                        }
+                        .foregroundStyle(active ? Color.black : Color.white.opacity(0.85))
+                        .padding(.horizontal, landscape ? 7 : 9)
+                        .frame(minHeight: 28)
+                        .background(
+                            Capsule().fill(active ? Color.cameraAccent : Color.white.opacity(0.12))
+                        )
+                        .contentShape(Rectangle())
                     }
-                    .foregroundStyle(active ? Color.black : Color.white.opacity(0.85))
-                    .padding(.horizontal, landscape ? 7 : 9)
-                    .frame(minHeight: 28)
-                    .background(
-                        Capsule().fill(active ? Color.cameraAccent : Color.white.opacity(0.12))
-                    )
-                    .contentShape(Rectangle())
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(tr(preset.titleKey))
+                    .accessibilityAddTraits(active ? .isSelected : [])
+                    .accessibilityIdentifier("cam.longExposure.preset.\(preset.rawValue)")
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel(tr(preset.titleKey))
-                .accessibilityAddTraits(active ? .isSelected : [])
-                .accessibilityIdentifier("cam.longExposure.preset.\(preset.rawValue)")
             }
         }
     }
@@ -88,25 +90,27 @@ struct LongExposureBar: View {
                 .accessibilityIdentifier("cam.longExposure.dur.\(seconds)")
             }
 
-            let hlOn = vm.settings.longExposureHighlightBracket
-            Button {
-                vm.setLongExposureHighlightBracket(!hlOn)
-                UISelectionFeedbackGenerator().selectionChanged()
-            } label: {
-                Text("−2 EV")
-                    .font(.caption2.monospacedDigit().weight(.semibold))
-                    .foregroundStyle(hlOn ? Color.black : Color.white.opacity(0.75))
-                    .padding(.horizontal, 7)
-                    .frame(minHeight: 24)
-                    .background(
-                        Capsule().fill(hlOn ? Color.cameraAccent : Color.white.opacity(0.10))
-                    )
-                    .contentShape(Rectangle())
+            if !vm.settings.longExposurePreset.usesVideoPipeline {
+                let hlOn = vm.settings.longExposureHighlightBracket
+                Button {
+                    vm.setLongExposureHighlightBracket(!hlOn)
+                    UISelectionFeedbackGenerator().selectionChanged()
+                } label: {
+                    Text("−2 EV")
+                        .font(.caption2.monospacedDigit().weight(.semibold))
+                        .foregroundStyle(hlOn ? Color.black : Color.white.opacity(0.75))
+                        .padding(.horizontal, 7)
+                        .frame(minHeight: 24)
+                        .background(
+                            Capsule().fill(hlOn ? Color.cameraAccent : Color.white.opacity(0.10))
+                        )
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(tr("Highlight protection"))
+                .accessibilityValue(hlOn ? tr("Turned on") : tr("Turned off"))
+                .accessibilityIdentifier("cam.longExposure.hl")
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(tr("Highlight protection"))
-            .accessibilityValue(hlOn ? tr("Turned on") : tr("Turned off"))
-            .accessibilityIdentifier("cam.longExposure.hl")
 
             if vm.stabilityAvailable {
                 let advice = vm.stabilityAdvice

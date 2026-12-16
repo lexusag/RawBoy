@@ -187,8 +187,49 @@ final class CameraViewModel: ObservableObject {
     @Published private(set) var stackProgress: StackProgress?
     /** True while a multi-frame capture or merge is in progress (`T3.1` / `T3.4`). */
     var isMerging: Bool { stackProgress != nil }
-    /** Unified Long Exposure mode (Wave 5 Bayer path); starts off on launch so everyday shooting is untouched. */
+    /** Unified Long Exposure mode (Wave 5 Bayer + Wave 6 30 fps Video); starts off on launch so everyday shooting is untouched. */
     @Published private(set) var longExposureMode = false
+    /** True when the active session runs the 30 fps video pipeline (Video mode or a 30 fps Long Exposure preset). */
+    var usesVideoPipeline: Bool {
+        videoMode || (longExposureMode && settings.longExposurePreset.usesVideoPipeline)
+    }
+    /** Post-capture Smooth / Trails / Hybrid look picker state for a finished 30 fps video long exposure (T5.3). */
+    struct LongExposureResultState {
+        let preset: LongExposurePreset
+        let frameCount: Int
+        let elapsedSeconds: Double
+        let tier: VideoTier
+        var selectedLook: LongExposureLook
+        var previewImage: UIImage?
+        var isRenderingPreview: Bool = false
+        var isSaving: Bool = false
+    }
+    @Published private(set) var longExposureResult: LongExposureResultState?
+    private struct PendingVideoLongExposure {
+        let accumulator: LongExposureAccumulator
+        let name: String
+        let settings: CameraSettings
+        let date: Date
+        let frameNumber: Int
+        let deviceDegrees: Int
+        let isFront: Bool
+        let lensLabel: String
+        let lensModel: String
+        let fNumber: Double
+        let focalLength35mm: Double
+        let iso: Float
+        let gps: CLLocation?
+        let meter: MeterArea
+        let spotMetered: Bool
+        let mayHaveFace: Bool
+        let digitalZoom: Float
+        let tier: VideoTier
+        let asShot: DevelopParams
+    }
+    private var pendingVideoLongExposure: PendingVideoLongExposure?
+    private var videoLongExposureTask: Task<Void, Never>?
+    private var lePreviewTask: Task<Void, Never>?
+    private let leThumbRenderer = ThumbnailRenderer()
     /** The scene is dark enough for `BurstMode.auto` to merge Bayer frames (`LowLight`); follows the viewfinder exposure. */
     @Published private(set) var lowLight = false
     /** True when the next photo shutter press will run Bayer burst merge (burstMode merges + flash off + RAW lens + photo mode). */
@@ -780,6 +821,7 @@ final class CameraViewModel: ObservableObject {
         // A recording never carries on in the background: the file is finished and kept.
         cancelPendingVideoStart()
         stopRecording()
+        if videoLongExposureTask != nil { burstStopFlag?.stop() }
         // No GPU in the background: the queue waits on disk until the app is back (a shot already developing may finish).
         saver.setForeground(false)
         thermal.stop()
@@ -1071,13 +1113,15 @@ final class CameraViewModel: ObservableObject {
                 flashAvailable = lens.hasFlash
                 if !hasOpenedCamera { prewarmLook() }
                 controller.setJpegExposure(settings.exposureEv)
-                recording = try await controller.start(lens, format: settings.rawFormat, video: videoMode,
-                                                       videoFps: settings.videoFrameRate.rawValue,
+                let wantVideo = usesVideoPipeline
+                let wantFps = longExposureMode ? 30 : settings.videoFrameRate.rawValue
+                recording = try await controller.start(lens, format: settings.rawFormat, video: wantVideo,
+                                                       videoFps: wantFps,
                                                        videoTier: settings.effectiveVideoTier,
                                                        nonRaw: settings.nonRawLenses)
                 guard !Task.isCancelled else { return }
                 Perf.once("launch.camera")
-                if controller.shootsJpeg && !videoMode {
+                if controller.shootsJpeg && !wantVideo {
                     // Remembered, so it is known without RAW if the setting goes off again (and then left out).
                     CameraController.markWithoutRaw(lens)
                     // Once per lens switch, not again on every return to the app.
@@ -1098,7 +1142,7 @@ final class CameraViewModel: ObservableObject {
                 pendingSwitchZoom = nil
                 digitalZoom = committedZoom
                 switchingLens = false
-                if videoMode {
+                if wantVideo {
                     let tier = controller.activeVideoTier
                     activeVideoTier = tier
                     activeVideoSummary = controller.activeVideoSummary
@@ -1154,7 +1198,7 @@ final class CameraViewModel: ObservableObject {
                 carryManualValues()
                 aeLock.cameraStarted(now: ProcessInfo.processInfo.systemUptime)
                 if lens.label != settings.lens { change { $0.lens = lens.label } }
-                if videoMode { publish() }
+                if wantVideo { publish() }
                 scheduleNeighborPreload()
                 cameraStarting = false
                 if stabilizationUnchecked {
@@ -1804,13 +1848,13 @@ final class CameraViewModel: ObservableObject {
         guard status == .ready else { return }
         Perf.once("launch.base")
         // A slider left off 0 over a camera restart locks here, once the new exposure has been metered.
-        if aeLock.isWaiting, !switchingLens, videoMode ? videoBase != nil : live != nil {
+        if aeLock.isWaiting, !switchingLens, usesVideoPipeline ? videoBase != nil : live != nil {
             aeLock.frame(adjusting: controller.activeDevice?.isAdjustingExposure ?? false,
                          now: ProcessInfo.processInfo.systemUptime)
             if aeLock.isOn { syncLocks() }
         }
 
-        if videoMode {
+        if usesVideoPipeline {
             // Video runs like a real camera: no per-frame AutoTone or SceneRecognition pumping. Keep as-shot white
             // gently synced for the Warmth dial and feed the optional histogram when enabled.
             let state = controller.frames
@@ -1892,7 +1936,7 @@ final class CameraViewModel: ObservableObject {
                 guard let self else { return }
                 self.analysing = false
                 // Photo mode ended while analysis was in flight: ignore stale result.
-                guard !self.videoMode else { return }
+                guard !self.usesVideoPipeline else { return }
                 // A lens switch started or finished meanwhile: this was the old lens's frame. Filling `live` with it
                 // would calibrate the new lens's first shot against another camera's picture (previewScale, up to x16).
                 guard !self.switchingLens, self.frameGeneration == generation else { return }
@@ -1966,7 +2010,7 @@ final class CameraViewModel: ObservableObject {
         guard let f = renderer.frame else { return }
         let s = settings
 
-        if videoMode {
+        if usesVideoPipeline {
             var asShot = videoDefaults
             asShot.displaySource = activeVideoTier == .sdr
             let isFilmLook = s.look.film != nil && !s.monoMode
@@ -3227,11 +3271,16 @@ final class CameraViewModel: ObservableObject {
     // MARK: - Video
 
     func setVideoMode(_ on: Bool) {
-        guard recorder == nil, !isMerging, status == .ready, !switchingLens else { return }
+        guard recorder == nil, !isMerging, longExposureResult == nil, status == .ready, !switchingLens else { return }
         if !on && longExposureMode {
+            let wasVideo = usesVideoPipeline
             longExposureMode = false
             updateIdleTimer()
             idleTick()
+            if wasVideo && !videoMode {
+                reconfigureLongExposurePipeline(video: false)
+                return
+            }
         }
         guard on != videoMode else { return }
         if on { longExposureMode = false }
@@ -3266,24 +3315,50 @@ final class CameraViewModel: ObservableObject {
         publish()
     }
 
-    // MARK: - Long Exposure (Wave 5 Bayer path)
+    // MARK: - Long Exposure (Wave 5 Bayer + Wave 6 30 fps Video)
 
     func setLongExposureMode(_ on: Bool) {
-        guard recorder == nil, !isMerging, status == .ready, !switchingLens else { return }
+        guard recorder == nil, !isMerging, longExposureResult == nil, status == .ready, !switchingLens else { return }
+        let wasVideo = usesVideoPipeline
+        let wasVideoMode = videoMode
         if on && videoMode {
-            setVideoMode(false)
+            cancelPendingVideoStart()
+            videoMode = false
+            renderer.animateGrain = false
         }
-        guard on != longExposureMode else { return }
+        guard on != longExposureMode || wasVideoMode else { return }
         longExposureMode = on
         updateIdleTimer()
         idleTick()
+        let nowVideo = usesVideoPipeline
+        if wasVideo != nowVideo || wasVideoMode {
+            reconfigureLongExposurePipeline(video: nowVideo)
+        }
     }
 
     func setLongExposurePreset(_ preset: LongExposurePreset) {
-        guard !isMerging, LongExposurePreset.bayerPresets.contains(preset) else { return }
+        guard !isMerging, !switchingLens, longExposureResult == nil,
+              LongExposurePreset.availablePresets.contains(preset) else { return }
+        let wasVideo = usesVideoPipeline
         settings.longExposurePreset = preset
         settings.longExposureDuration = preset.defaultDurationSeconds
         CameraSettingsStore.save(settings)
+        let nowVideo = usesVideoPipeline
+        if longExposureMode && wasVideo != nowVideo {
+            reconfigureLongExposurePipeline(video: nowVideo)
+        }
+    }
+
+    private func reconfigureLongExposurePipeline(video: Bool) {
+        switchingLens = true
+        renderer.animateGrain = false
+        Task {
+            await controller.waitForCaptures()
+            let restarts = active && info != nil
+            microphoneIn = await controller.setVideoMode(video, audio: false, stabilization: false, deferToRestart: restarts)
+            if active, let info { switchTo(info) } else { switchingLens = false }
+        }
+        publish()
     }
 
     func setLongExposureDuration(_ seconds: Int) {
@@ -3654,7 +3729,7 @@ final class CameraViewModel: ObservableObject {
 
     /** Takes a raw now; it is developed into a JPEG in the background. */
     func shutter() {
-        guard !switchingLens else { return }
+        guard !switchingLens, longExposureResult == nil else { return }
         if videoMode {
             // The shutter, the volume buttons and the Camera Control record in video mode.
             if recorder != nil {
@@ -3752,14 +3827,136 @@ final class CameraViewModel: ObservableObject {
         saver.reserve()
 
         if longExposureMode {
+            let preset = s.longExposurePreset
+            let duration = s.longExposureDuration
+            if preset.usesVideoPipeline {
+                do {
+                    let accumulator = try LongExposureAccumulator()
+                    let plannedTotal = max(2, duration * 30)
+                    let stopFlag = BurstStopFlag()
+                    let started = Date()
+                    burstStopFlag = stopFlag
+                    burstStoppedByThermal = false
+                    burstStartedAt = started
+                    stackProgress = StackProgress.start(total: plannedTotal)
+                    startBurstTimer(started: started)
+                    let tier = activeVideoTier
+                    let startMsg = String(
+                        format: "longExpVideo %@ start: preset=%@ dur=%ds tier=%@ avail=%.0fMB",
+                        name, preset.rawValue, duration, tier.rawValue, CameraController.procAvailableMemoryMB()
+                    )
+                    Self.log.notice("\(startMsg, privacy: .public)")
+                    UIAccessibility.post(notification: .announcement, argument: tr("Starting %s long exposure", tr(preset.titleKey)))
+
+                    renderer.holdQuality = true
+                    renderer.startLongExposure(accumulator, previewLook: preset.defaultLook) { [weak self] count in
+                        Task { @MainActor in
+                            guard let self else { return }
+                            self.stackProgress?.advance(
+                                captured: count,
+                                total: plannedTotal,
+                                elapsedSeconds: Date().timeIntervalSince(started)
+                            )
+                        }
+                    }
+
+                    let lensLabel = info?.label ?? s.lens
+                    let lensModel = controller.activeDevice?.localizedName ?? lensLabel
+                    let fNum = Double(info?.fNumber ?? 0)
+                    let focal35 = info?.equivalentFocal ?? 0
+                    let isFront = info?.isFront ?? s.front
+                    let shotIso = liveFrames.iso
+                    let capturedAsShot = videoDefaults
+                    let videoGps = s.geotag ? location.current : nil
+                    let shotDate = Date()
+
+                    videoLongExposureTask?.cancel()
+                    videoLongExposureTask = Task { [weak self] in
+                        var lastFrames = 0
+                        var lastAdvance = started
+                        while !Task.isCancelled {
+                            let now = Date()
+                            let current = accumulator.frameCount
+                            if current > lastFrames {
+                                lastFrames = current
+                                lastAdvance = now
+                            }
+                            let stalled = current > 0 && now.timeIntervalSince(lastAdvance) >= 1.5
+                            if stopFlag.isStopped || stalled || now.timeIntervalSince(started) >= Double(duration) {
+                                break
+                            }
+                            try? await Task.sleep(for: .milliseconds(100))
+                        }
+                        guard let self else {
+                            accumulator.release()
+                            return
+                        }
+                        self.renderer.stopLongExposure()
+                        self.renderer.holdQuality = false
+                        let frames = accumulator.frameCount
+                        let elapsed = max(0.1, Date().timeIntervalSince(started))
+                        self.finishBurstUI()
+                        self.videoLongExposureTask = nil
+                        if frames < 1 {
+                            accumulator.release()
+                            self.saver.release()
+                            self.pending -= 1
+                            self.fail(tr("Capture failed: %s", tr("no frames captured")))
+                            return
+                        }
+                        let logMsg = String(
+                            format: "longExpVideo %@ captured: preset=%@ frames=%d elapsed=%.1fs tier=%@ avail=%.0fMB",
+                            name, preset.rawValue, frames, elapsed, tier.rawValue, CameraController.procAvailableMemoryMB()
+                        )
+                        Self.log.notice("\(logMsg, privacy: .public)")
+                        self.pendingVideoLongExposure = PendingVideoLongExposure(
+                            accumulator: accumulator,
+                            name: name,
+                            settings: s,
+                            date: shotDate,
+                            frameNumber: frameNumber,
+                            deviceDegrees: degrees,
+                            isFront: isFront,
+                            lensLabel: lensLabel,
+                            lensModel: lensModel,
+                            fNumber: fNum,
+                            focalLength35mm: focal35,
+                            iso: shotIso,
+                            gps: videoGps,
+                            meter: meter,
+                            spotMetered: spotMetered,
+                            mayHaveFace: mayHaveFace,
+                            digitalZoom: shotZoom,
+                            tier: tier,
+                            asShot: capturedAsShot
+                        )
+                        self.longExposureResult = LongExposureResultState(
+                            preset: preset,
+                            frameCount: frames,
+                            elapsedSeconds: elapsed,
+                            tier: tier,
+                            selectedLook: preset.defaultLook,
+                            previewImage: nil,
+                            isRenderingPreview: true,
+                            isSaving: false
+                        )
+                        self.selectLongExposureLook(preset.defaultLook)
+                    }
+                } catch {
+                    saver.release()
+                    pending -= 1
+                    Self.log.error("longExpVideo init: \(error.localizedDescription)")
+                    fail(tr("Capture failed: %s", error.localizedDescription))
+                }
+                return
+            }
+
             if jpegLens {
                 saver.release()
                 pending -= 1
                 fail(tr("Long exposure requires a RAW lens"))
                 return
             }
-            let preset = s.longExposurePreset
-            let duration = s.longExposureDuration
             let hlBracket = s.longExposureHighlightBracket
             let leDrEv: Float = hlBracket ? 0 : effectiveDrEv
             let estTotal = max(2, Int((Double(duration) / max(Double(liveFrames.exposureSeconds), LongExposurePlan.minFrameCadenceSeconds)).rounded(.down)))
@@ -4023,6 +4220,164 @@ final class CameraViewModel: ObservableObject {
         burstStoppedByThermal = false
         burstStartedAt = nil
         stackProgress = nil
+    }
+
+    // MARK: - 30 fps Video Long Exposure Post-Capture Look Picker (T5.3)
+
+    func selectLongExposureLook(_ look: LongExposureLook) {
+        guard let pending = pendingVideoLongExposure, longExposureResult?.isSaving != true else { return }
+        longExposureResult?.selectedLook = look
+        longExposureResult?.isRenderingPreview = true
+        lePreviewTask?.cancel()
+
+        let s = pending.settings
+        let tier = pending.tier
+        var asShot = pending.asShot
+        asShot.displaySource = tier == .sdr
+        let isFilmLook = s.look.film != nil && !s.monoMode
+        let base = VideoDevelopPolicy.baseParams(tier: tier, asShot: asShot, isFilmLook: isFilmLook, appliedHardwareBiasEv: 0)
+        var devParams = s.develop(base, hasFace: false)
+        devParams.denoise = 0
+        devParams.colorDenoise = 0
+        devParams.sharpening = 0
+        devParams.skinRetouch = 0
+        let lutId = devParams.lut
+        let filmId = devParams.film
+        let grainStrength = VideoDevelopPolicy.grainStrength(tier: tier, monoMode: s.monoMode, filmMono: s.filmMono)
+        let accumulator = pending.accumulator
+        let thumbRenderer = leThumbRenderer
+
+        lePreviewTask = Task { [weak self] in
+            let lut = await lutId.asyncMap { [weak self] id in try? await self?.loadLut(id) } ?? nil
+            let film = await filmId.asyncMap { [weak self] id in try? await self?.loadFilm(id) } ?? nil
+            guard !Task.isCancelled else { return }
+            do {
+                let preview = try await Task.detached(priority: .userInitiated) {
+                    try accumulator.makePreviewImage(look: look)
+                }.value
+                guard !Task.isCancelled else { return }
+                let lens = LensTransform(info: LensInfo.none(width: preview.width, height: preview.height), params: devParams)
+                let shader = ShaderParams.from(
+                    devParams, asShot: asShot, lut: lut, lens: lens, base: preview,
+                    bloomSources: nil, skinMask: nil,
+                    grainSizeScale: VideoDevelopPolicy.grainSizeScale,
+                    grainStrength: grainStrength, film: film
+                )
+                let cg = try await thumbRenderer.render(shader, preview: preview, maxDimension: 1080)
+                guard let self, !Task.isCancelled else { return }
+                self.longExposureResult?.previewImage = UIImage(cgImage: cg)
+                self.longExposureResult?.isRenderingPreview = false
+            } catch {
+                guard let self, !Task.isCancelled else { return }
+                Self.log.error("longExpVideo preview: \(error.localizedDescription)")
+                self.longExposureResult?.isRenderingPreview = false
+            }
+        }
+    }
+
+    func saveLongExposureResult() {
+        guard let resultState = longExposureResult, !resultState.isSaving,
+              let pendingItem = pendingVideoLongExposure else { return }
+        longExposureResult?.isSaving = true
+        lePreviewTask?.cancel()
+        lePreviewTask = nil
+
+        let chosenLook = resultState.selectedLook
+        let elapsed = resultState.elapsedSeconds
+        let frames = resultState.frameCount
+        let deviceModel = DeviceReport.modelIdentifier
+
+        Task { [weak self] in
+            do {
+                let dng: Data = try await Task.detached(priority: .userInitiated) {
+                    let linear16 = try pendingItem.accumulator.readbackLinear16(look: chosenLook)
+                    // Immediately free GPU textures (~54 MB at 1080p) before DNG encoding and develop.
+                    pendingItem.accumulator.release()
+
+                    var meta = LinearDngWriter.Metadata()
+                    meta.make = "Apple"
+                    meta.model = deviceModel
+                    meta.lensModel = pendingItem.lensModel
+                    meta.exposureTime = elapsed
+                    if pendingItem.fNumber > 0 { meta.fNumber = pendingItem.fNumber }
+                    if pendingItem.focalLength35mm > 0 { meta.focalLength35mm = pendingItem.focalLength35mm }
+                    meta.iso = pendingItem.iso
+                    let df = DateFormatter()
+                    df.locale = Locale(identifier: "en_US_POSIX")
+                    df.dateFormat = "yyyy:MM:dd HH:mm:ss"
+                    meta.dateTimeOriginal = df.string(from: pendingItem.date)
+                    if let loc = pendingItem.gps {
+                        meta.setGps(latitude: loc.coordinate.latitude, longitude: loc.coordinate.longitude, date: loc.timestamp)
+                    }
+
+                    let orient = LinearDngOrientation.exif(
+                        deviceDegrees: pendingItem.deviceDegrees,
+                        isFront: pendingItem.isFront,
+                        // iOS has no mirror-selfie setting: the mirrored viewfinder frames are saved as the true image.
+                        mirrorSelfie: false
+                    )
+                    return try LinearDngWriter.write(
+                        pixels: linear16.pixels,
+                        width: linear16.width,
+                        height: linear16.height,
+                        baselineExposure: linear16.baselineExposure,
+                        orientation: orient,
+                        metadata: meta
+                    )
+                }.value
+
+                let file = try await Task.detached(priority: .userInitiated) {
+                    try UnsavedStore.store(dng, name: pendingItem.name)
+                }.value
+
+                guard let self else { return }
+                self.pendingVideoLongExposure = nil
+                self.longExposureResult = nil
+                self.saver.release()
+                Perf.mark("shot.captured")
+                let logMsg = String(
+                    format: "longExpVideo %@ saved: look=%d frames=%d dng=%dKB avail=%.0fMB",
+                    pendingItem.name, chosenLook.rawValue, frames, dng.count / 1024, CameraController.procAvailableMemoryMB()
+                )
+                Self.log.notice("\(logMsg, privacy: .public)")
+
+                // Note: `.proRaw` stands in for linear RGB DNG develop until a dedicated linear-video format is tuned on device.
+                self.saver.enqueue(CapturedShot(
+                    file: file, name: pendingItem.name, settings: pendingItem.settings, viewfinderKey: nil,
+                    iso: pendingItem.iso, exposureSeconds: Float(elapsed),
+                    compensationEv: 0, drEv: 0,
+                    mayHaveFace: pendingItem.mayHaveFace, viewfinder: nil, viewfinderExposure: 0,
+                    meter: pendingItem.meter, date: pendingItem.date, frameNumber: pendingItem.frameNumber,
+                    spotMetered: pendingItem.spotMetered, lockedExposureEv: nil,
+                    rawFormat: .proRaw, tuning: nil, tuningNote: "",
+                    digitalZoom: pendingItem.digitalZoom, setKelvin: nil, byHand: false, matchKey: nil,
+                    effectiveFrames: Float(max(1, frames)), burstExtraBaselineEv: 0
+                ))
+            } catch {
+                pendingItem.accumulator.release()
+                guard let self else { return }
+                self.pendingVideoLongExposure = nil
+                self.longExposureResult = nil
+                self.saver.release()
+                self.pending -= 1
+                Self.log.error("longExpVideo save: \(error.localizedDescription)")
+                self.fail(tr("Capture failed: %s", error.localizedDescription))
+            }
+        }
+    }
+
+    func discardLongExposureResult() {
+        guard let pendingItem = pendingVideoLongExposure else {
+            longExposureResult = nil
+            return
+        }
+        lePreviewTask?.cancel()
+        lePreviewTask = nil
+        pendingItem.accumulator.release()
+        pendingVideoLongExposure = nil
+        longExposureResult = nil
+        saver.release()
+        pending -= 1
     }
 
     private func cancelPendingVideoStart() {

@@ -54,9 +54,9 @@ Follow [`CLAUDE.md`](../CLAUDE.md) plus these plan-specific rules:
 | Wave 5 | `T4.2` | Unified Long Exposure preset model & Bayer tripod capture loop | M | `T2.2`, `T3.4`, `T4.1` | CI | `done` |
 | Wave 5 | `T4.3` | Micro-shake alignment & static `-2 EV` highlights for Bayer Long Exposure | M | `T4.2` | **Phone 60s** | `done` (phone check pending) |
 | Wave 5 | `T4.4` | Unified Long Exposure UI, preset picker & localization | S | `T4.2`, `T3.3` | **Phone 2m** | `done` (phone check pending) |
-| Wave 6 | `T5.1` | Native 16-bit Linear RGB DNG writer (Adobe DNG SDK) | M | `T0.3`, `T2.2` | CI | `pending` |
-| Wave 6 | `T5.2` | Metal live video accumulator (Apple Log 30 fps → Mean, Max, Diff + preview) | M | — | CI (Metal) | `pending` |
-| Wave 6 | `T5.3` | Wire 30 fps Video Water & Night Trails presets + post-capture look picker | M | `T5.1`, `T5.2`, `T4.4` | **Phone 2m** | `pending` |
+| Wave 6 | `T5.1` | Native 16-bit Linear RGB DNG writer (Adobe DNG SDK) | M | `T0.3`, `T2.2` | CI | `done` |
+| Wave 6 | `T5.2` | Metal live video accumulator (Apple Log 30 fps → Mean, Max, Diff + preview) | M | — | CI (Metal) | `done` |
+| Wave 6 | `T5.3` | Wire 30 fps Video Water & Night Trails presets + post-capture look picker | M | `T5.1`, `T5.2`, `T4.4` | **Phone 2m** | `done` (phone check pending) |
 | Wave 7 | `T6.1` | Experimental: Daytime Traffic motion blur (`VTFrameProcessor`, iOS 26+) | L | `T5.2` | Phone 60s (opt) | `pending` |
 | Wave 7 | `T6.2` | Experimental: `CIRAWFilter` v9 on merged DNGs (iOS 27+) | S | `T3.1` | Optional | `pending` |
 | Wave 7 | `T6.3` | Optional: Clean-room local shadow lift for high-DR shots | M | `T1.2` / `T3.2` | Optional | `pending` |
@@ -218,42 +218,42 @@ flowchart TD
     - Presets: `.water`, `.sky`, `.removePeople`, `.nightTrails`, `.traffic` (source, default duration, accumulation mode, exposure-below-clip policy).
     - Chain Bayer captures at base ISO slightly below highlight clip (or up to 1 s/frame in dark scenes), streaming into `LongExposureStacker` with `StackProgress`, `ThermalPolicy` auto-stop, `IdlePolicy.tripod` keep-awake, and CFA DNG output via `MergedDngWriter`.
 
-- [x] **T4.3 · Micro-Shake Alignment & Static Highlight Protection (`−2 EV`) for Bayer Long Exposure**
+- [ ] **T4.3 · Micro-Shake Alignment & Static Highlight Protection (`−2 EV`) for Bayer Long Exposure** *(implemented; awaiting 60s phone check)*
   - **Size:** M · **Depends on:** `T4.2` · **Verify:** CI (C++ host) + **Quick phone check (~60s)**
   - **Files:** `engine/src/main/cpp/burst_merge.h`, `burst_merge.cpp`, `long_exposure.h`, `tools/burst_merge/long_exposure_test.cpp`, `ios/Camera/capture/CameraController.swift`
   - **Scope:**
     - Add optional global/low-frequency Bayer-safe alignment (reusing 4-level grey pyramid) so static background aligns without rejecting moving water/clouds, plus optional 2 `−2 EV` tail frames for stationary sun/lamp highlights.
-  - **Quick 60s check on borrowed iPhone:** Braced handheld 5 s **Water** shot near a bright lamp/window → check static countertop/edges stay crisp while water blurs smoothly.
+  - **Quick 60s check on borrowed iPhone:** Braced handheld 5 s **Sky** shot near a bright lamp/window → check static edges stay crisp while clouds blur smoothly.
 
-- [x] **T4.4 · Unified Long Exposure UI, Preset Picker & Localization**
+- [ ] **T4.4 · Unified Long Exposure UI, Preset Picker & Localization** *(implemented; awaiting 2m phone check)*
   - **Size:** S · **Depends on:** `T4.2`, `T3.3` · **Verify:** **Quick phone check (~2 min)**
   - **Files:** `ios/Camera/ui/LongExposureBar.swift` (new), `ios/Camera/ui/CameraScreen.swift`, `ios/Camera/CameraSettings.swift`, `Strings.swift`, `StringsUk.swift`, `Help.swift`
   - **Scope:**
-    - Compact Long Exposure mode switcher showing Bayer-backed presets (Sky, Water, Remove People, Night Steady), duration selector, and `StabilityAdvisor` hint; portrait + landscape layouts.
-  - **Quick 2-min check on borrowed iPhone:** Prop phone against a mug/book → run 5 s **Water** (kitchen faucet) + 10 s **Remove People** (wave hand across frame) + early stop test.
+    - Compact Long Exposure mode switcher showing Bayer-backed presets (Sky, Remove People, Night Steady), duration selector, and `StabilityAdvisor` hint; portrait + landscape layouts.
+  - **Quick 2-min check on borrowed iPhone:** Prop phone against a mug/book → run 10 s **Remove People** (wave hand across frame) + early stop test.
 
 ---
 
 ## Wave 6 — Long Exposure Mode: 30 fps Apple Log Video Path & Night Trails
 
-- [ ] **T5.1 · Build 16-bit Linear RGB DNG Writer (Native C++ via Adobe DNG SDK)**
+- [x] **T5.1 · Build 16-bit Linear RGB DNG Writer (Native C++ via Adobe DNG SDK)**
   - **Size:** M · **Depends on:** `T0.3`, `T2.2` · **Verify:** CI / macOS tests
   - **Files:** `engine/src/main/cpp/dng_linear_write.cpp` (new), `rawboy.h`, `ios/native/CMakeLists.txt`, `rawboy_native.h`, `rawboy_native.cpp`, `ios/Engine/app/rawboy/export/LinearDngWriter.swift` (new), `ios/EngineTests/LinearDngWriterTests.swift` (new)
   - **Scope:**
     - Write `piLinearRaw` 3-channel 16-bit linear Rec.2020 DNG with exact XYZ D65 ↔ Rec.2020 `ColorMatrix1/2`, `AsShotNeutral = (1, 1, 1)`, `BaselineExposure`, EXIF/GPS, Orientation, and optional embedded JPEG preview.
   - **Done when:** `LinearDngWriterTests` round-trips through `RawImage.open` with < 0.5% channel error.
 
-- [ ] **T5.2 · Build Metal Live Video Accumulator (Apple Log 30 fps → Mean, Max, Diff + Live Preview)**
+- [x] **T5.2 · Build Metal Live Video Accumulator (Apple Log 30 fps → Mean, Max, Diff + Live Preview)**
   - **Size:** M · **Depends on:** None (parallel with `T5.1`) · **Verify:** CI / macOS Metal tests
   - **Files:** `ios/Engine/app/rawboy/metal/LongExposureAccumulator.swift` (new), `Helpers.metal` / `LongExposure.metal`, `ViewfinderRenderer.swift`, `ios/EngineTests/LongExposureMetalTests.swift` (new)
   - **Scope:**
     - Decode Apple Log → linear Rec.2020 on GPU into 3 running textures (`meanTex`, `maxTex`, `diffTex` motion mask), show evolving preview live in `ViewfinderRenderer`, and read back `uint16_t` linear Rec.2020 RGB on finish.
 
-- [ ] **T5.3 · Wire 30 fps Video Water & Night Trails Presets + Post-Capture Look Picker**
+- [ ] **T5.3 · Wire 30 fps Video Water & Night Trails Presets + Post-Capture Look Picker** *(implemented; awaiting 2m phone check)*
   - **Size:** M · **Depends on:** `T5.1`, `T5.2`, `T4.4` · **Verify:** **Quick phone check (~2 min)**
-  - **Files:** `ios/Camera/capture/CameraController.swift`, `ios/Camera/CameraViewModel.swift`, `ios/Camera/ui/LongExposureResultSheet.swift` (new), `Strings.swift`, `StringsUk.swift`, `Help.swift`
+  - **Files:** `ios/Camera/capture/LongExposurePreset.swift`, `ios/Camera/CameraViewModel.swift`, `ios/Camera/ui/LongExposureBar.swift`, `ios/Camera/ui/LongExposureResultSheet.swift` (new), `StringsUk.swift`, `Help.swift`
   - **Scope:**
-    - Wire `.water` (30 fps Apple Log, graceful SDR/HLG fallback) and `.nightTrails` (motion-masked max + mean) with a lightweight post-capture toggle (**Smooth / Trails / Hybrid**) before saving Linear DNG + JPEG and immediately freeing GPU textures.
+    - Wire `.water` (30 fps Apple Log, graceful SDR/HLG fallback, ~1080p video resolution) and `.nightTrails` (motion-masked max + mean) with a lightweight post-capture toggle (**Smooth / Trails / Hybrid**) before saving Linear DNG + JPEG and immediately freeing GPU textures.
   - **Quick 2-min check on borrowed iPhone:** 5 s kitchen faucet (**Water 30 fps** live preview) + 5 s dim room waving a phone light (**Night Trails** + post-capture toggle); verify Linear DNG opens in RawBoy & Photos.
 
 ---
@@ -302,3 +302,8 @@ flowchart TD
 - **2026-12-16 (Wave 5 implemented; C++ host + ASan/UBSan + TSan verified; `T4.3`/`T4.4` awaiting quick phone check):**
   - **Native `LongExposure` & global Bayer-safe alignment (`T4.1`, `T4.3`):** `engine/src/main/cpp/long_exposure.h` keeps legacy `LongExposure(w, h, lighten)` byte-identical for Android while adding `LongExposureMode` (`Average`, `Lighten`, `SigmaClip`, `Triple`), fixed per-pixel RAM independent of frame count (~48 MB `Average`, ~168 MB `SigmaClip`, +~72 MB lazily during `−2 EV` tail at 12 MP), 2-cluster majority sigma-clip (erases 20% movers at start/middle/end and lowers static noise by ~√N), `Triple` (`finish()`, `finishMax()`, `finishDiff()`), optional global 4-level grey pyramid alignment (`buildGreyPyramid` / `alignGlobalPyramid` in `burst_merge.h/.cpp` using fixed-window truncated L1 so edge motion cannot bias shifts), and optional `-2 EV` static highlight tail frames (`addHighlightFrame` + 2×2-block-coupled 16-bit extended packing + `outputLevels()`). Exposed via `rb_long_exposure_create_ex`, `rb_long_exposure_add_highlight_frame`, `rb_long_exposure_finish_max`, `rb_long_exposure_finish_diff`, `rb_long_exposure_output_levels`, `rb_long_exposure_highlight_frames` in `rawboy_native.h/.cpp` and `LongExposureStacker.swift`. `tools/burst_merge/run.sh` now runs both `test.cpp` and `long_exposure_test.cpp` (ASan/UBSan + TSan clean).
   - **Preset model, Bayer capture loop & UI (`T4.2`, `T4.4`):** Pure-Swift `LongExposurePreset` & `LongExposurePlan` (`ios/Camera/capture/LongExposurePreset.swift`, registered in `RawBoyEngineTests` and `RawBoyEngineTestsMac` with `LongExposurePresetTests.swift`) declare `.water`, `.sky`, `.removePeople`, `.nightSteady` (Wave 5 Bayer presets) plus `.nightTrails` and `.traffic` (ready for Wave 6/7). `CameraController.captureBayerLongExposure(...)` chains manual Bayer brackets at base ISO (up to 1 s/frame in dark scenes) with optional `-2 EV` highlight tail frames, gates `SigmaClip`/highlight tail on `procAvailableMemoryMB()` (falling back to `Average` on tight RAM) and logs `minAvail`, streams zero-copy into `LongExposureStacker`, and writes 16-bit CFA DNGs via `MergedDngWriter`. `CameraViewModel.longExposureMode` (off by default on launch) keeps `IdlePolicy.tripod` and screen-awake active, reuses `StackProgress` + early-stop + thermal stop, shows a notice on single-frame fallback, and `CameraScreen` adds `LONG` to the `PHOTO / LONG / VIDEO` mode switch with `LongExposureBar` (presets, 3–30 s duration, `−2 EV` toggle, and `StabilityAdvisor` hint in portrait & landscape) + Ukrainian localization and `Help.swift`.
+- **2026-12-16 (Wave 6 implemented; `T5.1`/`T5.2` CI-verified, `T5.3` awaiting quick 2-min phone check):**
+  - **16-bit Linear RGB DNG writer (`T5.1`):** `engine/src/main/cpp/dng_linear_write.cpp` implements `rawboy::writeLinearRgbDng` (`PhotometricInterpretation = piLinearRaw`, 3-channel 16-bit linear Rec.2020, `ColorMatrix1/2 = kXyzToRec2020` for `lsStandardLightA` + `lsD65`, `AsShotNeutral = (1, 1, 1)`, `BaselineExposure`, TIFF `Orientation` 1..8, full EXIF/GPS, and optional native-orientation JPEG preview). Exposed via `rb_dng_write_linear_rgb` in `rawboy_native.h/.cpp` and `LinearDngWriter.swift`, verified in `LinearDngWriterTests.swift` (< 0.5% channel error, `+1.5 EV` headroom, orientation swap, EXIF/GPS round-trip).
+  - **Metal live video accumulator (`T5.2`):** `ios/Engine/app/rawboy/metal/LongExposure.metal` & `LongExposureAccumulator.swift` accumulate linearized Rec.2020 frames into `meanTex` (`rgba32Float`), `maxTex` (`rgba16Float`), and `diffTex` (`r16Float`, positive luma motion excess) using Tier-2 in-place `read_write` textures (~54 MB at 1080p) with a portable ping-pong fallback, compose **Smooth / Trails / Hybrid** live into `ViewfinderRenderer`'s `linear` texture so the evolving long exposure renders with the active film look, and pack 16-bit Linear RGB with automatic HDR `baselineExposure = log2(headroom)` via `leFindPeakKernel` + `lePackLinear16Kernel` (tested in `LongExposureMetalTests.swift`).
+  - **30 fps Water & Night Trails + post-capture look picker (`T5.3`):** `.water` and `.nightTrails` route through the 30 fps video pipeline (`CameraViewModel.usesVideoPipeline`, Apple Log → 10-bit HLG → SDR fallback, no mic/EIS), while `.sky`, `.removePeople`, and `.nightSteady` remain on the 12 MP Bayer RAW stacker. Finishing (or tapping shutter early / thermal stop) presents `LongExposureResultSheet` (**Smooth / Trails / Hybrid** toggle with live film-developed preview), writes the 16-bit Linear RGB DNG via `LinearDngWriter` (with `LinearDngOrientation.exif`), immediately calls `accumulator.release()` to free GPU textures, and hands off to `PhotoSaver` for JPEG + Photos export.
+
