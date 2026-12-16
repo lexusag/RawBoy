@@ -223,14 +223,14 @@ flowchart TD
   - **Files:** `engine/src/main/cpp/burst_merge.h`, `burst_merge.cpp`, `long_exposure.h`, `tools/burst_merge/long_exposure_test.cpp`, `ios/Camera/capture/CameraController.swift`
   - **Scope:**
     - Add optional global/low-frequency Bayer-safe alignment (reusing 4-level grey pyramid) so static background aligns without rejecting moving water/clouds, plus optional 2 `−2 EV` tail frames for stationary sun/lamp highlights.
-  - **Quick 60s check on borrowed iPhone:** Braced handheld 5 s **Water** shot near a bright lamp/window → check static countertop/edges stay crisp while water blurs smoothly.
+  - **Quick 60s check on borrowed iPhone:** Braced handheld 5 s **Sky** shot near a bright lamp/window → check static edges stay crisp while clouds blur smoothly.
 
 - [ ] **T4.4 · Unified Long Exposure UI, Preset Picker & Localization** *(implemented; awaiting 2m phone check)*
   - **Size:** S · **Depends on:** `T4.2`, `T3.3` · **Verify:** **Quick phone check (~2 min)**
   - **Files:** `ios/Camera/ui/LongExposureBar.swift` (new), `ios/Camera/ui/CameraScreen.swift`, `ios/Camera/CameraSettings.swift`, `Strings.swift`, `StringsUk.swift`, `Help.swift`
   - **Scope:**
-    - Compact Long Exposure mode switcher showing Bayer-backed presets (Sky, Water, Remove People, Night Steady), duration selector, and `StabilityAdvisor` hint; portrait + landscape layouts.
-  - **Quick 2-min check on borrowed iPhone:** Prop phone against a mug/book → run 5 s **Water** (kitchen faucet) + 10 s **Remove People** (wave hand across frame) + early stop test.
+    - Compact Long Exposure mode switcher showing Bayer-backed presets (Sky, Remove People, Night Steady), duration selector, and `StabilityAdvisor` hint; portrait + landscape layouts.
+  - **Quick 2-min check on borrowed iPhone:** Prop phone against a mug/book → run 10 s **Remove People** (wave hand across frame) + early stop test.
 
 ---
 
@@ -251,9 +251,9 @@ flowchart TD
 
 - [ ] **T5.3 · Wire 30 fps Video Water & Night Trails Presets + Post-Capture Look Picker** *(implemented; awaiting 2m phone check)*
   - **Size:** M · **Depends on:** `T5.1`, `T5.2`, `T4.4` · **Verify:** **Quick phone check (~2 min)**
-  - **Files:** `ios/Camera/capture/CameraController.swift`, `ios/Camera/CameraViewModel.swift`, `ios/Camera/ui/LongExposureResultSheet.swift` (new), `Strings.swift`, `StringsUk.swift`, `Help.swift`
+  - **Files:** `ios/Camera/capture/LongExposurePreset.swift`, `ios/Camera/CameraViewModel.swift`, `ios/Camera/ui/LongExposureBar.swift`, `ios/Camera/ui/LongExposureResultSheet.swift` (new), `StringsUk.swift`, `Help.swift`
   - **Scope:**
-    - Wire `.water` (30 fps Apple Log, graceful SDR/HLG fallback) and `.nightTrails` (motion-masked max + mean) with a lightweight post-capture toggle (**Smooth / Trails / Hybrid**) before saving Linear DNG + JPEG and immediately freeing GPU textures.
+    - Wire `.water` (30 fps Apple Log, graceful SDR/HLG fallback, ~1080p video resolution) and `.nightTrails` (motion-masked max + mean) with a lightweight post-capture toggle (**Smooth / Trails / Hybrid**) before saving Linear DNG + JPEG and immediately freeing GPU textures.
   - **Quick 2-min check on borrowed iPhone:** 5 s kitchen faucet (**Water 30 fps** live preview) + 5 s dim room waving a phone light (**Night Trails** + post-capture toggle); verify Linear DNG opens in RawBoy & Photos.
 
 ---

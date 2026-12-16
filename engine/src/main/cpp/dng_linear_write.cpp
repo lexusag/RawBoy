@@ -47,13 +47,7 @@ void fillLinearExif(dng_exif& exif, const PhotoMetadata& m) {
     if (!m.copyright.empty()) exif.fCopyright.Set(m.copyright.c_str());
 
     if (std::isfinite(m.exposureTime) && m.exposureTime > 0.0) {
-        if (m.exposureTime < 1.0) {
-            const uint32 den = static_cast<uint32>(std::max(1.0, std::round(1.0 / m.exposureTime))) * 10u;
-            exif.fExposureTime.Set_real64(m.exposureTime, den);
-        } else {
-            exif.fExposureTime.Set_real64(m.exposureTime, 10);
-        }
-        exif.fExposureTime.ReduceByFactor(10);
+        exif.fExposureTime.Set_real64(m.exposureTime, 1000000);
     }
     setPositiveRational(exif.fFNumber, m.fNumber, 100);
     if (std::isfinite(m.exposureBias)) {

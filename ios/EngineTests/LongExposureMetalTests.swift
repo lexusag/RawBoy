@@ -172,4 +172,28 @@ final class LongExposureMetalTests: XCTestCase {
         XCTAssertEqual(gotMid, Float(VideoTransferMath.appleLogToRawUnits(Double(logMid))), accuracy: 0.003)
         XCTAssertEqual(gotHigh, Float(VideoTransferMath.appleLogToRawUnits(Double(logHigh))), accuracy: 0.005)
     }
+
+    func testPingPongFallbackMatchesInPlaceMeanAndTrails() throws {
+        guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else {
+            throw XCTSkip("Metal device unavailable")
+        }
+        let acc = try LongExposureAccumulator(forcePingPong: true)
+        defer { acc.release() }
+
+        let w = 24, h = 16
+        let values: [Float] = [0.20, 0.40, 0.80, 0.60]
+        for v in values {
+            let tex = try makeHalfTexture(device: device, width: w, height: h) { _, _ in (v, v * 0.5, 0.1) }
+            let cmd = try XCTUnwrap(queue.makeCommandBuffer())
+            acc.encodeAccumulate(commandBuffer: cmd, input: tex)
+            cmd.commit()
+            cmd.waitUntilCompleted()
+        }
+
+        let smooth = try acc.readbackLinear16(look: .smooth)
+        let trails = try acc.readbackLinear16(look: .trails)
+        let mid = (h / 2 * w + w / 2) * 3
+        XCTAssertEqual(Float(smooth.pixels[mid]) / 65535.0, 0.50, accuracy: 0.002)
+        XCTAssertEqual(Float(trails.pixels[mid]) / 65535.0, 0.80, accuracy: 0.002)
+    }
 }

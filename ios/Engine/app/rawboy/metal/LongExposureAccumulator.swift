@@ -73,10 +73,10 @@ public final class LongExposureAccumulator: @unchecked Sendable {
     public var frameCount: Int { lock.withLock { frameCountValue } }
     public var hasTextures: Bool { lock.withLock { !meanTex.isEmpty } }
 
-    public init() throws {
+    public init(forcePingPong: Bool = false) throws {
         let ctx = MetalContext.shared
         self.ctx = ctx
-        let tier2 = ctx.device.readWriteTextureSupport == .tier2
+        let tier2 = !forcePingPong && ctx.device.readWriteTextureSupport == .tier2
         self.useInPlace = tier2
 
         func makeCompute(_ name: String) throws -> MTLComputePipelineState {

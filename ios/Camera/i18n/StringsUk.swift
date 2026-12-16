@@ -1441,12 +1441,6 @@ let ukrainian: [String: String] = [
         "Початок довгої витримки: %s",
     "Smooth water, clouds, crowds, night":
         "Плавна вода, хмари, без людей, ніч",
-    "Tap LONG by the shutter to stack 12 MP Bayer RAW frames into one long exposure.":
-        "Торкніться ДОВГА біля затвора, щоб скласти 12-МП кадри Bayer RAW в одну довгу витримку.",
-    "Pick Water or Sky to smooth movement, Remove people to erase passersby, or Night steady for clean low-light tripod shots.":
-        "Оберіть «Вода» або «Небо» для плавного руху, «Прибрати людей» — щоб прибрати перехожих, або «Ніч зі штатива» для чистих нічних кадрів.",
-    "Choose a duration from 3 s to 30 s, turn on −2 EV for bright lamps or sky highlights, and brace the phone or use a tripod.":
-        "Оберіть тривалість від 3 до 30 с, увімкніть −2 EV для захисту яскравих ламп чи неба та зафіксуйте телефон або скористайтеся штативом.",
     "Tap the shutter again at any time to stop early and save all frames captured so far.":
         "Торкніться затвора ще раз у будь-який момент, щоб зупинити раніше та зберегти вже зняті кадри.",
     "Saved single frame (could not stack)":

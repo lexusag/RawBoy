@@ -3848,6 +3848,7 @@ final class CameraViewModel: ObservableObject {
                     Self.log.notice("\(startMsg, privacy: .public)")
                     UIAccessibility.post(notification: .announcement, argument: tr("Starting %s long exposure", tr(preset.titleKey)))
 
+                    renderer.holdQuality = true
                     renderer.startLongExposure(accumulator, previewLook: preset.defaultLook) { [weak self] count in
                         Task { @MainActor in
                             guard let self else { return }
@@ -3870,8 +3871,17 @@ final class CameraViewModel: ObservableObject {
 
                     videoLongExposureTask?.cancel()
                     videoLongExposureTask = Task { [weak self] in
+                        var lastFrames = 0
+                        var lastAdvance = started
                         while !Task.isCancelled {
-                            if stopFlag.isStopped || Date().timeIntervalSince(started) >= Double(duration) {
+                            let now = Date()
+                            let current = accumulator.frameCount
+                            if current > lastFrames {
+                                lastFrames = current
+                                lastAdvance = now
+                            }
+                            let stalled = current > 0 && now.timeIntervalSince(lastAdvance) >= 1.5
+                            if stopFlag.isStopped || stalled || now.timeIntervalSince(started) >= Double(duration) {
                                 break
                             }
                             try? await Task.sleep(for: .milliseconds(100))
@@ -3881,6 +3891,7 @@ final class CameraViewModel: ObservableObject {
                             return
                         }
                         self.renderer.stopLongExposure()
+                        self.renderer.holdQuality = false
                         let frames = accumulator.frameCount
                         let elapsed = max(0.1, Date().timeIntervalSince(started))
                         self.finishBurstUI()
@@ -4273,7 +4284,7 @@ final class CameraViewModel: ObservableObject {
         let chosenLook = resultState.selectedLook
         let elapsed = resultState.elapsedSeconds
         let frames = resultState.frameCount
-        let deviceModel = UIDevice.current.model
+        let deviceModel = DeviceReport.modelIdentifier
 
         Task { [weak self] in
             do {
@@ -4328,6 +4339,7 @@ final class CameraViewModel: ObservableObject {
                 )
                 Self.log.notice("\(logMsg, privacy: .public)")
 
+                // Note: `.proRaw` stands in for linear RGB DNG develop until a dedicated linear-video format is tuned on device.
                 self.saver.enqueue(CapturedShot(
                     file: file, name: pendingItem.name, settings: pendingItem.settings, viewfinderKey: nil,
                     iso: pendingItem.iso, exposureSeconds: Float(elapsed),
@@ -4363,7 +4375,7 @@ final class CameraViewModel: ObservableObject {
         pendingVideoLongExposure = nil
         longExposureResult = nil
         saver.release()
-        pending = max(0, pending - 1)
+        pending -= 1
     }
 
     private func cancelPendingVideoStart() {
