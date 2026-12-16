@@ -193,7 +193,7 @@ enum BurstMode: String, CaseIterable, Sendable {
 
     /**
      * Resolves persisted burst mode, migrating legacy `camera.mergeBurst == true` to `.on` only when the user was
-     * actively on Bayer RAW (a dormant toggle left behind after switching back to ProRAW stays `.off`).
+     * actively on Bayer RAW; fresh installs and existing users without an explicit `burstMode` default to `.auto`.
      */
     static func migrate(storedRawValue: String?, legacyMergeBurst: Bool?, baseIsBayer: Bool) -> BurstMode {
         if let raw = storedRawValue, let mode = BurstMode(rawValue: raw) {
@@ -202,7 +202,7 @@ enum BurstMode: String, CaseIterable, Sendable {
         if legacyMergeBurst == true && baseIsBayer {
             return .on
         }
-        return .off
+        return .auto
     }
 }
 

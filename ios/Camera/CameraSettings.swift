@@ -247,11 +247,11 @@ struct CameraSettings: Equatable {
     var rawFormat = RawFormat.proRaw
     /**
      * Multi-frame Bayer RAW burst merge mode (`Off` / `Auto` / `On`):
-     * - `.off` (default): single-shot in the chosen base `rawFormat` (`ProRAW` or `Bayer RAW`).
-     * - `.auto`: merges a Bayer RAW burst in low light (`LowLight`) and uses the base `rawFormat` in good light.
+     * - `.off`: single-shot in the chosen base `rawFormat` (`ProRAW` or `Bayer RAW`).
+     * - `.auto` (default): merges a Bayer RAW burst in low light (`LowLight`) and uses the base `rawFormat` in good light.
      * - `.on`: always merges a Bayer RAW burst (flash off).
      */
-    var burstMode = BurstMode.off
+    var burstMode = BurstMode.auto
     /** Number of base Bayer frames to merge when `burstMode` merges (`4` or `8`). */
     var burstFrameCount = 8
     /**
