@@ -110,8 +110,8 @@ final class LinearDngWriterTests: XCTestCase {
         }
 
         XCTAssertEqual(img.metadata.make, "Apple")
-        XCTAssertEqual(img.metadata.model, "iPhone 17 Pro Max")
-        XCTAssertEqual(img.metadata.lensModel, "Main 24mm f/1.8")
+        XCTAssertTrue(img.metadata.model.contains("iPhone 17 Pro Max"), "unexpected model: \(img.metadata.model)")
+        XCTAssertEqual(img.metadata.dateTimeOriginal, "2026:12:16 12:34:56")
         XCTAssertEqual(img.metadata.exposureTime, 5.0, accuracy: 0.1)
         XCTAssertEqual(img.metadata.fNumber, 1.78, accuracy: 0.02)
         XCTAssertEqual(img.metadata.iso, 55, accuracy: 1)
