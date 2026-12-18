@@ -1283,13 +1283,6 @@ private fun FormatControlTray(
                     warning = ssdWarn,
                     onClick = { if (!state.recordToSsd) onToggleRecordTarget() },
                 )
-                Spacer(Modifier.width(6.dp))
-                CompactChip(
-                    label = "Gyro data",
-                    selected = state.motionData,
-                    enabled = !state.recording,
-                    onClick = onToggleMotionData,
-                )
             } else {
                 CompactChip(
                     label = "Movies/RawBoy Video",
@@ -1298,6 +1291,13 @@ private fun FormatControlTray(
                     onClick = {},
                 )
             }
+            Spacer(Modifier.width(6.dp))
+            CompactChip(
+                label = "Gyro data",
+                selected = state.motionData,
+                enabled = !state.recording,
+                onClick = onToggleMotionData,
+            )
             if (state.activeLens?.hasOis == true) {
                 CompactChip(
                     label = if (state.exposure.oisEnabled) "OIS On" else "OIS Off",

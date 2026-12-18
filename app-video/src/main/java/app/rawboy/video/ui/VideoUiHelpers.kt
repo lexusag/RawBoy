@@ -85,7 +85,7 @@ object VideoUiHelpers {
         append(" · ")
         append(codec.shortLabel)
         if (recordToSsd && !codec.isHardwareLog) append(" · SSD")
-        if (motionData && !codec.isHardwareLog) append(" · GYRO")
+        if (motionData) append(" · GYRO")
     }
 
     /**

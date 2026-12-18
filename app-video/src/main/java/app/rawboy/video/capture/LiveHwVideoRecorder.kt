@@ -52,9 +52,28 @@ class LiveHwVideoRecorder(
         val actualFps: Double,
         val avgMBps: Double,
         val error: String?,
+        /** Sensor timestamp of the file's first frame (ns), 0 if nothing was written. */
+        val fileStartSensorNs: Long = 0L,
     )
 
     private val recorder: LiveRawVideoRecorder
+
+    /** File name in `Movies/RawBoy Video/` (e.g. `VID_20261218_120000_Log_HEVC.mp4`). */
+    val displayName: String
+
+    /** Encoded output dimensions (already turned upright with [rotation]). */
+    val outputWidth: Int
+    val outputHeight: Int
+
+    /** Target encoder bitrate in bit/s. */
+    val bitrateBps: Int
+
+    /** Forwarded to [LiveRawVideoRecorder.onPresented] for `MotionRecording.onEncoded`. */
+    var onPresented: ((sensorNs: Long, filePtsNs: Long) -> Unit)?
+        get() = recorder.onPresented
+        set(value) {
+            recorder.onPresented = value
+        }
 
     init {
         val swap = rotation % 180 != 0
@@ -62,9 +81,13 @@ class LiveHwVideoRecorder(
             if (swap) crop.height else crop.width,
             if (swap) crop.width else crop.height,
         )
+        outputWidth = outW
+        outputHeight = outH
+        bitrateBps = bitratePreset.bitrateFor(crop, fps)
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
         val isAv1 = codec == RbrawFormat.RecordingCodec.LOG_AV1
         val tag = if (isAv1) "Log_AV1" else "Log_HEVC"
+        displayName = "VID_${stamp}_$tag.mp4"
         val mime = if (isAv1) RecorderRules.MIME_AV1 else RecorderRules.MIME_HEVC
         val caps = LiveRawVideoRecorder.queryHardwareEncoders()
         // HEVC without a hardware encoder tries the platform's own as before (createEncoderByType); AV1 needs hardware.
@@ -75,7 +98,7 @@ class LiveHwVideoRecorder(
                 mode = LiveRawVideoRecorder.OutputMode.AppleLog,
                 output = LiveRawVideoRecorder.Output.Media(
                     relativePath = "${Environment.DIRECTORY_MOVIES}/RawBoy Video",
-                    displayName = "VID_${stamp}_$tag.mp4",
+                    displayName = displayName,
                 ),
                 crop = RawVideoFormat.CropRect(crop.x, crop.y, crop.width, crop.height),
                 sensorWidth = sensorWidth,
@@ -84,7 +107,7 @@ class LiveHwVideoRecorder(
                 outputWidth = outW,
                 outputHeight = outH,
                 fps = fps,
-                bitrateBps = bitratePreset.bitrateFor(crop, fps),
+                bitrateBps = bitrateBps,
                 iFrameIntervalSec = bitratePreset.iFrameIntervalSec,
                 encoders = RecorderRules.encoderOrder(
                     preferred = mime,
@@ -154,6 +177,7 @@ class LiveHwVideoRecorder(
             actualFps = r.actualFps,
             avgMBps = r.avgMBps,
             error = r.error,
+            fileStartSensorNs = r.fileStartSensorNs,
         )
     }
 

@@ -37,7 +37,6 @@ import app.rawboy.video.capture.ThermalMonitor
 import app.rawboy.video.diagnostics.OnboardingProbeRunner
 import app.rawboy.video.diagnostics.VerdictItem
 import app.rawboy.video.playback.ExportResolution
-import app.rawboy.video.playback.MotionGains
 import app.rawboy.video.playback.ExportSettings
 import app.rawboy.video.playback.GradedClipExporter
 import app.rawboy.video.playback.GradedMp4Exporter
@@ -429,8 +428,12 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
         refreshStorageEstimate()
     }
 
+    /** Remembers the crop preset active before turning GYRO on, so turning GYRO off restores it unless the user changed crop manually. */
+    private var cropPresetBeforeGyro: RbrawFormat.CropPreset? = null
+
     fun selectCrop(preset: RbrawFormat.CropPreset) {
         if (_ui.value.recording) return
+        cropPresetBeforeGyro = null
         camera.setCropPreset(preset)
         _ui.update { it.copy(cropPreset = preset) }
         refreshStorageEstimate()
@@ -476,6 +479,7 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
         val defaultExp = RawVideoCameraController.ExposureControl()
         val defaultLook = FilmLooks.ALL.firstOrNull { it.id == "vision250d" } ?: FilmLooks.PORTRA_400
 
+        cropPresetBeforeGyro = null
         camera.setCropPreset(defaultCrop)
         camera.setFrameRate(defaultRate)
         camera.setSensorBusFormat(defaultBus)
@@ -510,9 +514,27 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
 
     fun toggleMotionData() {
         if (_ui.value.recording) return
-        val on = !_ui.value.motionData
+        val cur = _ui.value
+        val on = !cur.motionData
         camera.setMotionData(on)
-        _ui.update { it.copy(motionData = on) }
+        val nextCrop = if (on) {
+            if (cur.cropPreset != RbrawFormat.CropPreset.OPEN_GATE) {
+                cropPresetBeforeGyro = cur.cropPreset
+                RbrawFormat.CropPreset.OPEN_GATE
+            } else cur.cropPreset
+        } else {
+            val saved = cropPresetBeforeGyro
+            cropPresetBeforeGyro = null
+            if (saved != null && cur.cropPreset == RbrawFormat.CropPreset.OPEN_GATE) saved else cur.cropPreset
+        }
+        if (nextCrop != cur.cropPreset) {
+            camera.setCropPreset(nextCrop)
+        }
+        _ui.update { it.copy(motionData = on, cropPreset = nextCrop) }
+        if (nextCrop != cur.cropPreset) {
+            refreshStorageEstimate()
+            if (on) showToast("Gyro on · Open Gate 4:3 for 16:9 stabilization headroom")
+        }
     }
 
     fun setMonitorMode(mode: MonitorMode) {
@@ -1323,16 +1345,32 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
         if (_ui.value.exportStatus != null) return
         val cur = _ui.value.exportSettings
         val longEdge = maxOf(clip.width, clip.height)
+        val hasMotion = StabilizedMp4Exporter.hasClipMotion(app, clip.displayName)
         _ui.update {
             it.copy(
                 exportDialogClip = clip,
                 exportSettings = cur.copy(
-                    stabilize = false,
+                    stabilize = if (hasMotion) cur.stabilize else false,
                     resolution = if (ExportSettings.fits(cur.resolution, longEdge)) cur.resolution else ExportResolution.HD,
                     extraRotationDeg = 0,
                 ),
-                exportStabilizeUnavailableReason = "Stabilizing needs the gyro data of a RAW take; a recorded MP4 has none.",
+                exportStabilizeUnavailableReason = if (hasMotion) null
+                else "Stabilizing needs the gyro data recorded with the take; this MP4 has none.",
             )
+        }
+        if (hasMotion) {
+            viewModelScope.launch(Dispatchers.IO) {
+                val reason = StabilizedMp4Exporter.clipUnavailableReason(app, clip)
+                withContext(Dispatchers.Main) {
+                    _ui.update { state ->
+                        if (state.exportDialogClip?.uri != clip.uri) state
+                        else state.copy(
+                            exportStabilizeUnavailableReason = reason,
+                            exportSettings = if (reason != null) state.exportSettings.copy(stabilize = false) else state.exportSettings,
+                        )
+                    }
+                }
+            }
         }
     }
 
@@ -1346,6 +1384,7 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
         videoPlayer?.pause()
         val state = _ui.value
         val transfer = state.clipTransfer
+        val stabilize = settings.stabilize && StabilizedMp4Exporter.hasClipMotion(app, clip.displayName)
         val opts = GradedMp4Exporter.Options(
             look = state.selectedLook,
             exposureEv = state.playerExposureEv,
@@ -1353,22 +1392,38 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
             maxLongEdge = settings.resolution.maxLongEdge,
             bitrateBps = settings.bitrateBps,
             nameTag = "_${settings.resolution.tag}",
+            extraRotationDeg = settings.extraRotationDeg,
         )
         val rotated = clip.copy(rotation = ((clip.rotation + settings.extraRotationDeg) % 360 + 360) % 360)
-        val what = "MP4 ${settings.resolution.label} (${opts.look.name})"
+        val what = "MP4 ${settings.resolution.label}${if (stabilize) " stabilized" else ""} (${opts.look.name})"
         viewModelScope.launch(Dispatchers.IO) {
             _ui.update { it.copy(exportStatus = "Grading $what…") }
             val result = runCatching {
-                GradedClipExporter.exportToMovies(app, rotated, transfer, opts) { done, total ->
-                    if (done == 1 || done % 4 == 0 || done == total) {
-                        _ui.update { it.copy(exportStatus = "Grading $what $done/$total…") }
+                if (stabilize) {
+                    StabilizedMp4Exporter.exportClipToMovies(app, clip, transfer, opts) { stage, done, total ->
+                        if (done == 0 || done == 1 || done % 4 == 0 || done == total) {
+                            val verb = when (stage) {
+                                StabilizedMp4Exporter.Stage.GRADING -> "Grading"
+                                StabilizedMp4Exporter.Stage.TRACKING -> "Tracking motion of"
+                                StabilizedMp4Exporter.Stage.STABILIZING -> "Stabilizing"
+                            }
+                            _ui.update { it.copy(exportStatus = "$verb $what $done/$total…") }
+                        }
                     }
+                } else {
+                    val r = GradedClipExporter.exportToMovies(app, rotated, transfer, opts) { done, total ->
+                        if (done == 1 || done % 4 == 0 || done == total) {
+                            _ui.update { it.copy(exportStatus = "Grading $what $done/$total…") }
+                        }
+                    }
+                    StabilizedMp4Exporter.Result(r.displayName, r.uri, r.width, r.height, stabilized = false, note = null)
                 }
             }
             withContext(Dispatchers.Main) {
                 _ui.update { it.copy(exportStatus = null) }
                 result.onSuccess { res ->
-                    showToast("Saved ${res.width}×${res.height} to Movies/RawBoy Video/${res.displayName}")
+                    val note = res.note?.let { " ($it)" }.orEmpty()
+                    showToast("Saved ${res.width}×${res.height} to Movies/RawBoy Video/${res.displayName}$note")
                     refreshVideoClips()
                 }.onFailure { err ->
                     Log.e(TAG, "Clip export failed", err)
@@ -1538,13 +1593,12 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
             extraRotationDeg = settings.extraRotationDeg,
             denoise = settings.denoise,
         )
-        val gain = MotionGains.forLens(take.lensLabel)
         val what = "MP4 ${settings.resolution.label}${if (stabilize) " stabilized" else ""} (${opts.look.name})"
         viewModelScope.launch(Dispatchers.IO) {
             _ui.update { it.copy(exportStatus = "Exporting $what 0/${take.frameCount}…") }
             val result = runCatching {
                 if (stabilize) {
-                    StabilizedMp4Exporter.exportToMovies(app, take, opts, gain) { stage, done, total ->
+                    StabilizedMp4Exporter.exportToMovies(app, take, opts) { stage, done, total ->
                         if (done == 0 || done == 1 || done % 4 == 0 || done == total) {
                             val verb = when (stage) {
                                 StabilizedMp4Exporter.Stage.GRADING -> "Grading"
