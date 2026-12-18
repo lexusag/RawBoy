@@ -378,7 +378,7 @@ class RawVideoCameraController(
     /** Turns motion data recording on or off; applies to the next take (ignored while one records). */
     fun setMotionData(on: Boolean) {
         handler.post {
-            if (writerHandle != 0L || motionDataEnabled == on) return@post
+            if (writerHandle != 0L || hwRecorder != null || motionDataEnabled == on) return@post
             motionDataEnabled = on
             if (on) {
                 if (started && motionSensors == null) motionSensors = MotionSensors.create(appContext)?.also { it.start() }
@@ -564,11 +564,29 @@ class RawVideoCameraController(
                     withAudio = withAudio,
                     realtimeTimestamps = lens.timestampSource == CameraMetadata.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME,
                 )
+                val motionDir = appContext.getExternalFilesDir("motion")
+                val clipBase = rec.displayName.substringBeforeLast('.')
+                val hwMotion = if (motionDir != null) {
+                    startMotion(
+                        lens = lens,
+                        crop = crop,
+                        file = File(motionDir, "$clipBase.motion"),
+                        deviceDegrees = deviceDegrees,
+                        videoName = clipBase,
+                        width = rec.outputWidth,
+                        height = rec.outputHeight,
+                        flat = true,
+                        bitrate = rec.bitrateBps,
+                    )
+                } else null
+                hwMotion?.let { m -> rec.onPresented = m::onEncoded }
                 if (rec.start()) {
                     recSubmittedCount = 0
+                    motion = hwMotion
                     hwRecorder = rec
                     okRef.set(true)
                 } else {
+                    hwMotion?.abort()
                     onError?.invoke("Failed to start ${codec.chipLabel} hardware encoder")
                 }
             } finally {
@@ -579,17 +597,28 @@ class RawVideoCameraController(
         return okRef.get()
     }
 
-    /** Stops live hardware Log recording and finalizes the MP4 file. */
+    /** Stops live hardware Log recording and finalizes the MP4 file (and its `.motion` file when GYRO was on). */
     fun stopHwLogRecording(): LiveHwVideoRecorder.Result? {
         val recRef = AtomicReference<LiveHwVideoRecorder?>(null)
+        val motionRef = AtomicReference<MotionRecording?>(null)
         val latch = CountDownLatch(1)
         handler.post {
             recRef.set(hwRecorder)
+            motionRef.set(motion)
             hwRecorder = null
+            motion = null
             latch.countDown()
         }
         latch.await(2, TimeUnit.SECONDS)
-        return recRef.get()?.stop()
+        val res = recRef.get()?.stop()
+        motionRef.get()?.let { m ->
+            if (res != null && res.uri != null && res.fileStartSensorNs > 0L && m.encodedFrames > 3) {
+                m.finish(res.fileStartSensorNs, 0L)
+            } else {
+                m.abort()
+            }
+        }
+        return res
     }
 
     /** Stops recording, flushes queued frames, patches the `.rbraw` footer & A/V sync offset. */
@@ -845,8 +874,22 @@ class RawVideoCameraController(
     }
 
     private fun buildRequestBuilder(camera: CameraDevice, lens: RawLens, reader: ImageReader): CaptureRequest.Builder {
-        val builder = runCatching { camera.createCaptureRequest(CameraDevice.TEMPLATE_RECORD) }
-            .getOrElse { camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW) }
+        val physicalIds = lens.physicalId?.let(::setOf)
+        val builder = runCatching {
+            if (physicalIds != null) camera.createCaptureRequest(CameraDevice.TEMPLATE_RECORD, physicalIds)
+            else camera.createCaptureRequest(CameraDevice.TEMPLATE_RECORD)
+        }.getOrElse {
+            if (physicalIds != null) {
+                runCatching { camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW, physicalIds) }
+                    .getOrElse { camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW) }
+            } else {
+                camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
+            }
+        }
+        fun <T> setForLens(key: CaptureRequest.Key<T>, value: T) {
+            builder.set(key, value)
+            lens.physicalId?.let { id -> runCatching { builder.setPhysicalCameraKey(key, value, id) } }
+        }
         builder.addTarget(reader.surface)
         if (!usingRawOnly) {
             fallbackSurface?.let { builder.addTarget(it) }
@@ -857,10 +900,10 @@ class RawVideoCameraController(
         val fpsRange = pickFpsRange(lens.aeFpsRanges, rate.fps)
         builder.set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO)
         builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, fpsRange)
-        builder.set(CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE, CameraMetadata.STATISTICS_LENS_SHADING_MAP_MODE_ON)
+        setForLens(CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE, CameraMetadata.STATISTICS_LENS_SHADING_MAP_MODE_ON)
         builder.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF)
         if (lens.hasOis) {
-            builder.set(
+            setForLens(
                 CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
                 if (ctrl.oisEnabled) CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON
                 else CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_OFF,
@@ -870,7 +913,7 @@ class RawVideoCameraController(
         // The lens's shift samples, which the stabilized export needs to undo the optical stabilization's part.
         val oisData = lens.characteristics.get(CameraCharacteristics.STATISTICS_INFO_AVAILABLE_OIS_DATA_MODES)
         if (motionDataEnabled && oisData != null && CameraMetadata.STATISTICS_OIS_DATA_MODE_ON in oisData) {
-            builder.set(CaptureRequest.STATISTICS_OIS_DATA_MODE, CameraMetadata.STATISTICS_OIS_DATA_MODE_ON)
+            setForLens(CaptureRequest.STATISTICS_OIS_DATA_MODE, CameraMetadata.STATISTICS_OIS_DATA_MODE_ON)
         }
 
         val fr = focusRegion
@@ -1264,6 +1307,11 @@ class RawVideoCameraController(
         crop: RbrawFormat.CropRect,
         file: File,
         deviceDegrees: Int,
+        videoName: String = "take",
+        width: Int? = null,
+        height: Int? = null,
+        flat: Boolean = false,
+        bitrate: Int = 0,
     ): MotionRecording? {
         if (!motionDataEnabled) return null
         val sensors = motionSensors ?: return null
@@ -1275,16 +1323,17 @@ class RawVideoCameraController(
         val uprightDeg = ((lens.sensorOrientation + turns * 90) % 360 + 360) % 360
         val swap = uprightDeg % 180 != 0
         return MotionRecording.start(
-            appContext, sensors, file, "take",
+            appContext, sensors, file, videoName,
             MotionLens(
                 lens.label, lens.cameraId, lens.physicalId, false, lens.sensorOrientation,
                 Size(crop.width, crop.height), 1f, 1f, lens.characteristics,
             ),
             turns = turns,
-            width = if (swap) crop.height else crop.width,
-            height = if (swap) crop.width else crop.height,
-            flat = false,
+            width = width ?: if (swap) crop.height else crop.width,
+            height = height ?: if (swap) crop.width else crop.height,
+            flat = flat,
             fps = frameRate.fps,
+            bitrate = bitrate,
             activeArray = intArrayOf(0, 0, crop.width, crop.height),
             pixelScale = scale,
             originX = crop.x.toFloat(),

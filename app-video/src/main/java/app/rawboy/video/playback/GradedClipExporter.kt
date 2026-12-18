@@ -86,18 +86,28 @@ object GradedClipExporter {
             )
 
             val displayName = VideoClipRules.gradedName(clip.displayName, options.look.id, options.nameTag)
+            val outFile = options.outputFile
             val values = ContentValues().apply {
                 put(MediaStore.Video.Media.DISPLAY_NAME, displayName)
                 put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
                 put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/RawBoy Video")
                 put(MediaStore.Video.Media.IS_PENDING, 1)
             }
-            val uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
-                ?: error("MediaStore insert failed for $displayName")
-            mediaUri = uri
-            val fd = resolver.openFileDescriptor(uri, "rw") ?: error("Cannot open $uri")
-            pfd = fd
-            val mux = MediaMuxer(fd.fileDescriptor, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            val uri: Uri
+            val mux: MediaMuxer
+            if (outFile != null) {
+                outFile.parentFile?.mkdirs()
+                outFile.delete()
+                mux = MediaMuxer(outFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+                uri = Uri.fromFile(outFile)
+            } else {
+                uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
+                    ?: error("MediaStore insert failed for $displayName")
+                mediaUri = uri
+                val fd = resolver.openFileDescriptor(uri, "rw") ?: error("Cannot open $uri")
+                pfd = fd
+                mux = MediaMuxer(fd.fileDescriptor, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            }
             muxer = mux
 
             // Sound is copied as it is: its track goes in before the muxer starts (when the encoder's format is known).
@@ -279,14 +289,17 @@ object GradedClipExporter {
 
             mux.stop()
             muxerStarted = false
-            values.clear()
-            values.put(MediaStore.Video.Media.IS_PENDING, 0)
-            resolver.update(uri, values, null, null)
-            mediaUri = null
+            if (outFile == null) {
+                values.clear()
+                values.put(MediaStore.Video.Media.IS_PENDING, 0)
+                resolver.update(uri, values, null, null)
+                mediaUri = null
+            }
             Log.i(TAG, "Graded ${clip.displayName} -> $displayName ($frames frames, ${outW}x$outH, $transfer)")
             return GradedMp4Exporter.Result(uri = uri, displayName = displayName, framesEncoded = frames, width = outW, height = outH)
         } catch (t: Throwable) {
             mediaUri?.let { runCatching { resolver.delete(it, null, null) } }
+            options.outputFile?.let { runCatching { it.delete() } }
             throw t
         } finally {
             runCatching { decoder?.stop() }

@@ -86,7 +86,7 @@ class VideoUiHelpersTest {
             ),
         )
         assertEquals(
-            "4K · 24p · HEVC",
+            "4K · 24p · HEVC · GYRO",
             VideoUiHelpers.formatSummary(
                 crop = RbrawFormat.CropPreset.UHD_4K_16_9,
                 frameRate = RbrawFormat.FrameRate.FPS_24,

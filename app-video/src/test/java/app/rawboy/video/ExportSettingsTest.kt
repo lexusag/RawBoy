@@ -85,4 +85,17 @@ class ExportSettingsTest {
         assertEquals(2160, input.outWidth)
         assertEquals(3840, input.outHeight)
     }
+
+    @Test
+    fun resolveGainHonorsOverrideAndHeaderLabel() {
+        val override = floatArrayOf(1.1f, 1.2f)
+        val gOverride = StabilizedMp4Exporter.resolveGain(header, fallbackLensLabel = "?", override = override)
+        assertEquals(1.1f, gOverride[0], 1e-6f)
+        assertEquals(1.2f, gOverride[1], 1e-6f)
+
+        // Default resolution on JVM (non-Tensor) returns [1, 1] without throwing even when fallback is "?".
+        val gHeader = StabilizedMp4Exporter.resolveGain(header, fallbackLensLabel = "?")
+        assertEquals(1f, gHeader[0], 1e-6f)
+        assertEquals(1f, gHeader[1], 1e-6f)
+    }
 }
