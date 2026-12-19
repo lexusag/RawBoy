@@ -67,12 +67,84 @@ struct TimelapseEdits: Codable, Equatable {
     /** Shortest piece the trim may leave, in source seconds. */
     static let minTrim = 0.5
 
+    /** How much the camera's shake is taken out: the picture is cut a little to hide the moving borders. */
+    enum Stabilize: String, Codable, CaseIterable {
+        case off, light, strong
+
+        /** Zoom the stabilized picture gets, and the frames either side the camera's path is averaged over. */
+        var zoom: Double {
+            switch self {
+            case .off: 1
+            case .light: 1.06
+            case .strong: 1.12
+            }
+        }
+
+        var radius: Int {
+            switch self {
+            case .off: 0
+            case .light: 8
+            case .strong: 24
+            }
+        }
+
+        var next: Stabilize {
+            let all = Stabilize.allCases
+            return all[(all.firstIndex(of: self)! + 1) % all.count]
+        }
+    }
+
+    /** Longest run of source frames blended into one picture by Motion blur (a 360 degree shutter at 100). */
+    static let maxBlurFrames = 12
+    /** Motion blur needs a gap between pictures to fill: from this speed on. */
+    static let minBlurSpeed = 4
+
     var speed = 8
     /** Trim as fractions of the source: 0...1. */
     var trimStart = 0.0
     var trimEnd = 1.0
     var loop = false
     var crop = Crop.original
+    /** Forwards, then backwards: the clip twice as long, one cycle (a loop repeats the cycle). */
+    var boomerang = false
+    /** A film look's id (`FilmLooks`), nil = no film, and how much of it: 0...100. */
+    var film: String?
+    var filmStrength = 100
+    var stabilize = Stabilize.off
+    /** 0...100: how much of the gap between two pictures is blended in. */
+    var motionBlur = 0
+
+    init() {}
+
+    // The manifests written before these fields existed decode with their defaults.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        speed = try c.decodeIfPresent(Int.self, forKey: .speed) ?? 8
+        trimStart = try c.decodeIfPresent(Double.self, forKey: .trimStart) ?? 0
+        trimEnd = try c.decodeIfPresent(Double.self, forKey: .trimEnd) ?? 1
+        loop = try c.decodeIfPresent(Bool.self, forKey: .loop) ?? false
+        crop = try c.decodeIfPresent(Crop.self, forKey: .crop) ?? .original
+        boomerang = try c.decodeIfPresent(Bool.self, forKey: .boomerang) ?? false
+        film = try c.decodeIfPresent(String.self, forKey: .film)
+        filmStrength = try c.decodeIfPresent(Int.self, forKey: .filmStrength) ?? 100
+        stabilize = try c.decodeIfPresent(Stabilize.self, forKey: .stabilize) ?? .off
+        motionBlur = try c.decodeIfPresent(Int.self, forKey: .motionBlur) ?? 0
+    }
+
+    /** Source frames blended into each picture: 1 = none. */
+    var blurFrames: Int {
+        guard speed >= Self.minBlurSpeed, motionBlur > 0 else { return 1 }
+        let k = Int((Double(speed) * Double(min(100, motionBlur)) / 100).rounded())
+        return min(Self.maxBlurFrames, max(1, k))
+    }
+
+    /** Whether the render goes through the frame by frame pipeline (the plain composition cannot do these). */
+    var needsFrameRender: Bool {
+        boomerang || film != nil || stabilize != .off || blurFrames > 1
+    }
+
+    /** Whether the render has to touch every pixel in a way that takes real time (not a cut and a re-encode). */
+    var isHeavy: Bool { film != nil || stabilize != .off || blurFrames > 1 }
 
     /** Trim with the minimum length kept and both ends inside the source. */
     func clampedTrim(duration: Double) -> (start: Double, end: Double) {
@@ -94,7 +166,8 @@ struct TimelapseEdits: Codable, Equatable {
 
     /** Length of the render: the kept piece at `speed`, repeated for a loop when [forVideo]. */
     func outputSeconds(sourceDuration: Double, forVideo: Bool = true) -> Double {
-        let base = keptSeconds(sourceDuration: sourceDuration) / Double(max(1, speed))
+        var base = keptSeconds(sourceDuration: sourceDuration) / Double(max(1, speed))
+        if boomerang { base *= 2 }
         return forVideo && loop ? base * Double(Self.loopRepeats) : base
     }
 

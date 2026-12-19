@@ -118,6 +118,11 @@ enum TimelapseRender {
             throw Failure(message: "The phone can't export this clip")
         }
         session.videoComposition = plan.videoComposition
+        try await run(session, to: url, progress: progress)
+    }
+
+    /** Runs [session] into an MP4 at [url]: progress 0...1, a cancelled task cancels the export and removes the file. */
+    static func run(_ session: AVAssetExportSession, to url: URL, progress: @escaping @Sendable (Double) -> Void) async throws {
         session.outputURL = url
         session.outputFileType = .mp4
         let box = SessionBox(session)
