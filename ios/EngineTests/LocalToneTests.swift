@@ -26,6 +26,21 @@ final class LocalToneTests: XCTestCase {
         XCTAssertEqual(LocalToneMap.strength(drEv: .nan, rangeEv: 9), 0)
     }
 
+    func testSpotLetsASmallLampOpenAFlatRangeScene() {
+        XCTAssertEqual(LocalToneMap.strength(drEv: 2, rangeEv: 4, spot: 1), 1, accuracy: 1e-6)
+        XCTAssertEqual(LocalToneMap.strength(drEv: 1, rangeEv: 4, spot: 1), 0.5, accuracy: 1e-6)
+        XCTAssertEqual(LocalToneMap.strength(drEv: 0, rangeEv: 4, spot: 1), 0, "no DR applied, no local tone")
+        XCTAssertEqual(LocalToneMap.strength(drEv: 2, rangeEv: 4, spot: 0), 0)
+    }
+
+    func testSpotFactorNeedsBothAFewBrightPixelsAndADarkFrame() {
+        XCTAssertEqual(LocalToneMap.spotFactor(bright: 0.005, dim: 0.9), 1, accuracy: 1e-6)
+        XCTAssertEqual(LocalToneMap.spotFactor(bright: 0.0005, dim: 0.9), 0, "a few pixels")
+        XCTAssertEqual(LocalToneMap.spotFactor(bright: 0.005, dim: 0.5), 0, "bright frame overall")
+        let mid = LocalToneMap.spotFactor(bright: 0.0025, dim: 0.9)
+        XCTAssertGreaterThan(mid, 0.3); XCTAssertLessThan(mid, 0.7)
+    }
+
     func testAllowedOnlyWhenCoolWithMemory() {
         XCTAssertTrue(LocalToneMap.allowed(hot: false, availableMB: 300))
         XCTAssertFalse(LocalToneMap.allowed(hot: true, availableMB: 2000))

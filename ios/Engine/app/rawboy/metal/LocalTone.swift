@@ -35,10 +35,28 @@ public struct LocalToneMap: Equatable, Sendable {
      * How strong the pass is for a shot: follows the DR level that really reached the raw and fades in with the scene's
      * range (p99 - p1 of the 512 px copy, EV): a flat scene has nothing to open. 0 = off.
      */
-    public static func strength(drEv: Float, rangeEv: Float) -> Float {
+    public static func strength(drEv: Float, rangeEv: Float, spot: Float = 0) -> Float {
         guard drEv.isFinite, drEv > 0, rangeEv.isFinite else { return 0 }
         let t = min(max((rangeEv - 6) / 3, 0), 1)
-        return min(drEv / 2, 1) * t * t * (3 - 2 * t)
+        return min(drEv / 2, 1) * max(t * t * (3 - 2 * t), min(max(spot, 0), 1))
+    }
+
+    /**
+     * 0...1 for a small, very bright spot in a dark scene (a lamp in a dark room): p99 - p1 does not see it, so the
+     * range gate alone leaves local tone off exactly there. The same idea as `DrAuto`'s spot rule, on the shot's
+     * 512 px copy in decoded units (1.0 = sensor clip): at least ~0.1% of the pixels near clip while three quarters
+     * of the frame is more than 3 EV under that.
+     */
+    public static func spotFactor(_ stats: SceneStats) -> Float {
+        let nearClip = log2f(0.7)
+        return spotFactor(bright: stats.fractionAbove(nearClip), dim: 1 - stats.fractionAbove(nearClip - 3))
+    }
+
+    /** `spotFactor(_:)` from the two shares (near clip, and more than 3 EV under it). */
+    public static func spotFactor(bright: Float, dim: Float) -> Float {
+        guard dim >= 0.75 else { return 0 }
+        let t = min(max((bright - 0.001) / 0.003, 0), 1)
+        return t * t * (3 - 2 * t)
     }
 
     /** Skipped on a hot phone or when app memory is short: the pass is an extra full-size texture per tile. */
