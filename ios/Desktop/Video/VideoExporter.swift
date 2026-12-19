@@ -3,9 +3,11 @@ import CoreVideo
 import Foundation
 
 /**
- * Exports a [BuiltTimeline] in one pass: AVAssetReader runs the composition through the grade compositor and mixes the
- * sound, AVAssetWriter encodes with VideoToolbox (H.264 / HEVC with a quality or an average bitrate, or ProRes 422 HQ)
- * and AAC. Multi-pass is a later milestone (`docs/video-editor.md`).
+ * Exports a [BuiltTimeline]: AVAssetReader runs the composition through the grade compositor and mixes the sound,
+ * AVAssetWriter encodes with VideoToolbox (H.264 / HEVC with a quality or an average bitrate, or ProRes 422 HQ) and AAC.
+ * Multi-pass asks VideoToolbox for as many passes as it wants (`performsMultiPassEncodingIfSupported`), re-reading the
+ * time ranges it names; where the encoder does only one, the editor's own second pass corrects a size target
+ * ([VideoExportMath.correctedBitrate]).
  */
 final class VideoExporter: @unchecked Sendable {
     struct Failure: LocalizedError {
@@ -21,7 +23,7 @@ final class VideoExporter: @unchecked Sendable {
 
     /** The writer's video settings for [settings] at [width] x [height]; [writer] says which it accepts. */
     static func videoSettings(_ settings: VideoExportSettings, width: Int, height: Int, fps: Int, duration: Double,
-                              writer: AVAssetWriter) -> [String: Any] {
+                              bitrate override: Double? = nil, writer: AVAssetWriter) -> [String: Any] {
         let colour: [String: Any] = [
             AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
             AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
@@ -39,7 +41,7 @@ final class VideoExporter: @unchecked Sendable {
         }
         var compression: [String: Any] = [AVVideoExpectedSourceFrameRateKey: fps, AVVideoMaxKeyFrameIntervalKey: fps * 2]
         if settings.codec == .h264 { compression[AVVideoProfileLevelKey] = AVVideoProfileLevelH264HighAutoLevel }
-        if let bitrate = VideoExportMath.videoBitrate(settings, duration: duration) {
+        if let bitrate = override ?? VideoExportMath.videoBitrate(settings, duration: duration) {
             compression[AVVideoAverageBitRateKey] = max(100_000, Int(bitrate))
         } else {
             // Quality mode: VideoToolbox's quality where the writer takes it, else a bitrate standing in for it.
@@ -55,26 +57,37 @@ final class VideoExporter: @unchecked Sendable {
         return base
     }
 
+    /** What an export did: how many passes the encoder ran and the file's size. */
+    struct Result: Sendable {
+        let passes: Int
+        let bytes: Int64
+    }
+
     /**
-     * Writes [timeline] to [url] (replaced if it exists). [onProgress] gets 0...1 from a background thread.
+     * Writes [range] of [timeline] to [url] (replaced if it exists), the video at [bitrate] bits/s when given (else as
+     * [settings] say). [onProgress] gets 0...1 of the current pass and the pass number from a background thread.
      * Throws when cancelled, leaving no file behind.
      */
-    func export(_ timeline: BuiltTimeline, project: VideoProject, settings: VideoExportSettings, to url: URL,
-                onProgress: @escaping @Sendable (Double) -> Void) async throws {
-        guard let videoTrack = timeline.videoTrack, let videoComposition = timeline.videoComposition else {
+    func export(_ timeline: BuiltTimeline, project: VideoProject, settings: VideoExportSettings, range: CMTimeRange,
+                bitrate: Double? = nil, to url: URL,
+                onProgress: @escaping @Sendable (Double, Int) -> Void) async throws -> Result {
+        guard !timeline.videoTracks.isEmpty, let videoComposition = timeline.videoComposition else {
             throw Failure(message: "The timeline has no video")
         }
-        let duration = timeline.duration.seconds
+        let duration = range.duration.seconds
         guard duration > 0 else { throw Failure(message: "The timeline is empty") }
         try? FileManager.default.removeItem(at: url)
+        let multiPass = settings.multiPass && settings.codec.hasRateControl
 
         let reader = try AVAssetReader(asset: timeline.composition)
-        reader.timeRange = CMTimeRange(start: .zero, duration: timeline.duration)
+        reader.timeRange = range
         let videoOut = AVAssetReaderVideoCompositionOutput(
-            videoTracks: [videoTrack],
+            videoTracks: timeline.videoTracks,
             videoSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA])
         videoOut.videoComposition = videoComposition
         videoOut.alwaysCopiesSampleData = false
+        // Later passes re-read the ranges the encoder names.
+        videoOut.supportsRandomAccess = multiPass
         guard reader.canAdd(videoOut) else { throw Failure(message: "Cannot read the timeline's video") }
         reader.add(videoOut)
         var audioOut: AVAssetReaderAudioMixOutput?
@@ -85,6 +98,7 @@ final class VideoExporter: @unchecked Sendable {
                 AVLinearPCMIsNonInterleaved: false,
             ])
             out.audioMix = timeline.audioMix
+            out.audioTimePitchAlgorithm = .spectral
             if reader.canAdd(out) {
                 reader.add(out)
                 audioOut = out
@@ -93,12 +107,13 @@ final class VideoExporter: @unchecked Sendable {
 
         let writer = try AVAssetWriter(outputURL: url, fileType: settings.codec == .proRes422HQ ? .mov : .mp4)
         let vSettings = Self.videoSettings(settings, width: project.width, height: project.height, fps: project.fps,
-                                           duration: duration, writer: writer)
+                                           duration: duration, bitrate: bitrate, writer: writer)
         guard writer.canApply(outputSettings: vSettings, forMediaType: .video) else {
             throw Failure(message: "This Mac cannot encode \(settings.codec.label) at \(project.width) × \(project.height)")
         }
         let videoIn = AVAssetWriterInput(mediaType: .video, outputSettings: vSettings)
         videoIn.expectsMediaDataInRealTime = false
+        videoIn.performsMultiPassEncodingIfSupported = multiPass
         guard writer.canAdd(videoIn) else { throw Failure(message: "Cannot write the video track") }
         writer.add(videoIn)
         var audioIn: AVAssetWriterInput?
@@ -119,14 +134,25 @@ final class VideoExporter: @unchecked Sendable {
             writer.cancelWriting()
             throw reader.error ?? Failure(message: "Cannot start reading")
         }
-        writer.startSession(atSourceTime: .zero)
+        writer.startSession(atSourceTime: range.start)
+        let start = range.start.seconds
+        let passes = Flag()
 
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             let group = DispatchGroup()
             group.enter()
-            pump(videoIn, videoOut, queue: DispatchQueue(label: "RawBoy-video-export-v"), done: { group.leave() }) { sample in
-                let t = CMSampleBufferGetPresentationTimeStamp(sample).seconds
-                if t.isFinite { onProgress(min(1, max(0, t / duration))) }
+            let queue = DispatchQueue(label: "RawBoy-video-export-v")
+            if multiPass {
+                pumpPasses(videoIn, videoOut, queue: queue, passes: passes, done: { group.leave() }) { sample, pass in
+                    let t = CMSampleBufferGetPresentationTimeStamp(sample).seconds - start
+                    if t.isFinite { onProgress(min(1, max(0, t / duration)), pass) }
+                }
+            } else {
+                passes.count = 1
+                pump(videoIn, videoOut, queue: queue, done: { group.leave() }) { sample in
+                    let t = CMSampleBufferGetPresentationTimeStamp(sample).seconds - start
+                    if t.isFinite { onProgress(min(1, max(0, t / duration)), 1) }
+                }
             }
             if let audioIn, let audioOut {
                 group.enter()
@@ -148,7 +174,53 @@ final class VideoExporter: @unchecked Sendable {
             try? FileManager.default.removeItem(at: url)
             throw writer.error ?? Failure(message: "Writing the file failed")
         }
-        onProgress(1)
+        onProgress(1, passes.count)
+        let bytes = ((try? FileManager.default.attributesOfItem(atPath: url.path)[.size]) as? NSNumber)?.int64Value ?? 0
+        return Result(passes: max(1, passes.count), bytes: bytes)
+    }
+
+    /**
+     * Multi-pass: the input describes each pass (the first covers everything; later ones the ranges the encoder wants
+     * again); each is read and appended, then marked finished; no description means done. An encoder that can't do more
+     * than one pass describes just the first.
+     */
+    private func pumpPasses(_ input: AVAssetWriterInput, _ output: AVAssetReaderOutput, queue: DispatchQueue, passes: Flag,
+                            done: @escaping () -> Void, onSample: @escaping (CMSampleBuffer, Int) -> Void) {
+        let left = Flag()
+        func finish() {
+            guard !left.value else { return }
+            left.value = true
+            input.markAsFinished()
+            if output.supportsRandomAccess { output.markConfigurationAsFinal() }
+            done()
+        }
+        input.respondToEachPassDescription(on: queue) { [self] in
+            guard !left.value else { return }
+            guard let description = input.currentPassDescription else { return finish() }
+            passes.count += 1
+            let pass = passes.count
+            if pass > 1 { output.reset(forReadingTimeRanges: description.sourceTimeRanges) }
+            let ended = Flag()
+            input.requestMediaDataWhenReady(on: queue) { [self] in
+                guard !ended.value, !left.value else { return }
+                while input.isReadyForMoreMediaData {
+                    if isCancelled {
+                        ended.value = true
+                        return finish()
+                    }
+                    guard let sample = output.copyNextSampleBuffer() else {
+                        ended.value = true
+                        input.markCurrentPassAsFinished()
+                        return
+                    }
+                    if !input.append(sample) {
+                        ended.value = true
+                        return finish()
+                    }
+                    onSample(sample, pass)
+                }
+            }
+        }
     }
 
     /** Copies samples from [output] to [input] as fast as the encoder takes them; [done] once, at the end or on cancel. */
@@ -182,5 +254,8 @@ final class VideoExporter: @unchecked Sendable {
     }
 
     /** A flag the reader/writer callback sets (a box: the callback may not mutate a captured var). */
-    private final class Flag: @unchecked Sendable { var value = false }
+    private final class Flag: @unchecked Sendable {
+        var value = false
+        var count = 0
+    }
 }

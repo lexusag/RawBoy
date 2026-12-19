@@ -148,7 +148,8 @@ struct DesktopCommands: Commands {
     private var browseMode: Bool { model.mode == .browse }
     private var videoMode: Bool { model.mode == .video }
     private var video: VideoEditorModel { model.video }
-    private var videoReady: Bool { videoMode && !video.exporting }
+    // Exports run from snapshots in a queue, so editing goes on while they run.
+    private var videoReady: Bool { videoMode }
     private var ready: Bool { proMode && state.hasImage && !state.busy }
     /** Photos picked in Pro's filmstrip for a batch export (0 or 2+). */
     private var proBatch: Int { model.filmstrip.batch.count }
@@ -221,14 +222,31 @@ struct DesktopCommands: Commands {
             Button("Save Project As…") { video.saveAs() }.keyboardShortcut("s", modifiers: [.command, .shift])
                 .disabled(!videoReady || video.project.clips.isEmpty)
             Divider()
-            Button("Add Clips…") { video.addClipsPanel() }.disabled(!videoReady)
-            Button("Add Music…") { video.addMusicPanel() }.disabled(!videoReady)
+            Button("Add Clips, Photos and RAW Takes…") { video.addClipsPanel() }.disabled(!videoReady)
+            Button("Add Sound Track…") { video.addSoundPanel() }.disabled(!videoReady)
+            Button("New Montage…") { video.showingMontage = true }.disabled(!videoReady)
             Divider()
             Button("Play / Pause (Space)") { video.togglePlay() }.disabled(!videoMode || video.project.clips.isEmpty)
+            Button("Play Backwards / Stop / Forwards (J K L)") { video.shuttle(1) }.disabled(!videoMode || video.project.clips.isEmpty)
+            Button("Next Marker or Cut (↓)") { video.jump(forward: true) }.disabled(!videoMode || video.project.clips.isEmpty)
+            Button("Previous Marker or Cut (↑)") { video.jump(forward: false) }.disabled(!videoMode || video.project.clips.isEmpty)
+            Button("Add or Remove Marker (M)") { video.toggleMarker() }.disabled(!videoReady || video.project.clips.isEmpty)
+            Button("Export From Here (I)") { video.markIn() }.disabled(!videoReady || video.project.clips.isEmpty)
+            Button("Export Up To Here (O)") { video.markOut() }.disabled(!videoReady || video.project.clips.isEmpty)
+            Button("Export the Whole Timeline (X)") { video.clearRange() }
+                .disabled(!videoReady || (video.project.rangeIn == nil && video.project.rangeOut == nil))
+            Button("Save Frame as Picture… (G)") { video.grabFrame() }.disabled(!videoMode || video.project.clips.isEmpty)
+            Divider()
             Button("Split at Playhead (S)") { video.splitAtPlayhead() }.disabled(!videoReady || video.project.clips.isEmpty)
             Button("Trim Start to Playhead (Q)") { video.trimStartAtPlayhead() }.disabled(!videoReady || video.project.clips.isEmpty)
             Button("Trim End to Playhead (W)") { video.trimEndAtPlayhead() }.disabled(!videoReady || video.project.clips.isEmpty)
             Button("Delete Clip (⌫)") { video.deleteSelected() }.disabled(!videoReady || video.selected == nil)
+            Divider()
+            Button("Copy Grade (⌘C)") { video.copyGrade() }.disabled(!videoReady || video.selected == nil)
+            Button("Paste Grade (⌘V)") { video.pasteGrade() }.disabled(!videoReady || video.selected == nil || video.copiedGrade == nil)
+            Button("Turn Clip Right") { video.rotateSelected(1) }.disabled(!videoReady || video.selected == nil)
+            Button("Turn Clip Left") { video.rotateSelected(-1) }.disabled(!videoReady || video.selected == nil)
+            Button("Mirror Clip") { video.flipSelected() }.disabled(!videoReady || video.selected == nil)
         }
         CommandMenu("Photo") {
             Button("Crop & Rotate") { model.commands.send(.toggleMode(.geometry)) }.keyboardShortcut("c", modifiers: []).disabled(!ready)

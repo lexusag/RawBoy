@@ -93,6 +93,7 @@ jobs:
               - 'engine/src/main/assets/models/**'
               - 'licenses/**'
               - 'engine/src/main/cpp/**'
+              - 'app-video/src/main/cpp/**'
               - '.github/workflows/ci.yml'
             # RawBoy iOS apps (Camera, Pro, Auto): the iOS engine, app targets, MediaPipe, shaders and native code.
             ios:
@@ -254,7 +255,7 @@ jobs:
         id: native
         with:
           path: ios/native/out
-          key: desktop-native-${{ runner.os }}-${{ hashFiles('engine/src/main/cpp/**', 'ios/native/**', 'engine/src/main/cpp/dng_sdk.cmake') }}
+          key: desktop-native-${{ runner.os }}-${{ hashFiles('engine/src/main/cpp/**', 'ios/native/**', 'app-video/src/main/cpp/**', 'engine/src/main/cpp/dng_sdk.cmake') }}
 
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         if: steps.native.outputs.cache-hit != 'true'

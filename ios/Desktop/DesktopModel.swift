@@ -328,7 +328,8 @@ final class DesktopModel: ObservableObject {
         switch mode {
         case .pro: vm.copyEdits(groups)
         case .auto: auto.copyEdits(autoCopySource, groups)
-        case .browse, .video: break
+        case .video: video.copyGrade()
+        case .browse: break
         }
     }
 
@@ -337,7 +338,8 @@ final class DesktopModel: ObservableObject {
         switch mode {
         case .pro: vm.pasteEdits()
         case .auto: auto.pasteEdits(auto.selected.map { Set([$0]) } ?? auto.selection)
-        case .browse, .video: break
+        case .video: video.pasteGrade()
+        case .browse: break
         }
     }
 

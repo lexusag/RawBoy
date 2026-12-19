@@ -19,6 +19,7 @@ final class KeyboardShortcuts {
         case a = 0, y = 16, z = 6, d = 2, c = 8, b = 11, e = 14, v = 9, o = 31, f = 3, h = 4, tab = 48
         case leftBracket = 33, rightBracket = 30, backslash = 42
         case left = 123, right = 124, down = 125, up = 126, one = 18, two = 19
+        case j = 38, k = 40, l = 37, i = 34, m = 46, x = 7, g = 5
         case three = 20, four = 21, s = 1, q = 12, w = 13, zero = 29, minus = 27, equal = 24, delete = 51, forwardDelete = 117, space = 49, `return` = 36, keypadEnter = 76, escape = 53, slash = 44
     }
 
@@ -183,16 +184,37 @@ final class KeyboardShortcuts {
             case .one: model.mode = .pro
             case .two: model.mode = .auto
             case .three: model.mode = .browse
+            // Copy and paste a clip's grade.
+            case .c:
+                guard video.selected != nil else { return event }
+                video.copyGrade()
+            case .v:
+                guard video.selected != nil, video.copiedGrade != nil else { return event }
+                video.pasteGrade()
             default: return event
             }
             return nil
         }
-        guard flags.isEmpty, !event.isARepeat, !video.exporting else { return event }
+        // The arrows repeat while held: a frame at a time, or (⇧) marker to marker.
+        let arrow = key == .left || key == .right
+        guard flags.isEmpty || (flags == [.shift] && arrow), !event.isARepeat || arrow else { return event }
         switch key {
         case .space: video.togglePlay()
         case .s: video.splitAtPlayhead()
         case .q: video.trimStartAtPlayhead()
         case .w: video.trimEndAtPlayhead()
+        case .j: video.shuttle(-1)
+        case .k: video.shuttle(0)
+        case .l: video.shuttle(1)
+        case .i: video.markIn()
+        case .o: video.markOut()
+        case .x: video.clearRange()
+        case .m: video.toggleMarker()
+        case .g: video.grabFrame()
+        case .left: if flags == [.shift] { video.jump(forward: false) } else { video.step(-1) }
+        case .right: if flags == [.shift] { video.jump(forward: true) } else { video.step(1) }
+        case .up: video.jump(forward: false)
+        case .down: video.jump(forward: true)
         case .delete, .forwardDelete:
             guard video.selected != nil else { return event }
             video.deleteSelected()
