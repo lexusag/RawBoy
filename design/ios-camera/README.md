@@ -23,7 +23,7 @@ Pages:
 | 19 Idle | idle power saving: the Tripod mark, dimmed and sleeping viewfinder (its switches are on page 16) |
 | 20 Landscape & video | landscape: picture at full height, two narrow columns; portrait video: 9:16 under the controls |
 | 21 B&W toggle | quick B&W switch: C approved and built (beside the shutter; sideways beside the film button); A, B rejected |
-| 22 Timelapse | proposal: TIMELAPSE mode (Quick / Interval, RAW or JPEG XL), free-space widget (also in video), editor, export, gallery |
+| 22 Timelapse | decided 2026-12-19 for code: v1 = quick TIMELAPSE mode (4th mode, scrolling strip), free-space widget (also in video), editor (speed, trim, loop, crop, GIF), export, gallery chip with package tiles (one `.rbtl` package = one item; RAW frames later, never in Photos) |
 | 23 Tracking | subject tracking: tap to track, focus box follows; states and settings |
 | 24 Photo editing | proposal (future, not in code): Edit in the gallery viewer, Look / Light / Color / Crop, RAW only |
 | 25 Film effects quick | FX button beside the shutter: light leak + frame panel, dots, Effects section in Settings; landscape: centred chips film · B&W · FX (row 3 = built; A/B/C rows above = options) |
