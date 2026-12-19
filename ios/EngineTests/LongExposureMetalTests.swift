@@ -467,4 +467,61 @@ final class LongExposureMetalTests: XCTestCase {
             halves: halves, width: w, height: h, orientation: 1, gain: gain)
         XCTAssertGreaterThan(picture.pixels[(50 * w + 50) * 4], 200)
     }
+
+    func testAlignmentFollowsAHandheldShiftAndKeepsTheStaticPartSharp() throws {
+        guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else {
+            throw XCTSkip("Metal device unavailable")
+        }
+        let acc = try LongExposureAccumulator()
+        acc.aligns = true
+        defer { acc.release() }
+        let w = 320, h = 240
+        func pattern(_ x: Int, _ y: Int) -> Float {
+            let fx = Float(x), fy = Float(y)
+            return 0.3 + 0.15 * sin(fx * 0.21) * cos(fy * 0.17) + 0.1 * sin(fx * 0.07 + fy * 0.05)
+        }
+        // Three frames of the same scene, the camera moved by (0,0), (7,-5) and (-9,3) pixels.
+        let moves = [(0, 0), (7, -5), (-9, 3)]
+        var shifts: [(Int, Int)] = []
+        for (dx, dy) in moves {
+            let tex = try makeHalfTexture(device: device, width: w, height: h) { x, y in
+                let v = pattern(x + dx, y + dy)
+                return (v, v, v)
+            }
+            let cmd = try XCTUnwrap(queue.makeCommandBuffer())
+            acc.encodeAccumulate(commandBuffer: cmd, input: tex)
+            cmd.commit()
+            cmd.waitUntilCompleted()
+            shifts.append((acc.lastAlignShift.x, acc.lastAlignShift.y))
+        }
+        XCTAssertEqual(shifts[1].0, -7); XCTAssertEqual(shifts[1].1, 5)
+        XCTAssertEqual(shifts[2].0, 9); XCTAssertEqual(shifts[2].1, -3)
+        let out = try acc.readbackLinear16(look: .smooth)
+        // A row well inside the frame equals the first frame's: sharp, not blurred by the three positions.
+        for x in stride(from: 100, to: 200, by: 7) {
+            let got = Float(out.pixels[(h / 2 * w + x) * 3]) / 65535.0
+            XCTAssertEqual(got, pattern(x, h / 2), accuracy: 0.004)
+        }
+    }
+
+    func testAlignmentLeavesAStillSceneAlone() throws {
+        guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else {
+            throw XCTSkip("Metal device unavailable")
+        }
+        let acc = try LongExposureAccumulator()
+        acc.aligns = true
+        defer { acc.release() }
+        for _ in 0..<3 {
+            let tex = try makeHalfTexture(device: device, width: 320, height: 240) { x, y in
+                let v = 0.4 + 0.1 * sin(Float(x) * 0.13) * cos(Float(y) * 0.19)
+                return (v, v, v)
+            }
+            let cmd = try XCTUnwrap(queue.makeCommandBuffer())
+            acc.encodeAccumulate(commandBuffer: cmd, input: tex)
+            cmd.commit()
+            cmd.waitUntilCompleted()
+        }
+        XCTAssertEqual(acc.lastAlignShift.x, 0)
+        XCTAssertEqual(acc.lastAlignShift.y, 0)
+    }
 }

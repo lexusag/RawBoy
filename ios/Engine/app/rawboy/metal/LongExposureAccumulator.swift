@@ -79,6 +79,32 @@ public final class LongExposureAccumulator: @unchecked Sendable {
         set { lock.withLock { snapshotsValue = newValue } }
     }
 
+    private var aligner: LongExposureAligner?
+    private var alignsValue = false
+
+    /**
+     * Set before the first frame to line every frame up with the first (handheld: what holds still stays sharp). A
+     * GPU that can't build the aligner keeps the frames as they are. Kept frames and the sums all take the moved frame.
+     */
+    public var aligns: Bool {
+        get { lock.withLock { alignsValue } }
+        set {
+            lock.withLock {
+                alignsValue = newValue
+                if newValue, aligner == nil { aligner = try? LongExposureAligner() }
+                if !newValue { aligner = nil }
+            }
+        }
+    }
+
+    /** The last frame's shift in pixels (x, y) once its command buffer ran; zero without alignment. */
+    public var lastAlignShift: (x: Int, y: Int) {
+        lock.withLock {
+            let s = aligner?.lastShift ?? .zero
+            return (Int(s.x), Int(s.y))
+        }
+    }
+
     public var width: Int { lock.withLock { widthValue } }
     public var height: Int { lock.withLock { heightValue } }
     public var frameCount: Int { lock.withLock { frameCountValue } }
@@ -126,11 +152,12 @@ public final class LongExposureAccumulator: @unchecked Sendable {
 
             frameCountValue += 1
             var params = AccumParams(frameIndex: UInt32(frameCountValue))
+            let frame = aligner?.encode(commandBuffer: commandBuffer, input: input) ?? input
 
             guard let enc = commandBuffer.makeComputeCommandEncoder() else { return frameCountValue }
             if useInPlace, let pipe = accumInPlacePipeline {
                 enc.setComputePipelineState(pipe)
-                enc.setTexture(input, index: 0)
+                enc.setTexture(frame, index: 0)
                 enc.setTexture(meanTex[0], index: 1)
                 enc.setTexture(maxTex[0], index: 2)
                 enc.setTexture(diffTex[0], index: 3)
@@ -140,7 +167,7 @@ public final class LongExposureAccumulator: @unchecked Sendable {
                 let prev = currentSlot
                 let next = 1 - currentSlot
                 enc.setComputePipelineState(accumPingPongPipeline)
-                enc.setTexture(input, index: 0)
+                enc.setTexture(frame, index: 0)
                 enc.setTexture(meanTex[prev], index: 1)
                 enc.setTexture(maxTex[prev], index: 2)
                 enc.setTexture(diffTex[prev], index: 3)
@@ -152,7 +179,7 @@ public final class LongExposureAccumulator: @unchecked Sendable {
                 currentSlot = next
             }
             enc.endEncoding()
-            snapshotsValue?.encode(commandBuffer: commandBuffer, input: input, time: time, zoom: zoom)
+            snapshotsValue?.encode(commandBuffer: commandBuffer, input: frame, time: time, zoom: zoom)
             return frameCountValue
         }
     }
@@ -384,6 +411,8 @@ public final class LongExposureAccumulator: @unchecked Sendable {
             diffTex.removeAll()
             snapshotsValue?.release()
             snapshotsValue = nil
+            aligner?.release()
+            aligner = nil
             currentSlot = 0
             widthValue = 0
             heightValue = 0
