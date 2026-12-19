@@ -79,6 +79,7 @@ final class DarkShadowBlueTests: XCTestCase {
         let img = try RawImage.open(data: try Data(contentsOf: url, options: .mappedIfSafe), extraBlack: extraBlack,
                                     exactBlack: fixBlack, blackPedestal: fixBlack ? -1 : 0)
         defer { img.close() }
+        if neutralDiv > 0 { img.desaturateShadows(low: 0.5, high: neutralDiv) }
         let a = AutoAnalysis.analyze(img, label: "dark", noiseIsoScale: 4, fallbackIso: Float(img.iso), detectSkin: false,
                                      meter: nil, phoneAe: true, captureEv: 0, splitLuma: false, skinFeatures: false)
         var params = a.autoBase
@@ -95,12 +96,12 @@ final class DarkShadowBlueTests: XCTestCase {
     func testBlueInDarkestBlocksByStep() throws {
         guard let path = ProcessInfo.processInfo.environment["RAWBOY_DARK_DNG"] else { throw XCTSkip("RAWBOY_DARK_DNG not set") }
         let url = URL(fileURLWithPath: path)
-        let rows: [(String, Bool, Float, Bool)] = [("base", false, 0, false), ("pedestal black", true, 0, false)]
+        let rows: [(String, Bool, Float, Bool)] = [("base", false, 0, false), ("pedestal black", true, 0, false), ("+desat 4s", true, 4, false), ("+desat 8s", true, 8, false)]
         for (name, fix, nd, fl) in rows {
             let s = try render(url, fixBlack: fix, neutralDiv: nd, floorDenoise: fl, shadowLift: true)
-            let line = String(format: "%@ | %@ | mean R %.1f G %.1f B %.1f | std R %.2f G %.2f B %.2f | B-R %.2f | midSat %.3f",
+            let line = String(format: "%@ | %@ | mean R %.1f G %.1f B %.1f | std R %.2f G %.2f B %.2f | B-R %.2f | G-R %.2f | midSat %.3f",
                               url.lastPathComponent, name, s.mean[0], s.mean[1], s.mean[2], s.std[0], s.std[1], s.std[2],
-                              s.mean[2] - s.mean[0], s.midSat)
+                              s.mean[2] - s.mean[0], s.mean[1] - s.mean[0], s.midSat)
             print("DARKBLUE", line)
         }
     }

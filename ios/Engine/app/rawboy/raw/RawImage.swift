@@ -239,6 +239,9 @@ public final class RawImage: @unchecked Sendable {
         return (rect, sources)
     }
 
+    /** Fades colour to grey where the light is within the dark-area noise (shadows only). */
+    public func desaturateShadows(low: Float = 0.5, high: Float = 4) { rb_shadow_desaturate(handle, low, high) }
+
     public func close() {
         lock.lock()
         defer { lock.unlock() }

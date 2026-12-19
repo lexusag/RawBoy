@@ -5021,6 +5021,7 @@ final class CameraViewModel: ObservableObject {
                     // Bayer shots: the file's exact per-site black and the noise below it kept (pedestal sized from the file),
                     // not clipped at zero: clipped noise lifts and tints the deepest shadows once the white balance scales it.
                     let img = try RawImage.open(data: raw, exactBlack: true, blackPedestal: -1)
+                    img.desaturateShadows(low: 0.5, high: 8)  // colour fades to grey within ~8 sigma of the dark-area noise
                     defer { img.close() }
                     let decodeMs = Int(Date().timeIntervalSince(decodeStart) * 1000)
                     let durSec = img.metadata.exposureTime.isFinite ? img.metadata.exposureTime : Double(shot.exposureSeconds)

@@ -122,6 +122,55 @@ float rb_iso(const RBImage* image) { return image->image.iso; }
 float rb_baseline_exposure(const RBImage* image) { return image->image.baselineExposure; }
 float rb_clip_level(const RBImage* image) { return image->image.clipLevel; }
 
+
+void rb_shadow_desaturate(RBImage* image, float lowSigma, float highSigma) {
+    if (!image || !(highSigma > lowSigma) || !(lowSigma > 0.0f)) return;
+    auto& px = image->image.rgb;
+    const int w = image->image.width, h = image->image.height;
+    if (w < 64 || h < 64 || px.size() < size_t(w) * h * 3) return;
+    auto luma = [&](const uint16_t* p) {
+        return 0.2627f * rawboy::halfToFloat(p[0]) + 0.6780f * rawboy::halfToFloat(p[1]) + 0.0593f * rawboy::halfToFloat(p[2]);
+    };
+    // Noise of the darkest part: neighbour-pixel luma differences over the darkest 20% of 16-px blocks.
+    const int block = 16;
+    std::vector<std::pair<float, int>> blocks;
+    for (int by = 0; by + block <= h; by += block)
+        for (int bx = 0; bx + block <= w; bx += block) {
+            float sum = 0;
+            for (int y = by; y < by + block; y += 2)
+                for (int x = bx; x < bx + block; x += 2) sum += luma(px.data() + (size_t(y) * w + x) * 3);
+            blocks.emplace_back(sum, (by / block) * 100000 + bx / block);
+        }
+    if (blocks.size() < 10) return;
+    std::sort(blocks.begin(), blocks.end());
+    double s1 = 0, s2 = 0, n = 0;
+    for (size_t k = 0; k < blocks.size() / 5; ++k) {
+        const int by = (blocks[k].second / 100000) * block, bx = (blocks[k].second % 100000) * block;
+        for (int y = by; y < by + block; y += 2)
+            for (int x = bx; x + 1 < bx + block; x += 2) {
+                const float d = luma(px.data() + (size_t(y) * w + x) * 3) - luma(px.data() + (size_t(y) * w + x + 1) * 3);
+                s1 += d; s2 += double(d) * d; n += 1;
+            }
+    }
+    if (n < 100) return;
+    const float sigma = float(std::sqrt(std::max(0.0, s2 / n - (s1 / n) * (s1 / n)) / 2.0));
+    if (!(sigma > 0.0f)) return;
+    const float lo = lowSigma * sigma, hi = highSigma * sigma;
+    const size_t count = size_t(w) * h;
+    for (size_t i = 0; i < count; ++i) {
+        uint16_t* p = px.data() + i * 3;
+        const float r = rawboy::halfToFloat(p[0]), g = rawboy::halfToFloat(p[1]), b = rawboy::halfToFloat(p[2]);
+        const float l = 0.2627f * r + 0.6780f * g + 0.0593f * b;
+        if (l >= hi) continue;
+        float t = (l - lo) / (hi - lo);
+        t = std::min(std::max(t, 0.0f), 1.0f);
+        t = t * t * (3.0f - 2.0f * t);
+        const float lp = std::max(l, 0.0f);
+        p[0] = rawboy::floatToHalfSigned(lp + (r - l) * t, 0.0f);
+        p[1] = rawboy::floatToHalfSigned(lp + (g - l) * t, 0.0f);
+        p[2] = rawboy::floatToHalfSigned(lp + (b - l) * t, 0.0f);
+    }
+}
 const char* rb_camera(const RBImage* image) { return image->image.camera.c_str(); }
 const char* rb_decoder(const RBImage* image) { return image->image.decoder.c_str(); }
 const char* rb_lens_name(const RBImage* image) { return image->image.lensName.c_str(); }

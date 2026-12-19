@@ -78,6 +78,8 @@ RB_API float rb_iso(const RBImage* image);
 RB_API float rb_baseline_exposure(const RBImage* image);
 /** Value of a photosite clipped in every channel (blown highlights), 0 when unknown (see DecodedImage::clipLevel). */
 RB_API float rb_clip_level(const RBImage* image);
+/** Fades colour to the luminance below [lowSigma..highSigma] x the dark-area noise sigma (shadows only). */
+RB_API void rb_shadow_desaturate(RBImage* image, float lowSigma, float highSigma);
 RB_API const char* rb_camera(const RBImage* image);
 RB_API const char* rb_decoder(const RBImage* image);
 RB_API const char* rb_lens_name(const RBImage* image);
