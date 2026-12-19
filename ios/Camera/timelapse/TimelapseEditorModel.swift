@@ -47,9 +47,12 @@ final class TimelapseEditorModel: ObservableObject {
     @Published private(set) var scrubFrame: CGImage?
     private var scrubbing = false
     private var scrubTask: Task<Void, Never>?
-    /** The camera path the stabilization preview works from, kept while the pictures it covers do not change. */
-    private var stabSteps: [CGPoint]?
-    private var stabKey = ""
+    /** 0...1 while the preview with the effects is rendering (the player shows the plain clip meanwhile), else nil. */
+    @Published private(set) var previewProgress: Double?
+    /** The rendered preview the player runs now (removed when replaced). */
+    private var previewFile: URL?
+    /** The long side of the preview render: small enough to be quick, big enough to judge blur and film. */
+    static let previewSide = 540
     /** Reads the saved-to-Photos step (the camera's `PhotoSaver`): nil when Photos has the file, else why not. */
     private let saveToPhotos: (URL) async -> Error?
     private var saveTask: Task<Void, Never>?
@@ -58,10 +61,6 @@ final class TimelapseEditorModel: ObservableObject {
     private var filmTask: Task<Void, Never>?
     private var film: TimelapseFilm?
     private var filmId: String?
-    private var endObserver: NSObjectProtocol?
-    private var tickObserver: Any?
-    /** Boomerang's preview: the player is running the clip backwards. */
-    private var reversing = false
     private var background = UIBackgroundTaskIdentifier.invalid
     private var wantsPlaying = true
     private var sheetOpen = false
@@ -76,28 +75,6 @@ final class TimelapseEditorModel: ObservableObject {
         self.saveToPhotos = saveToPhotos
         player.isMuted = true
         player.actionAtItemEnd = .none
-        endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: nil, queue: .main) { [weak self] note in
-            MainActor.assumeIsolated {
-                guard let self, self.edits.boomerang, let item = note.object as? AVPlayerItem, item === self.player.currentItem else { return }
-                guard item.canPlayReverse, !self.reversing else { self.restart(); return }
-                // Boomerang: back again, picture by picture, from the last picture.
-                self.reversing = true
-                let last = CMTimeSubtract(item.duration, CMTime(value: 1, timescale: 60))
-                self.player.seek(to: last, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
-                    DispatchQueue.main.async {
-                        guard let self, self.reversing, self.wantsPlaying, !self.sheetOpen, !self.scrubbing else { return }
-                        self.player.rate = -1
-                    }
-                }
-            }
-        }
-        // A backwards run ends at the start without an end notice: watch for it.
-        tickObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 20), queue: .main) { [weak self] time in
-            MainActor.assumeIsolated {
-                guard let self, self.reversing, self.player.rate < 0, time.seconds < 0.06 else { return }
-                self.restart()
-            }
-        }
         #if DEBUG
         if ProcessInfo.processInfo.environment["RAWBOY_TIMELAPSE_AUTOTEST"] != nil { runAutotest() }
         #endif
@@ -139,11 +116,6 @@ final class TimelapseEditorModel: ObservableObject {
     }
     #endif
 
-    deinit {
-        if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
-        if let tickObserver { player.removeTimeObserver(tickObserver) }
-    }
-
     var source: URL { TimelapseStore.sourceURL(manifest.id) }
 
     // MARK: - Numbers the screen shows
@@ -166,6 +138,14 @@ final class TimelapseEditorModel: ObservableObject {
 
     /** The GIF's rough file size. */
     var gifEstimate: Int64 { gifBytes(width: gifSettings.width, fps: gifSettings.fps) }
+
+    /** The long side of the picture a GIF is made at. */
+    private var gifRenderSide: Int {
+        let size = edits.croppedSize(width: manifest.width, height: manifest.height)
+        let w = min(gifSettings.width, size.width)
+        let h = Int((Double(w) * Double(size.height) / Double(max(1, size.width))).rounded())
+        return max(w, h)
+    }
 
     var gifCut: Bool {
         edits.outputSeconds(sourceDuration: manifest.duration, forVideo: false) > TimelapseGifEstimate.maxSeconds
@@ -197,20 +177,7 @@ final class TimelapseEditorModel: ObservableObject {
         if covered { player.pause() } else if wantsPlaying { resume() }
     }
 
-    /** Back to the first picture, exactly, and forwards. */
-    private func restart() {
-        reversing = false
-        player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
-            DispatchQueue.main.async {
-                guard let self, self.wantsPlaying, !self.sheetOpen, !self.scrubbing else { return }
-                self.player.play()
-            }
-        }
-    }
-
-    private func resume() {
-        if reversing { player.rate = -1 } else { player.play() }
-    }
+    private func resume() { player.play() }
 
     func togglePlay() {
         if player.timeControlStatus == .paused {
@@ -272,10 +239,7 @@ final class TimelapseEditorModel: ObservableObject {
     var minFraction: Double { min(1, TimelapseEdits.minTrim / max(0.001, manifest.duration)) }
 
     func toggleLoop() { edits.loop.toggle() }
-    func toggleBoomerang() {
-        edits.boomerang.toggle()
-        reversing = false
-    }
+    func toggleBoomerang() { edits.boomerang.toggle() }
     /** Nil = no film look. */
     func setFilm(_ id: String?) { edits.film = id }
     func setFilmStrength(_ value: Int) { edits.filmStrength = min(100, max(0, value)) }
@@ -316,86 +280,73 @@ final class TimelapseEditorModel: ObservableObject {
 
     private func schedulePreview(immediately: Bool = false) {
         previewTask?.cancel()
+        let heavy = edits.needsFrameRender
         previewTask = Task { [weak self] in
-            if !immediately { try? await Task.sleep(nanoseconds: 250_000_000) }
+            // A render per slider tick would never finish: wait for the hand to rest.
+            if !immediately { try? await Task.sleep(nanoseconds: heavy ? 700_000_000 : 250_000_000) }
             guard !Task.isCancelled, let self else { return }
+            var plain = self.edits
+            plain.boomerang = false
             let plan: TimelapseRender.Plan
             do {
-                plan = try await TimelapseRender.plan(source: self.source, edits: self.edits)
+                plan = try await TimelapseRender.plan(source: self.source, edits: plain)
             } catch {
                 Self.log.error("timelapse preview: \(error.localizedDescription, privacy: .public)")
                 return
             }
             guard !Task.isCancelled else { return }
-            self.show(plan, corrections: nil)
-            self.scheduleFilmSample()
-            await self.prepareStabilization()
-        }
-    }
-
-    /** Puts [plan] on the player; with [corrections] each picture is moved onto the smoothed camera path. */
-    private func show(_ plan: TimelapseRender.Plan, corrections: [CGPoint]?) {
-        let item = AVPlayerItem(asset: plan.composition)
-        if let corrections, !corrections.isEmpty, let video = stabilizedPreview(plan, corrections: corrections) {
-            item.videoComposition = video
-        } else {
+            let item = AVPlayerItem(asset: plan.composition)
             item.videoComposition = plan.previewComposition
+            if !heavy { self.previewProgress = nil; self.setPreview(file: nil) }
+            // With effects the plain clip plays only until the real render is ready.
+            self.play(item)
+            guard heavy else { return }
+            self.previewProgress = 0
+            self.scheduleFilmSample()
+            await self.renderPreview()
         }
-        reversing = false
-        looper?.disableLooping()
-        looper = nil
-        if edits.boomerang {
-            player.removeAllItems()
-            player.insert(item, after: nil)
-        } else {
-            looper = AVPlayerLooper(player: player, templateItem: item)
-        }
-        if wantsPlaying, !sheetOpen, !scrubbing { player.play() }
     }
 
-    /** The player's picture with the stabilization on: a Core Image pass per picture, crop and zoom included. */
-    private func stabilizedPreview(_ plan: TimelapseRender.Plan, corrections: [CGPoint]) -> AVVideoComposition? {
-        guard let track = plan.composition.tracks(withMediaType: .video).first else { return nil }
-        let shown = CGRect(origin: .zero, size: track.naturalSize).applying(track.preferredTransform)
-        let fw = abs(shown.width), fh = abs(shown.height)
-        let cut = plan.size
-        let crop = CGRect(x: (fw - cut.width) / 2, y: (fh - cut.height) / 2, width: cut.width, height: cut.height)
-        let out = CGRect(origin: .zero, size: cut)
-        let zoom = edits.stabilize.zoom
-        let fps = max(1, Int(plan.videoComposition.frameDuration.timescale))
-        let video = AVMutableVideoComposition(asset: plan.composition) { request in
-            var image = request.sourceImage.cropped(to: crop)
-                .transformed(by: CGAffineTransform(translationX: -crop.minX, y: -crop.minY))
-            let index = max(0, Int((request.compositionTime.seconds * Double(fps)).rounded()))
-            image = TimelapseFrames.stabilized(image, shift: corrections[index % corrections.count], zoom: zoom, rect: out)
-            request.finish(with: image, context: nil)
-        }
-        video.renderSize = cut
-        video.frameDuration = plan.videoComposition.frameDuration
-        return video
-    }
-
-    /** Works out the camera path of the kept piece (once per piece) and swaps the stabilized picture in. */
-    private func prepareStabilization() async {
-        guard edits.stabilize != .off else { return }
-        let trim = edits.clampedTrim(duration: manifest.duration)
-        let key = "\(trim.start)-\(trim.end)-\(edits.speed)-\(edits.crop.rawValue)"
+    /** The preview an export would make: the same render at a small size, played in a loop once it is done. */
+    private func renderPreview() async {
         var cut = edits
         cut.loop = false
-        guard let plan = try? await TimelapseRender.plan(source: source, edits: cut, forVideo: false) else { return }
-        if key != stabKey || stabSteps == nil {
-            stabSteps = nil
-            let fps = max(1, Int(plan.videoComposition.frameDuration.timescale))
-            guard let steps = try? await TimelapseFrames.pathSteps(plan: plan, fps: fps, progress: { _ in }) else { return }
-            stabSteps = steps
-            stabKey = key
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("tlpreview-\(UUID().uuidString).mp4")
+        do {
+            let stage = try await Task.detached { try TimelapseFilm.stage(for: cut) }.value
+            try await TimelapseFrames.export(source: source, edits: cut, film: stage, to: url, maxSide: Self.previewSide) { [weak self] p in
+                Task { @MainActor in
+                    if self?.previewProgress != nil { self?.previewProgress = p }
+                }
+            }
+        } catch {
+            try? FileManager.default.removeItem(at: url)
+            if !(error is CancellationError) {
+                Self.log.error("timelapse preview render: \(error.localizedDescription, privacy: .public)")
+                previewProgress = nil
+            }
+            return
         }
-        guard !Task.isCancelled, let steps = stabSteps, edits.stabilize != .off else { return }
-        var loopPlan = edits
-        loopPlan.loop = edits.loop
-        guard let shownPlan = try? await TimelapseRender.plan(source: source, edits: loopPlan) else { return }
-        guard !Task.isCancelled else { return }
-        show(shownPlan, corrections: TimelapseFrames.stabilizationCorrections(steps: steps, mode: edits.stabilize))
+        guard !Task.isCancelled else {
+            try? FileManager.default.removeItem(at: url)
+            return
+        }
+        play(AVPlayerItem(url: url))
+        setPreview(file: url)
+        previewProgress = nil
+        filmSample = nil
+    }
+
+    private func setPreview(file: URL?) {
+        if let old = previewFile, old != file { try? FileManager.default.removeItem(at: old) }
+        previewFile = file
+    }
+
+    /** Runs [item] in a loop without a seek back (that flashed black between runs). */
+    private func play(_ item: AVPlayerItem) {
+        looper?.disableLooping()
+        looper = AVPlayerLooper(player: player, templateItem: item)
+        if wantsPlaying, !sheetOpen, !scrubbing { player.play() }
     }
 
     /** The film look on one picture from the middle of the kept piece, 720 px: what the look does, not the render. */
@@ -421,7 +372,7 @@ final class TimelapseEditorModel: ObservableObject {
                 }
                 return try? await film.develop(frame, strength: strength)
             }.value
-            guard !Task.isCancelled, let self else { return }
+            guard !Task.isCancelled, let self, self.previewProgress != nil else { return }
             self.filmSample = sample
         }
     }
@@ -467,7 +418,8 @@ final class TimelapseEditorModel: ObservableObject {
                 defer { try? FileManager.default.removeItem(at: video) }
                 var forGif = edits
                 forGif.loop = false
-                try await renderVideo(to: video, edits: forGif, share: 0.7)
+                // At the GIF's own rate and size: the blur then fills the gap between two GIF pictures.
+                try await renderVideo(to: video, edits: forGif, share: 0.7, fps: gifSettings.fps, maxSide: gifRenderSide)
                 var plain = TimelapseEdits()
                 plain.speed = 1
                 let plan = try await TimelapseRender.plan(source: video, edits: plain, forVideo: false)
@@ -486,7 +438,8 @@ final class TimelapseEditorModel: ObservableObject {
     }
 
     /** The MP4 of [edits]: a plain composition export, or the picture by picture render when an effect asks. */
-    private func renderVideo(to url: URL, edits: TimelapseEdits? = nil, share: Double = 1) async throws {
+    private func renderVideo(to url: URL, edits: TimelapseEdits? = nil, share: Double = 1, fps: Int? = nil,
+                             maxSide: Int? = nil) async throws {
         let edits = edits ?? self.edits
         let report: @Sendable (Double) -> Void = { [weak self] p in
             Task { @MainActor in self?.progress = share * p }
@@ -494,7 +447,7 @@ final class TimelapseEditorModel: ObservableObject {
         if edits.needsFrameRender {
             // Reading the stock's LUTs blocks: not on the main actor.
             let stage = try await Task.detached { try TimelapseFilm.stage(for: edits) }.value
-            try await TimelapseFrames.export(source: source, edits: edits, film: stage, to: url, progress: report)
+            try await TimelapseFrames.export(source: source, edits: edits, film: stage, to: url, fps: fps, maxSide: maxSide, progress: report)
         } else {
             let plan = try await TimelapseRender.plan(source: source, edits: edits)
             try await TimelapseRender.exportVideo(plan, to: url, progress: report)

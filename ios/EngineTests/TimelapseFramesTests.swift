@@ -55,6 +55,8 @@ final class TimelapseFramesTests: XCTestCase {
         XCTAssertEqual(e.blurFrames, 4)
         e.speed = 30
         e.motionBlur = 100
+        XCTAssertEqual(e.blurFrames, 30, "a 30x clip blends 30 source pictures, not a capped 12")
+        e.speed = 60
         XCTAssertEqual(e.blurFrames, TimelapseEdits.maxBlurFrames)
         e.motionBlur = 0
         XCTAssertEqual(e.blurFrames, 1)
@@ -279,6 +281,20 @@ final class TimelapseFramesTests: XCTestCase {
         let sharpEdge = Self.edge(try await Self.frame(a, 0.2, 640))
         let blurEdge = Self.edge(try await Self.frame(b, 0.2, 640))
         XCTAssertLessThan(blurEdge, sharpEdge * 0.6, "sharp \(sharpEdge) blurred \(blurEdge)")
+    }
+
+    /** A render at the GIF's rate and a small size: that many pictures a second, that long a side, same length. */
+    func testRenderAtOwnRateAndSize() async throws {
+        var e = TimelapseEdits(); e.speed = 8; e.motionBlur = 100; e.boomerang = true
+        let out = dir.appendingPathComponent("own.mp4")
+        try await TimelapseFrames.export(source: source, edits: e, film: nil, to: out, fps: 12, maxSide: 64, progress: { _ in })
+        let probe = try await Self.probe(out)
+        XCTAssertLessThanOrEqual(max(probe.width, probe.height), 64)
+        XCTAssertEqual(probe.fps, 12, accuracy: 0.5)
+        let plain = try await Self.probe(source)
+        XCTAssertEqual(probe.duration, plain.duration / 8 * 2, accuracy: 0.3)
+        let m = try await means(of: out, step: 1.0 / 12)
+        XCTAssertTrue(m.allSatisfy { $0 >= 25 }, "dark pictures in \(m)")
     }
 
     /** A shaking camera over a textured wall: the shifts between shown pictures shrink after Stabilize. */

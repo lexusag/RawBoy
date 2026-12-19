@@ -95,7 +95,7 @@ struct TimelapseEdits: Codable, Equatable {
     }
 
     /** Longest run of source frames blended into one picture by Motion blur (a 360 degree shutter at 100). */
-    static let maxBlurFrames = 12
+    static let maxBlurFrames = 32
     /** Motion blur needs a gap between pictures to fill: from this speed on. */
     static let minBlurSpeed = 4
 

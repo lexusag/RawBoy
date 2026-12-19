@@ -38,6 +38,17 @@ struct TimelapseEditorView: View {
                     } else if let sample = model.filmSample {
                         filmSampleView(sample, label: true)
                     }
+                    if let p = model.previewProgress {
+                        Text(tr("Preparing the preview %s%%", "\(Int((p * 100).rounded()))"))
+                            .font(.caption2.weight(.semibold))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(Color.black.opacity(0.6), in: Capsule())
+                            .foregroundColor(.white)
+                            .padding(8)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                            .allowsHitTesting(false)
+                    }
                 }
                 controls
             }
@@ -199,7 +210,7 @@ struct TimelapseEditorView: View {
                 }
                 if model.edits.film != nil {
                     slider(tr("Strength"), value: model.edits.filmStrength, set: model.setFilmStrength)
-                    Text(tr("The picture above is a sample. Every picture gets the look when you export."))
+                    Text(tr("The preview is rendered the way the export will be. A sample picture shows meanwhile."))
                         .font(.caption).foregroundColor(.white.opacity(0.55))
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -223,7 +234,7 @@ struct TimelapseEditorView: View {
                     .disabled(!model.blurAvailable)
                     .opacity(model.blurAvailable ? 1 : 0.4)
                 Text(model.blurAvailable
-                     ? tr("Blends the pictures between two shown ones. Shows after the export.")
+                     ? tr("Blends the pictures between two shown ones. The preview is rendered the way the export will be.")
                      : tr("Motion blur needs a speed of 4× or more."))
                     .font(.caption).foregroundColor(.white.opacity(0.55))
                     .fixedSize(horizontal: false, vertical: true)

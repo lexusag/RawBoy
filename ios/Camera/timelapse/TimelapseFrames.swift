@@ -24,6 +24,8 @@ enum TimelapseFrames {
     static let filmMaxSide = 1920
     /** Memory a boomerang chunk of reversed pictures may take. */
     static let reverseChunkBytes = 120 << 20
+    /** Memory the pictures of one motion blur blend may take: 32 pictures at 1080p, 12 at 4K. */
+    static let blendBudgetBytes = 400 << 20
 
     private static let ci = CIContext(options: [.cacheIntermediates: false])
     private static let srgb = CGColorSpace(name: CGColorSpace.sRGB)!
@@ -39,8 +41,8 @@ enum TimelapseFrames {
      * Renders [edits] of [source] into an MP4 at [url]. [film] is the develop for `edits.film` (nil = none).
      * [progress] 0...1 from any thread.
      */
-    static func export(source: URL, edits: TimelapseEdits, film: FilmStage?, to url: URL,
-                       progress: @escaping @Sendable (Double) -> Void) async throws {
+    static func export(source: URL, edits: TimelapseEdits, film: FilmStage?, to url: URL, fps override: Int? = nil,
+                       maxSide: Int? = nil, progress: @escaping @Sendable (Double) -> Void) async throws {
         let fm = FileManager.default
         try? fm.removeItem(at: url)
         var temps: [URL] = []
@@ -54,6 +56,8 @@ enum TimelapseFrames {
         var cut = edits
         cut.loop = false  // the loop comes last, over whatever the other stages make
         let plan = try await TimelapseRender.plan(source: source, edits: cut, forVideo: false)
+        // A GIF is made at its own rate: the blur window is then the gap between two of its pictures.
+        if let override { plan.videoComposition.frameDuration = CMTime(value: 1, timescale: Int32(override)) }
         let fps = Int(plan.videoComposition.frameDuration.timescale)
 
         // The share of the bar each stage takes.
@@ -71,7 +75,7 @@ enum TimelapseFrames {
         var current = (edits.boomerang || edits.loop) ? temp() : url
         let forward = window(render)
         if edits.isHeavy {
-            try await renderFrames(plan: plan, edits: cut, film: film, fps: fps, to: current, progress: forward)
+            try await renderFrames(plan: plan, edits: cut, film: film, fps: fps, maxSide: maxSide, to: current, progress: forward)
         } else {
             try await TimelapseRender.exportVideo(plan, to: current, progress: forward)
         }
@@ -89,14 +93,16 @@ enum TimelapseFrames {
     // MARK: - Picture by picture
 
     private static func renderFrames(plan: TimelapseRender.Plan, edits: TimelapseEdits, film: FilmStage?, fps: Int,
-                                     to url: URL, progress: @escaping @Sendable (Double) -> Void) async throws {
-        let k = edits.blurFrames
+                                     maxSide: Int?, to url: URL, progress: @escaping @Sendable (Double) -> Void) async throws {
+        var width = Int(plan.size.width.rounded()), height = Int(plan.size.height.rounded())
+        // The pictures of one blend are held at once: bound them by memory, not only by the shutter's length.
+        let k = max(1, min(edits.blurFrames, blendBudgetBytes / max(1, width * height * 4)))
         let count = max(1, Int((plan.seconds * Double(fps)).rounded()))
 
-        var width = Int(plan.size.width.rounded()), height = Int(plan.size.height.rounded())
         var scale = 1.0
-        if film != nil, max(width, height) > filmMaxSide {
-            scale = Double(filmMaxSide) / Double(max(width, height))
+        let limit = maxSide ?? (film != nil ? filmMaxSide : nil)
+        if let limit, max(width, height) > limit {
+            scale = Double(limit) / Double(max(width, height))
             width = max(2, Int(Double(width) * scale) / 2 * 2)
             height = max(2, Int(Double(height) * scale) / 2 * 2)
         }
@@ -118,7 +124,7 @@ enum TimelapseFrames {
         reader.add(output)
         guard reader.startReading() else { throw Failure(message: reader.error?.localizedDescription ?? "Cannot read the clip") }
 
-        let writer = try FrameWriter(url: url, width: width, height: height, fps: fps, bitsPerPixel: finalBpp,
+        let writer = try FrameWriter(url: url, width: width, height: height, fps: fps, bitsPerPixel: maxSide == nil ? finalBpp : tempBpp,
                                      format: kCVPixelFormatType_32BGRA)
         let frameRect = CGRect(x: 0, y: 0, width: width, height: height)
         var group: [CIImage] = []

@@ -1575,12 +1575,14 @@ let ukrainian: [String: String] = [
         "Розмиття руху",
     "Sample picture":
         "Приклад кадру",
-    "The picture above is a sample. Every picture gets the look when you export.":
-        "Угорі приклад одного кадру. Під час експорту вигляд отримає кожен кадр.",
+    "The preview is rendered the way the export will be. A sample picture shows meanwhile.":
+        "Перегляд рендериться так само, як експорт. Поки він готується, видно приклад кадру.",
+    "Preparing the preview %s%%":
+        "Готую перегляд %s%%",
     "Smooths the camera's shake and crops the edges a little.":
         "Згладжує тремтіння камери й трохи обрізає краї.",
-    "Blends the pictures between two shown ones. Shows after the export.":
-        "Змішує кадри між двома показаними. Видно після експорту.",
+    "Blends the pictures between two shown ones. The preview is rendered the way the export will be.":
+        "Змішує кадри між двома показаними. Перегляд рендериться так само, як експорт.",
     "Motion blur needs a speed of 4× or more.":
         "Розмиття руху потребує швидкості 4× або більше.",
     "about %s min to render":
