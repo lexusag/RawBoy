@@ -1,0 +1,4 @@
+**Send videos from RawBoy Viewer to Desktop Video (Desktop, Viewer, 2026-12-19)**
+
+- RawBoy Viewer's right-click menu and Photo menu have **Send to RawBoy Video** for the selected videos: RawBoy Desktop switches to Video mode and adds them as clips at the end of the timeline (a folder adds the videos inside it).
+- Code: `DesktopModel.handle(link:)` (`rawboy-desktop://video?path=…`), `addToVideo`, `videoFiles(in:)`, `DesktopHandOff`.

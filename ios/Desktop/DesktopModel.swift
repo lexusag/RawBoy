@@ -427,18 +427,57 @@ final class DesktopModel: ObservableObject {
     }
 
     /**
+     * RawBoy Viewer's "Send to RawBoy Video": `rawboy-desktop://video?path=…&path=…` adds the videos to the end of the
+     * Video timeline (see `addToVideo`).
+     *
      * RawBoy Viewer's "Send to RawBoy Auto": `rawboy-desktop://auto?as=looks|film|plain&path=…&path=…` adds the files and
      * folders to the batch as Looks, Film or As is. Returns false for a link it doesn't know.
      */
     @discardableResult
     func handle(link: URL) -> Bool {
-        guard link.scheme == "rawboy-desktop", link.host == "auto",
+        guard link.scheme == "rawboy-desktop", link.host == "auto" || link.host == "video",
               let items = URLComponents(url: link, resolvingAgainstBaseURL: false)?.queryItems else { return false }
         let paths = items.filter { $0.name == "path" }.compactMap(\.value).map { URL(fileURLWithPath: $0) }
         guard !paths.isEmpty else { return false }
+        if link.host == "video" {
+            addToVideo(paths)
+            return true
+        }
         let how = items.first { $0.name == "as" }?.value.flatMap(ImportMode.init(rawValue:))
         addToAuto(paths, as: how, sidecarOnly: how == .plain)
         return true
+    }
+
+    /** The video files among [urls] (folders searched, hidden files skipped), in name order within a folder. */
+    static func videoFiles(in urls: [URL]) -> [URL] {
+        func isVideo(_ u: URL) -> Bool {
+            UTType(filenameExtension: u.pathExtension.lowercased())?.conforms(to: .movie) == true
+        }
+        var out: [URL] = []
+        for url in urls {
+            var isDirectory: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) else { continue }
+            if isDirectory.boolValue {
+                let files = FileManager.default.enumerator(at: url, includingPropertiesForKeys: nil,
+                                                           options: [.skipsHiddenFiles, .skipsPackageDescendants])
+                out += (files?.compactMap { $0 as? URL } ?? []).filter(isVideo).sorted { $0.path < $1.path }
+            } else if isVideo(url) {
+                out.append(url)
+            }
+        }
+        return out
+    }
+
+    /** Adds the videos among [urls] (files and folders) as clips at the end of the Video timeline and shows Video mode. */
+    func addToVideo(_ urls: [URL]) {
+        let files = Self.videoFiles(in: urls)
+        mode = .video
+        if files.isEmpty {
+            video.message = "No videos there"
+            return
+        }
+        files.forEach { NSDocumentController.shared.noteNewRecentDocumentURL($0) }
+        video.addFiles(files)
     }
 
     func addPhotosPanel() {

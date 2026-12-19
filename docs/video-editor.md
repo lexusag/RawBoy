@@ -53,6 +53,7 @@ page; the web Video page stays for grading flat clips quickly on a phone.
   fade in / out, loop, and **Under clip sound** (ducking: the track drops to that level while a clip's own sound plays).
 - **Sequence:** size (1080p, 4K, 9:16, 9:16 4K, square, 4:5), frame rate (24, 25, 30, 50, 60), fade from black at the
   start and to black at the end, and the export range.
+- **From RawBoy Viewer:** its **Send to RawBoy Video** (right-click menu and Photo menu, for the selected videos) opens `rawboy-desktop://video?path=…`: Desktop switches to Video and adds the videos (folders: the videos inside) as clips at the end of the timeline, converted through ffmpeg when AVFoundation can't show them. In Browse mode the same command is in-process (`DesktopHandOff`; it appears once the pinned Viewer tag has the hand-off).
 - **Projects** are `.rbvideo` files (JSON, version 2; version 1 files open, their music as a sound track). Saved next to
   the media by default with paths relative to the project file.
 
