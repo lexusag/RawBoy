@@ -2045,7 +2045,13 @@ final class CameraViewModel: ObservableObject {
                 guard !self.switchingLens, self.frameGeneration == generation else { return }
                 // ISO and shutter were taken over or given back meanwhile: this was toned for the other state.
                 guard (handAtStart == nil) == (self.manualExposure == nil) else { return }
-                let nextLowLight = LowLight.next(
+                #if DEBUG
+                // RAWBOY_FAKE_LOWLIGHT=1: the dark-scene offers (Night capsule) in a lit room, for UI tests.
+                let fakeDark = ProcessInfo.processInfo.environment["RAWBOY_FAKE_LOWLIGHT"] == "1"
+                #else
+                let fakeDark = false
+                #endif
+                let nextLowLight = fakeDark || LowLight.next(
                     previous: self.lowLight,
                     iso: state.iso,
                     exposureSeconds: state.exposureSeconds
