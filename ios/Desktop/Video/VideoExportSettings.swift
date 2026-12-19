@@ -32,7 +32,7 @@ enum VideoRateMode: String, Codable, CaseIterable, Sendable {
     }
 }
 
-/** The export sheet's choices; kept between exports. */
+/** The export sheet's choices; kept between exports. Missing keys decode as the defaults. */
 struct VideoExportSettings: Codable, Equatable, Sendable {
     var codec: VideoCodecChoice = .hevc
     var rateMode: VideoRateMode = .quality
@@ -41,8 +41,57 @@ struct VideoExportSettings: Codable, Equatable, Sendable {
     var bitrateMbps: Double = 20
     var targetMB: Double = 100
     var audioKbps: Double = 192
+    /** Bitrate and file size modes: let the encoder look at the video more than once (better quality for the bits). */
+    var multiPass = false
 
     var audioBitsPerSecond: Double { audioKbps * 1000 }
+
+    init() {}
+
+    init(codec: VideoCodecChoice, rateMode: VideoRateMode, quality: Double = 0.75, bitrateMbps: Double = 20,
+         targetMB: Double = 100, audioKbps: Double = 192, multiPass: Bool = false) {
+        self.codec = codec
+        self.rateMode = rateMode
+        self.quality = quality
+        self.bitrateMbps = bitrateMbps
+        self.targetMB = targetMB
+        self.audioKbps = audioKbps
+        self.multiPass = multiPass
+    }
+
+    private enum CodingKeys: String, CodingKey { case codec, rateMode, quality, bitrateMbps, targetMB, audioKbps, multiPass }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        codec = (try? c.decodeIfPresent(VideoCodecChoice.self, forKey: .codec)) ?? .hevc
+        rateMode = (try? c.decodeIfPresent(VideoRateMode.self, forKey: .rateMode)) ?? .quality
+        quality = try c.decodeIfPresent(Double.self, forKey: .quality) ?? 0.75
+        bitrateMbps = try c.decodeIfPresent(Double.self, forKey: .bitrateMbps) ?? 20
+        targetMB = try c.decodeIfPresent(Double.self, forKey: .targetMB) ?? 100
+        audioKbps = try c.decodeIfPresent(Double.self, forKey: .audioKbps) ?? 192
+        multiPass = try c.decodeIfPresent(Bool.self, forKey: .multiPass) ?? false
+    }
+}
+
+/** A named set of export settings: the built-in ones, and the person's own (kept in the preferences). */
+struct VideoExportPreset: Codable, Equatable, Identifiable, Sendable {
+    var name: String
+    var settings: VideoExportSettings
+    var id: String { name }
+
+    static let builtIn: [VideoExportPreset] = [
+        VideoExportPreset(name: "High quality (HEVC)", settings: VideoExportSettings(codec: .hevc, rateMode: .quality, quality: 0.8)),
+        VideoExportPreset(name: "Web upload, 1080p (H.264 12 Mbit/s, 2 passes)",
+                          settings: VideoExportSettings(codec: .h264, rateMode: .bitrate, bitrateMbps: 12, audioKbps: 256,
+                                                        multiPass: true)),
+        VideoExportPreset(name: "Web upload, 4K (H.264 45 Mbit/s, 2 passes)",
+                          settings: VideoExportSettings(codec: .h264, rateMode: .bitrate, bitrateMbps: 45, audioKbps: 320,
+                                                        multiPass: true)),
+        VideoExportPreset(name: "Messaging, under 25 MB (H.264, 2 passes)",
+                          settings: VideoExportSettings(codec: .h264, rateMode: .fileSize, targetMB: 24, audioKbps: 128,
+                                                        multiPass: true)),
+        VideoExportPreset(name: "Master for editing (ProRes 422 HQ)", settings: VideoExportSettings(codec: .proRes422HQ, rateMode: .quality)),
+    ]
 }
 
 /** The arithmetic behind the export sheet's numbers (pure, tested). */
@@ -91,5 +140,18 @@ enum VideoExportMath {
     static func bitrateForQuality(_ quality: Double, width: Int, height: Int, fps: Int) -> Double {
         let q = min(max(quality, 0), 1)
         return Double(width * height * fps) * (0.05 + 0.2 * q)
+    }
+
+    /**
+     * The editor's own second pass for a size target, when the encoder did only one: the video bitrate scaled by how far
+     * the first file missed, (target video bits) / (actual video bits). [previous] is the first pass's video bits/s.
+     */
+    static func correctedBitrate(previous: Double, actualBytes: Double, targetBytes: Double, duration: Double,
+                                 audioBitsPerSecond: Double) -> Double {
+        guard duration > 0, previous > 0 else { return previous }
+        let actualVideo = actualBytes * 8 * (1 - containerOverhead) - audioBitsPerSecond * duration
+        let targetVideo = targetBytes * 8 * (1 - containerOverhead) - audioBitsPerSecond * duration
+        guard actualVideo > 0, targetVideo > 0 else { return previous }
+        return previous * targetVideo / actualVideo
     }
 }

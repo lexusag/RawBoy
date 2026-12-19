@@ -473,6 +473,7 @@ targets:
       # Video mode's project model and export maths (pure).
       - path: Desktop/Video/VideoProject.swift
       - path: Desktop/Video/VideoExportSettings.swift
+      - path: Desktop/Video/Montage.swift
       # Camera's orientation tracker and rotation math (pure Foundation).
       - path: Camera/capture/CameraOrientation.swift
       # Camera's picture and column rects (pure, CoreGraphics).

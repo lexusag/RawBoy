@@ -293,6 +293,47 @@ RB_API int rb_long_exposure_frames(const RBLongExposure* stacker);
 RB_API int rb_long_exposure_highlight_frames(const RBLongExposure* stacker);
 RB_API void rb_long_exposure_destroy(RBLongExposure* stacker);
 
+
+// ---- RawBoy Video takes (.rbraw, app-video's raw_video_reader.cpp; macOS builds only: RawBoy Desktop's Video mode) ----
+
+/** A take's header (rbraw::RbrawFileHeader): the recorded Bayer frame and how to develop it. */
+typedef struct {
+    int width, height;     // recorded Bayer frame
+    int cfa;               // Camera2: 0 RGGB, 1 GRBG, 2 GBRG, 3 BGGR
+    int whiteLevel;
+    int orientation;       // clockwise degrees to upright
+    double fps;
+    int frameCount, droppedFrames;
+    float cameraToSrgb[9]; // white-balanced camera RGB -> linear sRGB, row-major
+    float extraBlack;
+    int audioSampleRate, audioChannels;
+    long long audioOffsetUs;
+    char cameraModel[64];
+} RBRawTakeInfo;
+
+/** One frame's metadata (rbraw::RbrawFrameHeader) and its lens shading map's size (0 x 0 = none). */
+typedef struct {
+    long long timestampNs;
+    int postRawBoost;      // 100 = 1x
+    float blackLevel[4];   // 2x2, row-major
+    float asShotNeutral[3];
+    int shadingCols, shadingRows;
+} RBRawFrameInfo;
+
+typedef struct RBRawTake RBRawTake;
+
+/** Opens a take; NULL with [error] when it can't. */
+RB_API RBRawTake* rb_rbraw_open(const char* path, RBRawTakeInfo* info, char* error, size_t errorSize);
+/** Frame [index]'s capture time in ns (sensor clock), or -1. */
+RB_API long long rb_rbraw_timestamp(RBRawTake* take, int index);
+/**
+ * Reads frame [index] into [raw] (width x height samples) and its metadata; the shading map (cols x rows x 4 floats,
+ * R G G B gains) goes into [shading] when it holds [shadingCapacity] floats. false with [error] on failure.
+ */
+RB_API bool rb_rbraw_read(RBRawTake* take, int index, uint16_t* raw, RBRawFrameInfo* frame, float* shading,
+                          size_t shadingCapacity, char* error, size_t errorSize);
+RB_API void rb_rbraw_close(RBRawTake* take);
+
 #ifdef __cplusplus
 }
 #endif

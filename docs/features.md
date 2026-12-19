@@ -238,9 +238,12 @@ Grade clips with RawBoy's looks (`web/src/video/`; 1.13.0 added export quality a
 flat clips quickly on a phone; editing moves to **RawBoy Desktop's Video mode** (⌘4, prototype, unreleased;
 [video-editor.md](video-editor.md)): a timeline of clips (split, trim, reorder, delete, undo), a grade per clip (source
 Rec.709 / Apple Log / HLG, a look or a film stock, strength, exposure, contrast, grain: the web page's grade in Metal),
-reframing to any sequence size (16:9, 9:16, 1:1, 4:5, 4K), a music track (volume, fade-out), projects saved as `.rbvideo`
-next to the media, and export to H.264 / HEVC / ProRes 422 HQ by quality, bitrate or file size (1 pass). Not yet: `.rbraw`
-takes, FFmpeg formats (mkv, mpg), multi-pass, auto montage. Not planned for iOS for now (iPad later). On Android the **RawBoy Video** app (`app-video`, prototype) records and plays RAW video
+reframing to any sequence size (16:9, 9:16, 1:1, 4:5, 4K), turns, mirror and speed per clip, transitions (crossfade, dip to
+black, push), photos with Ken Burns moves, sound tracks (fades, loop, ducking under speech), markers, J/K/L, frame grabs,
+projects saved as `.rbvideo` next to the media, an auto montage to music (the web Montage page's planner), RawBoy Video's
+`.rbraw` takes (developed into Apple Log ProRes), other formats (MKV, MPG, AVI…) through ProRes proxies made by a
+separately installed ffmpeg, and export to H.264 / HEVC / ProRes 422 HQ by quality, bitrate or file size, multi-pass,
+with presets, a queue and an In/Out range. Not yet: gyro stabilisation, temporal denoise, titles, scopes. Not planned for iOS for now (iPad later). On Android the **RawBoy Video** app (`app-video`, prototype) records and plays RAW video
 ([raw-video.md](raw-video.md)), and RawBoy Camera records graded video ([features-camera.md](features-camera.md)).
 
 RAW takes from the RawBoy Video Android app (`take.rbraw` + `take.wav`, e.g. on the SSD they were recorded to) open,

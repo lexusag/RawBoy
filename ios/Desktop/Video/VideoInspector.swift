@@ -21,6 +21,37 @@ struct VideoInspector: View {
     @ViewBuilder
     private func clipSections(_ clip: VideoClip) -> some View {
         Text(clip.name).font(.headline).lineLimit(2)
+        if clip.isPhoto {
+            section("Photo") {
+                slider("Shown for", clipBinding("photo-length", clip.sourceOut - clip.sourceIn) { c, v in c.sourceOut = c.sourceIn + v },
+                       0.5...15, reset: 3) { String(format: "%.1f s", $0) }
+                Toggle("Ken Burns move", isOn: Binding(get: { clip.motion != nil }, set: { _ in model.toggleKenBurns() }))
+                if clip.motion != nil {
+                    Button("Another Move") { model.toggleKenBurns(); model.toggleKenBurns() }.controlSize(.small)
+                    Text("The frame drifts across the photo; Frame below applies without a move.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                if let size = model.pictureSize(clip) {
+                    Text("\(Int(size.width)) × \(Int(size.height)) photo").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }
+        section("Transition in") {
+            Picker("Into this clip", selection: Binding(get: { clip.transition?.kind ?? .cut }, set: { model.setTransition($0) })) {
+                ForEach(VideoTransitionKind.allCases, id: \.self) { Text($0.label).tag($0) }
+            }
+            .disabled(model.selectedIndex == 0)
+            if let t = clip.transition {
+                slider("Length", clipBinding("transition", t.duration) { c, v in c.transition?.duration = v }, 0.1...3, reset: 0.5) {
+                    String(format: "%.1f s", $0)
+                }
+            }
+            if model.selectedIndex == 0 {
+                Text("The first clip has nothing to come in over; use the sequence's fade from black.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        if !clip.isPhoto {
         section("Source") {
             Picker("Recorded as", selection: clipBinding("source", clip.grade.source) { $0.grade.source = $1 }) {
                 ForEach(VideoSourceFormat.allCases, id: \.self) { f in
@@ -28,9 +59,11 @@ struct VideoInspector: View {
                 }
             }
             if let size = model.pictureSize(clip) {
-                Text("\(Int(size.width)) × \(Int(size.height)), \(VideoEditBar.clock(clip.sourceDuration)) long")
+                let fps = model.sourceFps(clip)
+                Text("\(Int(size.width)) × \(Int(size.height)), \(fps > 0 ? "\(Int(fps.rounded())) fps, " : "")\(VideoEditBar.clock(clip.sourceDuration)) long")
                     .font(.caption).foregroundStyle(.secondary)
             }
+        }
         }
         section("Grade") {
             Picker("Type", selection: clipBinding("kind", clip.grade.kind) { c, k in
@@ -62,6 +95,11 @@ struct VideoInspector: View {
                 "\(Int($0.rounded()))"
             }
             HStack {
+                Button("Copy Grade") { model.copyGrade() }.help("⌘C")
+                Button("Paste Grade") { model.pasteGrade() }.disabled(model.copiedGrade == nil).help("⌘V")
+            }
+            .controlSize(.small)
+            HStack {
                 Button("Reset Grade") {
                     model.editSelected { c in
                         let source = c.grade.source
@@ -84,13 +122,38 @@ struct VideoInspector: View {
             slider("Up and down", clipBinding("cy", clip.crop.centerY * 100) { $0.crop.centerY = $1 / 100 }, 0...100, reset: 50) {
                 "\(Int($0.rounded()))"
             }
+            HStack {
+                Button { model.rotateSelected(-1) } label: { Image(systemName: "rotate.left") }.help("Turn left")
+                Button { model.rotateSelected(1) } label: { Image(systemName: "rotate.right") }.help("Turn right")
+                Button { model.flipSelected() } label: { Image(systemName: "arrow.left.and.right.righttriangle.left.righttriangle.right") }
+                    .help("Mirror left to right")
+                if clip.turns != 0 || clip.flip {
+                    Text("\(clip.turns * 90)°\(clip.flip ? ", mirrored" : "")").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .controlSize(.small)
             Text("The clip always fills the \(model.project.width) × \(model.project.height) frame; zoom in and move to reframe.")
                 .font(.caption).foregroundStyle(.secondary)
+        }
+        if !clip.isPhoto {
+        section("Speed") {
+            slider("Speed", clipBinding("speed", clip.speed * 100) { $0.speed = $1 / 100 }, 25...400, reset: 100) {
+                "\(Int($0.rounded()))%"
+            }
+            let fps = model.sourceFps(clip)
+            if fps > Double(model.project.fps) * 1.2 {
+                Button("Conform to Slow Motion (\(Int(fps.rounded()))→\(model.project.fps) fps)") { model.conformSelected() }
+                    .controlSize(.small)
+                    .help("Show every recorded frame at the sequence's rate: \(Int((Double(model.project.fps) / fps * 100).rounded()))% speed, sound muted")
+            }
         }
         section("Sound") {
             slider("Clip sound", clipBinding("volume", clip.volume * 100) { $0.volume = $1 / 100 }, 0...150, reset: 100) {
                 $0 == 0 ? "Muted" : "\(Int($0.rounded()))%"
             }
+            slider("Fade in", clipBinding("fade-in", clip.fadeIn) { $0.fadeIn = $1 }, 0...5, reset: 0) { String(format: "%.1f s", $0) }
+            slider("Fade out", clipBinding("fade-out", clip.fadeOut) { $0.fadeOut = $1 }, 0...5, reset: 0) { String(format: "%.1f s", $0) }
+            Text("Transitions crossfade the sound too.").font(.caption).foregroundStyle(.secondary)
         }
         section("Trim") {
             Text("Uses \(VideoEditBar.clock(clip.sourceIn)) to \(VideoEditBar.clock(clip.sourceOut)) of the file")
@@ -101,6 +164,7 @@ struct VideoInspector: View {
             }
             .controlSize(.small)
             Button("Whole File") { model.editSelected { $0.sourceIn = 0; $0.sourceOut = $0.sourceDuration } }.controlSize(.small)
+        }
         }
         Button("Show Sequence Settings") { model.selected = nil }.controlSize(.small)
     }
@@ -125,22 +189,27 @@ struct VideoInspector: View {
             Text("\(model.project.clips.count) clips, \(VideoEditBar.clock(model.project.duration)). SDR Rec.709.")
                 .font(.caption).foregroundStyle(.secondary)
         }
-        section("Music") {
-            if let music = model.project.music {
-                Text((music.path as NSString).lastPathComponent).lineLimit(2)
-                slider("Volume", Binding(get: { music.volume * 100 }, set: { v in model.edit("music-volume") { $0.music?.volume = v / 100 } }),
-                       0...150, reset: 100) { "\(Int($0.rounded()))%" }
-                slider("Fade out", Binding(get: { music.fadeOut }, set: { v in model.edit("music-fade") { $0.music?.fadeOut = v } }),
-                       0...10, reset: 2) { String(format: "%.1f s", $0) }
+        section("Picture") {
+            slider("Fade from black", Binding(get: { model.project.fadeIn }, set: { v in model.edit("fade-in") { $0.fadeIn = v } }),
+                   0...5, reset: 0) { String(format: "%.1f s", $0) }
+            slider("Fade to black", Binding(get: { model.project.fadeOut }, set: { v in model.edit("fade-out") { $0.fadeOut = v } }),
+                   0...5, reset: 0) { String(format: "%.1f s", $0) }
+            if model.project.rangeIn != nil || model.project.rangeOut != nil {
+                let r = model.project.exportRange
                 HStack {
-                    Button("Replace…") { model.addMusicPanel() }
-                    Button("Remove") { model.removeMusic() }
+                    Text("Exports \(VideoEditBar.clock(r.start))–\(VideoEditBar.clock(r.end))").font(.caption)
+                    Button("Whole Timeline") { model.clearRange() }.controlSize(.small)
                 }
-                .controlSize(.small)
-            } else {
-                Text("Loops under the whole video when shorter, fades out at the end.").font(.caption).foregroundStyle(.secondary)
-                Button("Add Music…") { model.addMusicPanel() }.controlSize(.small)
             }
+        }
+        section("Sound tracks") {
+            ForEach(model.project.audio) { a in
+                soundTrack(a)
+                Divider()
+            }
+            Button("Add Sound…") { model.addSoundPanel() }.controlSize(.small)
+            Text("Music, voice-over or ambience: MP3, AAC, WAV, AIFF, FLAC. A track starts at the playhead; the first loops under the whole video.")
+                .font(.caption).foregroundStyle(.secondary)
         }
         section("Project") {
             HStack {
@@ -150,6 +219,35 @@ struct VideoInspector: View {
             }
             .controlSize(.small)
             Text("Saved as .rbvideo next to the clips.").font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private func soundTrack(_ a: VideoAudio) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Image(systemName: "music.note")
+                Text(a.name).lineLimit(1)
+                Spacer()
+                Button { model.removeAudio(a.id) } label: { Image(systemName: "xmark.circle") }.buttonStyle(.borderless)
+                    .help("Remove this sound track")
+            }
+            HStack {
+                Text("Starts at \(VideoEditBar.clock(a.start))").font(.caption)
+                Button("Move to Playhead") {
+                    let t = model.currentTime
+                    model.editAudio(a.id) { $0.start = t }
+                }
+                .controlSize(.small)
+            }
+            Toggle("Loop to the end", isOn: Binding(get: { a.loop }, set: { v in model.editAudio(a.id) { $0.loop = v } }))
+            slider("Volume", Binding(get: { a.volume * 100 }, set: { v in model.editAudio(a.id, "volume") { $0.volume = v / 100 } }),
+                   0...150, reset: 100) { "\(Int($0.rounded()))%" }
+            slider("Fade in", Binding(get: { a.fadeIn }, set: { v in model.editAudio(a.id, "fade-in") { $0.fadeIn = v } }),
+                   0...10, reset: 0) { String(format: "%.1f s", $0) }
+            slider("Fade out", Binding(get: { a.fadeOut }, set: { v in model.editAudio(a.id, "fade-out") { $0.fadeOut = v } }),
+                   0...10, reset: 2) { String(format: "%.1f s", $0) }
+            slider("Under clip sound", Binding(get: { a.duck * 100 }, set: { v in model.editAudio(a.id, "duck") { $0.duck = v / 100 } }),
+                   0...100, reset: 100) { $0 >= 100 ? "No ducking" : "\(Int($0.rounded()))%" }
         }
     }
 
