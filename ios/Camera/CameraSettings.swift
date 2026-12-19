@@ -196,6 +196,8 @@ struct CameraSettings: Equatable {
     var frameColorMatch = false
     /** Play the camera shutter click on each shot. Where the law requires it, iOS plays it regardless. */
     var shutterSound = false
+    /** Front camera photos and videos are saved mirrored, as the viewfinder shows them. Off (default): the true image, text reads correctly. */
+    var mirrorFront = false
     /** Video recording quality (bitrate); fixed when a recording starts. */
     var videoQuality = VideoQuality.optimal
     /** Video frame rate: 24 fps (cinema cadence) or 30 fps (default). */
@@ -435,6 +437,7 @@ enum CameraSettingsStore {
         s.frameColorAuto = d.object(forKey: "camera.frameColorAuto") as? Bool ?? def.frameColorAuto
         s.frameColorMatch = d.object(forKey: "camera.frameColorMatch") as? Bool ?? def.frameColorMatch
         s.shutterSound = d.object(forKey: "camera.shutterSound") as? Bool ?? def.shutterSound
+        s.mirrorFront = d.object(forKey: "camera.mirrorFront") as? Bool ?? def.mirrorFront
         s.scanQr = d.object(forKey: "camera.scanQr") as? Bool ?? def.scanQr
         s.lensSmudgeWarning = d.object(forKey: "camera.lensSmudgeWarning") as? Bool ?? def.lensSmudgeWarning
         s.instantCapture = d.object(forKey: "camera.instantCapture") as? Bool ?? def.instantCapture
@@ -567,6 +570,7 @@ enum CameraSettingsStore {
         d.set(s.frameColorAuto, forKey: "camera.frameColorAuto")
         d.set(s.frameColorMatch, forKey: "camera.frameColorMatch")
         d.set(s.shutterSound, forKey: "camera.shutterSound")
+        d.set(s.mirrorFront, forKey: "camera.mirrorFront")
         d.set(s.scanQr, forKey: "camera.scanQr")
         d.set(s.lensSmudgeWarning, forKey: "camera.lensSmudgeWarning")
         d.set(s.instantCapture, forKey: "camera.instantCapture")

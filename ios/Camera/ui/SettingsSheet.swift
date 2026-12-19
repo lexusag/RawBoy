@@ -335,6 +335,9 @@ private struct GeneralSettingsPage: View {
                 row("Shutter sound", vm.shutterSoundRequired ? "Required on this iPhone" : nil,
                     Binding(get: { vm.settings.shutterSound || vm.shutterSoundRequired }, set: vm.setShutterSound))
                     .disabled(vm.shutterSoundRequired)
+                row("Mirror front camera", "Off: photos and videos from the front camera show the true image, text reads correctly. On: as the viewfinder shows them",
+                    Binding(get: { vm.settings.mirrorFront }, set: vm.setMirrorFront))
+                    .accessibilityIdentifier("settings.mirrorFront")
                 row("Keep screen on", "The phone doesn't lock by itself while the camera is open",
                     Binding(get: { vm.settings.keepScreenOn }, set: vm.setKeepScreenOn))
                 row("Stay awake on the charger", "The camera doesn't sleep while charging",

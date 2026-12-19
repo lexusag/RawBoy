@@ -13,6 +13,9 @@ import UIKit
  * Camera2 CameraController; the Pixel-specific workarounds there (YUV matrix, tone curve, manual flash) don't apply.
  */
 final class CameraController: NSObject, @unchecked Sendable {
+    /** Front camera stills are saved mirrored (Settings › Mirror front camera). The queue's own; set through [setMirrorFront]. */
+    private var mirrorFront = false
+    func setMirrorFront(_ on: Bool) { queue.async { self.mirrorFront = on } }
     /** A lens the app offers. */
     struct Info: Equatable {
         let label: String
@@ -2733,7 +2736,7 @@ final class CameraController: NSObject, @unchecked Sendable {
             connection.videoRotationAngle = angle
             if connection.isVideoMirroringSupported {
                 connection.automaticallyAdjustsVideoMirroring = false
-                connection.isVideoMirrored = isFront
+                connection.isVideoMirrored = isFront && self.mirrorFront
             }
             Self.log.notice("capture orientation: device \(deviceDegrees)°, portrait \(self.portraitCaptureAngle)°, front \(isFront) -> angle \(Int(angle))°")
         }
@@ -2938,7 +2941,7 @@ final class CameraController: NSObject, @unchecked Sendable {
                     connection.videoRotationAngle = angle
                     if connection.isVideoMirroringSupported {
                         connection.automaticallyAdjustsVideoMirroring = false
-                        connection.isVideoMirrored = isFront
+                        connection.isVideoMirrored = isFront && self.mirrorFront
                     }
                 }
 
@@ -3854,7 +3857,7 @@ final class CameraController: NSObject, @unchecked Sendable {
                     connection.videoRotationAngle = angle
                     if connection.isVideoMirroringSupported {
                         connection.automaticallyAdjustsVideoMirroring = false
-                        connection.isVideoMirrored = isFront
+                        connection.isVideoMirrored = isFront && self.mirrorFront
                     }
                 }
 

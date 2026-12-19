@@ -292,6 +292,10 @@ let ukrainian: [String: String] = [
         "Карта підсилення HDR",
     "Ultra HDR JPEGs with extra highlight range":
         "JPEG Ultra HDR із ширшим діапазоном світлих тонів",
+    "Mirror front camera":
+        "Віддзеркалювати фронтальну камеру",
+    "Off: photos and videos from the front camera show the true image, text reads correctly. On: as the viewfinder shows them":
+        "Вимкнено: фото й відео з фронтальної камери зберігаються без дзеркала, текст читається правильно. Увімкнено: як у видошукачі",
     "Mirror selfies":
         "Дзеркальні селфі",
     "Save selfies mirrored, as the viewfinder shows them. Off: the true image":
