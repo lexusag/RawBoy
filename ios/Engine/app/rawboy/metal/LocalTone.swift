@@ -44,7 +44,7 @@ public struct LocalToneMap: Equatable, Sendable {
     /**
      * 0...1 for a small, very bright spot in a dark scene (a lamp in a dark room): p99 - p1 does not see it, so the
      * range gate alone leaves local tone off exactly there. The same idea as `DrAuto`'s spot rule, on the shot's
-     * 512 px copy in decoded units (1.0 = sensor clip): at least ~0.1% of the pixels near clip while three quarters
+     * 512 px copy in decoded units (1.0 = sensor clip): at least ~0.005..0.025% (13..65 px of the 512 px copy) of the pixels near clip while three quarters
      * of the frame is more than 3 EV under that.
      */
     public static func spotFactor(_ stats: SceneStats) -> Float {
@@ -55,7 +55,7 @@ public struct LocalToneMap: Equatable, Sendable {
     /** `spotFactor(_:)` from the two shares (near clip, and more than 3 EV under it). */
     public static func spotFactor(bright: Float, dim: Float) -> Float {
         guard dim >= 0.75 else { return 0 }
-        let t = min(max((bright - 0.001) / 0.003, 0), 1)
+        let t = min(max((bright - 0.00005) / 0.0002, 0), 1)
         return t * t * (3 - 2 * t)
     }
 

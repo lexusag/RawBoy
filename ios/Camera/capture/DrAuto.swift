@@ -42,10 +42,10 @@ struct DrAuto: Equatable, Sendable {
     /**
      * A small, very bright spot in a dark scene (a lamp or chandelier in a dark room) is too small for `enterShare`
      * and does not move p99, yet it clips and a stop of headroom keeps its detail. It asks for +1 only: at least
-     * `spotShare` of the frame near white while `spotDim` of it is more than `dimEv` EV below that. Allowed in low
+     * `spotShare` of the frame near white (an absolute area: ~26 px of the 512 px copy; a chandelier in a dark room measured 0.00015) while `spotDim` of it is more than `dimEv` EV below that. Allowed in low
      * light too (the spot is what the stop is for); held with the same slack as the other levels.
      */
-    static let spotShare: Float = 0.002
+    static let spotShare: Float = 0.0001
     static let spotDim: Float = 0.75
     static let dimEv: Float = 3
     static let spotDimSlack: Float = 0.1

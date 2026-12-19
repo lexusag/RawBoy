@@ -34,10 +34,10 @@ final class LocalToneTests: XCTestCase {
     }
 
     func testSpotFactorNeedsBothAFewBrightPixelsAndADarkFrame() {
-        XCTAssertEqual(LocalToneMap.spotFactor(bright: 0.005, dim: 0.9), 1, accuracy: 1e-6)
-        XCTAssertEqual(LocalToneMap.spotFactor(bright: 0.0005, dim: 0.9), 0, "a few pixels")
-        XCTAssertEqual(LocalToneMap.spotFactor(bright: 0.005, dim: 0.5), 0, "bright frame overall")
-        let mid = LocalToneMap.spotFactor(bright: 0.0025, dim: 0.9)
+        XCTAssertEqual(LocalToneMap.spotFactor(bright: 0.0005, dim: 0.9), 1, accuracy: 1e-6)
+        XCTAssertEqual(LocalToneMap.spotFactor(bright: 0.00003, dim: 0.9), 0, "a few pixels")
+        XCTAssertEqual(LocalToneMap.spotFactor(bright: 0.0005, dim: 0.5), 0, "bright frame overall")
+        let mid = LocalToneMap.spotFactor(bright: 0.00015, dim: 0.9)
         XCTAssertGreaterThan(mid, 0.3); XCTAssertLessThan(mid, 0.7)
     }
 
