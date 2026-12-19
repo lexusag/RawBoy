@@ -113,6 +113,27 @@ void rb_as_shot_white(const RBImage* image, double* out) {
 float rb_iso(const RBImage* image) { return image->image.iso; }
 float rb_baseline_exposure(const RBImage* image) { return image->image.baselineExposure; }
 float rb_clip_level(const RBImage* image) { return image->image.clipLevel; }
+
+void rb_shadow_neutralize(RBImage* image, float knee, float strength) {
+    if (!image || !(knee > 0.0f) || !(strength > 0.0f)) return;
+    strength = std::min(strength, 1.0f);
+    const float lo = knee / 8.0f;
+    auto& px = image->image.rgb;
+    const size_t n = px.size() / 3;
+    for (size_t i = 0; i < n; ++i) {
+        uint16_t* p = px.data() + i * 3;
+        const float r = rawboy::halfToFloat(p[0]), g = rawboy::halfToFloat(p[1]), b = rawboy::halfToFloat(p[2]);
+        const float l = 0.2627f * r + 0.6780f * g + 0.0593f * b;
+        if (l >= knee) continue;
+        float t = (l - lo) / (knee - lo);  // 0 at fully neutral, 1 where the colour is untouched
+        t = std::min(std::max(t, 0.0f), 1.0f);
+        t = t * t * (3.0f - 2.0f * t);
+        const float keep = 1.0f - strength * (1.0f - t);
+        p[0] = rawboy::floatToHalf(l + (r - l) * keep);
+        p[1] = rawboy::floatToHalf(l + (g - l) * keep);
+        p[2] = rawboy::floatToHalf(l + (b - l) * keep);
+    }
+}
 const char* rb_camera(const RBImage* image) { return image->image.camera.c_str(); }
 const char* rb_decoder(const RBImage* image) { return image->image.decoder.c_str(); }
 const char* rb_lens_name(const RBImage* image) { return image->image.lensName.c_str(); }
