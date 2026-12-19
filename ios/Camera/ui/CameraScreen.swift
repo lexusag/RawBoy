@@ -810,6 +810,8 @@ struct CameraScreen: View {
 
     /** A tap that places (or re-places) the focus point. */
     private func tapFocus(_ x: Double, _ y: Double) {
+        // Not between the frames of a multi-frame capture: a new point refocuses and re-meters them.
+        guard !vm.isMerging else { return }
         // A tap ends a press and hold's lock: its square goes with it.
         lockPulse = nil
         lastFocusTap = Date()
@@ -1705,7 +1707,7 @@ struct CameraScreen: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .disabled(vm.recordingSeconds != nil)
+        .disabled(vm.recordingSeconds != nil || vm.isMerging)
         .accessibilityLabel(tr("Film stock"))
         .accessibilityValue(([vm.settings.look.name] + (vm.settings.photoFrame == .none ? [] : [tr(vm.settings.photoFrame.label)]))
             .joined(separator: ", "))

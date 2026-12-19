@@ -97,6 +97,9 @@ struct LongExposureResultSheet: View {
             }
         }
         .background(Capsule().fill(Color.cameraAccent))
+        // The capsule is 32 pt; the touch target is 44.
+        .frame(minHeight: 44)
+        .contentShape(Rectangle())
         .disabled(state?.isSaving == true)
         .accessibilityIdentifier("cam.longExposure.result.save")
     }

@@ -878,7 +878,9 @@ final class CameraViewModel: ObservableObject {
         // A recording never carries on in the background: the file is finished and kept.
         cancelPendingVideoStart()
         stopRecording()
-        if videoLongExposureTask != nil { burstStopFlag?.stop() }
+        // Any multi-frame capture (video LE, Bayer burst, Bayer LE) stops cleanly and keeps its frames: a quick return to
+        // the app must not start the next bracket chunk.
+        if videoLongExposureTask != nil || stackProgress != nil { burstStopFlag?.stop() }
         pauseLongExposureResult()
         // No GPU in the background: the queue waits on disk until the app is back (a shot already developing may finish).
         saver.setForeground(false)
@@ -1314,7 +1316,8 @@ final class CameraViewModel: ObservableObject {
      * exposure once it has settled there. With ISO and shutter set by hand only the focus moves.
      */
     func lockFocusAndExposure(_ x: Double, _ y: Double) {
-        guard status == .ready, !switchingLens else { return }
+        // Not during a multi-frame capture: a new point refocuses and re-meters between the frames.
+        guard status == .ready, !switchingLens, !isMerging else { return }
         // The old lock must be off the camera before the new point reaches it.
         if manualExposure == nil { releaseExposure() }
         // Never tracks, whatever Track subject after tap says: the press locks where the finger is.
@@ -3096,11 +3099,12 @@ final class CameraViewModel: ObservableObject {
             // gallery for good when it wasn't ready in time.
             while true {
                 guard let self, !Task.isCancelled, self.galleryOpen, self.active, !self.suspendedForGallery else { return }
-                if self.recorder == nil, self.status == .ready, !self.switchingLens {
+                // A multi-frame capture still running keeps the camera: stopping it under the gallery cut its frames.
+                if self.recorder == nil, self.status == .ready, !self.switchingLens, !self.isMerging {
                     // A shot still being captured needs the session (waitForCaptures: 2 s at most).
                     await self.controller.waitForCaptures()
                     if !Task.isCancelled, self.galleryOpen, self.active, self.recorder == nil,
-                       self.status == .ready, !self.switchingLens {
+                       self.status == .ready, !self.switchingLens, !self.isMerging {
                         self.suspendForGallery()
                         return
                     }
@@ -4379,7 +4383,11 @@ final class CameraViewModel: ObservableObject {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(200))
                 guard let self, !Task.isCancelled, self.stackProgress != nil else { break }
-                self.stackProgress?.tick(elapsedSeconds: Date().timeIntervalSince(started))
+                // Only the whole seconds are shown: assigning the published state five times a second re-rendered the
+                // whole screen for nothing while the phone was busy merging.
+                let elapsed = Date().timeIntervalSince(started)
+                if let shown = self.stackProgress?.elapsedSeconds, Int(shown) == Int(elapsed) { continue }
+                self.stackProgress?.tick(elapsedSeconds: elapsed)
             }
         }
     }
