@@ -102,6 +102,7 @@ struct BurstCapturePlan: Equatable, Sendable {
      *   - meteredIso: Current AE/manual ISO.
      *   - baseEv: Exposure compensation EV applied to the base frames (0 = metered exposure).
      *   - tailEvOffsets: Optional per-frame EV offsets appended after base frames (e.g. `[-2, -2]` for highlight bracket).
+     *   - maxChunkSeconds: Longest total exposure of one chunk (a started chunk can't be stopped); unlimited by default.
      *   - limits: Active lens format exposure bounds.
      */
     static func build(
@@ -111,6 +112,7 @@ struct BurstCapturePlan: Equatable, Sendable {
         meteredIso: Float,
         baseEv: Float = 0,
         tailEvOffsets: [Float] = [],
+        maxChunkSeconds: Double = .infinity,
         limits: BurstExposureLimits
     ) -> BurstCapturePlan {
         let count = max(1, baseFrames)
@@ -140,14 +142,23 @@ struct BurstCapturePlan: Equatable, Sendable {
             frames.append(tailSpec)
         }
 
+        // A chunk can't be stopped once it is started, so long frames go in chunks of at most `maxChunkSeconds` of
+        // exposure (at least one frame): Stop, heat and a missing callback are then met every few seconds.
         var chunks: [[BurstFrameSpec]] = []
         chunks.reserveCapacity((frames.count + maxBracketCount - 1) / maxBracketCount)
-        var start = 0
-        while start < frames.count {
-            let end = min(start + maxBracketCount, frames.count)
-            chunks.append(Array(frames[start..<end]))
-            start = end
+        var current: [BurstFrameSpec] = []
+        var currentSeconds = 0.0
+        for frame in frames {
+            let seconds = Double(frame.exposureNs) / 1e9
+            if !current.isEmpty, current.count >= maxBracketCount || currentSeconds + seconds > maxChunkSeconds {
+                chunks.append(current)
+                current = []
+                currentSeconds = 0
+            }
+            current.append(frame)
+            currentSeconds += seconds
         }
+        if !current.isEmpty { chunks.append(current) }
         return BurstCapturePlan(chunks: chunks, fallbackSingleShot: false, baseExposure: baseSpec)
     }
 

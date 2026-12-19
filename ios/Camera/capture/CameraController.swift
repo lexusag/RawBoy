@@ -2847,6 +2847,17 @@ final class CameraController: NSObject, @unchecked Sendable {
 
     // ---- Multi-frame Bayer RAW bracket capture & streaming merge (T2.3) ----
 
+    /** Longest exposure inside one bracket chunk of a Night shot (Stop and heat are only met between chunks). */
+    nonisolated static let maxNightChunkSeconds = 3.0
+
+    /**
+     * How long a chunk may take before it is given up: its exposures, a few seconds a frame to process, and a margin. A
+     * missing `didFinishCaptureFor` otherwise holds the photo output (`activeBayerBurst`) and the shutter for good.
+     */
+    nonisolated static func chunkTimeoutSeconds(_ chunk: [BurstFrameSpec]) -> Double {
+        chunk.reduce(0.0) { $0 + Double($1.exposureNs) / 1e9 + 3.0 } + 10.0
+    }
+
     /** True on `queue` while `captureBayerBurst` owns the photo output. */
     private var activeBayerBurst = false
     /** Active chunk delegate for `captureBayerBurst`; kept on `queue` until the bracket completes. */
@@ -2981,6 +2992,7 @@ final class CameraController: NSObject, @unchecked Sendable {
                     meteredIso: nightPlan?.iso ?? meteredIso,
                     baseEv: effectiveBaseEv,
                     tailEvOffsets: effectiveTailOffsets,
+                    maxChunkSeconds: nightPlan == nil ? .infinity : Self.maxNightChunkSeconds,
                     limits: limits
                 )
                 let ois = self.photoOutput.isLensStabilizationDuringBracketedCaptureSupported
@@ -3204,6 +3216,7 @@ final class CameraController: NSObject, @unchecked Sendable {
                     c.resume(throwing: Failure(message: "camera session inactive"))
                     return
                 }
+let gate = ChunkGate()
                 let bracketed = chunk.map { spec in
                     AVCaptureManualExposureBracketedStillImageSettings.manualExposureSettings(
                         exposureDuration: CMTime(value: spec.exposureNs, timescale: 1_000_000_000),
@@ -3223,16 +3236,52 @@ final class CameraController: NSObject, @unchecked Sendable {
                     isFirstChunk: isFirstChunk,
                     mergeSession: mergeSession,
                     totalPlanned: totalPlanned,
+                    gate: gate,
                     onShutter: onShutter,
                     onProgress: onProgress
                 ) { [weak self] result in
+                    // A chunk the watchdog gave up on may still report: once only.
+                    guard gate.finish() else { return }
                     self?.queue.async { self?.activeBayerBurstDelegate = nil }
                     c.resume(with: result)
                 }
                 self.activeBayerBurstDelegate = delegate
                 self.photoOutput.capturePhoto(with: settings, delegate: delegate)
+                let limit = Self.chunkTimeoutSeconds(chunk)
+                self.queue.asyncAfter(deadline: .now() + limit) { [weak self] in
+                    // Given up: late frames are ignored (`abandon`), so nothing reaches a merge that has moved on.
+                    guard gate.abandon() else { return }
+                    Self.log.error("bayerBurst chunk timed out after \(Int(limit)) s")
+                    self?.activeBayerBurstDelegate = nil
+                    c.resume(throwing: Failure(message: "capture timed out"))
+                }
             }
         }
+    }
+
+    /** One chunk's end, decided once: finished by the delegate, or given up by the watchdog. */
+    private final class ChunkGate: @unchecked Sendable {
+        private let lock = NSLock()
+        private var ended = false
+        private var gaveUp = false
+        /** True the first time the delegate ends the chunk (and the watchdog hasn't). */
+        func finish() -> Bool {
+            lock.withLock {
+                if ended { return false }
+                ended = true
+                return true
+            }
+        }
+        /** True the first time, when the chunk hasn't ended: it is given up and its late frames are dropped. */
+        func abandon() -> Bool {
+            lock.withLock {
+                if ended { return false }
+                ended = true
+                gaveUp = true
+                return true
+            }
+        }
+        var isAbandoned: Bool { lock.withLock { gaveUp } }
     }
 
     /** Thread-safe one-way boolean flag for session interruption checks during a multi-chunk burst. */
@@ -3702,6 +3751,7 @@ final class CameraController: NSObject, @unchecked Sendable {
         private let isFirstChunk: Bool
         private let mergeSession: BurstMergeSession
         private let totalPlanned: Int
+        private let gate: ChunkGate
         private let onShutter: @Sendable () -> Void
         private let onProgress: @Sendable (Int, Int) -> Void
         private let done: (Result<Void, Error>) -> Void
@@ -3714,10 +3764,12 @@ final class CameraController: NSObject, @unchecked Sendable {
             isFirstChunk: Bool,
             mergeSession: BurstMergeSession,
             totalPlanned: Int,
+            gate: ChunkGate,
             onShutter: @escaping @Sendable () -> Void,
             onProgress: @escaping @Sendable (Int, Int) -> Void,
             done: @escaping (Result<Void, Error>) -> Void
         ) {
+            self.gate = gate
             self.chunk = chunk
             self.gps = gps
             self.isFirstChunk = isFirstChunk
@@ -3745,7 +3797,7 @@ final class CameraController: NSObject, @unchecked Sendable {
         func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {
             let idx = slotIndex
             slotIndex += 1
-            guard error == nil, photo.isRawPhoto else { return }
+            guard error == nil, photo.isRawPhoto, !gate.isAbandoned else { return }
             let slot = max(0, min(photo.photoCount - 1, chunk.count - 1))
             let fallbackSpec = (photo.photoCount >= 1 ? chunk[slot] : (idx < chunk.count ? chunk[idx] : chunk.last!))
             let gain = Self.actualGain(from: photo, fallback: fallbackSpec.gain)

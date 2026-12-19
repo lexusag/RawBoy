@@ -41,6 +41,17 @@ struct StackProgress: Equatable, Sendable {
     /** True while tapping the shutter again can stop the capture early and keep frames captured so far. */
     var canStopEarly: Bool { phase == .capturing }
 
+    /** A second shutter tap sooner than this after the first stops nothing: a double tap by accident is not a stop. */
+    static let tapStopGuardSeconds = 1.0
+
+    /**
+     * True when a shutter tap may stop the capture: capturing, a frame already in, and the capture a moment old. The
+     * thermal stop doesn't ask (`canStopEarly`).
+     */
+    func canStopByTap(sinceStart seconds: Double) -> Bool {
+        canStopEarly && captured >= 1 && seconds >= Self.tapStopGuardSeconds
+    }
+
     /** Compact frame and elapsed-time counter (e.g. `"3/8"` or `"3/8 · 2s"`). */
     var counterText: String {
         let frames = "\(captured)/\(total)"

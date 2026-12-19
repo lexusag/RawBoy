@@ -2550,6 +2550,12 @@ final class CameraViewModel: ObservableObject {
     }
 
     /**
+     A long exposure is being captured (video pipeline or Bayer frames). LONG mode alone, with nothing running, is idle
+     like PHOTO: the screen may dim and the phone lock (a tripod standing in LONG mode kept it awake and hot for hours).
+     */
+    private var longExposureRunning: Bool { longExposureMode && (videoLongExposureTask != nil || stackProgress != nil) }
+
+    /**
      The phone doesn't lock by itself while recording or saving, or while the viewfinder is on screen with Keep screen on
      or on the charger. iOS honours the flag only while the app is in front, so leaving the app gives the phone its own
      auto-lock back.
@@ -2557,7 +2563,7 @@ final class CameraViewModel: ObservableObject {
     func updateIdleTimer() {
         let galleryLeft = galleryOpen && ProcessInfo.processInfo.systemUptime - galleryOpenedAt >= IdlePolicy.steps[2]
         let on = IdlePolicy.keepsScreenOn(
-            recording: recorder != nil || finishingRecordings > 0 || longExposureMode || isMerging,
+            recording: recorder != nil || finishingRecordings > 0 || longExposureRunning || isMerging,
             // Shots held back by heat don't count: the phone may lock and cool.
             saving: pending > 0 && !thermal.policy.actions.pauseDevelop,
             active: active, viewfinder: !galleryLeft && status != .needsPermission, charging: charging,
@@ -2639,10 +2645,10 @@ final class CameraViewModel: ObservableObject {
         var inputs = IdleInputs()
         inputs.busy = (status != .ready && !interrupted) || switchingLens || recorder != nil || finishingRecordings > 0
             || (pending > 0 && !thermal.policy.actions.pauseDevelop) || tracking || fingersDown || dragPoint != nil
-            || galleryOpen || settingsOpen || panelOpen || tuning.remaining > 0
+            || galleryOpen || settingsOpen || panelOpen || tuning.remaining > 0 || longExposureResult != nil
             // Screen mirroring, AirPlay, a screen recording: somebody is watching.
             || scene?.screen.isCaptured == true
-        inputs.tripod = tripod || longExposureMode || isMerging
+        inputs.tripod = tripod || longExposureRunning || isMerging
         inputs.charging = charging
         inputs.noSavingOnCharger = settings.noSavingOnCharger
         inputs.thermal = thermal.policy.level
@@ -3933,7 +3939,9 @@ final class CameraViewModel: ObservableObject {
         if let progress = stackProgress {
             // Tapping shutter again during a multi-frame capture stops cleanly and keeps frames captured so far;
             // while stopping or merging, the shutter stays locked to avoid back-to-back OOM kills.
-            if progress.canStopEarly { stopBurstEarly(thermal: false) }
+            if progress.canStopByTap(sinceStart: burstStartedAt.map { Date().timeIntervalSince($0) } ?? 0) {
+                stopBurstEarly(thermal: false)
+            }
             return
         }
         if let refusal = saver.refusal() {
@@ -4290,7 +4298,10 @@ final class CameraViewModel: ObservableObject {
             let trackedSubject: BurstSubjectSeedBox? = tracking && !subjectHidden
                 ? BurstSubjectSeedBox(currentSubjectSeed) : nil
             burstSubjectSeed = trackedSubject
+            // The burst and its merge go on a few seconds if the phone locks or the app is left meanwhile.
+            let grace = BackgroundGrace("RawBoy burst")
             Task {
+                defer { grace.end() }
                 do {
                     let result = try await controller.captureBayerBurst(
                         baseFrames: burstFrames,

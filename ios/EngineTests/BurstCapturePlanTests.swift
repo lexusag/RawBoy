@@ -224,4 +224,30 @@ final class BurstCapturePlanTests: XCTestCase {
         XCTAssertFalse(LowLight.next(previous: false, iso: 800, exposureSeconds: 0))
         XCTAssertTrue(LowLight.next(previous: true, iso: .nan, exposureSeconds: 0.05))
     }
+
+    func testLongFramesGoInChunksOfAtMostTheCap() {
+        let plan = BurstCapturePlan.build(
+            baseFrames: 8, maxBracketCount: 8,
+            meteredDurationNs: 1_000_000_000, meteredIso: 50,
+            maxChunkSeconds: 3, limits: limits)
+        XCTAssertEqual(plan.chunks.map(\.count), [3, 3, 2])
+        XCTAssertEqual(plan.totalFrames, 8)
+        XCTAssertFalse(plan.fallbackSingleShot)
+    }
+
+    func testShortFramesIgnoreTheChunkCap() {
+        let plan = BurstCapturePlan.build(
+            baseFrames: 8, maxBracketCount: 4,
+            meteredDurationNs: 16_666_667, meteredIso: 400,
+            maxChunkSeconds: 3, limits: limits)
+        XCTAssertEqual(plan.chunks.map(\.count), [4, 4])
+    }
+
+    func testAFrameLongerThanTheCapStillGetsItsOwnChunk() {
+        let plan = BurstCapturePlan.build(
+            baseFrames: 3, maxBracketCount: 8,
+            meteredDurationNs: 1_000_000_000, meteredIso: 50,
+            maxChunkSeconds: 0.5, limits: limits)
+        XCTAssertEqual(plan.chunks.map(\.count), [1, 1, 1])
+    }
 }

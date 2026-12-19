@@ -52,4 +52,14 @@ final class StackProgressTests: XCTestCase {
         XCTAssertEqual(p.elapsedSeconds, 0)
         XCTAssertEqual(p.fraction, 1.0, accuracy: 1e-6)
     }
+
+    func testTapStopNeedsAFrameAndAMoment() {
+        var p = StackProgress.start(total: 8)
+        XCTAssertFalse(p.canStopByTap(sinceStart: 5))
+        p.advance(captured: 1, elapsedSeconds: 0.2)
+        XCTAssertFalse(p.canStopByTap(sinceStart: 0.3))
+        XCTAssertTrue(p.canStopByTap(sinceStart: 1.0))
+        p.requestStop()
+        XCTAssertFalse(p.canStopByTap(sinceStart: 5))
+    }
 }
