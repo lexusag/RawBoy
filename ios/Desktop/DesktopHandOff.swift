@@ -25,7 +25,7 @@ struct DesktopHandOff: PhotoHandOff {
         model.addToAuto(urls, as: ImportMode(rawValue: how.rawValue), sidecarOnly: how == .plain)
     }
 
-    /** Videos sent from Browse join the end of the Video timeline (needs a Viewer tag that offers the hand-off). */
+    /** Videos sent from Browse join the end of the Video timeline. */
     var canSendToVideo: Bool { true }
 
     func sendToVideo(_ urls: [URL]) async throws {
