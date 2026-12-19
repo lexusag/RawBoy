@@ -1493,4 +1493,44 @@ let ukrainian: [String: String] = [
         "Для «Води» й «Світлових слідів» оберіть «Плавний», «Сліди» або «Гібрид» одразу після зйомки перед збереженням.",
     "Choose a duration from 3 s to 30 s, turn on −2 EV on RAW presets for bright lamps or sky highlights, and brace the phone or use a tripod.":
         "Оберіть тривалість від 3 до 30 с, увімкніть −2 EV на RAW-режимах для захисту яскравих ламп чи неба та зафіксуйте телефон або скористайтеся штативом.",
+    "How to use":
+        "Як користуватися",
+    "How strongly the film look is applied":
+        "Наскільки сильно діє плівка",
+    "How often a leak is added":
+        "Як часто додається засвітка",
+    "A film frame around saved photos":
+        "Плівкова рамка навколо збережених фото",
+    "24 looks like film, 30 is smoother":
+        "24 схоже на кіно, 30 плавніше",
+    "Higher quality makes a bigger file":
+        "Вища якість — більший файл",
+    "Thirds lines over the picture":
+        "Лінії третин поверх картинки",
+    "A line that shows when the phone is level":
+        "Лінія, що показує, коли телефон рівно",
+    "Dark to bright tones as a graph; the right edge is the highlights":
+        "Тони від темних до світлих у вигляді графіка; правий край — світлі тони",
+    "Pinch zooms through all lenses, or only switches between them":
+        "Щипок змінює зум крізь усі об'єктиви або лише перемикає їх",
+    "Higher: a better picture and a bigger file":
+        "Вище — краща картинка й більший файл",
+    "Which raw the camera records; fixed while recording or merging":
+        "Який RAW записує камера; не змінюється під час запису чи злиття",
+    "More frames: cleaner shadows, a longer wait":
+        "Більше кадрів — чистіші тіні, довше чекати",
+    "The picture inside the DNG that Photos and Files show":
+        "Картинка всередині DNG, яку показують Фото й Файли",
+    "Follows the phone unless you pick a language":
+        "Як на телефоні, доки ви не оберете мову",
+    "Take photos with the shutter or a volume button. Pinch, or tap 1 or 2, to zoom.":
+        "Знімайте затвором або кнопкою гучності. Щипок або 1 / 2 — зум.",
+    "Tap the picture to focus; press and hold to lock focus and brightness. Swipe up or down for brighter or darker.":
+        "Дотик по кадру — фокус; утримання фіксує фокус і яскравість. Свайп угору чи вниз — світліше чи темніше.",
+    "Tap the film name, or swipe the picture sideways, to change the film. B&W and FX are beside the shutter.":
+        "Назва плівки або свайп убік — інша плівка. Ч/Б і FX — біля затвора.",
+    "VIDEO and LONG are beside the shutter too. Tap the values at the top to set EV, ISO, shutter and white balance by hand.":
+        "ВІДЕО і ДОВГА теж біля затвора. Торкніться значень угорі, щоб задати EV, ISO, витримку і баланс білого вручну.",
+    "Everything else is explained under its own row in Settings.":
+        "Усе інше пояснено в Налаштуваннях під відповідним рядком.",
 ]
