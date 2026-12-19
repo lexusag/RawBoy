@@ -295,4 +295,10 @@ final class BurstSubjectTests: XCTestCase {
         func luma(_ x: Int, _ y: Int) -> Int { Int(preview.rgba[(y * preview.width + x) * 4 + 1]) }
         XCTAssertGreaterThan(luma(18, 5), luma(18, 42))
     }
+
+    func testCombinedScoreFavoursTheSteadierFrame() {
+        XCTAssertGreaterThan(BurstSubject.combinedScore(sharpness: 1, blurPx: 0.5),
+                             BurstSubject.combinedScore(sharpness: 1, blurPx: 6))
+        XCTAssertEqual(BurstSubject.combinedScore(sharpness: 2, blurPx: nil), 2)
+    }
 }

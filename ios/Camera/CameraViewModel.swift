@@ -157,6 +157,23 @@ private final class MotionFeed: @unchecked Sendable {
         return next
     }
 
+    /** The gyroscope's recent samples, for the burst's motion metering and blur filter (`BurstMotion`). */
+    private var motionLog = MotionLog()
+
+    func logMotion(time: Double, rx: Double, ry: Double, rz: Double) {
+        lock.lock()
+        defer { lock.unlock() }
+        motionLog.append(time: time, rx: rx, ry: ry, rz: rz)
+    }
+
+    /** What a burst needs of the gyroscope at the shutter; safe to call from any thread. */
+    func burstMotionSource() -> BurstMotionSource {
+        let rate = lock.withLock { motionLog.recentRms(seconds: 1.0) }
+        return BurstMotionSource(recentRate: rate) { [self] start, exposure, focal in
+            lock.withLock { motionLog.blurPx(start: start, exposureSeconds: exposure, focalPx: focal) }
+        }
+    }
+
     func resetStability() {
         lock.lock()
         defer { lock.unlock() }
@@ -2796,9 +2813,12 @@ final class CameraViewModel: ObservableObject {
         }
     }
 
+    private var burstMotionBoost = false
+
     private var motionInterval: TimeInterval {
         // Asleep it only has to notice the phone being picked up.
-        idleStage == .asleep ? 1.0 / 5 : settings.showLevel ? 1.0 / 20 : 1.0 / 15
+        // A burst reads each frame's smear off the gyroscope: 100 Hz while it runs.
+        burstMotionBoost ? 1.0 / 100 : idleStage == .asleep ? 1.0 / 5 : settings.showLevel ? 1.0 / 20 : 1.0 / 15
     }
 
     private func updateMotionInterval() {
@@ -2872,6 +2892,7 @@ final class CameraViewModel: ObservableObject {
             if change != .none { onTilt(change) }
             let r = data.rotationRate
             let a = data.userAcceleration
+            feed.logMotion(time: data.timestamp, rx: r.x, ry: r.y, rz: r.z)
             if let nextStability = feed.stabilitySample(
                 time: data.timestamp,
                 rx: r.x, ry: r.y, rz: r.z,
@@ -4278,6 +4299,8 @@ final class CameraViewModel: ObservableObject {
             burstStopFlag = stopFlag
             burstStoppedByThermal = false
             burstStartedAt = started
+            burstMotionBoost = true
+            updateMotionInterval()
             stackProgress = StackProgress.start(total: plannedTotal)
             startBurstTimer(started: started)
             let startMsg = String(
@@ -4300,6 +4323,8 @@ final class CameraViewModel: ObservableObject {
             burstSubjectSeed = trackedSubject
             // The burst and its merge go on a few seconds if the phone locks or the app is left meanwhile.
             let grace = BackgroundGrace("RawBoy burst")
+            // The gyroscope at the shutter: the plan shortens frames for shaky hands, and each frame's smear is read.
+            let burstMotion = motionFeed.burstMotionSource()
             Task {
                 defer { grace.end() }
                 do {
@@ -4314,6 +4339,7 @@ final class CameraViewModel: ObservableObject {
                         exposureEv: s.exposureEv,
                         drEv: burstDrEv,
                         trackedSubject: trackedSubject,
+                        motion: burstMotion,
                         shouldStop: { stopFlag.isStopped },
                         onShutter: { [weak self] in
                             Task { @MainActor in self?.shutterCount += 1 }
@@ -4455,6 +4481,10 @@ final class CameraViewModel: ObservableObject {
         burstStartedAt = nil
         burstSubjectSeed = nil
         stackProgress = nil
+        if burstMotionBoost {
+            burstMotionBoost = false
+            updateMotionInterval()
+        }
     }
 
     // MARK: - 30 fps Video Long Exposure Post-Capture Look Picker (T5.3)
