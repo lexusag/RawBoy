@@ -216,7 +216,7 @@ class RawImage private constructor(private var handle: Long) : AutoCloseable {
                 ?: throw IOException("Cannot open $uri")
             val handle = pfd.use {
                 if (platformDecoded(it.fileDescriptor)) openWithImageDecoder(context, uri, it.fd)
-                else RawNative.open(it.fd, extraBlack, black.exact, black.pedestal, black.offset)
+                else RawNative.open(it.fd, extraBlack, black.exact, black.pedestal, black.offset, black.clipPlateau)
             }
             return RawImage(handle)
         }

@@ -183,6 +183,12 @@ data class StillProfile(
      * single frame's deepest shadows. Neutral 0 (LibRaw's clip).
      */
     val blackPedestal: Float = 0f,
+    /**
+     * Merged bursts (and highlight-bracket shots) are decoded with each channel's real clip found from the pixels
+     * (`app.rawboy.raw.BlackFix.clipPlateau`, ported from the iPhone, where merged shots clipped at one lower raw level
+     * and a lamp came out magenta). Neutral false: turn it on in a layer once a phone's merged lamp shot shows the need.
+     */
+    val clipPlateau: Boolean = false,
     /** The sensor's black beyond the DNG's, per camera and ISO ([BlackOffsets]). Neutral none. */
     val blackOffsets: BlackOffsets = BlackOffsets.NONE,
     /**

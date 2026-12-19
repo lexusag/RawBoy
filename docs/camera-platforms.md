@@ -88,7 +88,8 @@ measurements behind its numbers.
 | `still.maxStillExposureNs` | Longest still exposure AE gives in low light (`stillGain` prediction, AE ceiling) | 1/15 s | 1/15 s | | | | |
 | `still.lookContrast` / `lookSaturation` | Added to saved photos only (`ShotDevelop.withIspLook`): the viewfinder shows an ISP rendering that can't be undone | 0 / 0 | | **+25 / +25** | | | |
 | `still.exactBlack` | Subtract the DNG's fractional per-site BlackLevel (`app.rawboy.raw.BlackFix`) | false (LibRaw's integer black) | false | | | **true** | |
-| `still.blackPedestal` | DN of noise kept below black instead of clipped | 0 | 0 | | | **32** | |
+| `still.blackPedestal` | DN of noise kept below black instead of clipped (`BlackFix.AUTO_PEDESTAL`, −1, sizes it from the file's range: 0.25 %, 2..64 DN; set by no layer) | 0 | 0 | | | **32** | |
+| `still.clipPlateau` | Merged bursts and highlight-bracket shots find each channel's real clip from the pixels (`clip_plateau.h`, from the iPhone) and blend blown pixels to neutral there | false | false | | | | |
 | `still.blackOffsets` | Sensor black beyond the file's, DN per camera id and ISO | none | none | | | | main (2), ultrawide (3) |
 | `still.lowPriorityDevelop` | Develop shots in a low-priority GL context (`EGL_IMG_context_priority`) | true | true | true | **false** | | |
 | `still.compensation` | How much of Brightness's AE compensation reached the raw (`capture/AppliedCompensation.kt`) | `BOOST_STAYS_DIGITAL` (residual boost, the Pixel's rule) | | | | **`AE_GAIN_IN_RAW`** | |

@@ -57,7 +57,8 @@ bool readAll(int fd, std::vector<uint8_t>& data, std::string& error) {
 extern "C" {
 
 JNIEXPORT jlong JNICALL Java_app_rawboy_raw_RawNative_open(JNIEnv* env, jclass, jint fd, jfloat extraBlack,
-                                                           jboolean exactBlack, jfloat pedestal, jfloatArray blackOffset) {
+                                                           jboolean exactBlack, jfloat pedestal, jfloatArray blackOffset,
+                                                           jboolean clipPlateau) {
     try {
         std::vector<uint8_t> data;
         std::string error;
@@ -69,6 +70,7 @@ JNIEXPORT jlong JNICALL Java_app_rawboy_raw_RawNative_open(JNIEnv* env, jclass, 
         rawboy::BlackFix black;
         black.exact = exactBlack;
         black.pedestal = pedestal;
+        black.clipPlateau = clipPlateau == JNI_TRUE;
         if (blackOffset && env->GetArrayLength(blackOffset) >= 3)
             env->GetFloatArrayRegion(blackOffset, 0, 3, black.offset);
         auto image = std::make_unique<DecodedImage>();
