@@ -650,8 +650,8 @@ internal object ShotSaver {
      * [BlackFix] offsets/pedestals do not apply.
      */
     private fun decodeBlackFix(shot: Shot): app.rawboy.raw.BlackFix =
-        if (shot.highlightHeadroomEv > 0f) app.rawboy.raw.BlackFix.LIBRAW
-        else ShotDevelop.blackFix(shot.platform.still, shot.cameraId, shot.iso)
+        if (shot.highlightHeadroomEv > 0f) app.rawboy.raw.BlackFix(clipPlateau = shot.platform.still.clipPlateau)
+        else ShotDevelop.blackFix(shot.platform.still, shot.cameraId, shot.iso, merged = shot.effectiveFrames > 1f)
 
     private suspend fun prepare(app: Application, shot: Shot): Prepared {
         val s = shot.settings

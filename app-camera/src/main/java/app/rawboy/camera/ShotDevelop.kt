@@ -46,10 +46,11 @@ internal object ShotDevelop {
         (if (front) noise.frontIsoScale else noise.backIsoScale) / effectiveFrames
 
     /** How the shot's raw is decoded ([StillProfile]'s black handling) for the camera [cameraId] at [iso]. */
-    fun blackFix(still: StillProfile, cameraId: String?, iso: Float): BlackFix {
+    fun blackFix(still: StillProfile, cameraId: String?, iso: Float, merged: Boolean = false): BlackFix {
         val offset = still.blackOffsets.at(cameraId, iso)
-        if (!still.exactBlack && still.blackPedestal <= 0f && offset.all { it == 0f }) return BlackFix.LIBRAW
-        return BlackFix(exact = still.exactBlack, pedestal = still.blackPedestal, offset = offset)
+        val plateau = merged && still.clipPlateau
+        if (!still.exactBlack && still.blackPedestal == 0f && offset.all { it == 0f } && !plateau) return BlackFix.LIBRAW
+        return BlackFix(exact = still.exactBlack, pedestal = still.blackPedestal, offset = offset, clipPlateau = plateau)
     }
 
     /**

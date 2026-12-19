@@ -21,6 +21,8 @@ class ShotDevelopBlackTest {
             for (maker in listOf("Google", "samsung", "Xiaomi")) {
                 val p = PlatformRegistry.resolve(PhoneDescription(chip, manufacturer = maker))
                 assertSame("$chip $maker", BlackFix.LIBRAW, ShotDevelop.blackFix(p.still, "0", 6400f))
+                // No layer turns the clip plateau on yet: merged shots decode as before too.
+                assertSame("$chip $maker merged", BlackFix.LIBRAW, ShotDevelop.blackFix(p.still, "0", 6400f, merged = true))
             }
         }
     }
@@ -37,5 +39,20 @@ class ShotDevelopBlackTest {
     fun onePlus11SelfieGetsTheExactBlackWithoutOffsets() {
         assertEquals(BlackFix(exact = true, pedestal = 32f), ShotDevelop.blackFix(onePlus11.still, "1", 1600f))
         assertEquals(BlackFix(exact = true, pedestal = 32f), ShotDevelop.blackFix(onePlus11.still, null, 1600f))
+    }
+
+    @Test
+    fun clipPlateauOnlyForMergedShotsOfALayerThatAsksForIt() {
+        val still = onePlus11.still.copy(clipPlateau = true)
+        assertEquals(false, ShotDevelop.blackFix(still, "1", 1600f).clipPlateau)
+        assertEquals(BlackFix(exact = true, pedestal = 32f, clipPlateau = true), ShotDevelop.blackFix(still, "1", 1600f, merged = true))
+        val neutral = PlatformRegistry.resolve(PhoneDescription(ChipVendor.UNKNOWN)).still.copy(clipPlateau = true)
+        assertEquals(BlackFix(clipPlateau = true), ShotDevelop.blackFix(neutral, "0", 100f, merged = true))
+    }
+
+    @Test
+    fun autoPedestalIsAllowedOtherNegativesAreNot() {
+        assertEquals(BlackFix.AUTO_PEDESTAL, BlackFix(pedestal = BlackFix.AUTO_PEDESTAL).pedestal)
+        assertEquals(true, runCatching { BlackFix(pedestal = -2f) }.isFailure)
     }
 }

@@ -90,13 +90,18 @@ enum class FlashMode {
 }
 
 /** A captured still: the lens's capture result and, for a flash shot, the flash exposure used. */
-/** A long exposure ([CameraController.longExposureDng]): [seconds] of frames, stacked as a mean or, for trails, a per-sample maximum. */
+/** A long exposure ([CameraController.longExposureDng]): [seconds] of frames, folded into one raw as [stack] says. */
 class LongExposure(
     val seconds: Int,
-    val lighten: Boolean,
+    val stack: LongExposureStack,
     /** The viewfinder's metered key (1 = sensor clip) at the preview's exposure, to lift a dark scene towards [AutoTone.PHONE_KEY]; null = no lift. */
     val key: Float? = null,
-)
+    /** Line each frame up on the first (hand-held or braced); false on a tripod or for [LongExposureStack.TRAILS]. */
+    val align: Boolean = false,
+) {
+    /** The old two-way choice: the mean, or for trails a per-sample maximum. */
+    val lighten: Boolean get() = stack == LongExposureStack.TRAILS
+}
 
 class Still(
     val result: CaptureResult,
@@ -3272,7 +3277,7 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
             onLongExposureStop = { handler.post { checkDone() } }
             burstSink = sink@{ img ->
                 if (closed) return@sink
-                if (handle == 0L) handle = LongExposureNative.create(width, height, spec.lighten)
+                if (handle == 0L) handle = createStack(inf, width, height, spec)
                 val plane = img.planes[0]
                 arrived = LongExposureNative.addFrame(handle, plane.buffer, width, height, plane.rowStride)
                 _longExposureProgress.value = ((System.nanoTime() - startNs).toFloat() / totalNs).coerceIn(0f, 1f)
@@ -3323,14 +3328,35 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
         try {
             if (ref == null) throw IOException("Long exposure: no result for the first frame")
             val stacked = withContext(Dispatchers.Default) { LongExposureNative.finish(h, width, height) }
-            Log.d(TAG, "long exposure: $frames frames in ${(System.nanoTime() - started) / 1_000_000} ms (${spec.seconds} s, ${if (spec.lighten) "lighten" else "average"}, $failed failed)")
-            val description = "RawBoy long-exposure=${if (spec.lighten) "lighten" else "average"} seconds=${spec.seconds} frames=$frames $note".trim()
+            Log.d(TAG, "long exposure: $frames frames in ${(System.nanoTime() - started) / 1_000_000} ms (${spec.seconds} s, ${spec.stack.logName}, align ${spec.align}, $failed failed)")
+            val description = "RawBoy long-exposure=${spec.stack.logName} seconds=${spec.seconds} frames=$frames $note".trim()
             writeDngBuffer(inf.characteristics, ref, width, height, stacked, exifOrientation, location, description, out)
             // Averaging N frames cuts noise about like merging N (see burstDng); a lighten stack keeps each frame's.
-            val effective = if (spec.lighten) 1f else frames.toFloat().coerceIn(1f, 8f)
+            val effective = spec.stack.effectiveFrames(frames)
             return Still(ref, null, effectiveFrames = effective, compensationEv = shutterEv ?: if (manualExposure) compensationEv() else appliedCompensationEv(_frames.value), description = description)
         } finally {
             LongExposureNative.destroy(h)
+        }
+    }
+
+    /**
+     * The native stack for [spec]: the old two-way stack (byte-identical) for an unaligned mean or lighten, else the
+     * extended one with the lens's static black and white levels (the alignment's grey copy and sigma-clip's noise
+     * floor need them).
+     */
+    private fun createStack(inf: Info, width: Int, height: Int, spec: LongExposure): Long {
+        if (!spec.align && spec.stack.nativeMode <= 1) return LongExposureNative.create(width, height, spec.lighten)
+        val c = inf.characteristics
+        val black = c.get(CameraCharacteristics.SENSOR_BLACK_LEVEL_PATTERN)?.let { p ->
+            FloatArray(4) { i -> p.getOffsetForIndex(i % 2, i / 2).toFloat() }
+        }
+        val white = (c.get(CameraCharacteristics.SENSOR_INFO_WHITE_LEVEL) ?: 1023).toFloat()
+        return try {
+            LongExposureNative.createStack(width, height, spec.stack.nativeMode, black, white, spec.align)
+        } catch (e: OutOfMemoryError) {
+            // Sigma-clip's buffers didn't fit: the plain mean still gives a long exposure.
+            Log.w(TAG, "long exposure: ${spec.stack.logName} stack didn't fit, averaging", e)
+            LongExposureNative.create(width, height, spec.lighten)
         }
     }
 
@@ -3371,7 +3397,7 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
             kotlin.math.log2(AutoTone.PHONE_KEY / key).coerceIn(0f, LONG_EXPOSURE_MAX_LIFT_EV)
         } ?: 0f
         val target = gain * 2f.pow(lift)
-        val tMax = min(LONG_EXPOSURE_FRAME_NS, timeRange.upper)
+        val tMax = min(min(LONG_EXPOSURE_FRAME_NS, spec.stack.maxFrameNs), timeRange.upper)
         var t = tMax
         var iso = target / (t / 1e9f)
         if (iso < isoRange.lower) {

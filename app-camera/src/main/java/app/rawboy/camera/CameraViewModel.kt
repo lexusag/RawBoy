@@ -3041,7 +3041,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             val exposing = controller.longExposureProgress.value != null
             val aeFrames = if (whiteBalanced) !exposing else activeCaptures == 0
             val longGain = if (info?.hiRes != true && settings.flash == FlashMode.OFF && aeFrames && (state?.exposureNs ?: 0L) < 250_000_000L) {
-                settings.longExposureSpec(sceneKey(), platform.preview.level, neutralFloor(state))?.let { controller.longExposureGainOverPreview(it) }
+                settings.longExposureSpec(sceneKey(), platform.preview.level, neutralFloor(state), _tripod.value)?.let { controller.longExposureGainOverPreview(it) }
             } else null
             // Raw viewfinder: the frames are the sensor's own data, so only what the still (or Long exposure) gains over the
             // preview frame's exposure remains; no learned calibration, no boost.
@@ -3555,7 +3555,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val t = CameraSettings.LONG_EXPOSURES
         it.copy(longExposure = t[(t.indexOf(it.longExposure) + 1) % t.size])
     }
-    fun setLongExposureLighten(on: Boolean) = change { it.copy(longExposureLighten = on) }
+    fun setLongExposureStack(stack: app.rawboy.camera.capture.LongExposureStack) = change { it.copy(longExposureStack = stack) }
     fun setShutterSound(on: Boolean) = change { it.copy(shutterSound = on) }
     fun setHdrGainMap(on: Boolean) = change { it.copy(hdrGainMap = on) }
     fun setMirrorSelfie(on: Boolean) = change { it.copy(mirrorSelfie = on) }
@@ -3946,7 +3946,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         // Flash and maximum-resolution shots are single frames (CameraController.captureDng).
         // ISO and shutter by hand: a fresh still at them (no long exposure, no ring buffer frames, no calibration).
         val manual = activeManual()
-        val longExposure = settings.longExposureSpec(sceneKey(), platform.preview.level, neutralFloor(controller.frames.value)).takeIf { !hiRes && !screenFlash && flash == FlashMode.OFF && !jpegLens && manual == null }
+        val longExposure = settings.longExposureSpec(sceneKey(), platform.preview.level, neutralFloor(controller.frames.value), _tripod.value).takeIf { !hiRes && !screenFlash && flash == FlashMode.OFF && !jpegLens && manual == null }
         val burstFrames = if (hiRes || screenFlash || longExposure != null || jpegLens) 1 else settings.burstFrames(lowLight.value)
         // A long exposure holds the shutter like a merging burst does (the stack and its DNG write).
         val burst = (burstFrames > 1 || longExposure != null) && flash == FlashMode.OFF

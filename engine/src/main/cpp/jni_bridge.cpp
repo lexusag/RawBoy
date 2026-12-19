@@ -57,7 +57,8 @@ bool readAll(int fd, std::vector<uint8_t>& data, std::string& error) {
 extern "C" {
 
 JNIEXPORT jlong JNICALL Java_app_rawboy_raw_RawNative_open(JNIEnv* env, jclass, jint fd, jfloat extraBlack,
-                                                           jboolean exactBlack, jfloat pedestal, jfloatArray blackOffset) {
+                                                           jboolean exactBlack, jfloat pedestal, jfloatArray blackOffset,
+                                                           jboolean clipPlateau) {
     try {
         std::vector<uint8_t> data;
         std::string error;
@@ -69,6 +70,7 @@ JNIEXPORT jlong JNICALL Java_app_rawboy_raw_RawNative_open(JNIEnv* env, jclass, 
         rawboy::BlackFix black;
         black.exact = exactBlack;
         black.pedestal = pedestal;
+        black.clipPlateau = clipPlateau == JNI_TRUE;
         if (blackOffset && env->GetArrayLength(blackOffset) >= 3)
             env->GetFloatArrayRegion(blackOffset, 0, 3, black.offset);
         auto image = std::make_unique<DecodedImage>();
@@ -609,6 +611,29 @@ JNIEXPORT jlong JNICALL Java_app_rawboy_raw_LongExposureNative_create(JNIEnv* en
         return 0;
     }
     return reinterpret_cast<jlong>(new rawboy::LongExposure(width, height, lighten));
+}
+
+// The extended stack: mode = rawboy::LongExposureMode (0 Average, 1 Lighten, 2 SigmaClip, 3 Triple), black4 = the
+// 2x2 black levels in sensor order ((y & 1) * 2 + (x & 1)) or null, white = the white level; align lines each frame up
+// on the first (alignMicroShake). No noise model: SigmaClip falls back to each pixel's own spread.
+JNIEXPORT jlong JNICALL Java_app_rawboy_raw_LongExposureNative_createStack(JNIEnv* env, jclass, jint width, jint height,
+                                                                          jint mode, jfloatArray black4, jfloat white,
+                                                                          jboolean align) {
+    if (width < 2 || height < 2 || mode < 0 || mode > 3) {
+        throwJava(env, "java/lang/IllegalArgumentException", "invalid long exposure geometry or mode");
+        return 0;
+    }
+    float black[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    const bool hasBlack = black4 && env->GetArrayLength(black4) >= 4;
+    if (hasBlack) env->GetFloatArrayRegion(black4, 0, 4, black);
+    try {
+        return reinterpret_cast<jlong>(new rawboy::LongExposure(width, height, static_cast<rawboy::LongExposureMode>(mode),
+                                                                hasBlack ? black : nullptr, white, 0.0f, 0.0f,
+                                                                align == JNI_TRUE, false));
+    } catch (const std::bad_alloc&) {
+        throwJava(env, "java/lang/OutOfMemoryError", "Not enough memory for the long exposure");
+    }
+    return 0;
 }
 
 // Folds one RAW_SENSOR plane (direct buffer, rowStride bytes per row) in; returns the frame count.
