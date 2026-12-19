@@ -286,6 +286,8 @@ targets:
       - path: Camera/capture/ThermalPolicy.swift
       - path: Camera/capture/IdlePolicy.swift
       - path: Camera/capture/RecordingGuard.swift
+      # Camera's timelapse package, edits and limits (pure Foundation).
+      - path: Camera/timelapse/TimelapsePackage.swift
       # Camera's "lens looks smudged" warning rules (pure Foundation).
       - path: Camera/capture/LensSmudgePolicy.swift
       # Camera's tiered video format selector, transfer math, and video develop policy.
@@ -509,6 +511,8 @@ targets:
       - path: Camera/capture/ThermalPolicy.swift
       - path: Camera/capture/IdlePolicy.swift
       - path: Camera/capture/RecordingGuard.swift
+      # Camera's timelapse package, edits and limits (pure Foundation).
+      - path: Camera/timelapse/TimelapsePackage.swift
       # Camera's "lens looks smudged" warning rules (pure Foundation).
       - path: Camera/capture/LensSmudgePolicy.swift
       # Camera's tiered video format selector, transfer math, and video develop policy.

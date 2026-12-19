@@ -12,6 +12,8 @@ import UIKit
 struct GalleryView: View {
     @ObservedObject var store: GalleryStore
     let onDismiss: () -> Void
+    /// Saves a finished timelapse video to Photos (the camera's saver): nil when Photos has it, else why not.
+    var saveTimelapse: (URL) async -> Error? = { _ in nil }
 
     @State private var selectedId: String?
     @State private var showGrid = false
@@ -30,6 +32,10 @@ struct GalleryView: View {
     /// False until the user pages or opens a photo from the grid: until then the newest photo stays the one shown,
     /// also when the first scan after opening brings a newer one than the list the gallery opened on.
     @State private var userBrowsed = false
+    /// The "Timelapse" page: packages kept in the app, not Photos assets (see `TimelapseStore`).
+    @State private var timelapses: [TimelapseManifest] = TimelapseStore.list()
+    @State private var showTimelapses = false
+    @State private var editingTimelapse: TimelapseManifest?
 
     /// Remembers the last filtered list: `visibleItems` is read many times per body, the filter must run once per change.
     private final class VisibleMemo {
@@ -59,7 +65,7 @@ struct GalleryView: View {
 
     private var showFilterBar: Bool {
         let kinds = Set(store.items.map(\.kind))
-        return kinds.count > 1 || kinds.contains(.rawPlusPhoto)
+        return kinds.count > 1 || kinds.contains(.rawPlusPhoto) || !timelapses.isEmpty
     }
 
     var body: some View {
@@ -91,6 +97,7 @@ struct GalleryView: View {
         .onAppear {
             store.isVisible = true
             store.refresh()
+            timelapses = TimelapseStore.list()
             // The list may be a stale one from before the last shots (the camera screen only marks it stale while the
             // gallery is closed): start on its newest and move to the new newest when the scan lands (below).
             if selectedId == nil { selectedId = store.items.first?.id }
@@ -112,6 +119,9 @@ struct GalleryView: View {
             }
             let validIds = Set(newItems.map(\.id))
             selectedIds = selectedIds.intersection(validIds)
+        }
+        .fullScreenCover(item: $editingTimelapse, onDismiss: { timelapses = TimelapseStore.list() }) { manifest in
+            TimelapseEditorView(manifest: manifest, saveToPhotos: saveTimelapse, onClose: { editingTimelapse = nil })
         }
         .sheet(item: $sharePayload) { payload in
             GalleryShareSheet(items: payload.urls)
@@ -311,9 +321,10 @@ struct GalleryView: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
                         ForEach(GalleryFilter.allCases) { option in
-                            let active = filter == option
+                            let active = filter == option && !showTimelapses
                             Button {
                                 filter = option
+                                showTimelapses = false
                             } label: {
                                 Text(tr(option.title))
                                     .font(.caption.weight(.semibold))
@@ -323,13 +334,33 @@ struct GalleryView: View {
                                     .foregroundColor(active ? Color(red: 0.1, green: 0.07, blue: 0.02) : .white)
                             }
                         }
+                        if !timelapses.isEmpty {
+                            Button {
+                                showTimelapses = true
+                                selecting = false
+                                selectedIds.removeAll()
+                            } label: {
+                                Text(tr("Timelapse"))
+                                    .font(.caption.weight(.semibold))
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 6)
+                                    .background(showTimelapses ? Color.accentColor : Color(white: 0.16), in: RoundedRectangle(cornerRadius: 7))
+                                    .foregroundColor(showTimelapses ? Color(red: 0.1, green: 0.07, blue: 0.02) : .white)
+                            }
+                        }
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)
                 }
             }
 
-            if visibleItems.isEmpty {
+            if showTimelapses && !timelapses.isEmpty {
+                TimelapseGalleryGrid(items: timelapses, onOpen: { editingTimelapse = $0 }, onDelete: { item in
+                    TimelapseStore.delete(item.id)
+                    timelapses = TimelapseStore.list()
+                    if timelapses.isEmpty { showTimelapses = false }
+                })
+            } else if visibleItems.isEmpty {
                 emptyState
             } else {
                 ScrollView {
@@ -466,7 +497,7 @@ struct GalleryView: View {
 
                 Spacer()
 
-                if !visibleItems.isEmpty {
+                if !visibleItems.isEmpty && !showTimelapses {
                     Button(selecting ? tr("Done") : tr("Select")) {
                         selecting.toggle()
                         if !selecting { selectedIds.removeAll() }
@@ -1016,7 +1047,7 @@ private struct GallerySharePayload: Identifiable {
     let urls: [URL]
 }
 
-private struct GalleryShareSheet: UIViewControllerRepresentable {
+struct GalleryShareSheet: UIViewControllerRepresentable {
     let items: [Any]
 
     func makeUIViewController(context: Context) -> UIActivityViewController {

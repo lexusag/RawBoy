@@ -484,6 +484,13 @@ final class CameraViewModel: ObservableObject {
     let ring = FocusRingState()
     /** Photo / Video switch; not remembered between starts. */
     @Published private(set) var videoMode = false
+    /**
+     * Timelapse: the video pipeline without sound, into a package on the gallery's Timelapse page (never Photos); `videoMode`
+     * is set with it. Not remembered between starts.
+     */
+    @Published private(set) var timelapseMode = false
+    /** A take that just ended: the camera screen opens its editor. */
+    @Published var timelapseToEdit: TimelapseManifest?
     /** Active video capture tier (Apple Log, 10-bit HLG, or SDR) for the current lens in video mode. */
     @Published private(set) var activeVideoTier = VideoTier.sdr
     /** Human-readable active video format summary (tier, resolution, FourCC, fps). */
@@ -722,6 +729,8 @@ final class CameraViewModel: ObservableObject {
     init() {
         Perf.once("launch.vm")
         saver = PhotoSaver(gallery: gallery)
+        // A package made at the moment a crash hit holds no take yet: its folder is dropped.
+        TimelapseStore.removeUnfinished()
         saver.developer = { [weak self] shot in
             guard let self else { throw CameraController.Failure(message: "camera closed") }
             return try await self.developShot(shot)
@@ -3479,6 +3488,11 @@ final class CameraViewModel: ObservableObject {
 
     func setVideoMode(_ on: Bool) {
         guard recorder == nil, !isMerging, longExposureResult == nil, status == .ready, !switchingLens else { return }
+        // TIMELAPSE to VIDEO: the same pipeline, only the microphone comes back.
+        if on && videoMode && timelapseMode {
+            leaveTimelapse()
+            return
+        }
         if !on && longExposureMode {
             let wasVideo = usesVideoPipeline
             longExposureMode = false
@@ -3499,6 +3513,7 @@ final class CameraViewModel: ObservableObject {
         parkManualExposure()
         parkedExposure = modeExposure.keys.contains(on) ? modeExposure[on] ?? nil : on ? leaving : nil
         videoMode = on
+        if !on { timelapseMode = false }
         // Set before anything is awaited: until the session has restarted, the shutter and the recording start must
         // not shoot or record on the old configuration (switchTo sets it again, and every start or failure clears it).
         switchingLens = true
@@ -3508,18 +3523,98 @@ final class CameraViewModel: ObservableObject {
             // Not while a shot is still being captured: the session's outputs change below.
             await controller.waitForCaptures()
             // The microphone is asked for the first time video mode is switched on; refusing gives silent videos.
-            if on, !audioGranted { audioGranted = await Self.requestMicrophone() }
+            // A timelapse has no sound: the microphone is neither asked for nor opened.
+            if on, !timelapseMode, !audioGranted { audioGranted = await Self.requestMicrophone() }
             // Video mode uses an explicit 10-bit Apple Log / HLG / SDR format, so the camera restarts on mode switch.
             // When it restarts, the controller only notes the microphone and stabilization here and puts them into
             // that one restart's configuration (the session is configured once per switch, not twice).
             let restarts = active && info != nil
-            microphoneIn = await controller.setVideoMode(on, audio: audioGranted, stabilization: stabilization, deferToRestart: restarts)
-            if on && !microphoneIn { warn(tr("No microphone access: videos will have no sound"), about: .microphone) }
+            microphoneIn = await controller.setVideoMode(on, audio: audioGranted && !timelapseMode, stabilization: stabilization, deferToRestart: restarts)
+            if on && !microphoneIn && !timelapseMode { warn(tr("No microphone access: videos will have no sound"), about: .microphone) }
             // `switchingLens` stays set from the top of this function until the restart ends, so a second toggle (the
             // guard above), the shutter and a recording start can't interleave with it.
             if active, let info { switchTo(info) } else { switchingLens = false }
         }
         publish()
+    }
+
+    // MARK: - Timelapse
+
+    /**
+     * Turns timelapse mode on or off. On from PHOTO or LONG: the video pipeline starts (without a microphone); from
+     * VIDEO only the microphone leaves. Off goes back to VIDEO's pipeline (`setVideoMode(false)` leaves it for PHOTO).
+     */
+    func setTimelapseMode(_ on: Bool) {
+        guard recorder == nil, !isMerging, longExposureResult == nil, status == .ready, !switchingLens else { return }
+        if on {
+            guard !timelapseMode else { return }
+            if videoMode {
+                timelapseMode = true
+                publish()
+                Task { microphoneIn = await controller.setMicrophoneWanted(false) }
+            } else {
+                // Before the video pipeline starts: it skips the microphone for a timelapse.
+                timelapseMode = true
+                setVideoMode(true)
+                if !videoMode { timelapseMode = false }
+            }
+        } else if timelapseMode {
+            leaveTimelapse()
+        }
+    }
+
+    /** TIMELAPSE to VIDEO: the microphone comes back (asked for if it never was). */
+    private func leaveTimelapse() {
+        timelapseMode = false
+        publish()
+        Task {
+            if !audioGranted { audioGranted = await Self.requestMicrophone() }
+            microphoneIn = await controller.setMicrophoneWanted(audioGranted)
+            if !microphoneIn { warn(tr("No microphone access: videos will have no sound"), about: .microphone) }
+        }
+    }
+
+    /**
+     * Moves a finished take's file into a new package (source, manifest, cover). Nil when it can't be kept: the file
+     * then stays where it was, and what a crash leaves there is saved to Photos at the next start.
+     */
+    private func keepTimelapse(_ file: URL) async -> TimelapseManifest? {
+        TimelapseStore.removeUnfinished()
+        guard var manifest = try? TimelapseStore.create() else { return nil }
+        let source = TimelapseStore.sourceURL(manifest.id)
+        do {
+            try FileManager.default.moveItem(at: file, to: source)
+        } catch {
+            Self.log.error("timelapse: could not move the take: \(error.localizedDescription, privacy: .public)")
+            TimelapseStore.delete(manifest.id)
+            return nil
+        }
+        guard let probe = await TimelapseRender.probe(source) else {
+            // Nothing playable: not a take worth a tile.
+            TimelapseStore.delete(manifest.id)
+            return nil
+        }
+        manifest.duration = probe.duration
+        manifest.width = probe.width
+        manifest.height = probe.height
+        manifest.fps = probe.fps
+        manifest.frameCount = probe.frames
+        manifest.bytes = Int64((try? source.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+        _ = await TimelapseRender.writeCover(source: source, to: TimelapseStore.coverURL(manifest.id))
+        manifest.state = .ready
+        guard (try? TimelapseStore.save(manifest)) != nil else {
+            TimelapseStore.delete(manifest.id)
+            return nil
+        }
+        return manifest
+    }
+
+    /** The editor's "Save to Photos": the rendered video, kept for Retry if Photos refuses it. Nil when Photos has it. */
+    func saveTimelapseVideo(_ file: URL) async -> Error? {
+        let thumb = await Self.videoThumbnail(for: file)
+        let error = await saver.saveVideo(file, thumbnail: thumb)
+        if error == nil, let thumb { setLastShotFromSave(thumb) }
+        return error
     }
 
     // MARK: - Long Exposure (Wave 5 Bayer + Wave 6 30 fps Video)
@@ -3531,6 +3626,7 @@ final class CameraViewModel: ObservableObject {
         if on && videoMode {
             cancelPendingVideoStart()
             videoMode = false
+            timelapseMode = false
             renderer.animateGrain = false
         }
         guard on != longExposureMode || wasVideoMode else { return }
@@ -3726,6 +3822,10 @@ final class CameraViewModel: ObservableObject {
             failRecordingStart(tr("The phone is too hot to record"), because: .thermal)
             return
         }
+        if timelapseMode, UnsavedStore.freeBytes() < TimelapseLimits.freeFloor {
+            failRecordingStart(tr("Not enough free space to record"), because: .storage)
+            return
+        }
         if let limit = RecordingGuard.refusal(freeBytes: UnsavedStore.freeBytes(), battery: UIDevice.current.batteryLevel,
                                               charging: Self.isCharging) {
             if limit == .storage {
@@ -3740,7 +3840,8 @@ final class CameraViewModel: ObservableObject {
         let degrees = currentDeviceDegrees()
         // Unique as the photos' names are: timestamps are to the second, and the writer deletes a file of its name.
         let name = UnsavedStore.uniqueName("VID_" + Self.timestamp() + "-" + Edition.jpegSuffix)
-        let audio = microphoneIn ? controller.audioSettings() : nil
+        // A timelapse has no sound, whatever the microphone does.
+        let audio = microphoneIn && !timelapseMode ? controller.audioSettings() : nil
         let fps = controller.activeVideoFps
         do {
             renderer.resetVideoStats()
@@ -3766,6 +3867,11 @@ final class CameraViewModel: ObservableObject {
                     let elapsed = Date().timeIntervalSince(start)
                     // Polled four times a second, shown once: a repeated value would still redraw the whole screen.
                     if self.recordingSeconds != Int(elapsed) { self.recordingSeconds = Int(elapsed) }
+                    // A quick timelapse ends at its limit; the take is kept as it is.
+                    if self.timelapseMode, Int(elapsed) >= TimelapseLimits.maxSeconds {
+                        self.stopRecording()
+                        return
+                    }
                     // A writer that failed stops the recording at once and keeps what was written; one that got no
                     // frame at all (no params yet, a stalled camera) says so instead of timing on.
                     if let why = r.failure {
@@ -3814,6 +3920,7 @@ final class CameraViewModel: ObservableObject {
     func stopRecording(failure: String? = nil, about state: NoticeState? = nil) {
         guard let r = recorder else { return }
         recorder = nil
+        let timelapse = timelapseMode
         thermal.recording = false
         // A subject followed through the take may have the LiDAR camera now.
         defer { updateLidar() }
@@ -3845,7 +3952,17 @@ final class CameraViewModel: ObservableObject {
             var refused = false
             let finished = await r.stop(gpuDropped: gpuDropped, meanGpuMs: meanGpuMs)
             finishingRecordings -= 1
-            if let url = finished {
+            if let url = finished, timelapse {
+                // Into the app's own timelapse package, not Photos; the editor opens on it.
+                if let manifest = await keepTimelapse(url) {
+                    saved = true
+                    timelapseToEdit = manifest
+                } else {
+                    refused = true
+                    fail(tr("Could not keep the timelapse. The recording is kept: it is saved to Photos at the next start."),
+                         about: .unsaved)
+                }
+            } else if let url = finished {
                 let videoName = url.lastPathComponent
                 let thumb = await Self.videoThumbnail(for: url)
                 // A file Photos refuses stays on the phone (Retry) instead of being deleted with the temporary folder.
@@ -3864,7 +3981,9 @@ final class CameraViewModel: ObservableObject {
                 UIApplication.shared.endBackgroundTask(task)
                 task = .invalid
             }
-            if saved {
+            if saved && timelapse {
+                if let failure { failRecordingStopped(tr("%s. Timelapse kept in the gallery", failure), about: state) }
+            } else if saved {
                 if let failure {
                     failRecordingStopped(tr("%s. Video saved to Photos › %s", failure, Edition.album), about: state)
                 } else {

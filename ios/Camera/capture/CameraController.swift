@@ -2166,6 +2166,22 @@ final class CameraController: NSObject, @unchecked Sendable {
         }
     }
 
+    /**
+     * The microphone in or out of a running video session (TIMELAPSE has no sound, VIDEO has): the session is not
+     * restarted. Returns whether it is in.
+     */
+    func setMicrophoneWanted(_ on: Bool) async -> Bool {
+        await withCheckedContinuation { (c: CheckedContinuation<Bool, Never>) in
+            queue.async {
+                let hasMic = on && AVCaptureDevice.authorizationStatus(for: .audio) == .authorized && self.setMicrophone(true)
+                if !hasMic { _ = self.setMicrophone(false) }
+                self.micWanted = hasMic
+                self.refreshAudioSettings()
+                c.resume(returning: hasMic)
+            }
+        }
+    }
+
     /** Stabilization on or off now (the Settings switch or the viewfinder button in video mode). */
     func setVideoStabilization(_ on: Bool, done: @escaping () -> Void = {}) {
         queue.async {

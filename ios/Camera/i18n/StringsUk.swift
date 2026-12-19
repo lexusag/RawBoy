@@ -1493,4 +1493,76 @@ let ukrainian: [String: String] = [
         "Для «Води» й «Світлових слідів» оберіть «Плавний», «Сліди» або «Гібрид» одразу після зйомки перед збереженням.",
     "Choose a duration from 3 s to 30 s, turn on −2 EV on RAW presets for bright lamps or sky highlights, and brace the phone or use a tripod.":
         "Оберіть тривалість від 3 до 30 с, увімкніть −2 EV на RAW-режимах для захисту яскравих ламп чи неба та зафіксуйте телефон або скористайтеся штативом.",
+    "Could not keep the timelapse. The recording is kept: it is saved to Photos at the next start.":
+        "Не вдалося зберегти таймлапс. Запис не втрачено: при наступному запуску його буде збережено у «Фото».",
+    "%s. Timelapse kept in the gallery":
+        "%s. Таймлапс збережено в галереї",
+    "Timelapse":
+        "Таймлапс",
+    "Export failed: %s":
+        "Не вдалося експортувати: %s",
+    "Timelapse preview":
+        "Перегляд таймлапсу",
+    "The original stays in RawBoy until you export it. Deleting the app deletes it.":
+        "Оригінал залишається в RawBoy, доки ви його не експортуєте. Якщо видалити застосунок, він зникне.",
+    "TIMELAPSE":
+        "ТАЙМЛАПС",
+    "%s frames · %s fps":
+        "%s кадрів · %s к/с",
+    "Speed %s times":
+        "Швидкість у %s рази",
+    "Loop":
+        "Петля",
+    "Export":
+        "Експорт",
+    "Crop":
+        "Обрізати",
+    "Making the GIF…":
+        "Створюємо GIF…",
+    "Rendering the video…":
+        "Монтуємо відео…",
+    "Trim start":
+        "Початок фрагмента",
+    "Trim end":
+        "Кінець фрагмента",
+    "Save the video to Photos":
+        "Зберегти відео у «Фото»",
+    "%s px · %s fps · about %s":
+        "%s px · %s к/с · близько %s",
+    "Width":
+        "Ширина",
+    "fps":
+        "к/с",
+    "A GIF holds at most 30 seconds: the rest is cut.":
+        "GIF вміщує щонайбільше 30 секунд: решту буде обрізано.",
+    "The video file":
+        "Файл відео",
+    "Original to Files":
+        "Оригінал у «Файли»",
+    "Photos gets only the finished video. The original stays in RawBoy.":
+        "«Фото» отримують лише готове відео. Оригінал залишається в RawBoy.",
+    "No timelapses yet":
+        "Таймлапсів ще немає",
+    "Delete this timelapse?":
+        "Видалити цей таймлапс?",
+    "The original recording is deleted with it.":
+        "Разом із ним буде видалено оригінальний запис.",
+    "It was never exported: the original recording is lost.":
+        "Його не експортували: оригінальний запис буде втрачено.",
+    "%s frames · %s":
+        "%s кадрів · %s",
+    "%s free":
+        "%s вільно",
+    "%s left":
+        "ще %s",
+    "up to 5 min, no sound":
+        "до 5 хв, без звуку",
+    "room for %s":
+        "місця на %s",
+    "about %s of video":
+        "близько %s відео",
+    "%s h %s min":
+        "%s год %s хв",
+    "%s min":
+        "%s хв",
 ]
