@@ -979,9 +979,10 @@ final class CameraController: NSObject, @unchecked Sendable {
         }
     }
 
-    #if DEBUG
     /** How many frames one bracketed capture can hold on the current lens (DR's tail frames need at least 3). */
     var maxBracketCount: Int { photoOutput.maxBracketedCapturePhotoCount }
+
+    #if DEBUG
 
     /**
      * Probes every physical camera's Bayer and ProRAW `maxBracketedCapturePhotoCount` and available raw pixel formats
