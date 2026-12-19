@@ -415,6 +415,10 @@ enum CameraSettingsStore {
         s.saveHeic = d.object(forKey: "camera.saveHeic") as? Bool ?? def.saveHeic
         s.keepDng = d.object(forKey: "camera.keepDng") as? Bool ?? def.keepDng
         s.rawWithJpeg = d.object(forKey: "camera.rawWithJpeg") as? Bool ?? def.rawWithJpeg
+        #if DEBUG
+        // UI tests: a JPEG next to the DNG, so Documents/debug keeps the developed picture of a shot.
+        if ProcessInfo.processInfo.environment["RAWBOY_RAW_WITH_JPEG"] == "1" { s.rawWithJpeg = true }
+        #endif
         s.rawPreview = d.string(forKey: "camera.rawPreview").flatMap(RawPreview.init(rawValue:)) ?? def.rawPreview
         s.smallExport = d.object(forKey: "camera.smallExport") as? Bool ?? def.smallExport
         s.nonRawLenses = d.object(forKey: "camera.nonRawLenses") as? Bool ?? def.nonRawLenses

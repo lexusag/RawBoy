@@ -93,6 +93,7 @@ final class ShotTests: XCTestCase {
     func testNightShot() {
         let app = XCUIApplication()
         app.launchEnvironment["RAWBOY_FAKE_LOWLIGHT"] = "1"
+        app.launchEnvironment["RAWBOY_RAW_WITH_JPEG"] = "1"
         app.launchArguments += ["-camera.front", "NO"]
         app.launch()
         let pill = app.buttons["cam.night.pill"]
@@ -105,6 +106,25 @@ final class ShotTests: XCTestCase {
         let done = app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'frames merged' OR label CONTAINS 'кадрів' OR label CONTAINS 'Saved'")).firstMatch
         _ = done.waitForExistence(timeout: 60)
         sleep(25)
+    }
+
+    /** One plain shot (single frame), with DR chosen by RB_DR (Off, +1, +2, Auto) from the viewfinder's DR pill. */
+    func testDrShot() {
+        let dr = ProcessInfo.processInfo.environment["RB_DR"] ?? "Off"
+        let app = XCUIApplication()
+        app.launchEnvironment["RAWBOY_RAW_WITH_JPEG"] = "1"
+        app.launchArguments += ["-AppleLanguages", "(en)", "-camera.front", "NO", "-camera.burstMode", "off"]
+        app.launch()
+        XCTAssertTrue(app.buttons["cam.shutter"].waitForExistence(timeout: 20))
+        let pill = app.buttons["cam.drquick"]
+        XCTAssertTrue(pill.waitForExistence(timeout: 10), "DR pill")
+        pill.press(forDuration: 1.2)
+        let choice = app.buttons[dr]
+        XCTAssertTrue(choice.waitForExistence(timeout: 5), "DR choice \(dr)")
+        choice.tap()
+        sleep(4)
+        app.buttons["cam.shutter"].tap()
+        sleep(40)
     }
 
     func testSelfieShot() {
