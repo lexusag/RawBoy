@@ -415,7 +415,7 @@ final class VideoEditorModel: ObservableObject {
             item.videoComposition = video
             self.built = BuiltTimeline(composition: built.composition, videoComposition: video, audioMix: built.audioMix,
                                        videoTrack: built.videoTrack, audioTracks: built.audioTracks, duration: built.duration)
-            if player.rate == 0 { player.seek(to: item.currentTime(), toleranceBefore: .zero, toleranceAfter: .zero) }
+            if player.rate == 0 { await player.seek(to: item.currentTime(), toleranceBefore: .zero, toleranceAfter: .zero) }
             return
         }
         do {
