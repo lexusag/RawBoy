@@ -1369,8 +1369,8 @@ let ukrainian: [String: String] = [
         "DR Авто сам вибирає Вимк., +1 або +2, лише коли яскраві ділянки ось-ось засвітляться.",
     "DR curve":
         "Крива DR",
-    "Softer highlights and shadows kept down for DR +1 and +2":
-        "М’якші світлі тони й не підняті тіні для DR +1 і +2",
+    "DR Auto picks Off, +1 or +2 for you, only when bright areas are about to clip. Curve: softer highlights and shadows kept down for DR +1 and +2":
+        "DR Auto сама обирає Off, +1 або +2, лише коли яскраві місця ось-ось пересвітяться. Крива: м’якші світлі тони й не підняті тіні для DR +1 і +2",
     "Local tone (Experimental)":
         "Локальне тонування (експеримент)",
     "Opens dark regions of wide scenes on DR shots. Skipped when the phone is hot":

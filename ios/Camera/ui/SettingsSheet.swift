@@ -290,7 +290,7 @@ private struct SavingSettingsPage: View {
                         Binding(get: { vm.settings.burstHighlightBracket }, set: vm.setBurstHighlightBracket))
                         .disabled(vm.isMerging)
                 }
-                row("DR curve", "Softer highlights and shadows kept down for DR +1 and +2",
+                row("DR curve", "DR Auto picks Off, +1 or +2 for you, only when bright areas are about to clip. Curve: softer highlights and shadows kept down for DR +1 and +2",
                     Binding(get: { vm.settings.drCurve }, set: vm.setDrCurve))
                 row("Local tone (Experimental)", "Opens dark regions of wide scenes on DR shots. Skipped when the phone is hot",
                     Binding(get: { vm.settings.localTone }, set: vm.setLocalTone))
