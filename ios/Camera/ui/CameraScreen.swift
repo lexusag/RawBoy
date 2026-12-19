@@ -1044,6 +1044,46 @@ struct CameraScreen: View {
     private var panelShown: Bool { panelOpen && !stockTrayOpen && !fxShown }
 
     /** The FX button (or chip) is offered: switched on in Settings, in photo mode, and not while recording. */
+    /** The quick DR switch: photo only, not while recording, and not on a lens that shoots JPEG only (DR is bypassed there). */
+    private var drQuickShown: Bool { !vm.videoMode && vm.recordingSeconds == nil && !vm.isJpegOnly }
+
+    /**
+     * Tap = DR off, or back to the last mode it was on (Auto the first time); hold = the four choices, in step with the
+     * manual panel's DR chips (both read `settings.highlightProtection`).
+     */
+    private var drQuickPill: some View {
+        let setting = vm.settings.highlightProtection
+        let on = setting != .off
+        let resolved: String = {
+            if setting == .auto { return vm.drAutoLevel > 0 ? "+\(vm.drAutoLevel)ᴬ" : HighlightProtection.auto.shortLabel }
+            return setting.shortLabel
+        }()
+        return Menu {
+            ForEach(HighlightProtection.panelOrder, id: \.self) { option in
+                Button {
+                    UISelectionFeedbackGenerator().selectionChanged()
+                    vm.setHighlightProtection(option)
+                } label: {
+                    if option == setting { Label(option.shortLabel, systemImage: "checkmark") } else { Text(option.shortLabel) }
+                }
+            }
+        } label: {
+            Text("DR \(resolved)")
+                .font(.subheadline.weight(.semibold).monospacedDigit())
+                .foregroundStyle(on ? NoticeColors.lock : Color(white: 0.6))
+                .padding(.horizontal, 12)
+                .frame(minWidth: 96, minHeight: 44)
+                .background(Capsule().fill(Color.black.opacity(0.65)))
+                .contentShape(Capsule())
+        } primaryAction: {
+            UISelectionFeedbackGenerator().selectionChanged()
+            vm.toggleHighlightProtection()
+        }
+        .accessibilityLabel("\(tr("Highlight protection")) \(setting.spokenLabel(resolvedEv: vm.drAutoEv))")
+        .accessibilityHint(tr("Double tap to switch DR off or on. Hold for more choices"))
+        .accessibilityIdentifier("cam.drquick")
+    }
+
     private var fxAvailable: Bool { vm.settings.showEffectsButton && !vm.videoMode && vm.recordingSeconds == nil }
 
     /** The FX panel is on screen. */
@@ -1082,6 +1122,7 @@ struct CameraScreen: View {
                 }
                 let panel = panelOpen
                 VStack(spacing: 8) {
+                    Group {
                     if vm.settings.zoomMode == .zoom && (vm.zoomPresets.count > 1 || vm.displayZoom > 1.05) {
                         ZoomSelector(presets: vm.zoomPresets, displayZoom: vm.displayZoom, onSelect: { preset in
                             UISelectionFeedbackGenerator().selectionChanged()
@@ -1095,6 +1136,12 @@ struct CameraScreen: View {
                             .padding(.bottom, panel || landscape ? 0 : 16)
                     } else {
                         Color.clear.frame(height: 8)
+                    }
+                    }
+                    .frame(maxWidth: .infinity)
+                    // The quick DR switch sits level with the lens row, on its left (design page 32).
+                    .overlay(alignment: .leading) {
+                        if drQuickShown { drQuickPill.padding(.leading, 16).padding(.bottom, panel || landscape ? 0 : 16) }
                     }
                     if panel {
                         ManualPanel(vm: vm, selected: $manual)

@@ -668,7 +668,11 @@ final class CameraViewModel: ObservableObject {
     }
     private var live: Live?
     /** DR Auto's pick from the live frames (see `DrAuto`); reset with the live copy and when DR is not Auto. */
-    private var drAuto = DrAuto()
+    private var drAuto = DrAuto() {
+        didSet { if drAuto.level != drAutoLevel { drAutoLevel = drAuto.level } }
+    }
+    /** `drAuto.level`, published only when it changes (the quick DR switch shows it). */
+    @Published private(set) var drAutoLevel = 0
     /** The held exposure's develop from before `dropLive`: the next frame takes its tone over. */
     private var heldTone: DevelopParams?
     /**
@@ -2113,15 +2117,17 @@ final class CameraViewModel: ObservableObject {
     private func updateDrAuto(stats: SceneStats, scale: Float, captureEv: Float, lowLight: Bool) {
         guard settings.highlightProtection == .auto else { return }
         guard manualExposure == nil, !exposureHeld else { return }
+        let threshold = DrAuto.brightThresholdLog2(scale: scale, captureEv: captureEv)
         let scene = DrAuto.Scene(
-            brightShare: stats.fractionAbove(DrAuto.brightThresholdLog2(scale: scale, captureEv: captureEv)),
-            rangeEv: stats.dynamicRange, lowLight: lowLight)
+            brightShare: stats.fractionAbove(threshold),
+            rangeEv: stats.dynamicRange, lowLight: lowLight,
+            dimShare: 1 - stats.fractionAbove(threshold - DrAuto.dimEv))
         let before = drAuto.level
         drAuto.update(scene)
         if drAuto.level != before {
-            Self.drLog.notice("DR auto \(before, privacy: .public) -> \(self.drAuto.level, privacy: .public): bright \(scene.brightShare, privacy: .public) range \(scene.rangeEv, privacy: .public) EV low light \(scene.lowLight, privacy: .public)")
+            Self.drLog.notice("DR auto \(before, privacy: .public) -> \(self.drAuto.level, privacy: .public): bright \(scene.brightShare, privacy: .public) dim \(scene.dimShare, privacy: .public) range \(scene.rangeEv, privacy: .public) EV low light \(scene.lowLight, privacy: .public)")
             #if DEBUG
-            DebugSnapshots.log("DR auto \(before) -> \(drAuto.level): bright \(scene.brightShare) range \(scene.rangeEv) EV lowLight \(scene.lowLight)")
+            DebugSnapshots.log("DR auto \(before) -> \(drAuto.level): bright \(scene.brightShare) dim \(scene.dimShare) range \(scene.rangeEv) EV lowLight \(scene.lowLight)")
             #endif
         }
     }
@@ -2333,8 +2339,22 @@ final class CameraViewModel: ObservableObject {
         change { $0.highlightProtection = dr }
     }
 
+    /** The mode the quick DR switch returns to when it is turned on again (Auto the first time). */
+    private var drLastOn: HighlightProtection = .auto
+
+    /** The viewfinder's quick DR switch: off, or back to what it was. */
+    func toggleHighlightProtection() {
+        let now = settings.highlightProtection
+        if now == .off {
+            setHighlightProtection(drLastOn)
+        } else {
+            drLastOn = now
+            setHighlightProtection(.off)
+        }
+    }
+
     /** What DR Auto picked for the scene in front of the lens now (0, 1 or 2 EV); only read while DR is Auto. */
-    var drAutoEv: Float { Float(drAuto.level) }
+    var drAutoEv: Float { Float(drAutoLevel) }
 
     /** Whether the current lens shoots JPEG only (no RAW); DR is bypassed on such lenses. */
     var isJpegOnly: Bool { controller.shootsJpeg }

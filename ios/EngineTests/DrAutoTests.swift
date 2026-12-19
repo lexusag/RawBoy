@@ -3,6 +3,10 @@ import XCTest
 
 /** DR Auto's level picker (`Camera/capture/DrAuto.swift`): thresholds, hysteresis, dwell, low light. */
 final class DrAutoTests: XCTestCase {
+    private func spot(_ share: Float, dim: Float, range: Float = 4, low: Bool = false) -> DrAuto.Scene {
+        DrAuto.Scene(brightShare: share, rangeEv: range, lowLight: low, dimShare: dim)
+    }
+
     private func scene(_ share: Float, _ range: Float, low: Bool = false) -> DrAuto.Scene {
         DrAuto.Scene(brightShare: share, rangeEv: range, lowLight: low)
     }
@@ -92,5 +96,28 @@ final class DrAutoTests: XCTestCase {
         XCTAssertEqual(DrAuto.brightThresholdLog2(scale: 4, captureEv: 0), DrAuto.nearWhiteLog2 + 2, accuracy: 1e-5)
         XCTAssertEqual(DrAuto.brightThresholdLog2(scale: 1, captureEv: -1), DrAuto.nearWhiteLog2 - 1, accuracy: 1e-6)
         XCTAssertTrue(DrAuto.brightThresholdLog2(scale: 0, captureEv: 0).isFinite)
+    }
+
+    func testSmallBrightSpotInADarkSceneAsksForPlusOneOnly() {
+        // A lamp: 0.3% of the frame near white, the rest dark, p99 - p1 still short of the usual entry.
+        XCTAssertEqual(DrAuto.target(current: 0, scene: spot(0.003, dim: 0.9)), 1)
+        XCTAssertEqual(DrAuto.target(current: 0, scene: spot(0.003, dim: 0.5)), 0, "bright scene overall: no spot rule")
+        XCTAssertEqual(DrAuto.target(current: 0, scene: spot(0.0005, dim: 0.95)), 0, "a few pixels: noise cost, not worth it")
+    }
+
+    func testSpotIsAllowedInLowLightButNeverMoreThanPlusOne() {
+        XCTAssertEqual(DrAuto.target(current: 0, scene: spot(0.01, dim: 0.9, low: true)), 1)
+        XCTAssertEqual(DrAuto.target(current: 0, scene: spot(0.001, dim: 0.9, low: true)), 0)
+        XCTAssertEqual(DrAuto.target(current: 0, scene: spot(0.3, dim: 0.2, low: true)), 0, "wide bright area in dim light: Off")
+        var auto = DrAuto()
+        run(&auto, spot(0.01, dim: 0.9, low: true), frames: DrAuto.dwell * 3)
+        XCTAssertEqual(auto.level, 1)
+        auto.update(spot(0.0, dim: 0.9, low: true))
+        XCTAssertEqual(auto.level, 0, "no spot, dim: Off at once")
+    }
+
+    func testSpotLevelIsHeldWithSlack() {
+        XCTAssertEqual(DrAuto.target(current: 1, scene: spot(0.0015, dim: 0.7)), 1)
+        XCTAssertEqual(DrAuto.target(current: 0, scene: spot(0.0015, dim: 0.7)), 0)
     }
 }
