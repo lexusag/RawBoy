@@ -316,7 +316,14 @@ final class CameraViewModel: ObservableObject {
     /** Frames the next shot will merge, nil when it is a single photo: the top bar's "RAW ×N" and "Hold still". */
     var plannedBurstFrames: Int? {
         guard status == .ready, bayerBurstActive else { return nil }
-        return BurstCapturePlan.plannedFrames(base: burstBaseFrames, highlightBracket: settings.burstHighlightBracket)
+        // DR's tail frames count too (the same choice the shutter makes, see DrBurstPlan).
+        let tail = settings.burstHighlightBracket ? BurstCapturePlan.highlightBracketTailOffsets.count
+            : DrBurstPlan.choose(drEv: activeDrEv, userBracket: false, night: nightActive,
+                                 maxBracket: controller.maxBracketCount, baseFrames: burstBaseFrames,
+                                 availableMB: CameraController.procAvailableMemoryMB(),
+                                 hot: ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue)
+                .tailOffsets.count
+        return max(1, burstBaseFrames) + tail
     }
     /** Base frames of the next burst: Night's (by the hold), else the Settings count. */
     private var burstBaseFrames: Int {
@@ -4329,13 +4336,20 @@ final class CameraViewModel: ObservableObject {
         }
 
         if useBayerBurst {
-            let extendHighlights = s.burstHighlightBracket
-            let tailOffsets = extendHighlights ? BurstCapturePlan.highlightBracketTailOffsets : []
-            // Highlight bracket already protects highlights with -2 EV tail frames; skip extra DR underexposure.
-            let burstDrEv: Float = extendHighlights ? 0 : effectiveDrEv
             let burstFrames = nightOn ? NightPlan.frameCount(mode: nightMode, state: nightState) : s.burstFrameCount
+            // DR in a burst: two tail frames at -DR EV over normal base frames when the phone can afford them (the
+            // highlight bracket's merge), else every frame under. The user's own Highlight bracket already protects
+            // highlights with -2 EV tail frames and takes no extra DR underexposure.
+            let drPlan = DrBurstPlan.choose(
+                drEv: effectiveDrEv, userBracket: s.burstHighlightBracket, night: nightOn, maxBracket: controller.maxBracketCount,
+                baseFrames: burstFrames, availableMB: CameraController.procAvailableMemoryMB(),
+                hot: ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue)
+            let extendHighlights = s.burstHighlightBracket || drPlan.tailCarriesDr
+            let tailOffsets = s.burstHighlightBracket ? BurstCapturePlan.highlightBracketTailOffsets : drPlan.tailOffsets
+            let burstDrEv: Float = drPlan.baseDrEv
+            let drTail = drPlan.tailCarriesDr
             let nightRequest: NightRequest? = nightOn ? NightRequest(mode: nightMode, state: nightState) : nil
-            let plannedTotal = BurstCapturePlan.plannedFrames(base: burstFrames, highlightBracket: extendHighlights)
+            let plannedTotal = max(1, burstFrames) + tailOffsets.count
             let stopFlag = BurstStopFlag()
             let started = Date()
             burstStopFlag = stopFlag
@@ -4444,7 +4458,9 @@ final class CameraViewModel: ObservableObject {
                         lockedExposureEv: manual?.lockedEv(compensationEv: result.compensationEv) ?? lockedEv,
                         rawFormat: .bayer, tuning: tuningNumber, tuningNote: tuningNote,
                         digitalZoom: shotZoom, setKelvin: setKelvin, byHand: manual != nil, matchKey: nil,
-                        effectiveFrames: result.effectiveFrames, burstExtraBaselineEv: result.extraBaselineEv
+                        effectiveFrames: result.effectiveFrames, burstExtraBaselineEv: result.extraBaselineEv,
+                        drCurveEv: DrBurstPlan.curveEv(tailCarriesDr: drTail, requested: effectiveDrEv,
+                                                       appliedDrEv: result.drEv, extraBaselineEv: result.extraBaselineEv)
                     ))
                 } catch {
                     finishBurstUI()
@@ -4897,7 +4913,7 @@ final class CameraViewModel: ObservableObject {
                     // Not for ISO and shutter by hand: a frame made dark on purpose stays dark.
                     if !displaySource && !shot.byHand { params.shadows = max(params.shadows, Self.backlightShadows(a.stats)) }
                     // DR: the tone curve that goes with the level the camera really applied (not the one asked for).
-                    if !displaySource && s.drCurve { params = DrCurve.apply(params, drEv: shot.drEv) }
+                    if !displaySource && s.drCurve { params = DrCurve.apply(params, drEv: max(shot.drEv, shot.drCurveEv)) }
                     // Apply digital zoom crop to the developed JPEG/preview while keeping the saved DNG full-sensor.
                     if shot.digitalZoom > 1.001 {
                         let crop = ZoomPolicy.cropRect(digitalZoom: shot.digitalZoom)
