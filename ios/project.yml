@@ -259,6 +259,12 @@ targets:
       - path: Camera/capture/LidarChoice.swift
       # Camera's Exposure program line (pure Foundation).
       - path: Camera/capture/ExposureProgram.swift
+      # Camera's DR Auto level picker (pure Foundation).
+      - path: Camera/capture/DrAuto.swift
+      # Camera's DR in a burst: tail frames or all frames under (pure Foundation).
+      - path: Camera/capture/DrBurstPlan.swift
+      # Camera's DR tone curve (pure, on DevelopParams).
+      - path: Camera/capture/DrCurve.swift
       # Camera's Bayer bracket capture planner (pure Foundation).
       - path: Camera/capture/BurstCapturePlan.swift
       # Camera's Night photo planner (pure Foundation).
@@ -488,6 +494,12 @@ targets:
       - path: Camera/capture/LidarChoice.swift
       # Camera's Exposure program line (pure Foundation).
       - path: Camera/capture/ExposureProgram.swift
+      # Camera's DR Auto level picker (pure Foundation).
+      - path: Camera/capture/DrAuto.swift
+      # Camera's DR in a burst: tail frames or all frames under (pure Foundation).
+      - path: Camera/capture/DrBurstPlan.swift
+      # Camera's DR tone curve (pure, on DevelopParams).
+      - path: Camera/capture/DrCurve.swift
       # Camera's Bayer bracket capture planner (pure Foundation).
       - path: Camera/capture/BurstCapturePlan.swift
       # Camera's Night photo planner (pure Foundation).

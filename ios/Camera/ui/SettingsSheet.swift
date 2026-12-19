@@ -290,6 +290,10 @@ private struct SavingSettingsPage: View {
                         Binding(get: { vm.settings.burstHighlightBracket }, set: vm.setBurstHighlightBracket))
                         .disabled(vm.isMerging)
                 }
+                row("DR curve", "Softer highlights and shadows kept down for DR +1 and +2",
+                    Binding(get: { vm.settings.drCurve }, set: vm.setDrCurve))
+                row("Local tone (Experimental)", "Opens dark regions of wide scenes on DR shots. Skipped when the phone is hot",
+                    Binding(get: { vm.settings.localTone }, set: vm.setLocalTone))
                 row("Night hint", "Offers Night in the dark. It never turns itself on",
                     Binding(get: { vm.settings.nightHint }, set: vm.setNightHint))
                 if vm.settings.keepDng {

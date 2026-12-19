@@ -117,23 +117,43 @@ enum HighlightProtection: Int, CaseIterable, Sendable {
     case off = 0
     case ev1 = 1
     case ev2 = 2
+    /** The camera picks Off, +1 or +2 from the scene (`DrAuto`); only where the highlights need it. */
+    case auto = 3
 
-    /** Requested highlight headroom in EV (0, 1, or 2). */
-    var ev: Float { Float(rawValue) }
+    /** Requested highlight headroom in EV (0, 1, or 2). `.auto` is 0 here: `effectiveEv` takes its level from the scene. */
+    var ev: Float {
+        switch self {
+        case .off, .auto: return 0
+        case .ev1: return 1
+        case .ev2: return 2
+        }
+    }
 
-    /** Short display value for the manual panel (`Off`, `+1`, `+2`). */
+    /** Order of the chips in the manual panel: Off, Auto, +1, +2. */
+    static let panelOrder: [HighlightProtection] = [.off, .auto, .ev1, .ev2]
+
+    /** The user holds the level (+1 or +2), against Off and Auto. */
+    var isHeld: Bool { self == .ev1 || self == .ev2 }
+
+    /** Short display value for the manual panel (`Off`, `Auto`, `+1`, `+2`). */
     var shortLabel: String {
         switch self {
         case .off: return tr("Off")
+        case .auto: return tr("Auto")
         case .ev1: return "+1"
         case .ev2: return "+2"
         }
     }
 
-    /** VoiceOver value (`Off`, `+1 EV`, `+2 EV`). */
-    var spokenLabel: String {
+    /** VoiceOver value (`Off`, `+1 EV`, `+2 EV`; Auto says what it picked now). */
+    var spokenLabel: String { spokenLabel(resolvedEv: 0) }
+
+    func spokenLabel(resolvedEv: Float) -> String {
         switch self {
         case .off: return tr("Off")
+        case .auto:
+            let now = resolvedEv >= 1.5 ? "+2 EV" : resolvedEv >= 0.5 ? "+1 EV" : tr("Off")
+            return tr("Auto, now %s", now)
         case .ev1: return "+1 EV"
         case .ev2: return "+2 EV"
         }
@@ -141,11 +161,12 @@ enum HighlightProtection: Int, CaseIterable, Sendable {
 
     /**
      * Effective DR EV for a photo capture. Auto-bypasses (returns 0) when flash is on, the lens is JPEG-only, or
-     * manual ISO/shutter is held.
+     * manual ISO/shutter is held. `autoEv` is the level `DrAuto` last picked, used only for `.auto`.
      */
     static func effectiveEv(_ setting: HighlightProtection, flashOn: Bool, jpegOnly: Bool,
-                            manualExposure: Bool) -> Float {
+                            manualExposure: Bool, autoEv: Float = 0) -> Float {
         guard setting != .off, !flashOn, !jpegOnly, !manualExposure else { return 0 }
+        if setting == .auto { return min(max(autoEv.rounded(), 0), 2) }
         return setting.ev
     }
 

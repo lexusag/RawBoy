@@ -58,6 +58,11 @@ struct CapturedShot {
     var effectiveFrames: Float = 1
     /** Extra EV already added to the merged DNG's `BaselineExposure` by highlight-bracket merge (for logging). */
     var burstExtraBaselineEv: Float = 0
+    /**
+     * The DR level the tone curve takes when DR rode in the burst's tail frames (`DrBurstPlan.curveEv`); 0 otherwise.
+     * (`drEv` stays 0 then: the merge already put the headroom into BaselineExposure.)
+     */
+    var drCurveEv: Float = 0
 }
 
 /** What the develop made of a shot, as files (nothing big is held in memory). */

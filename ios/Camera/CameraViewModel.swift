@@ -199,6 +199,7 @@ private final class BurstStopFlag: @unchecked Sendable {
 @MainActor
 final class CameraViewModel: ObservableObject {
     private static let log = Logger(subsystem: "app.rawboy", category: "RawBoyCamera")
+    private static let drLog = Logger(subsystem: "app.rawboy", category: "RawBoyDrAuto")
     static let jpegNaming = OutputNaming(folder: Edition.album, suffix: Edition.jpegSuffix)
     static let rawNaming = OutputNaming(folder: Edition.rawAlbum, suffix: "")
 
@@ -317,7 +318,14 @@ final class CameraViewModel: ObservableObject {
     /** Frames the next shot will merge, nil when it is a single photo: the top bar's "RAW ×N" and "Hold still". */
     var plannedBurstFrames: Int? {
         guard status == .ready, bayerBurstActive else { return nil }
-        return BurstCapturePlan.plannedFrames(base: burstBaseFrames, highlightBracket: settings.burstHighlightBracket)
+        // DR's tail frames count too (the same choice the shutter makes, see DrBurstPlan).
+        let tail = settings.burstHighlightBracket ? BurstCapturePlan.highlightBracketTailOffsets.count
+            : DrBurstPlan.choose(drEv: activeDrEv, userBracket: false, night: nightActive,
+                                 maxBracket: controller.maxBracketCount, baseFrames: burstBaseFrames,
+                                 availableMB: CameraController.procAvailableMemoryMB(),
+                                 hot: ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue)
+                .tailOffsets.count
+        return max(1, burstBaseFrames) + tail
     }
     /** Base frames of the next burst: Night's (by the hold), else the Settings count. */
     private var burstBaseFrames: Int {
@@ -668,6 +676,8 @@ final class CameraViewModel: ObservableObject {
         var captureEv: Float = 0
     }
     private var live: Live?
+    /** DR Auto's pick from the live frames (see `DrAuto`); reset with the live copy and when DR is not Auto. */
+    private var drAuto = DrAuto()
     /** The held exposure's develop from before `dropLive`: the next frame takes its tone over. */
     private var heldTone: DevelopParams?
     /**
@@ -2110,8 +2120,29 @@ final class CameraViewModel: ObservableObject {
                     eased.contrast = last.contrast
                 }
                 self.live = Live(base: base, stats: stats, defaults: defaults, auto: eased, captureEv: captureEv)
+                self.updateDrAuto(stats: stats, scale: scale, captureEv: captureEv, lowLight: nextLowLight)
                 self.publish()
             }
+        }
+    }
+
+    /**
+     * DR Auto reads the analysed frame: how much of it sits near the viewfinder's white and how wide it is. Skipped
+     * while DR is not Auto and while the exposure is held (the frame is no longer AE's).
+     */
+    private func updateDrAuto(stats: SceneStats, scale: Float, captureEv: Float, lowLight: Bool) {
+        guard settings.highlightProtection == .auto else { return }
+        guard manualExposure == nil, !exposureHeld else { return }
+        let scene = DrAuto.Scene(
+            brightShare: stats.fractionAbove(DrAuto.brightThresholdLog2(scale: scale, captureEv: captureEv)),
+            rangeEv: stats.dynamicRange, lowLight: lowLight)
+        let before = drAuto.level
+        drAuto.update(scene)
+        if drAuto.level != before {
+            Self.drLog.notice("DR auto \(before, privacy: .public) -> \(self.drAuto.level, privacy: .public): bright \(scene.brightShare, privacy: .public) range \(scene.rangeEv, privacy: .public) EV low light \(scene.lowLight, privacy: .public)")
+            #if DEBUG
+            DebugSnapshots.log("DR auto \(before) -> \(drAuto.level): bright \(scene.brightShare) range \(scene.rangeEv) EV lowLight \(scene.lowLight)")
+            #endif
         }
     }
 
@@ -2122,6 +2153,7 @@ final class CameraViewModel: ObservableObject {
     private func dropLive() {
         heldTone = manualExposure != nil || exposureHeld ? live?.auto ?? heldTone : nil
         heldMatchKey = live.map { $0.stats.key * exp2f(-$0.captureEv) } ?? heldMatchKey
+        drAuto.reset()
         live = nil
         videoBase = nil
         frameGeneration &+= 1
@@ -2316,8 +2348,13 @@ final class CameraViewModel: ObservableObject {
     /** Highlight Protection (`DR`: Off / +1 / +2 EV) for photo mode. */
     func setHighlightProtection(_ dr: HighlightProtection) {
         guard dr != settings.highlightProtection else { return }
+        // Auto starts from Off and decides on the next frames; leaving it forgets what it had picked.
+        drAuto.reset()
         change { $0.highlightProtection = dr }
     }
+
+    /** What DR Auto picked for the scene in front of the lens now (0, 1 or 2 EV); only read while DR is Auto. */
+    var drAutoEv: Float { Float(drAuto.level) }
 
     /** Whether the current lens shoots JPEG only (no RAW); DR is bypassed on such lenses. */
     var isJpegOnly: Bool { controller.shootsJpeg }
@@ -2326,7 +2363,8 @@ final class CameraViewModel: ObservableObject {
     var activeDrEv: Float {
         guard !videoMode else { return 0 }
         return HighlightProtection.effectiveEv(settings.highlightProtection, flashOn: flashFires,
-                                               jpegOnly: controller.shootsJpeg, manualExposure: manualExposure != nil)
+                                               jpegOnly: controller.shootsJpeg, manualExposure: manualExposure != nil,
+                                               autoEv: drAutoEv)
     }
 
     /** The readout's shutter speed and ISO: a flash shot keeps the iPhone's own (flash) exposure, so it shows AE's. */
@@ -2371,7 +2409,7 @@ final class CameraViewModel: ObservableObject {
             $0.showHistogram = true
             $0.videoStabilization = !what.contains("nostab")
             $0.exposureEv = what.contains("ev") ? 2.0 / 3 : 0
-            $0.highlightProtection = what.contains("dr2") ? .ev2 : what.contains("dr1") ? .ev1 : .off
+            $0.highlightProtection = what.contains("dr2") ? .ev2 : what.contains("dr1") ? .ev1 : what.contains("drauto") ? .auto : .off
         }
         manualExposure = what.contains("manual")
             ? ManualExposure(shown: .init(exposureNs: 16_666_667, iso: 400), meteredGain: 4, autoEv: 0, exposureEv: 0,
@@ -2541,6 +2579,8 @@ final class CameraViewModel: ObservableObject {
         guard !isMerging else { return }
         change { $0.burstHighlightBracket = on }
     }
+    func setDrCurve(_ on: Bool) { change { $0.drCurve = on } }
+    func setLocalTone(_ on: Bool) { change { $0.localTone = on } }
     func setNightHint(_ on: Bool) { change { $0.nightHint = on } }
     /** The Night capsule's choice: a photo-mode setting that lasts until the app is closed, never stored. */
     func setNightMode(_ mode: NightMode) {
@@ -2646,6 +2686,11 @@ final class CameraViewModel: ObservableObject {
         userActivity()
         #if DEBUG
         if ProcessInfo.processInfo.environment["RAWBOY_TRIPOD"] == "1" { tripod = true }
+        // RAWBOY_DR=auto|0|1|2: DR set at launch for phone tests (launch arguments can't carry an Int setting).
+        if let dr = ProcessInfo.processInfo.environment["RAWBOY_DR"] {
+            let level: HighlightProtection? = dr == "auto" ? .auto : dr == "1" ? .ev1 : dr == "2" ? .ev2 : dr == "0" ? .off : nil
+            if let level { setHighlightProtection(level) }
+        }
         #endif
         guard idleTask == nil else { return }
         wasCharging = charging
@@ -4124,7 +4169,8 @@ final class CameraViewModel: ObservableObject {
         // by hand (Exposure != 0, DR != Off, manual ISO/shutter): its raw isn't at the viewfinder's metering.
         let manual = manualExposure
         let effectiveDrEv = HighlightProtection.effectiveEv(s.highlightProtection, flashOn: flash != .off,
-                                                            jpegOnly: jpegLens, manualExposure: manual != nil)
+                                                            jpegOnly: jpegLens, manualExposure: manual != nil,
+                                                            autoEv: drAutoEv)
         let viewfinderKey = flash == .off && s.exposureEv == 0 && effectiveDrEv == 0 && manual == nil && !jpegLens
             ? live?.stats.key : nil
         // ProRAW through a manual exposure (Exposure != 0, ISO and shutter by hand, AE LOCK) is taken at .speed: its raw
@@ -4438,13 +4484,20 @@ final class CameraViewModel: ObservableObject {
         }
 
         if useBayerBurst {
-            let extendHighlights = s.burstHighlightBracket
-            let tailOffsets = extendHighlights ? BurstCapturePlan.highlightBracketTailOffsets : []
-            // Highlight bracket already protects highlights with -2 EV tail frames; skip extra DR underexposure.
-            let burstDrEv: Float = extendHighlights ? 0 : effectiveDrEv
             let burstFrames = nightOn ? NightPlan.frameCount(mode: nightMode, state: nightState, baseFrames: s.burstFrameCount) : s.burstFrameCount
+            // DR in a burst: two tail frames at -DR EV over normal base frames when the phone can afford them (the
+            // highlight bracket's merge), else every frame under. The user's own Highlight bracket already protects
+            // highlights with -2 EV tail frames and takes no extra DR underexposure.
+            let drPlan = DrBurstPlan.choose(
+                drEv: effectiveDrEv, userBracket: s.burstHighlightBracket, night: nightOn, maxBracket: controller.maxBracketCount,
+                baseFrames: burstFrames, availableMB: CameraController.procAvailableMemoryMB(),
+                hot: ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue)
+            let extendHighlights = s.burstHighlightBracket || drPlan.tailCarriesDr
+            let tailOffsets = s.burstHighlightBracket ? BurstCapturePlan.highlightBracketTailOffsets : drPlan.tailOffsets
+            let burstDrEv: Float = drPlan.baseDrEv
+            let drTail = drPlan.tailCarriesDr
             let nightRequest: NightRequest? = nightOn ? NightRequest(mode: nightMode, state: nightState) : nil
-            let plannedTotal = BurstCapturePlan.plannedFrames(base: burstFrames, highlightBracket: extendHighlights)
+            let plannedTotal = max(1, burstFrames) + tailOffsets.count
             let stopFlag = BurstStopFlag()
             let started = Date()
             burstStopFlag = stopFlag
@@ -4460,6 +4513,9 @@ final class CameraViewModel: ObservableObject {
                 burstFrames, tailOffsets.count, burstDrEv, CameraController.procAvailableMemoryMB()
             )
             Self.log.notice("\(startMsg, privacy: .public)")
+            #if DEBUG
+            DebugSnapshots.log(startMsg)
+            #endif
             UIAccessibility.post(notification: .announcement, argument: tr("Capturing %s frames", plannedTotal))
             // On a tripod the shot is longer: said at the shutter, once, so the wait is no surprise.
             if nightOn, nightState == .tripod, nightMode == .auto {
@@ -4521,6 +4577,9 @@ final class CameraViewModel: ObservableObject {
                     )
                     Self.log.notice("\(logMsg, privacy: .public)")
                     #if DEBUG
+                    DebugSnapshots.log(logMsg)
+                    #endif
+                    #if DEBUG
                     DebugSnapshots.log("\(name) burst night=\(nightOn) frames=\(result.framesCaptured)/\(result.requestedFrames) eff=\(String(format: "%.2f", result.effectiveFrames)) iso=\(result.iso) exposure=\(result.exposureSeconds)s time=\(totalMs)ms cancelled=\(result.wasCancelledEarly) fallback=\(result.wasFallbackSingleShot) front=\(s.front) mirrorFront=\(s.mirrorFront)")
                     #endif
                     let data = result.dng
@@ -4553,7 +4612,9 @@ final class CameraViewModel: ObservableObject {
                         lockedExposureEv: manual?.lockedEv(compensationEv: result.compensationEv) ?? lockedEv,
                         rawFormat: .bayer, tuning: tuningNumber, tuningNote: tuningNote,
                         digitalZoom: shotZoom, setKelvin: setKelvin, byHand: manual != nil, matchKey: nil,
-                        effectiveFrames: result.effectiveFrames, burstExtraBaselineEv: result.extraBaselineEv
+                        effectiveFrames: result.effectiveFrames, burstExtraBaselineEv: result.extraBaselineEv,
+                        drCurveEv: DrBurstPlan.curveEv(tailCarriesDr: drTail, requested: effectiveDrEv,
+                                                       appliedDrEv: result.drEv, extraBaselineEv: result.extraBaselineEv)
                     ))
                 } catch {
                     finishBurstUI()
@@ -4912,6 +4973,9 @@ final class CameraViewModel: ObservableObject {
                         effFrames, shot.burstExtraBaselineEv, img.baselineExposure
                     )
                     Self.log.notice("\(decodeMsg, privacy: .public)")
+                    #if DEBUG
+                    DebugSnapshots.log(decodeMsg)
+                    #endif
                     let proRaw = shot.rawFormat == .proRaw
                     let noiseKey = CameraSettings.lensKey(s.front, s.lens, shot.rawFormat)
                     let noiseScale = Self.noiseIsoScale(lensKey: noiseKey, front: s.front, proRaw: proRaw)
@@ -5005,6 +5069,8 @@ final class CameraViewModel: ObservableObject {
                     Self.log.notice("\(shot.name, privacy: .public) \(noiseKey, privacy: .public): \(noiseLine, privacy: .public)")
                     // Not for ISO and shutter by hand: a frame made dark on purpose stays dark.
                     if !displaySource && !shot.byHand { params.shadows = max(params.shadows, Self.backlightShadows(a.stats)) }
+                    // DR: the tone curve that goes with the level the camera really applied (not the one asked for).
+                    if !displaySource && s.drCurve { params = DrCurve.apply(params, drEv: max(shot.drEv, shot.drCurveEv)) }
                     // Apply digital zoom crop to the developed JPEG/preview while keeping the saved DNG full-sensor.
                     if shot.digitalZoom > 1.001 {
                         let crop = ZoomPolicy.cropRect(digitalZoom: shot.digitalZoom)
@@ -5026,6 +5092,18 @@ final class CameraViewModel: ObservableObject {
                                                    bloomSources: a.bloom, skinMask: a.skin,
                                                    grainSizeScale: Self.grainSizeScale(s), grainStrength: Self.grainStrength(s),
                                                    film: film)
+                    // Local tone (experimental): only on a DR shot of a wide scene, and not on a hot or tight phone.
+                    let toneEv = max(shot.drEv, shot.drCurveEv)
+                    if s.localTone, !displaySource, toneEv > 0,
+                       LocalToneMap.allowed(hot: ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue,
+                                            availableMB: CameraController.procAvailableMemoryMB()) {
+                        let strength = LocalToneMap.strength(drEv: toneEv, rangeEv: a.stats.dynamicRange)
+                        shader.localTone = LocalToneMap.build(base: a.base, strength: strength)
+                        Self.log.notice("\(shot.name, privacy: .public) local tone: strength \(strength, privacy: .public) map \(shader.localTone == nil ? "none" : "on", privacy: .public)")
+                        #if DEBUG
+                        DebugSnapshots.log("\(shot.name) local tone: strength \(strength) range \(a.stats.dynamicRange) map \(shader.localTone == nil ? "none" : "on") drEv \(shot.drEv) curveEv \(shot.drCurveEv)")
+                        #endif
+                    }
                     let pentax645: Pentax645Info? = (s.photoFrame == .pentax645 || s.photoFrame == .contax645) ? {
                         let info = img.shotInfo
                         let fields = s.pentax645Fields
