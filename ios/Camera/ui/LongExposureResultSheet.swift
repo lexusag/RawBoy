@@ -106,7 +106,7 @@ struct LongExposureResultSheet: View {
 
     @ViewBuilder private func frameCount(_ state: CameraViewModel.LongExposureResultState?) -> some View {
         if let state {
-            Text("\(trFrames(state.frameCount)) · \(String(format: "%.1fs", state.elapsedSeconds))")
+            Text("\(trFrames(state.frameCount)) · \(tr("%ss", String(format: "%.1f", state.elapsedSeconds)))")
                 .font(.caption.monospacedDigit().weight(.medium))
                 .foregroundStyle(.white.opacity(0.75))
         }

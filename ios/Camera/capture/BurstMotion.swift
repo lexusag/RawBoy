@@ -121,7 +121,7 @@ enum BurstMotionMeter {
         maxDarkerEv: Float = 0,
         maxFrames frameCeiling: Int = BurstMotionMeter.maxFrames
     ) -> Advice? {
-        guard let rate, rate.isFinite, rate > 0, focalPx > 0, meteredNs > 0, meteredIso > 0, baseFrames >= 1 else { return nil }
+        guard let rate, rate.isFinite, rate > 0, focalPx > 0, meteredNs > 0, meteredIso > 0, limits.maxIso > 0, baseFrames >= 1 else { return nil }
         let capSeconds = targetBlurPx / (rate * focalPx)
         let capNs = Int64(min(capSeconds * 1e9, Double(Int64.max / 4)))
         guard capNs < meteredNs else { return nil }

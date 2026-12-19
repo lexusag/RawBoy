@@ -3371,6 +3371,7 @@ final class CameraViewModel: ObservableObject {
         setWhiteBalanceLock(false)
         releaseExposure()
         if prev.instantCapture != next.instantCapture { controller.setInstantCapture(next.instantCapture) }
+        if prev.mirrorFront != next.mirrorFront { controller.setMirrorFront(next.mirrorFront) }
         // Before any restart below, which configures with it. Photo mode hands it over with the mode switch.
         if videoMode, prev.videoStabilization != next.videoStabilization {
             controller.setVideoStabilization(next.videoStabilization)
@@ -5021,8 +5022,12 @@ final class CameraViewModel: ObservableObject {
                     // Bayer shots: the file's exact per-site black and the noise below it kept (pedestal sized from the file),
                     // not clipped at zero: clipped noise lifts and tints the deepest shadows once the white balance scales it.
                     let img = try RawImage.open(data: raw, exactBlack: true, blackPedestal: -1)
-                    img.desaturateShadows(low: 0.5, high: 8)  // colour fades to grey within ~8 sigma of the dark-area noise
                     defer { img.close() }
+                    // Bayer only: ProRAW (linear, already merged) and display-referred files have no shadow colour noise to fade.
+                    // Still before the analysis measures noise, as before; the fade only touches chroma.
+                    if shot.rawFormat != .proRaw, !img.displayReferred {
+                        img.desaturateShadows(low: 0.5, high: 8)  // colour fades to grey within ~8 sigma of the dark-area noise
+                    }
                     let decodeMs = Int(Date().timeIntervalSince(decodeStart) * 1000)
                     let durSec = img.metadata.exposureTime.isFinite ? img.metadata.exposureTime : Double(shot.exposureSeconds)
                     let effFrames = max(Float(1), shot.effectiveFrames)

@@ -14,7 +14,9 @@ struct FreeSpaceWidget: View {
     /** What a second of the recording costs, as the bitrate of the chosen quality. */
     let bitrate: Int
 
-    @State private var free: Int64 = UnsavedStore.freeBytes()
+    /** Read off the main thread by the `.task` below; hidden until the first reading is in. */
+    @State private var free: Int64 = 0
+    @State private var loaded = false
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 1) {
@@ -22,18 +24,20 @@ struct FreeSpaceWidget: View {
                 .font(.caption2.weight(.semibold).monospacedDigit())
                 .foregroundColor(.white)
             Text(detail)
-                .font(.system(size: 10))
+                .font(.caption2)
                 .foregroundColor(low ? NoticeColors.warning : .white.opacity(0.7))
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 4)
         .background(Color.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 10))
+        .opacity(loaded ? 1 : 0)
         .allowsHitTesting(false)
         .accessibilityElement(children: .combine)
         .task {
             while !Task.isCancelled {
                 let bytes = await Task.detached(priority: .utility) { UnsavedStore.freeBytes() }.value
                 if bytes != free { free = bytes }
+                loaded = true
                 try? await Task.sleep(nanoseconds: 5_000_000_000)
             }
         }

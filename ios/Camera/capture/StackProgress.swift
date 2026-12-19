@@ -56,7 +56,7 @@ struct StackProgress: Equatable, Sendable {
     var counterText: String {
         let frames = "\(captured)/\(total)"
         if elapsedSeconds >= 1.0 {
-            return "\(frames) · \(Int(elapsedSeconds.rounded(.down)))s"
+            return "\(frames) · \(tr("%ss", Int(elapsedSeconds.rounded(.down))))"
         }
         return frames
     }

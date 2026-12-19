@@ -281,7 +281,8 @@ enum TimelapseStore {
         let folders = (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
         for folder in folders where folder.pathExtension == "rbtl" {
             let id = folder.deletingPathExtension().lastPathComponent
-            if load(id)?.state != .ready { try? FileManager.default.removeItem(at: folder) }
+            // Only a manifest that says `recording` is a crash leftover; an unreadable one is kept.
+            if load(id)?.state == .recording { try? FileManager.default.removeItem(at: folder) }
         }
     }
 

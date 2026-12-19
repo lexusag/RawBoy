@@ -216,6 +216,7 @@ public enum BurstSubject {
 
         /** Bilinear read at a sensor-frame position (0...1 on both axes). */
         public func sample(_ x: Double, _ y: Double) -> Float {
+            guard width > 0, height > 0, x.isFinite, y.isFinite else { return 0 }
             let fx = min(max(x * Double(width) - 0.5, 0), Double(width - 1))
             let fy = min(max(y * Double(height) - 0.5, 0), Double(height - 1))
             let ix = min(Int(fx), width - 1), iy = min(Int(fy), height - 1)

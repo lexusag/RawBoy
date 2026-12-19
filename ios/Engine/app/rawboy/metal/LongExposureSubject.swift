@@ -114,6 +114,7 @@ public final class LongExposureSnapshots: @unchecked Sendable {
      */
     public static func slots(availableMB: Double, width: Int, height: Int) -> Int? {
         let frameMB = Double(width * height * 8) / 1_048_576.0
+        guard availableMB.isFinite, frameMB > 0 else { return nil }
         let frames = Int(max(0, availableMB - 500) / 4 / frameMB)
         return frames < 1 ? nil : min(frames - 1, maxSlots)
     }
@@ -130,10 +131,13 @@ public final class LongExposureSnapshots: @unchecked Sendable {
                 slots = Self.slots(availableMB: availableMB, width: input.width, height: input.height) ?? 0
                 self.availableMB = nil
             }
+            // An invalid CMTime arrives as NaN: treat it as no time passing.
+            let time = time.isFinite ? time : (start ?? 0)
             let first = start ?? time
             start = first
             let elapsed = time - first
-            let due = slots == 0 ? 0 : min(slots, Int((elapsed * Double(slots) / duration + 0.5).rounded(.down)))
+            let dueRaw = elapsed * Double(slots) / duration + 0.5
+            let due = slots == 0 || !dueRaw.isFinite ? 0 : min(slots, Int(max(0, dueRaw).rounded(.down)))
             let latestDue = latest == nil || sinceLatest + 1 >= Self.latestEvery
             sinceLatest += 1
             var small: MTLTexture?
@@ -266,6 +270,7 @@ public enum LongExposureSubjectImage {
      */
     public static func gain(halves: [UInt16], width: Int, height: Int, around point: CGPoint) -> Float {
         let reach = 0.12
+        guard point.x.isFinite, point.y.isFinite, width > 0, height > 0 else { return 0.8 }
         let x0 = max(0, Int((point.x - reach) * Double(width))), x1 = min(width, Int((point.x + reach) * Double(width)) + 1)
         let y0 = max(0, Int((point.y - reach) * Double(height))), y1 = min(height, Int((point.y + reach) * Double(height)) + 1)
         var peaks: [Float] = []

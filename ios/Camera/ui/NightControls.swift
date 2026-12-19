@@ -21,10 +21,11 @@ struct NightPill: View {
                 Text(mode.isOn ? "\(tr("Night")) · \(tr(mode.shortLabel))" : tr("Night"))
                     .font(.subheadline.monospacedDigit())
                     .lineLimit(1)
+                    .minimumScaleFactor(0.7)
             }
             .foregroundStyle(mode.isOn ? Color.cameraAccent : Color.white.opacity(0.85))
             .padding(.horizontal, 14)
-            .frame(height: 32)
+            .frame(minHeight: 32)
             .background(Capsule().fill(fill))
             // The capsule is 32 pt; the touch target is 44.
             .frame(minHeight: nightRowHeight)

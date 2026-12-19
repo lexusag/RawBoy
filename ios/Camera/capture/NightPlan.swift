@@ -105,7 +105,8 @@ struct NightPlan: Equatable, Sendable {
         limits: BurstExposureLimits,
         baseFrames: Int = 0
     ) -> NightPlan? {
-        guard mode.isOn, meteredDurationNs > 0, meteredIso.isFinite, meteredIso > 0 else { return nil }
+        guard mode.isOn, meteredDurationNs > 0, meteredIso.isFinite, meteredIso > 0,
+              limits.minIso > 0 else { return nil }
         let frames = frameCount(mode: mode, state: state, baseFrames: baseFrames)
         let wantedSeconds: Double = mode.seconds.map { $0 / Double(frames) } ?? frameCeilingSeconds(state)
         let gain = Double(meteredDurationNs) * Double(meteredIso)

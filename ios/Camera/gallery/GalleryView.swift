@@ -346,7 +346,10 @@ struct GalleryView: View {
                                     .padding(.vertical, 6)
                                     .background(showTimelapses ? Color.accentColor : Color(white: 0.16), in: RoundedRectangle(cornerRadius: 7))
                                     .foregroundColor(showTimelapses ? Color(red: 0.1, green: 0.07, blue: 0.02) : .white)
+                                    .frame(minHeight: 44)
+                                    .contentShape(Rectangle())
                             }
+                            .accessibilityAddTraits(showTimelapses ? .isSelected : [])
                         }
                     }
                     .padding(.horizontal, 14)

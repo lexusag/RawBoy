@@ -61,7 +61,7 @@ struct LongExposurePill: View {
         Button(action: open) {
             HStack(spacing: 4) {
                 Image(systemName: preset.systemImage).font(.caption.weight(.semibold))
-                Text("\(tr(preset.shortTitleKey)) · \(seconds)s")
+                Text("\(tr(preset.shortTitleKey)) · \(tr("%ss", seconds))")
                     .font(.subheadline.monospacedDigit())
                     .lineLimit(1)
             }
@@ -125,7 +125,7 @@ struct LongExposureDurationRow: View {
                     .accessibilityIdentifier("cam.longExposure.back")
             }
             ForEach(LongExposurePreset.durationOptions, id: \.self) { seconds in
-                LongChip(title: "\(seconds)s", selected: vm.settings.longExposureDuration == seconds, capsule: capsule,
+                LongChip(title: tr("%ss", seconds), selected: vm.settings.longExposureDuration == seconds, capsule: capsule,
                          fill: fill) {
                     vm.setLongExposureDuration(seconds)
                     UISelectionFeedbackGenerator().selectionChanged()

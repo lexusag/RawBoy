@@ -2071,7 +2071,7 @@ struct CameraScreen: View {
         let seconds = vm.settings.longExposureDuration
         return Button(action: toggleLongMenu) {
             HStack(spacing: 3) {
-                Text("\(tr("LONG")) · \(seconds)s")
+                Text("\(tr("LONG")) · \(tr("%ss", seconds))")
                     .monospacedDigit()
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
