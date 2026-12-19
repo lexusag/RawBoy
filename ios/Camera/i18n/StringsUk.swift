@@ -1375,6 +1375,8 @@ let ukrainian: [String: String] = [
         "Локальне тонування (експеримент)",
     "Opens dark regions of wide scenes on DR shots. Skipped when the phone is hot":
         "Відкриває темні ділянки широких сцен на кадрах з DR. Пропускається, коли телефон гарячий",
+    "Double tap to switch DR off or on. Hold for more choices":
+        "Двічі торкніться, щоб вимкнути або ввімкнути DR. Утримуйте для інших варіантів",
     "Auto, now %s":
         "Авто, зараз %s",
     "Burst merge":

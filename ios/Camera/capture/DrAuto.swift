@@ -23,6 +23,8 @@ struct DrAuto: Equatable, Sendable {
         var rangeEv: Float
         /** Dim scene (`LowLight`): underexposing would cost more noise than it saves highlights. */
         var lowLight: Bool
+        /** Share of pixels more than `dimEv` under the near-white threshold: how dark the rest of the frame is. */
+        var dimShare: Float = 0
     }
 
     /** Level in force now: 0 (Off), 1 or 2 EV. */
@@ -37,6 +39,17 @@ struct DrAuto: Equatable, Sendable {
     /** A level stays while the share is still this fraction of its entry value (and the range within 0.5 EV). */
     static let keepFraction: Float = 0.6
     static let keepRangeSlack: Float = 0.5
+    /**
+     * A small, very bright spot in a dark scene (a lamp or chandelier in a dark room) is too small for `enterShare`
+     * and does not move p99, yet it clips and a stop of headroom keeps its detail. It asks for +1 only: at least
+     * `spotShare` of the frame near white while `spotDim` of it is more than `dimEv` EV below that. Allowed in low
+     * light too (the spot is what the stop is for); held with the same slack as the other levels.
+     */
+    static let spotShare: Float = 0.002
+    static let spotDim: Float = 0.75
+    static let dimEv: Float = 3
+    static let spotDimSlack: Float = 0.1
+
     /** Updates a different level must be asked for in a row before one step is taken (~1.2 s at 300 ms). */
     static let dwell = 4
 
@@ -53,14 +66,17 @@ struct DrAuto: Equatable, Sendable {
 
     /** Level the scene asks for when the current level is `current` (hysteresis keeps what is held while it still fits). */
     static func target(current: Int, scene: Scene) -> Int {
-        guard !scene.lowLight else { return 0 }
+        let held = current >= 1
+        let spot = scene.brightShare >= (held ? spotShare * keepFraction : spotShare)
+            && scene.dimShare >= (held ? spotDim - spotDimSlack : spotDim)
+        guard !scene.lowLight else { return spot ? 1 : 0 }
         for candidate in stride(from: 2, to: 0, by: -1) {
             let held = current >= candidate
             let share = held ? enterShare[candidate] * keepFraction : enterShare[candidate]
             let range = held ? enterRange[candidate] - keepRangeSlack : enterRange[candidate]
             if scene.brightShare >= share && scene.rangeEv >= range { return candidate }
         }
-        return 0
+        return spot ? 1 : 0
     }
 
     /**
@@ -68,7 +84,7 @@ struct DrAuto: Equatable, Sendable {
      * at once (more noise is the worse mistake).
      */
     mutating func update(_ scene: Scene) {
-        if scene.lowLight {
+        if scene.lowLight && Self.target(current: level, scene: scene) == 0 {
             level = 0
             pending = 0
             streak = 0
