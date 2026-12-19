@@ -47,6 +47,18 @@ final class BurstMotionTests: XCTestCase {
         XCTAssertEqual(Double(a.exposureNs) / 1e9 * Double(a.iso), 0.033 * 200, accuracy: 0.033 * 200 * 0.02)
     }
 
+    func testNightMayGoDarkerAtTheIsoCeiling() throws {
+        // Dark: 1/15 s at the highest ISO. Plain advice can't shorten it (the picture would darken); Night may, by 1 EV.
+        let ns: Int64 = 66_000_000
+        XCTAssertNil(BurstMotionMeter.advice(rate: 0.04, focalPx: focal, meteredNs: ns, meteredIso: 6400, baseFrames: 8, limits: limits))
+        let a = try XCTUnwrap(BurstMotionMeter.advice(
+            rate: 0.04, focalPx: focal, meteredNs: ns, meteredIso: 6400, baseFrames: 8, limits: limits,
+            maxDarkerEv: BurstMotionMeter.nightMaxDarkerEv, maxFrames: BurstMotionMeter.nightMaxFrames))
+        XCTAssertEqual(Double(a.exposureNs), Double(ns) / 2, accuracy: 1_000_000)
+        XCTAssertEqual(a.iso, 6400, accuracy: 1)
+        XCTAssertEqual(a.baseFrames, 16)
+    }
+
     func testRejectKeepsEnoughAndOnlyTheSmeared() {
         XCTAssertFalse(BurstFrameFilter.shouldReject(blurPx: 10, referenceBlurPx: 1, kept: 2))
         XCTAssertFalse(BurstFrameFilter.shouldReject(blurPx: 2, referenceBlurPx: 0.2, kept: 5))

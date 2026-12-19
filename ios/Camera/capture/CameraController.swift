@@ -3004,7 +3004,9 @@ final class CameraController: NSObject, @unchecked Sendable {
                 if self.hand == nil, !self.exposureLocked, let motion,
                    let advice = BurstMotionMeter.advice(
                        rate: motion.recentRate, focalPx: focalPx, meteredNs: advisedDurNs, meteredIso: advisedIso,
-                       baseFrames: max(1, baseFrames), limits: limits) {
+                       baseFrames: max(1, baseFrames), limits: limits,
+                       maxDarkerEv: nightPlan == nil ? 0 : BurstMotionMeter.nightMaxDarkerEv,
+                       maxFrames: nightPlan == nil ? BurstMotionMeter.maxFrames : BurstMotionMeter.nightMaxFrames) {
                     planBaseFrames = advice.baseFrames
                     planDurNs = advice.exposureNs
                     planIso = advice.iso

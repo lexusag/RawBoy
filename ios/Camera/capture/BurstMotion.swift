@@ -91,6 +91,9 @@ enum BurstMotionMeter {
     /** More frames than planned, at most this multiple and this many in all. */
     static let maxFrameFactor = 2.0
     static let maxFrames = 12
+    /** Night's own limits: in the dark the ISO is already at its ceiling, so a hand-held frame can only get shorter by being darker. */
+    static let nightMaxDarkerEv: Float = 1
+    static let nightMaxFrames = 16
 
     struct Advice: Equatable, Sendable {
         let exposureNs: Int64
@@ -103,6 +106,10 @@ enum BurstMotionMeter {
      * The shortened exposure and frame count for a shake of `rate` rad/s, or nil to keep the plan (steady hands, no
      * gyroscope, or nothing to gain). The light of the frames together stays as planned: gain (time x ISO) is kept per
      * frame, and frames are added in the proportion the time was cut, up to `maxFrameFactor`.
+     *
+     * `maxDarkerEv` > 0 lets a frame go that many stops darker than the light asked for once the ISO is at its ceiling
+     * (Night, hand-held in the dark: 1/15 s at the highest ISO smeared more than 3 px and the merge dropped half the
+     * frames); the develop lifts the merge back (`compensationEv`), and the extra frames win some of the light back.
      */
     static func advice(
         rate: Double?,
@@ -110,7 +117,9 @@ enum BurstMotionMeter {
         meteredNs: Int64,
         meteredIso: Float,
         baseFrames: Int,
-        limits: BurstExposureLimits
+        limits: BurstExposureLimits,
+        maxDarkerEv: Float = 0,
+        maxFrames frameCeiling: Int = BurstMotionMeter.maxFrames
     ) -> Advice? {
         guard let rate, rate.isFinite, rate > 0, focalPx > 0, meteredNs > 0, meteredIso > 0, baseFrames >= 1 else { return nil }
         let capSeconds = targetBlurPx / (rate * focalPx)
@@ -118,12 +127,13 @@ enum BurstMotionMeter {
         guard capNs < meteredNs else { return nil }
         let gainNsIso = Double(meteredNs) * Double(meteredIso)
         // The ISO ceiling bounds how short a frame can go without darkening the picture.
-        let byIsoNs = Int64((gainNsIso / Double(limits.maxIso)).rounded(.up))
+        let darker = Double(exp2(max(0, maxDarkerEv)))
+        let byIsoNs = Int64((gainNsIso / (Double(limits.maxIso) * darker)).rounded(.up))
         let target = max(capNs, floorNs, limits.minDurationNs, byIsoNs)
         guard Double(target) < 0.9 * Double(meteredNs) else { return nil }
         let iso = Float(min(max(gainNsIso / Double(target), Double(limits.minIso)), Double(limits.maxIso)))
         let factor = min(maxFrameFactor, Double(meteredNs) / Double(target))
-        let frames = min(max(maxFrames, baseFrames), Int((Double(baseFrames) * factor).rounded()))
+        let frames = min(max(frameCeiling, baseFrames), Int((Double(baseFrames) * factor).rounded()))
         return Advice(exposureNs: target, iso: iso, baseFrames: max(baseFrames, frames))
     }
 }
