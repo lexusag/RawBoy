@@ -1369,6 +1369,10 @@ let ukrainian: [String: String] = [
         "DR (+1 або +2) недоекспонує raw, щоб зберегти яскраві світлі тони, а потім повертає нормальну яскравість кадру.",
     "DR Auto picks Off, +1 or +2 for you, only when bright areas are about to clip.":
         "DR Авто сам вибирає Вимк., +1 або +2, лише коли яскраві ділянки ось-ось засвітляться.",
+    "DR curve":
+        "Крива DR",
+    "Softer highlights and shadows kept down for DR +1 and +2":
+        "М’якші світлі тони й не підняті тіні для DR +1 і +2",
     "Auto, now %s":
         "Авто, зараз %s",
     "Burst merge":

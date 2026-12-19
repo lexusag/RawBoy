@@ -2549,6 +2549,7 @@ final class CameraViewModel: ObservableObject {
         guard !isMerging else { return }
         change { $0.burstHighlightBracket = on }
     }
+    func setDrCurve(_ on: Bool) { change { $0.drCurve = on } }
     func setNightHint(_ on: Bool) { change { $0.nightHint = on } }
     /** The Night capsule's choice: a photo-mode setting that lasts until the app is closed, never stored. */
     func setNightMode(_ mode: NightMode) {
@@ -4895,6 +4896,8 @@ final class CameraViewModel: ObservableObject {
                     Self.log.notice("\(shot.name, privacy: .public) \(noiseKey, privacy: .public): \(noiseLine, privacy: .public)")
                     // Not for ISO and shutter by hand: a frame made dark on purpose stays dark.
                     if !displaySource && !shot.byHand { params.shadows = max(params.shadows, Self.backlightShadows(a.stats)) }
+                    // DR: the tone curve that goes with the level the camera really applied (not the one asked for).
+                    if !displaySource && s.drCurve { params = DrCurve.apply(params, drEv: shot.drEv) }
                     // Apply digital zoom crop to the developed JPEG/preview while keeping the saved DNG full-sensor.
                     if shot.digitalZoom > 1.001 {
                         let crop = ZoomPolicy.cropRect(digitalZoom: shot.digitalZoom)
