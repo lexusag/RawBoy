@@ -225,3 +225,105 @@ kernel void lePackLinear16Kernel(
     outRgb[base + 1] = ushort(rgb.g * 65535.0 + 0.5);
     outRgb[base + 2] = ushort(rgb.b * 65535.0 + 0.5);
 }
+
+// ---- Frame alignment (handheld video long exposures): a whole-pixel shift of each frame onto the first one. ----
+// Two searches over shifts, truncated L1 on sqrt(luma): a coarse one on a sparse grid (4 px steps), then a fine one
+// (1 px steps) around the coarse result. Everything stays on the GPU: the shift goes through a buffer.
+
+struct LeAlignParams {
+    int step;      // shift step in pixels
+    int radius;     // candidates run from -radius to +radius in x and y
+    int stride;    // sample grid spacing in pixels
+    float cap;     // a single sample counts at most this much (movers and water don't pull the fit)
+    uint useCenter;
+};
+
+static inline float leAlignLuma(float3 rgb) {
+    return sqrt(max(dot(leSanitize(rgb), kLeRec2020Luma), 0.0));
+}
+
+/** The first frame's luma at full size (what every later frame is fitted to). */
+kernel void leAlignRefKernel(
+    texture2d<float, access::read> input [[texture(0)]],
+    texture2d<float, access::write> outTex [[texture(1)]],
+    uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= outTex.get_width() || gid.y >= outTex.get_height()) return;
+    outTex.write(float4(leAlignLuma(input.read(gid).rgb), 0.0, 0.0, 1.0), gid);
+}
+
+/** One threadgroup per candidate shift: the summed truncated difference between the reference and the shifted frame. */
+kernel void leAlignCostKernel(
+    texture2d<float, access::read> ref [[texture(0)]],
+    texture2d<float, access::read> cur [[texture(1)]],
+    device const int2* center [[buffer(0)]],
+    device float* costs [[buffer(1)]],
+    constant LeAlignParams& p [[buffer(2)]],
+    uint tid [[thread_index_in_threadgroup]],
+    uint cand [[threadgroup_position_in_grid]]) {
+    threadgroup float partial[256];
+    int n = 2 * p.radius + 1;
+    int2 shift = (p.useCenter != 0 ? center[0] : int2(0)) + int2((int(cand) % n - p.radius) * p.step,
+                                                                   (int(cand) / n - p.radius) * p.step);
+    int w = int(ref.get_width());
+    int h = int(ref.get_height());
+    int margin = p.radius * p.step + 8;
+    int gw = max(1, (w - 2 * margin) / p.stride);
+    int gh = max(1, (h - 2 * margin) / p.stride);
+    int total = gw * gh;
+    float sum = 0.0;
+    for (int i = int(tid); i < total; i += 256) {
+        int2 pos = int2(margin + (i % gw) * p.stride, margin + (i / gw) * p.stride);
+        int2 q = pos + shift;
+        if (q.x < 0 || q.y < 0 || q.x >= w || q.y >= h) { sum += p.cap; continue; }
+        float a = ref.read(uint2(pos)).r;
+        float b = leAlignLuma(cur.read(uint2(q)).rgb);
+        sum += min(fabs(a - b), p.cap);
+    }
+    partial[tid] = sum;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint s = 128; s > 0; s >>= 1) {
+        if (tid < s) partial[tid] += partial[tid + s];
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    if (tid == 0) costs[cand] = partial[0] / float(total);
+}
+
+struct LePickParams {
+    int step;
+    int radius;
+    float lambda;  // cost per pixel of shift, so a flat scene stays put
+    uint useCenter;
+    int maxShift;  // beyond this (from zero) the fit is refused and the shift stays zero
+};
+
+/** Picks the cheapest candidate and writes the total shift (centre + offset). One thread. */
+kernel void leAlignPickKernel(
+    device const float* costs [[buffer(0)]],
+    device const int2* center [[buffer(1)]],
+    device int2* outShift [[buffer(2)]],
+    constant LePickParams& p [[buffer(3)]],
+    uint gid [[thread_position_in_grid]]) {
+    if (gid != 0) return;
+    int n = 2 * p.radius + 1;
+    int2 base = p.useCenter != 0 ? center[0] : int2(0);
+    float best = 1e30;
+    int2 bestShift = base;
+    for (int c = 0; c < n * n; c++) {
+        int2 off = int2((c % n - p.radius) * p.step, (c / n - p.radius) * p.step);
+        float v = costs[c] + p.lambda * float(abs(off.x) + abs(off.y));
+        if (v < best) { best = v; bestShift = base + off; }
+    }
+    if (abs(bestShift.x) > p.maxShift || abs(bestShift.y) > p.maxShift) bestShift = int2(0);
+    outShift[0] = bestShift;
+}
+
+/** The frame moved by the shift (what the accumulation and the kept frames take). Edges repeat. */
+kernel void leAlignApplyKernel(
+    texture2d<float, access::read> input [[texture(0)]],
+    texture2d<float, access::write> outTex [[texture(1)]],
+    device const int2* shift [[buffer(0)]],
+    uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= outTex.get_width() || gid.y >= outTex.get_height()) return;
+    int2 q = clamp(int2(gid) + shift[0], int2(0), int2(int(input.get_width()) - 1, int(input.get_height()) - 1));
+    outTex.write(input.read(uint2(q)), gid);
+}

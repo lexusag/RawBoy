@@ -4054,6 +4054,10 @@ final class CameraViewModel: ObservableObject {
             if preset.usesVideoPipeline {
                 do {
                     let accumulator = try LongExposureAccumulator()
+                    // Handheld: line the frames up so what holds still stays sharp. Not on a tripod (nothing to follow), nor
+                    // when the phone is already hot.
+                    accumulator.aligns = stabilityState != .tripod
+                        && ProcessInfo.processInfo.thermalState.rawValue < ProcessInfo.ThermalState.serious.rawValue
                     let plannedTotal = max(2, duration * 30)
                     let stopFlag = BurstStopFlag()
                     let started = Date()
