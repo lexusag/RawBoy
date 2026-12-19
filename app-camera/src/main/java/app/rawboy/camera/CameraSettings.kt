@@ -113,8 +113,11 @@ data class CameraSettings(
     val burstMode: BurstMode = BurstMode.AUTO,
     /** Seconds the shutter waits before shooting, so the phone can settle on a tripod: 0 (off), 2, 5 or 10 ([SELF_TIMERS]). */
     val selfTimer: Int = 0,
-    /** Long exposure: seconds of frames stacked into each photo, one of [LONG_EXPOSURES], or 0 for an ordinary shot. */
-    val longExposure: Int = 0,
+    /**
+     * LONG mode's length: seconds of frames stacked into each photo, one of [LONG_EXPOSURES]. Easy and Street mode put 0
+     * here (no long exposures). The mode itself is the shutter area's switch, never remembered (CameraViewModel.longMode).
+     */
+    val longExposure: Int = DEFAULT_LONG_EXPOSURE,
     /** How a long exposure's frames are stacked: the mean (smooth water), the brightest (trails), or a mean without passers-by. */
     val longExposureStack: app.rawboy.camera.capture.LongExposureStack = app.rawboy.camera.capture.LongExposureStack.WATER,
     /** Play the camera shutter click on each shot. Where the law requires it, Android plays it regardless (ShutterSound). */
@@ -388,17 +391,17 @@ data class CameraSettings(
     /** Raws per shot: [BURST_FRAMES] when the mode merges (for AUTO: when [lowLight]), else 1. */
     fun burstFrames(lowLight: Boolean): Int = if (burstMode.merges(lowLight)) BURST_FRAMES else 1
 
-    /** Self-timer and long exposure are experimental: they do nothing (and their buttons hide) unless [experimental] is on. */
+    /** The self-timer is experimental: it does nothing (and its button hides) unless [experimental] is on. */
     val activeSelfTimer: Int get() = if (experimental) selfTimer else 0
 
     /**
-     * The long exposure to take, or null when the mode is off. [sceneKey]: the viewfinder's scene key per unit of scale,
+     * The long exposure to take, or null when [longMode] (the LONG mode switch) is off. [sceneKey]: the viewfinder's scene key per unit of scale,
      * turned into the raw's key by the lens's calibration ([ViewfinderGain.longExposureKey], [level] and the frame's
      * [neutralFloor]); none until the lens is calibrated. [tripod]: the Tripod switch is on, so frames aren't aligned.
      * Phones under 6 GB stack the outlier-rejecting choices as a plain mean ([LongExposureStack.forMemory]).
      */
-    fun longExposureSpec(sceneKey: Float?, level: PreviewLevel, neutralFloor: Float, tripod: Boolean = false): app.rawboy.camera.capture.LongExposure? =
-        if (experimental && longExposure > 0) {
+    fun longExposureSpec(longMode: Boolean, sceneKey: Float?, level: PreviewLevel, neutralFloor: Float, tripod: Boolean = false): app.rawboy.camera.capture.LongExposure? =
+        if (longMode && longExposure > 0) {
             val stack = longExposureStack.forMemory(DeviceMemory.heavyFeatures)
             app.rawboy.camera.capture.LongExposure(
                 longExposure, stack,
@@ -546,8 +549,11 @@ data class CameraSettings(
         /** Self-timer choices in seconds; the button cycles through them. */
         val SELF_TIMERS = listOf(0, 2, 5, 10)
 
-        /** Long exposure lengths in seconds (0 = off); the button cycles through them. */
-        val LONG_EXPOSURES = listOf(0, 5, 10, 30, 60)
+        /** LONG mode's lengths in seconds (the duration row). */
+        val LONG_EXPOSURES = listOf(5, 10, 30, 60)
+
+        /** LONG mode's length before a preset is picked (Water's own). */
+        const val DEFAULT_LONG_EXPOSURE = 5
 
         /** Length of a random light leak sequence (photos per cycle). */
         const val LIGHT_LEAK_SEQUENCE_SIZE = 5

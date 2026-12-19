@@ -1,0 +1,7 @@
+**LONG mode and FX panel (Android Camera, 2026-12-19)**
+
+- Long exposure is out of Experimental: **LONG** joins **PHOTO** and **VIDEO** in the mode switch above the shutter (off at every start; not in Easy or Street mode). A capsule beside the stock's name (sideways: under Film and B&W) shows the preset and length, **Water · 5s**, and opens a panel over the bottom of the picture with **Water**, **Trails**, **Remove people** and **Night** and **5, 10, 30, 60 s**. A new preset brings its own length (Water 5 s, Trails 30 s, Remove people and Night 10 s), as on the iPhone.
+- In LONG mode the flash and ISO/shutter by hand wait until you go back to PHOTO.
+- The hourglass button and Settings › Long exposure stacks as are gone; Settings › Experimental keeps only **Self-timer**.
+- New **FX** button right of the shutter (sideways: beside Film and B&W), as on the iPhone: **Light leak** on/off, **How often**, **Sprockets on short sides too** and the **Frame** (tap the chosen one to turn frames off). Two dots on the button show the leak and the frame. The Frames button left the top bar (Easy mode keeps it).
+- Code: `ui/CameraScreen.kt` (`ModeSwitch`, `LongExposurePill`, `LongExposurePanel`, `FxButton`, `EffectsPanel`), `CameraViewModel.setLongMode`, `CameraSettings.longExposureSpec(longMode, …)`, `capture/LongExposureStack.kt` (`label`, `defaultSeconds`), `ui/Help.kt`, `i18n/StringsUk.kt`. Not yet tried on a phone.

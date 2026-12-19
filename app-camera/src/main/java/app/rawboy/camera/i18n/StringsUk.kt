@@ -434,14 +434,6 @@ internal val UKRAINIAN: Map<String, String> = mapOf(
         "Велика кнопка й лише основне; інші налаштування чекають",
     "Settings › Easy mode: a simple camera for someone who just wants photos. Only the picture, the lenses, RAW, Frames, the flash, Photo / Video, Colour or B&W (the default colour film, or the default black and white film) and a big shutter; no borders, light leaks, timer or Brightness and Warmth. Settings shows only a few choices then; switch Easy mode off there to get everything back as it was." to
         "Налаштування › Простий режим: проста камера для того, хто просто хоче фото. Лише зображення, об’єктиви, RAW, Рамки, спалах, Фото / Відео, Колір або Ч/Б (типова кольорова плівка або типова чорно-біла) й велика кнопка затвора; без облямівок, засвічень, таймера, Яскравості й Теплоти. Налаштування тоді показують лише кілька пунктів; вимкніть там Простий режим, щоб усе повернулося як було.",
-    "Self-timer and long exposure" to
-        "Автоспуск і довга витримка",
-    "Two buttons beside the Photo / Video switch" to
-        "Дві кнопки біля перемикача Фото / Відео",
-    "Long exposure stacks as" to
-        "Довга витримка складається як",
-    "5 to 60 s; not with flash or full sensor size. Frames are lined up for small hand shake unless Tripod is on. Timer: 2, 5 or 10 s" to
-        "5–60 с; без спалаху й повного розміру сенсора. Кадри вирівнюються проти легкого тремтіння рук, якщо не ввімкнено Штатив. Таймер: 2, 5 або 10 с",
     "The mean of the frames: smooth water and clouds, like an ND filter" to
         "Середнє кадрів: гладка вода й хмари, як ND-фільтр",
     "The brightest of the frames: light and star trails; use a tripod" to
@@ -680,8 +672,6 @@ internal val UKRAINIAN: Map<String, String> = mapOf(
         "RAW",
     "Save raw DNG only by default (lit), with a processed JPEG preview embedded inside the DNG (3000 px at quality 85 by default; 12 MP or Pure RAW in Settings). Enable Settings › Also save JPEG to save a standalone JPEG alongside the DNG. Struck through: JPEG only." to
         "Типово зберігає лише RAW DNG (світиться) із вбудованим обробленим JPEG-прев’ю всередині DNG (типово 3000 px, якість 85; у налаштуваннях можна обрати 12 Мп або Чистий RAW). Увімкніть Налаштування › Також зберігати JPEG, щоб зберігати окремий JPEG поруч із DNG. Закреслено: лише JPEG.",
-    "Enable or disable photo frames (restoring the last frame chosen in Settings, or Pentax 645 by default). Lit when a frame is active." to
-        "Вмикає або вимикає рамки фото (повертає останню рамку з налаштувань, типово Pentax 645). Світиться, коли рамка активна.",
     "Burst (stacked frames)" to
         "Серія (складені кадри)",
     "Merge 8 frames into each shot without flash for less noise. Tap to cycle On, Auto (small A: merges in low light only; the default) and Off. Coloured when the next shot will merge, gray when it won't. Same as the Settings choice." to
@@ -690,10 +680,6 @@ internal val UKRAINIAN: Map<String, String> = mapOf(
         "Спалах",
     "Turns Focus-flash on or off: the light comes on to help focusing, then the flash fires. On the selfie camera it lights the screen: a bright frame around the picture, with the screen at full brightness, for the moment of the shot." to
         "Вмикає або вимикає спалах із підсвіткою фокусу: світло вмикається, щоб допомогти навести фокус, потім спрацьовує спалах. На камері для селфі світиться екран: яскрава рамка навколо картинки з екраном на повну яскравість на мить знімка.",
-    "Timer and long exposure (Experimental)" to
-        "Таймер і довга витримка (експериментально)",
-    "Turn on Settings › Experimental features to get two more buttons beside the Photo / Video switch, under the picture. Timer: Off, 2, 5 or 10 s; the shutter counts down first so the phone can settle on a tripod, and pressing it again cancels. Long exposure: Off, 5, 10, 30 or 60 s of frames stacked into one photo, like an ND filter; the shutter stops it early. Settings picks how the frames stack: Water (their mean: smooth water and clouds), Trails (the brightest of them: light and star trails; the button shows an L), Remove people (what most frames agree on, so people and cars passing through drop out; P) or Night (the same with longer frames, for a night scene without planes or headlights; N). Except for Trails, frames are lined up for small hand shake unless Tripod is on; a tripod still gives the sharpest result. Not used with flash or the full sensor resolution. Remove people and Night need more memory and are not offered on phones under 6 GB." to
-        "Увімкніть Налаштування › Експериментальні функції, щоб з’явилися ще дві кнопки біля перемикача Фото / Відео під зображенням. Таймер: вимк., 2, 5 або 10 с; затвор спершу відлічує, щоб телефон заспокоївся на штативі, повторне натискання скасовує. Довга витримка: вимк., 5, 10, 30 або 60 с кадрів, складених в одне фото, як ND-фільтр; затвор зупиняє її раніше. У налаштуваннях можна вибрати, як складаються кадри: «Вода» (їхнє середнє: гладка вода й хмари), «Сліди» (найсвітліше з них: сліди світла й зірок; на кнопці L), «Без людей» (те, у чому збігається більшість кадрів, тож люди й машини, що проходять повз, зникають; P) або «Ніч» (те саме з довшими кадрами, для нічної сцени без літаків і фар; N). Крім «Слідів», кадри вирівнюються проти легкого тремтіння рук, якщо не ввімкнено Штатив; найчіткіше все одно зі штативом. Не працює зі спалахом і повною роздільністю сенсора. «Без людей» і «Ніч» потребують більше пам’яті й недоступні на телефонах із менш ніж 6 ГБ.",
     "Save as HEIC (only on phones with a hardware HEIC encoder: about half a JPEG's size), JPEG quality, Look strength, Smaller photos, 50 MP / 48 MP (full sensor resolution on lenses that offer it; single frame, slower to save), Merge 8 frames (On, Auto or Off; each shot merges a burst of raws: less noise; hold still), Geotag (saves where each photo was taken; asks for location access when turned on), HDR gain map (Ultra HDR JPEGs: extra highlight range on HDR screens, off by default), Frames (Off by default, Date stamp in DD MM 'YY / 'YY MM DD / MM DD 'YY, or Pentax 645 film rebate with today's frame #, mode, shutter speed, aperture, EV, metering and focal length; both render in black and white in B&W mode), Grain (on by default), QR codes (on by default), Grid (a 3 x 3 grid over the viewfinder, off by default), Level (a line that turns yellow when the phone is straight, off by default), Histogram (live red, green and blue levels in a corner of the viewfinder), Remember camera & settings, Reset settings to defaults (keeps learned camera calibration), the phone profile (near the end: the chip and model detected and whether the camera has numbers tuned for it or the neutral profile for a phone nobody has tested), Share device report (a text file about this phone's cameras, GPU and video encoders for tuning the camera to it; it goes only where you send it), Collect tuning data (keeps a small copy of the viewfinder and of the photo for the next 10 shots, with the camera's log; Share tuning data sends them with the device report as one file, Delete removes them) and the licences." to
         "Зберігати як HEIC (лише на телефонах з апаратним кодувальником HEIC: приблизно вдвічі менше за JPEG), Якість JPEG, Сила стилю, Менші фото, 50 Мп / 48 Мп (повна роздільність сенсора на об’єктивах, що її мають; один кадр, зберігається довше), Об’єднувати 8 кадрів (Увімк., Авто або Вимк.; кожен знімок об’єднує серію raw: менше шуму; тримайте міцно), Геотег (зберігає, де зроблено фото; просить доступ до геолокації під час вмикання), Карта підсилення HDR (JPEG Ultra HDR: ширший діапазон світлих тонів на HDR-екранах, типово вимкнено), Рамки (типово вимкнено; штамп дати у форматі ДД ММ 'РР / 'РР ММ ДД / ММ ДД 'РР або плівкова рамка Pentax 645 із сьогоднішнім № кадру, режимом, витримкою, діафрагмою, EV, замірем і фокусною відстанню; в режимі Ч/Б обидві чорно-білі), Зерно (типово ввімкнено), QR-коди (типово ввімкнено), Сітка (сітка 3 × 3 на видошукачі, типово вимкнено), Рівень (лінія, що жовтіє, коли телефон рівно, типово вимкнено), Гістограма (живі рівні червоного, зеленого й синього в куті видошукача), Пам’ятати камеру й налаштування, Скинути налаштування (зберігає калібрування камери), профіль телефону (ближче до кінця: виявлений чип і модель та чи має камера підібрані для нього числа, чи нейтральний профіль для непротестованого телефону), Надіслати звіт про пристрій (текстовий файл про камери, GPU і відеокодери телефону для налаштування камери; надсилається лише туди, куди ви його відправите), Зібрати дані для налаштування (зберігає невеликі копії видошукача й фото для наступних 10 знімків разом із журналом камери; «Надіслати дані» відправляє їх разом зі звітом про пристрій одним файлом, «Видалити» стирає їх) і ліцензії.",
     "No microphone access: videos will have no sound" to
@@ -1150,4 +1136,36 @@ internal val UKRAINIAN: Map<String, String> = mapOf(
         "З увімкненим RAW зберігається файл DNG для власної обробки.",
     "To get a finished photo too, turn on Also save JPEG in Settings." to
         "Щоб разом із DNG було й готове фото, увімкніть «Також зберігати JPEG» у Налаштуваннях.",
+    "LONG" to
+        "ДОВГА",
+    "%ss" to
+        "%s с",
+    "Not at full sensor resolution: pick another lens or size" to
+        "Не на повній роздільності сенсора: виберіть інший об’єктив або розмір",
+    "Effects" to
+        "Ефекти",
+    "Light leak" to
+        "Засвітка",
+    "How often" to
+        "Як часто",
+    "%s of %s" to
+        "%s з %s",
+    "Sprockets on short sides too" to
+        "Перфорація й на коротких сторонах",
+    "tap the selected frame to turn it off" to
+        "торкніться вибраної рамки, щоб вимкнути",
+    "A timer button beside the Photo / Long / Video switch: 2, 5 or 10 s" to
+        "Кнопка автоспуску біля перемикача Фото / Довга / Відео: 2, 5 або 10 с",
+    "Long exposure (LONG)" to
+        "Довга витримка (ДОВГА)",
+    "LONG in the mode switch above the shutter stacks frames into one photo, like an ND filter. The pill beside the stock name shows the preset and length (Water · 5s); tap it for the presets and 5, 10, 30 or 60 s. Water: the mean of the frames (smooth water and clouds). Trails: the brightest of them (light and star trails). Remove people: what most frames agree on, so people and cars passing through drop out. Night: the same with longer frames, for a night scene without planes or headlights. Each preset brings its own length. Except for Trails, frames are lined up for small hand shake unless Tripod is on; a tripod still gives the sharpest result. The shutter stops it early. No flash and no ISO or shutter by hand in LONG mode; not at the full sensor resolution. Remove people and Night need more memory and are not offered on phones under 6 GB." to
+        "ДОВГА в перемикачі режимів над кнопкою затвора складає кадри в одне фото, як ND-фільтр. Кнопка біля назви плівки показує пресет і тривалість (Вода · 5 с); торкніться її, щоб вибрати пресет і 5, 10, 30 або 60 с. Вода: середнє кадрів (гладка вода й хмари). Сліди: найяскравіше з них (сліди вогнів і зірок). Без людей: те, у чому сходиться більшість кадрів, тож люди й авто, що проходять, зникають. Ніч: те саме з довшими кадрами, для нічної сцени без літаків і фар. Кожен пресет має свою тривалість. Крім Слідів, кадри вирівнюються для невеликого тремтіння рук, якщо не ввімкнено Штатив; штатив усе одно дає найрізкіший результат. Кнопка затвора зупиняє зйомку раніше. У режимі ДОВГА немає спалаху та ручних ISO і витримки; не на повній роздільності сенсора. Без людей і Ніч потребують більше пам’яті й недоступні на телефонах з пам’яттю менше 6 ГБ.",
+    "FX (beside the shutter)" to
+        "FX (біля кнопки затвора)",
+    "Opens the effects for photos: Light leak adds a random film light leak, every shot or 1 to 4 of every 5, with sprocket holes on the short sides too if you like; Frame picks the date stamp or a film border (tap the selected one to turn frames off). The two dots under FX light up for the leak and the frame. The same settings as in Settings." to
+        "Відкриває ефекти для фото: Засвітка додає випадкову плівкову засвітку, на кожен кадр або 1–4 з кожних 5, за бажання з перфорацією й на коротких сторонах; Рамка вибирає штамп дати або плівкову рамку (торкніться вибраної, щоб вимкнути рамки). Дві точки під FX світяться для засвітки та рамки. Ті самі налаштування, що й у Налаштуваннях.",
+    "Self-timer (Experimental)" to
+        "Автоспуск (експериментально)",
+    "Turn on Settings › Experimental › Self-timer to get a timer button beside the mode switch: Off, 2, 5 or 10 s; the shutter counts down first so the phone can settle on a tripod, and pressing it again cancels." to
+        "Увімкніть Налаштування › Експериментальні › Автоспуск, щоб біля перемикача режимів з’явилася кнопка автоспуску: Вимк., 2, 5 або 10 с; затвор спершу відлічує час, щоб телефон устиг завмерти на штативі, а повторне натискання скасовує.",
 )
