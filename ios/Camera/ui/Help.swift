@@ -41,6 +41,7 @@ private var helpTopics: [HelpTopic] {
             tr("Drag the dial, or tap one of the values below it."),
             tr("EV makes the photo brighter (+) or darker (−)."),
             tr("DR (+1 or +2) underexposes the raw to protect bright highlights, then lifts the picture back to normal brightness."),
+            tr("DR Auto picks Off, +1 or +2 for you, only when bright areas are about to clip."),
             tr("You set the white values, the camera picks the gray ones marked A. The yellow one is on the dial."),
             tr("AUTO, or a second tap on the chosen name, gives a value back to the camera."),
             tr("Your values stay when you change the lens, camera or photo and video."),

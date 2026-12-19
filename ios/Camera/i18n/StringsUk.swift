@@ -1367,6 +1367,10 @@ let ukrainian: [String: String] = [
         "Вимкнути: %s",
     "DR (+1 or +2) underexposes the raw to protect bright highlights, then lifts the picture back to normal brightness.":
         "DR (+1 або +2) недоекспонує raw, щоб зберегти яскраві світлі тони, а потім повертає нормальну яскравість кадру.",
+    "DR Auto picks Off, +1 or +2 for you, only when bright areas are about to clip.":
+        "DR Авто сам вибирає Вимк., +1 або +2, лише коли яскраві ділянки ось-ось засвітляться.",
+    "Auto, now %s":
+        "Авто, зараз %s",
     "Burst merge":
         "Об’єднання серії",
     "Uses the selected RAW format for every shot":

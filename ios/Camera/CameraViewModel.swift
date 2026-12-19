@@ -199,6 +199,7 @@ private final class BurstStopFlag: @unchecked Sendable {
 @MainActor
 final class CameraViewModel: ObservableObject {
     private static let log = Logger(subsystem: "app.rawboy", category: "RawBoyCamera")
+    private static let drLog = Logger(subsystem: "app.rawboy", category: "RawBoyDrAuto")
     static let jpegNaming = OutputNaming(folder: Edition.album, suffix: Edition.jpegSuffix)
     static let rawNaming = OutputNaming(folder: Edition.rawAlbum, suffix: "")
 
@@ -659,6 +660,8 @@ final class CameraViewModel: ObservableObject {
         var captureEv: Float = 0
     }
     private var live: Live?
+    /** DR Auto's pick from the live frames (see `DrAuto`); reset with the live copy and when DR is not Auto. */
+    private var drAuto = DrAuto()
     /** The held exposure's develop from before `dropLive`: the next frame takes its tone over. */
     private var heldTone: DevelopParams?
     /**
@@ -2090,8 +2093,26 @@ final class CameraViewModel: ObservableObject {
                     eased.contrast = last.contrast
                 }
                 self.live = Live(base: base, stats: stats, defaults: defaults, auto: eased, captureEv: captureEv)
+                self.updateDrAuto(stats: stats, scale: scale, captureEv: captureEv, lowLight: nextLowLight)
                 self.publish()
             }
+        }
+    }
+
+    /**
+     * DR Auto reads the analysed frame: how much of it sits near the viewfinder's white and how wide it is. Skipped
+     * while DR is not Auto and while the exposure is held (the frame is no longer AE's).
+     */
+    private func updateDrAuto(stats: SceneStats, scale: Float, captureEv: Float, lowLight: Bool) {
+        guard settings.highlightProtection == .auto else { return }
+        guard manualExposure == nil, !exposureHeld else { return }
+        let scene = DrAuto.Scene(
+            brightShare: stats.fractionAbove(DrAuto.brightThresholdLog2(scale: scale, captureEv: captureEv)),
+            rangeEv: stats.dynamicRange, lowLight: lowLight)
+        let before = drAuto.level
+        drAuto.update(scene)
+        if drAuto.level != before {
+            Self.drLog.notice("DR auto \(before, privacy: .public) -> \(self.drAuto.level, privacy: .public): bright \(scene.brightShare, privacy: .public) range \(scene.rangeEv, privacy: .public) EV low light \(scene.lowLight, privacy: .public)")
         }
     }
 
@@ -2102,6 +2123,7 @@ final class CameraViewModel: ObservableObject {
     private func dropLive() {
         heldTone = manualExposure != nil || exposureHeld ? live?.auto ?? heldTone : nil
         heldMatchKey = live.map { $0.stats.key * exp2f(-$0.captureEv) } ?? heldMatchKey
+        drAuto.reset()
         live = nil
         videoBase = nil
         frameGeneration &+= 1
@@ -2296,8 +2318,13 @@ final class CameraViewModel: ObservableObject {
     /** Highlight Protection (`DR`: Off / +1 / +2 EV) for photo mode. */
     func setHighlightProtection(_ dr: HighlightProtection) {
         guard dr != settings.highlightProtection else { return }
+        // Auto starts from Off and decides on the next frames; leaving it forgets what it had picked.
+        drAuto.reset()
         change { $0.highlightProtection = dr }
     }
+
+    /** What DR Auto picked for the scene in front of the lens now (0, 1 or 2 EV); only read while DR is Auto. */
+    var drAutoEv: Float { Float(drAuto.level) }
 
     /** Whether the current lens shoots JPEG only (no RAW); DR is bypassed on such lenses. */
     var isJpegOnly: Bool { controller.shootsJpeg }
@@ -2306,7 +2333,8 @@ final class CameraViewModel: ObservableObject {
     var activeDrEv: Float {
         guard !videoMode else { return 0 }
         return HighlightProtection.effectiveEv(settings.highlightProtection, flashOn: flashFires,
-                                               jpegOnly: controller.shootsJpeg, manualExposure: manualExposure != nil)
+                                               jpegOnly: controller.shootsJpeg, manualExposure: manualExposure != nil,
+                                               autoEv: drAutoEv)
     }
 
     /** The readout's shutter speed and ISO: a flash shot keeps the iPhone's own (flash) exposure, so it shows AE's. */
@@ -2351,7 +2379,7 @@ final class CameraViewModel: ObservableObject {
             $0.showHistogram = true
             $0.videoStabilization = !what.contains("nostab")
             $0.exposureEv = what.contains("ev") ? 2.0 / 3 : 0
-            $0.highlightProtection = what.contains("dr2") ? .ev2 : what.contains("dr1") ? .ev1 : .off
+            $0.highlightProtection = what.contains("dr2") ? .ev2 : what.contains("dr1") ? .ev1 : what.contains("drauto") ? .auto : .off
         }
         manualExposure = what.contains("manual")
             ? ManualExposure(shown: .init(exposureNs: 16_666_667, iso: 400), meteredGain: 4, autoEv: 0, exposureEv: 0,
@@ -3994,7 +4022,8 @@ final class CameraViewModel: ObservableObject {
         // by hand (Exposure != 0, DR != Off, manual ISO/shutter): its raw isn't at the viewfinder's metering.
         let manual = manualExposure
         let effectiveDrEv = HighlightProtection.effectiveEv(s.highlightProtection, flashOn: flash != .off,
-                                                            jpegOnly: jpegLens, manualExposure: manual != nil)
+                                                            jpegOnly: jpegLens, manualExposure: manual != nil,
+                                                            autoEv: drAutoEv)
         let viewfinderKey = flash == .off && s.exposureEv == 0 && effectiveDrEv == 0 && manual == nil && !jpegLens
             ? live?.stats.key : nil
         // ProRAW through a manual exposure (Exposure != 0, ISO and shutter by hand, AE LOCK) is taken at .speed: its raw
