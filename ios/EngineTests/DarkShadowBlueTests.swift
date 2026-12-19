@@ -76,7 +76,8 @@ final class DarkShadowBlueTests: XCTestCase {
 
     /** One variant: [fixBlack] exact black + pedestal, [neutral] shadow colour fade, [floorDenoise] the dark-scene colour denoise floor. */
     private func render(_ url: URL, fixBlack: Bool, neutralDiv: Float, floorDenoise: Bool, shadowLift: Bool = true, extraBlack: Float = 0) throws -> Stats {
-        let img = try RawImage.open(data: try Data(contentsOf: url, options: .mappedIfSafe), extraBlack: extraBlack)  // fixBlack unavailable here (357b996e not in this build)
+        let img = try RawImage.open(data: try Data(contentsOf: url, options: .mappedIfSafe), extraBlack: extraBlack,
+                                    exactBlack: fixBlack, blackPedestal: fixBlack ? -1 : 0)
         defer { img.close() }
         let a = AutoAnalysis.analyze(img, label: "dark", noiseIsoScale: 4, fallbackIso: Float(img.iso), detectSkin: false,
                                      meter: nil, phoneAe: true, captureEv: 0, splitLuma: false, skinFeatures: false)
@@ -98,10 +99,9 @@ final class DarkShadowBlueTests: XCTestCase {
     func testBlueInDarkestBlocksByStep() throws {
         guard let path = ProcessInfo.processInfo.environment["RAWBOY_DARK_DNG"] else { throw XCTSkip("RAWBOY_DARK_DNG not set") }
         let url = URL(fileURLWithPath: path)
-        let rows: [(String, Float)] = [("base", 0), ("extraBlack 0.0005", 0.0005), ("extraBlack 0.001", 0.001),
-                                       ("extraBlack 0.002", 0.002), ("extraBlack 0.004", 0.004)]
-        for (name, eb) in rows {
-            let s = try render(url, fixBlack: false, neutralDiv: 0, floorDenoise: false, shadowLift: true, extraBlack: eb)
+        let rows: [(String, Bool, Float, Bool)] = [("pedestal black", true, 0, false), ("pedestal + floor", true, 0, true)]
+        for (name, fix, nd, fl) in rows {
+            let s = try render(url, fixBlack: fix, neutralDiv: nd, floorDenoise: fl, shadowLift: true)
             let line = String(format: "%@ | %@ | mean R %.1f G %.1f B %.1f | std R %.2f G %.2f B %.2f | B-R %.2f | midSat %.3f",
                               url.lastPathComponent, name, s.mean[0], s.mean[1], s.mean[2], s.std[0], s.std[1], s.std[2],
                               s.mean[2] - s.mean[0], s.midSat)

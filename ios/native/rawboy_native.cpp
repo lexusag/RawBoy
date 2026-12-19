@@ -137,9 +137,9 @@ void rb_shadow_neutralize(RBImage* image, float knee, float strength) {
         t = std::min(std::max(t, 0.0f), 1.0f);
         t = t * t * (3.0f - 2.0f * t);
         const float keep = 1.0f - strength * (1.0f - t);
-        p[0] = rawboy::floatToHalf(l + (r - l) * keep);
-        p[1] = rawboy::floatToHalf(l + (g - l) * keep);
-        p[2] = rawboy::floatToHalf(l + (b - l) * keep);
+        p[0] = rawboy::floatToHalfSigned(l + (r - l) * keep, -knee);
+        p[1] = rawboy::floatToHalfSigned(l + (g - l) * keep, -knee);
+        p[2] = rawboy::floatToHalfSigned(l + (b - l) * keep, -knee);
     }
 }
 const char* rb_camera(const RBImage* image) { return image->image.camera.c_str(); }
