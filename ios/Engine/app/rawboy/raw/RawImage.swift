@@ -353,6 +353,18 @@ public final class RawImage: @unchecked Sendable {
         }
         let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
         let orientation = (properties?[kCGImagePropertyOrientation] as? NSNumber)?.int32Value ?? 1
+        return try openDisplay(image: image, orientation: orientation, file: data)
+    }
+
+    /**
+     * An already decoded display-referred [image] (a video frame, say) as a display source: the same open as a HEIC or
+     * PNG, with no file behind it (so no EXIF). Blocking, one frame at a time: it holds the picture as half floats.
+     */
+    public static func open(displayImage image: CGImage) throws -> RawImage {
+        try openDisplay(image: image, orientation: 1, file: nil)
+    }
+
+    private static func openDisplay(image: CGImage, orientation: Int32, file: Data?) throws -> RawImage {
         let w = image.width, h = image.height
         // Half-float RGBA is 8 bytes a pixel: a hostile or broken file claiming a huge size would ask for gigabytes.
         guard w > 0, h > 0, w * h <= maxImageIOPixels else {
@@ -373,11 +385,14 @@ public final class RawImage: @unchecked Sendable {
         }
         guard drawn else { throw RawImageError(message: "Cannot decode file: no float bitmap context") }
         var error = [CChar](repeating: 0, count: 512)
-        let handle = pixels.withUnsafeBufferPointer { px in
-            data.withUnsafeBytes { file in
-                rb_open_pixels(px.baseAddress, Int32(w), Int32(h), rowBytes, orientation,
-                               file.bindMemory(to: UInt8.self).baseAddress, file.count, &error, error.count)
+        let handle = pixels.withUnsafeBufferPointer { px -> OpaquePointer? in
+            if let file {
+                return file.withUnsafeBytes { bytes in
+                    rb_open_pixels(px.baseAddress, Int32(w), Int32(h), rowBytes, orientation,
+                                   bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count, &error, error.count)
+                }
             }
+            return rb_open_pixels(px.baseAddress, Int32(w), Int32(h), rowBytes, orientation, nil, 0, &error, error.count)
         }
         guard let handle else { throw RawImageError(message: String(cString: error)) }
         return RawImage(handle: handle)

@@ -433,7 +433,16 @@ struct CameraScreen: View {
             }
         }
         .fullScreenCover(isPresented: $showGallery, onDismiss: { vm.syncLastShotFromGallery() }) {
-            GalleryView(store: vm.gallery, onDismiss: { showGallery = false })
+            GalleryView(store: vm.gallery, onDismiss: { showGallery = false },
+                        saveTimelapse: { await vm.saveTimelapseVideo($0) })
+        }
+        // A timelapse take that just ended opens its editor; the camera behind it is stopped like behind the gallery.
+        .fullScreenCover(item: $vm.timelapseToEdit) { manifest in
+            TimelapseEditorView(manifest: manifest, saveToPhotos: { await vm.saveTimelapseVideo($0) },
+                                onClose: { vm.timelapseToEdit = nil })
+        }
+        .onChange(of: vm.timelapseToEdit == nil) { _, closed in
+            if closed { if !showGallery { vm.galleryClosed() } } else { vm.galleryOpened() }
         }
         .onChange(of: vm.recordingSeconds != nil) { _, recording in
             if recording { stockTrayOpen = false }
@@ -442,6 +451,10 @@ struct CameraScreen: View {
         .onChange(of: showGallery) { _, open in
             if open { vm.galleryOpened() } else { vm.galleryClosed() }
         }
+        #if DEBUG
+        // Debug: RAWBOY_OPEN_GALLERY=1 opens the gallery at launch (the simulator has no shots to tap).
+        .onAppear { if ProcessInfo.processInfo.environment["RAWBOY_OPEN_GALLERY"] != nil { showGallery = true } }
+        #endif
         .onChange(of: vm.shutterCount) { _, _ in
             // Shutter feedback: the viewfinder blinks dark, the shutter button dips, and a haptic tick.
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
@@ -1003,6 +1016,17 @@ struct CameraScreen: View {
         }
     }
 
+    /** Free space and what it holds, under the histogram, in video and timelapse (design page 22). */
+    @ViewBuilder private func freeSpaceWidget(landscape: Bool) -> some View {
+        if vm.videoMode, vm.status == .ready, !vm.compare {
+            let top = landscape ? Self.sidewaysInset : Self.rowCenter - 18 + (stabilizationShown ? cameraHitSize : 0)
+            FreeSpaceWidget(timelapse: vm.timelapseMode, elapsed: vm.recordingSeconds, bitrate: vm.settings.videoQuality.bitrate)
+                .padding(.top, top + (vm.settings.showHistogram ? 36 + 6 : 4))
+                .padding(.trailing, landscape ? Self.sidewaysInset : Self.rowInset)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+        }
+    }
+
     /**
      Sideways, at the top centre of the picture: the readout in its pill, and left of it the bar's status (recording
      timer, Retry, Saving…).
@@ -1438,6 +1462,7 @@ struct CameraScreen: View {
                     }
                 }
                 infoWidget(landscape: landscape, narrow: narrow)
+                freeSpaceWidget(landscape: landscape)
                 if landscape { readoutPill(narrow: narrow) }
                 topStack(landscape: landscape)
                 if let leakHint {
@@ -1642,9 +1667,8 @@ struct CameraScreen: View {
             }
             HStack {
                 lastPhoto
-                Spacer()
+                // The scrolling strip takes all the room between the gallery and the flip button.
                 modeSwitch(vertical: false)
-                Spacer()
                 switchButton
             }
         }
@@ -1654,7 +1678,7 @@ struct CameraScreen: View {
         .contentShape(Rectangle())
         .simultaneousGesture(DragGesture(minimumDistance: 40).onEnded { drag in
             if abs(drag.translation.width) > 2 * abs(drag.translation.height) {
-                vm.setVideoMode(drag.translation.width < 0)
+                swipeMode(toTheLeft: drag.translation.width < 0)
             }
         })
     }
@@ -1904,7 +1928,19 @@ struct CameraScreen: View {
         .accessibilityIdentifier("cam.shutter")
     }
 
-    /** PHOTO / LONG / VIDEO by the shutter: the active side sits in a capsule. Not while recording or merging. */
+    /** A sideways swipe on the shutter area: left goes towards TIMELAPSE (PHOTO, VIDEO, TIMELAPSE), right back to PHOTO. */
+    private func swipeMode(toTheLeft: Bool) {
+        if toTheLeft {
+            if vm.timelapseMode { return }
+            if vm.videoMode { vm.setTimelapseMode(true) } else { vm.setVideoMode(true) }
+        } else if vm.timelapseMode {
+            vm.setVideoMode(true)
+        } else {
+            vm.setVideoMode(false)
+        }
+    }
+
+    /** PHOTO / LONG / VIDEO / TIMELAPSE by the shutter: the active side sits in a capsule. Not while recording or merging. */
     private func modeSwitch(vertical: Bool, itemHeight: CGFloat = cameraHitSize) -> some View {
         let locked = vm.recordingSeconds != nil || vm.isMerging
         return Group {
@@ -1920,22 +1956,46 @@ struct CameraScreen: View {
                             vm.setLongExposureMode(true)
                         }
                     }
-                    modeItem("VIDEO", active: vm.videoMode, id: "video", accent: NoticeColors.lock, height: itemHeight) {
+                    modeItem("VIDEO", active: vm.videoMode && !vm.timelapseMode, id: "video", accent: NoticeColors.lock, height: itemHeight) {
                         vm.setVideoMode(true)
+                    }
+                    modeItem("TIMELAPSE", active: vm.timelapseMode, id: "timelapse", accent: NoticeColors.lock, height: itemHeight) {
+                        vm.setTimelapseMode(true)
                     }
                 }
             } else {
-                HStack(spacing: 4) {
-                    modeItem("PHOTO", active: !vm.videoMode && !vm.longExposureMode, id: "photo") {
-                        vm.setVideoMode(false)
+                // Four names don't fit between the gallery and the flip button: the strip scrolls and the active mode
+                // stays in the middle, as the system camera's does.
+                let activeId = vm.timelapseMode ? "timelapse" : vm.longExposureMode ? "long" : vm.videoMode ? "video" : "photo"
+                GeometryReader { geo in
+                ScrollViewReader { proxy in
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 4) {
+                            modeItem("PHOTO", active: !vm.videoMode && !vm.longExposureMode, id: "photo") {
+                                vm.setVideoMode(false)
+                            }.id("photo")
+                            modeItem("LONG", active: vm.longExposureMode, id: "long") {
+                                vm.setLongExposureMode(true)
+                            }.id("long")
+                            modeItem("VIDEO", active: vm.videoMode && !vm.timelapseMode, id: "video") {
+                                vm.setVideoMode(true)
+                            }.id("video")
+                            modeItem("TIMELAPSE", active: vm.timelapseMode, id: "timelapse") {
+                                vm.setTimelapseMode(true)
+                            }.id("timelapse")
+                        }
+                        // Room at both ends so the first and the last can reach the middle.
+                        .padding(.horizontal, max(40, geo.size.width / 2 - 40))
                     }
-                    modeItem("LONG", active: vm.longExposureMode, id: "long") {
-                        vm.setLongExposureMode(true)
-                    }
-                    modeItem("VIDEO", active: vm.videoMode, id: "video") {
-                        vm.setVideoMode(true)
-                    }
+                    .frame(maxWidth: .infinity)
+                    .mask(LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.07),
+                                                 .init(color: .black, location: 0.93), .init(color: .clear, location: 1)],
+                                         startPoint: .leading, endPoint: .trailing))
+                    .onAppear { proxy.scrollTo(activeId, anchor: .center) }
+                    .onChange(of: activeId) { _, id in withAnimation(.easeInOut(duration: 0.25)) { proxy.scrollTo(id, anchor: .center) } }
                 }
+                }
+                .frame(height: cameraHitSize)
             }
         }
         .disabled(locked || vm.status != .ready || vm.switchingLens)
