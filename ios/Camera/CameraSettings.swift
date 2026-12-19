@@ -117,6 +117,8 @@ struct CameraSettings: Equatable {
     var highlightProtection = HighlightProtection.off
     /** The tone curve that goes with DR (`DrCurve`): softer highlights, shadows not lifted with the rest. On by default. */
     var drCurve = true
+    /** Local tone (experimental, `LocalToneMap`): opens dark regions of a wide scene on DR shots. Off by default. */
+    var localTone = false
     var warmth: Float = 0
     /**
      * B&W mode (Edition.monoLooks): the photo is black and white, on monoLookId's stock seen through
@@ -524,6 +526,7 @@ enum CameraSettingsStore {
             s.highlightProtection = dr
         }
         s.drCurve = d.object(forKey: "camera.drCurve") as? Bool ?? def.drCurve
+        s.localTone = d.object(forKey: "camera.localTone") as? Bool ?? def.localTone
         s.warmth = min(max(d.object(forKey: "camera.warmth") as? Float ?? 0, -100), 100)
         s.film = d.object(forKey: "camera.film") as? Bool ?? def.film
         s.filmLookId = d.string(forKey: "camera.filmLook") ?? def.filmLookId
@@ -545,6 +548,7 @@ enum CameraSettingsStore {
         d.set(s.exposureEv, forKey: "camera.exposureEv")
         d.set(s.highlightProtection.rawValue, forKey: "camera.highlightProtection")
         d.set(s.drCurve, forKey: "camera.drCurve")
+        d.set(s.localTone, forKey: "camera.localTone")
         d.set(s.warmth, forKey: "camera.warmth")
         d.set(s.mono, forKey: "camera.mono")
         d.set(s.monoLookId, forKey: "camera.monoLook")

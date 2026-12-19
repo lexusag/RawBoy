@@ -1373,6 +1373,10 @@ let ukrainian: [String: String] = [
         "Крива DR",
     "Softer highlights and shadows kept down for DR +1 and +2":
         "М’якші світлі тони й не підняті тіні для DR +1 і +2",
+    "Local tone (Experimental)":
+        "Локальне тонування (експеримент)",
+    "Opens dark regions of wide scenes on DR shots. Skipped when the phone is hot":
+        "Відкриває темні ділянки широких сцен на кадрах з DR. Пропускається, коли телефон гарячий",
     "Auto, now %s":
         "Авто, зараз %s",
     "Burst merge":

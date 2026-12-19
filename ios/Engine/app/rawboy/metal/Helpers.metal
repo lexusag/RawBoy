@@ -303,6 +303,21 @@ fragment float4 denoiseSplitFragment(PassOut in [[stage_in]], texture2d<float> s
     return float4(l, (c.r - l) / (l + u.k), (c.b - l) / (l + u.k), 0.0);
 }
 
+/** Local tone pre-pass (LocalTone.swift): the input times a smooth per-region gain, looked up in image fractions. */
+struct LocalToneU {
+    int2 origin;     // the texture's first pixel in full-resolution image pixels
+    int2 imageSize;  // the whole image's size in pixels
+};
+
+fragment float4 localToneFragment(PassOut in [[stage_in]], texture2d<float> src [[texture(0)]],
+                                  texture2d<float> gain [[texture(1)]], constant LocalToneU& u [[buffer(0)]]) {
+    constexpr sampler s(filter::linear, address::clamp_to_edge);
+    uint2 p = uint2(in.position.xy);
+    float4 c = src.read(p);
+    float2 uv = (float2(u.origin) + float2(p) + 0.5) / float2(u.imageSize);
+    return float4(c.rgb * gain.sample(s, uv).r, c.a);
+}
+
 struct DenoiseLevelOut {
     float4 low [[color(0)]];
     float4 detail [[color(1)]];

@@ -16,6 +16,7 @@ final class OffscreenDeveloper {
     private var inputTexture: MTLTexture?
     private var outputTexture: MTLTexture?
     private let denoiser = WaveletDenoise()
+    private lazy var localTonePass = LocalTonePass()
     private lazy var scanner = ScanUpscaler()
     private var uploads = 0
 
@@ -76,7 +77,8 @@ final class OffscreenDeveloper {
             scan = (w, h)
             geometry.renderScale = scale
         }
-        try draw(params, geometry, image, 1, out.width, out.height, output, scan: scan, preDenoised: preDenoised)
+        try draw(params, geometry, image, 1, out.width, out.height, output, scan: scan, preDenoised: preDenoised,
+                 localToneOrigin: (inRect.x, inRect.y))
     }
 
     /**
@@ -104,7 +106,8 @@ final class OffscreenDeveloper {
      */
     private func draw(_ params: ShaderParams, _ geometry: SampleGeometry, _ image: MTLTexture, _ pixelScale: Float,
                       _ width: Int, _ height: Int, _ output: UnsafeMutablePointer<UInt16>,
-                      scan: (w: Int, h: Int)? = nil, preDenoised: Bool = false) throws {
+                      scan: (w: Int, h: Int)? = nil, preDenoised: Bool = false,
+                      localToneOrigin: (x: Int, y: Int)? = nil) throws {
         var geometry = geometry
         let target: MTLTexture
         if let t = outputTexture, t.width == width, t.height == height {
@@ -130,6 +133,11 @@ final class OffscreenDeveloper {
             ? denoiser.encode(commands, src: image, srcKey: uploads, pixelScale: pixelScale, denoise: params.denoise,
                               colorDenoise: params.colorDenoise)
             : image
+        // Local tone: the gain map (whole image) times this tile's pixels, after the denoise has seen the raw's own noise.
+        if let map = params.localTone, let origin = localToneOrigin {
+            input = localTonePass.encode(commands, src: input, map: map, origin: origin,
+                                         imageWidth: imageWidth, imageHeight: imageHeight)
+        }
         if let scan {
             input = scanner.encode(commands, src: input, srcW: geometry.textureWidth, srcH: geometry.textureHeight, w: scan.w, h: scan.h,
                                    denoise: params.denoise)

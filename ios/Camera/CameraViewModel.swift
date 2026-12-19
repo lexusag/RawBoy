@@ -2557,6 +2557,7 @@ final class CameraViewModel: ObservableObject {
         change { $0.burstHighlightBracket = on }
     }
     func setDrCurve(_ on: Bool) { change { $0.drCurve = on } }
+    func setLocalTone(_ on: Bool) { change { $0.localTone = on } }
     func setNightHint(_ on: Bool) { change { $0.nightHint = on } }
     /** The Night capsule's choice: a photo-mode setting that lasts until the app is closed, never stored. */
     func setNightMode(_ mode: NightMode) {
@@ -4935,6 +4936,15 @@ final class CameraViewModel: ObservableObject {
                                                    bloomSources: a.bloom, skinMask: a.skin,
                                                    grainSizeScale: Self.grainSizeScale(s), grainStrength: Self.grainStrength(s),
                                                    film: film)
+                    // Local tone (experimental): only on a DR shot of a wide scene, and not on a hot or tight phone.
+                    let toneEv = max(shot.drEv, shot.drCurveEv)
+                    if s.localTone, !displaySource, toneEv > 0,
+                       LocalToneMap.allowed(hot: ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue,
+                                            availableMB: CameraController.procAvailableMemoryMB()) {
+                        let strength = LocalToneMap.strength(drEv: toneEv, rangeEv: a.stats.dynamicRange)
+                        shader.localTone = LocalToneMap.build(base: a.base, strength: strength)
+                        Self.log.notice("\(shot.name, privacy: .public) local tone: strength \(strength, privacy: .public) map \(shader.localTone == nil ? "none" : "on", privacy: .public)")
+                    }
                     let pentax645: Pentax645Info? = (s.photoFrame == .pentax645 || s.photoFrame == .contax645) ? {
                         let info = img.shotInfo
                         let fields = s.pentax645Fields
