@@ -263,6 +263,8 @@ private struct SavingSettingsPage: View {
                         Binding(get: { vm.settings.burstHighlightBracket }, set: vm.setBurstHighlightBracket))
                         .disabled(vm.isMerging)
                 }
+                row("Night hint", "Offers Night in the dark. It never turns itself on",
+                    Binding(get: { vm.settings.nightHint }, set: vm.setNightHint))
                 if vm.settings.keepDng {
                     row("Also save JPEG", "Save a developed JPEG alongside each DNG",
                         Binding(get: { vm.settings.rawWithJpeg }, set: vm.setRawWithJpeg))

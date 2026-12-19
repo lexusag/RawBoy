@@ -2864,6 +2864,7 @@ final class CameraController: NSObject, @unchecked Sendable {
      */
     func captureBayerBurst(
         baseFrames: Int,
+        night: NightRequest? = nil,
         tailEvOffsets: [Float] = [],
         extendHighlights: Bool = false,
         shutterSound: Bool,
@@ -2959,11 +2960,25 @@ final class CameraController: NSObject, @unchecked Sendable {
                 let effectiveBaseEv: Float = (self.hand != nil || self.exposureLocked) ? 0 : targetEv
                 let effectiveTailOffsets: [Float] = extendHighlights ? tailEvOffsets : []
                 let maxBracket = self.photoOutput.maxBracketedCapturePhotoCount
+                // Night: the same light per frame over a longer exposure at a lower ISO, by how the phone is held.
+                // ISO and shutter by hand win: the frames are then the user's, only more of them.
+                let nightPlan: NightPlan? = self.hand == nil
+                    ? night.flatMap {
+                        NightPlan.make(mode: $0.mode, state: $0.state, meteredDurationNs: meteredDurNs,
+                                       meteredIso: meteredIso, limits: limits)
+                    } : nil
+                #if DEBUG
+                if let nightPlan {
+                    NSLog("RawBoy night plan: %d frames x %.3f s ISO %.0f (metered %.3f s ISO %.0f)",
+                          nightPlan.frames, Double(nightPlan.frameDurationNs) / 1e9, nightPlan.iso,
+                          Double(meteredDurNs) / 1e9, meteredIso)
+                }
+                #endif
                 let plan = BurstCapturePlan.build(
                     baseFrames: baseFrames,
                     maxBracketCount: maxBracket,
-                    meteredDurationNs: meteredDurNs,
-                    meteredIso: meteredIso,
+                    meteredDurationNs: nightPlan?.frameDurationNs ?? meteredDurNs,
+                    meteredIso: nightPlan?.iso ?? meteredIso,
                     baseEv: effectiveBaseEv,
                     tailEvOffsets: effectiveTailOffsets,
                     limits: limits

@@ -261,6 +261,8 @@ targets:
       - path: Camera/capture/ExposureProgram.swift
       # Camera's Bayer bracket capture planner (pure Foundation).
       - path: Camera/capture/BurstCapturePlan.swift
+      # Camera's Night photo planner (pure Foundation).
+      - path: Camera/capture/NightPlan.swift
       # Camera's CoreMotion stability advisor and multi-frame capture progress (pure Foundation).
       - path: Camera/capture/StabilityAdvisor.swift
       - path: Camera/capture/StackProgress.swift
@@ -480,6 +482,8 @@ targets:
       - path: Camera/capture/ExposureProgram.swift
       # Camera's Bayer bracket capture planner (pure Foundation).
       - path: Camera/capture/BurstCapturePlan.swift
+      # Camera's Night photo planner (pure Foundation).
+      - path: Camera/capture/NightPlan.swift
       # Camera's CoreMotion stability advisor and multi-frame capture progress (pure Foundation).
       - path: Camera/capture/StabilityAdvisor.swift
       - path: Camera/capture/StackProgress.swift

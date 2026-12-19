@@ -97,6 +97,16 @@ final class StringsTests: XCTestCase {
         XCTAssertNotEqual(tr("Starting %s long exposure", tr("Water")), "Starting Water long exposure")
     }
 
+    func testNightPhotoTranslations() {
+        Strings.choose(.ukrainian)
+        XCTAssertNotEqual(tr("Night hint"), "Night hint")
+        XCTAssertNotEqual(tr("Offers Night in the dark. It never turns itself on"), "Offers Night in the dark. It never turns itself on")
+        XCTAssertNotEqual(tr("Opens the Night choices"), "Opens the Night choices")
+        XCTAssertNotEqual(tr("Night: shooting Bayer RAW 12 MP"), "Night: shooting Bayer RAW 12 MP")
+        XCTAssertNotEqual(tr("Tripod: %s long frames", 8), "Tripod: 8 long frames")
+        XCTAssertNotEqual(tr("Night saved · %s frames merged", 6), "Night saved · 6 frames merged")
+    }
+
     func testWave6VideoLongExposureTranslations() {
         Strings.choose(.ukrainian)
         XCTAssertNotEqual(tr("Night trails"), "Night trails")

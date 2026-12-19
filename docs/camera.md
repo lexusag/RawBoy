@@ -525,6 +525,12 @@ No setting of its own: with Bayer **Burst merge**, it acts whenever a subject is
 - Trade-offs: the moving part of the subject carries one frame's noise (the develop assumes the merge's `effectiveFrames`, so it is denoised a little less there); Vision adds ~0.1-0.3 s after the last frame.
 - Code: `ios/Engine/app/rawboy/raw/BurstSubject.swift` (pure: window, sharpness, mask, blend), `ios/Camera/capture/BurstSubjectMask.swift` (Vision), `CameraController.BurstMergeSession`; Tests: `ios/EngineTests/BurstSubjectTests.swift`. Not checked on a phone.
 
+## Night photo (iOS)
+
+In PHOTO a **Night** capsule sits beside the film's name when the scene is dark (the same low-light trigger as Burst merge Auto) or once chosen; a tap swaps the row for **Off · Auto · 2s · 4s · 8s**. It never turns itself on and is not stored: every launch starts Off. **Settings › Saving › RAW › Night hint** switches the offer off.
+
+Night shoots a Bayer RAW burst (a ProRAW base is left for these shots; a note says so) with the metered light kept per frame (`NightPlan`): the exposure grows and the ISO falls, so each frame is cleaner. **Auto** follows the hold (`StabilityAdvisor`): handheld 1/15 s × 6, braced 1/8 s × 8, tripod 1 s × 8 (braced and tripod are the stability advisor's ceilings). **2s / 4s / 8s** spend that capture time as 8 frames. The ISO never goes below the lens's floor and a frame is never shorter than the viewfinder's. ISO and shutter by hand, flash and JPEG-only lenses skip Night. Portrait only for now: turning the phone to landscape turns Night off.
+
 ## Highlight bracket in burst merge (Android & iOS, experimental)
 
 **Settings › Experimental › Highlight bracket in burst merge** on Android (off by default; hidden on phones with under 6 GB RAM) — and **Settings › Saving › RAW › Highlight bracket (Experimental)** on iOS when Bayer **Burst merge** is on — adds two underexposed (`−2 EV`) frames to burst merges (the last two frames of a normal burst, or on Android two fast post-shutter frames right after draining the continuous RAW ring buffer, reserving two slots from the ring) to recover clipped highlights into linear 16-bit DNG space for postprocessing rather than applying an HDR look.

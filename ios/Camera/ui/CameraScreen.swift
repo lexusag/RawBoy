@@ -32,6 +32,8 @@ struct CameraScreen: View {
     @State private var fxOpen = false
     /** The Long Exposure choices, opened from their capsule; nil = collapsed. */
     @State private var longMenu: LongExposureStep?
+    /** The Night capsule's choices are open (upright, in the place of the film's name). */
+    @State private var nightMenu = false
     /** The note over the viewfinder's top after the light leak setting changed, and the task that takes it away. */
     @State private var leakHint: String?
     @State private var leakHintTask: Task<Void, Never>?
@@ -388,11 +390,14 @@ struct CameraScreen: View {
             .modifier(HardwareShutter(enabled: !showSettings && !showGallery, down: vm.hardwareButtonDown,
                                       action: vm.hardwareShutter))
             .ignoresSafeArea(.container, edges: landscape ? .all : [])
+            // The Night capsule is portrait only: turned sideways, Night goes off rather than stay armed unseen.
+            .onChange(of: landscape) { _, sideways in if sideways { vm.setNightMode(.off) } }
         }
         .onAppear { orientation.start() }
         .onChange(of: stockChanges) { _, _ in runNameChange() }
         // The Long Exposure choices give way to whatever else is opened, and to any other control.
-        .onChange(of: longMenuCovered) { _, covered in if covered { longMenu = nil } }
+        .onChange(of: longMenuCovered) { _, covered in if covered { longMenu = nil; nightMenu = false } }
+        .onChange(of: vm.nightCapsuleVisible) { _, visible in if !visible { nightMenu = false } }
         .onChange(of: longMenuContext) { _, _ in longMenu = nil }
         .onChange(of: fxAvailable) { _, available in if !available { fxOpen = false } }
         // 0 = off; a rate change while off says nothing (its chips are dimmed then). Not for the Settings sheet's own changes.
@@ -489,7 +494,34 @@ struct CameraScreen: View {
      */
     @ViewBuilder private func nameSlot(tall: Bool) -> some View {
         if !vm.longExposureMode {
-            stockName(pill: tall)
+            if vm.nightCapsuleVisible {
+                // Over the tall picture the capsules need a darker backing.
+                let fill = tall ? Color.cameraSurface : Color(white: 0.16)
+                Group {
+                    if nightMenu {
+                        NightChoiceRow(vm: vm, fill: fill) {
+                            withAnimation(.easeOut(duration: 0.16)) { nightMenu = false }
+                        }
+                    } else {
+                        HStack(spacing: 8) {
+                            stockName(pill: tall, paired: fill)
+                            NightPill(vm: vm, fill: fill) {
+                                UISelectionFeedbackGenerator().selectionChanged()
+                                stockTrayOpen = false
+                                withAnimation(.easeOut(duration: 0.16)) { nightMenu = true }
+                            }
+                        }
+                        .frame(maxWidth: .infinity)
+                        // What the stock is, for a moment after a change: under the row, taking no room.
+                        .overlay(alignment: .bottom) { stockAbout.offset(y: 8).allowsHitTesting(false) }
+                    }
+                }
+                .padding(.horizontal, 8)
+                .frame(height: cameraHitSize)
+                .accessibilityAction(.escape) { nightMenu = false }
+            } else {
+                stockName(pill: tall)
+            }
         } else {
             // Over the tall picture the capsules need a darker backing.
             let fill = tall ? Color.cameraSurface : Color(white: 0.16)

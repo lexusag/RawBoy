@@ -269,10 +269,23 @@ final class CameraViewModel: ObservableObject {
     private var currentSubjectSeed: BurstSubject.Seed {
         BurstSubject.Seed(centre: trackMark?.centre ?? lockPoint, size: trackMark?.size)
     }
+    /** The Night capsule's choice (PHOTO mode): off on every launch, never turned on by the app itself. */
+    @Published private(set) var nightMode: NightMode = .off
+    /** The photo shutter can run a Night burst at all: photo mode, a RAW lens with Bayer frames, no flash. */
+    var nightAvailable: Bool {
+        !videoMode && !longExposureMode && !controller.shootsJpeg && !bayerMissing
+            && (info?.hasFlash != true || settings.flash == .off)
+    }
+    /** The Night capsule is on screen: chosen, or offered because the scene is dark (and the hint is on). */
+    var nightCapsuleVisible: Bool {
+        nightAvailable && (nightMode.isOn || (settings.nightHint && lowLight))
+    }
+    /** The next photo shutter press shoots a Night burst. */
+    var nightActive: Bool { nightAvailable && nightMode.isOn }
     /** True when the next photo shutter press will run Bayer burst merge (burstMode merges + flash off + RAW lens + photo mode). */
     var bayerBurstActive: Bool {
         !videoMode && !longExposureMode && !controller.shootsJpeg && !bayerMissing
-            && settings.burstMode.merges(lowLight: lowLight)
+            && (settings.burstMode.merges(lowLight: lowLight) || nightMode.isOn)
             && (info?.hasFlash != true || settings.flash == .off)
     }
     /** A lens with ProRAW only (chosen: Bayer) has no Bayer frames to merge. */
@@ -285,7 +298,11 @@ final class CameraViewModel: ObservableObject {
     /** Frames the next shot will merge, nil when it is a single photo: the top bar's "RAW ×N" and "Hold still". */
     var plannedBurstFrames: Int? {
         guard status == .ready, bayerBurstActive else { return nil }
-        return BurstCapturePlan.plannedFrames(base: settings.burstFrameCount, highlightBracket: settings.burstHighlightBracket)
+        return BurstCapturePlan.plannedFrames(base: burstBaseFrames, highlightBracket: settings.burstHighlightBracket)
+    }
+    /** Base frames of the next burst: Night's (by the hold), else the Settings count. */
+    private var burstBaseFrames: Int {
+        nightActive ? NightPlan.frameCount(mode: nightMode, state: stabilityState) : settings.burstFrameCount
     }
     private var holdStill = HoldStillHint()
     private static let holdStillKey = "holdStill"
@@ -2480,6 +2497,17 @@ final class CameraViewModel: ObservableObject {
         guard !isMerging else { return }
         change { $0.burstHighlightBracket = on }
     }
+    func setNightHint(_ on: Bool) { change { $0.nightHint = on } }
+    /** The Night capsule's choice: a photo-mode setting that lasts until the app is closed, never stored. */
+    func setNightMode(_ mode: NightMode) {
+        guard !isMerging, mode != nightMode else { return }
+        nightMode = mode
+        // Night shoots Bayer RAW 12 MP: a ProRAW base is left for these shots, said once when Night is armed.
+        if mode.isOn, recording == .proRaw {
+            message = tr("Night: shooting Bayer RAW 12 MP")
+        }
+        UIAccessibility.post(notification: .announcement, argument: tr("Night") + ", " + tr(mode.shortLabel))
+    }
     func setSmallExport(_ on: Bool) { change { $0.smallExport = on } }
 
     /**
@@ -3953,7 +3981,11 @@ final class CameraViewModel: ObservableObject {
             exposureSeconds: liveFrames.exposureSeconds
         )
         if lowLightNow != lowLight { lowLight = lowLightNow }
-        let useBayerBurst = !jpegLens && !bayerMissing && s.burstMode.merges(lowLight: lowLightNow) && flash == .off
+        // Night (the capsule beside the film's name) shoots a burst whatever Burst merge says: it is the user's choice.
+        let nightOn = nightActive && flash == .off && !jpegLens
+        let nightState = stabilityState
+        let useBayerBurst = !jpegLens && !bayerMissing && (s.burstMode.merges(lowLight: lowLightNow) || nightOn)
+            && flash == .off
         ObjectFinder.record("shot merge=\(useBayerBurst ? 1 : 0) mode=\(s.burstMode.rawValue) lowLight=\(lowLightNow ? 1 : 0) tracked=\(tracking && !subjectHidden ? 1 : 0) frames=\(s.burstFrameCount) base=\(rawFormat.rawValue)")
         // Automatic 48 MP ProRAW sensor crop when digitally zoomed on a 48 MP sensor (>= 1.4x).
         let useHiRes = !useBayerBurst && s.zoomMode == .zoom && rawFormat == .proRaw && !jpegLens
@@ -4230,7 +4262,9 @@ final class CameraViewModel: ObservableObject {
             let tailOffsets = extendHighlights ? BurstCapturePlan.highlightBracketTailOffsets : []
             // Highlight bracket already protects highlights with -2 EV tail frames; skip extra DR underexposure.
             let burstDrEv: Float = extendHighlights ? 0 : effectiveDrEv
-            let plannedTotal = BurstCapturePlan.plannedFrames(base: s.burstFrameCount, highlightBracket: extendHighlights)
+            let burstFrames = nightOn ? NightPlan.frameCount(mode: nightMode, state: nightState) : s.burstFrameCount
+            let nightRequest: NightRequest? = nightOn ? NightRequest(mode: nightMode, state: nightState) : nil
+            let plannedTotal = BurstCapturePlan.plannedFrames(base: burstFrames, highlightBracket: extendHighlights)
             let stopFlag = BurstStopFlag()
             let started = Date()
             burstStopFlag = stopFlag
@@ -4241,10 +4275,14 @@ final class CameraViewModel: ObservableObject {
             let startMsg = String(
                 format: "burst %@ start: mode=%@ lowLight=%d base=%@ frames=%d tail=%d drEv=%.1f avail=%.0fMB",
                 name, s.burstMode.rawValue, lowLightNow ? 1 : 0, rawFormat.rawValue,
-                s.burstFrameCount, tailOffsets.count, burstDrEv, CameraController.procAvailableMemoryMB()
+                burstFrames, tailOffsets.count, burstDrEv, CameraController.procAvailableMemoryMB()
             )
             Self.log.notice("\(startMsg, privacy: .public)")
             UIAccessibility.post(notification: .announcement, argument: tr("Capturing %s frames", plannedTotal))
+            // On a tripod the shot is longer: said at the shutter, once, so the wait is no surprise.
+            if nightOn, nightState == .tripod, nightMode == .auto {
+                message = tr("Tripod: %s long frames", burstFrames)
+            }
             let vfBase = live?.base
             let vfExp = live?.auto.exposure ?? 0
             // A subject followed at the shutter: the merge takes its sharpest early frame as the reference and keeps
@@ -4255,7 +4293,8 @@ final class CameraViewModel: ObservableObject {
             Task {
                 do {
                     let result = try await controller.captureBayerBurst(
-                        baseFrames: s.burstFrameCount,
+                        baseFrames: burstFrames,
+                        night: nightRequest,
                         tailEvOffsets: tailOffsets,
                         extendHighlights: extendHighlights,
                         shutterSound: s.shutterSound,
@@ -4304,6 +4343,11 @@ final class CameraViewModel: ObservableObject {
                         // Keep the critical thermal notice unobstructed when heat stopped the capture.
                         if !stoppedByThermal { message = note }
                         UIAccessibility.post(notification: .announcement, argument: note)
+                    } else if nightOn {
+                        let note = tr("Night saved · %s frames merged", result.framesCaptured)
+                        message = note
+                        UIAccessibility.post(notification: .announcement, argument: note)
+                        UINotificationFeedbackGenerator().notificationOccurred(.success)
                     }
                     // When merging from a ProRAW base, the saved shot is intentionally `.bayer` while the viewfinder
                     // was running in ProRAW (`PW`), so skip viewfinder scale calibration unless the viewfinder itself

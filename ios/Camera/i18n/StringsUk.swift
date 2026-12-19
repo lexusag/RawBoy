@@ -1431,6 +1431,18 @@ let ukrainian: [String: String] = [
         "Люди",
     "Night steady":
         "Ніч зі штатива",
+    "Night hint":
+        "Підказка «Ніч»",
+    "Offers Night in the dark. It never turns itself on":
+        "Пропонує «Ніч» у темряві. Сама ніколи не вмикається",
+    "Opens the Night choices":
+        "Відкриває вибір режиму «Ніч»",
+    "Night: shooting Bayer RAW 12 MP":
+        "Ніч: знімає в Bayer RAW 12 МП",
+    "Tripod: %s long frames":
+        "Штатив: %s довгих кадрів",
+    "Night saved · %s frames merged":
+        "Ніч збережено · злито %s кадрів",
     "Night":
         "Ніч",
     "Night trails":
