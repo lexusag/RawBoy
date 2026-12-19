@@ -831,6 +831,8 @@ final class CameraController: NSObject, @unchecked Sendable {
 
     /** The camera's latest frame metadata. */
     var frames: FrameState { stateLock.withLock { state } }
+    /** The highest ISO of the lens in use now (0 until a camera runs). */
+    var currentMaxIso: Float { stateLock.withLock { frameContext.device?.activeFormat.maxISO ?? 0 } }
 
     /**
      * The metadata of the frame presented at `time` (its own ISO and exposure time, the compensation it carries), or the

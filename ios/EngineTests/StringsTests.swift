@@ -104,6 +104,7 @@ final class StringsTests: XCTestCase {
         XCTAssertNotEqual(tr("Opens the Night choices"), "Opens the Night choices")
         XCTAssertNotEqual(tr("Night: shooting Bayer RAW 12 MP"), "Night: shooting Bayer RAW 12 MP")
         XCTAssertNotEqual(tr("Tripod: %s long frames", 8), "Tripod: 8 long frames")
+        XCTAssertNotEqual(tr("Dark: prop the phone"), "Dark: prop the phone")
         XCTAssertNotEqual(tr("Night saved · %s frames merged", 6), "Night saved · 6 frames merged")
     }
 

@@ -81,6 +81,14 @@ final class NightPlanTests: XCTestCase {
 
     /// The planner's exposure must reach the bracket unchanged: `build` clamps to the lens, and a non-zero EV (Exposure,
     /// DR) goes through `ExposureProgram`, which caps time at `maxStillNs` unless the metered time is longer already.
+    func testPropHintOnlyHandheldAndVeryDark() {
+        XCTAssertTrue(NightPlan.shouldSuggestProp(state: .handheld, iso: 9000, exposureSeconds: 1.0 / 15, isoCeiling: 12_000))
+        XCTAssertFalse(NightPlan.shouldSuggestProp(state: .tripod, iso: 9000, exposureSeconds: 1.0 / 15, isoCeiling: 12_000))
+        XCTAssertFalse(NightPlan.shouldSuggestProp(state: .braced, iso: 9000, exposureSeconds: 1.0 / 15, isoCeiling: 12_000))
+        XCTAssertFalse(NightPlan.shouldSuggestProp(state: .handheld, iso: 800, exposureSeconds: 1.0 / 15, isoCeiling: 12_000))
+        XCTAssertFalse(NightPlan.shouldSuggestProp(state: .handheld, iso: 9000, exposureSeconds: 1.0 / 60, isoCeiling: 12_000))
+    }
+
     func testNightFramesSurviveTheBracketPlan() throws {
         let plan = try XCTUnwrap(make(.auto, .tripod))
         for ev: Float in [0, 1, 2, -1] {

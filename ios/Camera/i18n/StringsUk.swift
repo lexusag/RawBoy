@@ -1443,6 +1443,8 @@ let ukrainian: [String: String] = [
         "Відкриває вибір режиму «Ніч»",
     "Night: shooting Bayer RAW 12 MP":
         "Ніч: знімає в Bayer RAW 12 МП",
+    "Dark: prop the phone":
+        "Темно: обіприть телефон",
     "Tripod: %s long frames":
         "Штатив: %s довгих кадрів",
     "Night saved · %s frames merged":
