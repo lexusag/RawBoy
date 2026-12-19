@@ -146,6 +146,9 @@ struct DesktopCommands: Commands {
     private var state: EditorState { model.vm.state }
     private var proMode: Bool { model.mode == .pro }
     private var browseMode: Bool { model.mode == .browse }
+    private var videoMode: Bool { model.mode == .video }
+    private var video: VideoEditorModel { model.video }
+    private var videoReady: Bool { videoMode && !video.exporting }
     private var ready: Bool { proMode && state.hasImage && !state.busy }
     /** Photos picked in Pro's filmstrip for a batch export (0 or 2+). */
     private var proBatch: Int { model.filmstrip.batch.count }
@@ -155,26 +158,28 @@ struct DesktopCommands: Commands {
 
     var body: some Commands {
         CommandGroup(replacing: .newItem) {
-            Button(proMode ? "Open…" : browseMode ? "Open Folder…" : "Add Photos…") {
-                if proMode { model.openPanel() } else if browseMode { model.browse.openFolderPanel() } else { model.addPhotosPanel() }
+            Button(proMode ? "Open…" : browseMode ? "Open Folder…" : videoMode ? "Add Clips…" : "Add Photos…") {
+                if proMode { model.openPanel() } else if browseMode { model.browse.openFolderPanel() }
+                else if videoMode { video.addClipsPanel() } else { model.addPhotosPanel() }
             }
             .keyboardShortcut("o")
             Button("Add a Folder to Auto…") { model.addFolderPanel() }.keyboardShortcut("o", modifiers: [.command, .shift])
             Button("Pack Raws…") { openWindow(id: "packer") }.keyboardShortcut("p", modifiers: [.command, .shift])
             Divider()
-            Button(proMode ? (proBatch > 1 ? "Export \(proBatch) Photos…" : "Export…") : "Export All…") {
-                if proMode { model.commands.send(.export) } else { auto.requestExport() }
+            Button(proMode ? (proBatch > 1 ? "Export \(proBatch) Photos…" : "Export…") : videoMode ? "Export Video…" : "Export All…") {
+                if proMode { model.commands.send(.export) } else if videoMode { video.showingExport = true } else { auto.requestExport() }
             }
-            .keyboardShortcut("e").disabled(browseMode || (proMode ? !ready : !autoExportable))
-            Button("Show Last Export in Finder") { model.showLastExportInFinder() }
-                .disabled(proMode ? model.vm.lastExport == nil : model.lastAutoExport == nil)
+            .keyboardShortcut("e")
+            .disabled(browseMode || (proMode ? !ready : videoMode ? (!videoReady || video.project.clips.isEmpty) : !autoExportable))
+            Button("Show Last Export in Finder") { if videoMode { video.showLastExportInFinder() } else { model.showLastExportInFinder() } }
+                .disabled(proMode ? model.vm.lastExport == nil : videoMode ? video.lastExport == nil : model.lastAutoExport == nil)
             Button("Show Sidecar in Finder") { model.showSidecarInFinder() }.disabled(model.vm.currentURL == nil || !proMode)
         }
         CommandGroup(replacing: .undoRedo) {
             Button("Undo") { model.undoOrTextUndo() }.keyboardShortcut("z")
-                .disabled(browseMode ? false : proMode ? !state.canUndo : !(auto.selected.map(auto.canUndo) ?? false))
+                .disabled(browseMode ? false : videoMode ? !video.canUndo : proMode ? !state.canUndo : !(auto.selected.map(auto.canUndo) ?? false))
             Button("Redo") { model.redoOrTextRedo() }.keyboardShortcut("z", modifiers: [.command, .shift])
-                .disabled(browseMode || (proMode ? !state.canRedo : !(auto.selected.map(auto.canRedo) ?? false)))
+                .disabled(browseMode || (videoMode ? !video.canRedo : proMode ? !state.canRedo : !(auto.selected.map(auto.canRedo) ?? false)))
             Divider()
             Button("Reset All") { model.vm.reset() }.disabled(!ready)
             Button("Auto Dev") { model.vm.applyAuto() }.disabled(!ready)
@@ -183,6 +188,7 @@ struct DesktopCommands: Commands {
             Button("Pro: One Photo in the Editor") { model.mode = .pro }.keyboardShortcut("1").disabled(model.mode == .pro)
             Button("Auto: a Batch Developed Automatically") { model.mode = .auto }.keyboardShortcut("2").disabled(model.mode == .auto)
             Button("Browse: Folders, Ratings and Culling") { model.mode = .browse }.keyboardShortcut("3").disabled(browseMode)
+            Button("Video: Cut, Grade and Export Clips") { model.mode = .video }.keyboardShortcut("4").disabled(videoMode)
             Toggle("Full-Screen Viewer in Browse", isOn: $model.immersiveViewer)
             Button("Open Selection in the Other Viewer") { model.browse.openSelectedInViewer(inHostWindow: model.immersiveViewer) }
                 .keyboardShortcut(.return, modifiers: [.command, .option]).disabled(!browseMode)
@@ -207,6 +213,23 @@ struct DesktopCommands: Commands {
             Button("Back to the Grid") { auto.goBack() }.keyboardShortcut(.escape, modifiers: []).disabled(!autoReady || auto.selected == nil)
         }
         ViewerPhotoCommands(app: model.browse, title: "Browse", enabled: browseMode)
+        CommandMenu("Video") {
+            // Single keys (Space, S, Q, W, ⌫) come through the key monitor (KeyboardShortcuts.handleVideo).
+            Button("New Project") { video.newProject() }.disabled(!videoReady)
+            Button("Open Project…") { video.openPanel() }.disabled(!videoReady)
+            Button("Save Project") { video.save() }.keyboardShortcut("s").disabled(!videoReady || video.project.clips.isEmpty)
+            Button("Save Project As…") { video.saveAs() }.keyboardShortcut("s", modifiers: [.command, .shift])
+                .disabled(!videoReady || video.project.clips.isEmpty)
+            Divider()
+            Button("Add Clips…") { video.addClipsPanel() }.disabled(!videoReady)
+            Button("Add Music…") { video.addMusicPanel() }.disabled(!videoReady)
+            Divider()
+            Button("Play / Pause (Space)") { video.togglePlay() }.disabled(!videoMode || video.project.clips.isEmpty)
+            Button("Split at Playhead (S)") { video.splitAtPlayhead() }.disabled(!videoReady || video.project.clips.isEmpty)
+            Button("Trim Start to Playhead (Q)") { video.trimStartAtPlayhead() }.disabled(!videoReady || video.project.clips.isEmpty)
+            Button("Trim End to Playhead (W)") { video.trimEndAtPlayhead() }.disabled(!videoReady || video.project.clips.isEmpty)
+            Button("Delete Clip (⌫)") { video.deleteSelected() }.disabled(!videoReady || video.selected == nil)
+        }
         CommandMenu("Photo") {
             Button("Crop & Rotate") { model.commands.send(.toggleMode(.geometry)) }.keyboardShortcut("c", modifiers: []).disabled(!ready)
             Button("Masks") { model.commands.send(.toggleMode(.masks)) }.disabled(!ready)
@@ -267,11 +290,13 @@ extension DesktopModel {
     func undoOrTextUndo() {
         if let text = NSApp.keyWindow?.firstResponder as? NSTextView { text.undoManager?.undo() }
         else if mode == .browse { browse.undo() }
+        else if mode == .video { video.undo() }
         else { vm.undo() }
     }
 
     func redoOrTextRedo() {
         if let text = NSApp.keyWindow?.firstResponder as? NSTextView { text.undoManager?.redo() }
+        else if mode == .video { video.redo() }
         else if mode != .browse { vm.redo() }
     }
 }
