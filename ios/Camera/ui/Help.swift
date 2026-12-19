@@ -10,7 +10,7 @@ struct HowToUsePage: View {
     private var sentences: [String] {
         [
             tr("Take photos with the shutter or a volume button. Pinch, or tap 1 or 2, to zoom."),
-            tr("Tap the picture to focus; press and hold to lock focus and brightness. Swipe up or down for brighter or darker."),
+            tr("Tap the picture to focus; press and hold to lock focus and brightness. Double-tap a subject to follow it, again to let it go. Swipe up or down for brighter or darker."),
             tr("Tap the film name, or swipe the picture sideways, to change the film. B&W and FX are beside the shutter."),
             tr("VIDEO and LONG are beside the shutter too. Tap the values at the top to set EV, ISO, shutter and white balance by hand."),
         ]
