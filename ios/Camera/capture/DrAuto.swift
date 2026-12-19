@@ -49,9 +49,15 @@ struct DrAuto: Equatable, Sendable {
     static let spotDim: Float = 0.75
     static let dimEv: Float = 3
     static let spotDimSlack: Float = 0.1
+    /** A held spot level survives down to this fraction of `spotShare` (its pixel count flickers). */
+    static let spotKeep: Float = 0.4
+    /** In dim light a bright area this big asks for +1 too, whatever the rest of the frame is. */
+    static let dimAreaShare: Float = 0.005
 
     /** Updates a different level must be asked for in a row before one step is taken (~1.2 s at 300 ms). */
     static let dwell = 4
+    /** Updates the scene must stop asking for a level before it steps down (~3 s at 300 ms). */
+    static let downDwell = 10
 
     /**
      * log2 of the luminance (in the viewfinder copy's units, before the lens's calibration scale) that counts as near
@@ -67,9 +73,11 @@ struct DrAuto: Equatable, Sendable {
     /** Level the scene asks for when the current level is `current` (hysteresis keeps what is held while it still fits). */
     static func target(current: Int, scene: Scene) -> Int {
         let held = current >= 1
-        let spot = scene.brightShare >= (held ? spotShare * keepFraction : spotShare)
+        let spot = scene.brightShare >= (held ? spotShare * spotKeep : spotShare)
             && scene.dimShare >= (held ? spotDim - spotDimSlack : spotDim)
-        guard !scene.lowLight else { return spot ? 1 : 0 }
+        // Dim light: +1 for a spot, or for a clearly bright area (a lit shade, a window), never more.
+        let area = scene.brightShare >= (held ? dimAreaShare * keepFraction : dimAreaShare)
+        guard !scene.lowLight else { return spot || area ? 1 : 0 }
         for candidate in stride(from: 2, to: 0, by: -1) {
             let held = current >= candidate
             let share = held ? enterShare[candidate] * keepFraction : enterShare[candidate]
@@ -80,16 +88,13 @@ struct DrAuto: Equatable, Sendable {
     }
 
     /**
-     * One analysed frame. Moves a single level at a time, after `dwell` frames asking for it; a dim scene drops to Off
-     * at once (more noise is the worse mistake).
+     * One analysed frame. Moves a single level at a time: up after `dwell` frames asking for it, down only after the
+     * slower `downDwell` (a lamp's pixel count and the low-light flag both flicker around their thresholds; a level
+     * that came and went every second was worse than either steady choice). A dim scene with nothing to protect
+     * still goes straight to Off after `dwell` frames (more noise is the worse mistake), but not on a single frame.
+     * Any frame that asks for the level held restarts the countdown.
      */
     mutating func update(_ scene: Scene) {
-        if scene.lowLight && Self.target(current: level, scene: scene) == 0 {
-            level = 0
-            pending = 0
-            streak = 0
-            return
-        }
         let wanted = Self.target(current: level, scene: scene)
         if wanted == level {
             pending = level
@@ -97,8 +102,13 @@ struct DrAuto: Equatable, Sendable {
             return
         }
         if wanted == pending { streak += 1 } else { pending = wanted; streak = 1 }
-        guard streak >= Self.dwell else { return }
-        level += wanted > level ? 1 : -1
+        let dimOff = scene.lowLight && wanted == 0
+        guard streak >= (wanted > level || dimOff ? Self.dwell : Self.downDwell) else { return }
+        if dimOff {
+            level = 0
+        } else {
+            level += wanted > level ? 1 : -1
+        }
         streak = 0
         pending = level
     }

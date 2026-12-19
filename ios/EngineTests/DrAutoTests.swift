@@ -67,21 +67,45 @@ final class DrAutoTests: XCTestCase {
         var auto = DrAuto()
         run(&auto, scene(0.1, 9), frames: DrAuto.dwell * 2)
         XCTAssertEqual(auto.level, 2)
-        run(&auto, scene(0.02, 6), frames: DrAuto.dwell)
+        run(&auto, scene(0.02, 6), frames: DrAuto.downDwell)
         XCTAssertEqual(auto.level, 1)
-        run(&auto, scene(0, 4), frames: DrAuto.dwell)
+        run(&auto, scene(0, 4), frames: DrAuto.downDwell)
         XCTAssertEqual(auto.level, 0)
     }
 
-    func testLowLightDropsToOffAtOnce() {
+    func testDimSceneWithNothingToProtectDropsToOffAfterTheDwellNotOnOneFrame() {
         var auto = DrAuto()
         run(&auto, scene(0.1, 9), frames: DrAuto.dwell * 2)
         XCTAssertEqual(auto.level, 2)
-        auto.update(scene(0.1, 9, low: true))
+        run(&auto, scene(0, 4, low: true), frames: DrAuto.dwell - 1)
+        XCTAssertEqual(auto.level, 2, "one flicker of the low-light flag must not move it")
+        auto.update(scene(0, 4, low: true))
+        XCTAssertEqual(auto.level, 0, "straight to Off, not step by step")
+        run(&auto, scene(0, 4, low: true), frames: 20)
         XCTAssertEqual(auto.level, 0)
-        // And stays off while it is dim, whatever the frame shows.
-        run(&auto, scene(0.1, 9, low: true), frames: 20)
-        XCTAssertEqual(auto.level, 0)
+    }
+
+    func testDimSceneWithABrightAreaIsCappedAtPlusOne() {
+        var auto = DrAuto()
+        run(&auto, scene(0.1, 9), frames: DrAuto.dwell * 2)
+        XCTAssertEqual(auto.level, 2)
+        run(&auto, scene(0.1, 9, low: true), frames: DrAuto.downDwell)
+        XCTAssertEqual(auto.level, 1)
+        run(&auto, scene(0.1, 9, low: true), frames: 30)
+        XCTAssertEqual(auto.level, 1, "stays +1 while the bright area is there")
+        XCTAssertEqual(DrAuto.target(current: 0, scene: scene(0.0116, 7, low: true)), 1, "measured: bright 1.16% in dim light")
+    }
+
+    func testFlickeringLampDoesNotJumpAround() {
+        // The lamp's pixel count and the low-light flag both flicker around their thresholds (measured: 0,1,2,0).
+        var auto = DrAuto()
+        var levels = Set<Int>()
+        for i in 0..<120 {
+            let lampOn = i % 7 != 0
+            auto.update(spot(lampOn ? 0.00015 : 0.00003, dim: 0.88, low: i % 5 != 0))
+            if i > 12 { levels.insert(auto.level) }
+        }
+        XCTAssertEqual(levels, [1], "once up it holds, with single dropped frames ignored")
     }
 
     func testResetGoesBackToOff() {
@@ -110,12 +134,12 @@ final class DrAutoTests: XCTestCase {
         XCTAssertEqual(DrAuto.target(current: 0, scene: spot(0.01, dim: 0.9, low: true)), 1)
         XCTAssertEqual(DrAuto.target(current: 0, scene: spot(0.00004, dim: 0.9, low: true)), 0)
         XCTAssertEqual(DrAuto.target(current: 0, scene: spot(0.00015, dim: 0.88, low: true)), 1, "chandelier in a dim room")
-        XCTAssertEqual(DrAuto.target(current: 0, scene: spot(0.3, dim: 0.2, low: true)), 0, "wide bright area in dim light: Off")
+        XCTAssertEqual(DrAuto.target(current: 0, scene: spot(0.3, dim: 0.2, low: true)), 1, "wide bright area in dim light: +1, never more")
         var auto = DrAuto()
         run(&auto, spot(0.01, dim: 0.9, low: true), frames: DrAuto.dwell * 3)
         XCTAssertEqual(auto.level, 1)
-        auto.update(spot(0.0, dim: 0.9, low: true))
-        XCTAssertEqual(auto.level, 0, "no spot, dim: Off at once")
+        run(&auto, spot(0.0, dim: 0.9, low: true), frames: DrAuto.dwell)
+        XCTAssertEqual(auto.level, 0, "no spot, dim: Off after the dwell")
     }
 
     func testSpotLevelIsHeldWithSlack() {
