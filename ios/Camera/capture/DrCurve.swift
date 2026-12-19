@@ -12,7 +12,7 @@ import RawBoyEngine
  */
 enum DrCurve {
     /** Highlights pulled down per EV of DR applied. */
-    static let highlightsPerEv: Float = 10
+    static let highlightsPerEv: Float = 20
     /** Shadows kept down per EV of DR applied (a negative Shadows value darkens them). */
     static let shadowsPerEv: Float = 5
     /** Contrast added per EV of DR applied, against the flat look of a lifted raw. */

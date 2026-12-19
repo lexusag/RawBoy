@@ -14,8 +14,8 @@ final class DrCurveTests: XCTestCase {
     func testGrowsWithTheLevel() {
         let one = DrCurve.apply(DevelopParams(), drEv: 1)
         let two = DrCurve.apply(DevelopParams(), drEv: 2)
-        XCTAssertEqual(one.highlights, -10)
-        XCTAssertEqual(two.highlights, -20)
+        XCTAssertEqual(one.highlights, -20)
+        XCTAssertEqual(two.highlights, -40)
         XCTAssertEqual(one.shadows, -5)
         XCTAssertEqual(two.shadows, -10)
         XCTAssertEqual(one.contrast, 2)
@@ -34,8 +34,8 @@ final class DrCurveTests: XCTestCase {
     }
 
     func testPartialAppliedLevelScalesAndNothingAboveTwoCounts() {
-        XCTAssertEqual(DrCurve.apply(DevelopParams(), drEv: 1.4).highlights, -14, accuracy: 1e-4)
-        XCTAssertEqual(DrCurve.apply(DevelopParams(), drEv: 5).highlights, -20)
+        XCTAssertEqual(DrCurve.apply(DevelopParams(), drEv: 1.4).highlights, -28, accuracy: 1e-4)
+        XCTAssertEqual(DrCurve.apply(DevelopParams(), drEv: 5).highlights, -40)
     }
 
     func testOnlyToneFieldsChange() {

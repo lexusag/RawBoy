@@ -118,7 +118,7 @@ struct CameraSettings: Equatable {
     /** The tone curve that goes with DR (`DrCurve`): softer highlights, shadows not lifted with the rest. On by default. */
     var drCurve = true
     /** Local tone (experimental, `LocalToneMap`): opens dark regions of a wide scene on DR shots. Off by default. */
-    var localTone = false
+    var localTone = true
     var warmth: Float = 0
     /**
      * B&W mode (Edition.monoLooks): the photo is black and white, on monoLookId's stock seen through

@@ -5153,7 +5153,7 @@ final class CameraViewModel: ObservableObject {
                     if s.localTone, !displaySource, toneEv > 0,
                        LocalToneMap.allowed(hot: ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue,
                                             availableMB: CameraController.procAvailableMemoryMB()) {
-                        let strength = LocalToneMap.strength(drEv: toneEv, rangeEv: a.stats.dynamicRange)
+                        let strength = LocalToneMap.strength(drEv: toneEv, rangeEv: a.stats.dynamicRange, spot: LocalToneMap.spotFactor(a.stats))
                         shader.localTone = LocalToneMap.build(base: a.base, strength: strength)
                         Self.log.notice("\(shot.name, privacy: .public) local tone: strength \(strength, privacy: .public) map \(shader.localTone == nil ? "none" : "on", privacy: .public)")
                         #if DEBUG
