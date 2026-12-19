@@ -11,6 +11,10 @@ struct TimelapseEditorView: View {
     @StateObject private var model: TimelapseEditorModel
     let onClose: () -> Void
     @State private var showExport = false
+    @State private var panel: Panel?
+
+    /** The tools that open a strip of their own under the row. */
+    private enum Panel { case film, stabilize, blur }
 
     init(manifest: TimelapseManifest, saveToPhotos: @escaping (URL) async -> Error?, onClose: @escaping () -> Void) {
         _model = StateObject(wrappedValue: TimelapseEditorModel(manifest: manifest, saveToPhotos: saveToPhotos))
@@ -22,12 +26,17 @@ struct TimelapseEditorView: View {
             Color(red: 0.07, green: 0.07, blue: 0.07).ignoresSafeArea()
             VStack(spacing: 0) {
                 topBar
-                TimelapsePlayerView(player: model.player)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .contentShape(Rectangle())
-                    .onTapGesture { model.togglePlay() }
-                    .accessibilityLabel(tr("Timelapse preview"))
-                    .accessibilityAddTraits(.isButton)
+                ZStack(alignment: .topLeading) {
+                    TimelapsePlayerView(player: model.player)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .contentShape(Rectangle())
+                        .onTapGesture { model.togglePlay() }
+                        .accessibilityLabel(tr("Timelapse preview"))
+                        .accessibilityAddTraits(.isButton)
+                    if let sample = model.filmSample {
+                        filmSampleView(sample)
+                    }
+                }
                 controls
             }
             NoticeStack(notices: $model.notices, maxWidth: 328, dismissLabel: tr("Dismiss"))
@@ -116,12 +125,22 @@ struct TimelapseEditorView: View {
             }
             .padding(.horizontal, 20)
 
-            HStack(spacing: 10) {
-                tool(icon: "repeat", title: tr("Loop"), on: model.edits.loop) { model.toggleLoop() }
-                tool(icon: "crop", title: cropTitle, on: model.edits.crop != .original) { model.cycleCrop() }
-                tool(icon: "photo.stack", title: "GIF", on: false) { showExport = true }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    tool(icon: "repeat", title: tr("Loop"), on: model.edits.loop) { model.toggleLoop() }
+                    tool(icon: "arrow.left.arrow.right", title: tr("Boomerang"), on: model.edits.boomerang) { model.toggleBoomerang() }
+                    tool(icon: "crop", title: cropTitle, on: model.edits.crop != .original) { model.cycleCrop() }
+                    tool(icon: "film", title: tr("Film"), on: model.edits.film != nil || panel == .film) { toggle(.film) }
+                    tool(icon: "gyroscope", title: tr("Stabilize"), on: model.edits.stabilize != .off || panel == .stabilize) { toggle(.stabilize) }
+                    tool(icon: "wind", title: tr("Blur"), on: model.edits.blurFrames > 1 || panel == .blur) { toggle(.blur) }
+                    tool(icon: "photo.stack", title: "GIF", on: false) { showExport = true }
+                }
+                .padding(.horizontal, 20)
             }
-            .padding(.horizontal, 20)
+            if let panel {
+                panelView(panel)
+                    .padding(.horizontal, 20)
+            }
 
             Button { showExport = true } label: {
                 Text(tr("Export") + " · " + Self.clock(model.outputSeconds))
@@ -135,6 +154,112 @@ struct TimelapseEditorView: View {
         }
         .padding(.top, 8)
         .background(Color(white: 0.11))
+    }
+
+    private func toggle(_ next: Panel) { withAnimation(.easeOut(duration: 0.15)) { panel = panel == next ? nil : next } }
+
+    /** The film look at a glance, over the player: a sample picture, not the render. */
+    private func filmSampleView(_ sample: CGImage) -> some View {
+        let aspect = model.edits.crop.aspect ?? Double(sample.width) / Double(max(1, sample.height))
+        return ZStack {
+            Color.black
+            Color.clear
+                .aspectRatio(aspect, contentMode: .fit)
+                .overlay(Image(decorative: sample, scale: 1).resizable().scaledToFill())
+                .clipped()
+                .overlay(alignment: .topLeading) {
+                    Text(tr("Sample picture"))
+                        .font(.caption2.weight(.semibold))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Color.black.opacity(0.6), in: Capsule())
+                        .foregroundColor(.white)
+                        .padding(8)
+                }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    @ViewBuilder
+    private func panelView(_ panel: Panel) -> some View {
+        switch panel {
+        case .film:
+            VStack(spacing: 8) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        chip(tr("Off"), on: model.edits.film == nil) { model.setFilm(nil) }
+                        ForEach(TimelapseFilm.looks) { look in
+                            chip(look.name, on: model.edits.film == look.id) { model.setFilm(look.id) }
+                        }
+                    }
+                }
+                if model.edits.film != nil {
+                    slider(tr("Strength"), value: model.edits.filmStrength, set: model.setFilmStrength)
+                    Text(tr("The picture above is a sample. Every picture gets the look when you export."))
+                        .font(.caption).foregroundColor(.white.opacity(0.55))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+        case .stabilize:
+            VStack(spacing: 8) {
+                HStack(spacing: 8) {
+                    ForEach(TimelapseEdits.Stabilize.allCases, id: \.self) { mode in
+                        chip(stabilizeTitle(mode), on: model.edits.stabilize == mode) { model.setStabilize(mode) }
+                    }
+                }
+                Text(tr("Smooths the camera's shake and crops the edges a little. Shows after the export."))
+                    .font(.caption).foregroundColor(.white.opacity(0.55))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        case .blur:
+            VStack(spacing: 8) {
+                slider(tr("Motion blur"), value: model.edits.motionBlur, set: model.setMotionBlur)
+                    .disabled(!model.blurAvailable)
+                    .opacity(model.blurAvailable ? 1 : 0.4)
+                Text(model.blurAvailable
+                     ? tr("Blends the pictures between two shown ones. Shows after the export.")
+                     : tr("Motion blur needs a speed of 4× or more."))
+                    .font(.caption).foregroundColor(.white.opacity(0.55))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+    }
+
+    private func stabilizeTitle(_ mode: TimelapseEdits.Stabilize) -> String {
+        switch mode {
+        case .off: tr("Off")
+        case .light: tr("Light")
+        case .strong: tr("Strong")
+        }
+    }
+
+    private func chip(_ title: String, on: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.subheadline.weight(.semibold))
+                .padding(.horizontal, 14)
+                .frame(minWidth: 64, minHeight: 44)
+                .background(on ? Color.accentColor : Color(white: 0.16), in: RoundedRectangle(cornerRadius: 10))
+                .foregroundColor(on ? Color(red: 0.1, green: 0.07, blue: 0.02) : .white)
+        }
+        .accessibilityAddTraits(on ? .isSelected : [])
+    }
+
+    private func slider(_ title: String, value: Int, set: @escaping (Int) -> Void) -> some View {
+        HStack(spacing: 12) {
+            Text(title).font(.subheadline).foregroundColor(.white)
+            Slider(value: Binding(get: { Double(value) }, set: { set(Int($0.rounded())) }), in: 0...100)
+                .tint(.accentColor)
+            Text("\(value)").font(.subheadline.monospacedDigit()).foregroundColor(.white.opacity(0.7))
+                .frame(width: 36, alignment: .trailing)
+        }
+        .frame(minHeight: 44)
+        .accessibilityElement(children: .combine)
     }
 
     private var cropTitle: String {
@@ -152,7 +277,7 @@ struct TimelapseEditorView: View {
                 Image(systemName: icon).font(.system(size: 17, weight: .medium))
                 Text(title).font(.caption2.weight(.medium))
             }
-            .frame(maxWidth: .infinity, minHeight: 52)
+            .frame(width: 64, height: 52)
             .background(Color(white: 0.16), in: RoundedRectangle(cornerRadius: 12))
             .foregroundColor(on ? .accentColor : .white)
         }
@@ -307,7 +432,7 @@ private struct TimelapseExportSheet: View {
             ScrollView {
                 VStack(spacing: 10) {
                     exportRow(icon: "square.and.arrow.down", title: tr("Save the video to Photos"),
-                        detail: "MP4, " + TimelapseEditorView.clock(model.outputSeconds)) {
+                        detail: "MP4, " + TimelapseEditorView.clock(model.outputSeconds) + estimateText) {
                         dismiss()
                         model.exportVideo(toPhotos: true)
                     }
@@ -357,6 +482,13 @@ private struct TimelapseExportSheet: View {
         .preferredColorScheme(.dark)
         // Plain: the system's Button Shapes would draw a capsule behind every one of our own shapes.
         .buttonStyle(.plain)
+    }
+
+    /** ", about 2 min to render" when the effects make the render slow. */
+    private var estimateText: String {
+        guard let seconds = model.renderEstimate, seconds >= 20 else { return "" }
+        let minutes = max(1, Int((seconds / 60).rounded()))
+        return ", " + tr("about %s min to render", minutes)
     }
 
     private func exportRow(icon: String, title: String, detail: String, action: @escaping () -> Void) -> some View {

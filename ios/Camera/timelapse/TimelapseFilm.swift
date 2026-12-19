@@ -21,25 +21,23 @@ final class TimelapseFilm: @unchecked Sendable {
     }
 
     private let look: Look
-    private let strength: Float
     private let data: FilmData
     private let renderer = ThumbnailRenderer()
 
-    init(look id: String, strength: Int) throws {
+    init(look id: String) throws {
         look = Self.cameraLook(FilmLooks.byId(id))
         guard let stockId = look.film, let stock = try FilmStocks.byId(stockId) else {
             throw TimelapseFrames.Failure(message: "Unknown film look")
         }
-        self.strength = Float(min(100, max(0, strength)))
         data = try FilmStocks.load(stock)
     }
 
     /** [frame] developed: same size, sRGB. */
-    func develop(_ frame: CGImage) async throws -> CGImage {
+    func develop(_ frame: CGImage, strength: Int) async throws -> CGImage {
         let image = try RawImage.open(displayImage: frame)
         defer { image.close() }
         let analysis = AutoAnalysis.analyze(image, label: "timelapse", detectSkin: false).asIs()
-        let params = LookApplier.apply(analysis.defaults, look: look, strength: strength, adjust: .none, hasFace: false)
+        let params = LookApplier.apply(analysis.defaults, look: look, strength: Float(min(100, max(0, strength))), adjust: .none, hasFace: false)
         let side = max(frame.width, frame.height)
         let preview = image.createPreview(maxDimension: side)
         let shader = ShaderParams.from(params, asShot: analysis.defaults, lut: nil,
@@ -51,7 +49,8 @@ final class TimelapseFilm: @unchecked Sendable {
     /** A stage for `TimelapseFrames`: nil when [edits] has no film. Reads the stock now, so a missing one fails early. */
     static func stage(for edits: TimelapseEdits) throws -> TimelapseFrames.FilmStage? {
         guard let id = edits.film else { return nil }
-        let film = try TimelapseFilm(look: id, strength: edits.filmStrength)
-        return { try await film.develop($0) }
+        let film = try TimelapseFilm(look: id)
+        let strength = edits.filmStrength
+        return { try await film.develop($0, strength: strength) }
     }
 }

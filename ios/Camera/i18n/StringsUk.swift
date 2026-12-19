@@ -1503,6 +1503,32 @@ let ukrainian: [String: String] = [
         "Не вдалося експортувати: %s",
     "Timelapse preview":
         "Перегляд таймлапсу",
+    "Boomerang":
+        "Бумеранг",
+    "Stabilize":
+        "Стабіл.",
+    "Blur":
+        "Розмиття",
+    "Light":
+        "Легка",
+    "Strong":
+        "Сильна",
+    "Strength":
+        "Сила",
+    "Motion blur":
+        "Розмиття руху",
+    "Sample picture":
+        "Приклад кадру",
+    "The picture above is a sample. Every picture gets the look when you export.":
+        "Угорі приклад одного кадру. Під час експорту вигляд отримає кожен кадр.",
+    "Smooths the camera's shake and crops the edges a little. Shows after the export.":
+        "Згладжує тремтіння камери й трохи обрізає краї. Видно після експорту.",
+    "Blends the pictures between two shown ones. Shows after the export.":
+        "Змішує кадри між двома показаними. Видно після експорту.",
+    "Motion blur needs a speed of 4× or more.":
+        "Розмиття руху потребує швидкості 4× або більше.",
+    "about %s min to render":
+        "приблизно %s хв обробки",
     "The original stays in RawBoy until you export it. Deleting the app deletes it.":
         "Оригінал залишається в RawBoy, доки ви його не експортуєте. Якщо видалити застосунок, він зникне.",
     "TIMELAPSE":

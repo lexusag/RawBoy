@@ -216,9 +216,9 @@ final class TimelapseFramesTests: XCTestCase {
     }
 
     func testRealFilmLookDevelopsAPicture() async throws {
-        let film = try TimelapseFilm(look: "portra400", strength: 100)
+        let film = try TimelapseFilm(look: "portra400")
         let frame = try await Self.frame(source, 1, 320)
-        let developed = try await film.develop(frame)
+        let developed = try await film.develop(frame, strength: 100)
         XCTAssertEqual(developed.width, frame.width)
         XCTAssertEqual(developed.height, frame.height)
         XCTAssertNotEqual(Self.mean(developed), Self.mean(frame), accuracy: 1, "the look changed the picture")
