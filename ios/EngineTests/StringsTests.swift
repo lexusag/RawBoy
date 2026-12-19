@@ -50,6 +50,15 @@ final class StringsTests: XCTestCase {
         XCTAssertEqual(AppLanguage.ukrainian.label, "Українська")
     }
 
+    func testSettingsCaptionsAreTranslated() {
+        Strings.choose(.ukrainian)
+        for key in ["How to use", "How strongly the film look is applied", "Thirds lines over the picture",
+                    "Higher quality makes a bigger file", "Follows the phone unless you pick a language",
+                    "Everything else is explained under its own row in Settings."] {
+            XCTAssertNotEqual(tr(key), key)
+        }
+    }
+
     func testHighlightProtectionTranslations() {
         Strings.choose(.ukrainian)
         XCTAssertNotEqual(tr("Highlight protection"), "Highlight protection")

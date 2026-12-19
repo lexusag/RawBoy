@@ -2,10 +2,10 @@ import RawBoyEngine
 import SwiftUI
 
 /** The pages under the Settings root list. */
-enum SettingsPage: Hashable { case photo, video, viewfinder, saving, general, about }
+enum SettingsPage: Hashable { case photo, video, viewfinder, saving, general, howTo, about }
 
 /**
- * Settings: a short root list (Photo, Video, Viewfinder, Saving, General; Help, About) with one page each (design page
+ * Settings: a short root list (Photo, Video, Viewfinder, Saving, General; How to use, About) with one page each (design page
  * 16). Dialogs and sheets belong to the page that opens them: attached to the root they don't present from a pushed page.
  */
 struct SettingsSheet: View {
@@ -24,7 +24,7 @@ struct SettingsSheet: View {
                     link(.general, tr("General"), tr("Language, shutter sound, camera memory"))
                 }
                 Section {
-                    CameraHelpRow()
+                    NavigationLink(value: SettingsPage.howTo) { Label(tr("How to use"), systemImage: "questionmark.circle") }
                     NavigationLink(value: SettingsPage.about) { Label(tr("About"), systemImage: "info.circle") }
                 }
             }
@@ -41,6 +41,7 @@ struct SettingsSheet: View {
                 case .viewfinder: ViewfinderSettingsPage(vm: vm)
                 case .saving: SavingSettingsPage(vm: vm)
                 case .general: GeneralSettingsPage(vm: vm)
+                case .howTo: HowToUsePage()
                 case .about: AboutSettingsPage(vm: vm)
                 }
             }
@@ -70,6 +71,14 @@ private func row(_ title: String, _ hint: String?, _ isOn: Binding<Bool>) -> som
     }
 }
 
+/** A control with a one-line explanation under it, the same grey caption `row` gives a switch. */
+private func captioned<C: View>(_ caption: String, @ViewBuilder _ content: () -> C) -> some View {
+    VStack(alignment: .leading, spacing: 4) {
+        content()
+        Text(tr(caption)).font(.caption).foregroundStyle(.secondary)
+    }
+}
+
 private func slider(_ title: String, value: Double, range: ClosedRange<Double>,
                     set: @escaping (Double) -> Void) -> some View {
     HStack {
@@ -91,7 +100,9 @@ private struct PhotoSettingsPage: View {
     var body: some View {
         Form {
             Section(tr("Film")) {
-                slider("Look strength", value: Double(vm.settings.strength), range: 0...100) { vm.setStrength(Float($0)) }
+                captioned("How strongly the film look is applied") {
+                    slider("Look strength", value: Double(vm.settings.strength), range: 0...100) { vm.setStrength(Float($0)) }
+                }
                 row("Grain", "Film grain on the viewfinder and photos",
                     Binding(get: { vm.settings.grain }, set: vm.setGrain))
             }
@@ -102,10 +113,12 @@ private struct PhotoSettingsPage: View {
                 row("Random light leak", "Adds a random film light leak to saved photos",
                     Binding(get: { vm.settings.randomLightLeak }, set: vm.setRandomLightLeak))
                 if vm.settings.randomLightLeak {
-                    Picker(tr("Frequency"), selection: Binding(get: { vm.settings.randomLightLeakRate }, set: vm.setRandomLightLeakRate)) {
-                        ForEach(CameraSettings.lightLeakRates, id: \.self) { rate in
-                            Text(rate == CameraSettings.lightLeakSequenceSize ? tr("Every shot")
-                                 : tr("%s of every %s shots", rate, CameraSettings.lightLeakSequenceSize)).tag(rate)
+                    captioned("How often a leak is added") {
+                        Picker(tr("Frequency"), selection: Binding(get: { vm.settings.randomLightLeakRate }, set: vm.setRandomLightLeakRate)) {
+                            ForEach(CameraSettings.lightLeakRates, id: \.self) { rate in
+                                Text(rate == CameraSettings.lightLeakSequenceSize ? tr("Every shot")
+                                     : tr("%s of every %s shots", rate, CameraSettings.lightLeakSequenceSize)).tag(rate)
+                            }
                         }
                     }
                     row("Short-side sprockets", "Also on the short edges; off keeps them on the long edges",
@@ -114,10 +127,12 @@ private struct PhotoSettingsPage: View {
                 NavigationLink {
                     FramesSettingsView(vm: vm)
                 } label: {
-                    HStack {
-                        Text(tr("Frames"))
-                        Spacer()
-                        Text(tr(vm.settings.photoFrame.label)).foregroundStyle(.secondary)
+                    captioned("A film frame around saved photos") {
+                        HStack {
+                            Text(tr("Frames"))
+                            Spacer()
+                            Text(tr(vm.settings.photoFrame.label)).foregroundStyle(.secondary)
+                        }
                     }
                 }
             }
@@ -136,14 +151,18 @@ private struct VideoSettingsPage: View {
     var body: some View {
         Form {
             Section {
-                Picker(tr("Frame rate"), selection: Binding(get: { vm.settings.videoFrameRate }, set: vm.setVideoFrameRate)) {
-                    ForEach(VideoFrameRate.allCases, id: \.self) { rate in
-                        Text(tr(rate.label)).tag(rate)
+                captioned("24 looks like film, 30 is smoother") {
+                    Picker(tr("Frame rate"), selection: Binding(get: { vm.settings.videoFrameRate }, set: vm.setVideoFrameRate)) {
+                        ForEach(VideoFrameRate.allCases, id: \.self) { rate in
+                            Text(tr(rate.label)).tag(rate)
+                        }
                     }
                 }
-                Picker(tr("Video quality"), selection: Binding(get: { vm.settings.videoQuality }, set: vm.setVideoQuality)) {
-                    ForEach(VideoQuality.allCases, id: \.self) { q in
-                        Text("\(tr(q.label)) · \(q.bitrate / 1_000_000) " + tr("Mbit/s")).tag(q)
+                captioned("Higher quality makes a bigger file") {
+                    Picker(tr("Video quality"), selection: Binding(get: { vm.settings.videoQuality }, set: vm.setVideoQuality)) {
+                        ForEach(VideoQuality.allCases, id: \.self) { q in
+                            Text("\(tr(q.label)) · \(q.bitrate / 1_000_000) " + tr("Mbit/s")).tag(q)
+                        }
                     }
                 }
                 row("Video stabilization", "The camera's own: crops the picture a little, only in video mode",
@@ -188,18 +207,20 @@ private struct ViewfinderSettingsPage: View {
     var body: some View {
         Form {
             Section(tr("On screen")) {
-                row("Grid", nil, Binding(get: { vm.settings.showGrid }, set: vm.setShowGrid))
-                row("Level", nil, Binding(get: { vm.settings.showLevel }, set: vm.setShowLevel))
-                row("Histogram", nil, Binding(get: { vm.settings.showHistogram }, set: vm.setShowHistogram))
+                row("Grid", "Thirds lines over the picture", Binding(get: { vm.settings.showGrid }, set: vm.setShowGrid))
+                row("Level", "A line that shows when the phone is level", Binding(get: { vm.settings.showLevel }, set: vm.setShowLevel))
+                row("Histogram", "Dark to bright tones as a graph; the right edge is the highlights", Binding(get: { vm.settings.showHistogram }, set: vm.setShowHistogram))
                 if #available(iOS 26.0, *) {
                     row("Smudged lens warning", "Tells you when the phone thinks the lens needs wiping",
                         Binding(get: { vm.settings.lensSmudgeWarning }, set: vm.setLensSmudgeWarning))
                 }
             }
             Section(tr("Controls")) {
-                Picker(tr("Zoom mode"), selection: Binding(get: { vm.settings.zoomMode }, set: vm.setZoomMode)) {
-                    Text(tr("Zoom: pinch across lenses")).tag(ZoomMode.zoom)
-                    Text(tr("Lens switch: discrete lenses")).tag(ZoomMode.lensSwitch)
+                captioned("Pinch zooms through all lenses, or only switches between them") {
+                    Picker(tr("Zoom mode"), selection: Binding(get: { vm.settings.zoomMode }, set: vm.setZoomMode)) {
+                        Text(tr("Zoom: pinch across lenses")).tag(ZoomMode.zoom)
+                        Text(tr("Lens switch: discrete lenses")).tag(ZoomMode.lensSwitch)
+                    }
                 }
                 row("Track subject after tap", "Focus follows what you tapped",
                     Binding(get: { vm.settings.trackFocus }, set: vm.setTrackFocus))
@@ -223,9 +244,11 @@ private struct SavingSettingsPage: View {
             Section(tr("Photo")) {
                 row("Save as HEIC", vm.settings.saveHeic ? "About half a JPEG's size, 8-bit" : "Saves JPEG: larger than HEIC, opens everywhere",
                     Binding(get: { vm.settings.saveHeic }, set: vm.setSaveHeic))
-                slider(vm.settings.saveHeic ? "HEIC quality" : "JPEG quality", value: Double(vm.settings.jpegQuality),
-                       range: Double(CameraSettings.minQuality)...100) {
-                    vm.setJpegQuality(Int($0))
+                captioned("Higher: a better picture and a bigger file") {
+                    slider(vm.settings.saveHeic ? "HEIC quality" : "JPEG quality", value: Double(vm.settings.jpegQuality),
+                           range: Double(CameraSettings.minQuality)...100) {
+                        vm.setJpegQuality(Int($0))
+                    }
                 }
                 row("Smaller photos", tr("%s px long side; off saves full size", CameraSettings.smallLongSide),
                     Binding(get: { vm.settings.smallExport }, set: vm.setSmallExport))
@@ -236,11 +259,13 @@ private struct SavingSettingsPage: View {
                         ? "Saved to Photos › RawBoy Camera RAW (with JPEG)"
                         : "RAW only, saved to Photos › RawBoy Camera RAW",
                     Binding(get: { vm.settings.keepDng }, set: vm.setKeepDng))
-                Picker(tr("Raw format"), selection: Binding(get: { vm.settings.rawFormat }, set: vm.setRawFormat)) {
-                    Text(tr("ProRAW: cleaner in low light")).tag(RawFormat.proRaw)
-                    Text(tr("RAW: single exposure")).tag(RawFormat.bayer)
+                captioned("Which raw the camera records; fixed while recording or merging") {
+                    Picker(tr("Raw format"), selection: Binding(get: { vm.settings.rawFormat }, set: vm.setRawFormat)) {
+                        Text(tr("ProRAW: cleaner in low light")).tag(RawFormat.proRaw)
+                        Text(tr("RAW: single exposure")).tag(RawFormat.bayer)
+                    }
+                    .disabled(vm.recordingSeconds != nil || vm.isMerging)
                 }
-                .disabled(vm.recordingSeconds != nil || vm.isMerging)
                 VStack(alignment: .leading, spacing: 4) {
                     Picker(tr("Burst merge"), selection: Binding(get: { vm.settings.burstMode }, set: vm.setBurstMode)) {
                         Text(tr("Off")).tag(BurstMode.off)
@@ -253,12 +278,14 @@ private struct SavingSettingsPage: View {
                         .foregroundStyle(.secondary)
                 }
                 if vm.settings.burstMode != .off {
-                    Picker(tr("Burst frames"), selection: Binding(get: { vm.settings.burstFrameCount }, set: vm.setBurstFrameCount)) {
-                        ForEach(CameraSettings.burstFrameCounts, id: \.self) { count in
-                            Text(trFrames(count)).tag(count)
+                    captioned("More frames: cleaner shadows, a longer wait") {
+                        Picker(tr("Burst frames"), selection: Binding(get: { vm.settings.burstFrameCount }, set: vm.setBurstFrameCount)) {
+                            ForEach(CameraSettings.burstFrameCounts, id: \.self) { count in
+                                Text(trFrames(count)).tag(count)
+                            }
                         }
+                        .disabled(vm.isMerging)
                     }
-                    .disabled(vm.isMerging)
                     row("Highlight bracket (Experimental)", "Adds two −2 EV frames to recover bright highlights",
                         Binding(get: { vm.settings.burstHighlightBracket }, set: vm.setBurstHighlightBracket))
                         .disabled(vm.isMerging)
@@ -268,10 +295,12 @@ private struct SavingSettingsPage: View {
                 if vm.settings.keepDng {
                     row("Also save JPEG", "Save a developed JPEG alongside each DNG",
                         Binding(get: { vm.settings.rawWithJpeg }, set: vm.setRawWithJpeg))
-                    Picker(tr("Embedded preview"), selection: Binding(get: { vm.settings.rawPreview }, set: vm.setRawPreview)) {
-                        Text(tr("3000 px (Q85)")).tag(RawPreview.p3000)
-                        Text(tr("12 MP (Q85)")).tag(RawPreview.mp12)
-                        Text(tr("Pure RAW (off)")).tag(RawPreview.none)
+                    captioned("The picture inside the DNG that Photos and Files show") {
+                        Picker(tr("Embedded preview"), selection: Binding(get: { vm.settings.rawPreview }, set: vm.setRawPreview)) {
+                            Text(tr("3000 px (Q85)")).tag(RawPreview.p3000)
+                            Text(tr("12 MP (Q85)")).tag(RawPreview.mp12)
+                            Text(tr("Pure RAW (off)")).tag(RawPreview.none)
+                        }
                     }
                 }
             }
@@ -330,8 +359,10 @@ private struct GeneralSettingsPage: View {
     var body: some View {
         Form {
             Section {
-                Picker(tr("Interface language"), selection: Binding(get: { vm.settings.language }, set: vm.setLanguage)) {
-                    ForEach(AppLanguage.allCases, id: \.self) { Text($0.label).tag($0) }
+                captioned("Follows the phone unless you pick a language") {
+                    Picker(tr("Interface language"), selection: Binding(get: { vm.settings.language }, set: vm.setLanguage)) {
+                        ForEach(AppLanguage.allCases, id: \.self) { Text($0.label).tag($0) }
+                    }
                 }
                 // Where the law requires the click, iOS plays it anyway: shown on and locked.
                 row("Shutter sound", vm.shutterSoundRequired ? "Required on this iPhone" : nil,
@@ -384,11 +415,20 @@ private struct AboutSettingsPage: View {
 
     var body: some View {
         Form {
+            // The version first, where it is seen as soon as About opens; support under the credits.
+            Section {
+                Text(AppVersion.line).font(.headline)
+                    .textSelection(.enabled)
+                    .accessibilityLabel(tr("Version: %s", AppVersion.line))
+            }
             Section {
                 ForEach(Edition.credits, id: \.self) { line in
                     Text(tr(line)).font(.caption).foregroundStyle(.secondary)
                 }
                 NavigationLink(tr("Open-source licences")) { LicensesView() }
+                Link(destination: URL(string: "https://ko-fi.com/U7U011XOE")!) {
+                    Text(tr("Support me on Ko-fi")).frame(minHeight: 44)
+                }
             }
             tuningSection
         }
