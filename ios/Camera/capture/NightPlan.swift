@@ -119,6 +119,15 @@ struct NightPlan: Equatable, Sendable {
         return NightPlan(frames: frames, frameDurationNs: duration, iso: iso)
     }
 
+    /**
+     * Whether to tell a hand-held Night shot to prop the phone: so dark that the camera is at its highest ISO and a
+     * frame can't be longer than a hand holds still (1/15 s or slower), where only a support gives sharp frames.
+     */
+    static func shouldSuggestProp(state: StabilityState, iso: Float, exposureSeconds: Float, isoCeiling: Float) -> Bool {
+        guard state == .handheld, iso.isFinite, exposureSeconds.isFinite, isoCeiling > 0 else { return false }
+        return iso >= 0.6 * isoCeiling && exposureSeconds >= 1.0 / 20.0
+    }
+
     /** Seconds the frames take together (without the merge). */
     var captureSeconds: Double { Double(frames) * Double(frameDurationNs) / 1e9 }
 }

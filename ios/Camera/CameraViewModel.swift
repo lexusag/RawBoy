@@ -341,6 +341,8 @@ final class CameraViewModel: ObservableObject {
     private var burstStopFlag: BurstStopFlag?
     private var burstStoppedByThermal = false
     private var burstStartedAt: Date?
+    /** The "prop the phone" hint is said once a launch: a hand-held Night shot in the dark would repeat it every time. */
+    private var propHintShown = false
     /** The tracked subject's place for a Bayer burst that merges around it; nil otherwise. */
     private var burstSubjectSeed: BurstSubjectSeedBox?
     private var burstTimer: Task<Void, Never>?
@@ -4534,6 +4536,14 @@ final class CameraViewModel: ObservableObject {
             // On a tripod the shot is longer: said at the shutter, once, so the wait is no surprise.
             if nightOn, nightState == .tripod, nightMode == .auto {
                 message = tr("Tripod: %s long frames", burstFrames)
+            } else if nightOn, !propHintShown,
+                      NightPlan.shouldSuggestProp(state: nightState, iso: liveFrames.iso,
+                                                  exposureSeconds: Float(liveFrames.exposureSeconds),
+                                                  isoCeiling: controller.currentMaxIso) {
+                propHintShown = true
+                let hint = tr("Dark: prop the phone")
+                message = hint
+                UIAccessibility.post(notification: .announcement, argument: hint)
             }
             let vfBase = live?.base
             let vfExp = live?.auto.exposure ?? 0
