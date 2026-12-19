@@ -1523,8 +1523,8 @@ let ukrainian: [String: String] = [
         "Приклад кадру",
     "The picture above is a sample. Every picture gets the look when you export.":
         "Угорі приклад одного кадру. Під час експорту вигляд отримає кожен кадр.",
-    "Smooths the camera's shake and crops the edges a little. Shows after the export.":
-        "Згладжує тремтіння камери й трохи обрізає краї. Видно після експорту.",
+    "Smooths the camera's shake and crops the edges a little.":
+        "Згладжує тремтіння камери й трохи обрізає краї.",
     "Blends the pictures between two shown ones. Shows after the export.":
         "Змішує кадри між двома показаними. Видно після експорту.",
     "Motion blur needs a speed of 4× or more.":

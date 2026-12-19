@@ -224,6 +224,136 @@ final class TimelapseFramesTests: XCTestCase {
         XCTAssertNotEqual(Self.mean(developed), Self.mean(frame), accuracy: 1, "the look changed the picture")
     }
 
+    // MARK: - What the user sees
+
+    /** Every picture of [url] (exact times) as a mean brightness. */
+    private func means(of url: URL, step: Double = 1.0 / 30) async throws -> [Double] {
+        let probe = try await Self.probe(url)
+        var out: [Double] = []
+        var t = 0.0
+        while t < probe.duration - 1e-6 {
+            out.append(Self.mean(try await Self.frame(url, t)))
+            t += step
+        }
+        return out
+    }
+
+    /** No black frame in a loop seam, a boomerang turn or a blended render. */
+    func testNoBlackPicturesInAnyRender() async throws {
+        var cases: [(String, TimelapseEdits)] = []
+        var a = TimelapseEdits(); a.speed = 4; cases.append(("plain", a))
+        a.loop = true; cases.append(("loop", a))
+        var b = TimelapseEdits(); b.speed = 4; b.boomerang = true; cases.append(("boomerang", b))
+        b.loop = true; cases.append(("boomerang-loop", b))
+        var c = TimelapseEdits(); c.speed = 8; c.motionBlur = 100; cases.append(("blur", c))
+        c.boomerang = true; cases.append(("blur-boomerang", c))
+        for (name, edits) in cases {
+            let out = dir.appendingPathComponent("nb-\(name).mp4")
+            try await TimelapseFrames.export(source: source, edits: edits, film: nil, to: out, progress: { _ in })
+            let m = try await means(of: out)
+            let dark = m.enumerated().filter { $0.element < 25 }.map(\.offset)
+            XCTAssertTrue(dark.isEmpty, "\(name): dark pictures at \(dark) of \(m.count) (means \(m.prefix(3)))")
+        }
+    }
+
+    /** Max horizontal step of the blue channel: a sharp wrap of the moving gradient has a big one. */
+    private static func edge(_ image: CGImage) -> Double {
+        let w = image.width, h = image.height
+        var bytes = [UInt8](repeating: 0, count: w * h * 4)
+        let ctx = CGContext(data: &bytes, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        let row = (h / 2) * w * 4
+        var best = 0.0
+        for x in 1..<w { best = max(best, abs(Double(bytes[row + x * 4 + 2]) - Double(bytes[row + (x - 1) * 4 + 2]))) }
+        return best
+    }
+
+    /** Motion blur at full strength visibly softens what moves between two shown pictures. */
+    func testMotionBlurSoftensMovingEdges() async throws {
+        var sharp = TimelapseEdits(); sharp.speed = 8
+        var blurred = sharp; blurred.motionBlur = 100
+        let a = dir.appendingPathComponent("sharp.mp4"), b = dir.appendingPathComponent("blurred.mp4")
+        try await TimelapseFrames.export(source: source, edits: sharp, film: nil, to: a, progress: { _ in })
+        try await TimelapseFrames.export(source: source, edits: blurred, film: nil, to: b, progress: { _ in })
+        let sharpEdge = Self.edge(try await Self.frame(a, 0.2, 640))
+        let blurEdge = Self.edge(try await Self.frame(b, 0.2, 640))
+        XCTAssertLessThan(blurEdge, sharpEdge * 0.6, "sharp \(sharpEdge) blurred \(blurEdge)")
+    }
+
+    /** A shaking camera over a textured wall: the shifts between shown pictures shrink after Stabilize. */
+    func testStabilizeReducesTheShake() async throws {
+        let shaky = dir.appendingPathComponent("shaky.mov")
+        try await Self.makeShakyClip(at: shaky, width: 480, height: 270, seconds: 3, fps: 30)
+        func shifts(_ url: URL) async throws -> Double {
+            var total = 0.0, n = 0
+            var previous: CGImage?
+            var t = 0.0
+            let probe = try await Self.probe(url)
+            while t < probe.duration - 1e-6 {
+                let image = try await Self.frame(url, t, 360)
+                if let p = previous, let s = TimelapseStabilizer.step(from: p, to: image) {
+                    total += Double(abs(s.x)) * Double(image.width) + Double(abs(s.y)) * Double(image.height)
+                    n += 1
+                }
+                previous = image
+                t += 1.0 / 30
+            }
+            return total / Double(max(1, n))
+        }
+        var plain = TimelapseEdits(); plain.speed = 2
+        var steady = plain; steady.stabilize = .strong
+        let a = dir.appendingPathComponent("shaky-plain.mp4"), b = dir.appendingPathComponent("shaky-steady.mp4")
+        try await TimelapseFrames.export(source: shaky, edits: plain, film: nil, to: a, progress: { _ in })
+        try await TimelapseFrames.export(source: shaky, edits: steady, film: nil, to: b, progress: { _ in })
+        let before = try await shifts(a), after = try await shifts(b)
+        XCTAssertLessThan(after, before * 0.5, "mean shift per picture before \(before) px, after \(after) px")
+    }
+
+    private static func makeShakyClip(at url: URL, width: Int, height: Int, seconds: Int, fps: Int) async throws {
+        // A big texture, 4 px cells, seen through a window that jumps around by up to 10 px.
+        let pad = 40
+        let tw = width + 2 * pad, th = height + 2 * pad
+        var seed: UInt32 = 99
+        var cells = [UInt8](repeating: 0, count: (tw / 4 + 1) * (th / 4 + 1) * 3)
+        for i in 0..<cells.count { seed = seed &* 1664525 &+ 1013904223; cells[i] = UInt8(truncatingIfNeeded: seed >> 24) }
+        let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
+            AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: width, AVVideoHeightKey: height,
+        ])
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+            kCVPixelBufferWidthKey as String: width, kCVPixelBufferHeightKey as String: height,
+        ])
+        writer.add(input)
+        writer.startWriting()
+        writer.startSession(atSourceTime: .zero)
+        var rng: UInt32 = 7
+        func jitter() -> Int { rng = rng &* 1664525 &+ 1013904223; return Int(rng >> 24) % 21 - 10 }
+        for i in 0..<(seconds * fps) {
+            while !input.isReadyForMoreMediaData { try await Task.sleep(nanoseconds: 2_000_000) }
+            let ox = pad + jitter(), oy = pad + jitter()
+            var buffer: CVPixelBuffer?
+            CVPixelBufferCreate(nil, width, height, kCVPixelFormatType_32BGRA, nil, &buffer)
+            let pixels = try XCTUnwrap(buffer)
+            CVPixelBufferLockBaseAddress(pixels, [])
+            let base = CVPixelBufferGetBaseAddress(pixels)!.assumingMemoryBound(to: UInt8.self)
+            let stride = CVPixelBufferGetBytesPerRow(pixels)
+            for y in 0..<height {
+                for x in 0..<width {
+                    let c = ((oy + y) / 4 * (tw / 4 + 1) + (ox + x) / 4) * 3
+                    let o = y * stride + x * 4
+                    base[o] = cells[c]; base[o + 1] = cells[c + 1]; base[o + 2] = cells[c + 2]; base[o + 3] = 255
+                }
+            }
+            CVPixelBufferUnlockBaseAddress(pixels, [])
+            adaptor.append(pixels, withPresentationTime: CMTime(value: Int64(i), timescale: Int32(fps)))
+        }
+        input.markAsFinished()
+        await writer.finishWriting()
+        if writer.status != .completed { throw writer.error ?? NSError(domain: "clip", code: 1) }
+    }
+
     // MARK: - Helpers
 
     private static func probe(_ url: URL) async throws -> TimelapseRender.Probe {

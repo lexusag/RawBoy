@@ -106,10 +106,7 @@ enum TimelapseFrames {
         let analysisShare = edits.stabilize == .off ? 0.0 : 0.15
         if edits.stabilize != .off {
             let steps = try await pathSteps(plan: plan, fps: fps) { progress(analysisShare * $0) }
-            let z = edits.stabilize.zoom
-            let spare = CGFloat((z - 1) / (2 * z))
-            corrections = TimelapseStabilizer.corrections(steps: steps, radius: edits.stabilize.radius,
-                                                          limit: CGPoint(x: spare, y: spare))
+            corrections = stabilizationCorrections(steps: steps, mode: edits.stabilize)
         }
 
         plan.videoComposition.frameDuration = CMTime(value: 1, timescale: Int32(fps * k))
@@ -191,8 +188,14 @@ enum TimelapseFrames {
         return image.transformed(by: t).cropped(to: rect)
     }
 
+    /** The shift each picture moves by to sit on the smoothed camera path, capped by what the zoom's border can hide. */
+    static func stabilizationCorrections(steps: [CGPoint], mode: TimelapseEdits.Stabilize) -> [CGPoint] {
+        let spare = CGFloat((mode.zoom - 1) / (2 * mode.zoom))
+        return TimelapseStabilizer.corrections(steps: steps, radius: mode.radius, limit: CGPoint(x: spare, y: spare))
+    }
+
     /** The content shifts between each two output pictures of [plan] (the first one has none). */
-    private static func pathSteps(plan: TimelapseRender.Plan, fps: Int,
+    static func pathSteps(plan: TimelapseRender.Plan, fps: Int,
                                   progress: @escaping @Sendable (Double) -> Void) async throws -> [CGPoint] {
         plan.videoComposition.frameDuration = CMTime(value: 1, timescale: Int32(fps))
         let reader = try AVAssetReader(asset: plan.composition)

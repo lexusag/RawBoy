@@ -33,8 +33,10 @@ struct TimelapseEditorView: View {
                         .onTapGesture { model.togglePlay() }
                         .accessibilityLabel(tr("Timelapse preview"))
                         .accessibilityAddTraits(.isButton)
-                    if let sample = model.filmSample {
-                        filmSampleView(sample)
+                    if let still = model.scrubFrame {
+                        filmSampleView(still, label: false)
+                    } else if let sample = model.filmSample {
+                        filmSampleView(sample, label: true)
                     }
                 }
                 controls
@@ -105,7 +107,8 @@ struct TimelapseEditorView: View {
             .padding(.horizontal, 20)
 
             TimelapseTrimBar(strip: model.strip, start: model.edits.trimStart, end: model.edits.trimEnd,
-                             setStart: model.setTrimStart, setEnd: model.setTrimEnd)
+                             setStart: model.setTrimStart, setEnd: model.setTrimEnd,
+                             begin: model.beginScrub, finish: model.endScrub)
                 .frame(height: 54)
                 .padding(.horizontal, 20)
 
@@ -133,7 +136,6 @@ struct TimelapseEditorView: View {
                     tool(icon: "film", title: tr("Film"), on: model.edits.film != nil || panel == .film) { toggle(.film) }
                     tool(icon: "gyroscope", title: tr("Stabilize"), on: model.edits.stabilize != .off || panel == .stabilize) { toggle(.stabilize) }
                     tool(icon: "wind", title: tr("Blur"), on: model.edits.blurFrames > 1 || panel == .blur) { toggle(.blur) }
-                    tool(icon: "photo.stack", title: "GIF", on: false) { showExport = true }
                 }
                 .padding(.horizontal, 20)
             }
@@ -159,7 +161,7 @@ struct TimelapseEditorView: View {
     private func toggle(_ next: Panel) { withAnimation(.easeOut(duration: 0.15)) { panel = panel == next ? nil : next } }
 
     /** The film look at a glance, over the player: a sample picture, not the render. */
-    private func filmSampleView(_ sample: CGImage) -> some View {
+    private func filmSampleView(_ sample: CGImage, label: Bool) -> some View {
         let aspect = model.edits.crop.aspect ?? Double(sample.width) / Double(max(1, sample.height))
         return ZStack {
             Color.black
@@ -168,13 +170,13 @@ struct TimelapseEditorView: View {
                 .overlay(Image(decorative: sample, scale: 1).resizable().scaledToFill())
                 .clipped()
                 .overlay(alignment: .topLeading) {
-                    Text(tr("Sample picture"))
+                    if label { Text(tr("Sample picture"))
                         .font(.caption2.weight(.semibold))
                         .padding(.horizontal, 8)
                         .padding(.vertical, 4)
                         .background(Color.black.opacity(0.6), in: Capsule())
                         .foregroundColor(.white)
-                        .padding(8)
+                        .padding(8) }
                 }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -210,7 +212,7 @@ struct TimelapseEditorView: View {
                         chip(stabilizeTitle(mode), on: model.edits.stabilize == mode) { model.setStabilize(mode) }
                     }
                 }
-                Text(tr("Smooths the camera's shake and crops the edges a little. Shows after the export."))
+                Text(tr("Smooths the camera's shake and crops the edges a little."))
                     .font(.caption).foregroundColor(.white.opacity(0.55))
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -349,6 +351,9 @@ struct TimelapseTrimBar: View {
     let end: Double
     let setStart: (Double) -> Void
     let setEnd: (Double) -> Void
+    /** A handle is taken / let go: the preview shows the picture under it meanwhile. */
+    let begin: () -> Void
+    let finish: () -> Void
 
     @State private var startAtDrag: Double?
     @State private var endAtDrag: Double?
@@ -386,21 +391,23 @@ struct TimelapseTrimBar: View {
                     .offset(x: w * start - 22 + 6)
                     .gesture(DragGesture(minimumDistance: 0)
                         .onChanged { drag in
+                            if startAtDrag == nil { begin() }
                             let base = startAtDrag ?? start
                             startAtDrag = base
                             setStart(base + Double(drag.translation.width / max(1, w)))
                         }
-                        .onEnded { _ in startAtDrag = nil })
+                        .onEnded { _ in startAtDrag = nil; finish() })
                     .accessibilityLabel(tr("Trim start"))
                 handle(height: geo.size.height)
                     .offset(x: w * end - 22 - 6)
                     .gesture(DragGesture(minimumDistance: 0)
                         .onChanged { drag in
+                            if endAtDrag == nil { begin() }
                             let base = endAtDrag ?? end
                             endAtDrag = base
                             setEnd(base + Double(drag.translation.width / max(1, w)))
                         }
-                        .onEnded { _ in endAtDrag = nil })
+                        .onEnded { _ in endAtDrag = nil; finish() })
                     .accessibilityLabel(tr("Trim end"))
             }
         }
