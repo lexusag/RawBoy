@@ -4319,12 +4319,14 @@ let gate = ChunkGate()
         onShutter: @escaping @Sendable () -> Void,
         onProgress: @escaping @Sendable (Int, Int) -> Void
     ) async throws {
+        // Same watchdog as the burst chunk: a missing didFinishCaptureFor must not hold the output and the shutter for good.
         try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
             queue.async {
                 guard self.session.isRunning, self.photoOutput.connection(with: .video)?.isActive == true else {
                     c.resume(throwing: Failure(message: "camera session inactive"))
                     return
                 }
+                let gate = ChunkGate()
                 let bracketed = chunk.map { spec in
                     AVCaptureManualExposureBracketedStillImageSettings.manualExposureSettings(
                         exposureDuration: CMTime(value: spec.exposureNs, timescale: 1_000_000_000),
@@ -4345,14 +4347,25 @@ let gate = ChunkGate()
                     isFirstChunk: isFirstChunk,
                     stackSession: stackSession,
                     totalPlanned: totalPlanned,
+                    gate: gate,
                     onShutter: onShutter,
                     onProgress: onProgress
                 ) { [weak self] result in
+                    // A chunk the watchdog gave up on may still report: once only.
+                    guard gate.finish() else { return }
                     self?.queue.async { self?.activeLongExposureDelegate = nil }
                     c.resume(with: result)
                 }
                 self.activeLongExposureDelegate = delegate
                 self.photoOutput.capturePhoto(with: settings, delegate: delegate)
+                let limit = Self.chunkTimeoutSeconds(chunk)
+                self.queue.asyncAfter(deadline: .now() + limit) { [weak self] in
+                    // Given up: late frames are ignored (`abandon`), so nothing reaches a stack that has moved on.
+                    guard gate.abandon() else { return }
+                    Self.log.error("longExposure chunk timed out after \(Int(limit)) s")
+                    self?.activeLongExposureDelegate = nil
+                    c.resume(throwing: Failure(message: "capture timed out"))
+                }
             }
         }
     }
@@ -4589,6 +4602,7 @@ let gate = ChunkGate()
         private let isFirstChunk: Bool
         private let stackSession: LongExposureStackSession
         private let totalPlanned: Int
+        private let gate: ChunkGate
         private let onShutter: @Sendable () -> Void
         private let onProgress: @Sendable (Int, Int) -> Void
         private let done: (Result<Void, Error>) -> Void
@@ -4602,6 +4616,7 @@ let gate = ChunkGate()
             isFirstChunk: Bool,
             stackSession: LongExposureStackSession,
             totalPlanned: Int,
+            gate: ChunkGate,
             onShutter: @escaping @Sendable () -> Void,
             onProgress: @escaping @Sendable (Int, Int) -> Void,
             done: @escaping (Result<Void, Error>) -> Void
@@ -4612,6 +4627,7 @@ let gate = ChunkGate()
             self.isFirstChunk = isFirstChunk
             self.stackSession = stackSession
             self.totalPlanned = totalPlanned
+            self.gate = gate
             self.onShutter = onShutter
             self.onProgress = onProgress
             self.done = done
@@ -4634,7 +4650,7 @@ let gate = ChunkGate()
         func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {
             let idx = slotIndex
             slotIndex += 1
-            guard error == nil, photo.isRawPhoto else { return }
+            guard error == nil, photo.isRawPhoto, !gate.isAbandoned else { return }
             let slot = max(0, min(photo.photoCount - 1, chunk.count - 1))
             let fallbackSpec = (photo.photoCount >= 1 ? chunk[slot] : (idx < chunk.count ? chunk[idx] : chunk.last!))
             let gain = Self.actualGain(from: photo, fallback: fallbackSpec.gain)

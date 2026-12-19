@@ -697,6 +697,15 @@ final class CameraViewModel: ObservableObject {
     private var analysing = false
     private var luts: [String: LutData] = [:]
     private var films: [String: FilmData] = [:]
+    /** Least recently used first; the caches keep `lookCacheLimit` entries (the current look and the swipe's neighbours). */
+    private var lutOrder: [String] = []
+    private var filmOrder: [String] = []
+    private static let lookCacheLimit = 6
+    nonisolated(unsafe) private var memoryWarningObserver: NSObjectProtocol?
+    /** Developments under way, and the timer that drops the idle export GPU developer. */
+    private var developsInFlight = 0
+    private var gpuIdleTask: Task<Void, Never>?
+    private static let gpuIdleSeconds: UInt64 = 20
     /** Loads under way, so that one file is read once. */
     private var lutLoads: [String: Task<LutData, Error>] = [:]
     private var filmLoads: [String: Task<FilmData, Error>] = [:]
@@ -747,6 +756,7 @@ final class CameraViewModel: ObservableObject {
     init() {
         Perf.once("launch.vm")
         saver = PhotoSaver(gallery: gallery)
+        observeMemoryWarnings()
         // A package made at the moment a crash hit holds no take yet: its folder is dropped.
         TimelapseStore.removeUnfinished()
         #if DEBUG
@@ -958,10 +968,17 @@ final class CameraViewModel: ObservableObject {
         if galleryOpen { scheduleGallerySuspend() }
     }
 
+    deinit {
+        if let o = memoryWarningObserver { NotificationCenter.default.removeObserver(o) }
+    }
+
     func deactivate() {
         // A recording never carries on in the background: the file is finished and kept.
         cancelPendingVideoStart()
         stopRecording()
+        // Nothing stays resident in the background: look caches and the idle GPU developer go (a develop under way finishes first).
+        trimLookCaches(keepCurrent: false)
+        releaseExportGpu()
         // Any multi-frame capture (video LE, Bayer burst, Bayer LE) stops cleanly and keeps its frames: a quick return to
         // the app must not start the next bracket chunk.
         if videoLongExposureTask != nil || stackProgress != nil { burstStopFlag?.stop() }
@@ -5018,6 +5035,13 @@ final class CameraViewModel: ObservableObject {
         let preliminary = LookApplier.apply(DevelopParams(), look: look, strength: s.strength, adjust: .none, hasFace: false)
         let lut = try await preliminary.lut.asyncMap { try await loadLut($0) }
         let film = try await preliminary.film.asyncMap { try await loadFilm($0) }
+        developsInFlight += 1
+        gpuIdleTask?.cancel()
+        gpuIdleTask = nil
+        defer {
+            developsInFlight -= 1
+            armGpuIdleRelease()
+        }
         let gpu = exportGpu
         let outcome = try await withCheckedThrowingContinuation { (c: CheckedContinuation<(jpeg: URL?, preview: Data?, dng: URL?, rawKey: Float, orientation: Int), Error>) in
             developQueue.async {
@@ -5363,7 +5387,69 @@ final class CameraViewModel: ObservableObject {
         defer { lutLoads[id] = nil }
         let data = try await load.value
         luts[id] = data
+        touch(&lutOrder, id)
+        evict(&luts, &lutOrder, keeping: currentLookIds().lut)
         return data
+    }
+
+    private func touch(_ order: inout [String], _ id: String) {
+        order.removeAll { $0 == id }
+        order.append(id)
+    }
+
+    /** Drops the least recently used entries above the cap; the current look's id is never dropped. */
+    private func evict<T>(_ cache: inout [String: T], _ order: inout [String], keeping: String?) {
+        while cache.count > Self.lookCacheLimit, let victim = order.first(where: { $0 != keeping }) {
+            cache[victim] = nil
+            order.removeAll { $0 == victim }
+        }
+    }
+
+    private func currentLookIds() -> (lut: String?, film: String?) {
+        let s = settings
+        let p = LookApplier.apply(DevelopParams(), look: s.look, strength: s.strength, adjust: .none, hasFace: false)
+        return (p.lut, p.film)
+    }
+
+    /** Memory warning or leaving the app: forget every LUT and film stock but (optionally) the current look's. */
+    private func trimLookCaches(keepCurrent: Bool) {
+        let cur = keepCurrent ? currentLookIds() : (lut: nil, film: nil)
+        luts = luts.filter { $0.key == cur.lut }
+        films = films.filter { $0.key == cur.film }
+        lutOrder = lutOrder.filter { luts[$0] != nil }
+        filmOrder = filmOrder.filter { films[$0] != nil }
+    }
+
+    /** Drops the export GPU developer now, on the develop queue (so never under a running develop); not while one is under way. */
+    private func releaseExportGpu() {
+        gpuIdleTask?.cancel()
+        gpuIdleTask = nil
+        guard developsInFlight == 0, stackProgress == nil, videoLongExposureTask == nil else { return }
+        let gpu = exportGpu
+        developQueue.async { gpu.release() }
+    }
+
+    /** One cancellable timer, re-armed after each shot: no polling. */
+    private func armGpuIdleRelease() {
+        gpuIdleTask?.cancel()
+        gpuIdleTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: Self.gpuIdleSeconds * 1_000_000_000)
+            guard !Task.isCancelled, let self else { return }
+            self.gpuIdleTask = nil
+            self.releaseExportGpu()
+        }
+    }
+
+    private func observeMemoryWarnings() {
+        guard memoryWarningObserver == nil else { return }
+        memoryWarningObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.trimLookCaches(keepCurrent: true)
+                self?.releaseExportGpu()
+            }
+        }
     }
 
     /** A film stock's two LUTs, loaded once (Film mode). */
@@ -5377,6 +5463,8 @@ final class CameraViewModel: ObservableObject {
         defer { filmLoads[id] = nil }
         let data = try await load.value
         films[id] = data
+        touch(&filmOrder, id)
+        evict(&films, &filmOrder, keeping: currentLookIds().film)
         return data
     }
 
