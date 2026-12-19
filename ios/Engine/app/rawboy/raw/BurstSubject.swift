@@ -127,6 +127,17 @@ public enum BurstSubject {
      * so a -2 EV highlight frame is never the base), and only if it beats frame 0 by `margin` (frame 0 otherwise: a
      * tie is noise). `scores`: higher = sharper.
      */
+    /**
+     * A frame's sharpness judged together with the gyroscope's estimate of its smear (px, nil = unknown): the pixels
+     * judge texture, the gyroscope a flat or dark scene where the Laplacian of noise says little. 2 px of smear halves
+     * the score.
+     */
+    public static func combinedScore(sharpness: Double, blurPx: Double?) -> Double {
+        guard let blurPx, blurPx.isFinite, blurPx > 0 else { return sharpness }
+        let k = blurPx / 2
+        return sharpness / (1 + k * k)
+    }
+
     public static func pickReference(scores: [Double], gains: [Double], gainTolerance: Double = 1.15,
                                      margin: Double = 1.05) -> Int {
         guard scores.count == gains.count, let first = scores.first, let g0 = gains.first, g0 > 0 else { return 0 }
@@ -466,6 +477,8 @@ public final class BurstReferenceWindow {
         public let gain: Double
         /** Where the subject was when the frame arrived; nil = not tracked at that moment. */
         public let seed: BurstSubject.Seed?
+        /** The gyroscope's estimate of the frame's smear in raw pixels; nil = no motion data. */
+        public let blurPx: Double?
     }
 
     /** The frames with the chosen one first and the others in capture order. */
@@ -475,6 +488,8 @@ public final class BurstReferenceWindow {
         public let chosen: Int
         /** Sharpness of each frame in capture order. */
         public let scores: [Double]
+        /** The chosen frame's gyroscope smear (px), nil without motion data. */
+        public var chosenBlurPx: Double? = nil
     }
 
     public let capacity: Int
@@ -491,8 +506,8 @@ public final class BurstReferenceWindow {
     public var count: Int { frames.count }
     public var isFull: Bool { frames.count >= capacity }
 
-    public func add(pixels: [UInt16], gain: Double, seed: BurstSubject.Seed?) {
-        frames.append(Frame(pixels: pixels, gain: gain, seed: seed))
+    public func add(pixels: [UInt16], gain: Double, seed: BurstSubject.Seed?, blurPx: Double? = nil) {
+        frames.append(Frame(pixels: pixels, gain: gain, seed: seed, blurPx: blurPx))
     }
 
     /** Scores the held frames inside the subject's box and empties the window. */
@@ -505,15 +520,16 @@ public final class BurstReferenceWindow {
         let scores: [Double] = held.indices.map { i in
             let near = seeds.indices.compactMap { j in seeds[j].map { (abs(j - i), $0) } }.min { $0.0 < $1.0 }?.1
             let region = near.map { BurstSubject.region(for: $0, front: front) }
-            return held[i].pixels.withUnsafeBufferPointer {
+            let sharp = held[i].pixels.withUnsafeBufferPointer {
                 BurstSubject.sharpness($0, width: layout.width, height: layout.height, black: layout.black,
                                        white: layout.white, region: region)
             }
+            return BurstSubject.combinedScore(sharpness: sharp, blurPx: held[i].blurPx)
         }
         let chosen = BurstSubject.pickReference(scores: scores, gains: held.map(\.gain))
         var ordered = held
         let first = ordered.remove(at: chosen)
         ordered.insert(first, at: 0)
-        return Resolved(frames: ordered, chosen: chosen, scores: scores)
+        return Resolved(frames: ordered, chosen: chosen, scores: scores, chosenBlurPx: first.blurPx)
     }
 }

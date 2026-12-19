@@ -263,6 +263,8 @@ targets:
       - path: Camera/capture/BurstCapturePlan.swift
       # Camera's CoreMotion stability advisor and multi-frame capture progress (pure Foundation).
       - path: Camera/capture/StabilityAdvisor.swift
+      # Camera's gyro-based burst motion metering and blur filter (pure Foundation).
+      - path: Camera/capture/BurstMotion.swift
       - path: Camera/capture/StackProgress.swift
       - path: Camera/capture/LongExposurePreset.swift
       # Camera's exposure-only lock (pure Foundation).
@@ -482,6 +484,8 @@ targets:
       - path: Camera/capture/BurstCapturePlan.swift
       # Camera's CoreMotion stability advisor and multi-frame capture progress (pure Foundation).
       - path: Camera/capture/StabilityAdvisor.swift
+      # Camera's gyro-based burst motion metering and blur filter (pure Foundation).
+      - path: Camera/capture/BurstMotion.swift
       - path: Camera/capture/StackProgress.swift
       - path: Camera/capture/LongExposurePreset.swift
       # Camera's exposure-only lock (pure Foundation).

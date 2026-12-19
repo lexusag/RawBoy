@@ -2872,6 +2872,7 @@ final class CameraController: NSObject, @unchecked Sendable {
         exposureEv: Float = 0,
         drEv: Float = 0,
         trackedSubject: BurstSubjectSeedBox? = nil,
+        motion: BurstMotionSource? = nil,
         shouldStop: @escaping @Sendable () -> Bool = { false },
         onShutter: @escaping @Sendable () -> Void,
         onProgress: @escaping @Sendable (_ received: Int, _ total: Int) -> Void = { _, _ in },
@@ -2892,6 +2893,8 @@ final class CameraController: NSObject, @unchecked Sendable {
             let prevIso: Float
             let hadHand: Bool
             let hadExposureLock: Bool
+            /** Focal length in raw pixels, to turn the gyroscope's rate into a frame's smear. */
+            let focalPx: Double
         }
 
         let setup: BurstSetup = try await withCheckedThrowingContinuation { c in
@@ -2959,17 +2962,39 @@ final class CameraController: NSObject, @unchecked Sendable {
                 let effectiveBaseEv: Float = (self.hand != nil || self.exposureLocked) ? 0 : targetEv
                 let effectiveTailOffsets: [Float] = extendHighlights ? tailEvOffsets : []
                 let maxBracket = self.photoOutput.maxBracketedCapturePhotoCount
+                // Shaky hands (gyroscope): shorter frames, more of them, same light. Auto exposure only.
+                let focalPx = MotionLog.focalPx(
+                    widthPx: Int(self.photoOutput.maxPhotoDimensions.width),
+                    fieldOfViewDegrees: Double(fmt.videoFieldOfView))
+                var planBaseFrames = baseFrames
+                var planDurNs = meteredDurNs
+                var planIso = meteredIso
+                if self.hand == nil, !self.exposureLocked, let motion,
+                   let advice = BurstMotionMeter.advice(
+                       rate: motion.recentRate, focalPx: focalPx, meteredNs: meteredDurNs, meteredIso: meteredIso,
+                       baseFrames: max(1, baseFrames), limits: limits) {
+                    planBaseFrames = advice.baseFrames
+                    planDurNs = advice.exposureNs
+                    planIso = advice.iso
+                    let msg = String(
+                        format: "bayerBurst motion: rate=%.3f rad/s, 1/%.0f s ISO %.0f x%d -> 1/%.0f s ISO %.0f x%d",
+                        motion.recentRate ?? 0, 1e9 / Double(meteredDurNs), meteredIso, baseFrames,
+                        1e9 / Double(planDurNs), planIso, planBaseFrames)
+                    Self.log.notice("\(msg, privacy: .public)")
+                } else if let rate = motion?.recentRate {
+                    Self.log.notice("bayerBurst motion: rate=\(String(format: "%.3f", rate), privacy: .public) rad/s, plan kept")
+                }
                 let plan = BurstCapturePlan.build(
-                    baseFrames: baseFrames,
+                    baseFrames: planBaseFrames,
                     maxBracketCount: maxBracket,
-                    meteredDurationNs: meteredDurNs,
-                    meteredIso: meteredIso,
+                    meteredDurationNs: planDurNs,
+                    meteredIso: planIso,
                     baseEv: effectiveBaseEv,
                     tailEvOffsets: effectiveTailOffsets,
                     limits: limits
                 )
                 let ois = self.photoOutput.isLensStabilizationDuringBracketedCaptureSupported
-                let requestedFrames = max(1, baseFrames) + effectiveTailOffsets.count
+                let requestedFrames = max(1, planBaseFrames) + effectiveTailOffsets.count
                 self.activeBayerBurst = true
                 c.resume(returning: BurstSetup(
                     front: isFront,
@@ -2985,7 +3010,8 @@ final class CameraController: NSObject, @unchecked Sendable {
                     prevDuration: device.exposureDuration,
                     prevIso: device.iso,
                     hadHand: self.hand != nil,
-                    hadExposureLock: self.exposureLocked
+                    hadExposureLock: self.exposureLocked,
+                    focalPx: focalPx
                 ))
             }
         }
@@ -3074,11 +3100,15 @@ final class CameraController: NSObject, @unchecked Sendable {
 
         // A subject tracked at the shutter (and the setting on, which the caller checked) picks the reference frame by
         // the subject's sharpness and keeps its pixels over movers; nil leaves the plain streaming merge as it was.
-        let mergeSession = BurstMergeSession(
-            extendHighlights: extendHighlights,
-            tracked: trackedSubject.map {
-                BurstMergeSession.TrackedBurst(seed: $0, front: setup.front, availableMB: Self.procAvailableMemoryMB())
-            })
+        // Without a tracked subject the first frames are still held, so the steadiest one (pixels + gyroscope) is the
+        // reference; a nil seed scores the whole frame and skips the subject blend.
+        let trackedBurst = (trackedSubject ?? (motion != nil ? BurstSubjectSeedBox(nil) : nil)).map {
+            BurstMergeSession.TrackedBurst(seed: $0, front: setup.front, availableMB: Self.procAvailableMemoryMB())
+        }
+        let mergeSession = BurstMergeSession(extendHighlights: extendHighlights, tracked: trackedBurst)
+        #if DEBUG
+        let dump = BurstFrameDump.begin(motionRate: motion?.recentRate)
+        #endif
         let totalPlanned = setup.plan.totalFrames
         var wasCancelledEarly = false
         var fatalError: Error?
@@ -3098,6 +3128,8 @@ final class CameraController: NSObject, @unchecked Sendable {
                     gps: gps,
                     mergeSession: mergeSession,
                     totalPlanned: totalPlanned,
+                    motion: motion,
+                    focalPx: setup.focalPx,
                     onShutter: onShutter,
                     onProgress: onProgress
                 )
@@ -3133,6 +3165,9 @@ final class CameraController: NSObject, @unchecked Sendable {
         onMerging()
         let fellBackToSingle = mergeSession.cannotMerge
         let finished = try await mergeSession.finished()
+        #if DEBUG
+        dump?.finish(framesRequested: setup.requestedFrames)
+        #endif
         let baseSpec = setup.plan.baseExposure
         let manualOrLocked = setup.hadHand || setup.hadExposureLock
         let compEv = manualOrLocked
@@ -3180,6 +3215,8 @@ final class CameraController: NSObject, @unchecked Sendable {
         gps: [String: Any]?,
         mergeSession: BurstMergeSession,
         totalPlanned: Int,
+        motion: BurstMotionSource?,
+        focalPx: Double,
         onShutter: @escaping @Sendable () -> Void,
         onProgress: @escaping @Sendable (Int, Int) -> Void
     ) async throws {
@@ -3208,6 +3245,8 @@ final class CameraController: NSObject, @unchecked Sendable {
                     isFirstChunk: isFirstChunk,
                     mergeSession: mergeSession,
                     totalPlanned: totalPlanned,
+                    motion: motion,
+                    focalPx: focalPx,
                     onShutter: onShutter,
                     onProgress: onProgress
                 ) { [weak self] result in
@@ -3242,6 +3281,10 @@ final class CameraController: NSObject, @unchecked Sendable {
         private var canStreamPixelBuffer = false
         private var merger: BurstMerger?
         private var capturedCount = 0
+        /** Frames left out for a gyroscope smear (see `BurstFrameFilter`); they still count as received. */
+        private var rejectedCount = 0
+        /** The chosen reference's gyroscope smear, the yardstick for leaving later frames out; nil = unknown. */
+        private var referenceBlurPx: Double?
         private var fellBackToSingle = false
         private var ingestError: Error?
 
@@ -3272,17 +3315,18 @@ final class CameraController: NSObject, @unchecked Sendable {
             self.tracked = tracked
         }
 
-        var framesCaptured: Int { lock.withLock { capturedCount } }
+        var framesCaptured: Int { lock.withLock { capturedCount + rejectedCount } }
         var cannotMerge: Bool { lock.withLock { fellBackToSingle } }
 
         func ingest(
             photo: AVCapturePhoto,
             gain: Double,
             gps: [String: Any]?,
-            customizer: AVCapturePhotoFileDataRepresentationCustomizer
+            customizer: AVCapturePhotoFileDataRepresentationCustomizer,
+            blurPx: Double? = nil
         ) -> Int {
             if let tracked, lock.withLock({ refDng == nil || window != nil }) {
-                return ingestTracked(photo: photo, gain: gain, gps: gps, customizer: customizer, tracked: tracked)
+                return ingestTracked(photo: photo, gain: gain, gps: gps, customizer: customizer, tracked: tracked, blurPx: blurPx)
             }
             return autoreleasepool {
                 lock.lock()
@@ -3342,6 +3386,18 @@ final class CameraController: NSObject, @unchecked Sendable {
 
                 guard let activeMerger else { return framesCaptured }
 
+                // A late frame the gyroscope saw smeared far more than the reference would only blur the merge.
+                let skip: Bool = lock.withLock {
+                    let drop = BurstFrameFilter.shouldReject(
+                        blurPx: blurPx, referenceBlurPx: referenceBlurPx, kept: capturedCount)
+                    if drop { rejectedCount += 1 }
+                    return drop
+                }
+                if skip {
+                    CameraController.log.notice("bayerBurst motion: frame left out, smear \(String(format: "%.1f", blurPx ?? 0), privacy: .public) px")
+                    return framesCaptured
+                }
+
                 // Fast path: stream directly from CVPixelBuffer when frame 0 verified it bit-identical to stage-1.
                 if streamPB, let pb = photo.pixelBuffer,
                    CVPixelBufferGetWidth(pb) == expectedW,
@@ -3392,7 +3448,8 @@ final class CameraController: NSObject, @unchecked Sendable {
             gain: Double,
             gps: [String: Any]?,
             customizer: AVCapturePhotoFileDataRepresentationCustomizer,
-            tracked: TrackedBurst
+            tracked: TrackedBurst,
+            blurPx: Double?
         ) -> Int {
             autoreleasepool {
                 lock.lock()
@@ -3440,7 +3497,7 @@ final class CameraController: NSObject, @unchecked Sendable {
                             }
                         }
                         let win = BurstReferenceWindow(capacity: capacity, layout: layout, front: tracked.front)
-                        win.add(pixels: s1.pixels, gain: gain, seed: tracked.seed.seed)
+                        win.add(pixels: s1.pixels, gain: gain, seed: tracked.seed.seed, blurPx: blurPx)
                         let orientationTag = (photo.metadata[kCGImagePropertyOrientation as String] as? NSNumber)?.intValue ?? 1
                         return lock.withLock {
                             refDng = dngData
@@ -3468,7 +3525,7 @@ final class CameraController: NSObject, @unchecked Sendable {
 
                 guard let held, let pixels = Self.planePixels(of: photo, streamPixelBuffer: streamPB, width: expectedW, height: expectedH)
                 else { return framesCaptured }
-                held.add(pixels: pixels, gain: gain, seed: tracked.seed.seed)
+                held.add(pixels: pixels, gain: gain, seed: tracked.seed.seed, blurPx: blurPx)
                 let n = lock.withLock {
                     capturedCount += 1
                     return capturedCount
@@ -3508,6 +3565,7 @@ final class CameraController: NSObject, @unchecked Sendable {
             lock.withLock {
                 merger = m
                 window = nil
+                referenceBlurPx = resolved.chosenBlurPx
                 if let first = resolved.frames.first {
                     protection = (first.pixels, first.seed)
                 }
@@ -3687,6 +3745,8 @@ final class CameraController: NSObject, @unchecked Sendable {
         private let isFirstChunk: Bool
         private let mergeSession: BurstMergeSession
         private let totalPlanned: Int
+        private let motion: BurstMotionSource?
+        private let focalPx: Double
         private let onShutter: @Sendable () -> Void
         private let onProgress: @Sendable (Int, Int) -> Void
         private let done: (Result<Void, Error>) -> Void
@@ -3699,6 +3759,8 @@ final class CameraController: NSObject, @unchecked Sendable {
             isFirstChunk: Bool,
             mergeSession: BurstMergeSession,
             totalPlanned: Int,
+            motion: BurstMotionSource?,
+            focalPx: Double,
             onShutter: @escaping @Sendable () -> Void,
             onProgress: @escaping @Sendable (Int, Int) -> Void,
             done: @escaping (Result<Void, Error>) -> Void
@@ -3708,6 +3770,8 @@ final class CameraController: NSObject, @unchecked Sendable {
             self.isFirstChunk = isFirstChunk
             self.mergeSession = mergeSession
             self.totalPlanned = totalPlanned
+            self.motion = motion
+            self.focalPx = focalPx
             self.onShutter = onShutter
             self.onProgress = onProgress
             self.done = done
@@ -3734,8 +3798,27 @@ final class CameraController: NSObject, @unchecked Sendable {
             let slot = max(0, min(photo.photoCount - 1, chunk.count - 1))
             let fallbackSpec = (photo.photoCount >= 1 ? chunk[slot] : (idx < chunk.count ? chunk[idx] : chunk.last!))
             let gain = Self.actualGain(from: photo, fallback: fallbackSpec.gain)
-            let received = mergeSession.ingest(photo: photo, gain: gain, gps: gps, customizer: self)
+            let blurPx = frameBlurPx(photo, fallback: fallbackSpec)
+            #if DEBUG
+            BurstFrameDump.current?.add(photo: photo, gain: gain,
+                                        exposureSeconds: Double(fallbackSpec.exposureNs) / 1e9, blurPx: blurPx)
+            #endif
+            let received = mergeSession.ingest(photo: photo, gain: gain, gps: gps, customizer: self, blurPx: blurPx)
             onProgress(received, totalPlanned)
+        }
+
+        /** The frame's smear in raw pixels from the gyroscope over its exposure; nil without motion data. */
+        private func frameBlurPx(_ photo: AVCapturePhoto, fallback: BurstFrameSpec) -> Double? {
+            guard let motion else { return nil }
+            var exposure = Double(fallback.exposureNs) / 1e9
+            if let exif = photo.metadata[kCGImagePropertyExifDictionary as String] as? [String: Any],
+               let t = (exif[kCGImagePropertyExifExposureTime as String] as? NSNumber)?.doubleValue, t.isFinite, t > 0 {
+                exposure = t
+            }
+            let ts = photo.timestamp
+            guard ts.isValid, ts.seconds.isFinite else { return nil }
+            // `AVCapturePhoto.timestamp` marks the exposure start on the host clock, as CoreMotion's does.
+            return motion.blurPx(ts.seconds, exposure, focalPx)
         }
 
         /** Actual exposure gain (t x ISO) from EXIF metadata, else `photo.bracketSettings`, else the planned fallback. */
