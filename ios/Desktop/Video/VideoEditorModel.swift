@@ -477,7 +477,10 @@ final class VideoEditorModel: ObservableObject {
     /** Opens a video file, converting it through ffmpeg first when AVFoundation can't show its picture. */
     private func openVideo(_ url: URL) async -> VideoMedia? {
         if !VideoConverter.isForeign(url), let m = try? await load(url) {
-            if m.video == nil || (try? await m.video?.load(.isDecodable)) == true { return m }
+            // (`await` can't go on the right of `||`: that side is an autoclosure.)
+            guard let track = m.video else { return m }
+            let decodable = (try? await track.load(.isDecodable)) ?? false
+            if decodable { return m }
         }
         busy = "Converting \(url.lastPathComponent) with ffmpeg…"
         do {
