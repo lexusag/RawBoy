@@ -326,10 +326,10 @@ let ukrainian: [String: String] = [
         "Геотег",
     "GPS position in the JPEG and DNG":
         "Позиція GPS у JPEG і DNG",
-    "Track subject after tap":
-        "Стежити за об’єктом після дотику",
-    "Focus follows what you tapped":
-        "Фокус іде за тим, чого ви торкнулися",
+    "Double-tap tracking":
+        "Стеження подвійним дотиком",
+    "Double-tap a subject to follow it, again to let it go. A single tap only focuses":
+        "Подвійний дотик на об'єкті вмикає стеження, ще один — вимикає. Одинарний лише фокусує",
     "Grain":
         "Зерно",
     "Film grain on the viewfinder and photos":
@@ -1525,8 +1525,8 @@ let ukrainian: [String: String] = [
         "Як на телефоні, доки ви не оберете мову",
     "Take photos with the shutter or a volume button. Pinch, or tap 1 or 2, to zoom.":
         "Знімайте затвором або кнопкою гучності. Щипок або 1 / 2 — зум.",
-    "Tap the picture to focus; press and hold to lock focus and brightness. Swipe up or down for brighter or darker.":
-        "Дотик по кадру — фокус; утримання фіксує фокус і яскравість. Свайп угору чи вниз — світліше чи темніше.",
+    "Tap the picture to focus; press and hold to lock focus and brightness. Double-tap a subject to follow it, again to let it go. Swipe up or down for brighter or darker.":
+        "Дотик по кадру — фокус; утримання фіксує фокус і яскравість. Подвійний дотик на об'єкті — стежити, ще один — відпустити. Свайп угору чи вниз — світліше чи темніше.",
     "Tap the film name, or swipe the picture sideways, to change the film. B&W and FX are beside the shutter.":
         "Назва плівки або свайп убік — інша плівка. Ч/Б і FX — біля затвора.",
     "VIDEO and LONG are beside the shutter too. Tap the values at the top to set EV, ISO, shutter and white balance by hand.":

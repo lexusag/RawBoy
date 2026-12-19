@@ -912,7 +912,7 @@ struct CameraScreen: View {
             // Without one the default activation is the tap: it would re-focus and stop the tracking.
             .accessibilityAction { vm.trackFocusPoint() }
             .accessibilityActions {
-                if !vm.tracking {
+                if !vm.tracking, vm.settings.doubleTapTracking {
                     Button(tr("Track subject")) { vm.trackFocusPoint() }
                 }
             }

@@ -13,10 +13,10 @@ area before turning red; on the iPhone the square needs iOS 26 (before that the 
 point, shown as a dot), and faces in the frame no longer pull focus away from the point. **Drag the ring** to move the
 point precisely (on the iPhone hold the ring for a moment first: a swipe that starts on it and moves at once
 changes the exposure or the film as anywhere else): a 3× loupe shows what's under it, clear of your finger, and it focuses there when you let go. On the
-iPhone **double-tap** a subject to track it, whatever the setting says (the second tap lands on the ring; a single tap
-is not delayed, and a slower second tap just focuses again; dragging a tracked point tracks from where you leave it;
-VoiceOver has **Track subject** on the focus point). With
-**Settings → Track subject after tap** on, every tap tracks. The iPhone then finds the object itself, with nothing to
+iPhone **double-tap** a subject to track it, and double-tap again to let it go (the second tap lands on the ring; a single tap
+is not delayed and never tracks, and a slower second tap just focuses again; dragging a tracked point tracks from where you leave it;
+VoiceOver has **Track subject** on the focus point). **Settings → Double-tap tracking** (on by default; replaces *Track subject after tap*, whose old
+value is not carried over) switches the gesture off, and then a double-tap does nothing special. The iPhone then finds the object itself, with nothing to
 draw: a face, person, cat or dog the camera's detectors have under the tap (a face wins, then the smallest box) is
 followed by that detector, and the brackets take its box; a face, head or body that leaves is looked for again near where it was (the same face by its number, while the
 camera keeps it), as the same kind or as another box of the same subject: a covered face is held on its person's body
@@ -40,7 +40,7 @@ a covered face is taken back from its body box (it fades;
 not under Reduce Motion): Face, Person, Cat or Dog from the detectors, else a common household thing (clock, cup,
 figurine, plant and so on) when iOS is sure of it, else nothing. The body and animal detectors run only while something
 is tracked (they start with the tap; photo mode keeps only the face detector otherwise, for exposure); in video the face,
-body and animal detectors also run while **Track subject after tap** is on (nothing changes during a recording). Which detectors there are
+body and animal detectors also run while tracking (nothing changes during a recording). Which detectors there are
 depends on the phone, the iOS version (cat and dog heads need iOS 26) and the camera format. Either way the ring then follows what you tapped as it (or the phone) moves, the badge
 reads **TRACKING ✕**, and focus keeps adjusting on it (continuous autofocus on the moving square, metering moving
 with it); a subject covered for a moment is held. Once it has been out of sight for about half a second, both phones first look
@@ -97,7 +97,7 @@ correctly); **Settings › Mirror selfies** (Android; iOS: *Mirror front camera*
   switched off (it costs power) while the phone is at *serious* heat or hotter and in video mode, and the notice goes
   with it. On by default; **Settings → Viewfinder → Smudged lens warning** turns it off (the row is hidden before
   iOS 26, and on cameras whose format has no detection nothing shows). Android has no equivalent.
-- **Subject tracking** (Track subject after tap, off by default): a 320 px greyscale copy of each viewfinder frame
+- **Subject tracking** (iPhone: Double-tap tracking, on by default): a 320 px greyscale copy of each viewfinder frame
   (Android: drawn on the GPU and read back asynchronously; iPhone: made from the video frame on the CPU, about 15 a
   second, every other frame at 30 fps) is searched for the tapped patch by normalised cross-correlation
   (`PatternTracker`, shared engine code: half resolution near where it should be, then refined, to between pixels; the template slowly learns the patch's new look, but nothing from a match with a second peak nearly
@@ -113,7 +113,7 @@ correctly); **Settings › Mirror selfies** (Android; iOS: *Mirror front camera*
   or more gives way to the square's. The patch may be as small as 0.6 of its usual size, and with digital zoom the grey
   copy shows the zoomed part (with a quarter's margin) instead of the whole frame. Continuous autofocus takes over from the tap's one-shot scan
   when that ends (0.6 s at the latest). The frame takes the found object's shape at once and its name when classification
-  is done; with the setting on, or once a double-tap has tracked, the iPhone loads the recognition models with the camera.
+  is done; once a double-tap has tracked (and the setting is on), the iPhone loads the recognition models with the camera.
   The iPhone eases the tracking frame's place and size (a One-Euro
   filter: still when the subject is, close behind when it moves) and glides between answers; while a detector's box is
   an old report, the patch carries it along.

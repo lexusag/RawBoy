@@ -234,8 +234,11 @@ struct CameraSettings: Equatable {
     var shortSideSprockets = false
     /** The FX button (or chip, sideways) on the main screen: a quick panel for the light leak and the frame. Off = no button; the effects still apply from Settings. */
     var showEffectsButton = true
-    /** After a tap, keep focus on what was tapped as it moves (CameraViewModel's tracker); off = the focus stays put. */
-    var trackFocus = false
+    /**
+     * A double-tap on the picture follows the subject (CameraViewModel's tracker), another one lets it go; a single tap
+     * never tracks. Off = the double-tap does nothing. On by default; the old "Track subject after tap" value is not carried over.
+     */
+    var doubleTapTracking = true
     /**
      * Per camera (lensKey): gain from the linearised preview to raw units (1.0 = sensor clip), learned
      * from each shot (raw key / viewfinder key), so the viewfinder's auto exposure matches the final.
@@ -458,7 +461,7 @@ enum CameraSettingsStore {
             .flatMap(ProRawExposureMode.init(rawValue:)) ?? def.proRawExposureMode
         #endif
         s.grain = d.object(forKey: "camera.grain") as? Bool ?? def.grain
-        s.trackFocus = d.object(forKey: "camera.trackFocus") as? Bool ?? def.trackFocus
+        s.doubleTapTracking = d.object(forKey: "camera.doubleTapTracking") as? Bool ?? def.doubleTapTracking
         let savedRate = d.object(forKey: "camera.randomLightLeakRate") as? Int ?? def.randomLightLeakRate
         s.randomLightLeakRate = CameraSettings.lightLeakRates.contains(savedRate) ? savedRate : def.randomLightLeakRate
         s.shortSideSprockets = d.object(forKey: "camera.shortSideSprockets") as? Bool ?? def.shortSideSprockets
@@ -588,7 +591,8 @@ enum CameraSettingsStore {
         d.set(s.proRawExposureMode.rawValue, forKey: "camera.proRawExposureMode")
         #endif
         d.set(s.grain, forKey: "camera.grain")
-        d.set(s.trackFocus, forKey: "camera.trackFocus")
+        d.set(s.doubleTapTracking, forKey: "camera.doubleTapTracking")
+        d.removeObject(forKey: "camera.trackFocus")
         d.set(s.randomLightLeak, forKey: "camera.randomLightLeak")
         d.set(s.randomLightLeakRate, forKey: "camera.randomLightLeakRate")
         d.set(s.shortSideSprockets, forKey: "camera.shortSideSprockets")

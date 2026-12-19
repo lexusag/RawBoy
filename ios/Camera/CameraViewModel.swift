@@ -514,7 +514,7 @@ final class CameraViewModel: ObservableObject {
     private var lockedExposureEv: Float?
     /** Where the focus ring is being dragged (upright normalised, as shown), or nil; it focuses there on release. */
     @Published private(set) var dragPoint: CGPoint?
-    /** focusPoint follows the tapped subject (settings.trackFocus); the lock ends by itself once it is lost. */
+    /** focusPoint follows the subject a double-tap picked (settings.doubleTapTracking); the lock ends by itself once it is lost. */
     @Published private(set) var tracking = false {
         didSet { if oldValue != tracking { sharpSubjectNoteChanged() } }
     }
@@ -1287,8 +1287,8 @@ final class CameraViewModel: ObservableObject {
                 // ...unless the system interrupted it again already (heat): then the spinner stays until it resumes.
                 if interrupted && !controller.isInterrupted { interrupted = false }
                 status = controller.isInterrupted ? .opening : .ready
-                // Tracking in use: its models are ready before the first tap.
-                if settings.trackFocus || UserDefaults.standard.bool(forKey: Self.hasTrackedKey) { ObjectFinder.warmUp() }
+                // Tracking in use before: its models are ready before the first double-tap (else the first one loads them).
+                if settings.doubleTapTracking && UserDefaults.standard.bool(forKey: Self.hasTrackedKey) { ObjectFinder.warmUp() }
                 clearNotice(.camera)
                 carryManualValues()
                 aeLock.cameraStarted(now: ProcessInfo.processInfo.systemUptime)
@@ -1355,22 +1355,24 @@ final class CameraViewModel: ObservableObject {
         guard status == .ready, !switchingLens, !isMerging else { return }
         // The old lock must be off the camera before the new point reaches it.
         if manualExposure == nil { releaseExposure() }
-        // Never tracks, whatever Track subject after tap says: the press locks where the finger is.
-        focusAt(x, y, autoTrack: false)
+        // Never tracks: the press locks where the finger is.
+        focusAt(x, y)
         if manualExposure == nil { aeLock.meterThenLock(now: ProcessInfo.processInfo.systemUptime) }
     }
 
     /**
-     * Focus lock at a point of the viewfinder (upright normalised, as shown). [track]: follow the subject there whatever
-     * the setting says (a double-tap, a drag of a followed subject); [autoTrack] false: not even with Track subject
-     * after tap on (a press and hold).
+     * Focus lock at a point of the viewfinder (upright normalised, as shown). [track]: follow the subject there (a
+     * double-tap, a drag of a followed subject); a plain tap, or a press and hold, only locks the focus.
      */
-    func focusAt(_ x: Double, _ y: Double, track: Bool = false, autoTrack: Bool = true) {
+    func focusAt(_ x: Double, _ y: Double, track: Bool = false) {
         guard status == .ready, !switchingLens else { return }
         // As Apple Camera: a new point ends the lock a press and hold made (the lock button's stays).
         if aeLock.fromPress { releaseExposure() }
         focusPoint = CGPoint(x: x, y: y)
-        let willTrack = track || (autoTrack && settings.trackFocus)
+        let willTrack = track
+        // A tap that lets a followed subject go is the first of a double-tap that turns tracking off: its second tap
+        // must not start it again (`trackFocusPoint`).
+        if !track, tracking || trackStarting { tapEndedTracking = Date() }
         stopTracking()
         let ux = unzoom(x), uy = unzoom(y)
         lockPoint = CGPoint(x: ux, y: uy)
@@ -1389,16 +1391,23 @@ final class CameraViewModel: ObservableObject {
      * tap's focus scan is already running, so only the tracker starts.
      */
     func trackFocusPoint() {
+        guard settings.doubleTapTracking else { return }
+        if let t = tapEndedTracking {
+            tapEndedTracking = nil
+            if Date().timeIntervalSince(t) <= FocusTap.doubleSeconds { return }
+        }
         guard status == .ready, !switchingLens, focusPoint != nil, dragPoint == nil, !tracking else { return }
         trackRequested = true
         UserDefaults.standard.set(true, forKey: Self.hasTrackedKey)
-        // The tap already started it (Track subject after tap) and its answer is coming: starting again would throw
-        // away the object being looked for.
+        // Already started and its answer is coming: starting again would throw away the object being looked for.
         if trackStarting { return }
         trackStarting = true
         controller.setDepthWanted(true)
         subject.begin(lockPoint.x, lockPoint.y)
     }
+
+    /** When a plain tap ended a followed subject: a quick second tap (a double-tap) leaves it ended instead of tracking again. */
+    private var tapEndedTracking: Date?
 
     func releaseFocus() {
         focusPoint = nil
@@ -1625,9 +1634,8 @@ final class CameraViewModel: ObservableObject {
         }
     }
 
-    func setTrackFocus(_ on: Bool) {
-        change { $0.trackFocus = on }
-        if on { ObjectFinder.warmUp() }
+    func setDoubleTapTracking(_ on: Bool) {
+        change { $0.doubleTapTracking = on }
         // A subject being followed: a plain lock where it is now.
         if !on, tracking, let p = focusPoint { focusAt(p.x, p.y) }
     }
@@ -3293,7 +3301,7 @@ final class CameraViewModel: ObservableObject {
         if prev.geotag != next.geotag {
             updateLocation()
         }
-        if prev.trackFocus && !next.trackFocus, tracking, let p = focusPoint {
+        if prev.doubleTapTracking && !next.doubleTapTracking, tracking, let p = focusPoint {
             focusAt(p.x, p.y)
         }
         if prev.scanQr != next.scanQr {

@@ -222,8 +222,8 @@ private struct ViewfinderSettingsPage: View {
                         Text(tr("Lens switch: discrete lenses")).tag(ZoomMode.lensSwitch)
                     }
                 }
-                row("Track subject after tap", "Focus follows what you tapped",
-                    Binding(get: { vm.settings.trackFocus }, set: vm.setTrackFocus))
+                row("Double-tap tracking", "Double-tap a subject to follow it, again to let it go. A single tap only focuses",
+                    Binding(get: { vm.settings.doubleTapTracking }, set: vm.setDoubleTapTracking))
                 row("QR codes", "Tap to open a link or copy the text or Wi-Fi password",
                     Binding(get: { vm.settings.scanQr }, set: vm.setScanQr))
             }
