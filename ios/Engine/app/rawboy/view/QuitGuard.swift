@@ -22,6 +22,10 @@ public struct QuitWork: Equatable {
     public var autoPhotosInProgress = 0
     /** The Packer is converting files. */
     public var packerRunning = false
+    /** RawBoy Desktop's Video mode is exporting. */
+    public var videoExporting = false
+    /** RawBoy Desktop's Video mode has project changes not saved to its `.rbvideo` file. */
+    public var unsavedVideoProject: String?
 
     public init() {}
 
@@ -37,6 +41,8 @@ public struct QuitWork: Equatable {
             out.append(autoPhotosInProgress == 1 ? "Auto is still working on 1 photo." : "Auto is still working on \(autoPhotosInProgress) photos.")
         }
         if packerRunning { out.append("The Packer is still converting files; the one in progress would be left unfinished.") }
+        if videoExporting { out.append("The video is still exporting, and the file would be left unfinished.") }
+        if let name = unsavedVideoProject { out.append("The video project \(name) has changes that are not saved.") }
         if proAutoRunning { out.append("Auto Dev is still measuring the photo.") }
         if let name = unsavedEditsOf { out.append("The latest edits to \(name) could not be saved next to the photo.") }
         return out

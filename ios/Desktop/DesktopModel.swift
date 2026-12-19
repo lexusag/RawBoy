@@ -11,7 +11,7 @@ import enum RawBoyBrowseKit.XmpSidecar
  * The window's three ways of working: one photo in the full editor, a batch developed automatically, or browsing a
  * folder (RawBoy Viewer's grid, viewer and culling, hosted here).
  */
-enum AppMode: String { case pro, auto, browse }
+enum AppMode: String { case pro, auto, browse, video }
 
 /** One editor window's worth of state: the view models, the command bus and the sidecar persistence. */
 @MainActor
@@ -72,6 +72,8 @@ final class DesktopModel: ObservableObject {
         }
     }
     /** Every launch starts in Browse (the last mode is not remembered); a photo handed over by Finder or `--open` switches to Pro. */
+    /** Video mode: the clip editor (cut, grade, export). */
+    let video = VideoEditorModel()
     @Published var mode: AppMode = .browse {
         didSet {
             sidecars.flush()
@@ -79,6 +81,7 @@ final class DesktopModel: ObservableObject {
             browse.writePendingNow()
             // A window of Browse's own must not stay over the other modes (or their menus and keys).
             if oldValue == .browse && mode != .browse { browse.closeOwnWindows() }
+            if oldValue == .video && mode != .video { video.pause() }
         }
     }
     private var bag: Set<AnyCancellable> = []
@@ -93,6 +96,8 @@ final class DesktopModel: ObservableObject {
         w.autoExporting = auto.export != nil
         w.autoPhotosInProgress = auto.photos.filter { [.queued, .analyzing, .exporting].contains($0.status) }.count
         w.packerRunning = PackerModel.shared.running
+        w.videoExporting = video.exporting
+        if video.dirty && !video.project.clips.isEmpty { w.unsavedVideoProject = video.projectURL?.lastPathComponent ?? "Untitled" }
         return w
     }
 
@@ -323,7 +328,7 @@ final class DesktopModel: ObservableObject {
         switch mode {
         case .pro: vm.copyEdits(groups)
         case .auto: auto.copyEdits(autoCopySource, groups)
-        case .browse: break
+        case .browse, .video: break
         }
     }
 
@@ -332,7 +337,7 @@ final class DesktopModel: ObservableObject {
         switch mode {
         case .pro: vm.pasteEdits()
         case .auto: auto.pasteEdits(auto.selected.map { Set([$0]) } ?? auto.selection)
-        case .browse: break
+        case .browse, .video: break
         }
     }
 

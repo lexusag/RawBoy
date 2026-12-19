@@ -20,6 +20,8 @@ struct DesktopRoot: View {
                 AutoDesktopRoot(model: model, vm: model.auto)
             case .browse:
                 BrowseDesktopRoot(app: model.browse)
+            case .video:
+                VideoEditorView(model: model.video)
             }
         }
         .navigationTitle(title)
@@ -30,11 +32,12 @@ struct DesktopRoot: View {
                     Text("Pro").tag(AppMode.pro)
                     Text("Auto").tag(AppMode.auto)
                     Text("Browse").tag(AppMode.browse)
+                    Text("Video").tag(AppMode.video)
                 }
                 .pickerStyle(.segmented)
                 .neutralSegments()
-                .frame(width: 200)
-                .help("Pro edits one photo (⌘1); Auto develops a batch (⌘2); Browse culls a folder (⌘3)")
+                .frame(width: 260)
+                .help("Pro edits one photo (⌘1); Auto develops a batch (⌘2); Browse culls a folder (⌘3); Video cuts and grades clips (⌘4)")
             }
         }
         .overlay {
@@ -50,6 +53,10 @@ struct DesktopRoot: View {
                     if let url = await Self.fileURL(provider) { urls.append(url) }
                 }
                 // .cube and HaldCLUT .png files go to Your LUTs (as on the web), outside Browse, which shows folders.
+                if model.mode == .video {
+                    model.video.addFiles(urls)
+                    return
+                }
                 if model.mode != .browse {
                     let luts = urls.filter(LutRepository.isSurelyLut)
                     if !luts.isEmpty {
@@ -81,6 +88,7 @@ struct DesktopRoot: View {
         case .pro: model.vm.state.fileName ?? "RawBoy Desktop"
         case .auto: model.auto.selected.flatMap { model.auto.photo($0)?.name } ?? "RawBoy Auto"
         case .browse: model.browse.folder?.lastPathComponent ?? "RawBoy Browse"
+        case .video: model.video.title
         }
     }
 

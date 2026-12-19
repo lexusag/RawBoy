@@ -19,7 +19,7 @@ final class KeyboardShortcuts {
         case a = 0, y = 16, z = 6, d = 2, c = 8, b = 11, e = 14, v = 9, o = 31, f = 3, h = 4, tab = 48
         case leftBracket = 33, rightBracket = 30, backslash = 42
         case left = 123, right = 124, down = 125, up = 126, one = 18, two = 19
-        case three = 20, zero = 29, minus = 27, equal = 24, delete = 51, forwardDelete = 117, space = 49, `return` = 36, keypadEnter = 76, escape = 53, slash = 44
+        case three = 20, four = 21, s = 1, q = 12, w = 13, zero = 29, minus = 27, equal = 24, delete = 51, forwardDelete = 117, space = 49, `return` = 36, keypadEnter = 76, escape = 53, slash = 44
     }
 
     init(model: DesktopModel) { self.model = model }
@@ -83,6 +83,7 @@ final class KeyboardShortcuts {
             case .return, .keypadEnter: model.editInPro()
             case .one: model.mode = .pro
             case .three: model.mode = .browse
+            case .four: model.mode = .video
             case .slash: model.commands.send(.help)
             default: return event
             }
@@ -163,6 +164,38 @@ final class KeyboardShortcuts {
         switch key {
         case .one: model.mode = .pro
         case .two: model.mode = .auto
+        case .four: model.mode = .video
+        default: return event
+        }
+        return nil
+    }
+
+    /**
+     * Video: Space plays and pauses, S splits the clip under the playhead, Q / W trim its start / end to the playhead,
+     * ⌫ / ⌦ delete the selected clip; ⌘Z / ⌘⇧Z, ⌘S, ⌘E and ⌘O are the menu's. Nothing fires while typing or a sheet is open.
+     */
+    private func handleVideo(_ event: NSEvent, _ key: Key) -> NSEvent? {
+        guard event.type == .keyDown, !typing else { return event }
+        let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        let video = model.video
+        if flags == [.command] {
+            switch key {
+            case .one: model.mode = .pro
+            case .two: model.mode = .auto
+            case .three: model.mode = .browse
+            default: return event
+            }
+            return nil
+        }
+        guard flags.isEmpty, !event.isARepeat, !video.exporting else { return event }
+        switch key {
+        case .space: video.togglePlay()
+        case .s: video.splitAtPlayhead()
+        case .q: video.trimStartAtPlayhead()
+        case .w: video.trimEndAtPlayhead()
+        case .delete, .forwardDelete:
+            guard video.selected != nil else { return event }
+            video.deleteSelected()
         default: return event
         }
         return nil
@@ -175,6 +208,7 @@ final class KeyboardShortcuts {
         let commands = model.commands
         if model.mode == .auto { return handleAuto(event, key) }
         if model.mode == .browse { return handleBrowse(event, key) }
+        if model.mode == .video { return handleVideo(event, key) }
         if key == .space {
             if typing { return event }
             let held = event.type == .keyDown
@@ -196,6 +230,7 @@ final class KeyboardShortcuts {
             case .v: model.pasteEdits()
             case .slash: commands.send(.help)
             case .three: model.mode = .browse
+            case .four: model.mode = .video
             default: return event
             }
             return nil

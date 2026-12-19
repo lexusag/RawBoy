@@ -232,10 +232,15 @@ transitions, a look or film stock, MP4 export (`web/src/montage/`, unreleased, n
 **Smart edit** (unreleased): a vision model on the computer (Ollama) describes each shot, and Claude (the person's own
 API key) or local rules choose, order and time the shots from those words only; no pictures leave the computer.
 
-## RawBoy Video (web only)
+## RawBoy Video (web) and Desktop's Video mode
 
-Grade clips with RawBoy's looks (`web/src/video/`; 1.13.0 added export quality and format). Not planned for Desktop,
-iOS. On Android the **RawBoy Video** app (`app-video`, prototype) records and plays RAW video
+Grade clips with RawBoy's looks (`web/src/video/`; 1.13.0 added export quality and format). The web page stays for grading
+flat clips quickly on a phone; editing moves to **RawBoy Desktop's Video mode** (⌘4, prototype, unreleased;
+[video-editor.md](video-editor.md)): a timeline of clips (split, trim, reorder, delete, undo), a grade per clip (source
+Rec.709 / Apple Log / HLG, a look or a film stock, strength, exposure, contrast, grain: the web page's grade in Metal),
+reframing to any sequence size (16:9, 9:16, 1:1, 4:5, 4K), a music track (volume, fade-out), projects saved as `.rbvideo`
+next to the media, and export to H.264 / HEVC / ProRes 422 HQ by quality, bitrate or file size (1 pass). Not yet: `.rbraw`
+takes, FFmpeg formats (mkv, mpg), multi-pass, auto montage. Not planned for iOS for now (iPad later). On Android the **RawBoy Video** app (`app-video`, prototype) records and plays RAW video
 ([raw-video.md](raw-video.md)), and RawBoy Camera records graded video ([features-camera.md](features-camera.md)).
 
 RAW takes from the RawBoy Video Android app (`take.rbraw` + `take.wav`, e.g. on the SSD they were recorded to) open,
@@ -256,7 +261,7 @@ measures the picture's own motion in a first pass, smooths it and crops about 9 
 One-row bar and sectioned inspector (1.17.7); Photo-only mode (Tab / F); Before/After slider (Y, 1.18.3); filmstrip
 under the photo (1.17.7); Auto grid with sidebar (1.17.7); Browse and the Viewer's libraries (1.18.0); sidecars always on;
 Apple Vision for skin (1.17.2); Reset all photos (1.17.5); quit guard (1.18.3); displays and accessibility (1.17.4);
-analysis cache (1.17.4); one interface size for every mode (unreleased).
+analysis cache (1.17.4); one interface size for every mode (unreleased); Video mode, the clip editor (prototype, unreleased).
 
 ## Web features missing on Desktop, prioritised
 
