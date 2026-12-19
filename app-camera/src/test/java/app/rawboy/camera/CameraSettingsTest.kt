@@ -32,7 +32,11 @@ class CameraSettingsTest {
         assertEquals(0f, e.warmth)
         assertEquals(BurstMode.AUTO, e.burstMode)
         assertEquals(0, e.activeSelfTimer)
-        assertEquals(null, e.longExposureSpec(null, PreviewLevel.BOOSTED, 1f))
+        assertEquals(null, e.longExposureSpec(true, null, PreviewLevel.BOOSTED, 1f))
+        // LONG mode decides, not Experimental.
+        assertEquals(10, pro.longExposureSpec(true, null, PreviewLevel.BOOSTED, 1f)?.seconds)
+        assertEquals(null, pro.longExposureSpec(false, null, PreviewLevel.BOOSTED, 1f))
+        assertEquals(10, pro.copy(experimental = false).longExposureSpec(true, null, PreviewLevel.BOOSTED, 1f)?.seconds)
         assertFalse(e.randomLightLeak)
         assertFalse(e.trackFocus || e.flatVideo || e.videoMotionData || e.zslBurst || e.burstHighlightBracket || e.saveDepth || e.depthPortrait)
         assertFalse(e.showHistogram || e.showGrid || e.showLevel || e.showZoomControl)

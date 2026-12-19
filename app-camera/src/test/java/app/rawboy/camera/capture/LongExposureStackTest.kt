@@ -54,4 +54,12 @@ class LongExposureStackTest {
         assertEquals(3f, LongExposureStack.REMOVE_PEOPLE.effectiveFrames(3), 0f)
         assertEquals(1f, LongExposureStack.TRAILS.effectiveFrames(40), 0f)
     }
+
+    @Test
+    fun everyPresetBringsAnOfferedLength() {
+        for (stack in LongExposureStack.entries) {
+            assertTrue(stack.name, stack.defaultSeconds in app.rawboy.camera.CameraSettings.LONG_EXPOSURES)
+        }
+        assertTrue(app.rawboy.camera.CameraSettings.DEFAULT_LONG_EXPOSURE in app.rawboy.camera.CameraSettings.LONG_EXPOSURES)
+    }
 }

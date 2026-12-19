@@ -242,7 +242,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val hardwareDepth = e.saveDepth && e.depthSource != DepthSource.AI
         return platform.preview.rawViewfinder && e.zslBurst && !_videoMode.value &&
             e.burstMode.merges(lowLightNow) && e.flash == FlashMode.OFF && !e.maxRes &&
-            !(e.experimental && e.longExposure > 0) && !hardwareDepth
+            !(longModeOn() && e.longExposure > 0) && !hardwareDepth
     }
 
     /** Lightweight 3-frame continuous RAW ring buffer for 0 ms shutter lag in Street mode. */
@@ -581,6 +581,14 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     /** Photo / Video switch; not remembered between starts. */
     val videoMode = _videoMode.asStateFlow()
 
+    private val _longMode = MutableStateFlow(false)
+
+    /** The LONG mode beside Photo and Video (long exposures, as on the iPhone); never remembered, off at launch. */
+    val longMode = _longMode.asStateFlow()
+
+    /** LONG mode applies now: not in Easy or Street mode, which have no long exposures. */
+    private fun longModeOn(): Boolean = _longMode.value && !_videoMode.value && !isStreetActive && !_settings.value.easy
+
     private val _videoSink = MutableStateFlow<VideoSink?>(null)
 
     /** The encoder's surface while recording; the viewfinder draws into it. */
@@ -696,6 +704,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     fun setVideoMode(on: Boolean) {
         if (_recordingMs.value != null || _longExposing.value || selfTimerJob != null) return
         _videoMode.value = on
+        if (on) _longMode.value = false
         if (!on) setVideoTorch(false)
         if (current.flatVideo) setExposureLock(false) // flat video changes exposure compensation
         controller.setExposureBias(exposureBias(current))
@@ -704,6 +713,19 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         syncRawRing()
         syncManual()
         syncVideoSession()
+    }
+
+    /**
+     * Photo (false) or LONG (true), the third choice of the mode switch. LONG leaves video mode; flash and ISO/shutter by
+     * hand wait while it is on (both are held for when it's off again).
+     */
+    fun setLongMode(on: Boolean) {
+        if (_recordingMs.value != null || _longExposing.value || selfTimerJob != null) return
+        if (on && _videoMode.value) setVideoMode(false)
+        if (_longMode.value == on) return
+        _longMode.value = on
+        syncRawRing()
+        syncManual()
     }
 
     // ---- Video session capabilities, 4K, 10-bit, 24/30 fps, thermal watch ----
@@ -939,6 +961,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val inf = info ?: return false
         val s = _settings.value
         if (_videoMode.value) return controller.rawVideoSession && !isStreetActive && !s.easy
+        if (longModeOn()) return false
         val flashOn = s.flash != FlashMode.OFF && (inf.hasFlash || _screenFlashCamera.value)
         return !isStreetActive && !s.easy && inf.raw && !flashOn
     }
@@ -3040,8 +3063,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             val whiteBalanced = platform.preview.level == PreviewLevel.STILL_WHITE_BALANCED
             val exposing = controller.longExposureProgress.value != null
             val aeFrames = if (whiteBalanced) !exposing else activeCaptures == 0
-            val longGain = if (info?.hiRes != true && settings.flash == FlashMode.OFF && aeFrames && (state?.exposureNs ?: 0L) < 250_000_000L) {
-                settings.longExposureSpec(sceneKey(), platform.preview.level, neutralFloor(state), _tripod.value)?.let { controller.longExposureGainOverPreview(it) }
+            val longGain = if (info?.hiRes != true && (settings.flash == FlashMode.OFF || longModeOn()) && aeFrames && (state?.exposureNs ?: 0L) < 250_000_000L) {
+                settings.longExposureSpec(longModeOn(), sceneKey(), platform.preview.level, neutralFloor(state), _tripod.value)?.let { controller.longExposureGainOverPreview(it) }
             } else null
             // Raw viewfinder: the frames are the sensor's own data, so only what the still (or Long exposure) gains over the
             // preview frame's exposure remains; no learned calibration, no boost.
@@ -3551,11 +3574,14 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val t = CameraSettings.SELF_TIMERS
         it.copy(selfTimer = t[(t.indexOf(it.selfTimer) + 1) % t.size])
     }
-    fun cycleLongExposure() = change {
-        val t = CameraSettings.LONG_EXPOSURES
-        it.copy(longExposure = t[(t.indexOf(it.longExposure) + 1) % t.size])
+    /** LONG mode's length in seconds, one of [CameraSettings.LONG_EXPOSURES]. */
+    fun setLongExposure(seconds: Int) = change {
+        if (seconds in CameraSettings.LONG_EXPOSURES) it.copy(longExposure = seconds) else it
     }
-    fun setLongExposureStack(stack: app.rawboy.camera.capture.LongExposureStack) = change { it.copy(longExposureStack = stack) }
+    /** A new preset brings its own length (as on the iPhone); picking the same one again keeps the length. */
+    fun setLongExposureStack(stack: app.rawboy.camera.capture.LongExposureStack) = change {
+        if (it.longExposureStack == stack) it else it.copy(longExposureStack = stack, longExposure = stack.defaultSeconds)
+    }
     fun setShutterSound(on: Boolean) = change { it.copy(shutterSound = on) }
     fun setHdrGainMap(on: Boolean) = change { it.copy(hdrGainMap = on) }
     fun setMirrorSelfie(on: Boolean) = change { it.copy(mirrorSelfie = on) }
@@ -3940,13 +3966,15 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val hiRes = info?.hiRes == true || perRequestHiRes
         // A lens without RAW (Settings › Cameras without RAW): one JPEG frame exposed by AE, nothing raw-only.
         val jpegLens = info?.raw == false
-        val flash = settings.flash.takeIf { info?.hasFlash == true } ?: FlashMode.OFF
+        // LONG mode: no flash (it waits, as on the iPhone).
+        val longOn = longModeOn()
+        val flash = settings.flash.takeIf { info?.hasFlash == true && !longOn } ?: FlashMode.OFF
         // The selfie camera: the screen's frame is the light, the shot itself is an ordinary one exposed by AE.
-        val screenFlash = settings.flash != FlashMode.OFF && _screenFlashCamera.value
+        val screenFlash = settings.flash != FlashMode.OFF && _screenFlashCamera.value && !longOn
         // Flash and maximum-resolution shots are single frames (CameraController.captureDng).
         // ISO and shutter by hand: a fresh still at them (no long exposure, no ring buffer frames, no calibration).
         val manual = activeManual()
-        val longExposure = settings.longExposureSpec(sceneKey(), platform.preview.level, neutralFloor(controller.frames.value), _tripod.value).takeIf { !hiRes && !screenFlash && flash == FlashMode.OFF && !jpegLens && manual == null }
+        val longExposure = settings.longExposureSpec(longOn, sceneKey(), platform.preview.level, neutralFloor(controller.frames.value), _tripod.value).takeIf { !hiRes && !screenFlash && flash == FlashMode.OFF && !jpegLens && manual == null }
         val burstFrames = if (hiRes || screenFlash || longExposure != null || jpegLens) 1 else settings.burstFrames(lowLight.value)
         // A long exposure holds the shutter like a merging burst does (the stack and its DNG write).
         val burst = (burstFrames > 1 || longExposure != null) && flash == FlashMode.OFF

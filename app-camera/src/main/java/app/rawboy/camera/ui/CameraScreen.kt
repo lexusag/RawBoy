@@ -275,6 +275,7 @@ fun CameraScreen(
     val lowLight by vm.lowLight.collectAsStateWithLifecycle()
     val qrCode by vm.qrCode.collectAsStateWithLifecycle()
     val videoMode by vm.videoMode.collectAsStateWithLifecycle()
+    val longModeSet by vm.longMode.collectAsStateWithLifecycle()
     val torchAvailable by vm.torchAvailable.collectAsStateWithLifecycle()
     val videoTorch by vm.videoTorch.collectAsStateWithLifecycle()
     val recordingMs by vm.recordingMs.collectAsStateWithLifecycle()
@@ -292,6 +293,9 @@ fun CameraScreen(
     // Street mode takes precedence over Easy mode when active (e.g. double-press power launch).
     val easy = !street && settings.easy
     val shown = settings.effectiveFor(street)
+    // LONG mode (long exposures), the third choice of the mode switch: never in Easy or Street mode.
+    val longMode = longModeSet && !videoMode && !easy && !street
+    val longStack = settings.longExposureStack.forMemory(DeviceMemory.heavyFeatures)
     val showZoomPills = shown.zoomMode == ZoomMode.ZOOM && (zoomPresets.size > 1 || displayZoom > 1.05f)
     val showLensPills = shown.zoomMode == ZoomMode.LENS_SWITCH && lenses.size > 1
     // Only the AF state of the camera's per-frame metadata, so the screen doesn't recompose 30 times a second.
@@ -330,6 +334,9 @@ fun CameraScreen(
     // The manual panel (ISO, shutter, WB, EV) over the bottom of the picture, and the value its dial turns.
     var manualOpen by rememberSaveable { mutableStateOf(false) }
     var manualSelected by rememberSaveable { mutableStateOf(ManualControl.EV) }
+    // LONG mode's presets and lengths, and the FX panel (light leak, frames): over the bottom of the picture too.
+    var longPanelOpen by remember { mutableStateOf(false) }
+    var fxOpen by remember { mutableStateOf(false) }
     var stockHudSerial by remember { mutableIntStateOf(0) }
     /** The Exposure swipe's ruler while a finger drags it up or down (and a second after), and the job that hides it. */
     var ruler by remember { mutableStateOf<SwipeValue?>(null) }
@@ -346,10 +353,15 @@ fun CameraScreen(
     LaunchedEffect(easy, street, recordingMs != null) {
         if (easy || street || recordingMs != null) stockTrayOpen = false
         if (easy || street) manualOpen = false
+        if (easy || street) fxOpen = false
     }
+    LaunchedEffect(longMode) { if (!longMode) longPanelOpen = false }
+    LaunchedEffect(videoMode) { if (videoMode) fxOpen = false }
     // One panel over the picture at a time.
-    LaunchedEffect(stockTrayOpen) { if (stockTrayOpen) manualOpen = false }
-    LaunchedEffect(manualOpen) { if (manualOpen) stockTrayOpen = false }
+    LaunchedEffect(stockTrayOpen) { if (stockTrayOpen) { manualOpen = false; longPanelOpen = false; fxOpen = false } }
+    LaunchedEffect(manualOpen) { if (manualOpen) { stockTrayOpen = false; longPanelOpen = false; fxOpen = false } }
+    LaunchedEffect(longPanelOpen) { if (longPanelOpen) { stockTrayOpen = false; manualOpen = false; fxOpen = false } }
+    LaunchedEffect(fxOpen) { if (fxOpen) { stockTrayOpen = false; manualOpen = false; longPanelOpen = false } }
     // Landscape: what the tall slider changes (E, W/F); Exposure first.
     var adjust by rememberSaveable { mutableStateOf(Adjust.EXPOSURE) }
     // Turned sideways the UI turns with the window, the viewfinder picture stays put on the glass.
@@ -428,13 +440,13 @@ fun CameraScreen(
                 }
             } else if (!videoMode) {
                 RawButton(settings.keepDng) { vm.setKeepDng(!settings.keepDng) }
-                FrameButton(settings.photoFrame) { vm.togglePhotoFrame() }
-                // Portrait (depth map) and burst merge need hundreds of MB: hidden under 6 GB (DeviceMemory).
+                // Frames are in the FX panel by the shutter. Portrait (depth map) and burst merge need hundreds of MB: hidden under 6 GB (DeviceMemory).
                 if (DeviceMemory.heavyFeatures) {
                     PortraitButton(settings.portraitActive, vm::togglePortrait)
                     BurstButton(settings.burstMode, lowLight, hiRes, flashAvailable && settings.flash != FlashMode.OFF) { vm.setBurstMode(settings.burstMode.next()) }
                 }
-                if (flashAvailable) FlashButton(settings.flash, screenFlashCamera, vm::cycleFlash)
+                // LONG mode shoots without the flash (it waits for Photo mode).
+                if (flashAvailable && !longMode) FlashButton(settings.flash, screenFlashCamera, vm::cycleFlash)
             } else if (torchAvailable) {
                 // Video: the flash LED held on while filming (also mid-recording); off again on leaving video mode.
                 TorchButton(videoTorch, vm::toggleVideoTorch)
@@ -444,12 +456,40 @@ fun CameraScreen(
                 Icon(Icons.Filled.Settings, contentDescription = tr("Settings"))
             }
         }
-        // Next to the shutter, under the thumb: the Photo / Video switch, with the experimental timer and long exposure beside it.
+        // Next to the shutter, under the thumb: the Photo / Long / Video switch, with the experimental timer beside it.
         val extras = @Composable {
             if (!videoMode && shown.experimental) {
                 TimerButton(settings.selfTimer) { vm.cycleSelfTimer() }
-                LongExposureButton(settings.longExposure, settings.longExposureStack.forMemory(DeviceMemory.heavyFeatures), hiRes) { vm.cycleLongExposure() }
             }
+        }
+        val selectMode = { mode: CaptureMode ->
+            when (mode) {
+                CaptureMode.PHOTO -> { vm.setVideoMode(false); vm.setLongMode(false) }
+                CaptureMode.LONG -> vm.setLongMode(true)
+                CaptureMode.VIDEO -> vm.setVideoMode(true)
+            }
+        }
+        val captureMode = when {
+            videoMode -> CaptureMode.VIDEO
+            longMode -> CaptureMode.LONG
+            else -> CaptureMode.PHOTO
+        }
+        val longPill = @Composable {
+            LongExposurePill(
+                stack = longStack,
+                seconds = settings.longExposure,
+                open = longPanelOpen,
+                inactive = hiRes,
+                onClick = { longPanelOpen = !longPanelOpen },
+            )
+        }
+        val fxButton = @Composable {
+            FxButton(
+                leak = settings.randomLightLeak,
+                frame = settings.photoFrame != PhotoFrame.NONE,
+                open = fxOpen,
+                onClick = { fxOpen = !fxOpen },
+            )
         }
         val lastPhoto = @Composable {
             Box(Modifier.size(56.dp)) {
@@ -866,7 +906,7 @@ fun CameraScreen(
                         CameraStatus.READY -> Unit // live passthrough draws on frame 0 before params arrives
                     }
                     // Landscape has them beside the S/B/W buttons, under the thumb. Hidden while the stock tray is open.
-                    if ((showZoomPills || showLensPills) && !landscape && !stockTrayOpen && !manualOpen) {
+                    if ((showZoomPills || showLensPills) && !landscape && !stockTrayOpen && !manualOpen && !longPanelOpen && !fxOpen) {
                         if (showZoomPills) {
                             ZoomSelector(
                                 presets = zoomPresets,
@@ -1023,6 +1063,31 @@ fun CameraScreen(
                                 .background(Color(0xCC000000))
                                 .padding(horizontal = 12.dp, vertical = 5.dp),
                         )
+                    }
+                    // LONG mode's presets and lengths, docked like the stock tray.
+                    AnimatedVisibility(
+                        visible = longPanelOpen && longMode && recordingMs == null,
+                        enter = slideInVertically(tween(180)) { it } + fadeIn(tween(140)),
+                        exit = slideOutVertically(tween(160)) { it } + fadeOut(tween(120)),
+                        modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
+                    ) {
+                        LongExposurePanel(
+                            stack = longStack,
+                            seconds = settings.longExposure,
+                            inactive = hiRes,
+                            onStack = vm::setLongExposureStack,
+                            onSeconds = vm::setLongExposure,
+                            onClose = { longPanelOpen = false },
+                        )
+                    }
+                    // FX: the random light leak and the frames, for photos.
+                    AnimatedVisibility(
+                        visible = fxOpen && !easy && !street && !videoMode && recordingMs == null,
+                        enter = slideInVertically(tween(180)) { it } + fadeIn(tween(140)),
+                        exit = slideOutVertically(tween(160)) { it } + fadeOut(tween(120)),
+                        modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
+                    ) {
+                        EffectsPanel(settings, vm, onClose = { fxOpen = false })
                     }
                     // Non-blocking bottom-docked stock tray: keeps the upper viewfinder live while auditioning stocks.
                     AnimatedVisibility(
@@ -1221,7 +1286,9 @@ fun CameraScreen(
                                 Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     FilmToggle(settings.film, toggleFilm)
                                     if (Edition.monoLooks.isNotEmpty()) MonoToggle(settings.monoMode, toggleMono)
+                                    if (!videoMode && recordingMs == null) fxButton()
                                 }
+                                if (longMode) Box(Modifier.padding(top = 6.dp)) { longPill() }
                             }
                         },
                         vm = vm,
@@ -1229,6 +1296,24 @@ fun CameraScreen(
                 } else {
                     // A clean screen (design page 01): the stock's name under the picture (a tap opens the stock tray
                     // with Film, B&W and Warmth or the filter), the manual controls' button at its right.
+                    if (longMode) {
+                        // LONG mode (as the iPhone): the preset and length beside the stock's name; ISO and shutter
+                        // by hand wait, so no manual button.
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            StockName(
+                                name = settings.look.name,
+                                open = stockTrayOpen,
+                                enabled = recordingMs == null,
+                                onClick = { stockTrayOpen = !stockTrayOpen },
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            longPill()
+                        }
+                    } else {
                     Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp), contentAlignment = Alignment.Center) {
                         StockName(
                             name = settings.look.name,
@@ -1240,6 +1325,7 @@ fun CameraScreen(
                         Box(Modifier.align(Alignment.CenterEnd)) {
                             ManualButton(open = manualOpen, held = readoutState.held) { manualOpen = !manualOpen }
                         }
+                    }
                     }
                 }
                 }
@@ -1253,7 +1339,7 @@ fun CameraScreen(
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         extras()
-                        if (!street) ModeSwitch(videoMode, enabled = modeSwitchEnabled, vertical = true) { vm.setVideoMode(it) }
+                        if (!street) ModeSwitch(captureMode, showLong = !easy, enabled = modeSwitchEnabled, vertical = true, onSelect = selectMode)
                         switchButton()
                         shutterButton()
                         lastPhoto()
@@ -1267,7 +1353,8 @@ fun CameraScreen(
                             detectHorizontalDragGestures(
                                 onDragStart = { drag = 0f },
                                 onDragEnd = {
-                                    if (drag < -48.dp.toPx()) vm.setVideoMode(true) else if (drag > 48.dp.toPx()) vm.setVideoMode(false)
+                                    // Left towards VIDEO, right back to PHOTO (from LONG too).
+                                    if (drag < -48.dp.toPx()) vm.setVideoMode(true) else if (drag > 48.dp.toPx()) selectMode(CaptureMode.PHOTO)
                                 },
                                 onHorizontalDrag = { _, d -> drag += d },
                             )
@@ -1282,12 +1369,8 @@ fun CameraScreen(
                                 Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
                                     if (!videoMode && shown.experimental) TimerButton(settings.selfTimer) { vm.cycleSelfTimer() }
                                 }
-                                ModeSwitch(videoMode, enabled = modeSwitchEnabled) { vm.setVideoMode(it) }
-                                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                                    if (!videoMode && shown.experimental) {
-                                        LongExposureButton(settings.longExposure, settings.longExposureStack.forMemory(DeviceMemory.heavyFeatures), hiRes) { vm.cycleLongExposure() }
-                                    }
-                                }
+                                ModeSwitch(captureMode, showLong = !easy, enabled = modeSwitchEnabled, onSelect = selectMode)
+                                Spacer(Modifier.weight(1f))
                             }
                         }
                         Row(
@@ -1306,7 +1389,10 @@ fun CameraScreen(
                                 Spacer(Modifier.weight(1f))
                             }
                             shutterButton()
+                            // FX mirrors B&W on the other side.
                             Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                                Spacer(Modifier.weight(1f))
+                                if (!easy && !street && !videoMode && recordingMs == null) fxButton()
                                 Spacer(Modifier.weight(1f))
                                 switchButton()
                             }
@@ -1884,13 +1970,38 @@ private fun VideoFrameMask(target: Float) {
     }
 }
 
+/** What the shutter takes: a photo, a long exposure (LONG, as on the iPhone) or a video. */
+private enum class CaptureMode(val label: String) { PHOTO("PHOTO"), LONG("LONG"), VIDEO("VIDEO") }
+
 /**
- * Photo / Video pill under the viewfinder, by the shutter (as Google Camera has it): the active side is filled. Vertical in
- * landscape, where the shutter has its own column. Locked while recording.
+ * Photo / Long / Video pill under the viewfinder, by the shutter (as Google Camera has it): the active one is filled.
+ * Vertical in landscape, where the shutter has its own column. Locked while recording. [showLong] false (Easy mode):
+ * Photo and Video only.
  */
 @Composable
-private fun ModeSwitch(video: Boolean, enabled: Boolean, vertical: Boolean = false, onSelect: (Boolean) -> Unit) =
-    TwoWaySwitch(tr("PHOTO"), tr("VIDEO"), video, enabled, vertical, onSelect)
+private fun ModeSwitch(mode: CaptureMode, showLong: Boolean, enabled: Boolean, vertical: Boolean = false, onSelect: (CaptureMode) -> Unit) {
+    val modes = CaptureMode.entries.filter { showLong || it != CaptureMode.LONG }
+    val item = @Composable { m: CaptureMode ->
+        val selected = m == mode
+        Text(
+            tr(m.label),
+            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold, letterSpacing = 0.8.sp),
+            color = if (selected) Color.Black else Color.White.copy(alpha = if (enabled) 0.8f else 0.4f),
+            modifier = Modifier
+                .clip(RoundedCornerShape(16.dp))
+                .background(if (selected) MaterialTheme.colorScheme.primary else Color.Transparent)
+                .clickable(enabled = enabled && !selected) { onSelect(m) }
+                .semantics { stateDescription = if (selected) tr("Selected") else tr("Not selected") }
+                .padding(horizontal = if (showLong) 12.dp else 14.dp, vertical = 8.dp),
+        )
+    }
+    val mod = Modifier.clip(RoundedCornerShape(20.dp)).background(Color(0xFF2A2A2A)).padding(3.dp)
+    if (vertical) {
+        Column(mod, horizontalAlignment = Alignment.CenterHorizontally) { modes.forEach { item(it) } }
+    } else {
+        Row(mod) { modes.forEach { item(it) } }
+    }
+}
 
 /** A pill of two choices, [first] or [second], the selected one filled ([secondSelected] picks which). */
 @Composable
@@ -3017,37 +3128,12 @@ private fun SettingsContent(settings: CameraSettings, vm: CameraViewModel, recor
             SettingsPage.EXPERIMENTAL -> {
             LowRamNotice()
             SettingSwitch(
-                title = "Self-timer and long exposure",
-                subtitle = "Two buttons beside the Photo / Video switch",
+                title = "Self-timer",
+                subtitle = "A timer button beside the Photo / Long / Video switch: 2, 5 or 10 s",
                 checked = settings.experimental,
                 accent = EXPERIMENTAL_ORANGE,
                 onChange = vm::setExperimental,
             )
-            if (settings.experimental) {
-                // Remove people and Night need ~170 MB more: phones under 6 GB get Water and Trails.
-                val stacks = LongExposureStack.entries.filter { !it.heavy || DeviceMemory.heavyFeatures }
-                SettingChoice(
-                    title = "Long exposure stacks as",
-                    subtitle = when (settings.longExposureStack.forMemory(DeviceMemory.heavyFeatures)) {
-                        LongExposureStack.WATER -> "The mean of the frames: smooth water and clouds, like an ND filter"
-                        LongExposureStack.TRAILS -> "The brightest of the frames: light and star trails; use a tripod"
-                        LongExposureStack.REMOVE_PEOPLE -> "What most frames agree on: people and cars passing through drop out"
-                        LongExposureStack.NIGHT -> "What most frames agree on, with long frames: a night scene without planes or headlights"
-                    },
-                    options = stacks,
-                    selected = settings.longExposureStack.forMemory(DeviceMemory.heavyFeatures),
-                    label = { stackLabel(it) },
-                    onSelect = vm::setLongExposureStack,
-                    indent = true,
-                    scrollable = true,
-                )
-                Text(
-                    tr("5 to 60 s; not with flash or full sensor size. Frames are lined up for small hand shake unless Tripod is on. Timer: 2, 5 or 10 s"),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(start = 16.dp, bottom = 8.dp),
-                )
-            }
             // Phones whose profile doesn't allow RAW video yet (PreviewProfile.rawVideo).
             if (vm.rawVideoUntestedOffered) {
                 SettingSwitch(
@@ -3676,44 +3762,224 @@ private fun TimerButton(seconds: Int, onClick: () -> Unit) {
     }
 }
 
-/** The short name of a long exposure stack, as Settings lists it. */
-private fun stackLabel(stack: LongExposureStack): String = when (stack) {
-    LongExposureStack.WATER -> "Water"
-    LongExposureStack.TRAILS -> "Trails"
-    LongExposureStack.REMOVE_PEOPLE -> "Remove people"
-    LongExposureStack.NIGHT -> "Night"
+/**
+ * LONG mode's preset and length, beside the stock's name ("Water · 5s", as the iPhone's capsule): a tap opens
+ * [LongExposurePanel]. Dimmed while the lens is at full sensor resolution, where long exposures don't run.
+ */
+@Composable
+private fun LongExposurePill(stack: LongExposureStack, seconds: Int, open: Boolean, inactive: Boolean, onClick: () -> Unit) {
+    val accent = MaterialTheme.colorScheme.primary
+    val tint = if (inactive) Color.White.copy(alpha = 0.5f) else accent
+    Row(
+        Modifier
+            .heightIn(min = 36.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .background(Color(0xFF2A2A2A))
+            .border(1.dp, if (open) accent else Color.Transparent, RoundedCornerShape(18.dp))
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics {
+                contentDescription = tr("Long exposure")
+                stateDescription = if (inactive) {
+                    tr("%s seconds, inactive (full sensor resolution)", seconds)
+                } else {
+                    tr("%s seconds, %s", seconds, tr(stack.label))
+                }
+            }
+            .padding(start = 10.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(HourglassIcon, contentDescription = null, tint = tint, modifier = Modifier.size(16.dp))
+        Spacer(Modifier.width(6.dp))
+        Text(
+            tr(stack.label) + " · " + tr("%ss", seconds),
+            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+            color = tint,
+            maxLines = 1,
+        )
+    }
+}
+
+/** A choice chip of the LONG and FX panels: filled with the accent while selected, dimmed while [enabled] is false. */
+@Composable
+private fun PanelChip(label: String, selected: Boolean, onClick: () -> Unit, enabled: Boolean = true) {
+    val accent = MaterialTheme.colorScheme.primary
+    Box(
+        Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (selected) accent.copy(alpha = if (enabled) 1f else 0.4f) else Color(0xFF1C1C1E))
+            .border(1.dp, if (selected) Color.Transparent else Color(0xFF333338), RoundedCornerShape(8.dp))
+            .clickable(enabled = enabled, onClick = onClick)
+            .semantics { this.selected = selected }
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+    ) {
+        Text(
+            label,
+            style = MaterialTheme.typography.labelLarge.copy(fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal),
+            color = when {
+                selected -> Color(0xFF1A1206)
+                enabled -> Color(0xFFECECEC)
+                else -> Color(0xFFECECEC).copy(alpha = 0.4f)
+            },
+            maxLines = 1,
+        )
+    }
+}
+
+/** The LONG and FX panels' surface over the bottom of the picture, as the stock tray's, with a title and Done. */
+@Composable
+private fun BottomPanel(title: String, onClose: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+    Column(
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(Color(0xEB121214))
+            .border(BorderStroke(1.dp, Color(0xFF333338)))
+            // Taps on the panel don't fall through to the viewfinder's focus.
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+    ) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                title,
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                tr("Done"),
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                color = Color.White.copy(alpha = 0.85f),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(onClick = onClose)
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+            )
+        }
+        content()
+    }
 }
 
 /**
- * Long exposure (Experimental), cycling Off, 5, 10, 30, 60 s of stacked frames. A letter after the seconds shows the
- * stacking while on ("L" trails, "P" remove people, "N" night; none for the mean); the choice is in Settings. Inactive
- * at full sensor resolution.
+ * LONG mode's presets and lengths (the iPhone's preset and duration rows, together): Water, Trails, Remove people,
+ * Night (the last two only with 6 GB or more), each bringing its own length, then 5 to 60 s.
  */
 @Composable
-private fun LongExposureButton(seconds: Int, stack: LongExposureStack, hiRes: Boolean, onClick: () -> Unit) {
-    val on = seconds > 0
-    val tint = if (on && !hiRes) MaterialTheme.colorScheme.primary else LocalContentColor.current.copy(alpha = 0.6f)
-    IconButton(
-        onClick = onClick,
-        modifier = Modifier.size(40.dp).semantics {
-            stateDescription = when {
-                !on -> tr("Off")
-                hiRes -> tr("%s seconds, inactive (full sensor resolution)", seconds)
-                else -> tr("%s seconds, %s", seconds, tr(stackLabel(stack)))
-            }
-        },
+private fun LongExposurePanel(
+    stack: LongExposureStack,
+    seconds: Int,
+    inactive: Boolean,
+    onStack: (LongExposureStack) -> Unit,
+    onSeconds: (Int) -> Unit,
+    onClose: () -> Unit,
+) {
+    // Remove people and Night need ~170 MB more: phones under 6 GB get Water and Trails.
+    val stacks = LongExposureStack.entries.filter { !it.heavy || DeviceMemory.heavyFeatures }
+    BottomPanel(tr("Long exposure"), onClose) {
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            for (s in stacks) PanelChip(tr(s.label), s == stack, onClick = { onStack(s) })
+        }
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            for (t in CameraSettings.LONG_EXPOSURES) PanelChip(tr("%ss", t), t == seconds, onClick = { onSeconds(t) })
+        }
+        Text(
+            when {
+                inactive -> tr("Not at full sensor resolution: pick another lens or size")
+                stack == LongExposureStack.WATER -> tr("The mean of the frames: smooth water and clouds, like an ND filter")
+                stack == LongExposureStack.TRAILS -> tr("The brightest of the frames: light and star trails; use a tripod")
+                stack == LongExposureStack.REMOVE_PEOPLE -> tr("What most frames agree on: people and cars passing through drop out")
+                else -> tr("What most frames agree on, with long frames: a night scene without planes or headlights")
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = Color.White.copy(alpha = 0.72f),
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/**
+ * FX by the shutter (as the iPhone's): opens [EffectsPanel]. Two dots under the letters light up for the light leak and
+ * the frame.
+ */
+@Composable
+private fun FxButton(leak: Boolean, frame: Boolean, open: Boolean, onClick: () -> Unit) {
+    val accent = MaterialTheme.colorScheme.primary
+    Box(
+        Modifier
+            .size(48.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics {
+                contentDescription = tr("Effects")
+                stateDescription = listOfNotNull(
+                    if (leak) tr("Light leak") else null,
+                    if (frame) tr("Frames") else null,
+                ).joinToString(", ").ifEmpty { tr("Off") }
+            },
+        contentAlignment = Alignment.Center,
     ) {
-        Box {
-            Icon(HourglassIcon, contentDescription = tr("Long exposure"), tint = tint)
-            if (on) {
-                Text(
-                    seconds.toString() + stack.badge,
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, lineHeight = 9.sp, fontWeight = FontWeight.Bold),
-                    color = tint,
-                    // Inside the button's bounds, which clip: "30L" is the widest label.
-                    modifier = Modifier.align(Alignment.BottomEnd).offset(x = 2.dp, y = 2.dp)
-                        .background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(3.dp)).padding(horizontal = 1.dp),
+        Column(
+            Modifier
+                .size(36.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(Color(0xFF2A2A2A))
+                .border(1.dp, if (open) accent else Color.Transparent, RoundedCornerShape(10.dp)),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Text("FX", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold), color = Color.White)
+            Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                for (on in listOf(leak, frame)) {
+                    Box(Modifier.size(4.dp).clip(CircleShape).background(if (on) accent else Color.White.copy(alpha = 0.25f)))
+                }
+            }
+        }
+    }
+}
+
+/**
+ * The FX panel (the iPhone's): the random light leak and how often it comes, sprocket holes on the short sides too, and
+ * the frame (tapping the selected one turns frames off). The same settings as Settings › Look and Frames.
+ */
+@Composable
+private fun EffectsPanel(settings: CameraSettings, vm: CameraViewModel, onClose: () -> Unit) {
+    val leak = settings.randomLightLeak
+    BottomPanel(tr("Effects"), onClose) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(tr("Light leak"), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+            Switch(checked = leak, onCheckedChange = vm::setRandomLightLeak)
+        }
+        Text(tr("How often"), style = MaterialTheme.typography.labelMedium, color = Color.White.copy(alpha = if (leak) 0.72f else 0.4f))
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            val n = CameraSettings.LIGHT_LEAK_SEQUENCE_SIZE
+            for (rate in CameraSettings.LIGHT_LEAK_RATES.sortedDescending()) {
+                PanelChip(
+                    if (rate == n) tr("Every shot") else tr("%s of %s", rate, n),
+                    selected = rate == settings.randomLightLeakRate,
+                    enabled = leak,
+                    onClick = { vm.setRandomLightLeakRate(rate) },
                 )
+            }
+        }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                tr("Sprockets on short sides too"),
+                style = MaterialTheme.typography.bodyMedium,
+                color = Color.White.copy(alpha = if (leak) 1f else 0.4f),
+                modifier = Modifier.weight(1f),
+            )
+            Switch(checked = settings.shortSideSprockets, enabled = leak, onCheckedChange = vm::setShortSideSprockets)
+        }
+        HorizontalDivider(color = Color(0xFF333338))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(tr("Frame"), style = MaterialTheme.typography.bodyMedium)
+            Spacer(Modifier.width(8.dp))
+            Text(tr("tap the selected frame to turn it off"), style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = 0.55f))
+        }
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            for (f in PhotoFrame.entries.filter { it != PhotoFrame.NONE }) {
+                val selected = settings.photoFrame == f
+                PanelChip(tr(f.label), selected, onClick = { vm.setPhotoFrame(if (selected) PhotoFrame.NONE else f) })
             }
         }
     }
