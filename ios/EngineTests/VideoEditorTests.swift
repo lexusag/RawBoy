@@ -128,7 +128,9 @@ final class VideoEditorTests: XCTestCase {
     func testFileSizeTargetBitrate() {
         // 100 MB over 60 s with 192 kbit/s of sound: 98 MB of payload, minus the sound.
         let v = VideoExportMath.videoBitrate(targetBytes: 100_000_000, duration: 60, audioBitsPerSecond: 192_000)
-        XCTAssertEqual(v, (100_000_000 * 8 * 0.98 - 192_000 * 60) / 60, accuracy: 1)
+        let payload: Double = 100_000_000 * 8 * 0.98
+        let sound: Double = 192_000 * 60
+        XCTAssertEqual(v, (payload - sound) / 60, accuracy: 1)
         // And the estimate turns it back into the target.
         XCTAssertEqual(VideoExportMath.estimatedBytes(videoBitsPerSecond: v, audioBitsPerSecond: 192_000, duration: 60),
                        100_000_000, accuracy: 1)
