@@ -177,3 +177,148 @@ struct StabilityAdvisor: Sendable {
         return state
     }
 }
+
+/**
+ * Whether the phone is really shaking: well past the sway of a normal hold, and long enough that one jolt (a tap, the
+ * shutter press) doesn't count. `StabilityAdvisor`'s `.handheld` is ordinary holding, so it can't say this.
+ */
+struct ShakeDetector: Sendable {
+    /** RMS over the window: rotation about its own mean (rad/s), so a steady pan isn't shake; user acceleration (G). */
+    static let gyroThreshold = 0.15
+    static let accelThreshold = 0.06
+    /** Short, so a jolt leaves the window well before `sustainSeconds`. */
+    static let windowSeconds = 0.5
+    static let sustainSeconds = 1.0
+    /** While the shaking goes on it is reported again this often: what held the hint back may be over. */
+    static let repeatSeconds = 1.0
+    private static let minSamples = 3
+
+    private var samples: [(time: Double, rx: Double, ry: Double, rz: Double, accelSq: Double)] = []
+    private var aboveSince: Double?
+    private var reportedAt: Double?
+
+    mutating func reset() {
+        samples.removeAll(keepingCapacity: true)
+        aboveSince = nil
+        reportedAt = nil
+    }
+
+    /** Appends one motion sample (rad/s, G, seconds); true when a sustained shake is to be reported now. */
+    mutating func update(time: Double, rx: Double, ry: Double, rz: Double, ax: Double, ay: Double, az: Double) -> Bool {
+        guard [time, rx, ry, rz, ax, ay, az].allSatisfy(\.isFinite) else { return false }
+        // The stream stopped or its clock restarted: what came before says nothing about now.
+        if let last = samples.last?.time, time < last || time - last > Self.windowSeconds { reset() }
+        samples.append((time, rx, ry, rz, ax * ax + ay * ay + az * az))
+        samples.removeAll { $0.time < time - Self.windowSeconds }
+        guard samples.count >= Self.minSamples else { return false }
+
+        let n = Double(samples.count)
+        let mx = samples.reduce(0) { $0 + $1.rx } / n
+        let my = samples.reduce(0) { $0 + $1.ry } / n
+        let mz = samples.reduce(0) { $0 + $1.rz } / n
+        let gyroSq = samples.reduce(0.0) {
+            let dx = $1.rx - mx, dy = $1.ry - my, dz = $1.rz - mz
+            return $0 + dx * dx + dy * dy + dz * dz
+        } / n
+        let accelSq = samples.reduce(0) { $0 + $1.accelSq } / n
+
+        guard sqrt(gyroSq) > Self.gyroThreshold || sqrt(accelSq) > Self.accelThreshold else {
+            aboveSince = nil
+            reportedAt = nil
+            return false
+        }
+        let since = aboveSince ?? time
+        aboveSince = since
+        guard time - since >= Self.sustainSeconds else { return false }
+        if let reportedAt, time - reportedAt < Self.repeatSeconds { return false }
+        reportedAt = time
+        return true
+    }
+}
+
+/**
+ * When the "Hold still" notice may show for a shake, kept rare on purpose: a minute apart, a few times a launch, never
+ * again once tapped away, and only when a burst is coming and nothing else is being said.
+ */
+struct HoldStillHint: Sendable {
+    static let showSeconds = 2.5
+    static let cooldownSeconds = 60.0
+    static let maxShows = 3
+
+    /** The screen's state when the shake is reported. */
+    struct Conditions: Sendable {
+        var burstComing: Bool
+        var capturing: Bool
+        var stabilityAvailable: Bool
+        var manualPanelOpen: Bool
+        /** Settings over the camera, or the screen winding down. */
+        var screenAway: Bool
+        /** Any notice is up: the hint neither covers one nor waits behind it. */
+        var noticeUp: Bool
+
+        var allow: Bool {
+            burstComing && !capturing && stabilityAvailable && !manualPanelOpen && !screenAway && !noticeUp
+        }
+    }
+
+    private(set) var shows = 0
+    private(set) var dismissed = false
+    private var lastShown: Double?
+
+    /** True when the notice is to be posted now; that counts as one of the launch's shows. */
+    mutating func offer(at now: Double, _ conditions: Conditions) -> Bool {
+        guard conditions.allow, !dismissed, shows < Self.maxShows else { return false }
+        if let lastShown, now - lastShown < Self.cooldownSeconds { return false }
+        lastShown = now
+        shows += 1
+        return true
+    }
+
+    /** Tapped away: not again this launch. */
+    mutating func dismiss() { dismissed = true }
+}
+
+/**
+ * When Long Exposure says the phone is hand held: only once it has settled that way in the mode, rarely (a minute
+ * apart, a few times a launch), and never again once tapped away.
+ */
+struct HandheldHint: Sendable {
+    /** How long in the mode (or back in the hand) before it says so: the advisor starts as hand held. */
+    static let settleSeconds = 2.0
+    static let showSeconds = 4.0
+    static let cooldownSeconds = 60.0
+    static let maxShows = 3
+
+    /** The screen's state after that time. */
+    struct Conditions: Sendable {
+        var longExposure: Bool
+        var state: StabilityState
+        var stabilityAvailable: Bool
+        var capturing: Bool
+        var manualPanelOpen: Bool
+        /** Settings or a result over the camera, or the screen winding down. */
+        var screenAway: Bool
+        var noticeUp: Bool
+
+        var allow: Bool {
+            longExposure && state == .handheld && stabilityAvailable && !capturing && !manualPanelOpen && !screenAway
+                && !noticeUp
+        }
+    }
+
+    private(set) var shows = 0
+    private(set) var dismissed = false
+    private var lastShown: Double?
+
+    /** True when the notice is to be posted now; that counts as one of the launch's shows. */
+    mutating func offer(at now: Double, _ conditions: Conditions) -> Bool {
+        guard conditions.allow, !dismissed, shows < Self.maxShows else { return false }
+        if let lastShown, now - lastShown < Self.cooldownSeconds { return false }
+        lastShown = now
+        shows += 1
+        return true
+    }
+
+    /** Tapped away: not again this launch. */
+    mutating func dismiss() { dismissed = true }
+}

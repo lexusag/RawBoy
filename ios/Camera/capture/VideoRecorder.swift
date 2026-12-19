@@ -108,9 +108,10 @@ final class VideoRecorder: @unchecked Sendable {
      * the GPU into portrait 1080 x 1920 or landscape 1920 x 1080 so the file carries upright pixels with an identity
      * transform. [bitrate] in bit/s (VideoQuality). [fps]: 24 or 30. [preferTenBit]: tries HEVC Main10 (`x420`) first.
      * [audioSettings]: the microphone output's recommended writer settings, or nil for a silent video.
+     * [mirror]: flips each frame left to right in the file (the selfie camera's true image; the viewfinder stays mirrored).
      */
     init(name: String, bitrate: Int, fps: Int = 30, degrees: Int, preferTenBit: Bool = true,
-         audioSettings: [String: Any]?) throws {
+         audioSettings: [String: Any]?, mirror: Bool = false) throws {
         // Not the temporary folder: the system may empty it, and a recording cut off by a crash is recovered from here.
         let folder = UnsavedStore.recording
         url = folder.appendingPathComponent(name + ".mp4")
@@ -128,7 +129,7 @@ final class VideoRecorder: @unchecked Sendable {
                                            preferTenBit: preferTenBit)
         codecLabel = label
         isTenBit = label == Self.tenBitLabel
-        sink = VideoSink(width: width, height: height, turns: turns, tenBit: isTenBit)
+        sink = VideoSink(width: width, height: height, turns: turns, tenBit: isTenBit, mirror: mirror)
         videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: chosen)
         videoInput.expectsMediaDataInRealTime = true
         videoInput.transform = .identity

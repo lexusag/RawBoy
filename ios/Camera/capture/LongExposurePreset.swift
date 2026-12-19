@@ -7,8 +7,6 @@ enum LongExposureSource: String, Equatable, Sendable {
     case bayer
     /** Live 30 fps Apple Log / HLG / SDR video accumulated in Metal (Wave 6). */
     case video30fps
-    /** Experimental `VTFrameProcessor` synthetic motion blur (Wave 7, iOS 26+). */
-    case videoMotionBlur
 }
 
 /** Native accumulation algorithm for Bayer long-exposure stacking (mirrors `rawboy::LongExposureMode`). */
@@ -32,7 +30,6 @@ enum LongExposurePreset: String, CaseIterable, Equatable, Sendable, Identifiable
     case removePeople
     case nightSteady
     case nightTrails
-    case traffic
 
     var id: String { rawValue }
 
@@ -57,7 +54,6 @@ enum LongExposurePreset: String, CaseIterable, Equatable, Sendable, Identifiable
         switch self {
         case .water, .nightTrails: .video30fps
         case .sky, .removePeople, .nightSteady: .bayer
-        case .traffic: .videoMotionBlur
         }
     }
 
@@ -78,7 +74,6 @@ enum LongExposurePreset: String, CaseIterable, Equatable, Sendable, Identifiable
         case .water, .sky: .average
         case .removePeople, .nightSteady: .sigmaClip
         case .nightTrails: .triple
-        case .traffic: .average
         }
     }
 
@@ -90,7 +85,6 @@ enum LongExposurePreset: String, CaseIterable, Equatable, Sendable, Identifiable
         case .removePeople: 10
         case .nightSteady: 10
         case .nightTrails: 15
-        case .traffic: 5
         }
     }
 
@@ -101,7 +95,7 @@ enum LongExposurePreset: String, CaseIterable, Equatable, Sendable, Identifiable
     var exposureBelowClipEv: Float {
         switch self {
         case .water, .sky: -0.5
-        case .removePeople, .nightSteady, .nightTrails, .traffic: 0
+        case .removePeople, .nightSteady, .nightTrails: 0
         }
     }
 
@@ -110,7 +104,7 @@ enum LongExposurePreset: String, CaseIterable, Equatable, Sendable, Identifiable
         switch self {
         case .nightSteady, .nightTrails: 1_000_000_000  // up to 1 s/frame in dark scenes
         case .water, .sky: 500_000_000                  // up to 0.5 s/frame
-        case .removePeople, .traffic: 250_000_000       // up to 1/4 s/frame so passersby stay distinct
+        case .removePeople: 250_000_000                 // up to 1/4 s/frame so passersby stay distinct
         }
     }
 
@@ -118,7 +112,7 @@ enum LongExposurePreset: String, CaseIterable, Equatable, Sendable, Identifiable
     var supportsMicroShakeAlign: Bool {
         switch self {
         case .water, .sky, .removePeople, .nightSteady: true
-        case .nightTrails, .traffic: false
+        case .nightTrails: false
         }
     }
 
@@ -130,7 +124,6 @@ enum LongExposurePreset: String, CaseIterable, Equatable, Sendable, Identifiable
         case .removePeople: "Remove people"
         case .nightSteady: "Night steady"
         case .nightTrails: "Night trails"
-        case .traffic: "Traffic"
         }
     }
 
@@ -142,7 +135,6 @@ enum LongExposurePreset: String, CaseIterable, Equatable, Sendable, Identifiable
         case .removePeople: "People"
         case .nightSteady: "Night"
         case .nightTrails: "Trails"
-        case .traffic: "Traffic"
         }
     }
 
@@ -153,8 +145,27 @@ enum LongExposurePreset: String, CaseIterable, Equatable, Sendable, Identifiable
         case .removePeople: "person.slash"
         case .nightSteady: "moon.stars"
         case .nightTrails: "sparkles"
-        case .traffic: "car.2"
         }
+    }
+}
+
+/**
+ * When to say that Sharp subject needs Water or Trails: on coming into a Bayer preset with a subject tracked, at most
+ * once a minute.
+ */
+struct SharpSubjectNote: Sendable {
+    static let cooldownSeconds = 60.0
+
+    private var applied = false
+    private var lastShown: Double?
+
+    /** True when the note is to be posted now. */
+    mutating func update(applies: Bool, at time: Double) -> Bool {
+        defer { applied = applies }
+        guard applies, !applied else { return false }
+        if let lastShown, time - lastShown < Self.cooldownSeconds { return false }
+        lastShown = time
+        return true
     }
 }
 
@@ -297,6 +308,38 @@ extension LongExposureLook {
         case .trails: "Trails"
         case .hybrid: "Hybrid"
         }
+    }
+}
+
+/**
+ * Shutter for the 30 fps video long exposures (Water, Night trails): the camera's own exposure in daylight is a
+ * thousandth of a second or so, so a mean or a maximum of 30 such frames a second is a row of dots where water or
+ * a car moved, with gaps between. Lengthening the shutter to about [target] (with the ISO lowered by the same factor, so
+ * the brightness is the metered one) leaves a continuous smear. Dim scenes already expose that long and stay as they are.
+ */
+enum LongExposureShutter {
+    /** Seconds; 3/4 of a frame at 30 fps. */
+    static let target = 1.0 / 40.0
+
+    /**
+     * The shutter and ISO to hold in place of the metered `seconds` / `iso`, or nil when the metered shutter is already
+     * about the target or the change would be too small to matter. Same `seconds * iso`, clamped to the format's
+     * ranges and to the frame time `maxSeconds` (below which the lowest ISO sets the shutter, as in a bright scene).
+     */
+    static func plan(seconds: Double, iso: Float, minIso: Float, maxIso: Float,
+                     minSeconds: Double, maxSeconds: Double) -> (seconds: Double, iso: Float)? {
+        guard seconds > 0, iso > 0, minIso > 0, maxSeconds >= minSeconds else { return nil }
+        let gain = seconds * Double(iso)
+        let longest = min(target, maxSeconds)
+        guard seconds < longest * 0.9 else { return nil }
+        var time = longest
+        var newIso = gain / time
+        if newIso < Double(minIso) {
+            newIso = Double(minIso)
+            time = gain / newIso
+        }
+        guard newIso <= Double(maxIso), time >= minSeconds, time > seconds * 1.1 else { return nil }
+        return (time, Float(newIso))
     }
 }
 

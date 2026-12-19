@@ -60,11 +60,16 @@ enum DeviceReport {
         let ciRaw = probeCiRawDecoderVersions()
         line("ciRawMaxDecoderVersion", ciRaw.maxVersion)
         line("ciRawDecoderVersions", ciRaw.allVersions)
+        #if targetEnvironment(simulator)
+        // The SDK hides VTMotionBlurConfiguration on the Simulator.
+        line("vtMotionBlurSupported", "unavailable (Simulator)")
+        #else
         if #available(iOS 26.0, *) {
             line("vtMotionBlurSupported", VTMotionBlurConfiguration.isSupported)
         } else {
             line("vtMotionBlurSupported", "unavailable (<iOS 26)")
         }
+        #endif
         line("viewfinderQuality", learned.viewfinderQuality)
         line("viewfinderGpu", String(format: "%.1f ms/frame", learned.viewfinderGpuMs))
         line("previewScales", learned.previewScales.sorted { $0.key < $1.key }.map { "\($0.key)=\(round3($0.value))" }.joined(separator: " "))

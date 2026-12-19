@@ -292,6 +292,10 @@ let ukrainian: [String: String] = [
         "Карта підсилення HDR",
     "Ultra HDR JPEGs with extra highlight range":
         "JPEG Ultra HDR із ширшим діапазоном світлих тонів",
+    "Mirror front camera":
+        "Віддзеркалювати фронтальну камеру",
+    "Off: photos and videos from the front camera show the true image, text reads correctly. On: as the viewfinder shows them":
+        "Вимкнено: фото й відео з фронтальної камери зберігаються без дзеркала, текст читається правильно. Увімкнено: як у видошукачі",
     "Mirror selfies":
         "Дзеркальні селфі",
     "Save selfies mirrored, as the viewfinder shows them. Off: the true image":
@@ -322,10 +326,10 @@ let ukrainian: [String: String] = [
         "Геотег",
     "GPS position in the JPEG and DNG":
         "Позиція GPS у JPEG і DNG",
-    "Track subject after tap":
-        "Стежити за об’єктом після дотику",
-    "Focus follows what you tapped":
-        "Фокус іде за тим, чого ви торкнулися",
+    "Double-tap tracking":
+        "Стеження подвійним дотиком",
+    "Double-tap a subject to follow it, again to let it go. A single tap only focuses":
+        "Подвійний дотик на об'єкті вмикає стеження, ще один — вимикає. Одинарний лише фокусує",
     "Grain":
         "Зерно",
     "Film grain on the viewfinder and photos":
@@ -348,8 +352,6 @@ let ukrainian: [String: String] = [
         "Оптимальна",
     "High":
         "Висока",
-    "Frame rate":
-        "Частота кадрів",
     "24 fps for a cinema look; 30 fps for smoother motion":
         "24 к/с для кінематографічного вигляду; 30 к/с для плавнішого руху",
     "30 fps":
@@ -1363,6 +1365,20 @@ let ukrainian: [String: String] = [
         "Вимкнути: %s",
     "DR (+1 or +2) underexposes the raw to protect bright highlights, then lifts the picture back to normal brightness.":
         "DR (+1 або +2) недоекспонує raw, щоб зберегти яскраві світлі тони, а потім повертає нормальну яскравість кадру.",
+    "DR Auto picks Off, +1 or +2 for you, only when bright areas are about to clip.":
+        "DR Авто сам вибирає Вимк., +1 або +2, лише коли яскраві ділянки ось-ось засвітляться.",
+    "DR curve":
+        "Крива DR",
+    "DR Auto picks Off, +1 or +2 for you, only when bright areas are about to clip. Curve: softer highlights and shadows kept down for DR +1 and +2":
+        "DR Auto сама обирає Off, +1 або +2, лише коли яскраві місця ось-ось пересвітяться. Крива: м’якші світлі тони й не підняті тіні для DR +1 і +2",
+    "Local tone (Experimental)":
+        "Локальне тонування (експеримент)",
+    "Opens dark regions of wide scenes on DR shots. Skipped when the phone is hot":
+        "Відкриває темні ділянки широких сцен на кадрах з DR. Пропускається, коли телефон гарячий",
+    "Double tap to switch DR off or on. Hold for more choices":
+        "Двічі торкніться, щоб вимкнути або ввімкнути DR. Утримуйте для інших варіантів",
+    "Auto, now %s":
+        "Авто, зараз %s",
     "Burst merge":
         "Об’єднання серії",
     "Uses the selected RAW format for every shot":
@@ -1381,12 +1397,16 @@ let ukrainian: [String: String] = [
         "Додає два кадри −2 EV для відновлення яскравих світлих тонів",
     "Handheld":
         "З рук",
+    "Handheld: rest the phone on something for a sharper picture":
+        "З рук: обіприть телефон на щось, щоб знімок був чіткішим",
+    "Opens presets and durations":
+        "Відкриває сцени й тривалість",
     "Braced":
         "З опорою",
-    "%s f":
-        "%s к.",
-    "%s, up to %s, %s":
-        "%s, до %s, %s",
+    "Hold still: merging %s":
+        "Не рухайтеся: об’єднуємо %s",
+    "merges %s":
+        "об’єднує %s",
     "Capturing %s frames":
         "Зйомка %s кадрів",
     "Capturing %s of %s frames":
@@ -1409,8 +1429,10 @@ let ukrainian: [String: String] = [
         "Збережено %s з %s кадрів",
     "Burst merge in Settings (Off, Auto, or On) combines 4 or 8 12 MP Bayer RAW frames for cleaner shadows; Auto turns it on in low light and uses your base RAW format (ProRAW or Bayer RAW) in good light. Tap the shutter again mid-burst to stop after the current bracket chunk and keep the frames captured so far.":
         "«Об’єднання серії» в Налаштуваннях (Вимк., Авто або Увімк.) поєднує 4 або 8 12-МП кадрів Bayer RAW для чистіших тіней; у режимі «Авто» воно вмикається при слабкому світлі, а в хорошому світлі використовує базовий формат RAW (ProRAW або Bayer RAW). Торкніться затвора ще раз під час серії, щоб зупинити після поточного блоку брекетингу й зберегти вже зняті кадри.",
-    "Highlight bracket (Experimental) adds two −2 EV frames to recover bright highlights, and the stability hint suggests shutter speed and frame count without changing your manual settings.":
-        "«Брекетинг світлих тонів (експериментально)» додає два кадри −2 EV для відновлення яскравих світлих тонів, а підказка стабільності радить витримку й кількість кадрів, не змінюючи ручних налаштувань.",
+    "RAW ×N at the top means the next photo merges N frames; if the phone shakes then, a Hold still note shows now and then, and a tap puts it away until the app is started again.":
+        "RAW ×N угорі означає, що наступне фото об’єднає N кадрів; якщо телефон тоді тремтить, інколи з’являється підказка «Не рухайтеся», а дотик ховає її до наступного запуску застосунку.",
+    "Highlight bracket (Experimental) adds two −2 EV frames to recover bright highlights.":
+        "«Брекетинг світлих тонів (експериментально)» додає два кадри −2 EV для відновлення яскравих світлих тонів.",
     "LONG":
         "ДОВГА",
     "Long":
@@ -1425,14 +1447,26 @@ let ukrainian: [String: String] = [
         "Люди",
     "Night steady":
         "Ніч зі штатива",
+    "Night hint":
+        "Підказка «Ніч»",
+    "Offers Night in the dark. It never turns itself on":
+        "Пропонує «Ніч» у темряві. Сама ніколи не вмикається",
+    "Opens the Night choices":
+        "Відкриває вибір режиму «Ніч»",
+    "Night: shooting Bayer RAW 12 MP":
+        "Ніч: знімає в Bayer RAW 12 МП",
+    "Dark: prop the phone":
+        "Темно: обіприть телефон",
+    "Tripod: %s long frames":
+        "Штатив: %s довгих кадрів",
+    "Night saved · %s frames merged":
+        "Ніч збережено · злито %s кадрів",
     "Night":
         "Ніч",
     "Night trails":
         "Світлові сліди",
     "Trails":
         "Сліди",
-    "Traffic":
-        "Трафік",
     "%s, up to %s":
         "%s, до %s",
     "Long exposure requires a RAW lens":
@@ -1455,10 +1489,162 @@ let ukrainian: [String: String] = [
         "Зберегти",
     "no frames captured":
         "не знято жодного кадру",
+    "Sharp subject":
+        "Різкий об’єкт",
+    "No person found to keep sharp":
+        "Людину для різкості не знайдено",
+    "Finding the person…":
+        "Шукаємо людину…",
+    "In Water and Night trails, track a person before you press the shutter: Sharp subject keeps their face and still parts crisp, with their motion trail around them.":
+        "У режимах «Вода» та «Нічні сліди» увімкніть стеження за людиною перед натисканням затвора: «Різкий об’єкт» залишить обличчя й нерухоме чіткими, а навколо буде слід руху.",
+    "Sharp subject works in Water and Trails":
+        "Різкий об’єкт працює в режимах «Вода» та «Сліди»",
     "Tap LONG by the shutter for long exposures: Water and Night trails run live at 30 fps and save a 16-bit Linear DNG; Sky, Remove people, and Night steady stack 12 MP Bayer RAW frames.":
         "Торкніться ДОВГА біля затвора для довгих витримок: «Вода» й «Світлові сліди» працюють наживо при 30 к/с і зберігають 16-бітний Linear DNG; «Небо», «Прибрати людей» і «Ніч зі штатива» складають 12-МП кадри Bayer RAW.",
     "For Water and Night trails, pick Smooth, Trails, or Hybrid right after capture before saving.":
         "Для «Води» й «Світлових слідів» оберіть «Плавний», «Сліди» або «Гібрид» одразу після зйомки перед збереженням.",
     "Choose a duration from 3 s to 30 s, turn on −2 EV on RAW presets for bright lamps or sky highlights, and brace the phone or use a tripod.":
         "Оберіть тривалість від 3 до 30 с, увімкніть −2 EV на RAW-режимах для захисту яскравих ламп чи неба та зафіксуйте телефон або скористайтеся штативом.",
+    "How to use":
+        "Як користуватися",
+    "How strongly the film look is applied":
+        "Наскільки сильно діє плівка",
+    "How often a leak is added":
+        "Як часто додається засвітка",
+    "A film frame around saved photos":
+        "Плівкова рамка навколо збережених фото",
+    "24 looks like film, 30 is smoother":
+        "24 схоже на кіно, 30 плавніше",
+    "Higher quality makes a bigger file":
+        "Вища якість — більший файл",
+    "Thirds lines over the picture":
+        "Лінії третин поверх картинки",
+    "A line that shows when the phone is level":
+        "Лінія, що показує, коли телефон рівно",
+    "Dark to bright tones as a graph; the right edge is the highlights":
+        "Тони від темних до світлих у вигляді графіка; правий край — світлі тони",
+    "Pinch zooms through all lenses, or only switches between them":
+        "Щипок змінює зум крізь усі об'єктиви або лише перемикає їх",
+    "Higher: a better picture and a bigger file":
+        "Вище — краща картинка й більший файл",
+    "Which raw the camera records; fixed while recording or merging":
+        "Який RAW записує камера; не змінюється під час запису чи злиття",
+    "More frames: cleaner shadows, a longer wait":
+        "Більше кадрів — чистіші тіні, довше чекати",
+    "The picture inside the DNG that Photos and Files show":
+        "Картинка всередині DNG, яку показують Фото й Файли",
+    "Follows the phone unless you pick a language":
+        "Як на телефоні, доки ви не оберете мову",
+    "Take photos with the shutter or a volume button. Pinch, or tap 1 or 2, to zoom.":
+        "Знімайте затвором або кнопкою гучності. Щипок або 1 / 2 — зум.",
+    "Tap the picture to focus; press and hold to lock focus and brightness. Double-tap a subject to follow it, again to let it go. Swipe up or down for brighter or darker.":
+        "Дотик по кадру — фокус; утримання фіксує фокус і яскравість. Подвійний дотик на об'єкті — стежити, ще один — відпустити. Свайп угору чи вниз — світліше чи темніше.",
+    "Tap the film name, or swipe the picture sideways, to change the film. B&W and FX are beside the shutter.":
+        "Назва плівки або свайп убік — інша плівка. Ч/Б і FX — біля затвора.",
+    "VIDEO and LONG are beside the shutter too. Tap the values at the top to set EV, ISO, shutter and white balance by hand.":
+        "ВІДЕО і ДОВГА теж біля затвора. Торкніться значень угорі, щоб задати EV, ISO, витримку і баланс білого вручну.",
+    "Everything else is explained under its own row in Settings.":
+        "Усе інше пояснено в Налаштуваннях під відповідним рядком.",
+    "Could not keep the timelapse. The recording is kept: it is saved to Photos at the next start.":
+        "Не вдалося зберегти таймлапс. Запис не втрачено: при наступному запуску його буде збережено у «Фото».",
+    "%s. Timelapse kept in the gallery":
+        "%s. Таймлапс збережено в галереї",
+    "Timelapse":
+        "Таймлапс",
+    "Export failed: %s":
+        "Не вдалося експортувати: %s",
+    "Frame rate":
+        "Частота кадрів",
+    "about %s":
+        "приблизно %s",
+    "Timelapse preview":
+        "Перегляд таймлапсу",
+    "Boomerang":
+        "Бумеранг",
+    "Stabilize":
+        "Стабіл.",
+    "Blur":
+        "Розмиття",
+    "Light":
+        "Легка",
+    "Strong":
+        "Сильна",
+    "Strength":
+        "Сила",
+    "Motion blur":
+        "Розмиття руху",
+    "Sample picture":
+        "Приклад кадру",
+    "The preview is rendered the way the export will be. A sample picture shows meanwhile.":
+        "Перегляд рендериться так само, як експорт. Поки він готується, видно приклад кадру.",
+    "Preparing the preview %s%%":
+        "Готую перегляд %s%%",
+    "Smooths the camera's shake and crops the edges a little.":
+        "Згладжує тремтіння камери й трохи обрізає краї.",
+    "Blends the pictures between two shown ones. The preview is rendered the way the export will be.":
+        "Змішує кадри між двома показаними. Перегляд рендериться так само, як експорт.",
+    "Motion blur needs a speed of 4× or more.":
+        "Розмиття руху потребує швидкості 4× або більше.",
+    "about %s min to render":
+        "приблизно %s хв обробки",
+    "The original stays in RawBoy until you export it. Deleting the app deletes it.":
+        "Оригінал залишається в RawBoy, доки ви його не експортуєте. Якщо видалити застосунок, він зникне.",
+    "TIMELAPSE":
+        "ТАЙМЛАПС",
+    "%s frames · %s fps":
+        "%s кадрів · %s к/с",
+    "Speed %s times":
+        "Швидкість у %s рази",
+    "Loop":
+        "Петля",
+    "Export":
+        "Експорт",
+    "Crop":
+        "Обрізати",
+    "Making the GIF…":
+        "Створюємо GIF…",
+    "Rendering the video…":
+        "Монтуємо відео…",
+    "Trim start":
+        "Початок фрагмента",
+    "Trim end":
+        "Кінець фрагмента",
+    "Save the video to Photos":
+        "Зберегти відео у «Фото»",
+    "fps":
+        "к/с",
+    "A GIF holds at most 30 seconds: the rest is cut.":
+        "GIF вміщує щонайбільше 30 секунд: решту буде обрізано.",
+    "The video file":
+        "Файл відео",
+    "Original to Files":
+        "Оригінал у «Файли»",
+    "Photos gets only the finished video. The original stays in RawBoy.":
+        "«Фото» отримують лише готове відео. Оригінал залишається в RawBoy.",
+    "No timelapses yet":
+        "Таймлапсів ще немає",
+    "Delete this timelapse?":
+        "Видалити цей таймлапс?",
+    "The original recording is deleted with it.":
+        "Разом із ним буде видалено оригінальний запис.",
+    "It was never exported: the original recording is lost.":
+        "Його не експортували: оригінальний запис буде втрачено.",
+    "%s frames · %s":
+        "%s кадрів · %s",
+    "%ss":
+        "%sс",
+    "%s free":
+        "%s вільно",
+    "%s left":
+        "ще %s",
+    "up to 5 min, no sound":
+        "до 5 хв, без звуку",
+    "room for %s":
+        "місця на %s",
+    "about %s of video":
+        "близько %s відео",
+    "%s h %s min":
+        "%s год %s хв",
+    "%s min":
+        "%s хв",
 ]

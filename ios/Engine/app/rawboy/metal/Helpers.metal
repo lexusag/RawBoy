@@ -196,6 +196,13 @@ static float ditherNoise(float2 pixel) {
     return fract(52.9829189 * fract(dot(pixel, float2(0.06711056, 0.00583715)))) - 0.5;
 }
 
+/** Source uv of an encode pass: the quarter turns in the low two bits of [turns], bit 2 flips the upright frame left to right. */
+static float2 uprightUv(float2 uv, int turns) {
+    float2 p = rotateUv(uv, turns & 3);
+    if ((turns & 4) != 0) p.x = 1.0 - p.x;
+    return p;
+}
+
 /**
  * Rotates an upright developed frame clockwise by [turns] quarter turns (video recorded sideways or upside down).
  * Its target is the 8-bit sink buffer, so the half-float frame is dithered by +-0.5 of an 8-bit step before the
@@ -203,7 +210,7 @@ static float ditherNoise(float2 pixel) {
  */
 fragment float4 turnFragment(PassOut in [[stage_in]], texture2d<float> source [[texture(0)]],
                              sampler s [[sampler(0)]], constant int& turns [[buffer(0)]]) {
-    float3 rgb = source.sample(s, rotateUv(in.uv, turns)).rgb;
+    float3 rgb = source.sample(s, uprightUv(in.uv, turns)).rgb;
     rgb = clamp(rgb + ditherNoise(in.position.xy) * (1.0 / 255.0), 0.0, 1.0);
     return float4(rgb, 1.0);
 }
@@ -214,7 +221,7 @@ fragment float4 turnFragment(PassOut in [[stage_in]], texture2d<float> source [[
  */
 fragment float4 encodeYuv10LumaFragment(PassOut in [[stage_in]], texture2d<float> source [[texture(0)]],
                                         sampler s [[sampler(0)]], constant int& turns [[buffer(0)]]) {
-    float3 rgb = clamp(source.sample(s, rotateUv(in.uv, turns)).rgb, 0.0, 1.0);
+    float3 rgb = clamp(source.sample(s, uprightUv(in.uv, turns)).rgb, 0.0, 1.0);
     float y = dot(rgb, float3(0.2126, 0.7152, 0.0722));
     float yUnorm = (64.0 + 876.0 * y) * (64.0 / 65535.0);
     return float4(yUnorm, 0.0, 0.0, 1.0);
@@ -226,7 +233,7 @@ fragment float4 encodeYuv10LumaFragment(PassOut in [[stage_in]], texture2d<float
  */
 fragment float4 encodeYuv10ChromaFragment(PassOut in [[stage_in]], texture2d<float> source [[texture(0)]],
                                           sampler s [[sampler(0)]], constant int& turns [[buffer(0)]]) {
-    float3 rgb = clamp(source.sample(s, rotateUv(in.uv, turns)).rgb, 0.0, 1.0);
+    float3 rgb = clamp(source.sample(s, uprightUv(in.uv, turns)).rgb, 0.0, 1.0);
     float cb = dot(rgb, float3(-0.11457211, -0.38542789, 0.5));
     float cr = dot(rgb, float3(0.5, -0.45415291, -0.04584709));
     const float k = 64.0 / 65535.0;
@@ -294,6 +301,21 @@ fragment float4 denoiseSplitFragment(PassOut in [[stage_in]], texture2d<float> s
     float3 c = sqrt(max(src.read(uint2(in.position.xy)).rgb + u.offset, 0.0));
     float l = (c.r + c.g + c.b) / 3.0;
     return float4(l, (c.r - l) / (l + u.k), (c.b - l) / (l + u.k), 0.0);
+}
+
+/** Local tone pre-pass (LocalTone.swift): the input times a smooth per-region gain, looked up in image fractions. */
+struct LocalToneU {
+    int2 origin;     // the texture's first pixel in full-resolution image pixels
+    int2 imageSize;  // the whole image's size in pixels
+};
+
+fragment float4 localToneFragment(PassOut in [[stage_in]], texture2d<float> src [[texture(0)]],
+                                  texture2d<float> gain [[texture(1)]], constant LocalToneU& u [[buffer(0)]]) {
+    constexpr sampler s(filter::linear, address::clamp_to_edge);
+    uint2 p = uint2(in.position.xy);
+    float4 c = src.read(p);
+    float2 uv = (float2(u.origin) + float2(p) + 0.5) / float2(u.imageSize);
+    return float4(c.rgb * gain.sample(s, uv).r, c.a);
 }
 
 struct DenoiseLevelOut {

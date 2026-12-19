@@ -72,5 +72,14 @@ final class DialMathTests: XCTestCase {
         XCTAssertEqual(HighlightProtection.off.spokenLabel, "Off")
         XCTAssertEqual(HighlightProtection.ev1.spokenLabel, "+1 EV")
         XCTAssertEqual(HighlightProtection.ev2.spokenLabel, "+2 EV")
+        XCTAssertEqual(HighlightProtection.auto.shortLabel, "Auto")
+        XCTAssertEqual(HighlightProtection.auto.spokenLabel(resolvedEv: 0), "Auto, now Off")
+        XCTAssertEqual(HighlightProtection.auto.spokenLabel(resolvedEv: 1), "Auto, now +1 EV")
+        XCTAssertEqual(HighlightProtection.auto.spokenLabel(resolvedEv: 2), "Auto, now +2 EV")
+        XCTAssertEqual(HighlightProtection.panelOrder, [.off, .auto, .ev1, .ev2])
+        XCTAssertEqual(Set(HighlightProtection.panelOrder), Set(HighlightProtection.allCases))
+        XCTAssertEqual(HighlightProtection(rawValue: 3), .auto)
+        XCTAssertTrue(HighlightProtection.ev1.isHeld)
+        XCTAssertFalse(HighlightProtection.auto.isHeld)
     }
 }

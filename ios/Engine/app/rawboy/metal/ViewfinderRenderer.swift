@@ -728,7 +728,8 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
             developedFrame = developed
 
             if let sink, time.isValid, let outBuffer = sink.makeBuffer() {
-                var turns = Int32(((sink.turns % 4) + 4) % 4)
+                // Bit 2 = mirror the upright frame (see `uprightUv` in Helpers.metal).
+                var turns = Int32(((sink.turns % 4) + 4) % 4) | (sink.mirror ? 4 : 0)
                 if sink.tenBit {
                     if let (yTex, cbcrTex, keepY, keepCbCr) = makeYuv10OutputTextures(outBuffer) {
                         draw(commands, encodeYuv10LumaPipeline, into: yTex, from: developed) { encoder in
@@ -1126,7 +1127,8 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
         // Live 30 fps long exposure: fold the linearized frame into the running GPU accumulator and show the evolving
         // result right through the normal develop pipeline.
         if let le = lock.withLock({ longExposureState }) {
-            let count = le.accumulator.encodeAccumulate(commandBuffer: commands, input: linear)
+            let count = le.accumulator.encodeAccumulate(commandBuffer: commands, input: linear,
+                                                        time: time.isValid ? time.seconds : .nan, zoom: Double(digitalZoom))
             if count > 0 {
                 le.accumulator.encodeCompose(commandBuffer: commands, into: linear, look: le.look)
                 let cb = le.onFrame

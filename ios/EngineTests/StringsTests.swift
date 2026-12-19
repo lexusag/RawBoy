@@ -50,6 +50,16 @@ final class StringsTests: XCTestCase {
         XCTAssertEqual(AppLanguage.ukrainian.label, "Українська")
     }
 
+    func testSettingsCaptionsAreTranslated() {
+        Strings.choose(.ukrainian)
+        for key in ["How to use", "How strongly the film look is applied", "Thirds lines over the picture",
+                    "Higher quality makes a bigger file", "Follows the phone unless you pick a language",
+                    "Everything else is explained under its own row in Settings.",
+                    "Double-tap tracking"] {
+            XCTAssertNotEqual(tr(key), key)
+        }
+    }
+
     func testHighlightProtectionTranslations() {
         Strings.choose(.ukrainian)
         XCTAssertNotEqual(tr("Highlight protection"), "Highlight protection")
@@ -66,6 +76,9 @@ final class StringsTests: XCTestCase {
         XCTAssertNotEqual(tr("Highlight bracket (Experimental)"), "Highlight bracket (Experimental)")
         XCTAssertNotEqual(tr("Handheld"), "Handheld")
         XCTAssertNotEqual(tr("Braced"), "Braced")
+        XCTAssertNotEqual(tr("Handheld: rest the phone on something for a sharper picture"),
+                          "Handheld: rest the phone on something for a sharper picture")
+        XCTAssertNotEqual(tr("Opens presets and durations"), "Opens presets and durations")
         XCTAssertNotEqual(tr("Tripod"), "Tripod")
         XCTAssertNotEqual(tr("Stop capture"), "Stop capture")
         XCTAssertNotEqual(tr("Merging…"), "Merging…")
@@ -73,7 +86,11 @@ final class StringsTests: XCTestCase {
         XCTAssertEqual(trFrames(1), "1 кадр")
         XCTAssertEqual(trFrames(4), "4 кадри")
         XCTAssertEqual(trFrames(8), "8 кадрів")
+        XCTAssertEqual(tr("Hold still: merging %s", trFrames(4)), "Не рухайтеся: об’єднуємо 4 кадри")
+        XCTAssertEqual(tr("merges %s", trFrames(8)), "об’єднує 8 кадрів")
         Strings.choose(.english)
+        XCTAssertEqual(tr("Hold still: merging %s", trFrames(8)), "Hold still: merging 8 frames")
+        XCTAssertEqual(tr("merges %s", trFrames(10)), "merges 10 frames")
         XCTAssertEqual(trFrames(1), "1 frame")
         XCTAssertEqual(trFrames(4), "4 frames")
         XCTAssertEqual(trFrames(8), "8 frames")
@@ -90,6 +107,17 @@ final class StringsTests: XCTestCase {
         XCTAssertNotEqual(tr("Starting %s long exposure", tr("Water")), "Starting Water long exposure")
     }
 
+    func testNightPhotoTranslations() {
+        Strings.choose(.ukrainian)
+        XCTAssertNotEqual(tr("Night hint"), "Night hint")
+        XCTAssertNotEqual(tr("Offers Night in the dark. It never turns itself on"), "Offers Night in the dark. It never turns itself on")
+        XCTAssertNotEqual(tr("Opens the Night choices"), "Opens the Night choices")
+        XCTAssertNotEqual(tr("Night: shooting Bayer RAW 12 MP"), "Night: shooting Bayer RAW 12 MP")
+        XCTAssertNotEqual(tr("Tripod: %s long frames", 8), "Tripod: 8 long frames")
+        XCTAssertNotEqual(tr("Dark: prop the phone"), "Dark: prop the phone")
+        XCTAssertNotEqual(tr("Night saved · %s frames merged", 6), "Night saved · 6 frames merged")
+    }
+
     func testWave6VideoLongExposureTranslations() {
         Strings.choose(.ukrainian)
         XCTAssertNotEqual(tr("Night trails"), "Night trails")
@@ -99,5 +127,12 @@ final class StringsTests: XCTestCase {
         XCTAssertNotEqual(tr("Discard"), "Discard")
         XCTAssertNotEqual(tr("Save"), "Save")
         XCTAssertNotEqual(tr("no frames captured"), "no frames captured")
+    }
+
+    func testLongExposureSharpSubjectTranslations() {
+        Strings.choose(.ukrainian)
+        XCTAssertNotEqual(tr("Sharp subject"), "Sharp subject")
+        XCTAssertNotEqual(tr("Finding the person…"), "Finding the person…")
+        XCTAssertNotEqual(tr("Sharp subject works in Water and Trails"), "Sharp subject works in Water and Trails")
     }
 }

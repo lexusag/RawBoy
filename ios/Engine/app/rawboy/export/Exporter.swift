@@ -19,6 +19,9 @@ public final class ExportGpu: @unchecked Sendable {
         d.setImageSize(imageWidth, imageHeight)
         return d
     }
+
+    /** Drops the developer (and its GPU textures); the next `developer` call makes a new one. Call on the queue that develops. */
+    public func release() { developer = nil }
 }
 
 /** Where exports go and how they are named: <original>-<suffix>.<ext>, in the Photos album [folder]. */
