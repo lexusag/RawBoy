@@ -336,7 +336,7 @@ final class FrameWriter: @unchecked Sendable {
     init(url: URL, width: Int, height: Int, fps: Int, bitsPerPixel: Double, format: OSType) throws {
         self.fps = fps
         try? FileManager.default.removeItem(at: url)
-        writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
+        writer = try AVAssetWriter(outputURL: url, fileType: url.pathExtension.lowercased() == "mov" ? .mov : .mp4)
         let bitrate = max(2_000_000, Int(Double(width * height * fps) * bitsPerPixel))
         var settings: [String: Any] = [
             AVVideoCodecKey: AVVideoCodecType.hevc,
