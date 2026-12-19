@@ -26,7 +26,7 @@ packages:
   # viewer-package:begin
   RawBoyViewerPackages:
     url: https://github.com/lexusag/RawBoyImageViewer
-    exactVersion: 0.6.11
+    exactVersion: 0.6.12
   # viewer-package:end
 targets:
   RawBoyEngine:
@@ -440,6 +440,7 @@ targets:
             UTTypeConformsTo: [public.camera-raw-image]
             UTTypeTagSpecification: {public.filename-extension: [x3f]}
         # RawBoy Viewer's "Send to RawBoy Auto": rawboy-desktop://auto?as=looks|film|plain&path=<file or folder>&path=…
+        # and "Send to RawBoy Video": rawboy-desktop://video?path=<video or folder>&path=…
         CFBundleURLTypes:
           - CFBundleURLName: app.rawboy.desktop.auto
             CFBundleURLSchemes: [rawboy-desktop]
