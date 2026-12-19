@@ -40,7 +40,16 @@ final class TimelapseEditorModel: ObservableObject {
     @Published private(set) var filmSample: CGImage?
     /** GIF options; the export sheet's pickers. */
 
-    let player = AVPlayer()
+    let player = AVQueuePlayer()
+    /** Gapless looping of the plain preview (a seek back to zero flashed black between runs). */
+    private var looper: AVPlayerLooper?
+    /** A still picture shown while a trim handle is dragged: the start or end picture under the handle. */
+    @Published private(set) var scrubFrame: CGImage?
+    private var scrubbing = false
+    private var scrubTask: Task<Void, Never>?
+    /** The camera path the stabilization preview works from, kept while the pictures it covers do not change. */
+    private var stabSteps: [CGPoint]?
+    private var stabKey = ""
     /** Reads the saved-to-Photos step (the camera's `PhotoSaver`): nil when Photos has the file, else why not. */
     private let saveToPhotos: (URL) async -> Error?
     private var saveTask: Task<Void, Never>?
@@ -69,25 +78,24 @@ final class TimelapseEditorModel: ObservableObject {
         player.actionAtItemEnd = .none
         endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: nil, queue: .main) { [weak self] note in
             MainActor.assumeIsolated {
-                guard let self, let item = note.object as? AVPlayerItem, item === self.player.currentItem else { return }
-                if self.edits.boomerang, item.canPlayReverse, !self.reversing {
-                    // Boomerang: back again, picture by picture, then forwards.
-                    self.reversing = true
-                    if self.wantsPlaying, !self.sheetOpen { self.player.rate = -1 }
-                    return
+                guard let self, self.edits.boomerang, let item = note.object as? AVPlayerItem, item === self.player.currentItem else { return }
+                guard item.canPlayReverse, !self.reversing else { self.restart(); return }
+                // Boomerang: back again, picture by picture, from the last picture.
+                self.reversing = true
+                let last = CMTimeSubtract(item.duration, CMTime(value: 1, timescale: 60))
+                self.player.seek(to: last, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+                    DispatchQueue.main.async {
+                        guard let self, self.reversing, self.wantsPlaying, !self.sheetOpen, !self.scrubbing else { return }
+                        self.player.rate = -1
+                    }
                 }
-                self.reversing = false
-                self.player.seek(to: .zero)
-                if self.wantsPlaying, !self.sheetOpen { self.player.play() }
             }
         }
         // A backwards run ends at the start without an end notice: watch for it.
         tickObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 20), queue: .main) { [weak self] time in
             MainActor.assumeIsolated {
-                guard let self, self.reversing, time.seconds < 0.06 else { return }
-                self.reversing = false
-                self.player.seek(to: .zero)
-                if self.wantsPlaying, !self.sheetOpen { self.player.play() }
+                guard let self, self.reversing, self.player.rate < 0, time.seconds < 0.06 else { return }
+                self.restart()
             }
         }
         #if DEBUG
@@ -189,6 +197,17 @@ final class TimelapseEditorModel: ObservableObject {
         if covered { player.pause() } else if wantsPlaying { resume() }
     }
 
+    /** Back to the first picture, exactly, and forwards. */
+    private func restart() {
+        reversing = false
+        player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+            DispatchQueue.main.async {
+                guard let self, self.wantsPlaying, !self.sheetOpen, !self.scrubbing else { return }
+                self.player.play()
+            }
+        }
+    }
+
     private func resume() {
         if reversing { player.rate = -1 } else { player.play() }
     }
@@ -212,12 +231,41 @@ final class TimelapseEditorModel: ObservableObject {
         var e = edits
         e.trimStart = max(0, min(value, e.trimEnd - minFraction))
         edits = e
+        scrub(to: e.trimStart)
     }
 
     func setTrimEnd(_ value: Double) {
         var e = edits
         e.trimEnd = min(1, max(value, e.trimStart + minFraction))
         edits = e
+        scrub(to: e.trimEnd)
+    }
+
+    /** A trim handle is held: the player stops and the picture under the handle shows still. */
+    func beginScrub() {
+        scrubbing = true
+        player.pause()
+    }
+
+    private func scrub(to fraction: Double) {
+        guard scrubbing else { return }
+        scrubTask?.cancel()
+        // The last picture sits a hair before the end.
+        let t = max(0, min(fraction * manifest.duration, manifest.duration - 0.05))
+        let source = source
+        scrubTask = Task { [weak self] in
+            let image = await TimelapseRender.frame(of: source, at: t, maxSide: 720)
+            guard !Task.isCancelled, let self, self.scrubbing, let image else { return }
+            self.scrubFrame = image
+        }
+    }
+
+    /** The handle is let go: the still goes and the clip plays the new piece. */
+    func endScrub() {
+        scrubbing = false
+        scrubTask?.cancel()
+        scrubFrame = nil
+        if wantsPlaying, !sheetOpen { resume() }
     }
 
     /** The shortest trim as a fraction of the source. */
@@ -279,13 +327,75 @@ final class TimelapseEditorModel: ObservableObject {
                 return
             }
             guard !Task.isCancelled else { return }
-            let item = AVPlayerItem(asset: plan.composition)
-            item.videoComposition = plan.previewComposition
-            self.reversing = false
-            self.player.replaceCurrentItem(with: item)
-            if self.wantsPlaying, !self.sheetOpen { self.player.play() }
+            self.show(plan, corrections: nil)
             self.scheduleFilmSample()
+            await self.prepareStabilization()
         }
+    }
+
+    /** Puts [plan] on the player; with [corrections] each picture is moved onto the smoothed camera path. */
+    private func show(_ plan: TimelapseRender.Plan, corrections: [CGPoint]?) {
+        let item = AVPlayerItem(asset: plan.composition)
+        if let corrections, !corrections.isEmpty, let video = stabilizedPreview(plan, corrections: corrections) {
+            item.videoComposition = video
+        } else {
+            item.videoComposition = plan.previewComposition
+        }
+        reversing = false
+        looper?.disableLooping()
+        looper = nil
+        if edits.boomerang {
+            player.removeAllItems()
+            player.insert(item, after: nil)
+        } else {
+            looper = AVPlayerLooper(player: player, templateItem: item)
+        }
+        if wantsPlaying, !sheetOpen, !scrubbing { player.play() }
+    }
+
+    /** The player's picture with the stabilization on: a Core Image pass per picture, crop and zoom included. */
+    private func stabilizedPreview(_ plan: TimelapseRender.Plan, corrections: [CGPoint]) -> AVVideoComposition? {
+        guard let track = plan.composition.tracks(withMediaType: .video).first else { return nil }
+        let shown = CGRect(origin: .zero, size: track.naturalSize).applying(track.preferredTransform)
+        let fw = abs(shown.width), fh = abs(shown.height)
+        let cut = plan.size
+        let crop = CGRect(x: (fw - cut.width) / 2, y: (fh - cut.height) / 2, width: cut.width, height: cut.height)
+        let out = CGRect(origin: .zero, size: cut)
+        let zoom = edits.stabilize.zoom
+        let fps = max(1, Int(plan.videoComposition.frameDuration.timescale))
+        let video = AVMutableVideoComposition(asset: plan.composition) { request in
+            var image = request.sourceImage.cropped(to: crop)
+                .transformed(by: CGAffineTransform(translationX: -crop.minX, y: -crop.minY))
+            let index = max(0, Int((request.compositionTime.seconds * Double(fps)).rounded()))
+            image = TimelapseFrames.stabilized(image, shift: corrections[index % corrections.count], zoom: zoom, rect: out)
+            request.finish(with: image, context: nil)
+        }
+        video.renderSize = cut
+        video.frameDuration = plan.videoComposition.frameDuration
+        return video
+    }
+
+    /** Works out the camera path of the kept piece (once per piece) and swaps the stabilized picture in. */
+    private func prepareStabilization() async {
+        guard edits.stabilize != .off else { return }
+        let trim = edits.clampedTrim(duration: manifest.duration)
+        let key = "\(trim.start)-\(trim.end)-\(edits.speed)-\(edits.crop.rawValue)"
+        var cut = edits
+        cut.loop = false
+        guard let plan = try? await TimelapseRender.plan(source: source, edits: cut, forVideo: false) else { return }
+        if key != stabKey || stabSteps == nil {
+            stabSteps = nil
+            let fps = max(1, Int(plan.videoComposition.frameDuration.timescale))
+            guard let steps = try? await TimelapseFrames.pathSteps(plan: plan, fps: fps, progress: { _ in }) else { return }
+            stabSteps = steps
+            stabKey = key
+        }
+        guard !Task.isCancelled, let steps = stabSteps, edits.stabilize != .off else { return }
+        var loopPlan = edits
+        loopPlan.loop = edits.loop
+        guard let shownPlan = try? await TimelapseRender.plan(source: source, edits: loopPlan) else { return }
+        guard !Task.isCancelled else { return }
+        show(shownPlan, corrections: TimelapseFrames.stabilizationCorrections(steps: steps, mode: edits.stabilize))
     }
 
     /** The film look on one picture from the middle of the kept piece, 720 px: what the look does, not the render. */
