@@ -94,6 +94,8 @@ jobs:
               - 'licenses/**'
               - 'engine/src/main/cpp/**'
               - 'app-video/src/main/cpp/**'
+              - 'tools/ci/select-xcode.sh'
+              - 'tools/ci/fetch-dng-sdk.sh'
               - '.github/workflows/ci.yml'
             # RawBoy iOS apps (Camera, Pro, Auto): the iOS engine, app targets, MediaPipe, shaders and native code.
             ios:
@@ -112,6 +114,8 @@ jobs:
               - 'engine/src/main/assets/models/**'
               - 'licenses/**'
               - 'engine/src/main/cpp/**'
+              - 'tools/ci/select-xcode.sh'
+              - 'tools/ci/fetch-dng-sdk.sh'
               - '.github/workflows/ci.yml'
             # The C++ engine as Android builds it (NDK, CMake, the DNG SDK fetch). Only release.yml/play.yml built it before.
             # Also RawBoy Video's own recorder library (librawboyvideo.so) and its host tests.
@@ -263,10 +267,26 @@ jobs:
           path: third_party/dng_sdk_1_7_1.zip
           key: dng_sdk_1_7_1.zip
 
+      # On a miss (any change under engine/src/main/cpp rebuilds LibRaw, the DNG SDK and jpegli too, ~3-6 min),
+      # ccache keeps the unchanged third-party objects. Saved on main only, like the NDK job's.
+      - uses: hendrikmuhs/ccache-action@d13549f86cd58e3d99fb3f66158fef93990948af # v1.2
+        if: steps.native.outputs.cache-hit != 'true'
+        with:
+          key: desktop-native-${{ vars.XCODE_VERSION }}
+          max-size: 1G
+          save: ${{ github.ref == 'refs/heads/main' }}
+
       - name: Build the native libraries (macOS slice)
         if: steps.native.outputs.cache-hit != 'true'
         env:
           DNG_SDK_URL: ${{ vars.DNG_SDK_URL }}
+          # CMake (>= 3.17) reads these launchers from the environment, also for the fetched dependencies.
+          CMAKE_C_COMPILER_LAUNCHER: ccache
+          CMAKE_CXX_COMPILER_LAUNCHER: ccache
+          CCACHE_BASEDIR: ${{ github.workspace }}
+          CCACHE_NOHASHDIR: "true"
+          # Fetched sources and the DNG SDK are unpacked afresh each run, seconds before they're compiled.
+          CCACHE_SLOPPINESS: include_file_mtime,include_file_ctime
         run: |
           tools/ci/fetch-dng-sdk.sh
           ios/native/build.sh macos
@@ -348,10 +368,26 @@ jobs:
           path: third_party/dng_sdk_1_7_1.zip
           key: dng_sdk_1_7_1.zip
 
+      # On a miss (any change under engine/src/main/cpp rebuilds LibRaw, the DNG SDK and jpegli too, ~3-6 min),
+      # ccache keeps the unchanged third-party objects. Saved on main only, like the NDK job's.
+      - uses: hendrikmuhs/ccache-action@d13549f86cd58e3d99fb3f66158fef93990948af # v1.2
+        if: steps.native.outputs.cache-hit != 'true'
+        with:
+          key: ios-native-${{ vars.XCODE_VERSION }}
+          max-size: 1G
+          save: ${{ github.ref == 'refs/heads/main' }}
+
       - name: Build the native libraries (iOS slice)
         if: steps.native.outputs.cache-hit != 'true'
         env:
           DNG_SDK_URL: ${{ vars.DNG_SDK_URL }}
+          # CMake (>= 3.17) reads these launchers from the environment, also for the fetched dependencies.
+          CMAKE_C_COMPILER_LAUNCHER: ccache
+          CMAKE_CXX_COMPILER_LAUNCHER: ccache
+          CCACHE_BASEDIR: ${{ github.workspace }}
+          CCACHE_NOHASHDIR: "true"
+          # Fetched sources and the DNG SDK are unpacked afresh each run, seconds before they're compiled.
+          CCACHE_SLOPPINESS: include_file_mtime,include_file_ctime
         run: |
           tools/ci/fetch-dng-sdk.sh
           ios/native/build.sh ios
