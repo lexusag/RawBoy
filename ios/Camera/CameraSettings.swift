@@ -443,6 +443,10 @@ enum CameraSettingsStore {
         s.frameColorMatch = d.object(forKey: "camera.frameColorMatch") as? Bool ?? def.frameColorMatch
         s.shutterSound = d.object(forKey: "camera.shutterSound") as? Bool ?? def.shutterSound
         s.mirrorFront = d.object(forKey: "camera.mirrorFront") as? Bool ?? def.mirrorFront
+        #if DEBUG
+        // UI tests (launch arguments reach UserDefaults as strings, not Bools).
+        if let v = ProcessInfo.processInfo.environment["RAWBOY_MIRROR_FRONT"] { s.mirrorFront = v == "1" }
+        #endif
         s.scanQr = d.object(forKey: "camera.scanQr") as? Bool ?? def.scanQr
         s.lensSmudgeWarning = d.object(forKey: "camera.lensSmudgeWarning") as? Bool ?? def.lensSmudgeWarning
         s.instantCapture = d.object(forKey: "camera.instantCapture") as? Bool ?? def.instantCapture

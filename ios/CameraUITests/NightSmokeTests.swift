@@ -110,7 +110,8 @@ final class ShotTests: XCTestCase {
     func testSelfieShot() {
         let mirrored = ProcessInfo.processInfo.environment["RB_MIRROR"] == "1"
         let app = XCUIApplication()
-        app.launchArguments += ["-camera.mirrorFront", mirrored ? "YES" : "NO", "-camera.front", "YES"]
+        app.launchEnvironment["RAWBOY_MIRROR_FRONT"] = mirrored ? "1" : "0"
+        app.launchArguments += ["-camera.front", "YES"]
         app.launch()
         XCTAssertTrue(app.buttons["cam.shutter"].waitForExistence(timeout: 20))
         sleep(4)
