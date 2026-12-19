@@ -2,16 +2,39 @@ import Foundation
 import Metal
 
 /**
- * Lines each frame of a handheld video long exposure up with the first (whole pixels, on the GPU, no readback), so what
- * holds still stays sharp while water and lights blur. Two searches: ±40 px in 4 px steps on a sparse grid, then ±4 px
- * in 1 px steps around that on a finer one; a truncated difference, so movers and water don't pull the fit. A shift
- * past 120 px (a different scene) is refused and the frame stays as it is.
+ * Lines each frame of a handheld video long exposure up with the first (on the GPU, no readback), so what holds still
+ * stays sharp while water and lights blur. Three steps: ±40 px in 4 px steps on a sparse grid, then ±4 px in 1 px
+ * steps around that (a truncated difference, so movers and water don't pull the fit), then a sub-pixel homography
+ * (8 parameters: shift, rotation, scale, shear, perspective) refined from the whole-pixel result by a robust
+ * Gauss-Newton fit (`leLk*` kernels) and applied with a Catmull-Rom resample. The whole-pixel result is the floor: the
+ * lowest-cost iterate wins, so the fit never ends worse than a plain shift. A shift past 120 px (a different scene)
+ * is refused and the frame stays as it is. Water and anything else that moves is averaged out by the accumulation
+ * itself (what holds still adds up sharp, the rest blurs), and the fit's weights keep it from steering by them.
  */
 final class LongExposureAligner: @unchecked Sendable {
     static let coarseHalf = 10
     static let coarseStep = 4
     static let fineHalf = 4
     static let maxShift = 120
+    static let lkIterations = 6
+    static let lkGroups = 64
+    static let lkValues = 46
+    static let lkMargin = 8
+    static let lkStride = 4
+
+    private struct LkParams {
+        var delta: Float
+        var cap: Float
+        var stride: Int32
+        var margin: Int32
+    }
+
+    private struct LkSolveParams {
+        var minCount: Float
+        var finalPass: UInt32
+        var scale: Float
+        var maxShift: Float
+    }
 
     private struct AlignParams {
         var step: Int32
@@ -34,6 +57,12 @@ final class LongExposureAligner: @unchecked Sendable {
     private let costPipeline: MTLComputePipelineState
     private let pickPipeline: MTLComputePipelineState
     private let applyPipeline: MTLComputePipelineState
+    private let lkInitPipeline: MTLComputePipelineState
+    private let lkAccumPipeline: MTLComputePipelineState
+    private let lkSolvePipeline: MTLComputePipelineState
+    private let lkApplyPipeline: MTLComputePipelineState
+    private let lkState: MTLBuffer
+    private let lkPartials: MTLBuffer
     private var refTex: MTLTexture?
     private var alignedTex: MTLTexture?
     private let coarseCosts: MTLBuffer
@@ -43,6 +72,13 @@ final class LongExposureAligner: @unchecked Sendable {
     /** The last frame's shift as the GPU found it: read only for tests and logs, after the command buffer ran. */
     var lastShift: SIMD2<Int32> {
         fineShift.contents().bindMemory(to: SIMD2<Int32>.self, capacity: 1).pointee
+    }
+
+    /** The last frame's homography: `I + P` read as (a b c d e f g h) in frame-centred coordinates / half the long
+     *  side, and the cost it reached; read only for tests and logs, after the command buffer ran. */
+    var lastHomography: (p: [Float], cost: Float) {
+        let f = lkState.contents().bindMemory(to: Float.self, capacity: 17)
+        return (Array(UnsafeBufferPointer(start: f + 8, count: 8)), f[16])
     }
 
     init() throws {
@@ -58,18 +94,27 @@ final class LongExposureAligner: @unchecked Sendable {
         costPipeline = try make("leAlignCostKernel")
         pickPipeline = try make("leAlignPickKernel")
         applyPipeline = try make("leAlignApplyKernel")
+        lkInitPipeline = try make("leLkInitKernel")
+        lkAccumPipeline = try make("leLkAccumKernel")
+        lkSolvePipeline = try make("leLkSolveKernel")
+        lkApplyPipeline = try make("leLkApplyKernel")
         let coarseN = (2 * Self.coarseHalf + 1) * (2 * Self.coarseHalf + 1)
         let fineN = (2 * Self.fineHalf + 1) * (2 * Self.fineHalf + 1)
         guard let a = ctx.device.makeBuffer(length: coarseN * 4, options: .storageModePrivate),
               let b = ctx.device.makeBuffer(length: fineN * 4, options: .storageModePrivate),
               let c = ctx.device.makeBuffer(length: 8, options: .storageModeShared),
-              let d = ctx.device.makeBuffer(length: 8, options: .storageModeShared) else {
+              let d = ctx.device.makeBuffer(length: 8, options: .storageModeShared),
+              let e = ctx.device.makeBuffer(length: 17 * 4, options: .storageModeShared),
+              let f = ctx.device.makeBuffer(length: Self.lkGroups * Self.lkValues * 4, options: .storageModePrivate) else {
             throw MetalError(message: "failed to allocate alignment buffers")
         }
         coarseCosts = a
         fineCosts = b
         coarseShift = c
         fineShift = d
+        lkState = e
+        lkPartials = f
+        memset(e.contents(), 0, 17 * 4)
         memset(c.contents(), 0, 8)
         memset(d.contents(), 0, 8)
     }
@@ -134,10 +179,39 @@ final class LongExposureAligner: @unchecked Sendable {
         cost(&fine, centre: coarseShift, into: fineCosts, count: fineN)
         pick(&pickFine, costs: fineCosts, centre: coarseShift, into: fineShift)
 
-        enc.setComputePipelineState(applyPipeline)
+        // Sub-pixel homography from the whole-pixel shift.
+        var scale = 0.5 * Float(max(w, h))
+        enc.setComputePipelineState(lkInitPipeline)
+        enc.setBuffer(fineShift, offset: 0, index: 0)
+        enc.setBuffer(lkState, offset: 0, index: 1)
+        enc.setBytes(&scale, length: 4, index: 2)
+        enc.dispatchThreads(MTLSize(width: 1, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 1, height: 1, depth: 1))
+        let gw = max(1, (w - 2 * Self.lkMargin) / Self.lkStride)
+        let gh = max(1, (h - 2 * Self.lkMargin) / Self.lkStride)
+        let minCount = Float(gw * gh) * 0.5
+        for it in 0...Self.lkIterations {
+            // Wide gradients first (a basin of a couple of pixels), then fine ones.
+            var lk = LkParams(delta: it < 3 ? 2.0 : 1.0, cap: 0.03, stride: Int32(Self.lkStride), margin: Int32(Self.lkMargin))
+            var solve = LkSolveParams(minCount: minCount, finalPass: it == Self.lkIterations ? 1 : 0, scale: scale,
+                                      maxShift: Float(Self.maxShift))
+            enc.setComputePipelineState(lkAccumPipeline)
+            enc.setTexture(ref, index: 0)
+            enc.setTexture(input, index: 1)
+            enc.setBuffer(lkState, offset: 0, index: 0)
+            enc.setBuffer(lkPartials, offset: 0, index: 1)
+            enc.setBytes(&lk, length: MemoryLayout<LkParams>.stride, index: 2)
+            enc.dispatchThreadgroups(MTLSize(width: Self.lkGroups, height: 1, depth: 1),
+                                     threadsPerThreadgroup: MTLSize(width: 64, height: 1, depth: 1))
+            enc.setComputePipelineState(lkSolvePipeline)
+            enc.setBuffer(lkPartials, offset: 0, index: 0)
+            enc.setBuffer(lkState, offset: 0, index: 1)
+            enc.setBytes(&solve, length: MemoryLayout<LkSolveParams>.stride, index: 2)
+            enc.dispatchThreads(MTLSize(width: 1, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 1, height: 1, depth: 1))
+        }
+        enc.setComputePipelineState(lkApplyPipeline)
         enc.setTexture(input, index: 0)
         enc.setTexture(aligned, index: 1)
-        enc.setBuffer(fineShift, offset: 0, index: 0)
+        enc.setBuffer(lkState, offset: 0, index: 0)
         dispatch2D(enc, width: w, height: h)
         enc.endEncoding()
         return aligned
