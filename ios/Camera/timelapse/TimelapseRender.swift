@@ -123,6 +123,7 @@ enum TimelapseRender {
 
     /** Runs [session] into an MP4 at [url]: progress 0...1, a cancelled task cancels the export and removes the file. */
     static func run(_ session: AVAssetExportSession, to url: URL, progress: @escaping @Sendable (Double) -> Void) async throws {
+        try Task.checkCancellation()
         session.outputURL = url
         session.outputFileType = .mp4
         let box = SessionBox(session)
@@ -139,6 +140,11 @@ enum TimelapseRender {
             }
         } onCancel: {
             box.session.cancelExport()
+        }
+        // Cancelled before `exportAsynchronously` ran (the handler fired on a session that had not started).
+        if Task.isCancelled, session.status != .completed {
+            try? FileManager.default.removeItem(at: url)
+            throw CancellationError()
         }
         switch session.status {
         case .completed:
@@ -193,13 +199,20 @@ enum TimelapseRender {
         let frameProps = [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFDelayTime: 1.0 / Double(fps)]] as CFDictionary
         var written = 0
         var last: CGImage?
+        var leadingFailed = 0  // pictures that failed before the first success: they repeat the first one that works
         do {
             for await result in generator.images(for: times) {
                 try Task.checkCancellation()
                 if case .success(_, let image, _) = result {
-                    CGImageDestinationAddImage(destination, image, frameProps)
+                    // The destination was told `count` pictures: leading failures take the first good one.
+                    for _ in 0...leadingFailed where written < count {
+                        CGImageDestinationAddImage(destination, image, frameProps)
+                        written += 1
+                    }
+                    leadingFailed = 0
                     last = image
-                    written += 1
+                } else if last == nil {
+                    leadingFailed += 1
                 } else if let last, written < count {
                     // A picture the generator could not make repeats the one before: the GIF keeps the count it was told.
                     CGImageDestinationAddImage(destination, last, frameProps)

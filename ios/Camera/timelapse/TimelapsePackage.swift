@@ -275,14 +275,24 @@ enum TimelapseStore {
             .sorted { $0.created > $1.created }
     }
 
-    /** Takes a crash left: folders in state `recording`. They are removed on launch (the video is in `Unsaved`). */
-    static func removeUnfinished() {
+    /** A package younger than this is a take being kept right now (`keepTimelapse`), never a crash leftover. */
+    static let youngSeconds: TimeInterval = 120
+
+    /**
+     * Takes a crash left: folders in state `recording` without a source (nothing to lose). One that already holds
+     * `source.mov` is kept (the video would be lost; it stays unlisted), and so is any package younger than
+     * `youngSeconds`, so a launch-time sweep never removes the folder a concurrent `keepTimelapse` is filling.
+     */
+    static func removeUnfinished(now: Date = Date()) {
         ensureRoot()
         let folders = (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
         for folder in folders where folder.pathExtension == "rbtl" {
             let id = folder.deletingPathExtension().lastPathComponent
             // Only a manifest that says `recording` is a crash leftover; an unreadable one is kept.
-            if load(id)?.state == .recording { try? FileManager.default.removeItem(at: folder) }
+            guard let manifest = load(id), manifest.state == .recording else { continue }
+            if now.timeIntervalSince(manifest.created) < youngSeconds { continue }
+            if FileManager.default.fileExists(atPath: sourceURL(id).path) { continue }
+            try? FileManager.default.removeItem(at: folder)
         }
     }
 

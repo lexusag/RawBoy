@@ -275,11 +275,12 @@ enum TimelapseFrames {
                 }
             }
             let n = times.count
-            guard n > 1 else { throw Failure(message: "The clip has no pictures") }
+            guard n > 0 else { throw Failure(message: "The clip has no pictures") }
+            // One or two pictures have no reverse half (the first and last are not repeated): the plain clip is the result.
             // Backwards, a chunk at a time: the last picture is not repeated, nor the first (the loop closes there).
             let frameBytes = width * height * 3 / 2
             let chunk = max(6, min(60, reverseChunkBytes / max(1, frameBytes)))
-            let half = CMTimeMultiplyByRatio(CMTimeSubtract(times[1], times[0]), multiplier: 1, divisor: 2)
+            let half = n > 1 ? CMTimeMultiplyByRatio(CMTimeSubtract(times[1], times[0]), multiplier: 1, divisor: 2) : .zero
             var end = n - 1  // exclusive: picture n-1 was just shown
             var written = 0
             while end > 1 {

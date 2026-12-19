@@ -3148,6 +3148,9 @@ final class CameraViewModel: ObservableObject {
     private func deviceMotionFailed(_ error: Error) {
         Self.log.error("device motion: \(error.localizedDescription); falling back to accelerometer")
         motion.stopDeviceMotionUpdates()
+        // The stability reading came from device motion: without it the last value would stay stuck (e.g. tripod).
+        motionFeed.resetStability()
+        if stabilityState != .handheld { stabilityState = .handheld }
         startAccelerometer()
     }
 
@@ -3676,8 +3679,10 @@ final class CameraViewModel: ObservableObject {
     }
 
     /**
-     * Moves a finished take's file into a new package (source, manifest, cover). Nil when it can't be kept: the file
-     * then stays where it was, and what a crash leaves there is saved to Photos at the next start.
+     * Moves a finished take's file into a new package (source, manifest, cover). Nil only when nothing was kept: the
+     * file then stays where it was, and what a crash leaves there is saved to Photos at the next start. Once the file
+     * is in the package it is never deleted here: an unreadable or unsaveable one is kept as a `.ready` package with
+     * zeros (or, if even that manifest can't be written, a `recording` one that `removeUnfinished` leaves alone).
      */
     private func keepTimelapse(_ file: URL, moving: Bool = true) async -> TimelapseManifest? {
         TimelapseStore.removeUnfinished()
@@ -3687,24 +3692,25 @@ final class CameraViewModel: ObservableObject {
             if moving { try FileManager.default.moveItem(at: file, to: source) } else { try FileManager.default.copyItem(at: file, to: source) }
         } catch {
             Self.log.error("timelapse: could not move the take: \(error.localizedDescription, privacy: .public)")
-            TimelapseStore.delete(manifest.id)
+            TimelapseStore.delete(manifest.id)  // the file never reached the package: nothing to lose
             return nil
         }
-        guard let probe = await TimelapseRender.probe(source) else {
-            // Nothing playable: not a take worth a tile.
-            TimelapseStore.delete(manifest.id)
-            return nil
+        if let probe = await TimelapseRender.probe(source) {
+            manifest.duration = probe.duration
+            manifest.width = probe.width
+            manifest.height = probe.height
+            manifest.fps = probe.fps
+            manifest.frameCount = probe.frames
+        } else {
+            // Unreadable for now: keep the file anyway, the user decides (the tile shows zeros).
+            Self.log.error("timelapse: probe failed, keeping the take unprobed")
         }
-        manifest.duration = probe.duration
-        manifest.width = probe.width
-        manifest.height = probe.height
-        manifest.fps = probe.fps
-        manifest.frameCount = probe.frames
         manifest.bytes = Int64((try? source.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
         _ = await TimelapseRender.writeCover(source: source, to: TimelapseStore.coverURL(manifest.id))
         manifest.state = .ready
         guard (try? TimelapseStore.save(manifest)) != nil else {
-            TimelapseStore.delete(manifest.id)
+            // The source stays in its `recording` package; it is listed again once a later save works.
+            Self.log.error("timelapse: could not write the manifest, source kept in \(manifest.id, privacy: .public)")
             return nil
         }
         return manifest
