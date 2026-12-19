@@ -115,8 +115,8 @@ data class CameraSettings(
     val selfTimer: Int = 0,
     /** Long exposure: seconds of frames stacked into each photo, one of [LONG_EXPOSURES], or 0 for an ordinary shot. */
     val longExposure: Int = 0,
-    /** A long exposure keeps the brightest value of every frame (light and star trails) instead of the average (smooth water). */
-    val longExposureLighten: Boolean = false,
+    /** How a long exposure's frames are stacked: the mean (smooth water), the brightest (trails), or a mean without passers-by. */
+    val longExposureStack: app.rawboy.camera.capture.LongExposureStack = app.rawboy.camera.capture.LongExposureStack.WATER,
     /** Play the camera shutter click on each shot. Where the law requires it, Android plays it regardless (ShutterSound). */
     val shutterSound: Boolean = false,
     /** Save where each photo was taken (GPS tags in the JPEG and DNG). Needs location permission, asked when turned on. */
@@ -394,13 +394,16 @@ data class CameraSettings(
     /**
      * The long exposure to take, or null when the mode is off. [sceneKey]: the viewfinder's scene key per unit of scale,
      * turned into the raw's key by the lens's calibration ([ViewfinderGain.longExposureKey], [level] and the frame's
-     * [neutralFloor]); none until the lens is calibrated.
+     * [neutralFloor]); none until the lens is calibrated. [tripod]: the Tripod switch is on, so frames aren't aligned.
+     * Phones under 6 GB stack the outlier-rejecting choices as a plain mean ([LongExposureStack.forMemory]).
      */
-    fun longExposureSpec(sceneKey: Float?, level: PreviewLevel, neutralFloor: Float): app.rawboy.camera.capture.LongExposure? =
+    fun longExposureSpec(sceneKey: Float?, level: PreviewLevel, neutralFloor: Float, tripod: Boolean = false): app.rawboy.camera.capture.LongExposure? =
         if (experimental && longExposure > 0) {
+            val stack = longExposureStack.forMemory(DeviceMemory.heavyFeatures)
             app.rawboy.camera.capture.LongExposure(
-                longExposure, longExposureLighten,
+                longExposure, stack,
                 sceneKey?.takeIf { lensKey in previewScales }?.let { ViewfinderGain.longExposureKey(level, it, previewScale, neutralFloor) },
+                align = stack.alignsWhen(tripod),
             )
         } else null
 
@@ -635,7 +638,10 @@ object CameraSettingsStore {
             burstMode = runCatching { BurstMode.valueOf(p.getString("burstMode", null)!!) }.getOrDefault(d.burstMode),
             selfTimer = p.getInt("selfTimer", d.selfTimer).takeIf { it in CameraSettings.SELF_TIMERS } ?: d.selfTimer,
             longExposure = p.getInt("longExposure", d.longExposure).takeIf { it in CameraSettings.LONG_EXPOSURES } ?: d.longExposure,
-            longExposureLighten = p.getBoolean("longExposureLighten", d.longExposureLighten),
+            // Before the stack choice, a Boolean: lighten (trails) or the mean.
+            longExposureStack = app.rawboy.camera.capture.LongExposureStack.of(
+                p.getString("longExposureStack", null), p.getBoolean("longExposureLighten", false),
+            ),
             shutterSound = p.getBoolean("shutterSound", d.shutterSound),
             geotag = p.getBoolean("geotag", d.geotag),
             hdrGainMap = p.getBoolean("hdrGainMap", d.hdrGainMap),
@@ -796,7 +802,7 @@ object CameraSettingsStore {
             .putString("burstMode", s.burstMode.name)
             .putInt("selfTimer", s.selfTimer)
             .putInt("longExposure", s.longExposure)
-            .putBoolean("longExposureLighten", s.longExposureLighten)
+            .putString("longExposureStack", s.longExposureStack.name)
             .putBoolean("shutterSound", s.shutterSound)
             .putBoolean("geotag", s.geotag)
             .putBoolean("hdrGainMap", s.hdrGainMap)

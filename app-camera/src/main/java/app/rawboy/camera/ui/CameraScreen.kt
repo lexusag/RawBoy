@@ -47,6 +47,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.addPathNodes
 import app.rawboy.camera.capture.FlashMode
 import app.rawboy.camera.capture.InfoReadout
+import app.rawboy.camera.capture.LongExposureStack
 import app.rawboy.camera.capture.ManualExposure
 import app.rawboy.camera.capture.ManualControl
 import app.rawboy.camera.capture.SnapFocus
@@ -447,7 +448,7 @@ fun CameraScreen(
         val extras = @Composable {
             if (!videoMode && shown.experimental) {
                 TimerButton(settings.selfTimer) { vm.cycleSelfTimer() }
-                LongExposureButton(settings.longExposure, settings.longExposureLighten, hiRes) { vm.cycleLongExposure() }
+                LongExposureButton(settings.longExposure, settings.longExposureStack.forMemory(DeviceMemory.heavyFeatures), hiRes) { vm.cycleLongExposure() }
             }
         }
         val lastPhoto = @Composable {
@@ -1284,7 +1285,7 @@ fun CameraScreen(
                                 ModeSwitch(videoMode, enabled = modeSwitchEnabled) { vm.setVideoMode(it) }
                                 Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                                     if (!videoMode && shown.experimental) {
-                                        LongExposureButton(settings.longExposure, settings.longExposureLighten, hiRes) { vm.cycleLongExposure() }
+                                        LongExposureButton(settings.longExposure, settings.longExposureStack.forMemory(DeviceMemory.heavyFeatures), hiRes) { vm.cycleLongExposure() }
                                     }
                                 }
                             }
@@ -3023,14 +3024,28 @@ private fun SettingsContent(settings: CameraSettings, vm: CameraViewModel, recor
                 onChange = vm::setExperimental,
             )
             if (settings.experimental) {
+                // Remove people and Night need ~170 MB more: phones under 6 GB get Water and Trails.
+                val stacks = LongExposureStack.entries.filter { !it.heavy || DeviceMemory.heavyFeatures }
                 SettingChoice(
                     title = "Long exposure stacks as",
-                    subtitle = "5 to 60 s; use a tripod; not with flash or full sensor size. Timer: 2, 5 or 10 s",
-                    options = listOf(false, true),
-                    selected = settings.longExposureLighten,
-                    label = { if (it) "Lighten (trails)" else "Average (water)" },
-                    onSelect = vm::setLongExposureLighten,
+                    subtitle = when (settings.longExposureStack.forMemory(DeviceMemory.heavyFeatures)) {
+                        LongExposureStack.WATER -> "The mean of the frames: smooth water and clouds, like an ND filter"
+                        LongExposureStack.TRAILS -> "The brightest of the frames: light and star trails; use a tripod"
+                        LongExposureStack.REMOVE_PEOPLE -> "What most frames agree on: people and cars passing through drop out"
+                        LongExposureStack.NIGHT -> "What most frames agree on, with long frames: a night scene without planes or headlights"
+                    },
+                    options = stacks,
+                    selected = settings.longExposureStack.forMemory(DeviceMemory.heavyFeatures),
+                    label = { stackLabel(it) },
+                    onSelect = vm::setLongExposureStack,
                     indent = true,
+                    scrollable = true,
+                )
+                Text(
+                    tr("5 to 60 s; not with flash or full sensor size. Frames are lined up for small hand shake unless Tripod is on. Timer: 2, 5 or 10 s"),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 16.dp, bottom = 8.dp),
                 )
             }
             // Phones whose profile doesn't allow RAW video yet (PreviewProfile.rawVideo).
@@ -3661,12 +3676,21 @@ private fun TimerButton(seconds: Int, onClick: () -> Unit) {
     }
 }
 
+/** The short name of a long exposure stack, as Settings lists it. */
+private fun stackLabel(stack: LongExposureStack): String = when (stack) {
+    LongExposureStack.WATER -> "Water"
+    LongExposureStack.TRAILS -> "Trails"
+    LongExposureStack.REMOVE_PEOPLE -> "Remove people"
+    LongExposureStack.NIGHT -> "Night"
+}
+
 /**
- * Long exposure (Experimental), cycling Off, 5, 10, 30, 60 s of stacked frames. A small "A" (average) or "L" (lighten,
- * for light trails) shows the stacking while on; the choice is in Settings. Inactive at full sensor resolution.
+ * Long exposure (Experimental), cycling Off, 5, 10, 30, 60 s of stacked frames. A letter after the seconds shows the
+ * stacking while on ("L" trails, "P" remove people, "N" night; none for the mean); the choice is in Settings. Inactive
+ * at full sensor resolution.
  */
 @Composable
-private fun LongExposureButton(seconds: Int, lighten: Boolean, hiRes: Boolean, onClick: () -> Unit) {
+private fun LongExposureButton(seconds: Int, stack: LongExposureStack, hiRes: Boolean, onClick: () -> Unit) {
     val on = seconds > 0
     val tint = if (on && !hiRes) MaterialTheme.colorScheme.primary else LocalContentColor.current.copy(alpha = 0.6f)
     IconButton(
@@ -3675,7 +3699,7 @@ private fun LongExposureButton(seconds: Int, lighten: Boolean, hiRes: Boolean, o
             stateDescription = when {
                 !on -> tr("Off")
                 hiRes -> tr("%s seconds, inactive (full sensor resolution)", seconds)
-                else -> tr("%s seconds, %s", seconds, if (lighten) tr("light trails") else tr("average"))
+                else -> tr("%s seconds, %s", seconds, tr(stackLabel(stack)))
             }
         },
     ) {
@@ -3683,7 +3707,7 @@ private fun LongExposureButton(seconds: Int, lighten: Boolean, hiRes: Boolean, o
             Icon(HourglassIcon, contentDescription = tr("Long exposure"), tint = tint)
             if (on) {
                 Text(
-                    seconds.toString() + if (lighten) "L" else "",
+                    seconds.toString() + stack.badge,
                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, lineHeight = 9.sp, fontWeight = FontWeight.Bold),
                     color = tint,
                     // Inside the button's bounds, which clip: "30L" is the widest label.
