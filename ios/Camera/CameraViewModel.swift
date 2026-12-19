@@ -5113,7 +5113,8 @@ final class CameraViewModel: ObservableObject {
                             params.denoise = max(params.denoise, Self.highIsoDenoise(a.stats.iso * lumaScale))
                         }
                         params.colorDenoise = max(Self.measuredColorDenoise(noise, exposure: params.exposure, denoise: params.denoise) ?? params.denoise,
-                                                  params.colorDenoise ?? 0)
+                                                  params.colorDenoise ?? 0,
+                                                  Self.darkSceneColorDenoise(key: a.stats.key, effectiveFrames: effFrames))
                         // Single-frame shots teach the lens's scale; merged bursts are already cleaner and must not skew it.
                         if effFrames <= 1.01 {
                             learned = NoiseSelfTuning.learn(lensKey: noiseKey, front: s.front, model: DeviceReport.modelIdentifier,
@@ -5403,6 +5404,21 @@ final class CameraViewModel: ObservableObject {
     private nonisolated static func measuredColorDenoise(_ noise: NoiseLevel, exposure: Float, denoise: Float) -> Float? {
         guard noise.measured else { return nil }
         return max(AutoTone.measuredNoiseSettings(noise, exposure: exposure).1, denoise)
+    }
+
+    /**
+     * Colour-denoise floor for scenes near black. The white balance scales each Bayer channel's noise by its own multiplier
+     * (a blue ×2.5 against green ×1 on a dark night frame: blue noise ~1.6× green's after the scaling), so in the deepest
+     * shadows the leftover chroma noise reads as a blue cast. The floor rises as the raw key (1.0 = clip) falls under
+     * [fullKey] and eases off with merged frames, whose noise is already lower. Develop-level only: per-channel strength
+     * would need a shader change.
+     */
+    nonisolated static func darkSceneColorDenoise(key: Float, effectiveFrames: Float) -> Float {
+        let fullKey: Float = 0.02
+        guard key > 0, key < fullKey else { return 0 }
+        let dark = 1 - key / fullKey
+        let merged = 1 / max(1, sqrtf(effectiveFrames))
+        return (50 * dark * (0.5 + 0.5 * merged)).rounded()
     }
 
     private nonisolated static func highIsoDenoise(_ equivalentIso: Float) -> Float {
