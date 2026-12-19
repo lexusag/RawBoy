@@ -58,6 +58,7 @@ final class TimelapseFramesTests: XCTestCase {
         XCTAssertEqual(e.blurFrames, 30, "a 30x clip blends 30 source pictures, not a capped 12")
         e.speed = 60
         XCTAssertEqual(e.blurFrames, TimelapseEdits.maxBlurFrames)
+        e.speed = 30
         e.motionBlur = 0
         XCTAssertEqual(e.blurFrames, 1)
         XCTAssertFalse(e.needsFrameRender)
