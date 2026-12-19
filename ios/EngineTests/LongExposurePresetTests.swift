@@ -129,4 +129,35 @@ final class LongExposurePresetTests: XCTestCase {
         XCTAssertEqual(plan.chunkSize, 1)
         XCTAssertEqual(plan.nextNormalChunk(capturedFrames: 0).count, 1)
     }
+
+    // MARK: - Video long exposure shutter
+
+    func testBrightSceneGetsALongerShutterWithTheSameBrightness() throws {
+        // Bright sun: already at the lowest ISO, so a longer shutter would overexpose: no change (that takes an ND filter).
+        XCTAssertNil(LongExposureShutter.plan(seconds: 1.0 / 2000, iso: 32, minIso: 32, maxIso: 3200,
+                                              minSeconds: 1.0 / 20000, maxSeconds: 1.0 / 30))
+        // Shade: 1/500 s at ISO 200 would need ISO 16 at 1/40 s, under the lowest 32, so the time is 1/80 s at ISO 32.
+        let shade = try XCTUnwrap(LongExposureShutter.plan(seconds: 1.0 / 500, iso: 200, minIso: 32, maxIso: 3200,
+                                                           minSeconds: 1.0 / 20000, maxSeconds: 1.0 / 30))
+        XCTAssertEqual(shade.seconds * Double(shade.iso), 0.4, accuracy: 1e-6)
+        XCTAssertEqual(shade.iso, 32, accuracy: 1e-3)
+        // Overcast: 1/200 s at ISO 800 reaches the target at ISO 160 and keeps its brightness.
+        let overcast = try XCTUnwrap(LongExposureShutter.plan(seconds: 1.0 / 200, iso: 800, minIso: 32, maxIso: 3200,
+                                                              minSeconds: 1.0 / 20000, maxSeconds: 1.0 / 30))
+        XCTAssertEqual(overcast.seconds, LongExposureShutter.target, accuracy: 1e-9)
+        XCTAssertEqual(overcast.seconds * Double(overcast.iso), 4.0, accuracy: 1e-5)
+    }
+
+    func testDimSceneKeepsItsOwnShutter() {
+        XCTAssertNil(LongExposureShutter.plan(seconds: 1.0 / 40, iso: 800, minIso: 32, maxIso: 3200,
+                                              minSeconds: 1.0 / 20000, maxSeconds: 1.0 / 30))
+        XCTAssertNil(LongExposureShutter.plan(seconds: 1.0 / 30, iso: 1600, minIso: 32, maxIso: 3200,
+                                              minSeconds: 1.0 / 20000, maxSeconds: 1.0 / 30))
+    }
+
+    func testShutterNeverPassesTheFrameTime() throws {
+        let plan = try XCTUnwrap(LongExposureShutter.plan(seconds: 1.0 / 400, iso: 800, minIso: 32, maxIso: 3200,
+                                                          minSeconds: 1.0 / 20000, maxSeconds: 1.0 / 60))
+        XCTAssertEqual(plan.seconds, 1.0 / 60, accuracy: 1e-9)
+    }
 }

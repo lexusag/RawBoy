@@ -1453,8 +1453,6 @@ let ukrainian: [String: String] = [
         "Світлові сліди",
     "Trails":
         "Сліди",
-    "Traffic":
-        "Трафік",
     "%s, up to %s":
         "%s, до %s",
     "Long exposure requires a RAW lens":
