@@ -59,15 +59,19 @@ extern "C" {
 
 bool rb_has_dng_sdk(void) { return RAWBOY_WITH_DNG_SDK != 0; }
 
-RBImage* rb_open(const uint8_t* data, size_t size, float extraBlack, char* error, size_t errorSize) {
+RBImage* rb_open_black(const uint8_t* data, size_t size, float extraBlack, bool exactBlack, float pedestal, char* error,
+                       size_t errorSize) {
     if (!data || size == 0) {
         setError(error, errorSize, "file is empty");
         return nullptr;
     }
+    rawboy::BlackFix black;
+    black.exact = exactBlack;
+    black.pedestal = pedestal;
     try {
         auto handle = std::make_unique<RBImage>();
         std::string reason;
-        if (!rawboy::decodeAny(data, size, handle->image, reason, extraBlack)) {
+        if (!rawboy::decodeAny(data, size, handle->image, reason, extraBlack, false, black)) {
             setError(error, errorSize, "Cannot decode file: " + reason);
             return nullptr;
         }
@@ -78,6 +82,10 @@ RBImage* rb_open(const uint8_t* data, size_t size, float extraBlack, char* error
         setError(error, errorSize, e.what());
     }
     return nullptr;
+}
+
+RBImage* rb_open(const uint8_t* data, size_t size, float extraBlack, char* error, size_t errorSize) {
+    return rb_open_black(data, size, extraBlack, false, 0.0f, error, errorSize);
 }
 
 RBImage* rb_open_pixels(const uint16_t* rgba, int width, int height, size_t rowBytes, int orientation,

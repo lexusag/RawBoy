@@ -5018,7 +5018,9 @@ final class CameraViewModel: ObservableObject {
                     let decodeStart = Date()
                     // Read from the shot's file on disk, mapped: a 48 MP ProRAW is ~75 MB and the decoder copies what it needs.
                     let raw = try Data(contentsOf: shot.file, options: .mappedIfSafe)
-                    let img = try RawImage.open(data: raw)
+                    // Bayer shots: the file's exact per-site black and the noise below it kept (pedestal sized from the file),
+                    // not clipped at zero: clipped noise lifts and tints the deepest shadows once the white balance scales it.
+                    let img = try RawImage.open(data: raw, exactBlack: true, blackPedestal: -1)
                     defer { img.close() }
                     let decodeMs = Int(Date().timeIntervalSince(decodeStart) * 1000)
                     let durSec = img.metadata.exposureTime.isFinite ? img.metadata.exposureTime : Double(shot.exposureSeconds)

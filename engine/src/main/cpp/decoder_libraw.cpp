@@ -705,7 +705,12 @@ bool decodeWithLibRaw(const uint8_t* data, size_t size, DecodedImage& out, std::
                 site[i] = blackFix.exact && exact > 0.0f ? exact : double(C.cblack[6 + i]);
                 lowest = std::min(lowest, double(C.cblack[6 + i]));
             }
-            const int base = std::max(0, int(lowest) - std::max(0, int(std::lround(blackFix.pedestal))));
+            // pedestal < 0: sized from the file's range (0.25%, 2..64 DN), so any sensor keeps its deepest noise
+            // without a per-model number.
+            const double pedestalDn = blackFix.pedestal < 0.0f
+                ? std::clamp(0.0025 * (double(C.maximum) - lowest), 2.0, 64.0)
+                : double(blackFix.pedestal);
+            const int base = std::max(0, int(lowest) - std::max(0, int(std::lround(pedestalDn))));
             fixPedestal = int(lowest) - base;
             int count[3] = {0, 0, 0};
             for (int i = 0; i < 4; ++i) {

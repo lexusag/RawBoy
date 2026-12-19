@@ -280,7 +280,7 @@ public final class RawImage: @unchecked Sendable {
      * [extraBlack]: black to take off beyond the file's black level, as a fraction of the white range (LibRaw
      * path only). RawBoy Camera uses it to match the phone's own rendering.
      */
-    public static func open(url: URL, extraBlack: Float = 0) throws -> RawImage {
+    public static func open(url: URL, extraBlack: Float = 0, exactBlack: Bool = false, blackPedestal: Float = 0) throws -> RawImage {
         // Memory-mapped: phone raws are up to ~130 MB and the decoder only reads them.
         var data: Data
         do {
@@ -290,10 +290,15 @@ public final class RawImage: @unchecked Sendable {
         } catch {
             throw RawImageError(message: "Cannot open \(url.lastPathComponent): \(error.localizedDescription)")
         }
-        return try open(data: data, extraBlack: extraBlack)
+        return try open(data: data, extraBlack: extraBlack, exactBlack: exactBlack, blackPedestal: blackPedestal)
     }
 
-    public static func open(data: Data, extraBlack: Float = 0) throws -> RawImage {
+    /**
+     * [exactBlack] / [blackPedestal]: for Bayer DNGs with a per-site BlackLevel, take the file's fractional black off
+     * exactly and keep that many DN of noise below black (< 0: sized from the file's range) instead of clipping it at
+     * zero, which lifts and tints the deepest shadows (see rawboy::BlackFix). Ignored for other files.
+     */
+    public static func open(data: Data, extraBlack: Float = 0, exactBlack: Bool = false, blackPedestal: Float = 0) throws -> RawImage {
         if isHeif(data) || isPng(data) { return try openWithImageIO(data: data) }
         guard !data.isEmpty else { throw RawImageError(message: "The file is empty (or still downloading from iCloud)") }
         var error = [CChar](repeating: 0, count: 512)
@@ -302,7 +307,7 @@ public final class RawImage: @unchecked Sendable {
         // thread of our own with 64 MB.
         let handle = Self.onLargeStack { () -> OpaquePointer? in
             data.withUnsafeBytes { bytes in
-                rb_open(bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count, extraBlack, &error, error.count)
+                rb_open_black(bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count, extraBlack, exactBlack, blackPedestal, &error, error.count)
             }
         }
         guard let handle else {

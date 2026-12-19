@@ -213,12 +213,12 @@ inline float halfToFloat(uint16_t h) {
 struct BlackFix {
     /** Subtract the file's fractional per-site black exactly instead of its integer part. */
     bool exact = false;
-    /** DN of noise kept below black instead of clipped at zero (0 = LibRaw's clip); the output may go negative. */
+    /** DN of noise kept below black instead of clipped at zero (0 = LibRaw's clip, < 0 = sized from the file's range); the output may go negative. */
     float pedestal = 0.0f;
     /** DN of black beyond the file's per camera colour (R, G, B): the sensor's black where the file's is off. */
     float offset[3] = {0.0f, 0.0f, 0.0f};
 
-    bool any() const { return exact || pedestal > 0.0f || offset[0] != 0.0f || offset[1] != 0.0f || offset[2] != 0.0f; }
+    bool any() const { return exact || pedestal != 0.0f || offset[0] != 0.0f || offset[1] != 0.0f || offset[2] != 0.0f; }
 };
 
 // extraBlack: black to subtract beyond the file's, as a fraction of the white range (0 = none).

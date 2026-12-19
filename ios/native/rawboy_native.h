@@ -53,6 +53,13 @@ RB_API bool rb_has_dng_sdk(void);
  */
 RB_API RBImage* rb_open(const uint8_t* data, size_t size, float extraBlack, char* error, size_t errorSize);
 /**
+ * rb_open with a black-level fix for Bayer DNGs with a per-site BlackLevel (see rawboy::BlackFix): [exactBlack] takes
+ * the file's fractional black off exactly, [pedestal] keeps that many DN of noise below black instead of clipping it
+ * (< 0 = sized from the file's range, 0 = LibRaw's clip). Other raws decode as with rb_open.
+ */
+RB_API RBImage* rb_open_black(const uint8_t* data, size_t size, float extraBlack, bool exactBlack, float pedestal,
+                              char* error, size_t errorSize);
+/**
  * A HEIC or PNG decoded by ImageIO: [rgba] half-float RGBA in extended linear sRGB, [rowBytes] apart. [orientation] (1..8)
  * is applied here; [file] (optional) is the HEIF file, for its EXIF.
  */
