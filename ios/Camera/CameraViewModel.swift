@@ -4381,6 +4381,9 @@ final class CameraViewModel: ObservableObject {
                         result.wasCancelledEarly ? "true" : "false", result.wasFallbackSingleShot ? "true" : "false"
                     )
                     Self.log.notice("\(logMsg, privacy: .public)")
+                    #if DEBUG
+                    DebugSnapshots.log("\(name) burst night=\(nightOn) frames=\(result.framesCaptured)/\(result.requestedFrames) eff=\(String(format: "%.2f", result.effectiveFrames)) iso=\(result.iso) exposure=\(result.exposureSeconds)s time=\(totalMs)ms cancelled=\(result.wasCancelledEarly) fallback=\(result.wasFallbackSingleShot) front=\(s.front) mirrorFront=\(s.mirrorFront)")
+                    #endif
                     let data = result.dng
                     let file = try await Task.detached(priority: .userInitiated) { try UnsavedStore.store(data, name: name) }.value
                     let stoppedByThermal = burstStoppedByThermal
@@ -4434,6 +4437,9 @@ final class CameraViewModel: ObservableObject {
                 }
                 // On disk at once (off the main thread: 25-100 MB): from here on a kill, a crash or a long queue
                 // can't take the shot, and the queue holds a file name instead of the raw's bytes.
+                #if DEBUG
+                DebugSnapshots.log("\(name) single iso=\(result.iso) exposure=\(result.exposureSeconds)s front=\(s.front) mirrorFront=\(s.mirrorFront) raw=\(rawFormat.rawValue)")
+                #endif
                 let data = result.dng
                 let file = try await Task.detached(priority: .userInitiated) { try UnsavedStore.store(data, name: name) }.value
                 saver.release()

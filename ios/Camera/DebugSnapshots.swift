@@ -15,6 +15,16 @@ enum DebugSnapshots {
         let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("debug")
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         try? dng.write(to: dir.appendingPathComponent("\(name).dng"))
+        // Text only (no picture): what the saved DNG says about itself, to check a shot without looking at it.
+        if let src = CGImageSourceCreateWithData(dng as CFData, nil),
+           let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any] {
+            let w = props[kCGImagePropertyPixelWidth] ?? "?"
+            let h = props[kCGImagePropertyPixelHeight] ?? "?"
+            let o = props[kCGImagePropertyOrientation] ?? "none"
+            let exif = props[kCGImagePropertyExifDictionary] as? [CFString: Any]
+            let t = exif?[kCGImagePropertyExifExposureTime] ?? "?"
+            log("\(name) dng \(w)x\(h) orientation=\(o) exposure=\(t) bytes=\(dng.count)")
+        }
         if let src = CGImageSourceCreateWithURL(jpeg as CFURL, nil),
            let small = CGImageSourceCreateThumbnailAtIndex(src, 0, [
                kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: 1024,
@@ -37,6 +47,21 @@ enum DebugSnapshots {
                              bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
                              provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent) {
             write(img, dir.appendingPathComponent("\(name)-viewfinder.png"), UTType.png)
+        }
+    }
+
+    /** One line in Documents/debug/shots.txt. */
+    static func log(_ line: String) {
+        let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("debug")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let url = dir.appendingPathComponent("shots.txt")
+        let data = Data((ISO8601DateFormatter().string(from: Date()) + " " + line + "\n").utf8)
+        if let h = try? FileHandle(forWritingTo: url) {
+            h.seekToEndOfFile()
+            h.write(data)
+            try? h.close()
+        } else {
+            try? data.write(to: url)
         }
     }
 

@@ -73,3 +73,48 @@ final class NightSmokeTests: XCTestCase {
         add(attachment)
     }
 }
+
+/**
+ * Pressed shutters, run by hand only (RB_SHOTS=1): one Night shot, one selfie. No screenshots: the checks are the
+ * on-screen message text and Documents/debug/shots.txt, read off the phone afterwards.
+ */
+final class ShotTests: XCTestCase {
+    override func setUpWithError() throws {
+        #if targetEnvironment(simulator)
+        throw XCTSkip("Needs a camera: run on an iPhone")
+        #else
+        try XCTSkipIf(Bundle(for: Self.self).bundleIdentifier == "app.rawboy.camera.uitests", "Build with RB_ID_SUFFIX=.dev")
+        try XCTSkipIf(ProcessInfo.processInfo.environment["RB_SHOTS"] != "1", "Presses the shutter: TEST_RUNNER_RB_SHOTS=1")
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        #endif
+    }
+
+    func testNightShot() {
+        let app = XCUIApplication()
+        app.launchEnvironment["RAWBOY_FAKE_LOWLIGHT"] = "1"
+        app.launchArguments += ["-camera.front", "NO"]
+        app.launch()
+        let pill = app.buttons["cam.night.pill"]
+        XCTAssertTrue(pill.waitForExistence(timeout: 20))
+        pill.tap()
+        app.buttons["cam.night.choice.auto"].tap()
+        sleep(2)
+        app.buttons["cam.shutter"].tap()
+        // Frames and merge: up to ~40 s; the message names the result.
+        let done = app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'frames merged' OR label CONTAINS 'кадрів' OR label CONTAINS 'Saved'")).firstMatch
+        _ = done.waitForExistence(timeout: 60)
+        sleep(25)
+    }
+
+    func testSelfieShot() {
+        let mirrored = ProcessInfo.processInfo.environment["RB_MIRROR"] == "1"
+        let app = XCUIApplication()
+        app.launchArguments += ["-camera.mirrorFront", mirrored ? "YES" : "NO", "-camera.front", "YES"]
+        app.launch()
+        XCTAssertTrue(app.buttons["cam.shutter"].waitForExistence(timeout: 20))
+        sleep(4)
+        app.buttons["cam.shutter"].tap()
+        sleep(12)
+    }
+}

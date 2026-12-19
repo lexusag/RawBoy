@@ -1998,6 +1998,7 @@ struct CameraScreen: View {
                 .buttonStyle(.plain)
                 .disabled(vm.status == .opening || vm.switchingLens || vm.recordingSeconds != nil || vm.isMerging)
                 .accessibilityLabel(vm.settings.front ? tr("Back camera") : tr("Selfie camera"))
+                .accessibilityIdentifier("cam.switch")
             } else {
                 Color.clear
             }
