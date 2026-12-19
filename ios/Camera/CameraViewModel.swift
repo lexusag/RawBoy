@@ -319,7 +319,7 @@ final class CameraViewModel: ObservableObject {
     }
     /** Base frames of the next burst: Night's (by the hold), else the Settings count. */
     private var burstBaseFrames: Int {
-        nightActive ? NightPlan.frameCount(mode: nightMode, state: stabilityState) : settings.burstFrameCount
+        nightActive ? NightPlan.frameCount(mode: nightMode, state: stabilityState, baseFrames: settings.burstFrameCount) : settings.burstFrameCount
     }
     private var holdStill = HoldStillHint()
     private static let holdStillKey = "holdStill"
@@ -4303,7 +4303,7 @@ final class CameraViewModel: ObservableObject {
             let tailOffsets = extendHighlights ? BurstCapturePlan.highlightBracketTailOffsets : []
             // Highlight bracket already protects highlights with -2 EV tail frames; skip extra DR underexposure.
             let burstDrEv: Float = extendHighlights ? 0 : effectiveDrEv
-            let burstFrames = nightOn ? NightPlan.frameCount(mode: nightMode, state: nightState) : s.burstFrameCount
+            let burstFrames = nightOn ? NightPlan.frameCount(mode: nightMode, state: nightState, baseFrames: s.burstFrameCount) : s.burstFrameCount
             let nightRequest: NightRequest? = nightOn ? NightRequest(mode: nightMode, state: nightState) : nil
             let plannedTotal = BurstCapturePlan.plannedFrames(base: burstFrames, highlightBracket: extendHighlights)
             let stopFlag = BurstStopFlag()

@@ -32,6 +32,12 @@ enum DebugSnapshots {
            ] as CFDictionary) {
             write(small, dir.appendingPathComponent("\(name)-photo.jpg"), UTType.jpeg)
         }
+        if let src = CGImageSourceCreateWithURL(jpeg as CFURL, nil), let full = CGImageSourceCreateImageAtIndex(src, 0, nil) {
+            let side = min(1024, full.width, full.height)
+            if let crop = full.cropping(to: CGRect(x: (full.width - side) / 2, y: (full.height - side) / 2, width: side, height: side)) {
+                log("\(name) jpeg \(full.width)x\(full.height) \(noiseText(crop))")
+            }
+        }
         guard let v = viewfinder else { return }
         var rgba = [UInt8](repeating: 255, count: v.width * v.height * 4)
         for i in 0..<(v.width * v.height) {
@@ -48,6 +54,41 @@ enum DebugSnapshots {
                              provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent) {
             write(img, dir.appendingPathComponent("\(name)-viewfinder.png"), UTType.png)
         }
+    }
+
+    /**
+     * Noise of a picture without looking at it: Immerkaer's estimate (robust to edges, the 3x3 Laplacian-of-Laplacian's
+     * mean absolute response) on luma and on the two chroma differences, in 8-bit levels, plus the mean luma.
+     */
+    static func noiseText(_ image: CGImage) -> String {
+        let w = image.width, h = image.height
+        var px = [UInt8](repeating: 0, count: w * h * 4)
+        guard let ctx = CGContext(data: &px, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                  space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return "noise n/a" }
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        var y = [Float](repeating: 0, count: w * h), cb = y, cr = y
+        var sum: Double = 0
+        for i in 0..<(w * h) {
+            let r = Float(px[i * 4]), g = Float(px[i * 4 + 1]), b = Float(px[i * 4 + 2])
+            y[i] = 0.299 * r + 0.587 * g + 0.114 * b
+            cb[i] = b - y[i]
+            cr[i] = r - y[i]
+            sum += Double(y[i])
+        }
+        func sigma(_ a: [Float]) -> Double {
+            var total: Double = 0
+            for yy in 1..<(h - 1) {
+                for xx in 1..<(w - 1) {
+                    let i = yy * w + xx
+                    let v = a[i - w - 1] - 2 * a[i - w] + a[i - w + 1] - 2 * a[i - 1] + 4 * a[i] - 2 * a[i + 1]
+                        + a[i + w - 1] - 2 * a[i + w] + a[i + w + 1]
+                    total += Double(abs(v))
+                }
+            }
+            return (Double.pi / 2).squareRoot() * total / (6 * Double(w - 2) * Double(h - 2))
+        }
+        return String(format: "noise luma=%.2f cb=%.2f cr=%.2f meanY=%.1f", sigma(y), sigma(cb), sigma(cr), sum / Double(w * h))
     }
 
     /** One line in Documents/debug/shots.txt. */

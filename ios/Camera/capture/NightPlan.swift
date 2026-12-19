@@ -78,13 +78,19 @@ struct NightPlan: Equatable, Sendable {
     /** Frames of an `.auto` shot for each hold, and of every numbered choice. */
     static let numberedFrames = 8
 
-    /** Frames of the shot: known without the camera's limits, for the progress ring started at the shutter. */
-    static func frameCount(mode: NightMode, state: StabilityState) -> Int {
+    /**
+     * Frames of the shot: known without the camera's limits, for the progress ring started at the shutter. Never fewer
+     * than the ordinary burst merge's (`baseFrames`, Settings): a Night shot that merged fewer frames than the plain
+     * shot was noisier whenever its longer frames could not make up for it (a hand-held scene already at 1/15 s).
+     */
+    static func frameCount(mode: NightMode, state: StabilityState, baseFrames: Int = 0) -> Int {
+        let own: Int
         switch mode {
-        case .off: 1
-        case .auto: state == .handheld ? 6 : 8
-        case .s2, .s4, .s8: numberedFrames
+        case .off: return 1
+        case .auto: own = state == .handheld ? 6 : 8
+        case .s2, .s4, .s8: own = numberedFrames
         }
+        return max(own, baseFrames)
     }
 
     /**
@@ -96,10 +102,11 @@ struct NightPlan: Equatable, Sendable {
         state: StabilityState,
         meteredDurationNs: Int64,
         meteredIso: Float,
-        limits: BurstExposureLimits
+        limits: BurstExposureLimits,
+        baseFrames: Int = 0
     ) -> NightPlan? {
         guard mode.isOn, meteredDurationNs > 0, meteredIso.isFinite, meteredIso > 0 else { return nil }
-        let frames = frameCount(mode: mode, state: state)
+        let frames = frameCount(mode: mode, state: state, baseFrames: baseFrames)
         let wantedSeconds: Double = mode.seconds.map { $0 / Double(frames) } ?? frameCeilingSeconds(state)
         let gain = Double(meteredDurationNs) * Double(meteredIso)
         // The ISO floor: past it the same light would need a longer frame than the light allows without brightening.

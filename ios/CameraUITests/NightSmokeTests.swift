@@ -117,4 +117,24 @@ final class ShotTests: XCTestCase {
         app.buttons["cam.shutter"].tap()
         sleep(12)
     }
+
+    /** One shot of the A/B on a still scene, chosen by RB_AB: proraw, burst, night_auto, night_4s. */
+    func testNoiseAB() {
+        let kind = ProcessInfo.processInfo.environment["RB_AB"] ?? "proraw"
+        let app = XCUIApplication()
+        app.launchEnvironment["RAWBOY_FAKE_LOWLIGHT"] = "1"
+        app.launchArguments += ["-camera.front", "NO", "-camera.burstMode", kind == "proraw" ? "off" : (kind == "burst" ? "on" : "off")]
+        app.launch()
+        XCTAssertTrue(app.buttons["cam.shutter"].waitForExistence(timeout: 20))
+        sleep(3)
+        if kind.hasPrefix("night") {
+            let pill = app.buttons["cam.night.pill"]
+            XCTAssertTrue(pill.waitForExistence(timeout: 20))
+            pill.tap()
+            app.buttons["cam.night.choice." + (kind == "night_4s" ? "s4" : "auto")].tap()
+            sleep(1)
+        }
+        app.buttons["cam.shutter"].tap()
+        sleep(kind == "night_4s" ? 40 : 30)
+    }
 }

@@ -2982,7 +2982,7 @@ final class CameraController: NSObject, @unchecked Sendable {
                 let nightPlan: NightPlan? = self.hand == nil
                     ? night.flatMap {
                         NightPlan.make(mode: $0.mode, state: $0.state, meteredDurationNs: meteredDurNs,
-                                       meteredIso: meteredIso, limits: limits)
+                                       meteredIso: meteredIso, limits: limits, baseFrames: baseFrames)
                     } : nil
                 #if DEBUG
                 if let nightPlan {

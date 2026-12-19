@@ -69,6 +69,9 @@ final class NightPlanTests: XCTestCase {
         XCTAssertEqual(NightPlan.frameCount(mode: .auto, state: .handheld), 6)
         XCTAssertEqual(NightPlan.frameCount(mode: .s4, state: .handheld), 8)
         XCTAssertEqual(NightPlan.frameCount(mode: .off, state: .tripod), 1)
+        // Never fewer than the plain burst merge: a hand-held Auto shot with the default 8 frames keeps 8.
+        XCTAssertEqual(NightPlan.frameCount(mode: .auto, state: .handheld, baseFrames: 8), 8)
+        XCTAssertEqual(NightPlan.frameCount(mode: .s2, state: .tripod, baseFrames: 4), 8)
     }
 
     func testBadMeteringGivesNoPlan() {
