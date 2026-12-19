@@ -609,21 +609,42 @@ async function useTake(rbraw: File, wav: File | null, name: string, dir: FileSys
   await refreshCodecs(w, h);
 }
 
-/** A take folder (take.rbraw inside), or a folder of take folders (the SSD's folder): its takes, newest first. */
-async function takesIn(dir: FileSystemDirectoryHandle): Promise<{ name: string; dir: FileSystemDirectoryHandle }[]> {
-  const has = async (d: FileSystemDirectoryHandle) => d.getFileHandle('take.rbraw').then(() => true, () => false);
-  if (await has(dir)) return [{ name: dir.name, dir }];
-  const out: { name: string; dir: FileSystemDirectoryHandle }[] = [];
+/** A take's files: `take.rbraw` + `take.wav` in its VID_… folder, or `<name>.rbraw` + `<name>.wav` side by side (what the phone's
+ * "Export to Downloads" writes, and what copying takes into one folder leaves). */
+interface TakeEntry { name: string; dir: FileSystemDirectoryHandle; rbraw: string; wav: string }
+
+/** The takes directly inside [dir]: its own take.rbraw, else every *.rbraw in it (paired with the .wav of the same name,
+ * or the folder's only .wav). Case-insensitive, so a drive that shows `TAKE.RBRAW` works too. */
+async function takesDirect(dir: FileSystemDirectoryHandle): Promise<TakeEntry[]> {
+  const files: string[] = [];
+  for await (const e of (dir as unknown as { values(): AsyncIterable<FileSystemHandle> }).values()) {
+    if (e.kind === 'file' && !e.name.startsWith('.')) files.push(e.name);
+  }
+  const rbraws = files.filter((f) => /\.rbraw$/i.test(f));
+  const wavs = files.filter((f) => /\.wav$/i.test(f));
+  const stem = (f: string) => f.replace(/\.[^.]+$/, '').toLowerCase();
+  const lone = rbraws.length === 1 && wavs.length === 1 ? wavs[0] : '';
+  return rbraws.map((r) => ({
+    name: r.toLowerCase() === 'take.rbraw' ? dir.name : r.replace(/\.rbraw$/i, ''),
+    dir,
+    rbraw: r,
+    wav: wavs.find((w) => stem(w) === stem(r)) ?? lone,
+  }));
+}
+
+/** A take folder, a folder of takes, or a folder of take folders (the SSD's folder): its takes, newest first. */
+async function takesIn(dir: FileSystemDirectoryHandle): Promise<TakeEntry[]> {
+  const out = await takesDirect(dir);
   for await (const entry of (dir as unknown as { values(): AsyncIterable<FileSystemHandle> }).values()) {
-    if (entry.kind === 'directory' && (await has(entry as FileSystemDirectoryHandle))) out.push({ name: entry.name, dir: entry as FileSystemDirectoryHandle });
+    if (entry.kind === 'directory' && !entry.name.startsWith('.') && entry.name !== '_bin') out.push(...(await takesDirect(entry as FileSystemDirectoryHandle).catch(() => [])));
   }
   return out.sort((a, b) => b.name.localeCompare(a.name));
 }
 
-async function openTakeDir(dir: FileSystemDirectoryHandle, name: string) {
-  const rbraw = await (await dir.getFileHandle('take.rbraw')).getFile();
-  const wav = await dir.getFileHandle('take.wav').then((h) => h.getFile(), () => null);
-  await useTake(rbraw, wav, name, dir);
+async function openTakeEntry(t: TakeEntry) {
+  const rbraw = await (await t.dir.getFileHandle(t.rbraw)).getFile();
+  const wav = t.wav ? await t.dir.getFileHandle(t.wav).then((h) => h.getFile(), () => null) : null;
+  await useTake(rbraw, wav, t.name, t.dir);
 }
 
 async function chooseRawFolder() {
@@ -638,7 +659,7 @@ async function chooseRawFolder() {
   try {
     status('Looking for takes…');
     const takes = await takesIn(dir);
-    if (takes.length === 0) return status(`No RAW takes in ${dir.name}: choose a VID_… folder, or the folder that holds them.`);
+    if (takes.length === 0) return status(`No .rbraw files in ${dir.name} or its folders: choose a VID_… folder, or the folder that holds the takes.`);
     const sel = $<HTMLSelectElement>('takes');
     sel.innerHTML = '';
     for (const t of takes) sel.add(new Option(t.name, t.name));
@@ -648,9 +669,9 @@ async function chooseRawFolder() {
     $('batch').textContent = `Export all ${takes.length} takes…`;
     sel.onchange = () => {
       const t = takes.find((x) => x.name === sel.value);
-      if (t) openTakeDir(t.dir, t.name).catch((e: Error) => status(`Could not open ${t.name}: ${e.message}`));
+      if (t) openTakeEntry(t).catch((e: Error) => status(`Could not open ${t.name}: ${e.message}`));
     };
-    await openTakeDir(takes[0].dir, takes[0].name);
+    await openTakeEntry(takes[0]);
   } catch (e) {
     status(`Could not open the take: ${(e as Error).message}`);
   }
@@ -747,7 +768,7 @@ async function exportRaw() {
 }
 
 /** The takes found in the folder that was opened last (batch export works through them). */
-let takeList: { name: string; dir: FileSystemDirectoryHandle }[] = [];
+let takeList: TakeEntry[] = [];
 
 /** A file name in [dir] that does not exist yet: name.mp4, then name-2.mp4, name-3.mp4… */
 async function freeName(dir: FileSystemDirectoryHandle, base: string): Promise<string> {
@@ -795,8 +816,8 @@ async function exportAllTakes() {
       let fileName = '';
       let finished = false;
       try {
-        const rbraw = await (await t.dir.getFileHandle('take.rbraw')).getFile();
-        const wav = await t.dir.getFileHandle('take.wav').then((h) => h.getFile(), () => null);
+        const rbraw = await (await t.dir.getFileHandle(t.rbraw)).getFile();
+        const wav = t.wav ? await t.dir.getFileHandle(t.wav).then((h) => h.getFile(), () => null) : null;
         const header = (await RbrawFile.open(rbraw)).header;
         const [w, h] = rawOutputSize(header, half);
         const res = resolutionSuffix(w, h);

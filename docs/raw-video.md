@@ -190,7 +190,7 @@ MP4, DNG and share need a copy on the phone first (or the web page below). Not c
 throughput on the Pixel (FUSE or passthrough), and which drives the Pixel powers without a hub.
 
 **Exporting SSD takes on a computer:** RawBoy Video's web page (`web/video.html`, **Open RAW take…**) opens a
-`VID_…` folder or the SSD's folder of them (File System Access API in Chrome/Edge; elsewhere pick `take.rbraw` +
+`VID_…` folder, the SSD's folder of them, or a folder of `<name>.rbraw` + `<name>.wav` files such as the phone's Downloads export (File System Access API in Chrome/Edge; elsewhere pick `take.rbraw` +
 `take.wav`), plays the take straight from the drive, develops each frame as the phone's player does (black, shading
 map, white balance, MHC demosaic or 2×2 bin, camera → Rec.2020, the ISP's post-raw boost) and grades it with the same
 looks and film stocks as clips. **Export** writes an MP4 (H.264/HEVC, the take's own rate, the WAV lined up with
