@@ -70,15 +70,15 @@ private struct TimelapseTile: View {
                         .padding(.horizontal, CGFloat(depth) * 7)
                         .offset(y: -CGFloat(depth) * 5)
                 }
-                Group {
-                    if let cover {
-                        Image(uiImage: cover).resizable().scaledToFill()
-                    } else {
-                        Color(white: 0.16)
+                // A fixed 0.72 box whatever the take's shape; the cover fills it and the overflow is cut.
+                Color(white: 0.16)
+                    .aspectRatio(0.72, contentMode: .fit)
+                    .overlay {
+                        if let cover {
+                            Image(uiImage: cover).resizable().scaledToFill()
+                        }
                     }
-                }
-                .frame(maxWidth: .infinity)
-                .aspectRatio(0.72, contentMode: .fit)
+                    .clipped()
                 .clipShape(RoundedRectangle(cornerRadius: 10))
                 HStack(spacing: 5) {
                     Image(systemName: "square.stack.fill").font(.system(size: 11))

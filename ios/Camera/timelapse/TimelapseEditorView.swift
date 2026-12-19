@@ -39,6 +39,8 @@ struct TimelapseEditorView: View {
             }
         }
         .preferredColorScheme(.dark)
+        // Plain: the system's Button Shapes would draw a capsule behind every one of our own shapes.
+        .buttonStyle(.plain)
         .onAppear {
             model.appeared()
             model.notices.post(Notice(tr("The original stays in RawBoy until you export it. Deleting the app deletes it."),
@@ -353,6 +355,8 @@ private struct TimelapseExportSheet: View {
         }
         .background(Color(white: 0.11))
         .preferredColorScheme(.dark)
+        // Plain: the system's Button Shapes would draw a capsule behind every one of our own shapes.
+        .buttonStyle(.plain)
     }
 
     private func exportRow(icon: String, title: String, detail: String, action: @escaping () -> Void) -> some View {

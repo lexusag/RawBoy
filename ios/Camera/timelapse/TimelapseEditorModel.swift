@@ -175,10 +175,16 @@ final class TimelapseEditorModel: ObservableObject {
         previewTask = Task { [weak self] in
             if !immediately { try? await Task.sleep(nanoseconds: 250_000_000) }
             guard !Task.isCancelled, let self else { return }
-            guard let plan = try? await TimelapseRender.plan(source: self.source, edits: self.edits) else { return }
+            let plan: TimelapseRender.Plan
+            do {
+                plan = try await TimelapseRender.plan(source: self.source, edits: self.edits)
+            } catch {
+                Self.log.error("timelapse preview: \(error.localizedDescription, privacy: .public)")
+                return
+            }
             guard !Task.isCancelled else { return }
             let item = AVPlayerItem(asset: plan.composition)
-            item.videoComposition = plan.videoComposition
+            item.videoComposition = plan.previewComposition
             self.player.replaceCurrentItem(with: item)
             if self.wantsPlaying, !self.sheetOpen { self.player.play() }
         }

@@ -731,6 +731,15 @@ final class CameraViewModel: ObservableObject {
         saver = PhotoSaver(gallery: gallery)
         // A package made at the moment a crash hit holds no take yet: its folder is dropped.
         TimelapseStore.removeUnfinished()
+        #if DEBUG
+        // Debug: RAWBOY_TIMELAPSE_DEMO=<video file> makes a package of it and opens its editor (the simulator has no camera).
+        if let path = ProcessInfo.processInfo.environment["RAWBOY_TIMELAPSE_DEMO"] {
+            Task { [weak self] in
+                guard let self, let manifest = await self.keepTimelapse(URL(fileURLWithPath: path), moving: false) else { return }
+                self.timelapseToEdit = manifest
+            }
+        }
+        #endif
         saver.developer = { [weak self] shot in
             guard let self else { throw CameraController.Failure(message: "camera closed") }
             return try await self.developShot(shot)
@@ -3578,12 +3587,12 @@ final class CameraViewModel: ObservableObject {
      * Moves a finished take's file into a new package (source, manifest, cover). Nil when it can't be kept: the file
      * then stays where it was, and what a crash leaves there is saved to Photos at the next start.
      */
-    private func keepTimelapse(_ file: URL) async -> TimelapseManifest? {
+    private func keepTimelapse(_ file: URL, moving: Bool = true) async -> TimelapseManifest? {
         TimelapseStore.removeUnfinished()
         guard var manifest = try? TimelapseStore.create() else { return nil }
         let source = TimelapseStore.sourceURL(manifest.id)
         do {
-            try FileManager.default.moveItem(at: file, to: source)
+            if moving { try FileManager.default.moveItem(at: file, to: source) } else { try FileManager.default.copyItem(at: file, to: source) }
         } catch {
             Self.log.error("timelapse: could not move the take: \(error.localizedDescription, privacy: .public)")
             TimelapseStore.delete(manifest.id)

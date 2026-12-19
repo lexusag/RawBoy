@@ -20,6 +20,8 @@ enum TimelapseRender {
         let composition: AVMutableComposition
         let videoComposition: AVMutableVideoComposition
         let size: CGSize
+        /** The preview's picture rules: nil when the whole frame shows and the track's own transform is enough. */
+        let previewComposition: AVVideoComposition?
         var seconds: Double { composition.duration.seconds }
     }
 
@@ -97,7 +99,11 @@ enum TimelapseRender {
             video.colorTransferFunction = ext[kCMFormatDescriptionExtension_TransferFunction as String] as? String
             video.colorYCbCrMatrix = ext[kCMFormatDescriptionExtension_YCbCrMatrix as String] as? String
         }
-        return Plan(composition: composition, videoComposition: video, size: renderSize)
+        // The player draws frames as they come: the whole frame needs no composition (it only decides what an export's
+        // frame grid is, and some simulators draw black under it). The track's transform keeps a phone's portrait upright.
+        out.preferredTransform = transform
+        return Plan(composition: composition, videoComposition: video, size: renderSize,
+                    previewComposition: edits.crop == .original ? nil : video)
     }
 
     // MARK: - Video

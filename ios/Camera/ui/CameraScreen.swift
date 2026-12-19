@@ -451,6 +451,10 @@ struct CameraScreen: View {
         .onChange(of: showGallery) { _, open in
             if open { vm.galleryOpened() } else { vm.galleryClosed() }
         }
+        #if DEBUG
+        // Debug: RAWBOY_OPEN_GALLERY=1 opens the gallery at launch (the simulator has no shots to tap).
+        .onAppear { if ProcessInfo.processInfo.environment["RAWBOY_OPEN_GALLERY"] != nil { showGallery = true } }
+        #endif
         .onChange(of: vm.shutterCount) { _, _ in
             // Shutter feedback: the viewfinder blinks dark, the shutter button dips, and a haptic tick.
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
@@ -1663,9 +1667,8 @@ struct CameraScreen: View {
             }
             HStack {
                 lastPhoto
-                Spacer()
+                // The scrolling strip takes all the room between the gallery and the flip button.
                 modeSwitch(vertical: false)
-                Spacer()
                 switchButton
             }
         }
@@ -1964,6 +1967,7 @@ struct CameraScreen: View {
                 // Four names don't fit between the gallery and the flip button: the strip scrolls and the active mode
                 // stays in the middle, as the system camera's does.
                 let activeId = vm.timelapseMode ? "timelapse" : vm.longExposureMode ? "long" : vm.videoMode ? "video" : "photo"
+                GeometryReader { geo in
                 ScrollViewReader { proxy in
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 4) {
@@ -1981,15 +1985,17 @@ struct CameraScreen: View {
                             }.id("timelapse")
                         }
                         // Room at both ends so the first and the last can reach the middle.
-                        .padding(.horizontal, 80)
+                        .padding(.horizontal, max(40, geo.size.width / 2 - 40))
                     }
                     .frame(maxWidth: .infinity)
-                    .mask(LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.18),
-                                                 .init(color: .black, location: 0.82), .init(color: .clear, location: 1)],
+                    .mask(LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.07),
+                                                 .init(color: .black, location: 0.93), .init(color: .clear, location: 1)],
                                          startPoint: .leading, endPoint: .trailing))
                     .onAppear { proxy.scrollTo(activeId, anchor: .center) }
                     .onChange(of: activeId) { _, id in withAnimation(.easeInOut(duration: 0.25)) { proxy.scrollTo(id, anchor: .center) } }
                 }
+                }
+                .frame(height: cameraHitSize)
             }
         }
         .disabled(locked || vm.status != .ready || vm.switchingLens)
