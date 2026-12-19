@@ -524,4 +524,69 @@ final class LongExposureMetalTests: XCTestCase {
         XCTAssertEqual(acc.lastAlignShift.x, 0)
         XCTAssertEqual(acc.lastAlignShift.y, 0)
     }
+
+    /** Frames of one smooth scene seen through a similarity (shift + turn + scale), as a handheld camera would. */
+    private func alignedMeanError(moves: [(dx: Float, dy: Float, turn: Float, zoom: Float)]) throws -> Float {
+        guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else {
+            throw XCTSkip("Metal device unavailable")
+        }
+        let acc = try LongExposureAccumulator()
+        acc.aligns = true
+        defer { acc.release() }
+        let w = 320, h = 240
+        // Smooth value noise (two octaves, 24 and 12 px cells): textured everywhere and never periodic, so the
+        // whole-pixel search has one answer.
+        func lattice(_ ix: Int, _ iy: Int) -> Float {
+            var h = UInt32(truncatingIfNeeded: ix &* 374761393 &+ iy &* 668265263)
+            h = (h ^ (h >> 13)) &* 1274126177
+            return Float(h >> 8) / Float(1 << 24)
+        }
+        func noise(_ fx: Float, _ fy: Float, _ cell: Float) -> Float {
+            let x = fx / cell, y = fy / cell
+            let ix = Int(x.rounded(.down)), iy = Int(y.rounded(.down))
+            var tx = x - Float(ix), ty = y - Float(iy)
+            tx = tx * tx * (3 - 2 * tx)
+            ty = ty * ty * (3 - 2 * ty)
+            let a = lattice(ix, iy) * (1 - tx) + lattice(ix + 1, iy) * tx
+            let b = lattice(ix, iy + 1) * (1 - tx) + lattice(ix + 1, iy + 1) * tx
+            return a * (1 - ty) + b * ty
+        }
+        func pattern(_ fx: Float, _ fy: Float) -> Float {
+            0.15 + 0.3 * noise(fx, fy, 24) + 0.15 * noise(fx + 500, fy + 300, 12)
+        }
+        for m in moves {
+            let tex = try makeHalfTexture(device: device, width: w, height: h) { x, y in
+                let u = Float(x) - 160, v = Float(y) - 120
+                let c = cos(m.turn), s = sin(m.turn)
+                let v0 = pattern((c * u - s * v) * m.zoom + 160 + m.dx, (s * u + c * v) * m.zoom + 120 + m.dy)
+                return (v0, v0, v0)
+            }
+            let cmd = try XCTUnwrap(queue.makeCommandBuffer())
+            acc.encodeAccumulate(commandBuffer: cmd, input: tex)
+            cmd.commit()
+            cmd.waitUntilCompleted()
+        }
+        let out = try acc.readbackLinear16(look: .smooth)
+        var sq: Float = 0
+        var n: Float = 0
+        for y in stride(from: 40, to: 200, by: 3) {
+            for x in stride(from: 40, to: 280, by: 3) {
+                let got = Float(out.pixels[(y * w + x) * 3]) / 65535.0
+                let d = got - pattern(Float(x), Float(y))
+                sq += d * d
+                n += 1
+            }
+        }
+        return (sq / n).squareRoot()
+    }
+
+    func testAlignmentFollowsASubPixelShift() throws {
+        let err = try alignedMeanError(moves: [(0, 0, 0, 1), (3.4, -2.6, 0, 1), (-5.7, 4.3, 0, 1)])
+        XCTAssertLessThan(err, 0.004)
+    }
+
+    func testAlignmentFollowsATurnAndAZoom() throws {
+        let err = try alignedMeanError(moves: [(0, 0, 0, 1), (2.3, -1.6, 0.012, 1.008), (-3.1, 2.2, -0.009, 0.994)])
+        XCTAssertLessThan(err, 0.006)
+    }
 }

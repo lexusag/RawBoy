@@ -105,6 +105,11 @@ public final class LongExposureAccumulator: @unchecked Sendable {
         }
     }
 
+    /** The last frame's fitted homography (a b c d e f g h, see `LongExposureAligner`) and its cost; empty without alignment. */
+    public var lastAlignHomography: (p: [Float], cost: Float) {
+        lock.withLock { aligner?.lastHomography ?? ([], 0) }
+    }
+
     public var width: Int { lock.withLock { widthValue } }
     public var height: Int { lock.withLock { heightValue } }
     public var frameCount: Int { lock.withLock { frameCountValue } }
