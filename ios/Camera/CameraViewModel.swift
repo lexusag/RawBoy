@@ -273,6 +273,8 @@ final class CameraViewModel: ObservableObject {
     private var videoLongExposureTask: Task<Void, Never>?
     /** Frames kept for a sharp subject, only while a long exposure that started with one tracked is running. */
     private var leSnapshots: LongExposureSnapshots?
+    /** A 30 fps video long exposure is running: exposure and white balance stay as metered at the shutter. */
+    private var videoLeHold = false
     /** The person to keep sharp: the best kept frame's face and still parts, the whole person where those can't be told. */
     private var leMoment: LongExposureSubjectMoment?
     private var leSubjectTask: Task<Void, Never>?
@@ -3769,7 +3771,7 @@ final class CameraViewModel: ObservableObject {
         }
         // A sharp-subject long exposure holds both too, so nothing the user releases meanwhile moves them: the frozen
         // person's edge would show.
-        let shotHold = leSnapshots != nil
+        let shotHold = leSnapshots != nil || videoLeHold
         controller.setLocks(exposure: exposureHeld || shotHold, whiteBalance: whiteBalanceLocked || shotHold,
                             white: whiteBalanceLocked ? manualWhite?.xy ?? lockedWhite : nil)
     }
@@ -4194,8 +4196,14 @@ final class CameraViewModel: ObservableObject {
                         snapshots.setPoint(subjectHidden ? nil : lockPoint)
                         accumulator.snapshots = snapshots
                         leSnapshots = snapshots
-                        // Exposure and white stay put while tracking goes on (syncLocks).
-                        syncLocks()
+                    }
+                    // Exposure and white stay put for the whole exposure (syncLocks): a bright mover entering the frame
+                    // (headlights) would otherwise make the camera darken everything, and the mean would pump.
+                    videoLeHold = true
+                    syncLocks()
+                    // Not over ISO and shutter set by hand, or an exposure the user locked.
+                    if manualExposure == nil, !exposureHeld {
+                        controller.lengthenShutterForLongExposure()
                     }
                     let tier = activeVideoTier
                     let startMsg = String(
@@ -4251,9 +4259,12 @@ final class CameraViewModel: ObservableObject {
                         self.renderer.stopLongExposure()
                         self.renderer.holdQuality = false
                         let snapshots = self.leSnapshots
-                        if snapshots != nil {
-                            self.leSnapshots = nil
+                        self.leSnapshots = nil
+                        if self.videoLeHold {
+                            self.videoLeHold = false
                             self.syncLocks()
+                        }
+                        if snapshots != nil {
                             // A subject lost meanwhile couldn't move the held metering point back to the centre.
                             if self.focusPoint == nil { self.controller.releaseFocus() }
                             self.updateLidar()

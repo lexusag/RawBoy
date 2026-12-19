@@ -2386,6 +2386,34 @@ final class CameraController: NSObject, @unchecked Sendable {
         }
     }
 
+    /**
+     * Video long exposures: holds the exposure the camera has metered at about `LongExposureShutter.target` instead of
+     * its own (in daylight a very short one), the ISO lowered to match, so the frames leave no gaps between them.
+     * Call after [setLocks]; the next [setLocks] that lets exposure go (`applyExposureLock`) returns to auto.
+     */
+    func lengthenShutterForLongExposure() {
+        queue.async {
+            guard self.hand == nil, let device = self.input?.device, device.isExposureModeSupported(.custom) else { return }
+            let fmt = device.activeFormat
+            let frame = device.activeVideoMinFrameDuration.seconds
+            guard let plan = LongExposureShutter.plan(
+                seconds: device.exposureDuration.seconds, iso: device.iso,
+                minIso: fmt.minISO, maxIso: fmt.maxISO,
+                minSeconds: fmt.minExposureDuration.seconds,
+                maxSeconds: min(fmt.maxExposureDuration.seconds, frame.isFinite && frame > 0 ? frame : 1.0 / 30.0))
+            else { return }
+            do {
+                try device.lockForConfiguration()
+                device.setExposureModeCustom(duration: CMTime(seconds: plan.seconds, preferredTimescale: 1_000_000_000),
+                                             iso: plan.iso, completionHandler: nil)
+                device.unlockForConfiguration()
+                Self.log.notice("longExpVideo shutter 1/\(Int((1 / plan.seconds).rounded())) iso \(Int(plan.iso))")
+            } catch {
+                Self.log.error("long exposure shutter: \(error.localizedDescription)")
+            }
+        }
+    }
+
     private func applyExposureLock(_ device: AVCaptureDevice) {
         let expMode: AVCaptureDevice.ExposureMode = exposureLocked ? .locked : .continuousAutoExposure
         let wbMode: AVCaptureDevice.WhiteBalanceMode = whiteBalanceLocked ? .locked : .continuousAutoWhiteBalance
