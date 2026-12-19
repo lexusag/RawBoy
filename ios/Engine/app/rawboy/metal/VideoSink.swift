@@ -13,6 +13,8 @@ public final class VideoSink: @unchecked Sendable {
     public let height: Int
     /** Clockwise quarter turns applied to the upright portrait develop frame into this sink's buffers (0..3). */
     public let turns: Int
+    /** Flip each frame left to right (after the turn is chosen, in upright coordinates) as it is written. */
+    public let mirror: Bool
     /** True when the pool allocates 10-bit 4:2:0 video-range YUV (`x420`) buffers for HEVC Main10, false for 32BGRA. */
     public let tenBit: Bool
     /** The CoreVideo pixel format of buffers allocated by this sink. */
@@ -35,11 +37,12 @@ public final class VideoSink: @unchecked Sendable {
     /** Frames the renderer skipped because every buffer was still in use (the encoder or the GPU was behind). */
     public var framesDropped: Int { lock.withLock { droppedValue } }
 
-    public init(width: Int, height: Int, turns: Int = 0, tenBit: Bool = false) {
+    public init(width: Int, height: Int, turns: Int = 0, tenBit: Bool = false, mirror: Bool = false) {
         self.width = width
         self.height = height
         self.turns = ((turns % 4) + 4) % 4
         self.tenBit = tenBit
+        self.mirror = mirror
         let fmt: OSType = tenBit ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange : kCVPixelFormatType_32BGRA
         let attributes: [String: Any] = [
             kCVPixelBufferPixelFormatTypeKey as String: fmt,

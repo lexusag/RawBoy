@@ -116,7 +116,7 @@ lenses, burst merge), iOS drives AVFoundation (**ProRAW at 12 MP by default**, o
 | JPEG with jpegli (4:4:4, quality 70–100) | ≤1.1.1 | ✓ | ✓ | |
 | Smaller photos (3000 px, light sharpening) | 1.3.0 | ✓ | ✓ | |
 | EXIF kept (shutter, aperture, ISO, focal length) | 1.2.0 | ✓ | ✓ | |
-| **Mirror selfies** (Settings; off = true image) | 2026-12-07 | ✓ | — | iOS still saves selfies mirrored |
+| **Mirror selfies** / Mirror front camera (Settings; off = true image, stills and video) | 2026-12-07 | ✓ | ✓ | iOS 2026-12-19 (not yet tested on the phone); the viewfinder stays mirrored |
 | **HDR gain map** (Ultra HDR JPEG) | 1.10.1 | ✓ | — | Visible lift 1.15.11; scaled to the look's white 1.16.11; smoothed 1.5 EV curve + blur 2026-12-01 |
 | **Lossy JPEG XL DNG** re-save | 1.5.10 | ✓ | n/a | iOS keeps ProRAW. **Compress while charging** (on by default, unreleased): the re-save waits for the charger |
 | **Battery savings**: stream stopped under Settings and the gallery, raw viewfinder sharing the ZSL ring's frame, ZSL burst ring at 15 fps, idle stages (ring off at 10 s, dim at 60 s, stream off and screen allowed to sleep at 90 s) | unreleased | ✓ | partial | `docs/camera.md` › Battery. iOS (2026-12-12): camera, motion and location stopped after 20 s in the gallery (not under Settings), no redraw of a still viewfinder, 30 fps video screen, ~10 m geotag accuracy, Photos scanned only while the gallery is open; no idle stages |

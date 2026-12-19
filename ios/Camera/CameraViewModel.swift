@@ -1227,6 +1227,7 @@ final class CameraViewModel: ObservableObject {
                     notedJpegLens = nil
                 }
                 shutterSoundRequired = controller.shutterSoundRequired
+                controller.setMirrorFront(settings.mirrorFront)
                 thermal.attach(device: controller.activeDevice)
                 let size = controller.rawSize
                 frameSize = size
@@ -2554,6 +2555,10 @@ final class CameraViewModel: ObservableObject {
     }
     func setRememberLast(_ on: Bool) { change { $0.rememberLast = on } }
     func setShutterSound(_ on: Bool) { change { $0.shutterSound = on } }
+    func setMirrorFront(_ on: Bool) {
+        change { $0.mirrorFront = on }
+        controller.setMirrorFront(on)
+    }
     func setShowGrid(_ on: Bool) { change { $0.showGrid = on } }
     func setKeepScreenOn(_ on: Bool) {
         change { $0.keepScreenOn = on }
@@ -3734,7 +3739,8 @@ final class CameraViewModel: ObservableObject {
         do {
             renderer.resetVideoStats()
             let r = try VideoRecorder(name: name, bitrate: s.videoQuality.bitrate, fps: fps,
-                                      degrees: degrees, preferTenBit: true, audioSettings: audio)
+                                      degrees: degrees, preferTenBit: true, audioSettings: audio,
+                                      mirror: (info?.isFront ?? false) && s.mirrorFront == false)
             controller.onAudio = { [weak r] sample in r?.appendAudio(sample) }
             recorder = r
             clearRecordingRefusals()
@@ -4167,7 +4173,7 @@ final class CameraViewModel: ObservableObject {
                         )
                         if let snapshots {
                             self.leSearch = (snapshots, accumulator, LinearDngOrientation.exif(
-                                deviceDegrees: degrees, isFront: isFront, mirrorSelfie: false))
+                                deviceDegrees: degrees, isFront: isFront, mirrorSelfie: s.mirrorFront))
                             self.longExposureResult?.isFindingSubject = true
                         }
                         self.resumeLongExposureResult()
@@ -4643,8 +4649,7 @@ final class CameraViewModel: ObservableObject {
                     let orient = LinearDngOrientation.exif(
                         deviceDegrees: pendingItem.deviceDegrees,
                         isFront: pendingItem.isFront,
-                        // iOS has no mirror-selfie setting: the mirrored viewfinder frames are saved as the true image.
-                        mirrorSelfie: false
+                        mirrorSelfie: pendingItem.settings.mirrorFront
                     )
                     return try LinearDngWriter.write(
                         pixels: linear16.pixels,
