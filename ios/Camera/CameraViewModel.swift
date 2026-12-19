@@ -2120,6 +2120,9 @@ final class CameraViewModel: ObservableObject {
         drAuto.update(scene)
         if drAuto.level != before {
             Self.drLog.notice("DR auto \(before, privacy: .public) -> \(self.drAuto.level, privacy: .public): bright \(scene.brightShare, privacy: .public) range \(scene.rangeEv, privacy: .public) EV low light \(scene.lowLight, privacy: .public)")
+            #if DEBUG
+            DebugSnapshots.log("DR auto \(before) -> \(drAuto.level): bright \(scene.brightShare) range \(scene.rangeEv) EV lowLight \(scene.lowLight)")
+            #endif
         }
     }
 
@@ -2663,6 +2666,11 @@ final class CameraViewModel: ObservableObject {
         userActivity()
         #if DEBUG
         if ProcessInfo.processInfo.environment["RAWBOY_TRIPOD"] == "1" { tripod = true }
+        // RAWBOY_DR=auto|0|1|2: DR set at launch for phone tests (launch arguments can't carry an Int setting).
+        if let dr = ProcessInfo.processInfo.environment["RAWBOY_DR"] {
+            let level: HighlightProtection? = dr == "auto" ? .auto : dr == "1" ? .ev1 : dr == "2" ? .ev2 : dr == "0" ? .off : nil
+            if let level { setHighlightProtection(level) }
+        }
         #endif
         guard idleTask == nil else { return }
         wasCharging = charging
@@ -4366,6 +4374,9 @@ final class CameraViewModel: ObservableObject {
                 burstFrames, tailOffsets.count, burstDrEv, CameraController.procAvailableMemoryMB()
             )
             Self.log.notice("\(startMsg, privacy: .public)")
+            #if DEBUG
+            DebugSnapshots.log(startMsg)
+            #endif
             UIAccessibility.post(notification: .announcement, argument: tr("Capturing %s frames", plannedTotal))
             // On a tripod the shot is longer: said at the shutter, once, so the wait is no surprise.
             if nightOn, nightState == .tripod, nightMode == .auto {
@@ -4426,6 +4437,9 @@ final class CameraViewModel: ObservableObject {
                         result.wasCancelledEarly ? "true" : "false", result.wasFallbackSingleShot ? "true" : "false"
                     )
                     Self.log.notice("\(logMsg, privacy: .public)")
+                    #if DEBUG
+                    DebugSnapshots.log(logMsg)
+                    #endif
                     #if DEBUG
                     DebugSnapshots.log("\(name) burst night=\(nightOn) frames=\(result.framesCaptured)/\(result.requestedFrames) eff=\(String(format: "%.2f", result.effectiveFrames)) iso=\(result.iso) exposure=\(result.exposureSeconds)s time=\(totalMs)ms cancelled=\(result.wasCancelledEarly) fallback=\(result.wasFallbackSingleShot) front=\(s.front) mirrorFront=\(s.mirrorFront)")
                     #endif
@@ -4820,6 +4834,9 @@ final class CameraViewModel: ObservableObject {
                         effFrames, shot.burstExtraBaselineEv, img.baselineExposure
                     )
                     Self.log.notice("\(decodeMsg, privacy: .public)")
+                    #if DEBUG
+                    DebugSnapshots.log(decodeMsg)
+                    #endif
                     let proRaw = shot.rawFormat == .proRaw
                     let noiseKey = CameraSettings.lensKey(s.front, s.lens, shot.rawFormat)
                     let noiseScale = Self.noiseIsoScale(lensKey: noiseKey, front: s.front, proRaw: proRaw)
@@ -4944,6 +4961,9 @@ final class CameraViewModel: ObservableObject {
                         let strength = LocalToneMap.strength(drEv: toneEv, rangeEv: a.stats.dynamicRange)
                         shader.localTone = LocalToneMap.build(base: a.base, strength: strength)
                         Self.log.notice("\(shot.name, privacy: .public) local tone: strength \(strength, privacy: .public) map \(shader.localTone == nil ? "none" : "on", privacy: .public)")
+                        #if DEBUG
+                        DebugSnapshots.log("\(shot.name) local tone: strength \(strength) range \(a.stats.dynamicRange) map \(shader.localTone == nil ? "none" : "on") drEv \(shot.drEv) curveEv \(shot.drCurveEv)")
+                        #endif
                     }
                     let pentax645: Pentax645Info? = (s.photoFrame == .pentax645 || s.photoFrame == .contax645) ? {
                         let info = img.shotInfo
