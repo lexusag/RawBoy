@@ -7,8 +7,9 @@ import Metal
  * steps around that (a truncated difference, so movers and water don't pull the fit), then a sub-pixel homography
  * (8 parameters: shift, rotation, scale, shear, perspective) refined from the whole-pixel result by a robust
  * Gauss-Newton fit (`leLk*` kernels) and applied with a Catmull-Rom resample. The whole-pixel result is the floor: the
- * lowest-cost iterate wins, so the fit never ends worse than a plain shift. A shift past 120 px (a different scene)
- * is refused and the frame stays as it is. Water and anything else that moves is averaged out by the accumulation
+ * lowest-cost iterate wins, so the fit never ends worse than a plain shift. A homography fit that moves the frame
+ * centre past 120 px (a different scene) is refused and the frame stays as it is. (The whole-pixel search itself only
+ * spans ±44 px, so its own `maxShift` test in the pick kernel is a safeguard that cannot fire.) Water and anything else that moves is averaged out by the accumulation
  * itself (what holds still adds up sharp, the rest blurs), and the fit's weights keep it from steering by them.
  */
 final class LongExposureAligner: @unchecked Sendable {
@@ -65,6 +66,8 @@ final class LongExposureAligner: @unchecked Sendable {
     private let lkPartials: MTLBuffer
     private var refTex: MTLTexture?
     private var alignedTex: MTLTexture?
+    /** Set when the reference could not be made: no later frame may become the reference (frame 1 stayed unaligned). */
+    private var disabled = false
     private let coarseCosts: MTLBuffer
     private let fineCosts: MTLBuffer
     private let coarseShift: MTLBuffer
@@ -126,6 +129,7 @@ final class LongExposureAligner: @unchecked Sendable {
     func encode(commandBuffer: MTLCommandBuffer, input: MTLTexture) -> MTLTexture {
         let w = input.width
         let h = input.height
+        if disabled { return input }
         if let ref = refTex, ref.width != w || ref.height != h { return input }
         func make(_ format: MTLPixelFormat) -> MTLTexture? {
             let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: format, width: w, height: h, mipmapped: false)
@@ -135,7 +139,11 @@ final class LongExposureAligner: @unchecked Sendable {
         }
         guard let ref = refTex else {
             guard let tex = make(.r16Float), let aligned = make(.rgba16Float),
-                  let enc = commandBuffer.makeComputeCommandEncoder() else { return input }
+                  let enc = commandBuffer.makeComputeCommandEncoder() else {
+                // Adopting a later frame as the reference would align the rest to it and leave the first one off.
+                disabled = true
+                return input
+            }
             refTex = tex
             alignedTex = aligned
             enc.setComputePipelineState(refPipeline)

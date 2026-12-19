@@ -271,6 +271,8 @@ public enum LongExposureSubjectImage {
     public static func gain(halves: [UInt16], width: Int, height: Int, around point: CGPoint) -> Float {
         let reach = 0.12
         guard point.x.isFinite, point.y.isFinite, width > 0, height > 0 else { return 0.8 }
+        // Clamped: a point far outside the picture would overflow Int().
+        let point = CGPoint(x: min(max(point.x, 0), 1), y: min(max(point.y, 0), 1))
         let x0 = max(0, Int((point.x - reach) * Double(width))), x1 = min(width, Int((point.x + reach) * Double(width)) + 1)
         let y0 = max(0, Int((point.y - reach) * Double(height))), y1 = min(height, Int((point.y + reach) * Double(height)) + 1)
         var peaks: [Float] = []

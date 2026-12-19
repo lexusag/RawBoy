@@ -418,6 +418,7 @@ public final class LongExposureAccumulator: @unchecked Sendable {
             snapshotsValue = nil
             aligner?.release()
             aligner = nil
+            alignsValue = false
             currentSlot = 0
             widthValue = 0
             heightValue = 0

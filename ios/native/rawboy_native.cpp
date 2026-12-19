@@ -142,7 +142,10 @@ void rb_shadow_desaturate(RBImage* image, float lowSigma, float highSigma) {
         for (int bx = 0; bx + block <= w; bx += block) {
             float sum = 0;
             for (int y = by; y < by + block; y += 2)
-                for (int x = bx; x < bx + block; x += 2) sum += luma(px.data() + (size_t(y) * w + x) * 3);
+                for (int x = bx; x < bx + block; x += 2) {
+                    const float l = luma(px.data() + (size_t(y) * w + x) * 3);
+                    if (std::isfinite(l)) sum += l;  // a NaN sum would break the sort's ordering
+                }
             blocks.emplace_back(sum, (by / block) * 100000 + bx / block);
         }
     if (blocks.size() < 10) return;
@@ -153,6 +156,7 @@ void rb_shadow_desaturate(RBImage* image, float lowSigma, float highSigma) {
         for (int y = by; y < by + block; y += 2)
             for (int x = bx; x + 1 < bx + block; x += 2) {
                 const float d = luma(px.data() + (size_t(y) * w + x) * 3) - luma(px.data() + (size_t(y) * w + x + 1) * 3);
+                if (!std::isfinite(d)) continue;
                 s1 += d; s2 += double(d) * d; n += 1;
             }
     }
@@ -165,7 +169,7 @@ void rb_shadow_desaturate(RBImage* image, float lowSigma, float highSigma) {
         uint16_t* p = px.data() + i * 3;
         const float r = rawboy::halfToFloat(p[0]), g = rawboy::halfToFloat(p[1]), b = rawboy::halfToFloat(p[2]);
         const float l = 0.2627f * r + 0.6780f * g + 0.0593f * b;
-        if (l >= hi) continue;
+        if (!std::isfinite(l) || l >= hi) continue;
         float t = (l - lo) / (hi - lo);
         t = std::min(std::max(t, 0.0f), 1.0f);
         t = t * t * (3.0f - 2.0f * t);
