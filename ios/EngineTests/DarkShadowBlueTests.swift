@@ -22,7 +22,7 @@ final class DarkShadowBlueTests: XCTestCase {
     }
     private static func neutralStrength(iso: Float) -> Float { iso > 0 ? min(max(log2f(iso / 200) / 3, 0), 1) : 0 }
 
-    private struct Stats { var mean = [Double](repeating: 0, count: 3); var std = [Double](repeating: 0, count: 3) }
+    private struct Stats { var mean = [Double](repeating: 0, count: 3); var std = [Double](repeating: 0, count: 3); var midSat = 0.0 }
 
     private func darkStats(_ image: CGImage) -> Stats {
         let w = image.width, h = image.height
@@ -63,13 +63,20 @@ final class DarkShadowBlueTests: XCTestCase {
             }
         }
         for c in 0..<3 { s.mean[c] /= n; s.std[c] = max(0, sq[c] / n - s.mean[c] * s.mean[c]).squareRoot() }
+        // Mid-tone colour: mean (max-min)/max over sampled pixels with luma 80...180 (shows a grey look if it falls).
+        var satSum = 0.0, satN = 0.0
+        for i in stride(from: 0, to: w * h * 4, by: 16) {
+            let r = Double(data[i]), g = Double(data[i + 1]), b = Double(data[i + 2])
+            let l = 0.2126 * r + 0.7152 * g + 0.0722 * b
+            if l >= 80, l <= 180 { let mx = max(r, g, b), mn = min(r, g, b); satSum += (mx - mn) / max(mx, 1); satN += 1 }
+        }
+        s.midSat = satN > 0 ? satSum / satN : 0
         return s
     }
 
     /** One variant: [fixBlack] exact black + pedestal, [neutral] shadow colour fade, [floorDenoise] the dark-scene colour denoise floor. */
-    private func render(_ url: URL, fixBlack: Bool, neutral: Bool, floorDenoise: Bool, shadowLift: Bool = true) throws -> Stats {
-        let img = try RawImage.open(data: try Data(contentsOf: url, options: .mappedIfSafe),
-                                    exactBlack: fixBlack, blackPedestal: fixBlack ? -1 : 0)
+    private func render(_ url: URL, fixBlack: Bool, neutralDiv: Float, floorDenoise: Bool, shadowLift: Bool = true, extraBlack: Float = 0) throws -> Stats {
+        let img = try RawImage.open(data: try Data(contentsOf: url, options: .mappedIfSafe), extraBlack: extraBlack)  // fixBlack unavailable here (357b996e not in this build)
         defer { img.close() }
         let a = AutoAnalysis.analyze(img, label: "dark", noiseIsoScale: 4, fallbackIso: Float(img.iso), detectSkin: false,
                                      meter: nil, phoneAe: true, captureEv: 0, splitLuma: false, skinFeatures: false)
@@ -78,9 +85,9 @@ final class DarkShadowBlueTests: XCTestCase {
             params.colorDenoise = max(params.colorDenoise ?? 0, Self.darkSceneColorDenoise(key: a.stats.key))
         }
         if shadowLift { params.shadows = max(params.shadows, Self.backlightShadows(a.stats)) }
-        if neutral {
+        if neutralDiv > 0 {
             let strength = Self.neutralStrength(iso: a.stats.iso * 4)
-            if strength > 0, a.stats.key > 0 { img.neutralizeShadows(knee: a.stats.key / 8, strength: strength) }
+            if strength > 0, a.stats.key > 0 { img.neutralizeShadows(knee: a.stats.key / neutralDiv, strength: strength) }
         }
         let shader = ShaderParams.from(params, asShot: a.defaults, lut: nil, lens: LensTransform(info: img.lens, params: params),
                                        base: a.base, bloomSources: a.bloom, skinMask: a.skin)
@@ -91,16 +98,13 @@ final class DarkShadowBlueTests: XCTestCase {
     func testBlueInDarkestBlocksByStep() throws {
         guard let path = ProcessInfo.processInfo.environment["RAWBOY_DARK_DNG"] else { throw XCTSkip("RAWBOY_DARK_DNG not set") }
         let url = URL(fileURLWithPath: path)
-        let rows: [(String, Bool, Bool, Bool, Bool)] = [
-            ("base", false, false, false, true), ("no shadow lift", false, false, false, false),
-            ("+exact black", true, false, false, true), ("+colour floor", false, false, true, true),
-            ("+neutral", false, true, false, true), ("all", true, true, true, true),
-        ]
-        for (name, fix, neutral, floor, lift) in rows {
-            let s = try render(url, fixBlack: fix, neutral: neutral, floorDenoise: floor, shadowLift: lift)
-            let line = String(format: "%@ | %@ | mean R %.1f G %.1f B %.1f | std R %.2f G %.2f B %.2f | B-R %.2f",
+        let rows: [(String, Float)] = [("base", 0), ("extraBlack 0.0005", 0.0005), ("extraBlack 0.001", 0.001),
+                                       ("extraBlack 0.002", 0.002), ("extraBlack 0.004", 0.004)]
+        for (name, eb) in rows {
+            let s = try render(url, fixBlack: false, neutralDiv: 0, floorDenoise: false, shadowLift: true, extraBlack: eb)
+            let line = String(format: "%@ | %@ | mean R %.1f G %.1f B %.1f | std R %.2f G %.2f B %.2f | B-R %.2f | midSat %.3f",
                               url.lastPathComponent, name, s.mean[0], s.mean[1], s.mean[2], s.std[0], s.std[1], s.std[2],
-                              s.mean[2] - s.mean[0])
+                              s.mean[2] - s.mean[0], s.midSat)
             print("DARKBLUE", line)
         }
     }
