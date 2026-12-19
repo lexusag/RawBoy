@@ -39,8 +39,6 @@ final class TimelapseEditorModel: ObservableObject {
     /** One picture of the clip with the film look on, drawn over the player: the look at a glance, not the render. */
     @Published private(set) var filmSample: CGImage?
     /** GIF options; the export sheet's pickers. */
-    @Published var gifWidth = 480
-    @Published var gifFps = 12
 
     let player = AVPlayer()
     /** Reads the saved-to-Photos step (the camera's `PhotoSaver`): nil when Photos has the file, else why not. */
@@ -59,8 +57,9 @@ final class TimelapseEditorModel: ObservableObject {
     private var wantsPlaying = true
     private var sheetOpen = false
 
-    static let gifWidths = [320, 480, 640]
-    static let gifRates = [10, 12, 15]
+    /** GIF settings, best first: the first whose file stays under `gifTargetBytes` (a message app's comfortable size) wins. */
+    static let gifLadder: [(width: Int, fps: Int)] = [(480, 12), (400, 12), (320, 10)]
+    static let gifTargetBytes: Int64 = 8 << 20
 
     init(manifest: TimelapseManifest, saveToPhotos: @escaping (URL) async -> Error?) {
         self.manifest = manifest
@@ -91,7 +90,46 @@ final class TimelapseEditorModel: ObservableObject {
                 if self.wantsPlaying, !self.sheetOpen { self.player.play() }
             }
         }
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["RAWBOY_TIMELAPSE_AUTOTEST"] != nil { runAutotest() }
+        #endif
     }
+
+    #if DEBUG
+    /**
+     * RAWBOY_TIMELAPSE_AUTOTEST=1: sets Boomerang + film + light stabilization at 8x, renders the video and the GIF to
+     * temporary files (nothing goes to Photos, no share sheet is waited on) and logs the times, sizes and heat
+     * (category TimelapseAutotest).
+     */
+    private func runAutotest() {
+        let log = Logger(subsystem: "app.rawboy", category: "TimelapseAutotest")
+        edits.speed = 8
+        edits.boomerang = true
+        edits.film = "portra400"
+        edits.stabilize = .light
+        Task { [self] in
+            log.notice("autotest start: source \(manifest.duration, privacy: .public) s, \(manifest.width, privacy: .public)x\(manifest.height, privacy: .public), heat \(ProcessInfo.processInfo.thermalState.rawValue, privacy: .public), estimate \(renderEstimate ?? -1, privacy: .public) s")
+            let t0 = Date()
+            do {
+                let url = FileManager.default.temporaryDirectory.appendingPathComponent("autotest-" + stamp() + ".mp4")
+                try await renderVideo(to: url)
+                let probe = await TimelapseRender.probe(url)
+                let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int64) ?? 0
+                log.notice("autotest video done in \(Date().timeIntervalSince(t0), privacy: .public) s: \(probe?.duration ?? -1, privacy: .public) s \(probe?.width ?? 0, privacy: .public)x\(probe?.height ?? 0, privacy: .public), \(size ?? 0, privacy: .public) bytes, heat \(ProcessInfo.processInfo.thermalState.rawValue, privacy: .public)")
+                try? FileManager.default.removeItem(at: url)
+            } catch {
+                log.error("autotest video failed: \(error.localizedDescription, privacy: .public)")
+            }
+            let t1 = Date()
+            exportGif()
+            while shareURLs == nil, exportTask != nil { try? await Task.sleep(nanoseconds: 500_000_000) }
+            let gif = shareURLs?.first
+            let gifSize = gif.flatMap { try? FileManager.default.attributesOfItem(atPath: $0.path)[.size] as? Int64 } ?? 0
+            log.notice("autotest gif \(gif != nil ? "done" : "FAILED", privacy: .public) in \(Date().timeIntervalSince(t1), privacy: .public) s, \(gifSize ?? 0, privacy: .public) bytes, heat \(ProcessInfo.processInfo.thermalState.rawValue, privacy: .public)")
+            shareURLs = nil
+        }
+    }
+    #endif
 
     deinit {
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
@@ -105,17 +143,21 @@ final class TimelapseEditorModel: ObservableObject {
     var outputSeconds: Double { edits.outputSeconds(sourceDuration: manifest.duration) }
     var keptSeconds: Double { edits.keptSeconds(sourceDuration: manifest.duration) }
 
-    var gifFrames: Int {
-        TimelapseRender.gifFrames(seconds: edits.outputSeconds(sourceDuration: manifest.duration, forVideo: false), fps: gifFps)
+    private func gifBytes(width: Int, fps: Int) -> Int64 {
+        let seconds = edits.outputSeconds(sourceDuration: manifest.duration, forVideo: false)
+        let size = edits.croppedSize(width: manifest.width, height: manifest.height)
+        let w = min(width, size.width)
+        let h = Int((Double(w) * Double(size.height) / Double(max(1, size.width))).rounded())
+        return TimelapseGifEstimate.bytes(frames: TimelapseRender.gifFrames(seconds: seconds, fps: fps), width: w, height: h)
     }
 
-    /** The GIF's size line: width, rate and the rough file size. */
-    var gifEstimate: Int64 {
-        let size = edits.croppedSize(width: manifest.width, height: manifest.height)
-        let w = min(gifWidth, size.width)
-        let h = Int((Double(w) * Double(size.height) / Double(max(1, size.width))).rounded())
-        return TimelapseGifEstimate.bytes(frames: gifFrames, width: w, height: h)
+    /** Width and rate the GIF is made at: no choice is offered, the size follows the clip's length. */
+    var gifSettings: (width: Int, fps: Int) {
+        Self.gifLadder.first { gifBytes(width: $0.width, fps: $0.fps) <= Self.gifTargetBytes } ?? Self.gifLadder[Self.gifLadder.count - 1]
     }
+
+    /** The GIF's rough file size. */
+    var gifEstimate: Int64 { gifBytes(width: gifSettings.width, fps: gifSettings.fps) }
 
     var gifCut: Bool {
         edits.outputSeconds(sourceDuration: manifest.duration, forVideo: false) > TimelapseGifEstimate.maxSeconds
@@ -196,14 +238,14 @@ final class TimelapseEditorModel: ObservableObject {
     var blurAvailable: Bool { edits.speed >= TimelapseEdits.minBlurSpeed }
 
     /**
-     * A rough time the heavy stages take, in seconds, nil when the render is a plain one. A film look is ~0.4 s a picture
+     * A rough time the heavy stages take, in seconds, nil when the render is a plain one. A film look is ~0.1 s a picture
      * at the render's size, a stabilization ~0.03 s, every blended source picture ~0.02 s (iPhone 17 Pro Max, 1080p).
      */
     var renderEstimate: Double? {
         guard edits.isHeavy else { return nil }
         let pictures = edits.outputSeconds(sourceDuration: manifest.duration, forVideo: false) * 30
         var each = Double(edits.blurFrames) * 0.02
-        if edits.film != nil { each += 0.4 }
+        if edits.film != nil { each += 0.1 }
         if edits.stabilize != .off { each += 0.03 }
         return pictures * each
     }
@@ -319,12 +361,12 @@ final class TimelapseEditorModel: ObservableObject {
                 var plain = TimelapseEdits()
                 plain.speed = 1
                 let plan = try await TimelapseRender.plan(source: video, edits: plain, forVideo: false)
-                try await TimelapseRender.exportGif(plan, width: gifWidth, fps: gifFps, to: url) { [weak self] p in
+                try await TimelapseRender.exportGif(plan, width: gifSettings.width, fps: gifSettings.fps, to: url) { [weak self] p in
                     Task { @MainActor in self?.progress = 0.7 + 0.3 * p }
                 }
             } else {
                 let plan = try await TimelapseRender.plan(source: source, edits: edits, forVideo: false)
-                try await TimelapseRender.exportGif(plan, width: gifWidth, fps: gifFps, to: url) { [weak self] p in
+                try await TimelapseRender.exportGif(plan, width: gifSettings.width, fps: gifSettings.fps, to: url) { [weak self] p in
                     Task { @MainActor in self?.progress = p }
                 }
             }

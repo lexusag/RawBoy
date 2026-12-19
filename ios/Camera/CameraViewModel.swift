@@ -752,6 +752,20 @@ final class CameraViewModel: ObservableObject {
             }
         }
         #endif
+        #if DEBUG
+        // Debug: RAWBOY_TIMELAPSE_AUTOTEST=<seconds> records a timelapse of that length by itself, then the editor autotest runs.
+        if let seconds = ProcessInfo.processInfo.environment["RAWBOY_TIMELAPSE_AUTOTEST"].flatMap(Double.init) {
+            Task { [weak self] in
+                for _ in 0..<120 where self?.status != .ready { try? await Task.sleep(nanoseconds: 500_000_000) }
+                guard let self, self.status == .ready else { return }
+                self.setTimelapseMode(true)
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                self.shutter()
+                try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+                self.stopRecording()
+            }
+        }
+        #endif
         saver.developer = { [weak self] shot in
             guard let self else { throw CameraController.Failure(message: "camera closed") }
             return try await self.developShot(shot)

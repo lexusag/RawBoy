@@ -438,19 +438,10 @@ private struct TimelapseExportSheet: View {
                     }
                     VStack(spacing: 10) {
                         exportRow(icon: "photo.stack", title: "GIF",
-                            detail: tr("%s px · %s fps · about %s",
-                                       model.gifWidth, model.gifFps, ByteCountFormatter.string(fromByteCount: model.gifEstimate, countStyle: .file))) {
+                            detail: tr("about %s", ByteCountFormatter.string(fromByteCount: model.gifEstimate, countStyle: .file))) {
                             dismiss()
                             model.exportGif()
                         }
-                        Picker(tr("Width"), selection: $model.gifWidth) {
-                            ForEach(TimelapseEditorModel.gifWidths, id: \.self) { Text("\($0) px").tag($0) }
-                        }
-                        .pickerStyle(.segmented)
-                        Picker(tr("Frame rate"), selection: $model.gifFps) {
-                            ForEach(TimelapseEditorModel.gifRates, id: \.self) { Text("\($0) " + tr("fps")).tag($0) }
-                        }
-                        .pickerStyle(.segmented)
                         if model.gifCut {
                             Text(tr("A GIF holds at most 30 seconds: the rest is cut."))
                                 .font(.caption)

@@ -352,8 +352,6 @@ let ukrainian: [String: String] = [
         "Оптимальна",
     "High":
         "Висока",
-    "Frame rate":
-        "Частота кадрів",
     "24 fps for a cinema look; 30 fps for smoother motion":
         "24 к/с для кінематографічного вигляду; 30 к/с для плавнішого руху",
     "30 fps":
@@ -1551,6 +1549,10 @@ let ukrainian: [String: String] = [
         "Таймлапс",
     "Export failed: %s":
         "Не вдалося експортувати: %s",
+    "Frame rate":
+        "Частота кадрів",
+    "about %s":
+        "приблизно %s",
     "Timelapse preview":
         "Перегляд таймлапсу",
     "Boomerang":
@@ -1603,10 +1605,6 @@ let ukrainian: [String: String] = [
         "Кінець фрагмента",
     "Save the video to Photos":
         "Зберегти відео у «Фото»",
-    "%s px · %s fps · about %s":
-        "%s px · %s к/с · близько %s",
-    "Width":
-        "Ширина",
     "fps":
         "к/с",
     "A GIF holds at most 30 seconds: the rest is cut.":
