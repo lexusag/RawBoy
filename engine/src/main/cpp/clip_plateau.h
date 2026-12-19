@@ -14,22 +14,42 @@
 namespace rawboy {
 
 /**
+ * The smallest gap between populated bins in the 2048 bins under [v]: 1 for real sensor data, the quantization step for
+ * a raw whose 10/12-bit values were scaled up to 16 bits (only every 64th bin is ever populated).
+ */
+inline int populatedStep(const std::vector<uint32_t>& hist, int v) {
+    int step = 0, last = -1;
+    for (int i = std::max(0, v - 2048); i < v; ++i) {
+        if (hist[i] == 0) continue;
+        if (last >= 0 && (step == 0 || i - last < step)) step = i - last;
+        last = i;
+    }
+    return std::clamp(step, 1, 256);
+}
+
+/**
  * The plateau of one channel's histogram [hist] (65536 bins, [pixels] in total), or -1. It is the highest value whose
  * three neighbouring bins hold at least [minShare] of the pixels, with that pile at least [edgeRatio] times what the
  * bins 8..12 below it hold: a sharp edge, not the tail of a smooth distribution (a bright wall's noise has none).
+ * Quantized data (a populated bin only every q-th) is measured in cells of q bins: neighbourhood and the 8..12 range
+ * are scaled by q, else its empty bins read as a cliff under any smooth slope.
  */
 inline int findClipPlateau(const std::vector<uint32_t>& hist, size_t pixels, double minShare = 1e-4,
                            double edgeRatio = 4.0) {
     if (hist.size() != 65536 || pixels == 0) return -1;
     const double minCount = minShare * double(pixels);
     for (int v = 65534; v >= 64; --v) {
-        const double s = double(hist[v - 1]) + hist[v] + hist[v + 1];
-        if (s < minCount) continue;
+        if (double(hist[v - 1]) + hist[v] + hist[v + 1] < minCount) continue;
+        const int q = populatedStep(hist, v);
+        const int r = std::max(1, q / 2);
+        if (v + r > 65535 || v - 12 * q < 0) return -1;
+        double s = 0.0;
+        for (int i = v - r; i <= v + r; ++i) s += hist[i];
         double below = 0.0;
-        for (int i = v - 12; i < v - 8; ++i) below += hist[i];
+        for (int i = v - 12 * q; i < v - 8 * q; ++i) below += hist[i];
         if (s < edgeRatio * std::max(below, 1.0)) return -1;  // a smooth slope: no plateau under the highest dense bin
-        int best = v - 1;
-        for (int i = v; i <= v + 1; ++i)
+        int best = v - r;
+        for (int i = v - r; i <= v + r; ++i)
             if (hist[i] > hist[best]) best = i;
         return best;
     }
