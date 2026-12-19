@@ -78,13 +78,6 @@ RB_API float rb_iso(const RBImage* image);
 RB_API float rb_baseline_exposure(const RBImage* image);
 /** Value of a photosite clipped in every channel (blown highlights), 0 when unknown (see DecodedImage::clipLevel). */
 RB_API float rb_clip_level(const RBImage* image);
-/**
- * Fades colour out of the image's darkest pixels (linear Rec.2020, 1.0 = clip): below [knee] (luminance) the chroma is
- * blended towards the pixel's own luminance, fully neutral below knee / 8, by up to [strength] (0..1). The white balance
- * scales each channel's noise by its own multiplier, so noise near black reads as a colour cast (blue); this takes the
- * colour back out where there is only noise. iOS Camera only (not in the shared decoders).
- */
-RB_API void rb_shadow_neutralize(RBImage* image, float knee, float strength);
 RB_API const char* rb_camera(const RBImage* image);
 RB_API const char* rb_decoder(const RBImage* image);
 RB_API const char* rb_lens_name(const RBImage* image);

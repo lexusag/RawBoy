@@ -239,14 +239,6 @@ public final class RawImage: @unchecked Sendable {
         return (rect, sources)
     }
 
-    /**
-     * Takes the colour out of the darkest pixels (see rb_shadow_neutralize): luminance below [knee] (1.0 = sensor clip) fades
-     * to neutral, fully below knee / 8, by up to [strength] (0...1). Camera shots only.
-     */
-    public func neutralizeShadows(knee: Float, strength: Float) {
-        _ = withOpenHandle { rb_shadow_neutralize($0, knee, strength) }
-    }
-
     public func close() {
         lock.lock()
         defer { lock.unlock() }

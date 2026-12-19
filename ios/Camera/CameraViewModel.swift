@@ -5092,12 +5092,6 @@ final class CameraViewModel: ObservableObject {
                         autoBase = SceneRecognition.apply(a.autoBase, stats: a.stats, light: sceneLight)
                     }
                     let noise = img.measureNoise()
-                    // Noise near black is scaled by each channel's white-balance multiplier (blue's is the largest), which
-                    // reads as a blue cast in the deepest shadows: take the colour back out where only noise is left.
-                    if !displaySource {
-                        let strength = Self.shadowNeutralStrength(iso: a.stats.iso * lumaScale)
-                        if strength > 0, a.stats.key > 0 { img.neutralizeShadows(knee: a.stats.key / 8, strength: strength) }
-                    }
                     var lumaBase = autoBase
                     if !displaySource && measuredLuma && noise.measured {
                         // Replaces the ISO table's luma; the look's own floor (LUT looks) still applies in develop.
@@ -5121,8 +5115,7 @@ final class CameraViewModel: ObservableObject {
                             params.denoise = max(params.denoise, Self.highIsoDenoise(a.stats.iso * lumaScale))
                         }
                         params.colorDenoise = max(Self.measuredColorDenoise(noise, exposure: params.exposure, denoise: params.denoise) ?? params.denoise,
-                                                  params.colorDenoise ?? 0,
-                                                  Self.darkSceneColorDenoise(key: a.stats.key, effectiveFrames: effFrames))
+                                                  params.colorDenoise ?? 0)
                         // Single-frame shots teach the lens's scale; merged bursts are already cleaner and must not skew it.
                         if effFrames <= 1.01 {
                             learned = NoiseSelfTuning.learn(lensKey: noiseKey, front: s.front, model: DeviceReport.modelIdentifier,
@@ -5421,20 +5414,6 @@ final class CameraViewModel: ObservableObject {
      * [fullKey] and eases off with merged frames, whose noise is already lower. Develop-level only: per-channel strength
      * would need a shader change.
      */
-    /** How much colour to take out of the deepest shadows: more as the (noise-scaled) ISO rises; none at base ISO. */
-    nonisolated static func shadowNeutralStrength(iso: Float) -> Float {
-        guard iso > 0 else { return 0 }
-        return min(max(log2f(iso / 200) / 3, 0), 1)
-    }
-
-    nonisolated static func darkSceneColorDenoise(key: Float, effectiveFrames: Float) -> Float {
-        let fullKey: Float = 0.02
-        guard key > 0, key < fullKey else { return 0 }
-        let dark = 1 - key / fullKey
-        let merged = 1 / max(1, sqrtf(effectiveFrames))
-        return (50 * dark * (0.5 + 0.5 * merged)).rounded()
-    }
-
     private nonisolated static func highIsoDenoise(_ equivalentIso: Float) -> Float {
         if equivalentIso <= 3200 { return 0 }
         let stops = log2f(equivalentIso / 3200)

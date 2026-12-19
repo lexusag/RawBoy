@@ -86,10 +86,6 @@ final class DarkShadowBlueTests: XCTestCase {
             params.colorDenoise = max(params.colorDenoise ?? 0, Self.darkSceneColorDenoise(key: a.stats.key))
         }
         if shadowLift { params.shadows = max(params.shadows, Self.backlightShadows(a.stats)) }
-        if neutralDiv > 0 {
-            let strength = Self.neutralStrength(iso: a.stats.iso * 4)
-            if strength > 0, a.stats.key > 0 { img.neutralizeShadows(knee: a.stats.key / neutralDiv, strength: strength) }
-        }
         let shader = ShaderParams.from(params, asShot: a.defaults, lut: nil, lens: LensTransform(info: img.lens, params: params),
                                        base: a.base, bloomSources: a.bloom, skinMask: a.skin)
         let cg = try Exporter().renderCGImage(img, params: shader, maxLongSide: 1000, gpu: ExportGpu())
@@ -99,7 +95,7 @@ final class DarkShadowBlueTests: XCTestCase {
     func testBlueInDarkestBlocksByStep() throws {
         guard let path = ProcessInfo.processInfo.environment["RAWBOY_DARK_DNG"] else { throw XCTSkip("RAWBOY_DARK_DNG not set") }
         let url = URL(fileURLWithPath: path)
-        let rows: [(String, Bool, Float, Bool)] = [("pedestal black", true, 0, false), ("pedestal + floor", true, 0, true)]
+        let rows: [(String, Bool, Float, Bool)] = [("base", false, 0, false), ("pedestal black", true, 0, false)]
         for (name, fix, nd, fl) in rows {
             let s = try render(url, fixBlack: fix, neutralDiv: nd, floorDenoise: fl, shadowLift: true)
             let line = String(format: "%@ | %@ | mean R %.1f G %.1f B %.1f | std R %.2f G %.2f B %.2f | B-R %.2f | midSat %.3f",
