@@ -850,3 +850,7 @@ focus ring and loupe follow the picture.
 **Keep screen on** (Settings › Viewfinder on Android, General on iOS; on by default): the phone doesn't lock by itself while the camera is on
 screen. Leaving the app gives the phone its own auto-lock back. While recording it never locks, whatever the setting.
 RawBoy (Pro) and RawBoy Auto show their messages the same way, under the top bar.
+
+## Blown highlights (iOS)
+
+Shots decoded by the Camera (`rb_open_black` with `exactBlack` and a negative pedestal) find each channel's real clip from the pixels (`engine/src/main/cpp/clip_plateau.h`): merged and DR shots clip every channel at one lower raw level, which white balance turns magenta, and the highlight blend then pulls blown pixels to neutral from that level. Host test: `tools/clip_plateau/run.sh`.

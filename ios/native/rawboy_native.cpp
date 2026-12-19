@@ -68,6 +68,10 @@ RBImage* rb_open_black(const uint8_t* data, size_t size, float extraBlack, bool 
     rawboy::BlackFix black;
     black.exact = exactBlack;
     black.pedestal = pedestal;
+    // RawBoy Camera's shots (the only caller that takes the black exactly and sizes the pedestal from the file) clip
+    // below the white level after burst merges and DR tail frames: find each channel's real clip so blown white stays
+    // neutral instead of magenta. Pro, Auto and Desktop decode as before.
+    black.clipPlateau = exactBlack && pedestal < 0.0f;
     try {
         auto handle = std::make_unique<RBImage>();
         std::string reason;

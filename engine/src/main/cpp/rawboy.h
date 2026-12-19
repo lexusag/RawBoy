@@ -217,6 +217,8 @@ struct BlackFix {
     float pedestal = 0.0f;
     /** DN of black beyond the file's per camera colour (R, G, B): the sensor's black where the file's is off. */
     float offset[3] = {0.0f, 0.0f, 0.0f};
+    /** Find each channel's real clip from the pixels (clip_plateau.h) instead of assuming white level x multiplier; off by default and not part of any(). */
+    bool clipPlateau = false;
 
     bool any() const { return exact || pedestal != 0.0f || offset[0] != 0.0f || offset[1] != 0.0f || offset[2] != 0.0f; }
 };

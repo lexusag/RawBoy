@@ -2,6 +2,7 @@
 
 #include <cstring>
 #include "color_math.h"
+#include "clip_plateau.h"
 
 #include "libraw_parallel.h"
 
@@ -810,6 +811,8 @@ bool decodeWithLibRaw(const uint8_t* data, size_t size, DecodedImage& out, std::
     // Each channel's output at the sensor's clip (pre_mul is normalised to its largest, which reaches 65535).
     float clip[3];
     for (int c = 0; c < 3; ++c) clip[c] = 65535.0f * color.pre_mul[c] * fixGain - blackOut[c];
+    if (blackFix.clipPlateau)
+        detectClipPlateaus(src, static_cast<size_t>(w) * h, srcStep, fixGain, blackOut, clip);
     out.clipLevel = (clip[0] + clip[1] + clip[2]) / 3.0f * scale;
 
     const GainEvaluator gains[3] = {GainEvaluator(channelMaps[0], w), GainEvaluator(channelMaps[1], w),
