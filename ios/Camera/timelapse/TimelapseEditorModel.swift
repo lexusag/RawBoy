@@ -28,14 +28,30 @@ final class TimelapseEditorModel: ObservableObject {
             guard edits != oldValue else { return }
             manifest.edits = edits
             scheduleSave()
-            schedulePreview()
+            // Not while an export runs (it shares the GPU and the disk): rebuilt when the export ends.
+            if job == nil { schedulePreview() } else { previewStale = true }
         }
     }
+    private var previewStale = false
     @Published private(set) var strip: [CGImage] = []
-    @Published private(set) var job: TimelapseJob?
+    @Published private(set) var job: TimelapseJob? {
+        didSet {
+            if job == nil, oldValue != nil, previewStale {
+                previewStale = false
+                schedulePreview()
+            }
+        }
+    }
     @Published private(set) var progress = 0.0
     @Published var notices: [Notice] = []
-    @Published var shareURLs: [URL]?
+    @Published var shareURLs: [URL]? {
+        didSet {
+            // The temporary exports go when the share panel closes; the original recording is not ours to delete.
+            guard shareURLs == nil, let old = oldValue else { return }
+            let tmp = FileManager.default.temporaryDirectory.path
+            for url in old where url != source && url.path.hasPrefix(tmp) { try? FileManager.default.removeItem(at: url) }
+        }
+    }
     /** One picture of the clip with the film look on, drawn over the player: the look at a glance, not the render. */
     @Published private(set) var filmSample: CGImage?
     /** GIF options; the export sheet's pickers. */
@@ -169,6 +185,13 @@ final class TimelapseEditorModel: ObservableObject {
         player.pause()
         wantsPlaying = false
         flushSave()
+        // The rendered preview is a temporary file: gone with the editor (`appeared` makes it again).
+        previewTask?.cancel()
+        looper?.disableLooping()
+        looper = nil
+        player.removeAllItems()
+        setPreview(file: nil)
+        previewProgress = nil
     }
 
     /** A sheet or the share panel covers the picture: no decoding behind it. */

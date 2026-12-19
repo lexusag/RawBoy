@@ -46,10 +46,23 @@ final class TimelapseFilm: @unchecked Sendable {
         return try await renderer.render(shader, preview: preview, maxDimension: side)
     }
 
+    private static let cacheLock = NSLock()
+    private nonisolated(unsafe) static var cached: (id: String, film: TimelapseFilm)?
+
+    /** The last look's film: every preview render of the same look reuses it (reading the stock's LUTs is the slow part). */
+    static func shared(look id: String) throws -> TimelapseFilm {
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        if let cached, cached.id == id { return cached.film }
+        let film = try TimelapseFilm(look: id)
+        cached = (id, film)
+        return film
+    }
+
     /** A stage for `TimelapseFrames`: nil when [edits] has no film. Reads the stock now, so a missing one fails early. */
     static func stage(for edits: TimelapseEdits) throws -> TimelapseFrames.FilmStage? {
         guard let id = edits.film else { return nil }
-        let film = try TimelapseFilm(look: id)
+        let film = try shared(look: id)
         let strength = edits.filmStrength
         return { try await film.develop($0, strength: strength) }
     }

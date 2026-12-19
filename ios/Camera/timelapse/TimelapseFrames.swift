@@ -123,6 +123,7 @@ enum TimelapseFrames {
         output.videoComposition = plan.videoComposition
         reader.add(output)
         guard reader.startReading() else { throw Failure(message: reader.error?.localizedDescription ?? "Cannot read the clip") }
+        defer { reader.cancelReading() }
 
         let writer = try FrameWriter(url: url, width: width, height: height, fps: fps, bitsPerPixel: maxSide == nil ? finalBpp : tempBpp,
                                      format: kCVPixelFormatType_32BGRA)
@@ -263,6 +264,7 @@ enum TimelapseFrames {
                 let out = AVAssetReaderTrackOutput(track: track, outputSettings: settings)
                 reader.add(out)
                 guard reader.startReading() else { throw Failure(message: reader.error?.localizedDescription ?? "Cannot read the clip") }
+                defer { reader.cancelReading() }
                 while let sample = out.copyNextSampleBuffer() {
                     try Task.checkCancellation()
                     guard let pixels = CMSampleBufferGetImageBuffer(sample) else { continue }
@@ -288,6 +290,7 @@ enum TimelapseFrames {
                 let out = AVAssetReaderTrackOutput(track: track, outputSettings: settings)
                 reader.add(out)
                 guard reader.startReading() else { throw Failure(message: reader.error?.localizedDescription ?? "Cannot read the clip") }
+                defer { reader.cancelReading() }
                 var pictures: [CVPixelBuffer] = []
                 while let sample = out.copyNextSampleBuffer() {
                     if let pixels = CMSampleBufferGetImageBuffer(sample) { pictures.append(pixels) }
@@ -388,6 +391,9 @@ final class FrameWriter: @unchecked Sendable {
     }
 
     func append(_ buffer: CVPixelBuffer, index: Int) async throws {
+        guard writer.status == .writing else {
+            throw TimelapseFrames.Failure(message: writer.error?.localizedDescription ?? "Cannot write the video")
+        }
         while !input.isReadyForMoreMediaData {
             try Task.checkCancellation()
             if writer.status == .failed {

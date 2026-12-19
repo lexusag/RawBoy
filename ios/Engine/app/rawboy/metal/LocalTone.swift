@@ -151,7 +151,8 @@ final class LocalTonePass {
     }
 
     private let ctx = MetalContext.shared
-    private let pipeline: MTLRenderPipelineState
+    /** nil when the pipeline could not be made: [encode] then hands the input back unchanged. */
+    private let pipeline: MTLRenderPipelineState?
     private var gainTexture: MTLTexture?
     private var gainKey: LocalToneMap?
     private var out: MTLTexture?
@@ -161,14 +162,15 @@ final class LocalTonePass {
         d.vertexFunction = ctx.library.makeFunction(name: "passVertex")
         d.fragmentFunction = ctx.library.makeFunction(name: "localToneFragment")
         d.colorAttachments[0].pixelFormat = .rgba16Float
-        pipeline = try! ctx.device.makeRenderPipelineState(descriptor: d)
+        pipeline = try? ctx.device.makeRenderPipelineState(descriptor: d)
     }
 
     /** Encodes `src` x gain on [commands]; [origin]: the texture's first pixel in image pixels. Returns the result. */
     func encode(_ commands: MTLCommandBuffer, src: MTLTexture, map: LocalToneMap, origin: (x: Int, y: Int),
                 imageWidth: Int, imageHeight: Int) -> MTLTexture {
+        guard let pipeline else { return src }
         if gainKey != map || gainTexture == nil {
-            let t = ctx.makeTexture(.r16Float, map.width, map.height)!
+            guard let t = ctx.makeTexture(.r16Float, map.width, map.height) else { return src }
             let halves = map.multipliers.map { Float16($0).bitPattern }
             halves.withUnsafeBytes {
                 t.replace(region: MTLRegionMake2D(0, 0, map.width, map.height), mipmapLevel: 0,
@@ -180,18 +182,19 @@ final class LocalTonePass {
         if out?.width != src.width || out?.height != src.height {
             out = ctx.makeTexture(.rgba16Float, src.width, src.height, usage: [.shaderRead, .renderTarget])
         }
+        guard let out else { return src }
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = out
         pass.colorAttachments[0].loadAction = .dontCare
         pass.colorAttachments[0].storeAction = .store
         var u = Uniforms(origin: SIMD2(Int32(origin.x), Int32(origin.y)), imageSize: SIMD2(Int32(imageWidth), Int32(imageHeight)))
-        let e = commands.makeRenderCommandEncoder(descriptor: pass)!
+        guard let e = commands.makeRenderCommandEncoder(descriptor: pass) else { return src }
         e.setRenderPipelineState(pipeline)
         e.setFragmentTexture(src, index: 0)
         e.setFragmentTexture(gainTexture, index: 1)
         e.setFragmentBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 0)
         e.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
         e.endEncoding()
-        return out!
+        return out
     }
 }

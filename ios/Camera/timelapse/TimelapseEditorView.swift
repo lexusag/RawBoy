@@ -409,6 +409,13 @@ struct TimelapseTrimBar: View {
                         }
                         .onEnded { _ in startAtDrag = nil; finish() })
                     .accessibilityLabel(tr("Trim start"))
+                    .accessibilityValue("\(Int((start * 100).rounded()))%")
+                    .accessibilityAdjustableAction { direction in
+                        // Each step is 2% of the clip; the setter keeps the handles apart.
+                        begin()
+                        setStart(start + (direction == .increment ? 0.02 : -0.02))
+                        finish()
+                    }
                 handle(height: geo.size.height)
                     .offset(x: w * end - 22 - 6)
                     .gesture(DragGesture(minimumDistance: 0)
@@ -420,6 +427,13 @@ struct TimelapseTrimBar: View {
                         }
                         .onEnded { _ in endAtDrag = nil; finish() })
                     .accessibilityLabel(tr("Trim end"))
+                    .accessibilityValue("\(Int((end * 100).rounded()))%")
+                    .accessibilityAdjustableAction { direction in
+                        // Each step is 2% of the clip; the setter keeps the handles apart.
+                        begin()
+                        setEnd(end + (direction == .increment ? 0.02 : -0.02))
+                        finish()
+                    }
             }
         }
     }

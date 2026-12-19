@@ -192,13 +192,26 @@ enum TimelapseRender {
         ] as CFDictionary)
         let frameProps = [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFDelayTime: 1.0 / Double(fps)]] as CFDictionary
         var written = 0
-        for await result in generator.images(for: times) {
-            try Task.checkCancellation()
-            if case .success(_, let image, _) = result {
-                CGImageDestinationAddImage(destination, image, frameProps)
-                written += 1
+        var last: CGImage?
+        do {
+            for await result in generator.images(for: times) {
+                try Task.checkCancellation()
+                if case .success(_, let image, _) = result {
+                    CGImageDestinationAddImage(destination, image, frameProps)
+                    last = image
+                    written += 1
+                } else if let last, written < count {
+                    // A picture the generator could not make repeats the one before: the GIF keeps the count it was told.
+                    CGImageDestinationAddImage(destination, last, frameProps)
+                    written += 1
+                }
+                progress(Double(written) / Double(count))
             }
-            progress(Double(written) / Double(count))
+            try Task.checkCancellation()
+        } catch {
+            // A cancelled export leaves no partial file.
+            try? FileManager.default.removeItem(at: url)
+            throw error
         }
         guard written > 0, CGImageDestinationFinalize(destination) else {
             try? FileManager.default.removeItem(at: url)

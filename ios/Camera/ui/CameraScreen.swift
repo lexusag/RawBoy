@@ -922,8 +922,15 @@ struct CameraScreen: View {
             .accessibilityLabel(tr("Focus point"))
             .accessibilityIdentifier("cam.focusring")
             .accessibilityValue(vm.subjectName.map { tr($0) } ?? "")
-            // Without one the default activation is the tap: it would re-focus and stop the tracking.
-            .accessibilityAction { vm.trackFocusPoint() }
+            // The default activation is the tap: with double-tap tracking on it is the second tap (tracks the subject);
+            // off, it is the plain tap (focuses again at the point).
+            .accessibilityAction {
+                if vm.settings.doubleTapTracking {
+                    vm.trackFocusPoint()
+                } else if let p = vm.focusPoint {
+                    tapFocus(p.x, p.y)
+                }
+            }
             .accessibilityActions {
                 if !vm.tracking, vm.settings.doubleTapTracking {
                     Button(tr("Track subject")) { vm.trackFocusPoint() }
