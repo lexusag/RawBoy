@@ -239,6 +239,9 @@ public final class RawImage: @unchecked Sendable {
         return (rect, sources)
     }
 
+    /** Fades colour to grey where the light is within the dark-area noise (shadows only). */
+    public func desaturateShadows(low: Float = 0.5, high: Float = 4) { rb_shadow_desaturate(handle, low, high) }
+
     public func close() {
         lock.lock()
         defer { lock.unlock() }
@@ -272,7 +275,7 @@ public final class RawImage: @unchecked Sendable {
      * [extraBlack]: black to take off beyond the file's black level, as a fraction of the white range (LibRaw
      * path only). RawBoy Camera uses it to match the phone's own rendering.
      */
-    public static func open(url: URL, extraBlack: Float = 0) throws -> RawImage {
+    public static func open(url: URL, extraBlack: Float = 0, exactBlack: Bool = false, blackPedestal: Float = 0) throws -> RawImage {
         // Memory-mapped: phone raws are up to ~130 MB and the decoder only reads them.
         var data: Data
         do {
@@ -282,10 +285,15 @@ public final class RawImage: @unchecked Sendable {
         } catch {
             throw RawImageError(message: "Cannot open \(url.lastPathComponent): \(error.localizedDescription)")
         }
-        return try open(data: data, extraBlack: extraBlack)
+        return try open(data: data, extraBlack: extraBlack, exactBlack: exactBlack, blackPedestal: blackPedestal)
     }
 
-    public static func open(data: Data, extraBlack: Float = 0) throws -> RawImage {
+    /**
+     * [exactBlack] / [blackPedestal]: for Bayer DNGs with a per-site BlackLevel, take the file's fractional black off
+     * exactly and keep that many DN of noise below black (< 0: sized from the file's range) instead of clipping it at
+     * zero, which lifts and tints the deepest shadows (see rawboy::BlackFix). Ignored for other files.
+     */
+    public static func open(data: Data, extraBlack: Float = 0, exactBlack: Bool = false, blackPedestal: Float = 0) throws -> RawImage {
         if isHeif(data) || isPng(data) { return try openWithImageIO(data: data) }
         guard !data.isEmpty else { throw RawImageError(message: "The file is empty (or still downloading from iCloud)") }
         var error = [CChar](repeating: 0, count: 512)
@@ -294,7 +302,7 @@ public final class RawImage: @unchecked Sendable {
         // thread of our own with 64 MB.
         let handle = Self.onLargeStack { () -> OpaquePointer? in
             data.withUnsafeBytes { bytes in
-                rb_open(bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count, extraBlack, &error, error.count)
+                rb_open_black(bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count, extraBlack, exactBlack, blackPedestal, &error, error.count)
             }
         }
         guard let handle else {
@@ -353,6 +361,18 @@ public final class RawImage: @unchecked Sendable {
         }
         let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
         let orientation = (properties?[kCGImagePropertyOrientation] as? NSNumber)?.int32Value ?? 1
+        return try openDisplay(image: image, orientation: orientation, file: data)
+    }
+
+    /**
+     * An already decoded display-referred [image] (a video frame, say) as a display source: the same open as a HEIC or
+     * PNG, with no file behind it (so no EXIF). Blocking, one frame at a time: it holds the picture as half floats.
+     */
+    public static func open(displayImage image: CGImage) throws -> RawImage {
+        try openDisplay(image: image, orientation: 1, file: nil)
+    }
+
+    private static func openDisplay(image: CGImage, orientation: Int32, file: Data?) throws -> RawImage {
         let w = image.width, h = image.height
         // Half-float RGBA is 8 bytes a pixel: a hostile or broken file claiming a huge size would ask for gigabytes.
         guard w > 0, h > 0, w * h <= maxImageIOPixels else {
@@ -373,11 +393,14 @@ public final class RawImage: @unchecked Sendable {
         }
         guard drawn else { throw RawImageError(message: "Cannot decode file: no float bitmap context") }
         var error = [CChar](repeating: 0, count: 512)
-        let handle = pixels.withUnsafeBufferPointer { px in
-            data.withUnsafeBytes { file in
-                rb_open_pixels(px.baseAddress, Int32(w), Int32(h), rowBytes, orientation,
-                               file.bindMemory(to: UInt8.self).baseAddress, file.count, &error, error.count)
+        let handle = pixels.withUnsafeBufferPointer { px -> OpaquePointer? in
+            if let file {
+                return file.withUnsafeBytes { bytes in
+                    rb_open_pixels(px.baseAddress, Int32(w), Int32(h), rowBytes, orientation,
+                                   bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count, &error, error.count)
+                }
             }
+            return rb_open_pixels(px.baseAddress, Int32(w), Int32(h), rowBytes, orientation, nil, 0, &error, error.count)
         }
         guard let handle else { throw RawImageError(message: String(cString: error)) }
         return RawImage(handle: handle)

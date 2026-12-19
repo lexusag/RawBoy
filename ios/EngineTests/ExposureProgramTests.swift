@@ -94,6 +94,23 @@ final class ExposureProgramTests: XCTestCase {
         XCTAssertEqual(HighlightProtection.effectiveEv(.ev2, flashOn: false, jpegOnly: false, manualExposure: true), 0)
     }
 
+    func testHighlightProtectionAutoTakesTheScenesLevelAndKeepsTheBypasses() {
+        func ev(_ autoEv: Float, flash: Bool = false, jpeg: Bool = false, manual: Bool = false) -> Float {
+            HighlightProtection.effectiveEv(.auto, flashOn: flash, jpegOnly: jpeg, manualExposure: manual, autoEv: autoEv)
+        }
+        XCTAssertEqual(ev(0), 0)
+        XCTAssertEqual(ev(1), 1)
+        XCTAssertEqual(ev(2), 2)
+        XCTAssertEqual(ev(3), 2)
+        XCTAssertEqual(ev(-1), 0)
+        XCTAssertEqual(ev(2, flash: true), 0)
+        XCTAssertEqual(ev(2, jpeg: true), 0)
+        XCTAssertEqual(ev(2, manual: true), 0)
+        // The fixed levels ignore the scene's pick.
+        XCTAssertEqual(HighlightProtection.effectiveEv(.ev1, flashOn: false, jpegOnly: false, manualExposure: false, autoEv: 2), 1)
+        XCTAssertEqual(HighlightProtection.effectiveEv(.off, flashOn: false, jpegOnly: false, manualExposure: false, autoEv: 2), 0)
+    }
+
     func testHighlightProtectionCaptureTargetAndAppliedDrEv() {
         // DR +2 at EV 0: capture at -2 EV, DNG BaselineExposure delta = +2 EV.
         XCTAssertEqual(HighlightProtection.captureTargetEv(exposureEv: 0, drEv: 2), -2)

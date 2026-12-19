@@ -59,15 +59,23 @@ extern "C" {
 
 bool rb_has_dng_sdk(void) { return RAWBOY_WITH_DNG_SDK != 0; }
 
-RBImage* rb_open(const uint8_t* data, size_t size, float extraBlack, char* error, size_t errorSize) {
+RBImage* rb_open_black(const uint8_t* data, size_t size, float extraBlack, bool exactBlack, float pedestal, char* error,
+                       size_t errorSize) {
     if (!data || size == 0) {
         setError(error, errorSize, "file is empty");
         return nullptr;
     }
+    rawboy::BlackFix black;
+    black.exact = exactBlack;
+    black.pedestal = pedestal;
+    // RawBoy Camera's shots (the only caller that takes the black exactly and sizes the pedestal from the file) clip
+    // below the white level after burst merges and DR tail frames: find each channel's real clip so blown white stays
+    // neutral instead of magenta. Pro, Auto and Desktop decode as before.
+    black.clipPlateau = exactBlack && pedestal < 0.0f;
     try {
         auto handle = std::make_unique<RBImage>();
         std::string reason;
-        if (!rawboy::decodeAny(data, size, handle->image, reason, extraBlack)) {
+        if (!rawboy::decodeAny(data, size, handle->image, reason, extraBlack, false, black)) {
             setError(error, errorSize, "Cannot decode file: " + reason);
             return nullptr;
         }
@@ -78,6 +86,10 @@ RBImage* rb_open(const uint8_t* data, size_t size, float extraBlack, char* error
         setError(error, errorSize, e.what());
     }
     return nullptr;
+}
+
+RBImage* rb_open(const uint8_t* data, size_t size, float extraBlack, char* error, size_t errorSize) {
+    return rb_open_black(data, size, extraBlack, false, 0.0f, error, errorSize);
 }
 
 RBImage* rb_open_pixels(const uint16_t* rgba, int width, int height, size_t rowBytes, int orientation,
@@ -113,6 +125,60 @@ void rb_as_shot_white(const RBImage* image, double* out) {
 float rb_iso(const RBImage* image) { return image->image.iso; }
 float rb_baseline_exposure(const RBImage* image) { return image->image.baselineExposure; }
 float rb_clip_level(const RBImage* image) { return image->image.clipLevel; }
+
+
+void rb_shadow_desaturate(RBImage* image, float lowSigma, float highSigma) {
+    if (!image || !(highSigma > lowSigma) || !(lowSigma > 0.0f)) return;
+    auto& px = image->image.rgb;
+    const int w = image->image.width, h = image->image.height;
+    if (w < 64 || h < 64 || px.size() < size_t(w) * h * 3) return;
+    auto luma = [&](const uint16_t* p) {
+        return 0.2627f * rawboy::halfToFloat(p[0]) + 0.6780f * rawboy::halfToFloat(p[1]) + 0.0593f * rawboy::halfToFloat(p[2]);
+    };
+    // Noise of the darkest part: neighbour-pixel luma differences over the darkest 20% of 16-px blocks.
+    const int block = 16;
+    std::vector<std::pair<float, int>> blocks;
+    for (int by = 0; by + block <= h; by += block)
+        for (int bx = 0; bx + block <= w; bx += block) {
+            float sum = 0;
+            for (int y = by; y < by + block; y += 2)
+                for (int x = bx; x < bx + block; x += 2) {
+                    const float l = luma(px.data() + (size_t(y) * w + x) * 3);
+                    if (std::isfinite(l)) sum += l;  // a NaN sum would break the sort's ordering
+                }
+            blocks.emplace_back(sum, (by / block) * 100000 + bx / block);
+        }
+    if (blocks.size() < 10) return;
+    std::sort(blocks.begin(), blocks.end());
+    double s1 = 0, s2 = 0, n = 0;
+    for (size_t k = 0; k < blocks.size() / 5; ++k) {
+        const int by = (blocks[k].second / 100000) * block, bx = (blocks[k].second % 100000) * block;
+        for (int y = by; y < by + block; y += 2)
+            for (int x = bx; x + 1 < bx + block; x += 2) {
+                const float d = luma(px.data() + (size_t(y) * w + x) * 3) - luma(px.data() + (size_t(y) * w + x + 1) * 3);
+                if (!std::isfinite(d)) continue;
+                s1 += d; s2 += double(d) * d; n += 1;
+            }
+    }
+    if (n < 100) return;
+    const float sigma = float(std::sqrt(std::max(0.0, s2 / n - (s1 / n) * (s1 / n)) / 2.0));
+    if (!(sigma > 0.0f)) return;
+    const float lo = lowSigma * sigma, hi = highSigma * sigma;
+    const size_t count = size_t(w) * h;
+    for (size_t i = 0; i < count; ++i) {
+        uint16_t* p = px.data() + i * 3;
+        const float r = rawboy::halfToFloat(p[0]), g = rawboy::halfToFloat(p[1]), b = rawboy::halfToFloat(p[2]);
+        const float l = 0.2627f * r + 0.6780f * g + 0.0593f * b;
+        if (!std::isfinite(l) || l >= hi) continue;
+        float t = (l - lo) / (hi - lo);
+        t = std::min(std::max(t, 0.0f), 1.0f);
+        t = t * t * (3.0f - 2.0f * t);
+        const float lp = std::max(l, 0.0f);
+        p[0] = rawboy::floatToHalfSigned(lp + (r - l) * t, 0.0f);
+        p[1] = rawboy::floatToHalfSigned(lp + (g - l) * t, 0.0f);
+        p[2] = rawboy::floatToHalfSigned(lp + (b - l) * t, 0.0f);
+    }
+}
 const char* rb_camera(const RBImage* image) { return image->image.camera.c_str(); }
 const char* rb_decoder(const RBImage* image) { return image->image.decoder.c_str(); }
 const char* rb_lens_name(const RBImage* image) { return image->image.lensName.c_str(); }

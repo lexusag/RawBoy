@@ -115,6 +115,10 @@ struct CameraSettings: Equatable {
      * auto-bypassed when flash is on, lens is JPEG-only, or manual ISO/shutter is held.
      */
     var highlightProtection = HighlightProtection.off
+    /** The tone curve that goes with DR (`DrCurve`): softer highlights, shadows not lifted with the rest. On by default. */
+    var drCurve = true
+    /** Local tone (experimental, `LocalToneMap`): opens dark regions of a wide scene on DR shots. Off by default. */
+    var localTone = true
     var warmth: Float = 0
     /**
      * B&W mode (Edition.monoLooks): the photo is black and white, on monoLookId's stock seen through
@@ -196,6 +200,8 @@ struct CameraSettings: Equatable {
     var frameColorMatch = false
     /** Play the camera shutter click on each shot. Where the law requires it, iOS plays it regardless. */
     var shutterSound = false
+    /** Front camera photos and videos are saved mirrored, as the viewfinder shows them. Off (default): the true image, text reads correctly. */
+    var mirrorFront = false
     /** Video recording quality (bitrate); fixed when a recording starts. */
     var videoQuality = VideoQuality.optimal
     /** Video frame rate: 24 fps (cinema cadence) or 30 fps (default). */
@@ -232,8 +238,11 @@ struct CameraSettings: Equatable {
     var shortSideSprockets = false
     /** The FX button (or chip, sideways) on the main screen: a quick panel for the light leak and the frame. Off = no button; the effects still apply from Settings. */
     var showEffectsButton = true
-    /** After a tap, keep focus on what was tapped as it moves (CameraViewModel's tracker); off = the focus stays put. */
-    var trackFocus = false
+    /**
+     * A double-tap on the picture follows the subject (CameraViewModel's tracker), another one lets it go; a single tap
+     * never tracks. Off = the double-tap does nothing. On by default; the old "Track subject after tap" value is not carried over.
+     */
+    var doubleTapTracking = true
     /**
      * Per camera (lensKey): gain from the linearised preview to raw units (1.0 = sensor clip), learned
      * from each shot (raw key / viewfinder key), so the viewfinder's auto exposure matches the final.
@@ -259,6 +268,11 @@ struct CameraSettings: Equatable {
      * the merged 16-bit DNG's highlight headroom (`extraBaselineEv`). Off by default.
      */
     var burstHighlightBracket = false
+    /**
+     * Offers the Night capsule in PHOTO mode when the scene is dark (`LowLight`). It never turns Night on by itself; the
+     * choice (`NightMode`) is not stored: every launch starts with Night off.
+     */
+    var nightHint = true
     /** Selected scene preset for unified Long Exposure mode (Wave 5 Bayer path; default `.water`). */
     var longExposurePreset = LongExposurePreset.water
     /** Target capture duration in seconds for Long Exposure mode (clamped to 2...60 s). */
@@ -401,6 +415,10 @@ enum CameraSettingsStore {
         s.saveHeic = d.object(forKey: "camera.saveHeic") as? Bool ?? def.saveHeic
         s.keepDng = d.object(forKey: "camera.keepDng") as? Bool ?? def.keepDng
         s.rawWithJpeg = d.object(forKey: "camera.rawWithJpeg") as? Bool ?? def.rawWithJpeg
+        #if DEBUG
+        // UI tests: a JPEG next to the DNG, so Documents/debug keeps the developed picture of a shot.
+        if ProcessInfo.processInfo.environment["RAWBOY_RAW_WITH_JPEG"] == "1" { s.rawWithJpeg = true }
+        #endif
         s.rawPreview = d.string(forKey: "camera.rawPreview").flatMap(RawPreview.init(rawValue:)) ?? def.rawPreview
         s.smallExport = d.object(forKey: "camera.smallExport") as? Bool ?? def.smallExport
         s.nonRawLenses = d.object(forKey: "camera.nonRawLenses") as? Bool ?? def.nonRawLenses
@@ -435,6 +453,11 @@ enum CameraSettingsStore {
         s.frameColorAuto = d.object(forKey: "camera.frameColorAuto") as? Bool ?? def.frameColorAuto
         s.frameColorMatch = d.object(forKey: "camera.frameColorMatch") as? Bool ?? def.frameColorMatch
         s.shutterSound = d.object(forKey: "camera.shutterSound") as? Bool ?? def.shutterSound
+        s.mirrorFront = d.object(forKey: "camera.mirrorFront") as? Bool ?? def.mirrorFront
+        #if DEBUG
+        // UI tests (launch arguments reach UserDefaults as strings, not Bools).
+        if let v = ProcessInfo.processInfo.environment["RAWBOY_MIRROR_FRONT"] { s.mirrorFront = v == "1" }
+        #endif
         s.scanQr = d.object(forKey: "camera.scanQr") as? Bool ?? def.scanQr
         s.lensSmudgeWarning = d.object(forKey: "camera.lensSmudgeWarning") as? Bool ?? def.lensSmudgeWarning
         s.instantCapture = d.object(forKey: "camera.instantCapture") as? Bool ?? def.instantCapture
@@ -450,7 +473,7 @@ enum CameraSettingsStore {
             .flatMap(ProRawExposureMode.init(rawValue:)) ?? def.proRawExposureMode
         #endif
         s.grain = d.object(forKey: "camera.grain") as? Bool ?? def.grain
-        s.trackFocus = d.object(forKey: "camera.trackFocus") as? Bool ?? def.trackFocus
+        s.doubleTapTracking = d.object(forKey: "camera.doubleTapTracking") as? Bool ?? def.doubleTapTracking
         let savedRate = d.object(forKey: "camera.randomLightLeakRate") as? Int ?? def.randomLightLeakRate
         s.randomLightLeakRate = CameraSettings.lightLeakRates.contains(savedRate) ? savedRate : def.randomLightLeakRate
         s.shortSideSprockets = d.object(forKey: "camera.shortSideSprockets") as? Bool ?? def.shortSideSprockets
@@ -484,6 +507,7 @@ enum CameraSettingsStore {
         let savedBurstFrames = d.object(forKey: "camera.burstFrameCount") as? Int ?? def.burstFrameCount
         s.burstFrameCount = CameraSettings.burstFrameCounts.contains(savedBurstFrames) ? savedBurstFrames : def.burstFrameCount
         s.burstHighlightBracket = d.object(forKey: "camera.burstHighlightBracket") as? Bool ?? def.burstHighlightBracket
+        s.nightHint = d.object(forKey: "camera.nightHint") as? Bool ?? def.nightHint
         if let leRaw = d.string(forKey: "camera.longExposurePreset"),
            let lePreset = LongExposurePreset(rawValue: leRaw),
            LongExposurePreset.availablePresets.contains(lePreset) {
@@ -512,6 +536,8 @@ enum CameraSettingsStore {
            let dr = HighlightProtection(rawValue: drRaw) {
             s.highlightProtection = dr
         }
+        s.drCurve = d.object(forKey: "camera.drCurve") as? Bool ?? def.drCurve
+        s.localTone = d.object(forKey: "camera.localTone") as? Bool ?? def.localTone
         s.warmth = min(max(d.object(forKey: "camera.warmth") as? Float ?? 0, -100), 100)
         s.film = d.object(forKey: "camera.film") as? Bool ?? def.film
         s.filmLookId = d.string(forKey: "camera.filmLook") ?? def.filmLookId
@@ -532,6 +558,8 @@ enum CameraSettingsStore {
         d.set(s.strength, forKey: "camera.strength")
         d.set(s.exposureEv, forKey: "camera.exposureEv")
         d.set(s.highlightProtection.rawValue, forKey: "camera.highlightProtection")
+        d.set(s.drCurve, forKey: "camera.drCurve")
+        d.set(s.localTone, forKey: "camera.localTone")
         d.set(s.warmth, forKey: "camera.warmth")
         d.set(s.mono, forKey: "camera.mono")
         d.set(s.monoLookId, forKey: "camera.monoLook")
@@ -567,6 +595,7 @@ enum CameraSettingsStore {
         d.set(s.frameColorAuto, forKey: "camera.frameColorAuto")
         d.set(s.frameColorMatch, forKey: "camera.frameColorMatch")
         d.set(s.shutterSound, forKey: "camera.shutterSound")
+        d.set(s.mirrorFront, forKey: "camera.mirrorFront")
         d.set(s.scanQr, forKey: "camera.scanQr")
         d.set(s.lensSmudgeWarning, forKey: "camera.lensSmudgeWarning")
         d.set(s.instantCapture, forKey: "camera.instantCapture")
@@ -578,7 +607,8 @@ enum CameraSettingsStore {
         d.set(s.proRawExposureMode.rawValue, forKey: "camera.proRawExposureMode")
         #endif
         d.set(s.grain, forKey: "camera.grain")
-        d.set(s.trackFocus, forKey: "camera.trackFocus")
+        d.set(s.doubleTapTracking, forKey: "camera.doubleTapTracking")
+        d.removeObject(forKey: "camera.trackFocus")
         d.set(s.randomLightLeak, forKey: "camera.randomLightLeak")
         d.set(s.randomLightLeakRate, forKey: "camera.randomLightLeakRate")
         d.set(s.shortSideSprockets, forKey: "camera.shortSideSprockets")
@@ -591,6 +621,7 @@ enum CameraSettingsStore {
         d.removeObject(forKey: "camera.mergeBurst")
         d.set(s.burstFrameCount, forKey: "camera.burstFrameCount")
         d.set(s.burstHighlightBracket, forKey: "camera.burstHighlightBracket")
+        d.set(s.nightHint, forKey: "camera.nightHint")
         d.set(s.longExposurePreset.rawValue, forKey: "camera.longExposurePreset")
         d.set(s.longExposureDuration, forKey: "camera.longExposureDuration")
         d.set(s.longExposureHighlightBracket, forKey: "camera.longExposureHighlightBracket")

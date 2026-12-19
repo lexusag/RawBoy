@@ -125,6 +125,20 @@ private final class MotionFeed: @unchecked Sendable {
         return .set(next)
     }
 
+    /** Real shaking, for the "Hold still" notice (`HoldStillHint`). */
+    private var shake = ShakeDetector()
+
+    /** True when a sustained shake is to be reported now. */
+    func shakeSample(
+        time: Double,
+        rx: Double, ry: Double, rz: Double,
+        ax: Double, ay: Double, az: Double
+    ) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return shake.update(time: time, rx: rx, ry: ry, rz: rz, ax: ax, ay: ay, az: az)
+    }
+
     /** Sliding-window motion stability classifier (`StabilityAdvisor`), sharing the same CoreMotion stream. */
     private var stability = StabilityAdvisor()
     private var shownStability: StabilityState = .handheld
@@ -143,11 +157,29 @@ private final class MotionFeed: @unchecked Sendable {
         return next
     }
 
+    /** The gyroscope's recent samples, for the burst's motion metering and blur filter (`BurstMotion`). */
+    private var motionLog = MotionLog()
+
+    func logMotion(time: Double, rx: Double, ry: Double, rz: Double) {
+        lock.lock()
+        defer { lock.unlock() }
+        motionLog.append(time: time, rx: rx, ry: ry, rz: rz)
+    }
+
+    /** What a burst needs of the gyroscope at the shutter; safe to call from any thread. */
+    func burstMotionSource() -> BurstMotionSource {
+        let rate = lock.withLock { motionLog.recentRms(seconds: 1.0) }
+        return BurstMotionSource(recentRate: rate) { [self] start, exposure, focal in
+            lock.withLock { motionLog.blurPx(start: start, exposureSeconds: exposure, focalPx: focal) }
+        }
+    }
+
     func resetStability() {
         lock.lock()
         defer { lock.unlock() }
         stability.reset()
         shownStability = .handheld
+        shake.reset()
     }
 }
 
@@ -167,6 +199,7 @@ private final class BurstStopFlag: @unchecked Sendable {
 @MainActor
 final class CameraViewModel: ObservableObject {
     private static let log = Logger(subsystem: "app.rawboy", category: "RawBoyCamera")
+    private static let drLog = Logger(subsystem: "app.rawboy", category: "RawBoyDrAuto")
     static let jpegNaming = OutputNaming(folder: Edition.album, suffix: Edition.jpegSuffix)
     static let rawNaming = OutputNaming(folder: Edition.rawAlbum, suffix: "")
 
@@ -188,7 +221,13 @@ final class CameraViewModel: ObservableObject {
     /** True while a multi-frame capture or merge is in progress (`T3.1` / `T3.4`). */
     var isMerging: Bool { stackProgress != nil }
     /** Unified Long Exposure mode (Wave 5 Bayer + Wave 6 30 fps Video); starts off on launch so everyday shooting is untouched. */
-    @Published private(set) var longExposureMode = false
+    @Published private(set) var longExposureMode = false {
+        didSet {
+            guard oldValue != longExposureMode else { return }
+            handheldHintChanged()
+            sharpSubjectNoteChanged()
+        }
+    }
     /** True when the active session runs the 30 fps video pipeline (Video mode or a 30 fps Long Exposure preset). */
     var usesVideoPipeline: Bool {
         videoMode || (longExposureMode && settings.longExposurePreset.usesVideoPipeline)
@@ -203,6 +242,11 @@ final class CameraViewModel: ObservableObject {
         var previewImage: UIImage?
         var isRenderingPreview: Bool = false
         var isSaving: Bool = false
+        /** The person is being looked for in the kept frames. */
+        var isFindingSubject: Bool = false
+        /** A person was found to keep sharp. */
+        var hasSubject = false
+        var sharpSubject = true
     }
     @Published private(set) var longExposureResult: LongExposureResultState?
     private struct PendingVideoLongExposure {
@@ -228,23 +272,79 @@ final class CameraViewModel: ObservableObject {
     }
     private var pendingVideoLongExposure: PendingVideoLongExposure?
     private var videoLongExposureTask: Task<Void, Never>?
+    /** Frames kept for a sharp subject, only while a long exposure that started with one tracked is running. */
+    private var leSnapshots: LongExposureSnapshots?
+    /** A 30 fps video long exposure is running: exposure and white balance stay as metered at the shutter. */
+    private var videoLeHold = false
+    /** The person to keep sharp: the best kept frame's face and still parts, the whole person where those can't be told. */
+    private var leMoment: LongExposureSubjectMoment?
+    private var leSubjectTask: Task<Void, Never>?
+    /** The kept frames still to be searched for the person, held until the search has run to its end. */
+    private var leSearch: (snapshots: LongExposureSnapshots, accumulator: LongExposureAccumulator, orientation: Int)?
     private var lePreviewTask: Task<Void, Never>?
     private let leThumbRenderer = ThumbnailRenderer()
     /** The scene is dark enough for `BurstMode.auto` to merge Bayer frames (`LowLight`); follows the viewfinder exposure. */
     @Published private(set) var lowLight = false
-    /** True when the next photo shutter press will run Bayer burst merge (burstMode merges + flash off + RAW lens + photo mode). */
-    var bayerBurstActive: Bool {
-        !videoMode && !longExposureMode && !controller.shootsJpeg && settings.burstMode.merges(lowLight: lowLight)
+    /** The followed subject's box for a burst: the tracking frame's middle and size, else the locked point alone. */
+    private var currentSubjectSeed: BurstSubject.Seed {
+        BurstSubject.Seed(centre: trackMark?.centre ?? lockPoint, size: trackMark?.size)
+    }
+    /** The Night capsule's choice (PHOTO mode): off on every launch, never turned on by the app itself. */
+    @Published private(set) var nightMode: NightMode = .off
+    /** The photo shutter can run a Night burst at all: photo mode, a RAW lens with Bayer frames, no flash. */
+    var nightAvailable: Bool {
+        !videoMode && !longExposureMode && !controller.shootsJpeg && !bayerMissing
             && (info?.hasFlash != true || settings.flash == .off)
     }
+    /** The Night capsule is on screen: chosen, or offered because the scene is dark (and the hint is on). */
+    var nightCapsuleVisible: Bool {
+        nightAvailable && (nightMode.isOn || (settings.nightHint && lowLight))
+    }
+    /** The next photo shutter press shoots a Night burst. */
+    var nightActive: Bool { nightAvailable && nightMode.isOn }
+    /** True when the next photo shutter press will run Bayer burst merge (burstMode merges + flash off + RAW lens + photo mode). */
+    var bayerBurstActive: Bool {
+        !videoMode && !longExposureMode && !controller.shootsJpeg && !bayerMissing
+            && (settings.burstMode.merges(lowLight: lowLight) || nightMode.isOn)
+            && (info?.hasFlash != true || settings.flash == .off)
+    }
+    /** A lens with ProRAW only (chosen: Bayer) has no Bayer frames to merge. */
+    private var bayerMissing: Bool { recording == .proRaw && settings.rawFormat == .bayer }
     /** Classified holding stability from CoreMotion (`T3.3`); advisory only, never overrides manual exposure. */
     @Published private(set) var stabilityState: StabilityState = .handheld
     /** True while `CMDeviceMotion` is delivering gyro + userAcceleration samples (false on accelerometer fallback). */
     @Published private(set) var stabilityAvailable = false
     var stabilityAdvice: StabilityAdvice { StabilityAdvisor.advice(for: stabilityState) }
+    /** Frames the next shot will merge, nil when it is a single photo: the top bar's "RAW ×N" and "Hold still". */
+    var plannedBurstFrames: Int? {
+        guard status == .ready, bayerBurstActive else { return nil }
+        // DR's tail frames count too (the same choice the shutter makes, see DrBurstPlan).
+        let tail = settings.burstHighlightBracket ? BurstCapturePlan.highlightBracketTailOffsets.count
+            : DrBurstPlan.choose(drEv: activeDrEv, userBracket: false, night: nightActive,
+                                 maxBracket: controller.maxBracketCount, baseFrames: burstBaseFrames,
+                                 availableMB: CameraController.procAvailableMemoryMB(),
+                                 hot: ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue)
+                .tailOffsets.count
+        return max(1, burstBaseFrames) + tail
+    }
+    /** Base frames of the next burst: Night's (by the hold), else the Settings count. */
+    private var burstBaseFrames: Int {
+        nightActive ? NightPlan.frameCount(mode: nightMode, state: stabilityState, baseFrames: settings.burstFrameCount) : settings.burstFrameCount
+    }
+    private var holdStill = HoldStillHint()
+    private static let holdStillKey = "holdStill"
+    private var handheldHint = HandheldHint()
+    private var handheldHintTask: Task<Void, Never>?
+    private static let handheldKey = "handheld"
+    private var sharpSubjectNote = SharpSubjectNote()
+    private static let sharpSubjectKey = "sharpSubject"
     private var burstStopFlag: BurstStopFlag?
     private var burstStoppedByThermal = false
     private var burstStartedAt: Date?
+    /** The "prop the phone" hint is said once a launch: a hand-held Night shot in the dark would repeat it every time. */
+    private var propHintShown = false
+    /** The tracked subject's place for a Bayer burst that merges around it; nil otherwise. */
+    private var burstSubjectSeed: BurstSubjectSeedBox?
     private var burstTimer: Task<Void, Never>?
     /** Settings › Collect tuning data (TuningData): shots still to collect and shots collected. */
     @Published private(set) var tuning = TuningData.state()
@@ -396,6 +496,13 @@ final class CameraViewModel: ObservableObject {
     let ring = FocusRingState()
     /** Photo / Video switch; not remembered between starts. */
     @Published private(set) var videoMode = false
+    /**
+     * Timelapse: the video pipeline without sound, into a package on the gallery's Timelapse page (never Photos); `videoMode`
+     * is set with it. Not remembered between starts.
+     */
+    @Published private(set) var timelapseMode = false
+    /** A take that just ended: the camera screen opens its editor. */
+    @Published var timelapseToEdit: TimelapseManifest?
     /** Active video capture tier (Apple Log, 10-bit HLG, or SDR) for the current lens in video mode. */
     @Published private(set) var activeVideoTier = VideoTier.sdr
     /** Human-readable active video format summary (tier, resolution, FourCC, fps). */
@@ -426,8 +533,10 @@ final class CameraViewModel: ObservableObject {
     private var lockedExposureEv: Float?
     /** Where the focus ring is being dragged (upright normalised, as shown), or nil; it focuses there on release. */
     @Published private(set) var dragPoint: CGPoint?
-    /** focusPoint follows the tapped subject (settings.trackFocus); the lock ends by itself once it is lost. */
-    @Published private(set) var tracking = false
+    /** focusPoint follows the subject a double-tap picked (settings.doubleTapTracking); the lock ends by itself once it is lost. */
+    @Published private(set) var tracking = false {
+        didSet { if oldValue != tracking { sharpSubjectNoteChanged() } }
+    }
     /** The tracked subject was lost and the whole frame is being searched for it (`tracking` stays on). */
     @Published private(set) var searching = false
     /**
@@ -569,6 +678,12 @@ final class CameraViewModel: ObservableObject {
         var captureEv: Float = 0
     }
     private var live: Live?
+    /** DR Auto's pick from the live frames (see `DrAuto`); reset with the live copy and when DR is not Auto. */
+    private var drAuto = DrAuto() {
+        didSet { if drAuto.level != drAutoLevel { drAutoLevel = drAuto.level } }
+    }
+    /** `drAuto.level`, published only when it changes (the quick DR switch shows it). */
+    @Published private(set) var drAutoLevel = 0
     /** The held exposure's develop from before `dropLive`: the next frame takes its tone over. */
     private var heldTone: DevelopParams?
     /**
@@ -582,6 +697,15 @@ final class CameraViewModel: ObservableObject {
     private var analysing = false
     private var luts: [String: LutData] = [:]
     private var films: [String: FilmData] = [:]
+    /** Least recently used first; the caches keep `lookCacheLimit` entries (the current look and the swipe's neighbours). */
+    private var lutOrder: [String] = []
+    private var filmOrder: [String] = []
+    private static let lookCacheLimit = 6
+    nonisolated(unsafe) private var memoryWarningObserver: NSObjectProtocol?
+    /** Developments under way, and the timer that drops the idle export GPU developer. */
+    private var developsInFlight = 0
+    private var gpuIdleTask: Task<Void, Never>?
+    private static let gpuIdleSeconds: UInt64 = 20
     /** Loads under way, so that one file is read once. */
     private var lutLoads: [String: Task<LutData, Error>] = [:]
     private var filmLoads: [String: Task<FilmData, Error>] = [:]
@@ -632,6 +756,32 @@ final class CameraViewModel: ObservableObject {
     init() {
         Perf.once("launch.vm")
         saver = PhotoSaver(gallery: gallery)
+        observeMemoryWarnings()
+        // A package made at the moment a crash hit holds no take yet: its folder is dropped.
+        TimelapseStore.removeUnfinished()
+        #if DEBUG
+        // Debug: RAWBOY_TIMELAPSE_DEMO=<video file> makes a package of it and opens its editor (the simulator has no camera).
+        if let path = ProcessInfo.processInfo.environment["RAWBOY_TIMELAPSE_DEMO"] {
+            Task { [weak self] in
+                guard let self, let manifest = await self.keepTimelapse(URL(fileURLWithPath: path), moving: false) else { return }
+                self.timelapseToEdit = manifest
+            }
+        }
+        #endif
+        #if DEBUG
+        // Debug: RAWBOY_TIMELAPSE_AUTOTEST=<seconds> records a timelapse of that length by itself, then the editor autotest runs.
+        if let seconds = ProcessInfo.processInfo.environment["RAWBOY_TIMELAPSE_AUTOTEST"].flatMap(Double.init) {
+            Task { [weak self] in
+                for _ in 0..<120 where self?.status != .ready { try? await Task.sleep(nanoseconds: 500_000_000) }
+                guard let self, self.status == .ready else { return }
+                self.setTimelapseMode(true)
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                self.shutter()
+                try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+                self.stopRecording()
+            }
+        }
+        #endif
         saver.developer = { [weak self] shot in
             guard let self else { throw CameraController.Failure(message: "camera closed") }
             return try await self.developShot(shot)
@@ -789,6 +939,7 @@ final class CameraViewModel: ObservableObject {
     /** Asks for camera access (once) and starts the camera. */
     func activate() {
         active = true
+        resumeLongExposureResult()
         startIdleWatch()
         updateIdleTimer()
         // Back in front: develops wait for the GPU, which is ours again, and files Photos refused are offered once more.
@@ -817,11 +968,21 @@ final class CameraViewModel: ObservableObject {
         if galleryOpen { scheduleGallerySuspend() }
     }
 
+    deinit {
+        if let o = memoryWarningObserver { NotificationCenter.default.removeObserver(o) }
+    }
+
     func deactivate() {
         // A recording never carries on in the background: the file is finished and kept.
         cancelPendingVideoStart()
         stopRecording()
-        if videoLongExposureTask != nil { burstStopFlag?.stop() }
+        // Nothing stays resident in the background: look caches and the idle GPU developer go (a develop under way finishes first).
+        trimLookCaches(keepCurrent: false)
+        releaseExportGpu()
+        // Any multi-frame capture (video LE, Bayer burst, Bayer LE) stops cleanly and keeps its frames: a quick return to
+        // the app must not start the next bracket chunk.
+        if videoLongExposureTask != nil || stackProgress != nil { burstStopFlag?.stop() }
+        pauseLongExposureResult()
         // No GPU in the background: the queue waits on disk until the app is back (a shot already developing may finish).
         saver.setForeground(false)
         thermal.stop()
@@ -1133,6 +1294,7 @@ final class CameraViewModel: ObservableObject {
                     notedJpegLens = nil
                 }
                 shutterSoundRequired = controller.shutterSoundRequired
+                controller.setMirrorFront(settings.mirrorFront)
                 thermal.attach(device: controller.activeDevice)
                 let size = controller.rawSize
                 frameSize = size
@@ -1192,8 +1354,8 @@ final class CameraViewModel: ObservableObject {
                 // ...unless the system interrupted it again already (heat): then the spinner stays until it resumes.
                 if interrupted && !controller.isInterrupted { interrupted = false }
                 status = controller.isInterrupted ? .opening : .ready
-                // Tracking in use: its models are ready before the first tap.
-                if settings.trackFocus || UserDefaults.standard.bool(forKey: Self.hasTrackedKey) { ObjectFinder.warmUp() }
+                // Tracking in use before: its models are ready before the first double-tap (else the first one loads them).
+                if settings.doubleTapTracking && UserDefaults.standard.bool(forKey: Self.hasTrackedKey) { ObjectFinder.warmUp() }
                 clearNotice(.camera)
                 carryManualValues()
                 aeLock.cameraStarted(now: ProcessInfo.processInfo.systemUptime)
@@ -1256,25 +1418,28 @@ final class CameraViewModel: ObservableObject {
      * exposure once it has settled there. With ISO and shutter set by hand only the focus moves.
      */
     func lockFocusAndExposure(_ x: Double, _ y: Double) {
-        guard status == .ready, !switchingLens else { return }
+        // Not during a multi-frame capture: a new point refocuses and re-meters between the frames.
+        guard status == .ready, !switchingLens, !isMerging else { return }
         // The old lock must be off the camera before the new point reaches it.
         if manualExposure == nil { releaseExposure() }
-        // Never tracks, whatever Track subject after tap says: the press locks where the finger is.
-        focusAt(x, y, autoTrack: false)
+        // Never tracks: the press locks where the finger is.
+        focusAt(x, y)
         if manualExposure == nil { aeLock.meterThenLock(now: ProcessInfo.processInfo.systemUptime) }
     }
 
     /**
-     * Focus lock at a point of the viewfinder (upright normalised, as shown). [track]: follow the subject there whatever
-     * the setting says (a double-tap, a drag of a followed subject); [autoTrack] false: not even with Track subject
-     * after tap on (a press and hold).
+     * Focus lock at a point of the viewfinder (upright normalised, as shown). [track]: follow the subject there (a
+     * double-tap, a drag of a followed subject); a plain tap, or a press and hold, only locks the focus.
      */
-    func focusAt(_ x: Double, _ y: Double, track: Bool = false, autoTrack: Bool = true) {
+    func focusAt(_ x: Double, _ y: Double, track: Bool = false) {
         guard status == .ready, !switchingLens else { return }
         // As Apple Camera: a new point ends the lock a press and hold made (the lock button's stays).
         if aeLock.fromPress { releaseExposure() }
         focusPoint = CGPoint(x: x, y: y)
-        let willTrack = track || (autoTrack && settings.trackFocus)
+        let willTrack = track
+        // A tap that lets a followed subject go is the first of a double-tap that turns tracking off: its second tap
+        // must not start it again (`trackFocusPoint`).
+        if !track, tracking || trackStarting { tapEndedTracking = Date() }
         stopTracking()
         let ux = unzoom(x), uy = unzoom(y)
         lockPoint = CGPoint(x: ux, y: uy)
@@ -1293,16 +1458,23 @@ final class CameraViewModel: ObservableObject {
      * tap's focus scan is already running, so only the tracker starts.
      */
     func trackFocusPoint() {
+        guard settings.doubleTapTracking else { return }
+        if let t = tapEndedTracking {
+            tapEndedTracking = nil
+            if Date().timeIntervalSince(t) <= FocusTap.doubleSeconds { return }
+        }
         guard status == .ready, !switchingLens, focusPoint != nil, dragPoint == nil, !tracking else { return }
         trackRequested = true
         UserDefaults.standard.set(true, forKey: Self.hasTrackedKey)
-        // The tap already started it (Track subject after tap) and its answer is coming: starting again would throw
-        // away the object being looked for.
+        // Already started and its answer is coming: starting again would throw away the object being looked for.
         if trackStarting { return }
         trackStarting = true
         controller.setDepthWanted(true)
         subject.begin(lockPoint.x, lockPoint.y)
     }
+
+    /** When a plain tap ended a followed subject: a quick second tap (a double-tap) leaves it ended instead of tracking again. */
+    private var tapEndedTracking: Date?
 
     func releaseFocus() {
         focusPoint = nil
@@ -1315,6 +1487,7 @@ final class CameraViewModel: ObservableObject {
         if tracking { trackingEndedAt = ProcessInfo.processInfo.systemUptime }
         defer { updateLidar() }
         subject.end()
+        burstSubjectSeed?.set(nil)
         controller.setDepthWanted(false)
         trackStarting = false
         tracking = false
@@ -1328,6 +1501,7 @@ final class CameraViewModel: ObservableObject {
         trackMark = nil
         subjectName = nil
         nameCue = SubjectPick.NameCue()
+        leSnapshots?.setPoint(nil)
         hideLabel()
     }
 
@@ -1344,7 +1518,8 @@ final class CameraViewModel: ObservableObject {
         i.tracking = tracking
         i.eligible = controller.lidarPossible
         i.onLidar = controller.lidarInUse
-        i.recording = recorder != nil || pendingVideoStart != nil
+        // A sharp-subject long exposure counts too: the swap back after a lost subject would move the frame under it.
+        i.recording = recorder != nil || pendingVideoStart != nil || leSnapshots != nil
         i.held = manualExposure != nil || manualWhite != nil || whiteBalanceLocked || exposureHeld
         i.hot = thermal.policy.level >= .serious
         i.sinceTracking = tracking ? 0 : trackingEndedAt.map { now - $0 } ?? .infinity
@@ -1474,6 +1649,7 @@ final class CameraViewModel: ObservableObject {
             let relocked = found && searching
             if relocked { searching = false }
             lockPoint = CGPoint(x: x, y: y)
+            defer { burstSubjectSeed?.set(subjectHidden ? nil : currentSubjectSeed) }
             let vx = Self.onScreen(rezoom(x)), vy = Self.onScreen(rezoom(y))
             if relocked || abs(vx - point.x) >= Self.minFocusMove || abs(vy - point.y) >= Self.minFocusMove {
                 focusPoint = CGPoint(x: vx, y: vy)
@@ -1482,6 +1658,7 @@ final class CameraViewModel: ObservableObject {
             let now = ProcessInfo.processInfo.systemUptime
             hiddenSince = found ? nil : (hiddenSince ?? now)
             subjectHidden = searching || (hiddenSince.map { now - $0 >= Self.hiddenGrace } ?? false)
+            leSnapshots?.setPoint(found ? CGPoint(x: x, y: y) : nil)
             // Back after being gone: say again what is followed.
             if nameCue.moved(found: found, hidden: subjectHidden, standIn: standIn) { showLabel() }
             // Each move reconfigures the device: a few a second keep the AF box on the subject, and the last one
@@ -1510,6 +1687,8 @@ final class CameraViewModel: ObservableObject {
             guard tracking, !searching else { return }
             searching = true
             subjectHidden = true
+            burstSubjectSeed?.set(nil)
+            leSnapshots?.setPoint(nil)
             // Once, if the short miss before didn't already: the lens is held and exposure meters the centre.
             if !sentHidden {
                 sentHidden = true
@@ -1522,9 +1701,8 @@ final class CameraViewModel: ObservableObject {
         }
     }
 
-    func setTrackFocus(_ on: Bool) {
-        change { $0.trackFocus = on }
-        if on { ObjectFinder.warmUp() }
+    func setDoubleTapTracking(_ on: Bool) {
+        change { $0.doubleTapTracking = on }
         // A subject being followed: a plain lock where it is now.
         if !on, tracking, let p = focusPoint { focusAt(p.x, p.y) }
     }
@@ -1942,7 +2120,13 @@ final class CameraViewModel: ObservableObject {
                 guard !self.switchingLens, self.frameGeneration == generation else { return }
                 // ISO and shutter were taken over or given back meanwhile: this was toned for the other state.
                 guard (handAtStart == nil) == (self.manualExposure == nil) else { return }
-                let nextLowLight = LowLight.next(
+                #if DEBUG
+                // RAWBOY_FAKE_LOWLIGHT=1: the dark-scene offers (Night capsule) in a lit room, for UI tests.
+                let fakeDark = ProcessInfo.processInfo.environment["RAWBOY_FAKE_LOWLIGHT"] == "1"
+                #else
+                let fakeDark = false
+                #endif
+                let nextLowLight = fakeDark || LowLight.next(
                     previous: self.lowLight,
                     iso: state.iso,
                     exposureSeconds: state.exposureSeconds
@@ -1981,8 +2165,31 @@ final class CameraViewModel: ObservableObject {
                     eased.contrast = last.contrast
                 }
                 self.live = Live(base: base, stats: stats, defaults: defaults, auto: eased, captureEv: captureEv)
+                self.updateDrAuto(stats: stats, scale: scale, captureEv: captureEv, lowLight: nextLowLight)
                 self.publish()
             }
+        }
+    }
+
+    /**
+     * DR Auto reads the analysed frame: how much of it sits near the viewfinder's white and how wide it is. Skipped
+     * while DR is not Auto and while the exposure is held (the frame is no longer AE's).
+     */
+    private func updateDrAuto(stats: SceneStats, scale: Float, captureEv: Float, lowLight: Bool) {
+        guard settings.highlightProtection == .auto else { return }
+        guard manualExposure == nil, !exposureHeld else { return }
+        let threshold = DrAuto.brightThresholdLog2(scale: scale, captureEv: captureEv)
+        let scene = DrAuto.Scene(
+            brightShare: stats.fractionAbove(threshold),
+            rangeEv: stats.dynamicRange, lowLight: lowLight,
+            dimShare: 1 - stats.fractionAbove(threshold - DrAuto.dimEv))
+        let before = drAuto.level
+        drAuto.update(scene)
+        if drAuto.level != before {
+            Self.drLog.notice("DR auto \(before, privacy: .public) -> \(self.drAuto.level, privacy: .public): bright \(scene.brightShare, privacy: .public) dim \(scene.dimShare, privacy: .public) range \(scene.rangeEv, privacy: .public) EV low light \(scene.lowLight, privacy: .public)")
+            #if DEBUG
+            DebugSnapshots.log("DR auto \(before) -> \(drAuto.level): bright \(scene.brightShare) dim \(scene.dimShare) range \(scene.rangeEv) EV lowLight \(scene.lowLight)")
+            #endif
         }
     }
 
@@ -1993,6 +2200,7 @@ final class CameraViewModel: ObservableObject {
     private func dropLive() {
         heldTone = manualExposure != nil || exposureHeld ? live?.auto ?? heldTone : nil
         heldMatchKey = live.map { $0.stats.key * exp2f(-$0.captureEv) } ?? heldMatchKey
+        drAuto.reset()
         live = nil
         videoBase = nil
         frameGeneration &+= 1
@@ -2187,8 +2395,27 @@ final class CameraViewModel: ObservableObject {
     /** Highlight Protection (`DR`: Off / +1 / +2 EV) for photo mode. */
     func setHighlightProtection(_ dr: HighlightProtection) {
         guard dr != settings.highlightProtection else { return }
+        // Auto starts from Off and decides on the next frames; leaving it forgets what it had picked.
+        drAuto.reset()
         change { $0.highlightProtection = dr }
     }
+
+    /** The mode the quick DR switch returns to when it is turned on again (Auto the first time). */
+    private var drLastOn: HighlightProtection = .auto
+
+    /** The viewfinder's quick DR switch: off, or back to what it was. */
+    func toggleHighlightProtection() {
+        let now = settings.highlightProtection
+        if now == .off {
+            setHighlightProtection(drLastOn)
+        } else {
+            drLastOn = now
+            setHighlightProtection(.off)
+        }
+    }
+
+    /** What DR Auto picked for the scene in front of the lens now (0, 1 or 2 EV); only read while DR is Auto. */
+    var drAutoEv: Float { Float(drAutoLevel) }
 
     /** Whether the current lens shoots JPEG only (no RAW); DR is bypassed on such lenses. */
     var isJpegOnly: Bool { controller.shootsJpeg }
@@ -2197,7 +2424,8 @@ final class CameraViewModel: ObservableObject {
     var activeDrEv: Float {
         guard !videoMode else { return 0 }
         return HighlightProtection.effectiveEv(settings.highlightProtection, flashOn: flashFires,
-                                               jpegOnly: controller.shootsJpeg, manualExposure: manualExposure != nil)
+                                               jpegOnly: controller.shootsJpeg, manualExposure: manualExposure != nil,
+                                               autoEv: drAutoEv)
     }
 
     /** The readout's shutter speed and ISO: a flash shot keeps the iPhone's own (flash) exposure, so it shows AE's. */
@@ -2242,7 +2470,7 @@ final class CameraViewModel: ObservableObject {
             $0.showHistogram = true
             $0.videoStabilization = !what.contains("nostab")
             $0.exposureEv = what.contains("ev") ? 2.0 / 3 : 0
-            $0.highlightProtection = what.contains("dr2") ? .ev2 : what.contains("dr1") ? .ev1 : .off
+            $0.highlightProtection = what.contains("dr2") ? .ev2 : what.contains("dr1") ? .ev1 : what.contains("drauto") ? .auto : .off
         }
         manualExposure = what.contains("manual")
             ? ManualExposure(shown: .init(exposureNs: 16_666_667, iso: 400), meteredGain: 4, autoEv: 0, exposureEv: 0,
@@ -2412,6 +2640,19 @@ final class CameraViewModel: ObservableObject {
         guard !isMerging else { return }
         change { $0.burstHighlightBracket = on }
     }
+    func setDrCurve(_ on: Bool) { change { $0.drCurve = on } }
+    func setLocalTone(_ on: Bool) { change { $0.localTone = on } }
+    func setNightHint(_ on: Bool) { change { $0.nightHint = on } }
+    /** The Night capsule's choice: a photo-mode setting that lasts until the app is closed, never stored. */
+    func setNightMode(_ mode: NightMode) {
+        guard !isMerging, mode != nightMode else { return }
+        nightMode = mode
+        // Night shoots Bayer RAW 12 MP: a ProRAW base is left for these shots, said once when Night is armed.
+        if mode.isOn, recording == .proRaw {
+            message = tr("Night: shooting Bayer RAW 12 MP")
+        }
+        UIAccessibility.post(notification: .announcement, argument: tr("Night") + ", " + tr(mode.shortLabel))
+    }
     func setSmallExport(_ on: Bool) { change { $0.smallExport = on } }
 
     /**
@@ -2441,6 +2682,10 @@ final class CameraViewModel: ObservableObject {
     }
     func setRememberLast(_ on: Bool) { change { $0.rememberLast = on } }
     func setShutterSound(_ on: Bool) { change { $0.shutterSound = on } }
+    func setMirrorFront(_ on: Bool) {
+        change { $0.mirrorFront = on }
+        controller.setMirrorFront(on)
+    }
     func setShowGrid(_ on: Bool) { change { $0.showGrid = on } }
     func setKeepScreenOn(_ on: Bool) {
         change { $0.keepScreenOn = on }
@@ -2454,6 +2699,12 @@ final class CameraViewModel: ObservableObject {
     }
 
     /**
+     A long exposure is being captured (video pipeline or Bayer frames). LONG mode alone, with nothing running, is idle
+     like PHOTO: the screen may dim and the phone lock (a tripod standing in LONG mode kept it awake and hot for hours).
+     */
+    private var longExposureRunning: Bool { longExposureMode && (videoLongExposureTask != nil || stackProgress != nil) }
+
+    /**
      The phone doesn't lock by itself while recording or saving, or while the viewfinder is on screen with Keep screen on
      or on the charger. iOS honours the flag only while the app is in front, so leaving the app gives the phone its own
      auto-lock back.
@@ -2461,7 +2712,7 @@ final class CameraViewModel: ObservableObject {
     func updateIdleTimer() {
         let galleryLeft = galleryOpen && ProcessInfo.processInfo.systemUptime - galleryOpenedAt >= IdlePolicy.steps[2]
         let on = IdlePolicy.keepsScreenOn(
-            recording: recorder != nil || finishingRecordings > 0 || longExposureMode || isMerging,
+            recording: recorder != nil || finishingRecordings > 0 || longExposureRunning || isMerging,
             // Shots held back by heat don't count: the phone may lock and cool.
             saving: pending > 0 && !thermal.policy.actions.pauseDevelop,
             active: active, viewfinder: !galleryLeft && status != .needsPermission, charging: charging,
@@ -2496,6 +2747,11 @@ final class CameraViewModel: ObservableObject {
         userActivity()
         #if DEBUG
         if ProcessInfo.processInfo.environment["RAWBOY_TRIPOD"] == "1" { tripod = true }
+        // RAWBOY_DR=auto|0|1|2: DR set at launch for phone tests (launch arguments can't carry an Int setting).
+        if let dr = ProcessInfo.processInfo.environment["RAWBOY_DR"] {
+            let level: HighlightProtection? = dr == "auto" ? .auto : dr == "1" ? .ev1 : dr == "2" ? .ev2 : dr == "0" ? .off : nil
+            if let level { setHighlightProtection(level) }
+        }
         #endif
         guard idleTask == nil else { return }
         wasCharging = charging
@@ -2543,10 +2799,10 @@ final class CameraViewModel: ObservableObject {
         var inputs = IdleInputs()
         inputs.busy = (status != .ready && !interrupted) || switchingLens || recorder != nil || finishingRecordings > 0
             || (pending > 0 && !thermal.policy.actions.pauseDevelop) || tracking || fingersDown || dragPoint != nil
-            || galleryOpen || settingsOpen || panelOpen || tuning.remaining > 0
+            || galleryOpen || settingsOpen || panelOpen || tuning.remaining > 0 || longExposureResult != nil
             // Screen mirroring, AirPlay, a screen recording: somebody is watching.
             || scene?.screen.isCaptured == true
-        inputs.tripod = tripod || longExposureMode || isMerging
+        inputs.tripod = tripod || longExposureRunning || isMerging
         inputs.charging = charging
         inputs.noSavingOnCharger = settings.noSavingOnCharger
         inputs.thermal = thermal.policy.level
@@ -2694,9 +2950,12 @@ final class CameraViewModel: ObservableObject {
         }
     }
 
+    private var burstMotionBoost = false
+
     private var motionInterval: TimeInterval {
         // Asleep it only has to notice the phone being picked up.
-        idleStage == .asleep ? 1.0 / 5 : settings.showLevel ? 1.0 / 20 : 1.0 / 15
+        // A burst reads each frame's smear off the gyroscope: 100 Hz while it runs.
+        burstMotionBoost ? 1.0 / 100 : idleStage == .asleep ? 1.0 / 5 : settings.showLevel ? 1.0 / 20 : 1.0 / 15
     }
 
     private func updateMotionInterval() {
@@ -2729,7 +2988,8 @@ final class CameraViewModel: ObservableObject {
                 DispatchQueue.main.async { MainActor.assumeIsolated { self.deviceMotionFailed(error) } }
             }
             motion.startDeviceMotionUpdates(to: motionQueue, withHandler: Self.deviceMotionHandler(
-                feed: motionFeed, onTilt: tiltSink(), onMove: moveSink(), onStability: stabilitySink(), onError: onError))
+                feed: motionFeed, onTilt: tiltSink(), onMove: moveSink(), onStability: stabilitySink(),
+                onShake: shakeSink(), onError: onError))
         } else {
             stabilityAvailable = false
             startAccelerometer()
@@ -2757,6 +3017,7 @@ final class CameraViewModel: ObservableObject {
         feed: MotionFeed, onTilt: @escaping @Sendable (MotionFeed.TiltChange) -> Void,
         onMove: @escaping @Sendable () -> Void,
         onStability: @escaping @Sendable (StabilityState) -> Void,
+        onShake: @escaping @Sendable () -> Void,
         onError: @escaping @Sendable (Error) -> Void
     ) -> CMDeviceMotionHandler {
         { data, error in
@@ -2768,6 +3029,7 @@ final class CameraViewModel: ObservableObject {
             if change != .none { onTilt(change) }
             let r = data.rotationRate
             let a = data.userAcceleration
+            feed.logMotion(time: data.timestamp, rx: r.x, ry: r.y, rz: r.z)
             if let nextStability = feed.stabilitySample(
                 time: data.timestamp,
                 rx: r.x, ry: r.y, rz: r.z,
@@ -2775,6 +3037,7 @@ final class CameraViewModel: ObservableObject {
             ) {
                 onStability(nextStability)
             }
+            if feed.shakeSample(time: data.timestamp, rx: r.x, ry: r.y, rz: r.z, ax: a.x, ay: a.y, az: a.z) { onShake() }
         }
     }
 
@@ -2804,8 +3067,77 @@ final class CameraViewModel: ObservableObject {
         { [weak self] next in
             guard let self else { return }
             DispatchQueue.main.async { MainActor.assumeIsolated {
-                if self.stabilityState != next { self.stabilityState = next }
+                if self.stabilityState != next {
+                    self.stabilityState = next
+                    self.handheldHintChanged()
+                }
             } }
+        }
+    }
+
+    /** A sustained shake (from `motionQueue` to the main thread). */
+    private func shakeSink() -> @Sendable () -> Void {
+        { [weak self] in
+            guard let self else { return }
+            DispatchQueue.main.async { MainActor.assumeIsolated { self.offerHoldStill() } }
+        }
+    }
+
+    /**
+     * Posts "Hold still" if `HoldStillHint` lets it. It is a held info, so this takes it away itself; a tap on it
+     * keeps the hint away until the next launch.
+     */
+    private func offerHoldStill() {
+        let frames = plannedBurstFrames
+        let conditions = HoldStillHint.Conditions(
+            burstComing: frames != nil, capturing: stackProgress != nil, stabilityAvailable: stabilityAvailable,
+            manualPanelOpen: panelOpen, screenAway: settingsOpen || idleStage != .awake, noticeUp: !notices.isEmpty)
+        guard let frames, holdStill.offer(at: ProcessInfo.processInfo.systemUptime, conditions) else { return }
+        let notice = Notice(tr("Hold still: merging %s", trFrames(frames)), key: Self.holdStillKey, held: true,
+                            onTap: { [weak self] in self?.holdStill.dismiss() })
+        notices.post(notice)
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(HoldStillHint.showSeconds))
+            guard let self, notices.contains(notice) else { return }
+            Motion.animate { self.notices.clear(key: Self.holdStillKey) }
+        }
+    }
+
+    /**
+     * Long Exposure began, ended, or the hold changed: the hand-held note goes where it no longer holds, and is offered
+     * once the phone has stayed in the hand for a moment (`HandheldHint`).
+     */
+    private func handheldHintChanged() {
+        handheldHintTask?.cancel()
+        guard longExposureMode, stabilityState == .handheld else {
+            if notices.contains(where: { $0.key == Self.handheldKey }) { notices.clear(key: Self.handheldKey) }
+            return
+        }
+        handheldHintTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(HandheldHint.settleSeconds))
+            guard !Task.isCancelled, let self else { return }
+            let conditions = HandheldHint.Conditions(
+                longExposure: longExposureMode, state: stabilityState, stabilityAvailable: stabilityAvailable,
+                capturing: isMerging, manualPanelOpen: panelOpen,
+                screenAway: settingsOpen || idleStage != .awake || longExposureResult != nil,
+                noticeUp: !notices.isEmpty)
+            guard handheldHint.offer(at: ProcessInfo.processInfo.systemUptime, conditions) else { return }
+            let notice = Notice(tr("Handheld: rest the phone on something for a sharper picture"), key: Self.handheldKey,
+                                held: true, onTap: { [weak self] in self?.handheldHint.dismiss() })
+            notices.post(notice)
+            try? await Task.sleep(for: .seconds(HandheldHint.showSeconds))
+            // Also after a cancel: the note must not stay up for good.
+            if notices.contains(notice) { Motion.animate { self.notices.clear(key: Self.handheldKey) } }
+        }
+    }
+
+    /** A tracked subject in a Bayer preset gets no sharp subject: said on coming into that state (`SharpSubjectNote`). */
+    private func sharpSubjectNoteChanged() {
+        let applies = longExposureMode && tracking && !settings.longExposurePreset.usesVideoPipeline
+        if sharpSubjectNote.update(applies: applies, at: ProcessInfo.processInfo.systemUptime) {
+            notices.post(Notice(tr("Sharp subject works in Water and Trails"), key: Self.sharpSubjectKey))
+        } else if !applies, notices.contains(where: { $0.key == Self.sharpSubjectKey }) {
+            notices.clear(key: Self.sharpSubjectKey)
         }
     }
 
@@ -2833,6 +3165,9 @@ final class CameraViewModel: ObservableObject {
     private func deviceMotionFailed(_ error: Error) {
         Self.log.error("device motion: \(error.localizedDescription); falling back to accelerometer")
         motion.stopDeviceMotionUpdates()
+        // The stability reading came from device motion: without it the last value would stay stuck (e.g. tripod).
+        motionFeed.resetStability()
+        if stabilityState != .handheld { stabilityState = .handheld }
         startAccelerometer()
     }
 
@@ -2959,11 +3294,12 @@ final class CameraViewModel: ObservableObject {
             // gallery for good when it wasn't ready in time.
             while true {
                 guard let self, !Task.isCancelled, self.galleryOpen, self.active, !self.suspendedForGallery else { return }
-                if self.recorder == nil, self.status == .ready, !self.switchingLens {
+                // A multi-frame capture still running keeps the camera: stopping it under the gallery cut its frames.
+                if self.recorder == nil, self.status == .ready, !self.switchingLens, !self.isMerging {
                     // A shot still being captured needs the session (waitForCaptures: 2 s at most).
                     await self.controller.waitForCaptures()
                     if !Task.isCancelled, self.galleryOpen, self.active, self.recorder == nil,
-                       self.status == .ready, !self.switchingLens {
+                       self.status == .ready, !self.switchingLens, !self.isMerging {
                         self.suspendForGallery()
                         return
                     }
@@ -3055,6 +3391,7 @@ final class CameraViewModel: ObservableObject {
         setWhiteBalanceLock(false)
         releaseExposure()
         if prev.instantCapture != next.instantCapture { controller.setInstantCapture(next.instantCapture) }
+        if prev.mirrorFront != next.mirrorFront { controller.setMirrorFront(next.mirrorFront) }
         // Before any restart below, which configures with it. Photo mode hands it over with the mode switch.
         if videoMode, prev.videoStabilization != next.videoStabilization {
             controller.setVideoStabilization(next.videoStabilization)
@@ -3086,7 +3423,7 @@ final class CameraViewModel: ObservableObject {
         if prev.geotag != next.geotag {
             updateLocation()
         }
-        if prev.trackFocus && !next.trackFocus, tracking, let p = focusPoint {
+        if prev.doubleTapTracking && !next.doubleTapTracking, tracking, let p = focusPoint {
             focusAt(p.x, p.y)
         }
         if prev.scanQr != next.scanQr {
@@ -3272,6 +3609,11 @@ final class CameraViewModel: ObservableObject {
 
     func setVideoMode(_ on: Bool) {
         guard recorder == nil, !isMerging, longExposureResult == nil, status == .ready, !switchingLens else { return }
+        // TIMELAPSE to VIDEO: the same pipeline, only the microphone comes back.
+        if on && videoMode && timelapseMode {
+            leaveTimelapse()
+            return
+        }
         if !on && longExposureMode {
             let wasVideo = usesVideoPipeline
             longExposureMode = false
@@ -3292,6 +3634,7 @@ final class CameraViewModel: ObservableObject {
         parkManualExposure()
         parkedExposure = modeExposure.keys.contains(on) ? modeExposure[on] ?? nil : on ? leaving : nil
         videoMode = on
+        if !on { timelapseMode = false }
         // Set before anything is awaited: until the session has restarted, the shutter and the recording start must
         // not shoot or record on the old configuration (switchTo sets it again, and every start or failure clears it).
         switchingLens = true
@@ -3301,18 +3644,101 @@ final class CameraViewModel: ObservableObject {
             // Not while a shot is still being captured: the session's outputs change below.
             await controller.waitForCaptures()
             // The microphone is asked for the first time video mode is switched on; refusing gives silent videos.
-            if on, !audioGranted { audioGranted = await Self.requestMicrophone() }
+            // A timelapse has no sound: the microphone is neither asked for nor opened.
+            if on, !timelapseMode, !audioGranted { audioGranted = await Self.requestMicrophone() }
             // Video mode uses an explicit 10-bit Apple Log / HLG / SDR format, so the camera restarts on mode switch.
             // When it restarts, the controller only notes the microphone and stabilization here and puts them into
             // that one restart's configuration (the session is configured once per switch, not twice).
             let restarts = active && info != nil
-            microphoneIn = await controller.setVideoMode(on, audio: audioGranted, stabilization: stabilization, deferToRestart: restarts)
-            if on && !microphoneIn { warn(tr("No microphone access: videos will have no sound"), about: .microphone) }
+            microphoneIn = await controller.setVideoMode(on, audio: audioGranted && !timelapseMode, stabilization: stabilization, deferToRestart: restarts)
+            if on && !microphoneIn && !timelapseMode { warn(tr("No microphone access: videos will have no sound"), about: .microphone) }
             // `switchingLens` stays set from the top of this function until the restart ends, so a second toggle (the
             // guard above), the shutter and a recording start can't interleave with it.
             if active, let info { switchTo(info) } else { switchingLens = false }
         }
         publish()
+    }
+
+    // MARK: - Timelapse
+
+    /**
+     * Turns timelapse mode on or off. On from PHOTO or LONG: the video pipeline starts (without a microphone); from
+     * VIDEO only the microphone leaves. Off goes back to VIDEO's pipeline (`setVideoMode(false)` leaves it for PHOTO).
+     */
+    func setTimelapseMode(_ on: Bool) {
+        guard recorder == nil, !isMerging, longExposureResult == nil, status == .ready, !switchingLens else { return }
+        if on {
+            guard !timelapseMode else { return }
+            if videoMode {
+                timelapseMode = true
+                publish()
+                Task { microphoneIn = await controller.setMicrophoneWanted(false) }
+            } else {
+                // Before the video pipeline starts: it skips the microphone for a timelapse.
+                timelapseMode = true
+                setVideoMode(true)
+                if !videoMode { timelapseMode = false }
+            }
+        } else if timelapseMode {
+            leaveTimelapse()
+        }
+    }
+
+    /** TIMELAPSE to VIDEO: the microphone comes back (asked for if it never was). */
+    private func leaveTimelapse() {
+        timelapseMode = false
+        publish()
+        Task {
+            if !audioGranted { audioGranted = await Self.requestMicrophone() }
+            microphoneIn = await controller.setMicrophoneWanted(audioGranted)
+            if !microphoneIn { warn(tr("No microphone access: videos will have no sound"), about: .microphone) }
+        }
+    }
+
+    /**
+     * Moves a finished take's file into a new package (source, manifest, cover). Nil only when nothing was kept: the
+     * file then stays where it was, and what a crash leaves there is saved to Photos at the next start. Once the file
+     * is in the package it is never deleted here: an unreadable or unsaveable one is kept as a `.ready` package with
+     * zeros (or, if even that manifest can't be written, a `recording` one that `removeUnfinished` leaves alone).
+     */
+    private func keepTimelapse(_ file: URL, moving: Bool = true) async -> TimelapseManifest? {
+        TimelapseStore.removeUnfinished()
+        guard var manifest = try? TimelapseStore.create() else { return nil }
+        let source = TimelapseStore.sourceURL(manifest.id)
+        do {
+            if moving { try FileManager.default.moveItem(at: file, to: source) } else { try FileManager.default.copyItem(at: file, to: source) }
+        } catch {
+            Self.log.error("timelapse: could not move the take: \(error.localizedDescription, privacy: .public)")
+            TimelapseStore.delete(manifest.id)  // the file never reached the package: nothing to lose
+            return nil
+        }
+        if let probe = await TimelapseRender.probe(source) {
+            manifest.duration = probe.duration
+            manifest.width = probe.width
+            manifest.height = probe.height
+            manifest.fps = probe.fps
+            manifest.frameCount = probe.frames
+        } else {
+            // Unreadable for now: keep the file anyway, the user decides (the tile shows zeros).
+            Self.log.error("timelapse: probe failed, keeping the take unprobed")
+        }
+        manifest.bytes = Int64((try? source.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+        _ = await TimelapseRender.writeCover(source: source, to: TimelapseStore.coverURL(manifest.id))
+        manifest.state = .ready
+        guard (try? TimelapseStore.save(manifest)) != nil else {
+            // The source stays in its `recording` package; it is listed again once a later save works.
+            Self.log.error("timelapse: could not write the manifest, source kept in \(manifest.id, privacy: .public)")
+            return nil
+        }
+        return manifest
+    }
+
+    /** The editor's "Save to Photos": the rendered video, kept for Retry if Photos refuses it. Nil when Photos has it. */
+    func saveTimelapseVideo(_ file: URL) async -> Error? {
+        let thumb = await Self.videoThumbnail(for: file)
+        let error = await saver.saveVideo(file, thumbnail: thumb)
+        if error == nil, let thumb { setLastShotFromSave(thumb) }
+        return error
     }
 
     // MARK: - Long Exposure (Wave 5 Bayer + Wave 6 30 fps Video)
@@ -3324,6 +3750,7 @@ final class CameraViewModel: ObservableObject {
         if on && videoMode {
             cancelPendingVideoStart()
             videoMode = false
+            timelapseMode = false
             renderer.animateGrain = false
         }
         guard on != longExposureMode || wasVideoMode else { return }
@@ -3343,6 +3770,7 @@ final class CameraViewModel: ObservableObject {
         settings.longExposurePreset = preset
         settings.longExposureDuration = preset.defaultDurationSeconds
         CameraSettingsStore.save(settings)
+        sharpSubjectNoteChanged()
         let nowVideo = usesVideoPipeline
         if longExposureMode && wasVideo != nowVideo {
             reconfigureLongExposurePipeline(video: nowVideo)
@@ -3454,7 +3882,11 @@ final class CameraViewModel: ObservableObject {
         } else if lockedExposureEv == nil {
             lockedExposureEv = live.map { $0.auto.exposure + $0.captureEv }
         }
-        controller.setLocks(exposure: exposureHeld, whiteBalance: whiteBalanceLocked, white: manualWhite?.xy ?? lockedWhite)
+        // A sharp-subject long exposure holds both too, so nothing the user releases meanwhile moves them: the frozen
+        // person's edge would show.
+        let shotHold = leSnapshots != nil || videoLeHold
+        controller.setLocks(exposure: exposureHeld || shotHold, whiteBalance: whiteBalanceLocked || shotHold,
+                            white: whiteBalanceLocked ? manualWhite?.xy ?? lockedWhite : nil)
     }
 
     /** Not in the middle of a recording: the file's bitrate is fixed when it starts. */
@@ -3514,6 +3946,10 @@ final class CameraViewModel: ObservableObject {
             failRecordingStart(tr("The phone is too hot to record"), because: .thermal)
             return
         }
+        if timelapseMode, UnsavedStore.freeBytes() < TimelapseLimits.freeFloor {
+            failRecordingStart(tr("Not enough free space to record"), because: .storage)
+            return
+        }
         if let limit = RecordingGuard.refusal(freeBytes: UnsavedStore.freeBytes(), battery: UIDevice.current.batteryLevel,
                                               charging: Self.isCharging) {
             if limit == .storage {
@@ -3528,12 +3964,14 @@ final class CameraViewModel: ObservableObject {
         let degrees = currentDeviceDegrees()
         // Unique as the photos' names are: timestamps are to the second, and the writer deletes a file of its name.
         let name = UnsavedStore.uniqueName("VID_" + Self.timestamp() + "-" + Edition.jpegSuffix)
-        let audio = microphoneIn ? controller.audioSettings() : nil
+        // A timelapse has no sound, whatever the microphone does.
+        let audio = microphoneIn && !timelapseMode ? controller.audioSettings() : nil
         let fps = controller.activeVideoFps
         do {
             renderer.resetVideoStats()
             let r = try VideoRecorder(name: name, bitrate: s.videoQuality.bitrate, fps: fps,
-                                      degrees: degrees, preferTenBit: true, audioSettings: audio)
+                                      degrees: degrees, preferTenBit: true, audioSettings: audio,
+                                      mirror: (info?.isFront ?? false) && s.mirrorFront == false)
             controller.onAudio = { [weak r] sample in r?.appendAudio(sample) }
             recorder = r
             clearRecordingRefusals()
@@ -3553,6 +3991,11 @@ final class CameraViewModel: ObservableObject {
                     let elapsed = Date().timeIntervalSince(start)
                     // Polled four times a second, shown once: a repeated value would still redraw the whole screen.
                     if self.recordingSeconds != Int(elapsed) { self.recordingSeconds = Int(elapsed) }
+                    // A quick timelapse ends at its limit; the take is kept as it is.
+                    if self.timelapseMode, Int(elapsed) >= TimelapseLimits.maxSeconds {
+                        self.stopRecording()
+                        return
+                    }
                     // A writer that failed stops the recording at once and keeps what was written; one that got no
                     // frame at all (no params yet, a stalled camera) says so instead of timing on.
                     if let why = r.failure {
@@ -3601,6 +4044,7 @@ final class CameraViewModel: ObservableObject {
     func stopRecording(failure: String? = nil, about state: NoticeState? = nil) {
         guard let r = recorder else { return }
         recorder = nil
+        let timelapse = timelapseMode
         thermal.recording = false
         // A subject followed through the take may have the LiDAR camera now.
         defer { updateLidar() }
@@ -3632,7 +4076,17 @@ final class CameraViewModel: ObservableObject {
             var refused = false
             let finished = await r.stop(gpuDropped: gpuDropped, meanGpuMs: meanGpuMs)
             finishingRecordings -= 1
-            if let url = finished {
+            if let url = finished, timelapse {
+                // Into the app's own timelapse package, not Photos; the editor opens on it.
+                if let manifest = await keepTimelapse(url) {
+                    saved = true
+                    timelapseToEdit = manifest
+                } else {
+                    refused = true
+                    fail(tr("Could not keep the timelapse. The recording is kept: it is saved to Photos at the next start."),
+                         about: .unsaved)
+                }
+            } else if let url = finished {
                 let videoName = url.lastPathComponent
                 let thumb = await Self.videoThumbnail(for: url)
                 // A file Photos refuses stays on the phone (Retry) instead of being deleted with the temporary folder.
@@ -3651,7 +4105,9 @@ final class CameraViewModel: ObservableObject {
                 UIApplication.shared.endBackgroundTask(task)
                 task = .invalid
             }
-            if saved {
+            if saved && timelapse {
+                if let failure { failRecordingStopped(tr("%s. Timelapse kept in the gallery", failure), about: state) }
+            } else if saved {
                 if let failure {
                     failRecordingStopped(tr("%s. Video saved to Photos › %s", failure, Edition.album), about: state)
                 } else {
@@ -3759,7 +4215,9 @@ final class CameraViewModel: ObservableObject {
         if let progress = stackProgress {
             // Tapping shutter again during a multi-frame capture stops cleanly and keeps frames captured so far;
             // while stopping or merging, the shutter stays locked to avoid back-to-back OOM kills.
-            if progress.canStopEarly { stopBurstEarly(thermal: false) }
+            if progress.canStopByTap(sinceStart: burstStartedAt.map { Date().timeIntervalSince($0) } ?? 0) {
+                stopBurstEarly(thermal: false)
+            }
             return
         }
         if let refusal = saver.refusal() {
@@ -3779,7 +4237,8 @@ final class CameraViewModel: ObservableObject {
         // by hand (Exposure != 0, DR != Off, manual ISO/shutter): its raw isn't at the viewfinder's metering.
         let manual = manualExposure
         let effectiveDrEv = HighlightProtection.effectiveEv(s.highlightProtection, flashOn: flash != .off,
-                                                            jpegOnly: jpegLens, manualExposure: manual != nil)
+                                                            jpegOnly: jpegLens, manualExposure: manual != nil,
+                                                            autoEv: drAutoEv)
         let viewfinderKey = flash == .off && s.exposureEv == 0 && effectiveDrEv == 0 && manual == nil && !jpegLens
             ? live?.stats.key : nil
         // ProRAW through a manual exposure (Exposure != 0, ISO and shutter by hand, AE LOCK) is taken at .speed: its raw
@@ -3807,7 +4266,12 @@ final class CameraViewModel: ObservableObject {
             exposureSeconds: liveFrames.exposureSeconds
         )
         if lowLightNow != lowLight { lowLight = lowLightNow }
-        let useBayerBurst = !jpegLens && s.burstMode.merges(lowLight: lowLightNow) && flash == .off
+        // Night (the capsule beside the film's name) shoots a burst whatever Burst merge says: it is the user's choice.
+        let nightOn = nightActive && flash == .off && !jpegLens
+        let nightState = stabilityState
+        let useBayerBurst = !jpegLens && !bayerMissing && (s.burstMode.merges(lowLight: lowLightNow) || nightOn)
+            && flash == .off
+        ObjectFinder.record("shot merge=\(useBayerBurst ? 1 : 0) mode=\(s.burstMode.rawValue) lowLight=\(lowLightNow ? 1 : 0) tracked=\(tracking && !subjectHidden ? 1 : 0) frames=\(s.burstFrameCount) base=\(rawFormat.rawValue)")
         // Automatic 48 MP ProRAW sensor crop when digitally zoomed on a 48 MP sensor (>= 1.4x).
         let useHiRes = !useBayerBurst && s.zoomMode == .zoom && rawFormat == .proRaw && !jpegLens
             && (info?.maxPhotoPixels ?? 0) >= ZoomPolicy.hiResMinPixels
@@ -3832,6 +4296,10 @@ final class CameraViewModel: ObservableObject {
             if preset.usesVideoPipeline {
                 do {
                     let accumulator = try LongExposureAccumulator()
+                    // Handheld: line the frames up so what holds still stays sharp. Not on a tripod (nothing to follow), nor
+                    // when the phone is already hot.
+                    accumulator.aligns = stabilityState != .tripod
+                        && ProcessInfo.processInfo.thermalState.rawValue < ProcessInfo.ThermalState.serious.rawValue
                     let plannedTotal = max(2, duration * 30)
                     let stopFlag = BurstStopFlag()
                     let started = Date()
@@ -3840,6 +4308,21 @@ final class CameraViewModel: ObservableObject {
                     burstStartedAt = started
                     stackProgress = StackProgress.start(total: plannedTotal)
                     startBurstTimer(started: started)
+                    // A subject being tracked at the shutter stays sharp: keep a few frames to cut it from.
+                    if tracking, let snapshots = LongExposureSnapshots(
+                        duration: Double(duration), availableMB: CameraController.procAvailableMemoryMB()) {
+                        snapshots.setPoint(subjectHidden ? nil : lockPoint)
+                        accumulator.snapshots = snapshots
+                        leSnapshots = snapshots
+                    }
+                    // Exposure and white stay put for the whole exposure (syncLocks): a bright mover entering the frame
+                    // (headlights) would otherwise make the camera darken everything, and the mean would pump.
+                    videoLeHold = true
+                    syncLocks()
+                    // Not over ISO and shutter set by hand, or an exposure the user locked.
+                    if manualExposure == nil, !exposureHeld {
+                        controller.lengthenShutterForLongExposure()
+                    }
                     let tier = activeVideoTier
                     let startMsg = String(
                         format: "longExpVideo %@ start: preset=%@ dur=%ds tier=%@ avail=%.0fMB",
@@ -3893,6 +4376,17 @@ final class CameraViewModel: ObservableObject {
                         }
                         self.renderer.stopLongExposure()
                         self.renderer.holdQuality = false
+                        let snapshots = self.leSnapshots
+                        self.leSnapshots = nil
+                        if self.videoLeHold {
+                            self.videoLeHold = false
+                            self.syncLocks()
+                        }
+                        if snapshots != nil {
+                            // A subject lost meanwhile couldn't move the held metering point back to the centre.
+                            if self.focusPoint == nil { self.controller.releaseFocus() }
+                            self.updateLidar()
+                        }
                         let frames = accumulator.frameCount
                         let elapsed = max(0.1, Date().timeIntervalSince(started))
                         self.finishBurstUI()
@@ -3940,7 +4434,12 @@ final class CameraViewModel: ObservableObject {
                             isRenderingPreview: true,
                             isSaving: false
                         )
-                        self.selectLongExposureLook(preset.defaultLook)
+                        if let snapshots {
+                            self.leSearch = (snapshots, accumulator, LinearDngOrientation.exif(
+                                deviceDegrees: degrees, isFront: isFront, mirrorSelfie: s.mirrorFront))
+                            self.longExposureResult?.isFindingSubject = true
+                        }
+                        self.resumeLongExposureResult()
                     }
                 } catch {
                     saver.release()
@@ -4057,31 +4556,68 @@ final class CameraViewModel: ObservableObject {
         }
 
         if useBayerBurst {
-            let extendHighlights = s.burstHighlightBracket
-            let tailOffsets = extendHighlights ? BurstCapturePlan.highlightBracketTailOffsets : []
-            // Highlight bracket already protects highlights with -2 EV tail frames; skip extra DR underexposure.
-            let burstDrEv: Float = extendHighlights ? 0 : effectiveDrEv
-            let plannedTotal = s.burstFrameCount + tailOffsets.count
+            let burstFrames = nightOn ? NightPlan.frameCount(mode: nightMode, state: nightState, baseFrames: s.burstFrameCount) : s.burstFrameCount
+            // DR in a burst: two tail frames at -DR EV over normal base frames when the phone can afford them (the
+            // highlight bracket's merge), else every frame under. The user's own Highlight bracket already protects
+            // highlights with -2 EV tail frames and takes no extra DR underexposure.
+            let drPlan = DrBurstPlan.choose(
+                drEv: effectiveDrEv, userBracket: s.burstHighlightBracket, night: nightOn, maxBracket: controller.maxBracketCount,
+                baseFrames: burstFrames, availableMB: CameraController.procAvailableMemoryMB(),
+                hot: ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue)
+            let extendHighlights = s.burstHighlightBracket || drPlan.tailCarriesDr
+            let tailOffsets = s.burstHighlightBracket ? BurstCapturePlan.highlightBracketTailOffsets : drPlan.tailOffsets
+            let burstDrEv: Float = drPlan.baseDrEv
+            let drTail = drPlan.tailCarriesDr
+            let nightRequest: NightRequest? = nightOn ? NightRequest(mode: nightMode, state: nightState) : nil
+            let plannedTotal = max(1, burstFrames) + tailOffsets.count
             let stopFlag = BurstStopFlag()
             let started = Date()
             burstStopFlag = stopFlag
             burstStoppedByThermal = false
             burstStartedAt = started
+            burstMotionBoost = true
+            updateMotionInterval()
             stackProgress = StackProgress.start(total: plannedTotal)
             startBurstTimer(started: started)
             let startMsg = String(
                 format: "burst %@ start: mode=%@ lowLight=%d base=%@ frames=%d tail=%d drEv=%.1f avail=%.0fMB",
                 name, s.burstMode.rawValue, lowLightNow ? 1 : 0, rawFormat.rawValue,
-                s.burstFrameCount, tailOffsets.count, burstDrEv, CameraController.procAvailableMemoryMB()
+                burstFrames, tailOffsets.count, burstDrEv, CameraController.procAvailableMemoryMB()
             )
             Self.log.notice("\(startMsg, privacy: .public)")
+            #if DEBUG
+            DebugSnapshots.log(startMsg)
+            #endif
             UIAccessibility.post(notification: .announcement, argument: tr("Capturing %s frames", plannedTotal))
+            // On a tripod the shot is longer: said at the shutter, once, so the wait is no surprise.
+            if nightOn, nightState == .tripod, nightMode == .auto {
+                message = tr("Tripod: %s long frames", burstFrames)
+            } else if nightOn, !propHintShown,
+                      NightPlan.shouldSuggestProp(state: nightState, iso: liveFrames.iso,
+                                                  exposureSeconds: Float(liveFrames.exposureSeconds),
+                                                  isoCeiling: controller.currentMaxIso) {
+                propHintShown = true
+                let hint = tr("Dark: prop the phone")
+                message = hint
+                UIAccessibility.post(notification: .announcement, argument: hint)
+            }
             let vfBase = live?.base
             let vfExp = live?.auto.exposure ?? 0
+            // A subject followed at the shutter: the merge takes its sharpest early frame as the reference and keeps
+            // it over movers. Not tracking: the plain merge, nothing extra runs.
+            let trackedSubject: BurstSubjectSeedBox? = tracking && !subjectHidden
+                ? BurstSubjectSeedBox(currentSubjectSeed) : nil
+            burstSubjectSeed = trackedSubject
+            // The burst and its merge go on a few seconds if the phone locks or the app is left meanwhile.
+            let grace = BackgroundGrace("RawBoy burst")
+            // The gyroscope at the shutter: the plan shortens frames for shaky hands, and each frame's smear is read.
+            let burstMotion = motionFeed.burstMotionSource()
             Task {
+                defer { grace.end() }
                 do {
                     let result = try await controller.captureBayerBurst(
-                        baseFrames: s.burstFrameCount,
+                        baseFrames: burstFrames,
+                        night: nightRequest,
                         tailEvOffsets: tailOffsets,
                         extendHighlights: extendHighlights,
                         shutterSound: s.shutterSound,
@@ -4089,6 +4625,8 @@ final class CameraViewModel: ObservableObject {
                         gps: gps,
                         exposureEv: s.exposureEv,
                         drEv: burstDrEv,
+                        trackedSubject: trackedSubject,
+                        motion: burstMotion,
                         shouldStop: { stopFlag.isStopped },
                         onShutter: { [weak self] in
                             Task { @MainActor in self?.shutterCount += 1 }
@@ -4118,6 +4656,12 @@ final class CameraViewModel: ObservableObject {
                         result.wasCancelledEarly ? "true" : "false", result.wasFallbackSingleShot ? "true" : "false"
                     )
                     Self.log.notice("\(logMsg, privacy: .public)")
+                    #if DEBUG
+                    DebugSnapshots.log(logMsg)
+                    #endif
+                    #if DEBUG
+                    DebugSnapshots.log("\(name) burst night=\(nightOn) frames=\(result.framesCaptured)/\(result.requestedFrames) eff=\(String(format: "%.2f", result.effectiveFrames)) iso=\(result.iso) exposure=\(result.exposureSeconds)s time=\(totalMs)ms cancelled=\(result.wasCancelledEarly) fallback=\(result.wasFallbackSingleShot) front=\(s.front) mirrorFront=\(s.mirrorFront)")
+                    #endif
                     let data = result.dng
                     let file = try await Task.detached(priority: .userInitiated) { try UnsavedStore.store(data, name: name) }.value
                     let stoppedByThermal = burstStoppedByThermal
@@ -4129,6 +4673,11 @@ final class CameraViewModel: ObservableObject {
                         // Keep the critical thermal notice unobstructed when heat stopped the capture.
                         if !stoppedByThermal { message = note }
                         UIAccessibility.post(notification: .announcement, argument: note)
+                    } else if nightOn {
+                        let note = tr("Night saved · %s frames merged", result.framesCaptured)
+                        message = note
+                        UIAccessibility.post(notification: .announcement, argument: note)
+                        UINotificationFeedbackGenerator().notificationOccurred(.success)
                     }
                     // When merging from a ProRAW base, the saved shot is intentionally `.bayer` while the viewfinder
                     // was running in ProRAW (`PW`), so skip viewfinder scale calibration unless the viewfinder itself
@@ -4143,7 +4692,9 @@ final class CameraViewModel: ObservableObject {
                         lockedExposureEv: manual?.lockedEv(compensationEv: result.compensationEv) ?? lockedEv,
                         rawFormat: .bayer, tuning: tuningNumber, tuningNote: tuningNote,
                         digitalZoom: shotZoom, setKelvin: setKelvin, byHand: manual != nil, matchKey: nil,
-                        effectiveFrames: result.effectiveFrames, burstExtraBaselineEv: result.extraBaselineEv
+                        effectiveFrames: result.effectiveFrames, burstExtraBaselineEv: result.extraBaselineEv,
+                        drCurveEv: DrBurstPlan.curveEv(tailCarriesDr: drTail, requested: effectiveDrEv,
+                                                       appliedDrEv: result.drEv, extraBaselineEv: result.extraBaselineEv)
                     ))
                 } catch {
                     finishBurstUI()
@@ -4166,6 +4717,9 @@ final class CameraViewModel: ObservableObject {
                 }
                 // On disk at once (off the main thread: 25-100 MB): from here on a kill, a crash or a long queue
                 // can't take the shot, and the queue holds a file name instead of the raw's bytes.
+                #if DEBUG
+                DebugSnapshots.log("\(name) single iso=\(result.iso) exposure=\(result.exposureSeconds)s front=\(s.front) mirrorFront=\(s.mirrorFront) raw=\(rawFormat.rawValue)")
+                #endif
                 let data = result.dng
                 let file = try await Task.detached(priority: .userInitiated) { try UnsavedStore.store(data, name: name) }.value
                 saver.release()
@@ -4208,7 +4762,11 @@ final class CameraViewModel: ObservableObject {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(200))
                 guard let self, !Task.isCancelled, self.stackProgress != nil else { break }
-                self.stackProgress?.tick(elapsedSeconds: Date().timeIntervalSince(started))
+                // Only the whole seconds are shown: assigning the published state five times a second re-rendered the
+                // whole screen for nothing while the phone was busy merging.
+                let elapsed = Date().timeIntervalSince(started)
+                if let shown = self.stackProgress?.elapsedSeconds, Int(shown) == Int(elapsed) { continue }
+                self.stackProgress?.tick(elapsedSeconds: elapsed)
             }
         }
     }
@@ -4219,16 +4777,81 @@ final class CameraViewModel: ObservableObject {
         burstStopFlag = nil
         burstStoppedByThermal = false
         burstStartedAt = nil
+        burstSubjectSeed = nil
         stackProgress = nil
+        if burstMotionBoost {
+            burstMotionBoost = false
+            updateMotionInterval()
+        }
     }
 
     // MARK: - 30 fps Video Long Exposure Post-Capture Look Picker (T5.3)
+
+    /**
+     * The result sheet's GPU and Vision work, only with the app in front: an exposure cut short by leaving the app gets
+     * its preview and person once it is back.
+     */
+    private func resumeLongExposureResult() {
+        guard active, let state = longExposureResult, !state.isSaving else { return }
+        if state.previewImage == nil || state.isRenderingPreview { selectLongExposureLook(state.selectedLook) }
+        if leSubjectTask == nil, leSearch != nil { findSubject() }
+    }
+
+    /** Stops that work on the way to the background; the kept frames stay for [resumeLongExposureResult]. */
+    private func pauseLongExposureResult() {
+        lePreviewTask?.cancel()
+        leSubjectTask?.cancel()
+        leSubjectTask = nil
+    }
+
+    /** Looks for the tracked person in the kept frames; what it finds goes to the result sheet. */
+    private func findSubject() {
+        guard let (snapshots, accumulator, orientation) = leSearch else { return }
+        leSubjectTask = Task { [weak self] in
+            let search = Task.detached(priority: .userInitiated) {
+                Task.isCancelled ? [] : LongExposurePersonMask.moments(snapshots.snapshots(), orientation: orientation)
+            }
+            let moments = await withTaskCancellationHandler { await search.value } onCancel: { search.cancel() }
+            guard let self, !Task.isCancelled, self.pendingVideoLongExposure?.accumulator === accumulator else { return }
+            // The frames without a person aren't needed any more, the others are held by their moments.
+            snapshots.release()
+            self.leSearch = nil
+            self.leSubjectTask = nil
+            self.longExposureResult?.isFindingSubject = false
+            guard let best = LongExposureSubjectImage.best(moments.map { ($0.sharpness, $0.faceVisible) }) else {
+                self.notices.post(Notice(tr("No person found to keep sharp")))
+                return
+            }
+            self.leMoment = moments[best].keeping(stillParts: true)
+            self.longExposureResult?.hasSubject = true
+            if let look = self.longExposureResult?.selectedLook { self.selectLongExposureLook(look) }
+        }
+    }
+
+    /** The moment the sheet asks to keep sharp, if any. */
+    private var chosenMoment: LongExposureSubjectMoment? {
+        longExposureResult?.sharpSubject == true ? leMoment : nil
+    }
+
+    private func dropSubject() {
+        leSubjectTask?.cancel()
+        leSubjectTask = nil
+        leSearch = nil
+        leMoment = nil
+    }
+
+    func setLongExposureSharpSubject(_ on: Bool) {
+        guard let state = longExposureResult, !state.isSaving, state.sharpSubject != on else { return }
+        longExposureResult?.sharpSubject = on
+        selectLongExposureLook(state.selectedLook)
+    }
 
     func selectLongExposureLook(_ look: LongExposureLook) {
         guard let pending = pendingVideoLongExposure, longExposureResult?.isSaving != true else { return }
         longExposureResult?.selectedLook = look
         longExposureResult?.isRenderingPreview = true
         lePreviewTask?.cancel()
+        guard active else { return }
 
         let s = pending.settings
         let tier = pending.tier
@@ -4246,6 +4869,7 @@ final class CameraViewModel: ObservableObject {
         let grainStrength = VideoDevelopPolicy.grainStrength(tier: tier, monoMode: s.monoMode, filmMono: s.filmMono)
         let accumulator = pending.accumulator
         let thumbRenderer = leThumbRenderer
+        let moment = chosenMoment
 
         lePreviewTask = Task { [weak self] in
             let lut = await lutId.asyncMap { [weak self] id in try? await self?.loadLut(id) } ?? nil
@@ -4253,7 +4877,7 @@ final class CameraViewModel: ObservableObject {
             guard !Task.isCancelled else { return }
             do {
                 let preview = try await Task.detached(priority: .userInitiated) {
-                    try accumulator.makePreviewImage(look: look)
+                    try accumulator.makePreviewImage(look: look, subject: moment)
                 }.value
                 guard !Task.isCancelled else { return }
                 let lens = LensTransform(info: LensInfo.none(width: preview.width, height: preview.height), params: devParams)
@@ -4278,6 +4902,10 @@ final class CameraViewModel: ObservableObject {
     func saveLongExposureResult() {
         guard let resultState = longExposureResult, !resultState.isSaving,
               let pendingItem = pendingVideoLongExposure else { return }
+        let moment = chosenMoment
+        // Saved while the person is still being looked for: without the sharp subject, and the search ends.
+        dropSubject()
+        longExposureResult?.isFindingSubject = false
         longExposureResult?.isSaving = true
         lePreviewTask?.cancel()
         lePreviewTask = nil
@@ -4290,7 +4918,7 @@ final class CameraViewModel: ObservableObject {
         Task { [weak self] in
             do {
                 let dng: Data = try await Task.detached(priority: .userInitiated) {
-                    let linear16 = try pendingItem.accumulator.readbackLinear16(look: chosenLook)
+                    let linear16 = try pendingItem.accumulator.readbackLinear16(look: chosenLook, subject: moment)
                     // Immediately free GPU textures (~54 MB at 1080p) before DNG encoding and develop.
                     pendingItem.accumulator.release()
 
@@ -4313,8 +4941,7 @@ final class CameraViewModel: ObservableObject {
                     let orient = LinearDngOrientation.exif(
                         deviceDegrees: pendingItem.deviceDegrees,
                         isFront: pendingItem.isFront,
-                        // iOS has no mirror-selfie setting: the mirrored viewfinder frames are saved as the true image.
-                        mirrorSelfie: false
+                        mirrorSelfie: pendingItem.settings.mirrorFront
                     )
                     return try LinearDngWriter.write(
                         pixels: linear16.pixels,
@@ -4333,6 +4960,7 @@ final class CameraViewModel: ObservableObject {
                 guard let self else { return }
                 self.pendingVideoLongExposure = nil
                 self.longExposureResult = nil
+                self.dropSubject()
                 self.saver.release()
                 Perf.mark("shot.captured")
                 let logMsg = String(
@@ -4358,6 +4986,7 @@ final class CameraViewModel: ObservableObject {
                 guard let self else { return }
                 self.pendingVideoLongExposure = nil
                 self.longExposureResult = nil
+                self.dropSubject()
                 self.saver.release()
                 self.pending -= 1
                 Self.log.error("longExpVideo save: \(error.localizedDescription)")
@@ -4376,6 +5005,7 @@ final class CameraViewModel: ObservableObject {
         pendingItem.accumulator.release()
         pendingVideoLongExposure = nil
         longExposureResult = nil
+        dropSubject()
         saver.release()
         pending -= 1
     }
@@ -4405,6 +5035,13 @@ final class CameraViewModel: ObservableObject {
         let preliminary = LookApplier.apply(DevelopParams(), look: look, strength: s.strength, adjust: .none, hasFace: false)
         let lut = try await preliminary.lut.asyncMap { try await loadLut($0) }
         let film = try await preliminary.film.asyncMap { try await loadFilm($0) }
+        developsInFlight += 1
+        gpuIdleTask?.cancel()
+        gpuIdleTask = nil
+        defer {
+            developsInFlight -= 1
+            armGpuIdleRelease()
+        }
         let gpu = exportGpu
         let outcome = try await withCheckedThrowingContinuation { (c: CheckedContinuation<(jpeg: URL?, preview: Data?, dng: URL?, rawKey: Float, orientation: Int), Error>) in
             developQueue.async {
@@ -4412,8 +5049,15 @@ final class CameraViewModel: ObservableObject {
                     let decodeStart = Date()
                     // Read from the shot's file on disk, mapped: a 48 MP ProRAW is ~75 MB and the decoder copies what it needs.
                     let raw = try Data(contentsOf: shot.file, options: .mappedIfSafe)
-                    let img = try RawImage.open(data: raw)
+                    // Bayer shots: the file's exact per-site black and the noise below it kept (pedestal sized from the file),
+                    // not clipped at zero: clipped noise lifts and tints the deepest shadows once the white balance scales it.
+                    let img = try RawImage.open(data: raw, exactBlack: true, blackPedestal: -1)
                     defer { img.close() }
+                    // Bayer only: ProRAW (linear, already merged) and display-referred files have no shadow colour noise to fade.
+                    // Still before the analysis measures noise, as before; the fade only touches chroma.
+                    if shot.rawFormat != .proRaw, !img.displayReferred {
+                        img.desaturateShadows(low: 0.5, high: 8)  // colour fades to grey within ~8 sigma of the dark-area noise
+                    }
                     let decodeMs = Int(Date().timeIntervalSince(decodeStart) * 1000)
                     let durSec = img.metadata.exposureTime.isFinite ? img.metadata.exposureTime : Double(shot.exposureSeconds)
                     let effFrames = max(Float(1), shot.effectiveFrames)
@@ -4423,6 +5067,9 @@ final class CameraViewModel: ObservableObject {
                         effFrames, shot.burstExtraBaselineEv, img.baselineExposure
                     )
                     Self.log.notice("\(decodeMsg, privacy: .public)")
+                    #if DEBUG
+                    DebugSnapshots.log(decodeMsg)
+                    #endif
                     let proRaw = shot.rawFormat == .proRaw
                     let noiseKey = CameraSettings.lensKey(s.front, s.lens, shot.rawFormat)
                     let noiseScale = Self.noiseIsoScale(lensKey: noiseKey, front: s.front, proRaw: proRaw)
@@ -4516,6 +5163,8 @@ final class CameraViewModel: ObservableObject {
                     Self.log.notice("\(shot.name, privacy: .public) \(noiseKey, privacy: .public): \(noiseLine, privacy: .public)")
                     // Not for ISO and shutter by hand: a frame made dark on purpose stays dark.
                     if !displaySource && !shot.byHand { params.shadows = max(params.shadows, Self.backlightShadows(a.stats)) }
+                    // DR: the tone curve that goes with the level the camera really applied (not the one asked for).
+                    if !displaySource && s.drCurve { params = DrCurve.apply(params, drEv: max(shot.drEv, shot.drCurveEv)) }
                     // Apply digital zoom crop to the developed JPEG/preview while keeping the saved DNG full-sensor.
                     if shot.digitalZoom > 1.001 {
                         let crop = ZoomPolicy.cropRect(digitalZoom: shot.digitalZoom)
@@ -4537,6 +5186,18 @@ final class CameraViewModel: ObservableObject {
                                                    bloomSources: a.bloom, skinMask: a.skin,
                                                    grainSizeScale: Self.grainSizeScale(s), grainStrength: Self.grainStrength(s),
                                                    film: film)
+                    // Local tone (experimental): only on a DR shot of a wide scene, and not on a hot or tight phone.
+                    let toneEv = max(shot.drEv, shot.drCurveEv)
+                    if s.localTone, !displaySource, toneEv > 0,
+                       LocalToneMap.allowed(hot: ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue,
+                                            availableMB: CameraController.procAvailableMemoryMB()) {
+                        let strength = LocalToneMap.strength(drEv: toneEv, rangeEv: a.stats.dynamicRange, spot: LocalToneMap.spotFactor(a.stats))
+                        shader.localTone = LocalToneMap.build(base: a.base, strength: strength)
+                        Self.log.notice("\(shot.name, privacy: .public) local tone: strength \(strength, privacy: .public) map \(shader.localTone == nil ? "none" : "on", privacy: .public)")
+                        #if DEBUG
+                        DebugSnapshots.log("\(shot.name) local tone: strength \(strength) range \(a.stats.dynamicRange) map \(shader.localTone == nil ? "none" : "on") drEv \(shot.drEv) curveEv \(shot.drCurveEv)")
+                        #endif
+                    }
                     let pentax645: Pentax645Info? = (s.photoFrame == .pentax645 || s.photoFrame == .contax645) ? {
                         let info = img.shotInfo
                         let fields = s.pentax645Fields
@@ -4726,7 +5387,69 @@ final class CameraViewModel: ObservableObject {
         defer { lutLoads[id] = nil }
         let data = try await load.value
         luts[id] = data
+        touch(&lutOrder, id)
+        evict(&luts, &lutOrder, keeping: currentLookIds().lut)
         return data
+    }
+
+    private func touch(_ order: inout [String], _ id: String) {
+        order.removeAll { $0 == id }
+        order.append(id)
+    }
+
+    /** Drops the least recently used entries above the cap; the current look's id is never dropped. */
+    private func evict<T>(_ cache: inout [String: T], _ order: inout [String], keeping: String?) {
+        while cache.count > Self.lookCacheLimit, let victim = order.first(where: { $0 != keeping }) {
+            cache[victim] = nil
+            order.removeAll { $0 == victim }
+        }
+    }
+
+    private func currentLookIds() -> (lut: String?, film: String?) {
+        let s = settings
+        let p = LookApplier.apply(DevelopParams(), look: s.look, strength: s.strength, adjust: .none, hasFace: false)
+        return (p.lut, p.film)
+    }
+
+    /** Memory warning or leaving the app: forget every LUT and film stock but (optionally) the current look's. */
+    private func trimLookCaches(keepCurrent: Bool) {
+        let cur = keepCurrent ? currentLookIds() : (lut: nil, film: nil)
+        luts = luts.filter { $0.key == cur.lut }
+        films = films.filter { $0.key == cur.film }
+        lutOrder = lutOrder.filter { luts[$0] != nil }
+        filmOrder = filmOrder.filter { films[$0] != nil }
+    }
+
+    /** Drops the export GPU developer now, on the develop queue (so never under a running develop); not while one is under way. */
+    private func releaseExportGpu() {
+        gpuIdleTask?.cancel()
+        gpuIdleTask = nil
+        guard developsInFlight == 0, stackProgress == nil, videoLongExposureTask == nil else { return }
+        let gpu = exportGpu
+        developQueue.async { gpu.release() }
+    }
+
+    /** One cancellable timer, re-armed after each shot: no polling. */
+    private func armGpuIdleRelease() {
+        gpuIdleTask?.cancel()
+        gpuIdleTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: Self.gpuIdleSeconds * 1_000_000_000)
+            guard !Task.isCancelled, let self else { return }
+            self.gpuIdleTask = nil
+            self.releaseExportGpu()
+        }
+    }
+
+    private func observeMemoryWarnings() {
+        guard memoryWarningObserver == nil else { return }
+        memoryWarningObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.trimLookCaches(keepCurrent: true)
+                self?.releaseExportGpu()
+            }
+        }
     }
 
     /** A film stock's two LUTs, loaded once (Film mode). */
@@ -4740,6 +5463,8 @@ final class CameraViewModel: ObservableObject {
         defer { filmLoads[id] = nil }
         let data = try await load.value
         films[id] = data
+        touch(&filmOrder, id)
+        evict(&films, &filmOrder, keeping: currentLookIds().film)
         return data
     }
 
@@ -4782,6 +5507,13 @@ final class CameraViewModel: ObservableObject {
         return max(AutoTone.measuredNoiseSettings(noise, exposure: exposure).1, denoise)
     }
 
+    /**
+     * Colour-denoise floor for scenes near black. The white balance scales each Bayer channel's noise by its own multiplier
+     * (a blue ×2.5 against green ×1 on a dark night frame: blue noise ~1.6× green's after the scaling), so in the deepest
+     * shadows the leftover chroma noise reads as a blue cast. The floor rises as the raw key (1.0 = clip) falls under
+     * [fullKey] and eases off with merged frames, whose noise is already lower. Develop-level only: per-channel strength
+     * would need a shader change.
+     */
     private nonisolated static func highIsoDenoise(_ equivalentIso: Float) -> Float {
         if equivalentIso <= 3200 { return 0 }
         let stops = log2f(equivalentIso / 3200)

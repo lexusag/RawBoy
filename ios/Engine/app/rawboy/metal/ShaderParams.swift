@@ -2,6 +2,8 @@ import Foundation
 
 /** Uniform values derived from DevelopParams; immutable so it can cross threads. */
 public final class ShaderParams: @unchecked Sendable {
+    /** Local tone's gain map (iOS Camera shots, see LocalTone.swift); set once after `from`, before it crosses threads. */
+    public var localTone: LocalToneMap?
     public let whiteBalance: [Float]  // column-major 3x3
     public let exposure: Float
     public let contrast: Float

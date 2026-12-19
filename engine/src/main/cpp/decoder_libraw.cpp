@@ -2,6 +2,7 @@
 
 #include <cstring>
 #include "color_math.h"
+#include "clip_plateau.h"
 
 #include "libraw_parallel.h"
 
@@ -697,15 +698,24 @@ bool decodeWithLibRaw(const uint8_t* data, size_t size, DecodedImage& out, std::
         const auto& C = raw->imgdata.color;
         const bool sites = C.cblack[4] == 2 && C.cblack[5] == 2 && C.black == 0 && !C.cblack[0] && !C.cblack[1] &&
                            !C.cblack[2] && !C.cblack[3];
-        if (sites) {
+        // One black for the whole sensor (DNG BlackLevel with a 1x1 repeat, as iPhone's Bayer DNGs): the same, as four sites.
+        const bool uniform = !sites && C.black > 0 && !C.cblack[0] && !C.cblack[1] && !C.cblack[2] && !C.cblack[3] &&
+                             C.cblack[4] <= 1 && C.cblack[5] <= 1;
+        if (sites || uniform) {
             double site[4];
             double lowest = 1e9;
             for (int i = 0; i < 4; ++i) {
-                const float exact = C.dng_levels.dng_fcblack[6 + i];
-                site[i] = blackFix.exact && exact > 0.0f ? exact : double(C.cblack[6 + i]);
-                lowest = std::min(lowest, double(C.cblack[6 + i]));
+                const double whole = uniform ? double(C.black) + double(C.cblack[6]) : double(C.cblack[6 + i]);
+                const float exact = sites ? C.dng_levels.dng_fcblack[6 + i] : 0.0f;
+                site[i] = blackFix.exact && exact > 0.0f ? exact : whole;
+                lowest = std::min(lowest, whole);
             }
-            const int base = std::max(0, int(lowest) - std::max(0, int(std::lround(blackFix.pedestal))));
+            // pedestal < 0: sized from the file's range (0.25%, 2..64 DN), so any sensor keeps its deepest noise
+            // without a per-model number.
+            const double pedestalDn = blackFix.pedestal < 0.0f
+                ? std::clamp(0.0025 * (double(C.maximum) - lowest), 2.0, 64.0)
+                : double(blackFix.pedestal);
+            const int base = std::max(0, int(lowest) - std::max(0, int(std::lround(pedestalDn))));
             fixPedestal = int(lowest) - base;
             int count[3] = {0, 0, 0};
             for (int i = 0; i < 4; ++i) {
@@ -801,6 +811,9 @@ bool decodeWithLibRaw(const uint8_t* data, size_t size, DecodedImage& out, std::
     // Each channel's output at the sensor's clip (pre_mul is normalised to its largest, which reaches 65535).
     float clip[3];
     for (int c = 0; c < 3; ++c) clip[c] = 65535.0f * color.pre_mul[c] * fixGain - blackOut[c];
+    // CFA raws only: linear raws (ProRAW) are already tone mapped and quantized, their histogram piles are not a clip.
+    if (blackFix.clipPlateau && cfa)
+        detectClipPlateaus(src, static_cast<size_t>(w) * h, srcStep, fixGain, blackOut, clip);
     out.clipLevel = (clip[0] + clip[1] + clip[2]) / 3.0f * scale;
 
     const GainEvaluator gains[3] = {GainEvaluator(channelMaps[0], w), GainEvaluator(channelMaps[1], w),

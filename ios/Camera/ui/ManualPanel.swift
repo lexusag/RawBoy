@@ -74,11 +74,11 @@ struct ManualPanel: View {
         }
     }
 
-    /** 3-option Off / +1 / +2 selector for Highlight Protection (`DR`), matching `DialScale.height` so the panel doesn't jump. */
+    /** 4-option Off / Auto / +1 / +2 selector for Highlight Protection (`DR`), matching `DialScale.height` so the panel doesn't jump. */
     private var drPicker: some View {
         let off = isOff(.dr)
-        return HStack(spacing: 12) {
-            ForEach(HighlightProtection.allCases, id: \.self) { option in
+        return HStack(spacing: 8) {
+            ForEach(HighlightProtection.panelOrder, id: \.self) { option in
                 let isSelected = vm.settings.highlightProtection == option
                 Button {
                     UISelectionFeedbackGenerator().selectionChanged()
@@ -87,15 +87,15 @@ struct ManualPanel: View {
                     Text(option.shortLabel)
                         .font(.subheadline.weight(.semibold).monospacedDigit())
                         .foregroundStyle(isSelected ? Color.black : Color.white)
-                        .padding(.horizontal, 18)
+                        .padding(.horizontal, 14)
                         .padding(.vertical, 8)
                         .background(Capsule().fill(isSelected ? NoticeColors.lock : Color.white.opacity(0.16)))
-                        .frame(minWidth: 64, minHeight: 44)
+                        .frame(minWidth: 66, minHeight: 44)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .disabled(off)
-                .accessibilityLabel("\(tr("Highlight protection")) \(option.spokenLabel)")
+                .accessibilityLabel("\(tr("Highlight protection")) \(option.spokenLabel(resolvedEv: vm.drAutoEv))")
                 .accessibilityIdentifier("cam.dr.\(option.rawValue)")
                 .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
             }
@@ -157,7 +157,7 @@ struct ManualPanel: View {
         case .shutter: return vm.manualExposure != nil || vm.aeLock.isOn
         case .wb: return vm.whiteBalanceShownLocked
         case .ev: return vm.settings.exposureEv != 0 || vm.aeLock.isOn
-        case .dr: return vm.settings.highlightProtection != .off
+        case .dr: return vm.settings.highlightProtection.isHeld
         }
     }
 
@@ -171,7 +171,11 @@ struct ManualPanel: View {
             return tr("Off while ISO and shutter are set by hand")
         }
         if control == .dr {
-            return isManual(.dr) ? tr("On") : tr("Off")
+            switch vm.settings.highlightProtection {
+            case .off: return tr("Off")
+            case .auto: return tr("Auto")
+            case .ev1, .ev2: return tr("On")
+            }
         }
         if !isManual(control) { return tr("Auto") }
         let byHand: Bool
@@ -179,7 +183,7 @@ struct ManualPanel: View {
         case .iso, .shutter: byHand = vm.manualExposure != nil
         case .wb: byHand = vm.manualWhite != nil
         case .ev: byHand = vm.settings.exposureEv != 0
-        case .dr: byHand = vm.settings.highlightProtection != .off
+        case .dr: byHand = vm.settings.highlightProtection.isHeld
         }
         return byHand ? tr("Set by hand") : tr("Locked")
     }
@@ -224,7 +228,7 @@ struct ManualPanel: View {
         .opacity(off ? 0.35 : 1)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(spokenName(control))
-        .accessibilityValue("\(control == .dr ? vm.settings.highlightProtection.spokenLabel : text), \(state(control))")
+        .accessibilityValue("\(control == .dr ? vm.settings.highlightProtection.spokenLabel(resolvedEv: vm.drAutoEv) : text), \(state(control))")
         .accessibilityIdentifier("cam.value.\(control)")
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
         .accessibilityHint(isSelected ? (control == .dr ? tr("Turns it off") : tr("Goes back to auto")) : tr("Selects it"))

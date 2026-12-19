@@ -13,6 +13,9 @@ import UIKit
  * Camera2 CameraController; the Pixel-specific workarounds there (YUV matrix, tone curve, manual flash) don't apply.
  */
 final class CameraController: NSObject, @unchecked Sendable {
+    /** Front camera stills are saved mirrored (Settings › Mirror front camera). The queue's own; set through [setMirrorFront]. */
+    private var mirrorFront = false
+    func setMirrorFront(_ on: Bool) { queue.async { self.mirrorFront = on } }
     /** A lens the app offers. */
     struct Info: Equatable {
         let label: String
@@ -828,6 +831,8 @@ final class CameraController: NSObject, @unchecked Sendable {
 
     /** The camera's latest frame metadata. */
     var frames: FrameState { stateLock.withLock { state } }
+    /** The highest ISO of the lens in use now (0 until a camera runs). */
+    var currentMaxIso: Float { stateLock.withLock { frameContext.device?.activeFormat.maxISO ?? 0 } }
 
     /**
      * The metadata of the frame presented at `time` (its own ISO and exposure time, the compensation it carries), or the
@@ -975,6 +980,9 @@ final class CameraController: NSObject, @unchecked Sendable {
     }
 
     #if DEBUG
+    /** How many frames one bracketed capture can hold on the current lens (DR's tail frames need at least 3). */
+    var maxBracketCount: Int { photoOutput.maxBracketedCapturePhotoCount }
+
     /**
      * Probes every physical camera's Bayer and ProRAW `maxBracketedCapturePhotoCount` and available raw pixel formats
      * without starting a second session. DEBUG-only so Release *Collect tuning data* never reconfigures the live
@@ -2163,6 +2171,22 @@ final class CameraController: NSObject, @unchecked Sendable {
         }
     }
 
+    /**
+     * The microphone in or out of a running video session (TIMELAPSE has no sound, VIDEO has): the session is not
+     * restarted. Returns whether it is in.
+     */
+    func setMicrophoneWanted(_ on: Bool) async -> Bool {
+        await withCheckedContinuation { (c: CheckedContinuation<Bool, Never>) in
+            queue.async {
+                let hasMic = on && AVCaptureDevice.authorizationStatus(for: .audio) == .authorized && self.setMicrophone(true)
+                if !hasMic { _ = self.setMicrophone(false) }
+                self.micWanted = hasMic
+                self.refreshAudioSettings()
+                c.resume(returning: hasMic)
+            }
+        }
+    }
+
     /** Stabilization on or off now (the Settings switch or the viewfinder button in video mode). */
     func setVideoStabilization(_ on: Bool, done: @escaping () -> Void = {}) {
         queue.async {
@@ -2363,6 +2387,34 @@ final class CameraController: NSObject, @unchecked Sendable {
             self.manualWhite = whiteBalance ? white : nil
             if let device = self.input?.device {
                 self.applyExposureLock(device)
+            }
+        }
+    }
+
+    /**
+     * Video long exposures: holds the exposure the camera has metered at about `LongExposureShutter.target` instead of
+     * its own (in daylight a very short one), the ISO lowered to match, so the frames leave no gaps between them.
+     * Call after [setLocks]; the next [setLocks] that lets exposure go (`applyExposureLock`) returns to auto.
+     */
+    func lengthenShutterForLongExposure() {
+        queue.async {
+            guard self.hand == nil, let device = self.input?.device, device.isExposureModeSupported(.custom) else { return }
+            let fmt = device.activeFormat
+            let frame = device.activeVideoMinFrameDuration.seconds
+            guard let plan = LongExposureShutter.plan(
+                seconds: device.exposureDuration.seconds, iso: device.iso,
+                minIso: fmt.minISO, maxIso: fmt.maxISO,
+                minSeconds: fmt.minExposureDuration.seconds,
+                maxSeconds: min(fmt.maxExposureDuration.seconds, frame.isFinite && frame > 0 ? frame : 1.0 / 30.0))
+            else { return }
+            do {
+                try device.lockForConfiguration()
+                device.setExposureModeCustom(duration: CMTime(seconds: plan.seconds, preferredTimescale: 1_000_000_000),
+                                             iso: plan.iso, completionHandler: nil)
+                device.unlockForConfiguration()
+                Self.log.notice("longExpVideo shutter 1/\(Int((1 / plan.seconds).rounded())) iso \(Int(plan.iso))")
+            } catch {
+                Self.log.error("long exposure shutter: \(error.localizedDescription)")
             }
         }
     }
@@ -2733,7 +2785,7 @@ final class CameraController: NSObject, @unchecked Sendable {
             connection.videoRotationAngle = angle
             if connection.isVideoMirroringSupported {
                 connection.automaticallyAdjustsVideoMirroring = false
-                connection.isVideoMirrored = isFront
+                connection.isVideoMirrored = isFront && self.mirrorFront
             }
             Self.log.notice("capture orientation: device \(deviceDegrees)°, portrait \(self.portraitCaptureAngle)°, front \(isFront) -> angle \(Int(angle))°")
         }
@@ -2847,6 +2899,17 @@ final class CameraController: NSObject, @unchecked Sendable {
 
     // ---- Multi-frame Bayer RAW bracket capture & streaming merge (T2.3) ----
 
+    /** Longest exposure inside one bracket chunk of a Night shot (Stop and heat are only met between chunks). */
+    nonisolated static let maxNightChunkSeconds = 3.0
+
+    /**
+     * How long a chunk may take before it is given up: its exposures, a few seconds a frame to process, and a margin. A
+     * missing `didFinishCaptureFor` otherwise holds the photo output (`activeBayerBurst`) and the shutter for good.
+     */
+    nonisolated static func chunkTimeoutSeconds(_ chunk: [BurstFrameSpec]) -> Double {
+        chunk.reduce(0.0) { $0 + Double($1.exposureNs) / 1e9 + 3.0 } + 10.0
+    }
+
     /** True on `queue` while `captureBayerBurst` owns the photo output. */
     private var activeBayerBurst = false
     /** Active chunk delegate for `captureBayerBurst`; kept on `queue` until the bracket completes. */
@@ -2864,6 +2927,7 @@ final class CameraController: NSObject, @unchecked Sendable {
      */
     func captureBayerBurst(
         baseFrames: Int,
+        night: NightRequest? = nil,
         tailEvOffsets: [Float] = [],
         extendHighlights: Bool = false,
         shutterSound: Bool,
@@ -2871,12 +2935,15 @@ final class CameraController: NSObject, @unchecked Sendable {
         gps: [String: Any]? = nil,
         exposureEv: Float = 0,
         drEv: Float = 0,
+        trackedSubject: BurstSubjectSeedBox? = nil,
+        motion: BurstMotionSource? = nil,
         shouldStop: @escaping @Sendable () -> Bool = { false },
         onShutter: @escaping @Sendable () -> Void,
         onProgress: @escaping @Sendable (_ received: Int, _ total: Int) -> Void = { _, _ in },
         onMerging: @escaping @Sendable () -> Void = {}
     ) async throws -> BayerBurstResult {
         struct BurstSetup {
+            let front: Bool
             let bayerType: OSType
             let plan: BurstCapturePlan
             let requestedFrames: Int
@@ -2890,6 +2957,8 @@ final class CameraController: NSObject, @unchecked Sendable {
             let prevIso: Float
             let hadHand: Bool
             let hadExposureLock: Bool
+            /** Focal length in raw pixels, to turn the gyroscope's rate into a frame's smear. */
+            let focalPx: Double
         }
 
         let setup: BurstSetup = try await withCheckedThrowingContinuation { c in
@@ -2936,7 +3005,7 @@ final class CameraController: NSObject, @unchecked Sendable {
                     connection.videoRotationAngle = angle
                     if connection.isVideoMirroringSupported {
                         connection.automaticallyAdjustsVideoMirroring = false
-                        connection.isVideoMirrored = isFront
+                        connection.isVideoMirrored = isFront && self.mirrorFront
                     }
                 }
 
@@ -2957,19 +3026,62 @@ final class CameraController: NSObject, @unchecked Sendable {
                 let effectiveBaseEv: Float = (self.hand != nil || self.exposureLocked) ? 0 : targetEv
                 let effectiveTailOffsets: [Float] = extendHighlights ? tailEvOffsets : []
                 let maxBracket = self.photoOutput.maxBracketedCapturePhotoCount
+                // Night: the same light per frame over a longer exposure at a lower ISO, by how the phone is held.
+                // ISO and shutter by hand win: the frames are then the user's, only more of them.
+                let nightPlan: NightPlan? = self.hand == nil
+                    ? night.flatMap {
+                        NightPlan.make(mode: $0.mode, state: $0.state, meteredDurationNs: meteredDurNs,
+                                       meteredIso: meteredIso, limits: limits, baseFrames: baseFrames)
+                    } : nil
+                #if DEBUG
+                if let nightPlan {
+                    NSLog("RawBoy night plan: %d frames x %.3f s ISO %.0f (metered %.3f s ISO %.0f)",
+                          nightPlan.frames, Double(nightPlan.frameDurationNs) / 1e9, nightPlan.iso,
+                          Double(meteredDurNs) / 1e9, meteredIso)
+                }
+                #endif
+                // Shaky hands (gyroscope): shorter frames, more of them, same light. Auto exposure only. On a Night
+                // shot it works on Night's frames, so a hand shakier than the hold said still shortens them.
+                let focalPx = MotionLog.focalPx(
+                    widthPx: Int(self.photoOutput.maxPhotoDimensions.width),
+                    fieldOfViewDegrees: Double(fmt.videoFieldOfView))
+                var planBaseFrames = baseFrames
+                var planDurNs = nightPlan?.frameDurationNs ?? meteredDurNs
+                var planIso = nightPlan?.iso ?? meteredIso
+                let advisedDurNs = planDurNs
+                let advisedIso = planIso
+                if self.hand == nil, !self.exposureLocked, let motion,
+                   let advice = BurstMotionMeter.advice(
+                       rate: motion.recentRate, focalPx: focalPx, meteredNs: advisedDurNs, meteredIso: advisedIso,
+                       baseFrames: max(1, baseFrames), limits: limits,
+                       maxDarkerEv: nightPlan == nil ? 0 : BurstMotionMeter.nightMaxDarkerEv,
+                       maxFrames: nightPlan == nil ? BurstMotionMeter.maxFrames : BurstMotionMeter.nightMaxFrames) {
+                    planBaseFrames = advice.baseFrames
+                    planDurNs = advice.exposureNs
+                    planIso = advice.iso
+                    let msg = String(
+                        format: "bayerBurst motion: rate=%.3f rad/s, 1/%.0f s ISO %.0f x%d -> 1/%.0f s ISO %.0f x%d",
+                        motion.recentRate ?? 0, 1e9 / Double(advisedDurNs), advisedIso, baseFrames,
+                        1e9 / Double(planDurNs), planIso, planBaseFrames)
+                    Self.log.notice("\(msg, privacy: .public)")
+                } else if let rate = motion?.recentRate {
+                    Self.log.notice("bayerBurst motion: rate=\(String(format: "%.3f", rate), privacy: .public) rad/s, plan kept")
+                }
                 let plan = BurstCapturePlan.build(
-                    baseFrames: baseFrames,
+                    baseFrames: planBaseFrames,
                     maxBracketCount: maxBracket,
-                    meteredDurationNs: meteredDurNs,
-                    meteredIso: meteredIso,
+                    meteredDurationNs: planDurNs,
+                    meteredIso: planIso,
                     baseEv: effectiveBaseEv,
                     tailEvOffsets: effectiveTailOffsets,
+                    maxChunkSeconds: nightPlan == nil ? .infinity : Self.maxNightChunkSeconds,
                     limits: limits
                 )
                 let ois = self.photoOutput.isLensStabilizationDuringBracketedCaptureSupported
-                let requestedFrames = max(1, baseFrames) + effectiveTailOffsets.count
+                let requestedFrames = max(1, planBaseFrames) + effectiveTailOffsets.count
                 self.activeBayerBurst = true
                 c.resume(returning: BurstSetup(
+                    front: isFront,
                     bayerType: bayerType,
                     plan: plan,
                     requestedFrames: requestedFrames,
@@ -2982,7 +3094,8 @@ final class CameraController: NSObject, @unchecked Sendable {
                     prevDuration: device.exposureDuration,
                     prevIso: device.iso,
                     hadHand: self.hand != nil,
-                    hadExposureLock: self.exposureLocked
+                    hadExposureLock: self.exposureLocked,
+                    focalPx: focalPx
                 ))
             }
         }
@@ -3069,7 +3182,17 @@ final class CameraController: NSObject, @unchecked Sendable {
             interruptedFlag.set()
         }
 
-        let mergeSession = BurstMergeSession(extendHighlights: extendHighlights)
+        // A subject tracked at the shutter (and the setting on, which the caller checked) picks the reference frame by
+        // the subject's sharpness and keeps its pixels over movers; nil leaves the plain streaming merge as it was.
+        // Without a tracked subject the first frames are still held, so the steadiest one (pixels + gyroscope) is the
+        // reference; a nil seed scores the whole frame and skips the subject blend.
+        let trackedBurst = (trackedSubject ?? (motion != nil ? BurstSubjectSeedBox(nil) : nil)).map {
+            BurstMergeSession.TrackedBurst(seed: $0, front: setup.front, availableMB: Self.procAvailableMemoryMB())
+        }
+        let mergeSession = BurstMergeSession(extendHighlights: extendHighlights, tracked: trackedBurst)
+        #if DEBUG
+        let dump = BurstFrameDump.begin(motionRate: motion?.recentRate)
+        #endif
         let totalPlanned = setup.plan.totalFrames
         var wasCancelledEarly = false
         var fatalError: Error?
@@ -3089,6 +3212,8 @@ final class CameraController: NSObject, @unchecked Sendable {
                     gps: gps,
                     mergeSession: mergeSession,
                     totalPlanned: totalPlanned,
+                    motion: motion,
+                    focalPx: setup.focalPx,
                     onShutter: onShutter,
                     onProgress: onProgress
                 )
@@ -3123,7 +3248,10 @@ final class CameraController: NSObject, @unchecked Sendable {
 
         onMerging()
         let fellBackToSingle = mergeSession.cannotMerge
-        let finished = try mergeSession.finish()
+        let finished = try await mergeSession.finished()
+        #if DEBUG
+        dump?.finish(framesRequested: setup.requestedFrames)
+        #endif
         let baseSpec = setup.plan.baseExposure
         let manualOrLocked = setup.hadHand || setup.hadExposureLock
         let compEv = manualOrLocked
@@ -3171,6 +3299,8 @@ final class CameraController: NSObject, @unchecked Sendable {
         gps: [String: Any]?,
         mergeSession: BurstMergeSession,
         totalPlanned: Int,
+        motion: BurstMotionSource?,
+        focalPx: Double,
         onShutter: @escaping @Sendable () -> Void,
         onProgress: @escaping @Sendable (Int, Int) -> Void
     ) async throws {
@@ -3180,6 +3310,7 @@ final class CameraController: NSObject, @unchecked Sendable {
                     c.resume(throwing: Failure(message: "camera session inactive"))
                     return
                 }
+let gate = ChunkGate()
                 let bracketed = chunk.map { spec in
                     AVCaptureManualExposureBracketedStillImageSettings.manualExposureSettings(
                         exposureDuration: CMTime(value: spec.exposureNs, timescale: 1_000_000_000),
@@ -3199,16 +3330,54 @@ final class CameraController: NSObject, @unchecked Sendable {
                     isFirstChunk: isFirstChunk,
                     mergeSession: mergeSession,
                     totalPlanned: totalPlanned,
+                    gate: gate,
+                    motion: motion,
+                    focalPx: focalPx,
                     onShutter: onShutter,
                     onProgress: onProgress
                 ) { [weak self] result in
+                    // A chunk the watchdog gave up on may still report: once only.
+                    guard gate.finish() else { return }
                     self?.queue.async { self?.activeBayerBurstDelegate = nil }
                     c.resume(with: result)
                 }
                 self.activeBayerBurstDelegate = delegate
                 self.photoOutput.capturePhoto(with: settings, delegate: delegate)
+                let limit = Self.chunkTimeoutSeconds(chunk)
+                self.queue.asyncAfter(deadline: .now() + limit) { [weak self] in
+                    // Given up: late frames are ignored (`abandon`), so nothing reaches a merge that has moved on.
+                    guard gate.abandon() else { return }
+                    Self.log.error("bayerBurst chunk timed out after \(Int(limit)) s")
+                    self?.activeBayerBurstDelegate = nil
+                    c.resume(throwing: Failure(message: "capture timed out"))
+                }
             }
         }
+    }
+
+    /** One chunk's end, decided once: finished by the delegate, or given up by the watchdog. */
+    private final class ChunkGate: @unchecked Sendable {
+        private let lock = NSLock()
+        private var ended = false
+        private var gaveUp = false
+        /** True the first time the delegate ends the chunk (and the watchdog hasn't). */
+        func finish() -> Bool {
+            lock.withLock {
+                if ended { return false }
+                ended = true
+                return true
+            }
+        }
+        /** True the first time, when the chunk hasn't ended: it is given up and its late frames are dropped. */
+        func abandon() -> Bool {
+            lock.withLock {
+                if ended { return false }
+                ended = true
+                gaveUp = true
+                return true
+            }
+        }
+        var isAbandoned: Bool { lock.withLock { gaveUp } }
     }
 
     /** Thread-safe one-way boolean flag for session interruption checks during a multi-chunk burst. */
@@ -3233,23 +3402,54 @@ final class CameraController: NSObject, @unchecked Sendable {
         private var canStreamPixelBuffer = false
         private var merger: BurstMerger?
         private var capturedCount = 0
+        /** Frames left out for a gyroscope smear (see `BurstFrameFilter`); they still count as received. */
+        private var rejectedCount = 0
+        /** The chosen reference's gyroscope smear, the yardstick for leaving later frames out; nil = unknown. */
+        private var referenceBlurPx: Double?
         private var fellBackToSingle = false
         private var ingestError: Error?
 
-        init(extendHighlights: Bool) {
+        /**
+         * Subject-aware merge, set only when a subject was tracked at the shutter; nil =
+         * every line below the `tracked` checks is skipped and the plain streaming path runs unchanged.
+         */
+        struct TrackedBurst: @unchecked Sendable {
+            let seed: BurstSubjectSeedBox
+            let front: Bool
+            let availableMB: Double
+        }
+        private struct TrackedMeta {
+            let layout: BurstSubject.Layout
+            let noiseScale: Float
+            let noiseOffset: Float
+            let orientation: Int
+        }
+        private let tracked: TrackedBurst?
+        /** The first frames, held until the reference is chosen; nil once chosen (or when not tracking). */
+        private var window: BurstReferenceWindow?
+        private var trackedMeta: TrackedMeta?
+        /** The chosen reference's plane and the subject's place when it arrived, kept for the subject blend. */
+        private var protection: (pixels: [UInt16], seed: BurstSubject.Seed?)?
+
+        init(extendHighlights: Bool, tracked: TrackedBurst? = nil) {
             self.extendHighlights = extendHighlights
+            self.tracked = tracked
         }
 
-        var framesCaptured: Int { lock.withLock { capturedCount } }
+        var framesCaptured: Int { lock.withLock { capturedCount + rejectedCount } }
         var cannotMerge: Bool { lock.withLock { fellBackToSingle } }
 
         func ingest(
             photo: AVCapturePhoto,
             gain: Double,
             gps: [String: Any]?,
-            customizer: AVCapturePhotoFileDataRepresentationCustomizer
+            customizer: AVCapturePhotoFileDataRepresentationCustomizer,
+            blurPx: Double? = nil
         ) -> Int {
-            autoreleasepool {
+            if let tracked, lock.withLock({ refDng == nil || window != nil }) {
+                return ingestTracked(photo: photo, gain: gain, gps: gps, customizer: customizer, tracked: tracked, blurPx: blurPx)
+            }
+            return autoreleasepool {
                 lock.lock()
                 let isRef = (refDng == nil)
                 let streamPB = canStreamPixelBuffer
@@ -3307,6 +3507,18 @@ final class CameraController: NSObject, @unchecked Sendable {
 
                 guard let activeMerger else { return framesCaptured }
 
+                // A late frame the gyroscope saw smeared far more than the reference would only blur the merge.
+                let skip: Bool = lock.withLock {
+                    let drop = BurstFrameFilter.shouldReject(
+                        blurPx: blurPx, referenceBlurPx: referenceBlurPx, kept: capturedCount)
+                    if drop { rejectedCount += 1 }
+                    return drop
+                }
+                if skip {
+                    CameraController.log.notice("bayerBurst motion: frame left out, smear \(String(format: "%.1f", blurPx ?? 0), privacy: .public) px")
+                    return framesCaptured
+                }
+
                 // Fast path: stream directly from CVPixelBuffer when frame 0 verified it bit-identical to stage-1.
                 if streamPB, let pb = photo.pixelBuffer,
                    CVPixelBufferGetWidth(pb) == expectedW,
@@ -3347,6 +3559,192 @@ final class CameraController: NSObject, @unchecked Sendable {
             }
         }
 
+        /**
+         * The tracked-subject path for the frames up to the reference choice: frame 0's DNG stays the template (every
+         * frame of a bracket chunk is exposed alike), and the first `capacity` frames' Bayer planes are held until
+         * `resolveWindow` hands the sharpest to the merger first. Returns the frames captured so far.
+         */
+        private func ingestTracked(
+            photo: AVCapturePhoto,
+            gain: Double,
+            gps: [String: Any]?,
+            customizer: AVCapturePhotoFileDataRepresentationCustomizer,
+            tracked: TrackedBurst,
+            blurPx: Double?
+        ) -> Int {
+            autoreleasepool {
+                lock.lock()
+                let isRef = (refDng == nil)
+                let streamPB = canStreamPixelBuffer
+                let expectedW = width
+                let expectedH = height
+                let held = window
+                lock.unlock()
+
+                if isRef {
+                    guard let dngData = (gps == nil ? photo.fileDataRepresentation() : photo.fileDataRepresentation(with: customizer)) else {
+                        lock.withLock { if ingestError == nil { ingestError = Failure(message: "reference frame has no DNG data") } }
+                        return framesCaptured
+                    }
+                    do {
+                        let s1 = try MergedDngWriter.extractStage1(from: dngData)
+                        let pbMatches = Self.pixelBufferMatchesStage1(photo.pixelBuffer, stage1: s1)
+                        let layout = BurstSubject.Layout(
+                            width: s1.width, height: s1.height, black: s1.black, white: s1.white, cfa: s1.cfa,
+                            neutral: s1.asShotNeutral)
+                        let capacity = BurstSubject.windowSize(
+                            width: s1.width, height: s1.height, availableMB: tracked.availableMB)
+                        if capacity < 2 {
+                            // No room to hold frames: stream from frame 0 as the plain path does.
+                            guard let m = BurstMerger(
+                                width: s1.width, height: s1.height, black: s1.black, white: s1.white,
+                                noiseScale: s1.noiseScale, noiseOffset: s1.noiseOffset, levelsKnown: true,
+                                extendHighlights: extendHighlights
+                            ) else {
+                                throw Failure(message: "failed to create BurstMerger")
+                            }
+                            m.setColor(cfa: s1.cfa, neutral: s1.asShotNeutral)
+                            let idx = m.addFrame(samples: s1.pixels, gain: gain)
+                            if idx >= 0 { m.setGain(frame: idx, gain: gain) }
+                            CameraController.log.notice("bayerBurst tracked: no room for a reference window (\(Int(tracked.availableMB), privacy: .public) MB free), frame 0 is the reference")
+                            return lock.withLock {
+                                refDng = dngData
+                                width = s1.width
+                                height = s1.height
+                                canStreamPixelBuffer = pbMatches
+                                merger = m
+                                capturedCount = 1
+                                return capturedCount
+                            }
+                        }
+                        let win = BurstReferenceWindow(capacity: capacity, layout: layout, front: tracked.front)
+                        win.add(pixels: s1.pixels, gain: gain, seed: tracked.seed.seed, blurPx: blurPx)
+                        let orientationTag = (photo.metadata[kCGImagePropertyOrientation as String] as? NSNumber)?.intValue ?? 1
+                        return lock.withLock {
+                            refDng = dngData
+                            width = s1.width
+                            height = s1.height
+                            canStreamPixelBuffer = pbMatches
+                            window = win
+                            trackedMeta = TrackedMeta(
+                                layout: layout, noiseScale: s1.noiseScale, noiseOffset: s1.noiseOffset,
+                                orientation: (1...8).contains(orientationTag) ? orientationTag : 1)
+                            capturedCount = 1
+                            return capturedCount
+                        }
+                    } catch {
+                        CameraController.log.warning("bayerBurst reference cannot merge, keeping single shot: \(error.localizedDescription, privacy: .public)")
+                        return lock.withLock {
+                            refDng = dngData
+                            merger = nil
+                            capturedCount = 1
+                            fellBackToSingle = true
+                            return capturedCount
+                        }
+                    }
+                }
+
+                guard let held, let pixels = Self.planePixels(of: photo, streamPixelBuffer: streamPB, width: expectedW, height: expectedH)
+                else { return framesCaptured }
+                held.add(pixels: pixels, gain: gain, seed: tracked.seed.seed, blurPx: blurPx)
+                let n = lock.withLock {
+                    capturedCount += 1
+                    return capturedCount
+                }
+                if held.isFull { resolveWindow() }
+                return n
+            }
+        }
+
+        /** Chooses the reference among the held frames and hands them to a new merger, the chosen one first. */
+        private func resolveWindow() {
+            let (held, meta) = lock.withLock { (window, trackedMeta) }
+            guard let held, let meta else { return }
+            let started = Date()
+            let resolved = held.resolve()
+            ObjectFinder.record("burst window frames=\(resolved.frames.count) ms=\(Int(Date().timeIntervalSince(started) * 1000))")
+            guard !resolved.frames.isEmpty,
+                  let m = BurstMerger(
+                    width: meta.layout.width, height: meta.layout.height, black: meta.layout.black,
+                    white: meta.layout.white, noiseScale: meta.noiseScale, noiseOffset: meta.noiseOffset,
+                    levelsKnown: true, extendHighlights: extendHighlights
+                  ) else {
+                lock.withLock {
+                    window = nil
+                    merger = nil
+                    fellBackToSingle = true
+                }
+                return
+            }
+            m.setColor(cfa: meta.layout.cfa, neutral: meta.layout.neutral)
+            for frame in resolved.frames {
+                let idx = m.addFrame(samples: frame.pixels, gain: frame.gain)
+                if idx >= 0 { m.setGain(frame: idx, gain: frame.gain) }
+            }
+            let scores = resolved.scores.map { String(format: "%.3g", $0) }.joined(separator: ",")
+            CameraController.log.notice("bayerBurst tracked: reference \(resolved.chosen, privacy: .public) of \(resolved.scores.count, privacy: .public) scores=[\(scores, privacy: .public)] in \(Int(Date().timeIntervalSince(started) * 1000), privacy: .public) ms")
+            lock.withLock {
+                merger = m
+                window = nil
+                referenceBlurPx = resolved.chosenBlurPx
+                if let first = resolved.frames.first {
+                    protection = (first.pixels, first.seed)
+                }
+            }
+        }
+
+        /** A frame's Bayer plane from the pixel buffer when frame 0 verified it equals the DNG's, else from the DNG. */
+        private static func planePixels(of photo: AVCapturePhoto, streamPixelBuffer: Bool, width: Int, height: Int) -> [UInt16]? {
+            if streamPixelBuffer, let pb = photo.pixelBuffer,
+               CVPixelBufferGetWidth(pb) == width, CVPixelBufferGetHeight(pb) == height,
+               CVPixelBufferGetBytesPerRow(pb) >= width * 2 {
+                CVPixelBufferLockBaseAddress(pb, .readOnly)
+                defer { CVPixelBufferUnlockBaseAddress(pb, .readOnly) }
+                if let base = CVPixelBufferGetBaseAddress(pb) {
+                    let stride = CVPixelBufferGetBytesPerRow(pb)
+                    return [UInt16](unsafeUninitializedCapacity: width * height) { buf, count in
+                        for y in 0..<height {
+                            memcpy(buf.baseAddress! + y * width, base + y * stride, width * 2)
+                        }
+                        count = width * height
+                    }
+                }
+            }
+            guard let dng = photo.fileDataRepresentation(), let s1 = try? MergedDngWriter.extractStage1(from: dng),
+                  s1.width == width, s1.height == height else { return nil }
+            return s1.pixels
+        }
+
+        /**
+         * The merged plane with the reference's pixels put back over the tracked subject where it moved
+         * (`BurstSubject.protect`), or nil when nothing applies: no reference kept, a highlight extension changed the
+         * levels, no subject place, or nothing moved.
+         */
+        private func subjectProtected(merged: UnsafePointer<UInt16>,
+                                      levels: BurstMerger.OutputLevels) -> (pixels: [UInt16], blended: Double)? {
+            let (prot, meta) = lock.withLock { (protection, trackedMeta) }
+            guard let tracked, let prot, let meta,
+                  let seed = prot.seed ?? tracked.seed.seed else { return nil }
+            let started = Date()
+            guard let made = BurstSubjectMask.make(
+                reference: prot.pixels, layout: meta.layout, seed: seed, front: tracked.front,
+                orientation: meta.orientation) else {
+                CameraController.log.notice("bayerBurst tracked: no subject mask, merge kept as is")
+                ObjectFinder.record("burst mask none")
+                return nil
+            }
+            let result = prot.pixels.withUnsafeBufferPointer {
+                BurstSubject.protect(
+                    merged: merged, reference: $0, layout: meta.layout, noiseScale: meta.noiseScale,
+                    noiseOffset: meta.noiseOffset, mask: made.mask,
+                    output: BurstSubject.Output(
+                        black: levels.black, white: levels.white, extraBaselineEv: levels.extraBaselineEv))
+            }
+            CameraController.log.notice("bayerBurst tracked: subject \(made.kind.rawValue, privacy: .public) mask coverage=\(String(format: "%.3f", made.mask.coverage), privacy: .public) blended=\(String(format: "%.4f", result.blended), privacy: .public) in \(Int(Date().timeIntervalSince(started) * 1000), privacy: .public) ms")
+            ObjectFinder.record("burst mask kind=\(made.kind.rawValue) coverage=\(String(format: "%.3f", made.mask.coverage)) blended=\(String(format: "%.4f", result.blended))")
+            return result.blended > 0 ? result : nil
+        }
+
         struct Finished {
             let dng: Data
             let framesCaptured: Int
@@ -3355,7 +3753,18 @@ final class CameraController: NSObject, @unchecked Sendable {
             let extraBaselineEv: Float
         }
 
-        func finish() throws -> Finished {
+        private static let finishQueue = DispatchQueue(label: "app.rawboy.camera.burstFinish", qos: .userInitiated)
+
+        /** `finish` off the Swift concurrency pool: a Vision mask and a full-plane blend would hold one of its threads. */
+        func finished() async throws -> Finished {
+            try await withCheckedThrowingContinuation { c in
+                Self.finishQueue.async { c.resume(with: Result { try self.finish() }) }
+            }
+        }
+
+        private func finish() throws -> Finished {
+            // The burst ended before the window filled: choose among what came.
+            if tracked != nil { resolveWindow() }
             let (ref, m, count, w, h, err) = lock.withLock {
                 (refDng, merger, capturedCount, width, height, ingestError)
             }
@@ -3364,6 +3773,8 @@ final class CameraController: NSObject, @unchecked Sendable {
                 lock.withLock {
                     merger = nil
                     refDng = nil
+                    window = nil
+                    protection = nil
                 }
             }
             guard let ref, count >= 1 else {
@@ -3377,18 +3788,24 @@ final class CameraController: NSObject, @unchecked Sendable {
             }
             let levels = m.outputLevels()
             let weights = m.frameWeights()
-            let eff = max(1, m.effectiveFrames)
+            var eff = max(1, m.effectiveFrames)
             let extended = levels.extraBaselineEv > 0
-            let mergedDng = try MergedDngWriter.writeMergedCfa(
-                referenceDng: ref,
-                pixels: ptr,
-                width: w,
-                height: h,
-                black: extended ? levels.black : nil,
-                white: extended ? levels.white : 0,
-                extraBaselineEv: levels.extraBaselineEv,
-                effectiveFrames: eff
-            )
+            // Tracking off (or nothing moved): nil, and the merged plane is written as it is.
+            let patched = tracked == nil ? nil : subjectProtected(merged: ptr, levels: levels)
+            if let patched { eff = BurstSubject.effectiveFrames(eff, blended: patched.blended) }
+            func write(_ pixels: UnsafePointer<UInt16>) throws -> Data {
+                try MergedDngWriter.writeMergedCfa(
+                    referenceDng: ref,
+                    pixels: pixels,
+                    width: w,
+                    height: h,
+                    black: extended ? levels.black : nil,
+                    white: extended ? levels.white : 0,
+                    extraBaselineEv: levels.extraBaselineEv,
+                    effectiveFrames: eff
+                )
+            }
+            let mergedDng = try patched.map { try $0.pixels.withUnsafeBufferPointer { try write($0.baseAddress!) } } ?? write(ptr)
             return Finished(
                 dng: mergedDng,
                 framesCaptured: count,
@@ -3403,6 +3820,8 @@ final class CameraController: NSObject, @unchecked Sendable {
                 merger?.close()
                 merger = nil
                 refDng = nil
+                window = nil
+                protection = nil
             }
         }
 
@@ -3447,6 +3866,9 @@ final class CameraController: NSObject, @unchecked Sendable {
         private let isFirstChunk: Bool
         private let mergeSession: BurstMergeSession
         private let totalPlanned: Int
+        private let gate: ChunkGate
+        private let motion: BurstMotionSource?
+        private let focalPx: Double
         private let onShutter: @Sendable () -> Void
         private let onProgress: @Sendable (Int, Int) -> Void
         private let done: (Result<Void, Error>) -> Void
@@ -3459,15 +3881,21 @@ final class CameraController: NSObject, @unchecked Sendable {
             isFirstChunk: Bool,
             mergeSession: BurstMergeSession,
             totalPlanned: Int,
+            gate: ChunkGate,
+            motion: BurstMotionSource?,
+            focalPx: Double,
             onShutter: @escaping @Sendable () -> Void,
             onProgress: @escaping @Sendable (Int, Int) -> Void,
             done: @escaping (Result<Void, Error>) -> Void
         ) {
+            self.gate = gate
             self.chunk = chunk
             self.gps = gps
             self.isFirstChunk = isFirstChunk
             self.mergeSession = mergeSession
             self.totalPlanned = totalPlanned
+            self.motion = motion
+            self.focalPx = focalPx
             self.onShutter = onShutter
             self.onProgress = onProgress
             self.done = done
@@ -3490,12 +3918,31 @@ final class CameraController: NSObject, @unchecked Sendable {
         func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {
             let idx = slotIndex
             slotIndex += 1
-            guard error == nil, photo.isRawPhoto else { return }
+            guard error == nil, photo.isRawPhoto, !gate.isAbandoned else { return }
             let slot = max(0, min(photo.photoCount - 1, chunk.count - 1))
             let fallbackSpec = (photo.photoCount >= 1 ? chunk[slot] : (idx < chunk.count ? chunk[idx] : chunk.last!))
             let gain = Self.actualGain(from: photo, fallback: fallbackSpec.gain)
-            let received = mergeSession.ingest(photo: photo, gain: gain, gps: gps, customizer: self)
+            let blurPx = frameBlurPx(photo, fallback: fallbackSpec)
+            #if DEBUG
+            BurstFrameDump.current?.add(photo: photo, gain: gain,
+                                        exposureSeconds: Double(fallbackSpec.exposureNs) / 1e9, blurPx: blurPx)
+            #endif
+            let received = mergeSession.ingest(photo: photo, gain: gain, gps: gps, customizer: self, blurPx: blurPx)
             onProgress(received, totalPlanned)
+        }
+
+        /** The frame's smear in raw pixels from the gyroscope over its exposure; nil without motion data. */
+        private func frameBlurPx(_ photo: AVCapturePhoto, fallback: BurstFrameSpec) -> Double? {
+            guard let motion else { return nil }
+            var exposure = Double(fallback.exposureNs) / 1e9
+            if let exif = photo.metadata[kCGImagePropertyExifDictionary as String] as? [String: Any],
+               let t = (exif[kCGImagePropertyExifExposureTime as String] as? NSNumber)?.doubleValue, t.isFinite, t > 0 {
+                exposure = t
+            }
+            let ts = photo.timestamp
+            guard ts.isValid, ts.seconds.isFinite else { return nil }
+            // `AVCapturePhoto.timestamp` marks the exposure start on the host clock, as CoreMotion's does.
+            return motion.blurPx(ts.seconds, exposure, focalPx)
         }
 
         /** Actual exposure gain (t x ISO) from EXIF metadata, else `photo.bracketSettings`, else the planned fallback. */
@@ -3614,7 +4061,7 @@ final class CameraController: NSObject, @unchecked Sendable {
                     connection.videoRotationAngle = angle
                     if connection.isVideoMirroringSupported {
                         connection.automaticallyAdjustsVideoMirroring = false
-                        connection.isVideoMirrored = isFront
+                        connection.isVideoMirrored = isFront && self.mirrorFront
                     }
                 }
 
@@ -3872,12 +4319,14 @@ final class CameraController: NSObject, @unchecked Sendable {
         onShutter: @escaping @Sendable () -> Void,
         onProgress: @escaping @Sendable (Int, Int) -> Void
     ) async throws {
+        // Same watchdog as the burst chunk: a missing didFinishCaptureFor must not hold the output and the shutter for good.
         try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
             queue.async {
                 guard self.session.isRunning, self.photoOutput.connection(with: .video)?.isActive == true else {
                     c.resume(throwing: Failure(message: "camera session inactive"))
                     return
                 }
+                let gate = ChunkGate()
                 let bracketed = chunk.map { spec in
                     AVCaptureManualExposureBracketedStillImageSettings.manualExposureSettings(
                         exposureDuration: CMTime(value: spec.exposureNs, timescale: 1_000_000_000),
@@ -3898,14 +4347,25 @@ final class CameraController: NSObject, @unchecked Sendable {
                     isFirstChunk: isFirstChunk,
                     stackSession: stackSession,
                     totalPlanned: totalPlanned,
+                    gate: gate,
                     onShutter: onShutter,
                     onProgress: onProgress
                 ) { [weak self] result in
+                    // A chunk the watchdog gave up on may still report: once only.
+                    guard gate.finish() else { return }
                     self?.queue.async { self?.activeLongExposureDelegate = nil }
                     c.resume(with: result)
                 }
                 self.activeLongExposureDelegate = delegate
                 self.photoOutput.capturePhoto(with: settings, delegate: delegate)
+                let limit = Self.chunkTimeoutSeconds(chunk)
+                self.queue.asyncAfter(deadline: .now() + limit) { [weak self] in
+                    // Given up: late frames are ignored (`abandon`), so nothing reaches a stack that has moved on.
+                    guard gate.abandon() else { return }
+                    Self.log.error("longExposure chunk timed out after \(Int(limit)) s")
+                    self?.activeLongExposureDelegate = nil
+                    c.resume(throwing: Failure(message: "capture timed out"))
+                }
             }
         }
     }
@@ -4142,6 +4602,7 @@ final class CameraController: NSObject, @unchecked Sendable {
         private let isFirstChunk: Bool
         private let stackSession: LongExposureStackSession
         private let totalPlanned: Int
+        private let gate: ChunkGate
         private let onShutter: @Sendable () -> Void
         private let onProgress: @Sendable (Int, Int) -> Void
         private let done: (Result<Void, Error>) -> Void
@@ -4155,6 +4616,7 @@ final class CameraController: NSObject, @unchecked Sendable {
             isFirstChunk: Bool,
             stackSession: LongExposureStackSession,
             totalPlanned: Int,
+            gate: ChunkGate,
             onShutter: @escaping @Sendable () -> Void,
             onProgress: @escaping @Sendable (Int, Int) -> Void,
             done: @escaping (Result<Void, Error>) -> Void
@@ -4165,6 +4627,7 @@ final class CameraController: NSObject, @unchecked Sendable {
             self.isFirstChunk = isFirstChunk
             self.stackSession = stackSession
             self.totalPlanned = totalPlanned
+            self.gate = gate
             self.onShutter = onShutter
             self.onProgress = onProgress
             self.done = done
@@ -4187,7 +4650,7 @@ final class CameraController: NSObject, @unchecked Sendable {
         func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {
             let idx = slotIndex
             slotIndex += 1
-            guard error == nil, photo.isRawPhoto else { return }
+            guard error == nil, photo.isRawPhoto, !gate.isAbandoned else { return }
             let slot = max(0, min(photo.photoCount - 1, chunk.count - 1))
             let fallbackSpec = (photo.photoCount >= 1 ? chunk[slot] : (idx < chunk.count ? chunk[idx] : chunk.last!))
             let gain = Self.actualGain(from: photo, fallback: fallbackSpec.gain)
