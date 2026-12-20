@@ -3623,8 +3623,8 @@ final class CameraViewModel: ObservableObject {
 
     func setVideoMode(_ on: Bool) {
         guard recorder == nil, !isMerging, longExposureResult == nil, status == .ready, !switchingLens, !doubleBusy else { return }
-        // PHOTO (and VIDEO) from DOUBLE: the held first shot goes.
-        if doubleExposureMode { leaveDoubleExposure() }
+        // VIDEO turns DOUBLE (a PHOTO switch) off and lets the held first shot go.
+        if on && doubleExposureMode { leaveDoubleExposure() }
         // TIMELAPSE to VIDEO: the same pipeline, only the microphone comes back.
         if on && videoMode && timelapseMode {
             leaveTimelapse()

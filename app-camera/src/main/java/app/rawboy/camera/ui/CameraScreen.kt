@@ -299,8 +299,10 @@ fun CameraScreen(
     val shown = settings.effectiveFor(street)
     // LONG mode (long exposures), the third choice of the mode switch: never in Easy or Street mode.
     val longMode = longModeSet && !videoMode && !easy && !street
-    // DOUBLE mode (two shots on one picture), beside LONG: never in Easy or Street mode either.
+    // Double exposure (two shots on one picture), a PHOTO switch beside Film and B&W: never in Easy or Street mode.
     val doubleMode = doubleModeSet && !videoMode && !easy && !street
+    // Its switch: in photo and LONG (turning it on there goes back to PHOTO), never in video.
+    val doubleAvailable = !videoMode && !easy && !street && recordingMs == null
     val longStack = settings.longExposureStack.forMemory(DeviceMemory.heavyFeatures)
     val showZoomPills = shown.zoomMode == ZoomMode.ZOOM && (zoomPresets.size > 1 || displayZoom > 1.05f)
     val showLensPills = shown.zoomMode == ZoomMode.LENS_SWITCH && lenses.size > 1
@@ -451,7 +453,7 @@ fun CameraScreen(
                     PortraitButton(settings.portraitActive, vm::togglePortrait)
                     BurstButton(settings.burstMode, lowLight, hiRes, flashAvailable && settings.flash != FlashMode.OFF) { vm.setBurstMode(settings.burstMode.next()) }
                 }
-                // LONG and DOUBLE mode shoot without the flash (it waits for Photo mode).
+                // LONG and double exposures shoot without the flash (it waits for Photo mode).
                 if (flashAvailable && !longMode && !doubleMode) FlashButton(settings.flash, screenFlashCamera, vm::cycleFlash)
             } else if (torchAvailable) {
                 // Video: the flash LED held on while filming (also mid-recording); off again on leaving video mode.
@@ -470,16 +472,14 @@ fun CameraScreen(
         }
         val selectMode = { mode: CaptureMode ->
             when (mode) {
-                CaptureMode.PHOTO -> { vm.setVideoMode(false); vm.setLongMode(false); vm.setDoubleMode(false) }
+                CaptureMode.PHOTO -> { vm.setVideoMode(false); vm.setLongMode(false) }
                 CaptureMode.LONG -> vm.setLongMode(true)
-                CaptureMode.DOUBLE -> vm.setDoubleMode(true)
                 CaptureMode.VIDEO -> vm.setVideoMode(true)
             }
         }
         val captureMode = when {
             videoMode -> CaptureMode.VIDEO
             longMode -> CaptureMode.LONG
-            doubleMode -> CaptureMode.DOUBLE
             else -> CaptureMode.PHOTO
         }
         val doublePill = @Composable {
@@ -668,7 +668,7 @@ fun CameraScreen(
                         maxFps = if (recordingScreenFps > 0) recordingScreenFps else if (heat.previewFps24) 24 else 0,
                         screenScaleCap = if (recordingScreenFps > 0) 0.5f else 1f,
                     )
-                    // DOUBLE mode: the held first shot, faint over the live picture, so the second can be framed against it.
+                    // Double exposure: the held first shot, faint over the live picture, so the second can be framed against it.
                     if (doubleMode && doubleFirstHeld) doubleGhost?.let { ghost ->
                         Image(
                             ghost.asImageBitmap(),
@@ -1136,6 +1136,7 @@ fun CameraScreen(
                                 {
                                     FilmToggle(settings.film, toggleFilm)
                                     if (Edition.monoLooks.isNotEmpty()) MonoToggle(settings.monoMode, toggleMono)
+                                    if (doubleAvailable) DoubleExposureToggle(doubleMode, vm::setDoubleMode)
                                 }
                             } else null,
                             sliders = if (!landscape) {
@@ -1312,6 +1313,7 @@ fun CameraScreen(
                                 Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     FilmToggle(settings.film, toggleFilm)
                                     if (Edition.monoLooks.isNotEmpty()) MonoToggle(settings.monoMode, toggleMono)
+                                    if (doubleAvailable) DoubleExposureToggle(doubleMode, vm::setDoubleMode)
                                     if (!videoMode && recordingMs == null) fxButton()
                                 }
                                 if (longMode) Box(Modifier.padding(top = 6.dp)) { longPill() }
@@ -1324,7 +1326,7 @@ fun CameraScreen(
                     // A clean screen (design page 01): the stock's name under the picture (a tap opens the stock tray
                     // with Film, B&W and Warmth or the filter), the manual controls' button at its right.
                     if (longMode || doubleMode) {
-                        // LONG mode (as the iPhone): the preset and length beside the stock's name; DOUBLE mode: its
+                        // LONG mode (as the iPhone): the preset and length beside the stock's name; double exposure: its
                         // blend and the held first shot. ISO and shutter by hand wait in both, so no manual button.
                         Row(
                             Modifier.fillMaxWidth().padding(horizontal = 16.dp),
@@ -1997,17 +1999,17 @@ private fun VideoFrameMask(target: Float) {
     }
 }
 
-/** What the shutter takes: a photo, a long exposure (LONG, as on the iPhone), two shots on one picture (DOUBLE) or a video. */
-private enum class CaptureMode(val label: String) { PHOTO("PHOTO"), LONG("LONG"), DOUBLE("DOUBLE"), VIDEO("VIDEO") }
+/** What the shutter takes: a photo, a long exposure (LONG, as on the iPhone) or a video. */
+private enum class CaptureMode(val label: String) { PHOTO("PHOTO"), LONG("LONG"), VIDEO("VIDEO") }
 
 /**
- * Photo / Long / Double / Video pill under the viewfinder, by the shutter (as Google Camera has it): the active one is
- * filled. Vertical in landscape, where the shutter has its own column. Locked while recording. [showLong] false (Easy
- * mode): Photo and Video only.
+ * Photo / Long / Video pill under the viewfinder, by the shutter (as Google Camera has it): the active one is filled.
+ * Vertical in landscape, where the shutter has its own column. Locked while recording. [showLong] false (Easy mode):
+ * Photo and Video only.
  */
 @Composable
 private fun ModeSwitch(mode: CaptureMode, showLong: Boolean, enabled: Boolean, vertical: Boolean = false, onSelect: (CaptureMode) -> Unit) {
-    val modes = CaptureMode.entries.filter { showLong || (it != CaptureMode.LONG && it != CaptureMode.DOUBLE) }
+    val modes = CaptureMode.entries.filter { showLong || it != CaptureMode.LONG }
     val item = @Composable { m: CaptureMode ->
         val selected = m == mode
         Text(
@@ -2019,8 +2021,7 @@ private fun ModeSwitch(mode: CaptureMode, showLong: Boolean, enabled: Boolean, v
                 .background(if (selected) MaterialTheme.colorScheme.primary else Color.Transparent)
                 .clickable(enabled = enabled && !selected) { onSelect(m) }
                 .semantics { stateDescription = if (selected) tr("Selected") else tr("Not selected") }
-                // Four modes share the row with the timer: a little tighter.
-                .padding(horizontal = if (showLong) 10.dp else 14.dp, vertical = 8.dp),
+                .padding(horizontal = if (showLong) 12.dp else 14.dp, vertical = 8.dp),
         )
     }
     val mod = Modifier.clip(RoundedCornerShape(20.dp)).background(Color(0xFF2A2A2A)).padding(3.dp)
@@ -2114,6 +2115,26 @@ private fun FilmToggle(on: Boolean, onChange: (Boolean) -> Unit, modifier: Modif
         contentAlignment = Alignment.Center,
     ) {
         Icon(FilmIcon, contentDescription = null, tint = if (on) Color.Black else Color.White, modifier = Modifier.size(22.dp))
+    }
+}
+
+/**
+ * Double exposure's switch beside Film and B&W (two sheets, filled while on): PHOTO's next two presses make one picture,
+ * the first held faintly over the viewfinder. Turning it on leaves LONG. Mirrors the iPhone's DoubleExposureToggle.
+ */
+@Composable
+private fun DoubleExposureToggle(on: Boolean, onChange: (Boolean) -> Unit) {
+    Box(
+        Modifier
+            .size(36.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (on) Color.White else Color(0xFF2A2A2A))
+            // A switch for TalkBack (checkable, on/off), named on the node that takes the tap.
+            .semantics { contentDescription = tr("Double exposure") }
+            .toggleable(value = on, role = Role.Switch, onValueChange = onChange),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(LayersIcon, contentDescription = null, tint = if (on) Color.Black else Color.White, modifier = Modifier.size(20.dp))
     }
 }
 
@@ -3827,11 +3848,11 @@ private fun LongExposurePill(stack: LongExposureStack, seconds: Int, open: Boole
     }
 }
 
-/** How strongly DOUBLE mode's ghost (the held first shot) shows over the live picture. */
+/** How strongly the double exposure's ghost (the held first shot) shows over the live picture. */
 private const val DOUBLE_GHOST_ALPHA = 0.5f
 
 /**
- * DOUBLE mode's capsule beside the stock's name: the blend ("Mix" or "Lighten", a tap switches) and, once the first
+ * Double exposure's capsule beside the stock's name (while the PHOTO switch is on): the blend ("Mix" or "Lighten", a tap switches) and, once the first
  * shot is held, "1/2" and a ✕ that lets it go so the next press takes a new first shot.
  */
 @Composable
@@ -4185,7 +4206,7 @@ private val HourglassIcon: ImageVector by lazy {
     )
 }
 
-/** Material "layers" icon (Apache 2.0): two sheets over each other, DOUBLE mode's capsule. */
+/** Material "layers" icon (Apache 2.0): two sheets over each other, the double exposure's capsule. */
 private val LayersIcon: ImageVector by lazy {
     icon(
         "Layers",

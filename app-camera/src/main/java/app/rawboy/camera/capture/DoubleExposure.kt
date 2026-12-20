@@ -1,14 +1,14 @@
 package app.rawboy.camera.capture
 
 /**
- * How DOUBLE mode lays its two shots over each other ([CameraController.captureDoubleFirst], then the second shot's
+ * How the double exposure lays its two shots over each other ([CameraController.captureDoubleFirst], then the second shot's
  * `captureDng(doubleExposure = …)`). Both raws are folded through the long exposure stack (`long_exposure.h`), never
  * aligned: the two pictures are meant to be different. iOS has the same two (`ios/Camera/capture/DoubleExposure.swift`).
  */
 enum class DoubleExposureBlend(
     /** `LongExposureNative.create`'s `lighten`: false = the mean of the two raws, true = the brighter sample. */
     val lighten: Boolean,
-    /** The blend's name on the DOUBLE capsule (English; the UI translates it). */
+    /** The blend's name on the capsule (English; the UI translates it). */
     val label: String,
 ) {
     /**

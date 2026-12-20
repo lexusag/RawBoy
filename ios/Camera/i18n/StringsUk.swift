@@ -1647,8 +1647,8 @@ let ukrainian: [String: String] = [
         "%s год %s хв",
     "%s min":
         "%s хв",
-    "DOUBLE":
-        "ПОДВІЙНА",
+    "Double":
+        "Подвійна",
     "Mix":
         "Змішати",
     "Lighten":
@@ -1667,6 +1667,6 @@ let ukrainian: [String: String] = [
         "Перший кадр знято: скомпонуйте другий",
     "Switches the blend":
         "Перемикає накладання",
-    "DOUBLE lays two shots in one photo: the first stays faint over the picture while you frame the second. Its capsule picks Mix or Lighten; ✕ starts over.":
-        "ПОДВІЙНА накладає два кадри в одне фото: перший лишається напівпрозорим поверх зображення, поки ви компонуєте другий. Її капсула вибирає Змішати або Світліше; ✕ починає спочатку.",
+    "Double exposure (the two squares beside Film and B&W in the film tray) lays PHOTO's next two shots in one photo: the first stays faint over the picture while you frame the second. Its capsule picks Mix or Lighten; ✕ starts over.":
+        "Подвійна експозиція (два квадрати поруч із Плівкою та Ч/Б у панелі плівок) накладає два наступні кадри ФОТО в одне фото: перший лишається напівпрозорим поверх зображення, поки ви компонуєте другий. Її капсула вибирає Змішати або Світліше; ✕ починає спочатку.",
 ]

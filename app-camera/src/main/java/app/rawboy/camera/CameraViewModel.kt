@@ -591,24 +591,24 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _doubleMode = MutableStateFlow(false)
 
-    /** The DOUBLE mode beside Photo, Long and Video (two shots on one picture); never remembered, off at launch. */
+    /** Double exposure (two shots on one picture), a PHOTO switch beside Film and B&W; never remembered, off at launch. */
     val doubleMode = _doubleMode.asStateFlow()
 
-    /** DOUBLE mode applies now: not in Easy or Street mode, which have no double exposures. */
+    /** Double exposure applies now: not in Easy or Street mode, which have no double exposures. */
     private fun doubleModeOn(): Boolean = _doubleMode.value && !_videoMode.value && !isStreetActive && !_settings.value.easy
 
     private val _doubleGhost = MutableStateFlow<Bitmap?>(null)
 
     /**
-     * DOUBLE mode's first shot as the viewfinder showed it (upright, [DOUBLE_GHOST_SIZE] px), laid faintly over the
+     * The double exposure's first shot as the viewfinder showed it (upright, [DOUBLE_GHOST_SIZE] px), laid faintly over the
      * picture while the second is framed; null when no first shot is held (or the viewfinder had no frame to copy).
      */
     val doubleGhost = _doubleGhost.asStateFlow()
 
-    /** DOUBLE mode holds a first shot: the next shutter press takes the second. */
+    /** The double exposure holds a first shot: the next shutter press takes the second. */
     val doubleFirstHeld = controller.doubleFirstHeld
 
-    /** One of DOUBLE mode's two shots is being taken: the shutter waits for it, and the mode can't change meanwhile. */
+    /** One of the double exposure's two shots is being taken: the shutter waits for it, and the mode can't change meanwhile. */
     private var doubleBusy = false
 
     private val _videoSink = MutableStateFlow<VideoSink?>(null)
@@ -759,7 +759,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     /**
-     * Photo (false) or DOUBLE (true): two shots laid over each other in one photo. The first press holds a raw and
+     * Double exposure off or on (a PHOTO switch): two shots laid over each other in one photo. The first press holds a raw and
      * shows it faintly over the viewfinder, the second takes its own and saves both as one. Leaves video and LONG mode;
      * flash, burst merges and ISO/shutter by hand wait while it is on. Leaving it lets go of a held first shot.
      */
@@ -774,10 +774,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         syncManual()
     }
 
-    /** DOUBLE mode's blend for the next pair: Mix (the mean) and Lighten (the brighter), in turn. */
+    /** The double exposure's blend for the next pair: Mix (the mean) and Lighten (the brighter), in turn. */
     fun cycleDoubleExposureBlend() = change { it.copy(doubleExposureBlend = it.doubleExposureBlend.next()) }
 
-    /** Lets go of DOUBLE mode's held first shot (the capsule's ✕): the next press takes a new first shot. */
+    /** Lets go of the double exposure's held first shot (the capsule's ✕): the next press takes a new first shot. */
     fun discardDoubleExposure() {
         controller.discardDoubleFirst()
         _doubleGhost.value = null
@@ -4024,7 +4024,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val settings = current
         // A lens without RAW (Settings › Cameras without RAW): one JPEG frame exposed by AE, nothing raw-only.
         val jpegLens = info?.raw == false
-        // DOUBLE mode: the first press holds a raw, the second lays its own over it (single stills: no flash, merge,
+        // The double exposure: the first press holds a raw, the second lays its own over it (single stills: no flash, merge,
         // long exposure or maximum resolution).
         val doubleOn = doubleModeOn()
         if (doubleOn) {
@@ -4040,7 +4040,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
         val perRequestHiRes = !doubleOn && shotMaxRes(settings) && info?.hiRes != true && controller.supportsPerRequestMaxRes && info?.maxResSize != null
         val hiRes = info?.hiRes == true || perRequestHiRes
-        // LONG and DOUBLE mode: no flash (it waits, as on the iPhone).
+        // LONG and the double exposure: no flash (it waits, as on the iPhone).
         val longOn = longModeOn()
         val flash = settings.flash.takeIf { info?.hasFlash == true && !longOn && !doubleOn } ?: FlashMode.OFF
         // The selfie camera: the screen's frame is the light, the shot itself is an ordinary one exposed by AE.
@@ -4156,7 +4156,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     /**
-     * DOUBLE mode's first press: one raw is taken and held by the controller, nothing is saved, and the viewfinder's
+     * The double exposure's first press: one raw is taken and held by the controller, nothing is saved, and the viewfinder's
      * picture at the shutter is kept as the ghost laid over the viewfinder while the second shot is framed.
      */
     private fun shootDoubleFirst(settings: CameraSettings, shutterStartMs: Long) {
@@ -4366,7 +4366,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     /**
-     * Builds a small ([maxSide], ~160 px by default; DOUBLE mode's ghost 512) sRGB copy of the live 512 px linear Rec.2020 viewfinder frame in <1 ms,
+     * Builds a small ([maxSide], ~160 px by default; the double exposure's ghost 512) sRGB copy of the live 512 px linear Rec.2020 viewfinder frame in <1 ms,
      * so Pure RAW shots still update the shutter thumbnail without decoding the DNG.
      */
     private fun viewfinderThumbnail(preview: app.rawboy.gl.PreviewImage, exposureEv: Float, maxSide: Int = 160): android.graphics.Bitmap? = runCatching {
@@ -4461,7 +4461,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         /** Screen flash: how long the frame is lit before the shot (screen at full brightness, AE caught up), and after the request. */
         private const val SCREEN_FLASH_SETTLE_MS = 450L
 
-        /** Long side of DOUBLE mode's ghost (the first shot over the viewfinder): the live 512 px copy as it is. */
+        /** Long side of the double exposure's ghost (the first shot over the viewfinder): the live 512 px copy as it is. */
         private const val DOUBLE_GHOST_SIZE = 512
         private const val SCREEN_FLASH_HOLD_MS = 250L
         /** FlashProfile.screenFlashUntilExposed: at most this much longer for the still's result (a stuck capture). */

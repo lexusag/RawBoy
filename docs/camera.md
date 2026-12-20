@@ -636,15 +636,15 @@ With RawBoy Camera set as the default camera, double-pressing the power button c
 
 ## Double exposure (Android and iOS, 2026-12-20)
 
-**DOUBLE** sits in the mode switch after **LONG** (never remembered: the camera starts in PHOTO; not in Easy or Street mode on Android).
+A switch in PHOTO, not a mode of its own: the two-sheets button beside **Film** and **B&W** (in the stock tray when upright; sideways under the stock button on Android and in the chip row under the lenses on the iPhone). Never remembered: the camera starts with it off; not in Easy or Street mode on Android, not in video. Turning it on from LONG goes back to PHOTO; VIDEO and LONG turn it off.
 
 - The first shutter press takes a raw and keeps it in memory; nothing is saved yet. The viewfinder as it was at that moment stays over the live picture at half strength, so the second subject can be placed against the first.
 - The second press takes another raw, lays both over each other in the raw data (`long_exposure.h`: Android through `LongExposureNative`, iOS through `LongExposureStacker` and `MergedDngWriter`) and saves one DNG, with the first shot's date, lens data and orientation, developed with the chosen look like any shot.
-- A capsule by the stock's name (sideways: under Film and B&W on Android, the DOUBLE capsule on iOS) shows the blend and whether the first shot is held (**Mix · 1/2**). A tap switches the blend; ✕ drops the first shot.
+- While it is on, a capsule by the stock's name (sideways: under Film and B&W on Android, under PHOTO in the mode column on the iPhone) shows the blend and whether the first shot is held (**Mix · 1/2**). A tap switches the blend; ✕ drops the first shot.
   - **Mix**: the mean of the two, each at half strength, as two exposures on one frame of film at −1 EV each. Less noise than one shot.
   - **Lighten**: the brighter of the two at each point, for a figure against a bright sky or lights over a scene.
-- Switching lens or leaving DOUBLE drops the first shot. The frames aren't lined up: a double exposure is meant to differ.
-- No flash, burst merge or full sensor resolution in DOUBLE. On Android the manual ISO/shutter button gives way to the capsule; on iOS ISO and shutter by hand and locked exposure stay in force. iOS shoots both frames as 12 MP Bayer raws (ProRAW is already demosaiced), as LONG's Sky preset does, and turns ProRAW back on afterwards.
+- Switching lens or turning it off drops the first shot. The frames aren't lined up: a double exposure is meant to differ.
+- No flash, burst merge or full sensor resolution while it is on. On Android the manual ISO/shutter button gives way to the capsule; on iOS ISO and shutter by hand and locked exposure stay in force. iOS shoots both frames as 12 MP Bayer raws (ProRAW is already demosaiced), as LONG's Sky preset does, and turns ProRAW back on afterwards.
 - Not tried on a phone yet: the ghost's alignment with the live picture (zoom, sideways), the merged shot's exposure and white balance, and iOS's one-frame Bayer capture.
 
 ## Self-timer and long exposure

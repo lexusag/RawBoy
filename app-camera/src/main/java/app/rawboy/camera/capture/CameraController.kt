@@ -2062,7 +2062,7 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
         /** Why the shot is a burst or not (mode, light), for the debug note; the frames actually merged are added here. */
         note: String = "",
         /**
-         * DOUBLE mode's second shot: one still laid over the held first one ([captureDoubleFirst]) as this blend says,
+         * The double exposure's second shot: one still laid over the held first one ([captureDoubleFirst]) as this blend says,
          * written as one DNG with the first shot's metadata and orientation ([doubleExposureDng]); ignored with flash or
          * at maximum resolution.
          */
@@ -3128,7 +3128,7 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
         onLongExposureStop?.invoke()
     }
 
-    // ---- DOUBLE mode: two shots on one picture ----
+    // ---- Double exposure: two shots on one picture ----
 
     /** A double exposure's first raw, copied out of the camera: tightly packed 16-bit samples in sensor orientation. */
     private class DoubleFirst(
@@ -3144,16 +3144,16 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
         val compensationEv: Float,
     )
 
-    /** DOUBLE mode's first shot, waiting for the second ([captureDoubleFirst]); ~24 MB at 12 MP. */
+    /** The double exposure's first shot, waiting for the second ([captureDoubleFirst]); ~24 MB at 12 MP. */
     @Volatile
     private var doubleFirst: DoubleFirst? = null
 
     private val _doubleFirstHeld = MutableStateFlow(false)
 
-    /** DOUBLE mode holds a first shot and the next press of the shutter takes the second. */
+    /** The double exposure holds a first shot and the next press of the shutter takes the second. */
     val doubleFirstHeld = _doubleFirstHeld.asStateFlow()
 
-    /** Lets go of a held first shot (✕ on the DOUBLE capsule, leaving DOUBLE mode, a lens switch). */
+    /** Lets go of a held first shot (✕ on the capsule, leaving the double exposure, a lens switch). */
     fun discardDoubleFirst() {
         doubleFirst = null
         _doubleFirstHeld.value = false
@@ -3163,7 +3163,7 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
     private fun cameraKey(inf: Info): String = inf.physicalId?.let { "${inf.openId}/$it" } ?: inf.openId
 
     /**
-     * DOUBLE mode's first shot: one still exposed as a single photo is (AE, or Exposure's program, or ISO and shutter by
+     * The double exposure's first shot: one still exposed as a single photo is (AE, or Exposure's program, or ISO and shutter by
      * hand), its raw copied out and held, nothing written. The next shutter press takes the second and lays it over this
      * one (`captureDng(doubleExposure = …)`). Needs a 16-bit raw at the lens's normal size: the stack works on those.
      */
@@ -3216,7 +3216,7 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
     }
 
     /**
-     * DOUBLE mode's second shot: one still exposed as the first was, then both raws folded through the long exposure
+     * The double exposure's second shot: one still exposed as the first was, then both raws folded through the long exposure
      * stack ([LongExposureNative], never aligned: the two pictures are meant to differ), the mean or the brighter
      * sample as [blend] says, and written as one DNG with the first shot's metadata (white balance, lens shading) and
      * orientation. The held first shot is let go of whatever happens.
@@ -4543,7 +4543,7 @@ internal fun exifOrientationOf(sensor: Int, isFront: Boolean, deviceDegrees: Int
         }
     }
 
-/** Where a raw-only still's (empty) file output goes when the raw is held in memory instead (DOUBLE mode's shots). */
+/** Where a raw-only still's (empty) file output goes when the raw is held in memory instead (the double exposure's shots). */
 private object DiscardingOutputStream : OutputStream() {
     override fun write(b: Int) {}
 

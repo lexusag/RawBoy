@@ -120,7 +120,7 @@ data class CameraSettings(
     val longExposure: Int = DEFAULT_LONG_EXPOSURE,
     /** How a long exposure's frames are stacked: the mean (smooth water), the brightest (trails), or a mean without passers-by. */
     val longExposureStack: app.rawboy.camera.capture.LongExposureStack = app.rawboy.camera.capture.LongExposureStack.WATER,
-    /** How DOUBLE mode lays its two shots over each other: the mean (Mix) or the brighter one (Lighten). */
+    /** How the double exposure lays its two shots over each other: the mean (Mix) or the brighter one (Lighten). */
     val doubleExposureBlend: app.rawboy.camera.capture.DoubleExposureBlend = app.rawboy.camera.capture.DoubleExposureBlend.MIX,
     /** Play the camera shutter click on each shot. Where the law requires it, Android plays it regardless (ShutterSound). */
     val shutterSound: Boolean = false,

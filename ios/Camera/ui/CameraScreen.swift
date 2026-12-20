@@ -1244,6 +1244,15 @@ struct CameraScreen: View {
                 .accessibilityValue(vm.settings.monoMode ? tr("On") : tr("Off"))
                 .accessibilityIdentifier("cam.mono")
             }
+            if !vm.videoMode {
+                // Double exposure: a PHOTO switch beside Film and B&W; its blend and ✕ sit under PHOTO in the mode column.
+                ScreenChip(title: tr("Double"), systemImage: "square.on.square", selected: vm.doubleExposureMode) {
+                    vm.setDoubleExposureMode(!vm.doubleExposureMode)
+                }
+                .accessibilityLabel(tr("Double exposure"))
+                .accessibilityValue(vm.doubleExposureMode ? tr("On") : tr("Off"))
+                .accessibilityIdentifier("cam.double")
+            }
             if fxAvailable {
                 ScreenChip(title: FxText.chip(leak: vm.settings.randomLightLeak, frame: vm.settings.photoFrame), selected: fxShown,
                            action: toggleFx)
@@ -1286,6 +1295,8 @@ struct CameraScreen: View {
             onFilm: { on in changeList { vm.setFilm(on) } },
             mono: Edition.monoLooks.isEmpty ? nil : vm.settings.monoMode,
             onMono: { on in changeList { vm.setMono(on) } },
+            double: vm.videoMode ? nil : vm.doubleExposureMode,
+            onDouble: { on in vm.setDoubleExposureMode(on) },
             filter: vm.settings.filter,
             onFilter: vm.setFilter,
             warmth: vm.settings.warmth,
@@ -2014,27 +2025,22 @@ struct CameraScreen: View {
         }
     }
 
-    /** PHOTO / LONG / DOUBLE / VIDEO / TIMELAPSE by the shutter: the active side sits in a capsule. Not while recording or merging. */
+    /** PHOTO / LONG / VIDEO / TIMELAPSE by the shutter: the active side sits in a capsule. Not while recording or merging. */
     private func modeSwitch(vertical: Bool, itemHeight: CGFloat = cameraHitSize) -> some View {
         let locked = vm.recordingSeconds != nil || vm.isMerging
         return Group {
             if vertical {
                 VStack(spacing: 0) {
-                    modeItem("PHOTO", active: !vm.videoMode && !vm.longExposureMode && !vm.doubleExposureMode, id: "photo", accent: NoticeColors.lock, height: itemHeight) {
+                    modeItem("PHOTO", active: !vm.videoMode && !vm.longExposureMode, id: "photo", accent: NoticeColors.lock, height: itemHeight) {
                         vm.setVideoMode(false)
                     }
+                    // DOUBLE (a PHOTO switch) shows its blend and the held shot's ✕ under PHOTO, as LONG its capsule.
+                    if vm.doubleExposureMode { doubleCapsule(height: itemHeight) }
                     if vm.longExposureMode {
                         longCapsule(height: itemHeight)
                     } else {
                         modeItem("LONG", active: false, id: "long", accent: NoticeColors.lock, height: itemHeight) {
                             vm.setLongExposureMode(true)
-                        }
-                    }
-                    if vm.doubleExposureMode {
-                        doubleCapsule(height: itemHeight)
-                    } else {
-                        modeItem("DOUBLE", active: false, id: "double", accent: NoticeColors.lock, height: itemHeight) {
-                            vm.setDoubleExposureMode(true)
                         }
                     }
                     modeItem("VIDEO", active: vm.videoMode && !vm.timelapseMode, id: "video", accent: NoticeColors.lock, height: itemHeight) {
@@ -2047,21 +2053,17 @@ struct CameraScreen: View {
             } else {
                 // Four names don't fit between the gallery and the flip button: the strip scrolls and the active mode
                 // stays in the middle, as the system camera's does.
-                let activeId = vm.timelapseMode ? "timelapse" : vm.longExposureMode ? "long"
-                    : vm.doubleExposureMode ? "double" : vm.videoMode ? "video" : "photo"
+                let activeId = vm.timelapseMode ? "timelapse" : vm.longExposureMode ? "long" : vm.videoMode ? "video" : "photo"
                 GeometryReader { geo in
                 ScrollViewReader { proxy in
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 4) {
-                            modeItem("PHOTO", active: !vm.videoMode && !vm.longExposureMode && !vm.doubleExposureMode, id: "photo") {
+                            modeItem("PHOTO", active: !vm.videoMode && !vm.longExposureMode, id: "photo") {
                                 vm.setVideoMode(false)
                             }.id("photo")
                             modeItem("LONG", active: vm.longExposureMode, id: "long") {
                                 vm.setLongExposureMode(true)
                             }.id("long")
-                            modeItem("DOUBLE", active: vm.doubleExposureMode, id: "double") {
-                                vm.setDoubleExposureMode(true)
-                            }.id("double")
                             modeItem("VIDEO", active: vm.videoMode && !vm.timelapseMode, id: "video") {
                                 vm.setVideoMode(true)
                             }.id("video")
@@ -2133,13 +2135,13 @@ struct CameraScreen: View {
     }
 
     /**
-     Sideways the chosen DOUBLE says its blend (a tap switches it) and, once the first shot is held, "1/2"; a ✕ under it
+     Sideways, with Double exposure on, a capsule under PHOTO says its blend (a tap switches it) and, once the first shot is held, "1/2"; a ✕ under it
      lets the first shot go.
      */
     @ViewBuilder private func doubleCapsule(height: CGFloat) -> some View {
         let blend = vm.settings.doubleExposureBlend
         Button(action: vm.cycleDoubleExposureBlend) {
-            Text(vm.doubleFirstHeld ? "\(tr(blend.titleKey)) · 1/2" : "\(tr("DOUBLE")) · \(tr(blend.titleKey))")
+            Text(vm.doubleFirstHeld ? "\(tr(blend.titleKey)) · 1/2" : tr(blend.titleKey))
                 .monospacedDigit()
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
@@ -2156,7 +2158,7 @@ struct CameraScreen: View {
         .accessibilityValue(vm.doubleFirstHeld ? tr("%s, first shot taken", tr(blend.titleKey)) : tr(blend.titleKey))
         .accessibilityHint(tr("Switches the blend"))
         .accessibilityAddTraits(.isSelected)
-        .accessibilityIdentifier("cam.mode.double")
+        .accessibilityIdentifier("cam.double.blend")
         if vm.doubleFirstHeld {
             Button(action: vm.discardDoubleExposure) {
                 Image(systemName: "xmark").font(.caption.weight(.bold))
@@ -2607,6 +2609,9 @@ private struct StockTray: View {
     /** nil = no B&W toggle. */
     let mono: Bool?
     let onMono: (Bool) -> Void
+    /** nil = no Double exposure toggle (video). */
+    let double: Bool?
+    let onDouble: (Bool) -> Void
     let filter: BwFilter
     let onFilter: (BwFilter) -> Void
     let warmth: Float
@@ -2630,6 +2635,7 @@ private struct StockTray: View {
             HStack(spacing: 8) {
                 FilmToggle(on: film, onChange: onFilm)
                 if let mono { MonoToggle(on: mono, compact: true, onChange: onMono) }
+                if let double { DoubleExposureToggle(on: double, onChange: onDouble) }
                 if !filterableSections.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 6) {
