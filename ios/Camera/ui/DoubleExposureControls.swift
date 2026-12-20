@@ -51,6 +51,8 @@ struct DoubleExposureChip: View {
             vm.setDoubleExposure(on ? nil : blend)
         }
         .buttonStyle(.plain)
+        // Not while a shot merges, the lens switches or the camera isn't ready: the mode change would be ignored.
+        .disabled(vm.isMerging || vm.switchingLens || vm.status != .ready)
         .accessibilityLabel(tr("Double exposure"))
         .accessibilityValue(on ? (held ? tr("%s, first shot taken", tr(blend.titleKey)) : tr(blend.titleKey)) : tr("Off"))
         .accessibilityHint(tr("Double tap to switch on or off. Hold for more choices"))
