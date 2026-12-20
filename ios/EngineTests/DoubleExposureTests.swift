@@ -125,6 +125,14 @@ final class DoubleExposureTests: XCTestCase {
         XCTAssertEqual(b / g, 0.5, accuracy: 0.03)
     }
 
+    func testASmallWhiteBalanceDriftSkipsTheResample() {
+        let a = raw(40, 30, neutral: [0.5, 1, 0.6]) { _, _ in 0.2 }
+        XCTAssertTrue(CfaFit.closeEnough(a, raw(40, 30, black: 64.5, neutral: [0.505, 1, 0.595]) { _, _ in 0.2 }))
+        XCTAssertFalse(CfaFit.closeEnough(a, raw(40, 30, neutral: [0.55, 1, 0.6]) { _, _ in 0.2 }))
+        XCTAssertFalse(CfaFit.closeEnough(a, raw(40, 30, black: 70, neutral: [0.5, 1, 0.6]) { _, _ in 0.2 }))
+        XCTAssertFalse(CfaFit.closeEnough(a, raw(40, 30, orientation: 6, neutral: [0.5, 1, 0.6]) { _, _ in 0.2 }))
+    }
+
     func testClippedHighlightsStayClipped() {
         let src = raw(40, 30, neutral: [0.4, 1, 0.7]) { _, _ in 1 }
         let dst = raw(40, 30, neutral: [0.6, 1, 0.5]) { _, _ in 0 }

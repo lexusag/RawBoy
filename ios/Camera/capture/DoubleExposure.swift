@@ -72,7 +72,7 @@ enum DoubleExposure {
         let b = try MergedDngWriter.extractStage1(from: second)
         let ra = cfaRaw(a, orientation: orientation(of: first))
         let rb = cfaRaw(b, orientation: orientation(of: second))
-        let secondPixels = CfaFit.same(ra, rb) && a.black == b.black && a.asShotNeutral == b.asShotNeutral
+        let secondPixels = CfaFit.closeEnough(ra, rb)
             ? b.pixels : CfaFit.fit(rb, onto: ra)
         guard let stack = LongExposureStacker(width: a.width, height: a.height, mode: blend.stackMode) else {
             throw Failure(message: "failed to create the stack")

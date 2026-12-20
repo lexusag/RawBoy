@@ -38,6 +38,20 @@ enum CfaFit {
         a.width == b.width && a.height == b.height && a.cfa == b.cfa && a.white == b.white && a.orientation == b.orientation
     }
 
+    /**
+     * Whether [b] stacks on [a] without resampling: [same], blacks within 1 DN and as-shot neutrals within 2%. The
+     * white balance drifts a little between two frames of one lens; resampling for that cost time and softened green.
+     */
+    static func closeEnough(_ a: CfaRaw, _ b: CfaRaw) -> Bool {
+        guard same(a, b), a.black.count == b.black.count, a.neutral.count == b.neutral.count else { return false }
+        for i in a.black.indices where abs(a.black[i] - b.black[i]) > 1 { return false }
+        for i in a.neutral.indices {
+            let x = a.neutral[i], y = b.neutral[i]
+            if x <= 0 || y <= 0 || abs(x / y - 1) > 0.02 { return false }
+        }
+        return true
+    }
+
     /** Whether EXIF orientation [o] swaps width and height for viewing. */
     static func swapsAxes(_ o: Int) -> Bool { (5...8).contains(o) }
 
