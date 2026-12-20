@@ -72,6 +72,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
 import java.io.OutputStream
 import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.concurrent.Executor
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -2127,7 +2128,7 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
                     return@withLock longExposureDng(s, inf, longExposure, exifOrientation, location, note, out, shutterEv, onExposed, onSubmitted)
                 }
                 if (mode == FlashMode.OFF && doubleExposure != null && !shotHiRes) {
-                    return@withLock doubleExposureDng(s, inf, reader, doubleExposure, location, note, out, exposureEv, manual, onExposed, onSubmitted)
+                    return@withLock doubleExposureDng(s, inf, reader, doubleExposure, location, note, out, exifOrientation, exposureEv, manual, onExposed, onSubmitted)
                 }
                 if (mode == FlashMode.OFF && burstFrames > 1 && !shotHiRes) {
                     if (preferRing && rawRingWanted) {
@@ -3134,6 +3135,8 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
     private class DoubleFirst(
         /** [cameraKey] of the lens that took it. */
         val camera: String,
+        /** That lens's: the DNG is written with them (the second shot may come from another lens). */
+        val characteristics: CameraCharacteristics,
         val width: Int,
         val height: Int,
         val buffer: ByteBuffer,
@@ -3192,6 +3195,7 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
                 val buffer = captured.rawBuffer ?: throw IOException("Double exposure: no raw")
                 doubleFirst = DoubleFirst(
                     camera = cameraKey(inf),
+                    characteristics = inf.characteristics,
                     width = captured.width,
                     height = captured.height,
                     buffer = buffer,
@@ -3216,10 +3220,12 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
     }
 
     /**
-     * The double exposure's second shot: one still exposed as the first was, then both raws folded through the long exposure
-     * stack ([LongExposureNative], never aligned: the two pictures are meant to differ), the mean or the brighter
-     * sample as [blend] says, and written as one DNG with the first shot's metadata (white balance, lens shading) and
-     * orientation. The held first shot is let go of whatever happens.
+     * The double exposure's second shot: one still exposed as a single photo is, from whichever lens is in use now (taken
+     * with [exifOrientation], the phone's pose now), then both raws folded through the long exposure stack
+     * ([LongExposureNative], never aligned: the two pictures are meant to differ), the mean or the brighter sample as
+     * [blend] says, and written as one DNG with the first shot's metadata (white balance, lens shading) and orientation.
+     * A second shot from another lens (or another size, or turned otherwise) is first laid onto the first's raw grid as
+     * composed ([CfaFit]). The held first shot is let go of whatever happens.
      */
     private suspend fun doubleExposureDng(
         s: CameraCaptureSession,
@@ -3229,6 +3235,7 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
         location: Location?,
         note: String,
         out: OutputStream,
+        exifOrientation: Int,
         exposureEv: Float,
         manual: Program?,
         onExposed: () -> Unit,
@@ -3241,15 +3248,32 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
             val program = manual ?: programFor(inf, ambient, exposureEv)
             val manualExposure = program?.exposure?.let { it.exposureNs to it.iso }
             val captured = stillCapture(
-                s, inf, reader, FlashMode.OFF, manualExposure, streetMode = false, hiRes = false, first.exifOrientation,
+                s, inf, reader, FlashMode.OFF, manualExposure, streetMode = false, hiRes = false, exifOrientation,
                 location = null, description = "", out = DiscardingOutputStream, onExposed = onExposed, onSubmitted = onSubmitted,
             )
-            val second = captured.rawBuffer ?: throw IOException("Double exposure: no raw")
-            if (!doubleExposureMatches(first.camera, first.width, first.height, cameraKey(inf), captured.width, captured.height)) {
-                throw IOException("Double exposure: the second shot is from another lens")
-            }
+            val secondRaw = captured.rawBuffer ?: throw IOException("Double exposure: no raw")
             val width = first.width
             val height = first.height
+            val second = withContext(Dispatchers.Default) {
+                val a = cfaRaw(first.characteristics, first.result, first.width, first.height, first.buffer, first.exifOrientation)
+                val b = cfaRaw(inf.characteristics, captured.result, captured.width, captured.height, secondRaw, exifOrientation)
+                if (a == null || b == null) throw IOException("Double exposure needs Bayer raws")
+                if (CfaFit.same(a, b) && first.camera == cameraKey(inf)) {
+                    secondRaw
+                } else {
+                    val t0 = System.nanoTime()
+                    val fitted = CfaFit.fit(b, a)
+                    Log.d(
+                        TAG,
+                        "double exposure: second shot ${captured.width}x${captured.height} (${cameraKey(inf)}, o$exifOrientation) " +
+                            "laid on ${first.width}x${first.height} (${first.camera}, o${first.exifOrientation}) in " +
+                            "${(System.nanoTime() - t0) / 1_000_000} ms",
+                    )
+                    ByteBuffer.allocateDirect(fitted.size * 2).order(ByteOrder.nativeOrder()).apply {
+                        asShortBuffer().put(fitted)
+                    }
+                }
+            }
             val handle = LongExposureNative.create(width, height, blend.lighten)
             try {
                 val stacked = withContext(Dispatchers.Default) {
@@ -3258,7 +3282,7 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
                     LongExposureNative.finish(handle, width, height)
                 }
                 val description = "RawBoy double-exposure=${blend.logName} frames=2 $note".trim()
-                writeDngBuffer(inf.characteristics, first.result, width, height, stacked, first.exifOrientation, location, description, out)
+                writeDngBuffer(first.characteristics, first.result, width, height, stacked, first.exifOrientation, location, description, out)
                 val secondEv = program?.capturedEv(captured.result) ?: appliedCompensationEv(ambient)
                 Log.d(TAG, "double exposure: ${blend.logName}, first ${first.compensationEv} EV, second $secondEv EV")
                 // Both raws are each a normal photo's exposure: the develop takes out what they got on average.
@@ -4542,6 +4566,58 @@ internal fun exifOrientationOf(sensor: Int, isFront: Boolean, deviceDegrees: Int
             else -> ExifInterface.ORIENTATION_NORMAL
         }
     }
+
+/**
+ * One still's 16-bit Bayer raw for [CfaFit]: its colour layout, black and white levels (the frame's own where the camera
+ * reports them), as-shot neutral and lens shading map. Null for a raw that isn't Bayer.
+ */
+private fun cfaRaw(
+    characteristics: CameraCharacteristics,
+    result: CaptureResult,
+    width: Int,
+    height: Int,
+    buffer: ByteBuffer,
+    orientation: Int,
+): CfaRaw? {
+    val cfa = CfaFit.pattern(characteristics.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT) ?: return null) ?: return null
+    val pattern = characteristics.get(CameraCharacteristics.SENSOR_BLACK_LEVEL_PATTERN)
+    val black = result.get(CaptureResult.SENSOR_DYNAMIC_BLACK_LEVEL)?.takeIf { it.size == 4 }
+        ?: FloatArray(4) { i -> pattern?.getOffsetForIndex(i and 1, i shr 1)?.toFloat() ?: 0f }
+    val white = (result.get(CaptureResult.SENSOR_DYNAMIC_WHITE_LEVEL) ?: characteristics.get(CameraCharacteristics.SENSOR_INFO_WHITE_LEVEL) ?: 1023).toFloat()
+    val neutral = result.get(CaptureResult.SENSOR_NEUTRAL_COLOR_POINT)?.takeIf { it.size == 3 }?.let { n ->
+        FloatArray(3) { n[it].toFloat() }
+    } ?: floatArrayOf(1f, 1f, 1f)
+    val samples = ShortArray(width * height)
+    buffer.duplicate().order(ByteOrder.nativeOrder()).apply { position(0) }.asShortBuffer().get(samples)
+    val shading = result.get(CaptureResult.STATISTICS_LENS_SHADING_CORRECTION_MAP)?.let { map ->
+        val cols = map.columnCount
+        val rows = map.rowCount
+        if (cols < 2 || rows < 2) return@let null
+        // R, G (even and odd rows), B, as the map's channels.
+        val grid = Array(4) { ch -> FloatArray(cols * rows) { i -> map.getGainFactor(ch, i % cols, i / cols) } }
+        val lookup: (Float, Float, Int) -> Float = { u, v, colour ->
+            val fx = (u.coerceIn(0f, 1f)) * (cols - 1)
+            val fy = (v.coerceIn(0f, 1f)) * (rows - 1)
+            val i0 = fx.toInt().coerceAtMost(cols - 2)
+            val j0 = fy.toInt().coerceAtMost(rows - 2)
+            val ax = fx - i0
+            val ay = fy - j0
+            fun at(ch: Int): Float {
+                val g = grid[ch]
+                val top = g[j0 * cols + i0] * (1 - ax) + g[j0 * cols + i0 + 1] * ax
+                val bottom = g[(j0 + 1) * cols + i0] * (1 - ax) + g[(j0 + 1) * cols + i0 + 1] * ax
+                return top * (1 - ay) + bottom * ay
+            }
+            when (colour) {
+                0 -> at(0)
+                2 -> at(3)
+                else -> (at(1) + at(2)) / 2f
+            }
+        }
+        lookup
+    }
+    return CfaRaw(width, height, samples, cfa, black, white, neutral, orientation, shading)
+}
 
 /** Where a raw-only still's (empty) file output goes when the raw is held in memory instead (the double exposure's shots). */
 private object DiscardingOutputStream : OutputStream() {

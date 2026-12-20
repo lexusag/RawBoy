@@ -643,7 +643,11 @@ A row in **FX** (the FX button by the shutter, the FX chip sideways on the iPhon
 - While it is on, a capsule by the stock's name (sideways: under Film and B&W on Android, under PHOTO in the mode column on the iPhone) shows the blend and whether the first shot is held (**Mix · 1/2**). A tap opens FX; ✕ drops the first shot.
   - **Mix**: the mean of the two, each at half strength, as two exposures on one frame of film at −1 EV each. Less noise than one shot.
   - **Lighten**: the brighter of the two at each point, for a figure against a bright sky or lights over a scene.
-- Switching lens or turning it off drops the first shot. The frames aren't lined up: a double exposure is meant to differ.
+- The second shot may come from another lens or the selfie camera: its raw is laid over the first's as the viewfinder
+  showed it (turned upright, centre-cropped to the first's frame and scaled, colour sites, black/white levels and white
+  balance moved to the first camera's; Android also swaps the lens shading). The two lenses' colour matrices aren't
+  reconciled (only white balance) and a larger raw is resampled without an anti-alias filter. Turning it off drops the
+  first shot. The frames aren't lined up: a double exposure is meant to differ.
 - No flash, burst merge or full sensor resolution while it is on. On Android the manual ISO/shutter button gives way to the capsule; on iOS ISO and shutter by hand and locked exposure stay in force. iOS shoots both frames as 12 MP Bayer raws (ProRAW is already demosaiced), as LONG's Sky preset does, and turns ProRAW back on afterwards.
 - Not tried on a phone yet: the ghost's alignment with the live picture (zoom, sideways), the merged shot's exposure and white balance, and iOS's one-frame Bayer capture.
 

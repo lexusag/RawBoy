@@ -1,9 +1,10 @@
 import Foundation
+import ImageIO
 import RawBoyEngine
 
 /**
- * How DOUBLE mode lays its two shots over each other. Both are 12 MP Bayer raws folded through the long exposure stack
- * (`LongExposureStacker`, never aligned: the two pictures are meant to differ). Android has the same two
+ * How the double exposure lays its two shots over each other. Both are 12 MP Bayer raws, perhaps from two lenses, folded
+ * through the long exposure stack (`LongExposureStacker`, never aligned: the two pictures are meant to differ). Android has the same two
  * (`app-camera/.../capture/DoubleExposure.kt`).
  */
 enum DoubleExposureBlend: String, CaseIterable, Equatable, Sendable {
@@ -43,7 +44,7 @@ enum DoubleExposureBlend: String, CaseIterable, Equatable, Sendable {
 struct DoubleExposureFirst: Sendable {
     /** The first shot's Bayer DNG; the merged photo keeps its metadata (white balance, lens, orientation, GPS). */
     let dng: Data
-    /** The lens it was taken with (`DoubleExposure.lensId`): the second must come from the same one. */
+    /** The lens it was taken with (`DoubleExposure.lensId`), for the log: the second may come from another. */
     let lens: String
     /** The phone's rotation at the first shot: the second is taken with it, so the photo is turned as composed first. */
     let deviceDegrees: Int
@@ -58,25 +59,27 @@ enum DoubleExposure {
         var errorDescription: String? { message }
     }
 
-    /** Which lens a shot came from, for telling whether two shots can be laid over each other. */
+    /** Which lens a shot came from. */
     static func lensId(front: Bool, lens: String) -> String { "\(front ? "F" : "B")/\(lens)" }
 
     /**
      * Lays [second]'s Bayer raw over [first]'s as [blend] says and returns one DNG with [first]'s metadata. Both must be
-     * 16-bit single-plane CFA DNGs of the same size (the same lens); a different size throws.
+     * 16-bit single-plane CFA DNGs. A second shot from another lens (another size, colour layout or levels, or turned
+     * otherwise) is first laid onto the first's raw grid as composed (`CfaFit`).
      */
     static func merge(first: Data, second: Data, blend: DoubleExposureBlend) throws -> Data {
         let a = try MergedDngWriter.extractStage1(from: first)
         let b = try MergedDngWriter.extractStage1(from: second)
-        guard a.width == b.width, a.height == b.height else {
-            throw Failure(message: "the second shot is from another lens")
-        }
+        let ra = cfaRaw(a, orientation: orientation(of: first))
+        let rb = cfaRaw(b, orientation: orientation(of: second))
+        let secondPixels = CfaFit.closeEnough(ra, rb)
+            ? b.pixels : CfaFit.fit(rb, onto: ra)
         guard let stack = LongExposureStacker(width: a.width, height: a.height, mode: blend.stackMode) else {
             throw Failure(message: "failed to create the stack")
         }
         defer { stack.close() }
         _ = stack.addFrame(samples: a.pixels)
-        _ = stack.addFrame(samples: b.pixels)
+        _ = stack.addFrame(samples: secondPixels)
         guard let pixels = stack.finishPointer() else { throw Failure(message: "nothing stacked") }
         return try MergedDngWriter.writeMergedCfa(
             referenceDng: first,
@@ -85,5 +88,20 @@ enum DoubleExposure {
             height: a.height,
             effectiveFrames: blend.effectiveFrames
         )
+    }
+
+    /** [s] as `CfaFit` reads it. */
+    static func cfaRaw(_ s: MergedDngWriter.Stage1, orientation: Int) -> CfaRaw {
+        CfaRaw(width: s.width, height: s.height, samples: s.pixels, cfa: s.cfa.map { Int($0) }, black: s.black,
+               white: s.white, neutral: s.asShotNeutral, orientation: orientation)
+    }
+
+    /** A DNG's EXIF orientation (1-8), 1 when it has none. */
+    static func orientation(of dng: Data) -> Int {
+        guard let source = CGImageSourceCreateWithData(dng as CFData, nil),
+              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let o = props[kCGImagePropertyOrientation] as? Int, (1...8).contains(o)
+        else { return 1 }
+        return o
     }
 }
