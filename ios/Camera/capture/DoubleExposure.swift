@@ -3,9 +3,9 @@ import ImageIO
 import RawBoyEngine
 
 /**
- * How the double exposure lays its two shots over each other. Both are 12 MP Bayer raws, perhaps from two lenses, folded
- * through the long exposure stack (`LongExposureStacker`, never aligned: the two pictures are meant to differ). Android has the same two
- * (`app-camera/.../capture/DoubleExposure.kt`).
+ * How the double exposure lays its two shots over each other. Both are 12 MP Bayer raws, perhaps from two lenses,
+ * blended in linear light through the shared `HeldBlend` implementation also used by the live viewfinder preview
+ * (`ViewfinderRenderer.HeldFrame`).
  */
 enum DoubleExposureBlend: String, CaseIterable, Equatable, Sendable {
     /**
@@ -18,26 +18,75 @@ enum DoubleExposureBlend: String, CaseIterable, Equatable, Sendable {
      * and the sky stays as it was.
      */
     case lighten
+    /**
+     * Soft linear-light brightening without clipping: `1 - (1 - a)(1 - b)` over `0...1`. Good for lights and
+     * silhouettes without blowing out highlights.
+     */
+    case screen
+    /**
+     * The darker of the two at every photosite: `min(a, b)`. Good for bright backgrounds such as sky.
+     */
+    case darken
 
-    /** `LongExposureStacker`'s mode for this blend. */
-    var stackMode: LongExposureStacker.Mode { self == .lighten ? .lighten : .average }
+    /** Shared blend mode used by both the final raw merge and the live viewfinder preview. */
+    var heldBlend: HeldBlend {
+        switch self {
+        case .mix: .mix
+        case .lighten: .lighten
+        case .screen: .screen
+        case .darken: .darken
+        }
+    }
 
-    /** The blend's name on the DOUBLE capsule (English; the UI translates it). */
+    /** The blend's short name on the DOUBLE capsule and menu (English; the UI translates it). */
     var titleKey: String {
         switch self {
         case .mix: "Mix"
         case .lighten: "Lighten"
+        case .screen: "Screen"
+        case .darken: "Darken"
         }
     }
 
-    /** The other blend: the capsule's tap cycles them. */
-    var next: DoubleExposureBlend { self == .mix ? .lighten : .mix }
+    /** One-line explanation shown under the blend's name in the mode picker menu (English; the UI translates it). */
+    var subtitleKey: String {
+        switch self {
+        case .mix: "Blends both shots evenly"
+        case .lighten: "Keeps the brighter pixel"
+        case .screen: "Brightens softly, no blown highlights"
+        case .darken: "Keeps the darker pixel"
+        }
+    }
+
+    /** Next blend in order: Mix → Lighten → Screen → Darken → Mix. */
+    var next: DoubleExposureBlend {
+        let all = Self.allCases
+        let idx = all.firstIndex(of: self) ?? 0
+        return all[(idx + 1) % all.count]
+    }
 
     /** Frames the result is worth for noise (as a merge's effective frames): the mean of two halves the noise's variance. */
-    var effectiveFrames: Float { self == .lighten ? 1 : 2 }
+    var effectiveFrames: Float { self == .mix ? 2 : 1 }
+
+    /** UserDefaults key for the remembered blend mode. */
+    static let defaultsKey = "camera.doubleExposureBlend"
 
     /** A stored name back to the blend; `.mix` for none or an unknown one. */
     static func of(_ raw: String?) -> DoubleExposureBlend { raw.flatMap(DoubleExposureBlend.init(rawValue:)) ?? .mix }
+
+    /**
+     * Loads the stored blend when "remember settings" (`rememberLast`) is on; returns the default (`.mix`) when it is
+     * off or no valid value is stored.
+     */
+    static func load(from defaults: UserDefaults = .standard, rememberLast: Bool) -> DoubleExposureBlend {
+        guard rememberLast else { return .mix }
+        return of(defaults.string(forKey: defaultsKey))
+    }
+
+    /** Stores this blend so enabling "remember settings" restores the last choice. */
+    func save(to defaults: UserDefaults = .standard) {
+        defaults.set(rawValue, forKey: Self.defaultsKey)
+    }
 }
 
 /** DOUBLE mode's first shot, held until the second: its DNG and what the saved photo needs from it. */
@@ -74,20 +123,26 @@ enum DoubleExposure {
         let rb = cfaRaw(b, orientation: orientation(of: second))
         let secondPixels = CfaFit.closeEnough(ra, rb)
             ? b.pixels : CfaFit.fit(rb, onto: ra)
-        guard let stack = LongExposureStacker(width: a.width, height: a.height, mode: blend.stackMode) else {
-            throw Failure(message: "failed to create the stack")
-        }
-        defer { stack.close() }
-        _ = stack.addFrame(samples: a.pixels)
-        _ = stack.addFrame(samples: secondPixels)
-        guard let pixels = stack.finishPointer() else { throw Failure(message: "nothing stacked") }
-        return try MergedDngWriter.writeMergedCfa(
-            referenceDng: first,
-            pixels: pixels,
+        let mergedPixels = blend.heldBlend.blendRaw(
+            a.pixels,
+            secondPixels,
             width: a.width,
             height: a.height,
-            effectiveFrames: blend.effectiveFrames
+            black: a.black,
+            white: a.white
         )
+        guard mergedPixels.count == a.width * a.height else {
+            throw Failure(message: "nothing blended")
+        }
+        return try mergedPixels.withUnsafeBufferPointer { buf in
+            try MergedDngWriter.writeMergedCfa(
+                referenceDng: first,
+                pixels: buf.baseAddress!,
+                width: a.width,
+                height: a.height,
+                effectiveFrames: blend.effectiveFrames
+            )
+        }
     }
 
     /** [s] as `CfaFit` reads it. */

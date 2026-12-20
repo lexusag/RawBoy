@@ -14,8 +14,9 @@ extension View {
 
 /**
  The double exposure's chip: beside the lens row (portrait, on its right, the quick DR pill's mirror) and in landscape's
- chip row after FX. Off it is a quiet outlined icon; on it is amber with the blend ("Mix" or "Lighten"), and "1/2" once
- the first shot is held. A tap switches it on (the last blend) or off; a hold picks the blend or turns it off.
+ chip row after FX. Off it is a quiet outlined icon; on it is amber with the blend ("Mix", "Lighten", "Screen", or
+ "Darken"), and "1/2" once the first shot is held. A tap switches it on (the last blend) or off; a hold picks the blend
+ or turns it off.
  */
 struct DoubleExposureChip: View {
     @ObservedObject var vm: CameraViewModel
@@ -28,12 +29,14 @@ struct DoubleExposureChip: View {
         let held = vm.doubleFirstHeld
         let text = on ? (held ? "1/2" : tr(blend.titleKey)) : nil
         return Menu {
-            ForEach([DoubleExposureBlend.mix, .lighten], id: \.self) { b in
+            ForEach(DoubleExposureBlend.allCases, id: \.self) { b in
                 Button {
                     UISelectionFeedbackGenerator().selectionChanged()
                     vm.setDoubleExposure(b)
                 } label: {
-                    if on && b == blend { Label(tr(b.titleKey), systemImage: "checkmark") } else { Text(tr(b.titleKey)) }
+                    Text(tr(b.titleKey))
+                    Text(tr(b.subtitleKey))
+                    if on && b == blend { Image(systemName: "checkmark") }
                 }
             }
             if on {
