@@ -135,4 +135,15 @@ final class StringsTests: XCTestCase {
         XCTAssertNotEqual(tr("Finding the person…"), "Finding the person…")
         XCTAssertNotEqual(tr("Sharp subject works in Water and Trails"), "Sharp subject works in Water and Trails")
     }
+
+    func testDoubleExposureBlendTranslations() {
+        Strings.choose(.ukrainian)
+        for key in ["Mix", "Lighten", "Screen", "Darken",
+                    "Blends both shots evenly",
+                    "Keeps the brighter pixel",
+                    "Brightens softly, no blown highlights",
+                    "Keeps the darker pixel"] {
+            XCTAssertNotEqual(tr(key), key, key)
+        }
+    }
 }

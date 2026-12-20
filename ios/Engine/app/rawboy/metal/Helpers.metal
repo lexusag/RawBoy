@@ -188,18 +188,22 @@ struct HeldMap {
     float2 origin;
     float2 alongX;
     float2 alongY;
+    /** Non-zero for Screen blend: clamps the source to 0...1 so (1 - src) * dst never goes negative. */
+    uint clampToUnit;
 };
 
 /**
  * DOUBLE mode's held first shot over pass 1's linear frame (`ViewfinderRenderer.HeldFrame`); the pipeline's blending
- * does the mix (half each, or the maximum). Outside the held frame (the phone was turned between the shots) the live
- * frame stays.
+ * does Mix (half each), Lighten (max), Screen (`a + (1 - a) * b`), or Darken (min). Outside the held frame (the phone
+ * was turned between the shots) the live frame stays.
  */
 fragment float4 heldBlendFragment(PassOut in [[stage_in]], texture2d<float> source [[texture(0)]],
                                   sampler s [[sampler(0)]], constant HeldMap& m [[buffer(0)]]) {
     float2 p = m.origin + in.uv.x * m.alongX + in.uv.y * m.alongY;
     if (p.x < 0.0 || p.x > 1.0 || p.y < 0.0 || p.y > 1.0) discard_fragment();
-    return float4(max(source.sample(s, p).rgb, 0.0), 1.0);
+    float3 rgb = max(source.sample(s, p).rgb, 0.0);
+    if (m.clampToUnit != 0u) rgb = min(rgb, 1.0);
+    return float4(rgb, 1.0);
 }
 
 /** Clamped display blit for an already-developed video frame into the viewfinder drawable. */

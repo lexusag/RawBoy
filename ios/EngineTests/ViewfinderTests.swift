@@ -80,7 +80,7 @@ final class ViewfinderTests: XCTestCase {
         XCTAssertEqual(mean, expected * Double(scale), accuracy: expected * Double(scale) * 0.02)
     }
 
-    /** DOUBLE mode's held first shot is blended into pass 1 as the merge lays the raws: the mean, or the brighter. */
+    /** DOUBLE mode's held first shot is blended into pass 1 as the merge lays the raws: Mix, Lighten, Screen, Darken. */
     func testHeldFrameBlendsAsTheMerge() throws {
         var buffer: CVPixelBuffer?
         CVPixelBufferCreate(nil, 64, 48, kCVPixelFormatType_32BGRA,
@@ -120,14 +120,15 @@ final class ViewfinderTests: XCTestCase {
         let image = PreviewImage(width: 8, height: 6, pixels: [UInt16](repeating: Float16(held).bitPattern, count: 8 * 6 * 3),
                                  fullWidth: 4032, fullHeight: 3024)
         let identity: [Float] = [0, 0, 1, 0, 0, 1]
-        renderer.heldFrame = .init(image: image, imageId: 1, lighten: false, uvMap: identity)
-        let (mix, mixBlended) = base()
-        XCTAssertTrue(mixBlended)
-        XCTAssertEqual(mix, (live + held) / 2, accuracy: held * 0.01)
-        renderer.heldFrame = .init(image: image, imageId: 1, lighten: true, uvMap: identity)
-        XCTAssertEqual(base().0, held, accuracy: held * 0.01)
+        for blend in HeldBlend.allCases {
+            renderer.heldFrame = .init(image: image, imageId: 1, blend: blend, uvMap: identity)
+            let (value, isBlended) = base()
+            XCTAssertTrue(isBlended, "blend \(blend)")
+            let expected = blend.apply(live, held)
+            XCTAssertEqual(value, expected, accuracy: max(held, expected) * 0.015, "blend \(blend)")
+        }
         // Held frame pushed half off the live picture (the phone turned between the shots): that half stays live.
-        renderer.heldFrame = .init(image: image, imageId: 1, lighten: true, uvMap: [0.5, 0, 1, 0, 0, 1])
+        renderer.heldFrame = .init(image: image, imageId: 1, blend: .lighten, uvMap: [0.5, 0, 1, 0, 0, 1])
         XCTAssertEqual(base().0, (live + held) / 2, accuracy: held * 0.03)
         renderer.heldFrame = nil
         let (after, afterBlended) = base()

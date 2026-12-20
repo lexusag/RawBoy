@@ -131,9 +131,11 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
     private let encodeYuv10LumaPipeline: MTLRenderPipelineState
     private let encodeYuv10ChromaPipeline: MTLRenderPipelineState
     private let blitFitPipeline: MTLRenderPipelineState
-    /** DOUBLE mode's held first shot over the linear frame: half each (blend constant), or the brighter. */
+    /** DOUBLE mode's held first shot over the linear frame: Mix, Lighten, Screen, or Darken. */
     private let heldMixPipeline: MTLRenderPipelineState
     private let heldLightenPipeline: MTLRenderPipelineState
+    private let heldScreenPipeline: MTLRenderPipelineState
+    private let heldDarkenPipeline: MTLRenderPipelineState
     private let mipSampler: MTLSamplerState
 
     /** Camera-driven serial queue for video mode so recording never drops frames on main-thread UI stalls. */
@@ -294,22 +296,21 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
     /**
      * DOUBLE mode's first shot, held while the second is framed: [image] is the viewfinder's 512 px linear copy at its
      * shutter (RGB half floats, row 0 = top, pass 1's units). Each frame it is blended into pass 1's linear frame as the
-     * merge lays the two raws ([lighten]: the brighter of the two, else their mean), before the copies and the develop,
+     * merge lays the two raws (`HeldBlend`: Mix, Lighten, Screen, or Darken), before the copies and the develop,
      * so the viewfinder's tone, film look and auto exposure see the merged picture as the photo's develop will. [uvMap]
      * places it: the held point under live point (u, v) is (m[0] + u m[2] + v m[4], m[1] + u m[3] + v m[5]) (fractions,
-     * y down); outside 0...1 the live frame stays. [imageId] changes only with [image] (a new texture). Android has the
-     * same (`ViewfinderRenderer.HeldFrame`).
+     * y down); outside 0...1 the live frame stays. [imageId] changes only with [image] (a new texture).
      */
     public struct HeldFrame: Sendable {
         public let image: PreviewImage
         public let imageId: Int
-        public let lighten: Bool
+        public let blend: HeldBlend
         public let uvMap: [Float]
 
-        public init(image: PreviewImage, imageId: Int, lighten: Bool, uvMap: [Float]) {
+        public init(image: PreviewImage, imageId: Int, blend: HeldBlend, uvMap: [Float]) {
             self.image = image
             self.imageId = imageId
-            self.lighten = lighten
+            self.blend = blend
             self.uvMap = uvMap
         }
     }
@@ -459,24 +460,42 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
         encodeYuv10LumaPipeline = pipeline("encodeYuv10LumaFragment", .r16Unorm)
         encodeYuv10ChromaPipeline = pipeline("encodeYuv10ChromaFragment", .rg16Unorm)
         blitFitPipeline = pipeline("blitFitFragment", MetalContext.previewPixelFormat, vertex: "blitFitVertex")
-        func heldPipeline(lighten: Bool) -> MTLRenderPipelineState {
+        func heldPipeline(for blend: HeldBlend) -> MTLRenderPipelineState {
             let d = MTLRenderPipelineDescriptor()
             d.vertexFunction = context.library.makeFunction(name: "passVertex")
             d.fragmentFunction = context.library.makeFunction(name: "heldBlendFragment")
             let c = d.colorAttachments[0]!
             c.pixelFormat = .rgba16Float
             c.isBlendingEnabled = true
-            // The alpha keeps the frame's own; max ignores the factors.
-            c.rgbBlendOperation = lighten ? .max : .add
-            c.sourceRGBBlendFactor = lighten ? .one : .blendAlpha
-            c.destinationRGBBlendFactor = lighten ? .one : .oneMinusBlendAlpha
+            // The alpha keeps the frame's own; min/max ignore the factors.
+            switch blend {
+            case .mix:
+                c.rgbBlendOperation = .add
+                c.sourceRGBBlendFactor = .blendAlpha
+                c.destinationRGBBlendFactor = .oneMinusBlendAlpha
+            case .lighten:
+                c.rgbBlendOperation = .max
+                c.sourceRGBBlendFactor = .one
+                c.destinationRGBBlendFactor = .one
+            case .screen:
+                // 1 - (1 - a)(1 - b) = a + (1 - a) * b; heldBlendFragment clamps source `a` to 0...1.
+                c.rgbBlendOperation = .add
+                c.sourceRGBBlendFactor = .one
+                c.destinationRGBBlendFactor = .oneMinusSourceColor
+            case .darken:
+                c.rgbBlendOperation = .min
+                c.sourceRGBBlendFactor = .one
+                c.destinationRGBBlendFactor = .one
+            }
             c.alphaBlendOperation = .add
             c.sourceAlphaBlendFactor = .zero
             c.destinationAlphaBlendFactor = .one
             return try! context.device.makeRenderPipelineState(descriptor: d)
         }
-        heldMixPipeline = heldPipeline(lighten: false)
-        heldLightenPipeline = heldPipeline(lighten: true)
+        heldMixPipeline = heldPipeline(for: .mix)
+        heldLightenPipeline = heldPipeline(for: .lighten)
+        heldScreenPipeline = heldPipeline(for: .screen)
+        heldDarkenPipeline = heldPipeline(for: .darken)
         let s = MTLSamplerDescriptor()
         s.minFilter = .linear
         s.magFilter = .linear
@@ -1257,9 +1276,9 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
     }
 
     /**
-     * Blends [heldFrame] (if any) into pass 1's [linear] frame with the pipeline's blending: the mean (blend constant 1/2)
-     * or the maximum, as the merge does with the raws. One draw of a 512 px texture; nothing while unset, and its texture
-     * goes as soon as it is. True when it blended.
+     * Blends [heldFrame] (if any) into pass 1's [linear] frame with the pipeline's blending: Mix (mean), Lighten
+     * (max), Screen (`a + (1 - a) * b`), or Darken (min), matching `HeldBlend` used by the raw merge. One draw of a
+     * 512 px texture; nothing while unset, and its texture goes as soon as it is. True when it blended.
      */
     private func blendHeld(_ commands: MTLCommandBuffer, into linear: MTLTexture) -> Bool {
         guard let held = lock.withLock({ heldFrameValue }) else {
@@ -1275,12 +1294,20 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
         pass.colorAttachments[0].loadAction = .load
         pass.colorAttachments[0].storeAction = .store
         guard let e = commands.makeRenderCommandEncoder(descriptor: pass) else { return false }
-        e.setRenderPipelineState(held.lighten ? heldLightenPipeline : heldMixPipeline)
-        if !held.lighten { e.setBlendColor(red: 0, green: 0, blue: 0, alpha: 0.5) }
+        let pipeline: MTLRenderPipelineState
+        switch held.blend {
+        case .mix: pipeline = heldMixPipeline
+        case .lighten: pipeline = heldLightenPipeline
+        case .screen: pipeline = heldScreenPipeline
+        case .darken: pipeline = heldDarkenPipeline
+        }
+        e.setRenderPipelineState(pipeline)
+        if held.blend == .mix { e.setBlendColor(red: 0, green: 0, blue: 0, alpha: 0.5) }
         e.setFragmentTexture(texture, index: 0)
         e.setFragmentSamplerState(mipSampler, index: 0)
         let m = held.uvMap.count >= 6 ? held.uvMap : [0, 0, 1, 0, 0, 1]
-        var map = HeldMap(origin: SIMD2(m[0], m[1]), alongX: SIMD2(m[2], m[3]), alongY: SIMD2(m[4], m[5]))
+        var map = HeldMap(origin: SIMD2(m[0], m[1]), alongX: SIMD2(m[2], m[3]), alongY: SIMD2(m[4], m[5]),
+                          clampToUnit: held.blend == .screen ? 1 : 0)
         e.setFragmentBytes(&map, length: MemoryLayout<HeldMap>.stride, index: 0)
         e.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
         e.endEncoding()
@@ -1317,6 +1344,7 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
         var origin: SIMD2<Float>
         var alongX: SIMD2<Float>
         var alongY: SIMD2<Float>
+        var clampToUnit: UInt32
     }
 
     private struct LinearizeParams {

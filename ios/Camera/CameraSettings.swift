@@ -282,7 +282,7 @@ struct CameraSettings: Equatable {
     var longExposureDuration = LongExposurePreset.water.defaultDurationSeconds
     /** Append two `-2 EV` static highlight tail frames at the end of a Bayer Long Exposure (`T4.3`). Off by default. */
     var longExposureHighlightBracket = false
-    /** How DOUBLE mode lays its two shots over each other: the mean (Mix) or the brighter one (Lighten). */
+    /** How DOUBLE mode lays its two shots over each other: Mix (default), Lighten, Screen, or Darken. */
     var doubleExposureBlend = DoubleExposureBlend.mix
 
     /** The lens's key for per-lens values: the label, prefixed with "F" on the front side, "P" for ProRAW. */
@@ -521,10 +521,10 @@ enum CameraSettingsStore {
         let savedLeDur = d.object(forKey: "camera.longExposureDuration") as? Int ?? s.longExposurePreset.defaultDurationSeconds
         s.longExposureDuration = min(max(savedLeDur, LongExposurePreset.minDurationSeconds), LongExposurePreset.maxDurationSeconds)
         s.longExposureHighlightBracket = d.object(forKey: "camera.longExposureHighlightBracket") as? Bool ?? def.longExposureHighlightBracket
-        s.doubleExposureBlend = DoubleExposureBlend.of(d.string(forKey: "camera.doubleExposureBlend"))
-        // Whether B&W, its stock and filter, the light leak and the frame are on come back only with rememberLast, like
-        // the film; the leak's frequency, sprockets and the effects button always do.
+        // Whether B&W, its stock and filter, the light leak, the frame and the double exposure blend come back only
+        // with rememberLast, like the film; the leak's frequency, sprockets and the effects button always do.
         if !s.rememberLast { return s }
+        s.doubleExposureBlend = DoubleExposureBlend.load(from: d, rememberLast: s.rememberLast)
         s.mono = d.bool(forKey: "camera.mono")
         s.monoLookId = d.string(forKey: "camera.monoLook") ?? def.monoLookId
         s.filter = BwFilter.fromKey(d.string(forKey: "camera.filter")) ?? def.filter
@@ -633,7 +633,7 @@ enum CameraSettingsStore {
         d.set(s.longExposurePreset.rawValue, forKey: "camera.longExposurePreset")
         d.set(s.longExposureDuration, forKey: "camera.longExposureDuration")
         d.set(s.longExposureHighlightBracket, forKey: "camera.longExposureHighlightBracket")
-        d.set(s.doubleExposureBlend.rawValue, forKey: "camera.doubleExposureBlend")
+        s.doubleExposureBlend.save(to: d)
         d.set(s.previewScales.map { "\($0.key)=\($0.value)" }.joined(separator: ";"), forKey: "camera.previewScales")
     }
 

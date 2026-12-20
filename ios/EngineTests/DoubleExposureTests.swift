@@ -4,19 +4,100 @@ import XCTest
 
 /** DOUBLE mode's blends and the merge of two Bayer DNGs into one (`Camera/capture/DoubleExposure.swift`). */
 final class DoubleExposureTests: XCTestCase {
-    func testBlendsMapToTheStackAndCycle() {
-        XCTAssertEqual(DoubleExposureBlend.mix.stackMode, .average)
-        XCTAssertEqual(DoubleExposureBlend.lighten.stackMode, .lighten)
+    func testBlendsMapToHeldBlendAndCycle() {
+        XCTAssertEqual(DoubleExposureBlend.allCases, [.mix, .lighten, .screen, .darken])
+        XCTAssertEqual(DoubleExposureBlend.mix.heldBlend, .mix)
+        XCTAssertEqual(DoubleExposureBlend.lighten.heldBlend, .lighten)
+        XCTAssertEqual(DoubleExposureBlend.screen.heldBlend, .screen)
+        XCTAssertEqual(DoubleExposureBlend.darken.heldBlend, .darken)
         XCTAssertEqual(DoubleExposureBlend.mix.next, .lighten)
-        XCTAssertEqual(DoubleExposureBlend.lighten.next, .mix)
+        XCTAssertEqual(DoubleExposureBlend.lighten.next, .screen)
+        XCTAssertEqual(DoubleExposureBlend.screen.next, .darken)
+        XCTAssertEqual(DoubleExposureBlend.darken.next, .mix)
         XCTAssertEqual(DoubleExposureBlend.mix.effectiveFrames, 2)
         XCTAssertEqual(DoubleExposureBlend.lighten.effectiveFrames, 1)
+        XCTAssertEqual(DoubleExposureBlend.screen.effectiveFrames, 2)
+        XCTAssertEqual(DoubleExposureBlend.darken.effectiveFrames, 1)
     }
 
     func testStoredNamesComeBackAndUnknownOnesAreMix() {
         for b in DoubleExposureBlend.allCases { XCTAssertEqual(DoubleExposureBlend.of(b.rawValue), b) }
         XCTAssertEqual(DoubleExposureBlend.of(nil), .mix)
-        XCTAssertEqual(DoubleExposureBlend.of("screen"), .mix)
+        XCTAssertEqual(DoubleExposureBlend.of("additive"), .mix)
+        XCTAssertEqual(DoubleExposureBlend.of("unknown"), .mix)
+    }
+
+    func testModePersistenceRespectsRememberLast() throws {
+        let suiteName = "app.rawboy.tests.doubleExposure.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        // Default is Mix when nothing is stored.
+        XCTAssertEqual(DoubleExposureBlend.load(from: defaults, rememberLast: true), .mix)
+        XCTAssertEqual(DoubleExposureBlend.load(from: defaults, rememberLast: false), .mix)
+
+        // Each blend persists when "remember settings" is on, and resets to Mix when off.
+        for blend in DoubleExposureBlend.allCases {
+            blend.save(to: defaults)
+            XCTAssertEqual(DoubleExposureBlend.load(from: defaults, rememberLast: true), blend)
+            XCTAssertEqual(DoubleExposureBlend.load(from: defaults, rememberLast: false), .mix)
+        }
+
+        // Unknown stored values fall back to Mix even when "remember settings" is on.
+        defaults.set("additive", forKey: DoubleExposureBlend.defaultsKey)
+        XCTAssertEqual(DoubleExposureBlend.load(from: defaults, rememberLast: true), .mix)
+    }
+
+    func testLinearBlendFormulasWithKnownValues() {
+        // Mix: (a + b) / 2
+        XCTAssertEqual(HeldBlend.mix.apply(0, 0), 0, accuracy: 1e-6)
+        XCTAssertEqual(HeldBlend.mix.apply(0.2, 0.8), 0.5, accuracy: 1e-6)
+        XCTAssertEqual(HeldBlend.mix.apply(0.25, 0.75), 0.5, accuracy: 1e-6)
+        XCTAssertEqual(HeldBlend.mix.apply(1, 1), 1, accuracy: 1e-6)
+
+        // Lighten: max(a, b)
+        XCTAssertEqual(HeldBlend.lighten.apply(0, 0), 0, accuracy: 1e-6)
+        XCTAssertEqual(HeldBlend.lighten.apply(0.2, 0.8), 0.8, accuracy: 1e-6)
+        XCTAssertEqual(HeldBlend.lighten.apply(0.9, 0.3), 0.9, accuracy: 1e-6)
+
+        // Screen: 1 - (1 - a)(1 - b) in linear light, inputs capped at 1
+        XCTAssertEqual(HeldBlend.screen.apply(0, 0), 0, accuracy: 1e-6)
+        XCTAssertEqual(HeldBlend.screen.apply(0.5, 0.5), 0.75, accuracy: 1e-6)
+        XCTAssertEqual(HeldBlend.screen.apply(0.2, 0.5), 0.6, accuracy: 1e-6)
+        XCTAssertEqual(HeldBlend.screen.apply(0.25, 0.6), 0.7, accuracy: 1e-6)
+        XCTAssertEqual(HeldBlend.screen.apply(1, 0.4), 1, accuracy: 1e-6)
+        XCTAssertEqual(HeldBlend.screen.apply(0.4, 1), 1, accuracy: 1e-6)
+        // Below black stays linear (noise around black averages out instead of lifting the shadows).
+        XCTAssertEqual(HeldBlend.screen.apply(-0.2, 0.5), 0.4, accuracy: 1e-6)
+        XCTAssertEqual(HeldBlend.screen.apply(-0.01, 0), -0.01, accuracy: 1e-6)
+        XCTAssertEqual(HeldBlend.screen.apply(1.5, 0.3), 1, accuracy: 1e-6)
+
+        // Darken: min(a, b)
+        XCTAssertEqual(HeldBlend.darken.apply(0, 0), 0, accuracy: 1e-6)
+        XCTAssertEqual(HeldBlend.darken.apply(0.2, 0.8), 0.2, accuracy: 1e-6)
+        XCTAssertEqual(HeldBlend.darken.apply(0.9, 0.3), 0.3, accuracy: 1e-6)
+        XCTAssertEqual(HeldBlend.darken.apply(1, 1), 1, accuracy: 1e-6)
+    }
+
+    func testBlendRawMatchesFormulasWithBlackAndWhiteLevels() {
+        let black: [Float] = [100, 100, 100, 100]
+        let white: Float = 1100 // range = 1000 for exact decimal values
+        // Normalized pairs: (0.2, 0.6), (0.5, 0.5), (0.0, 0.8), (1.0, 0.3)
+        let a: [UInt16] = [300, 600, 100, 1100]
+        let b: [UInt16] = [700, 600, 900, 400]
+
+        let mix = HeldBlend.mix.blendRaw(a, b, width: 2, height: 2, black: black, white: white)
+        XCTAssertEqual(mix, [500, 600, 500, 750])
+
+        let lighten = HeldBlend.lighten.blendRaw(a, b, width: 2, height: 2, black: black, white: white)
+        XCTAssertEqual(lighten, [700, 600, 900, 1100])
+
+        // Screen: (0.2, 0.6)->0.68 (780), (0.5, 0.5)->0.75 (850), (0, 0.8)->0.8 (900), (1, 0.3)->1.0 (1100)
+        let screen = HeldBlend.screen.blendRaw(a, b, width: 2, height: 2, black: black, white: white)
+        XCTAssertEqual(screen, [780, 850, 900, 1100])
+
+        let darken = HeldBlend.darken.blendRaw(a, b, width: 2, height: 2, black: black, white: white)
+        XCTAssertEqual(darken, [300, 600, 100, 400])
     }
 
     func testLensIdTellsSidesApart() {
@@ -100,6 +181,29 @@ final class DoubleExposureTests: XCTestCase {
         }
     }
 
+    func testScreenBrightensSoftlyInMergedDng() throws {
+        try XCTSkipUnless(RawImage.hasDngSdk, "built without Adobe DNG SDK")
+        let (first, second, a, b) = pair()
+        let stageA = try MergedDngWriter.extractStage1(from: first)
+        let merged = try DoubleExposure.merge(first: first, second: second, blend: .screen)
+        let out = try MergedDngWriter.extractStage1(from: merged)
+        let expected = HeldBlend.screen.blendRaw(a, b, width: stageA.width, height: stageA.height,
+                                                 black: stageA.black, white: stageA.white)
+        for i in 0..<a.count {
+            XCTAssertEqual(Int(out.pixels[i]), Int(expected[i]), accuracy: 1)
+        }
+    }
+
+    func testDarkenKeepsTheDarkerSample() throws {
+        try XCTSkipUnless(RawImage.hasDngSdk, "built without Adobe DNG SDK")
+        let (first, second, a, b) = pair()
+        let merged = try DoubleExposure.merge(first: first, second: second, blend: .darken)
+        let out = try MergedDngWriter.extractStage1(from: merged)
+        for i in 0..<a.count {
+            XCTAssertEqual(out.pixels[i], min(a[i], b[i]))
+        }
+    }
+
     func testTheFirstShotsMetadataIsKept() throws {
         try XCTSkipUnless(RawImage.hasDngSdk, "built without Adobe DNG SDK")
         let (first, second, _, _) = pair()
@@ -116,10 +220,12 @@ final class DoubleExposureTests: XCTestCase {
         try XCTSkipUnless(RawImage.hasDngSdk, "built without Adobe DNG SDK")
         let (first, _, _, _) = pair()
         let (other, _, _, _) = pair(width: 32, height: 32)
-        let merged = try DoubleExposure.merge(first: first, second: other, blend: .mix)
-        let out = try MergedDngWriter.extractStage1(from: merged)
-        XCTAssertEqual(out.width, 64)
-        XCTAssertEqual(out.height, 48)
+        for blend in DoubleExposureBlend.allCases {
+            let merged = try DoubleExposure.merge(first: first, second: other, blend: blend)
+            let out = try MergedDngWriter.extractStage1(from: merged)
+            XCTAssertEqual(out.width, 64)
+            XCTAssertEqual(out.height, 48)
+        }
     }
 
     // MARK: CfaFit (another lens's raw onto the first's grid)

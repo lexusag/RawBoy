@@ -3843,7 +3843,7 @@ final class CameraViewModel: ObservableObject {
 
     /**
      Brings the viewfinder's DOUBLE preview up to date: while a first shot is held it is blended into the live picture as the
-     merge will lay it (Mix, the mean; Lighten, the brighter), turned and placed for the phone's rotation and lens now
+     merge will lay it (Mix, Lighten, Screen, or Darken), turned and placed for the phone's rotation and lens now
      (`DoubleExposurePreview`), so the viewfinder shows the photo to come. Called when any of that may have changed.
      */
     private func refreshDoublePreview() {
@@ -3857,14 +3857,14 @@ final class CameraViewModel: ObservableObject {
         let now = DoubleExposurePreview.View(width: f.fullWidth, height: f.fullHeight, deviceDegrees: currentDeviceDegrees(),
                                              flip: f.mirror && !settings.mirrorFront)
         let map = DoubleExposurePreview.uvMap(first: held.view, now: now)
-        let lighten = settings.doubleExposureBlend == .lighten
-        if let last = doublePreviewShown, last.imageId == held.id, last.lighten == lighten, last.uvMap == map { return }
-        let frame = ViewfinderRenderer.HeldFrame(image: held.image, imageId: held.id, lighten: lighten, uvMap: map)
+        let blend = settings.doubleExposureBlend.heldBlend
+        if let last = doublePreviewShown, last.imageId == held.id, last.blend == blend, last.uvMap == map { return }
+        let frame = ViewfinderRenderer.HeldFrame(image: held.image, imageId: held.id, blend: blend, uvMap: map)
         doublePreviewShown = frame
         renderer.heldFrame = frame
     }
 
-    /** FX's double exposure row: off (nil), or on with this blend (Mix, the mean; Lighten, the brighter). */
+    /** Double exposure chip: off (nil), or on with this blend (Mix, Lighten, Screen, or Darken). */
     func setDoubleExposure(_ blend: DoubleExposureBlend?) {
         guard let blend else {
             setDoubleExposureMode(false)
