@@ -42,10 +42,10 @@ final class PackSettingsTests: XCTestCase {
         XCTAssertEqual(jxl.preset, .custom)
     }
 
-    func testNamesOutputsWithoutOverwritingDngSources() {
-        XCTAssertEqual(PackerInfo.outputName("DSC07421.ARW"), "DSC07421.dng")
+    func testNamesOutputsApartFromTheirSources() {
+        XCTAssertEqual(PackerInfo.outputName("DSC07421.ARW"), "DSC07421-packed.dng")
         XCTAssertEqual(PackerInfo.outputName("IMG_1.DNG"), "IMG_1-packed.dng")
-        XCTAssertEqual(PackerInfo.outputName("DSCF3736.RAF", counter: 2), "DSCF3736-2.dng")
+        XCTAssertEqual(PackerInfo.outputName("DSCF3736.RAF", counter: 2), "DSCF3736-packed-2.dng")
         XCTAssertFalse(PackSettings().nameSuffix)
         XCTAssertEqual(PackerInfo.outputName("DSC1.ARW", suffix: "small-high"), "DSC1-small-high.dng")
         XCTAssertEqual(PackerInfo.outputName("IMG_1.DNG", counter: 1, suffix: "lossless"), "IMG_1-lossless-1.dng")
@@ -54,6 +54,29 @@ final class PackSettingsTests: XCTestCase {
         micro.quality = .good
         micro.maxSize = 3000
         XCTAssertEqual(micro.suffix, "micro3000-good")
+    }
+
+    func testOldSavedSettingsStillLoad() throws {
+        let old = #"{"format":"micro","quality":"good","speed":"normal","maxSize":3000,"preview":"standard","lensCorrections":true,"keepGps":false,"nameSuffix":true,"advanced":false,"filesAtOnce":2}"#
+        let s = try JSONDecoder().decode(PackSettings.self, from: Data(old.utf8))
+        XCTAssertEqual(s.format, .micro)
+        XCTAssertEqual(s.maxSize, 3000)
+        XCTAssertFalse(s.keepGps)
+        XCTAssertTrue(s.copySidecars)
+        XCTAssertEqual(try JSONDecoder().decode(PackSettings.self, from: Data("{}".utf8)), PackSettings())
+        let again = try JSONDecoder().decode(PackSettings.self, from: JSONEncoder().encode(s))
+        XCTAssertEqual(again, s)
+    }
+
+    func testHeadlineNamesFormatSizeAndLoss() {
+        var s = PackSettings()
+        XCTAssertEqual(PackerInfo.headline(s), "Small raw: 25–50% of the raw's size, no visible loss")
+        s.quality = .compact
+        XCTAssertEqual(PackerInfo.headline(s), "Small raw: 5–15% of the raw's size, some detail lost")
+        s.apply(.micro)
+        XCTAssertTrue(PackerInfo.headline(s).hasPrefix("Micro: 8–20%"))
+        s.apply(.lossless)
+        XCTAssertTrue(PackerInfo.headline(s).contains("nothing lost"))
     }
 
     func testSharesCoresBetweenFilesAtOnce() {

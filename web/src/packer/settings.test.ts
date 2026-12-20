@@ -19,10 +19,10 @@ describe('Packer settings', () => {
     expect(presetOf({ ...DEFAULT_SETTINGS, format: 'losslessJxl' })).toBe('custom');
   });
 
-  it('names outputs without overwriting DNG sources', () => {
-    expect(outputName('DSC07421.ARW')).toBe('DSC07421.dng');
+  it('names outputs apart from their sources', () => {
+    expect(outputName('DSC07421.ARW')).toBe('DSC07421-packed.dng');
     expect(outputName('IMG_1.DNG')).toBe('IMG_1-packed.dng');
-    expect(outputName('DSCF3736.RAF', 2)).toBe('DSCF3736-2.dng');
+    expect(outputName('DSCF3736.RAF', 2)).toBe('DSCF3736-packed-2.dng');
     expect(DEFAULT_SETTINGS.nameSuffix).toBe(false);
     expect(outputName('DSC1.ARW', 0, 'small-high')).toBe('DSC1-small-high.dng');
     expect(outputName('IMG_1.DNG', 1, 'lossless')).toBe('IMG_1-lossless-1.dng');
