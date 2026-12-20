@@ -259,7 +259,16 @@ final class VideoEditorModel: ObservableObject {
     }
 
     func setFrameSize(_ size: VideoFrameSize) {
-        edit { $0.width = size.width; $0.height = size.height }
+        edit { $0.width = size.width; $0.height = size.height; $0.automaticSize = false }
+    }
+
+    /** Back to Automatic: the size follows the first clip again (kept as it is while that clip's size isn't known). */
+    func setAutomaticSize() {
+        let size = project.clips.first.flatMap { pictureSize($0) }.flatMap { VideoProject.automaticSize(forPicture: $0.width, $0.height) }
+        edit {
+            $0.automaticSize = true
+            if let size { $0.width = size.width; $0.height = size.height }
+        }
     }
 
     func setFps(_ fps: Int) { edit { $0.fps = fps } }
@@ -463,9 +472,10 @@ final class VideoEditorModel: ObservableObject {
             let wasEmpty = project.clips.isEmpty
             edit { p in
                 // The first clips set the sequence: their picture size (even pixels) and nearest frame rate.
-                if wasEmpty, let f = first, f.width > 0, f.height > 0 {
-                    p.width = Int(f.width / 2) * 2
-                    p.height = Int(f.height / 2) * 2
+                if wasEmpty, let f = first, let size = VideoProject.automaticSize(forPicture: f.width, f.height) {
+                    p.automaticSize = true
+                    p.width = size.width
+                    p.height = size.height
                     if f.fps > 0 { p.fps = VideoProject.frameRates.min { abs(Double($0) - f.fps) < abs(Double($1) - f.fps) } ?? 30 }
                 }
                 p.clips.append(contentsOf: added)

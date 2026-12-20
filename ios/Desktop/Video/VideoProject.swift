@@ -313,6 +313,7 @@ struct VideoFrameSize: Equatable, Hashable, Sendable {
 
     static let presets: [VideoFrameSize] = [
         VideoFrameSize(width: 1920, height: 1080, label: "1080p 16:9"),
+        VideoFrameSize(width: 1280, height: 720, label: "720p 16:9"),
         VideoFrameSize(width: 3840, height: 2160, label: "4K 16:9"),
         VideoFrameSize(width: 1080, height: 1920, label: "1080 × 1920 9:16"),
         VideoFrameSize(width: 2160, height: 3840, label: "2160 × 3840 9:16"),
@@ -334,6 +335,8 @@ struct VideoProject: Codable, Equatable, Sendable {
     var width = 1920
     var height = 1080
     var fps = 30
+    /** True while the size follows the first clip ("Automatic"); choosing a size by hand turns it off. */
+    var automaticSize = true
     var clips: [VideoClip] = []
     var audio: [VideoAudio] = []
     /** Timeline times the person marked (M). */
@@ -348,7 +351,7 @@ struct VideoProject: Codable, Equatable, Sendable {
     init() {}
 
     private enum CodingKeys: String, CodingKey {
-        case version, width, height, fps, clips, audio, music, markers, rangeIn, rangeOut, fadeIn, fadeOut
+        case version, width, height, automaticSize, fps, clips, audio, music, markers, rangeIn, rangeOut, fadeIn, fadeOut
     }
 
     init(from decoder: Decoder) throws {
@@ -357,6 +360,7 @@ struct VideoProject: Codable, Equatable, Sendable {
         width = try c.decodeIfPresent(Int.self, forKey: .width) ?? 1920
         height = try c.decodeIfPresent(Int.self, forKey: .height) ?? 1080
         fps = try c.decodeIfPresent(Int.self, forKey: .fps) ?? 30
+        automaticSize = try c.decodeIfPresent(Bool.self, forKey: .automaticSize) ?? true
         clips = try c.decodeIfPresent([VideoClip].self, forKey: .clips) ?? []
         audio = try c.decodeIfPresent([VideoAudio].self, forKey: .audio) ?? []
         // Version 1: one music track, looped from the start.
@@ -380,6 +384,7 @@ struct VideoProject: Codable, Equatable, Sendable {
         try c.encode(width, forKey: .width)
         try c.encode(height, forKey: .height)
         try c.encode(fps, forKey: .fps)
+        try c.encode(automaticSize, forKey: .automaticSize)
         try c.encode(clips, forKey: .clips)
         try c.encode(audio, forKey: .audio)
         try c.encode(markers, forKey: .markers)
@@ -387,6 +392,12 @@ struct VideoProject: Codable, Equatable, Sendable {
         try c.encodeIfPresent(rangeOut, forKey: .rangeOut)
         try c.encode(fadeIn, forKey: .fadeIn)
         try c.encode(fadeOut, forKey: .fadeOut)
+    }
+
+    /** The sequence size a first clip of [width] × [height] gives: even pixels. */
+    static func automaticSize(forPicture width: Double, _ height: Double) -> (width: Int, height: Int)? {
+        guard width >= 2, height >= 2 else { return nil }
+        return (Int(width / 2) * 2, Int(height / 2) * 2)
     }
 
     /** The shortest piece a split or trim may leave: one frame. */
