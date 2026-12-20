@@ -156,6 +156,11 @@ typedef struct {
     int effort, maxSize, previewSize;
     bool lensCorrections, keepGps;
     int threads;
+    /** Optional: read while packing (from any thread); a non-zero value stops it with the error "cancelled". */
+    const volatile int* cancel;
+    /** Optional: overall progress 0..1 (from any thread, never going back), with [progressContext]. */
+    void (*progress)(double fraction, void* context);
+    void* progressContext;
 } RBPackOptions;
 
 /** Encodes 8-bit sRGB RGB as a JPEG: on success *jpeg is a malloc'd buffer (the packer frees it) and true is returned. */
@@ -170,6 +175,13 @@ RB_API bool rb_pack_inspect(const uint8_t* data, size_t size, RBPackInfo* info, 
  */
 RB_API bool rb_pack(const uint8_t* data, size_t size, const RBPackOptions* options, RBPreviewEncoder encoder, void* context,
                     uint8_t** out, size_t* outSize, RBPackInfo* info, char* error, size_t errorSize);
+
+/**
+ * As rb_pack, but the DNG is written to the file at [path] as it is made (created or truncated: a failed or cancelled
+ * pack leaves a partial file for the caller to remove). Less memory than rb_pack: the result is never held whole.
+ */
+RB_API bool rb_pack_to_file(const uint8_t* data, size_t size, const RBPackOptions* options, RBPreviewEncoder encoder,
+                            void* context, const char* path, RBPackInfo* info, char* error, size_t errorSize);
 
 RB_API void rb_pack_free(uint8_t* buffer);
 
