@@ -153,6 +153,7 @@ fun GalleryScreen(
     var selectedId by remember { mutableStateOf<String?>(null) }
     var exifItem by remember { mutableStateOf<GalleryItemGroup?>(null) }
     var confirmDelete by remember { mutableStateOf<List<GalleryItemGroup>?>(null) }
+    var wifiShare by remember { mutableStateOf<List<GalleryItemGroup>?>(null) }
 
     LaunchedEffect(sessionOnly, sessionUris) {
         if (sessionOnly) store.restrictTo(sessionUris.orEmpty())
@@ -182,7 +183,7 @@ fun GalleryScreen(
         }
     }
 
-    BackHandler {
+    BackHandler(enabled = wifiShare == null) {
         when {
             selecting -> {
                 selecting = false
@@ -236,6 +237,10 @@ fun GalleryScreen(
                         onShare(uris, mime)
                     }
                 },
+                onBatchWifi = {
+                    val chosen = visibleItems.filter { it.id in selectedIds }
+                    if (chosen.isNotEmpty()) wifiShare = chosen
+                },
                 onBatchDelete = {
                     val chosen = visibleItems.filter { it.id in selectedIds }
                     if (chosen.isNotEmpty()) confirmDelete = chosen
@@ -271,6 +276,7 @@ fun GalleryScreen(
                 onDismiss = onDismiss,
             )
         }
+        wifiShare?.let { chosen -> WifiShareScreen(items = chosen, onClose = { wifiShare = null }) }
     }
 
     exifItem?.let { item ->
@@ -1020,6 +1026,7 @@ private fun GalleryGridView(
     onItemClick: (GalleryItemGroup) -> Unit,
     onItemLongClick: (GalleryItemGroup) -> Unit,
     onBatchShare: () -> Unit,
+    onBatchWifi: () -> Unit,
     onBatchDelete: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -1227,6 +1234,13 @@ private fun GalleryGridView(
                 TextButton(onClick = onBatchShare, enabled = selectedIds.isNotEmpty()) {
                     Text(
                         tr("Share"),
+                        color = if (selectedIds.isNotEmpty()) Color.White else Color.Gray,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+                TextButton(onClick = onBatchWifi, enabled = selectedIds.isNotEmpty()) {
+                    Text(
+                        tr("Wi-Fi"),
                         color = if (selectedIds.isNotEmpty()) Color.White else Color.Gray,
                         fontWeight = FontWeight.SemiBold,
                     )

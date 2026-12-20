@@ -1,4 +1,4 @@
-package app.rawboy.video.transfer
+package app.rawboy.share
 
 import java.io.InputStream
 import java.io.OutputStream
@@ -44,6 +44,7 @@ class TransferServer(
     private val token: String,
     private val catalog: () -> List<ShareTake>,
     private val listener: Listener = Listener.NONE,
+    private val pageText: TransferPage.Text = TransferPage.Text.VIDEO,
 ) {
     interface Listener {
         /** A request with the right token arrived (keeps the idle timer fresh). */
@@ -126,7 +127,7 @@ class TransferServer(
         when {
             parts.size == 1 && !rawPath.endsWith("/") ->
                 respond(out, 302, "Found", "text/plain", "", head, extra = "Location: /$token/\r\n")
-            parts.size == 1 -> respond(out, 200, "OK", "text/html; charset=utf-8", TransferPage.index(catalog()), head)
+            parts.size == 1 -> respond(out, 200, "OK", "text/html; charset=utf-8", TransferPage.index(catalog(), pageText), head)
             parts.size == 2 && parts[1] == ALL_ZIP_NAME -> sendAllZip(out, head)
             parts.size == 3 && parts[1] == "z" && parts[2].endsWith(".zip") ->
                 sendTakeZip(out, parts[2].removeSuffix(".zip"), head)

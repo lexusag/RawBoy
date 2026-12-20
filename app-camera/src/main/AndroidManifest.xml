@@ -15,6 +15,9 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Gallery › Select › Wi-Fi: a read-only local web server serves the chosen files to a browser on the same network. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <!-- Lossy DNGs waiting for the charger: their job (DngCompressJob) is kept over a restart. -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
@@ -114,6 +117,11 @@
             android:permission="android.permission.BIND_JOB_SERVICE" />
 
         <!-- Keeps a stabilized copy rendering after the camera screen closes. -->
+        <service
+            android:name=".share.WifiShareService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
         <service
             android:name=".stab.StabilizeService"
             android:exported="false"
