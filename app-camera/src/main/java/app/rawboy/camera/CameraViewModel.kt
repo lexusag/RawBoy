@@ -38,6 +38,7 @@ import app.rawboy.auto.analysis.SceneStats
 import app.rawboy.auto.looks.Look
 import app.rawboy.auto.looks.Looks
 import app.rawboy.camera.depth.DualPixelCalibrations
+import app.rawboy.camera.capture.DoubleExposureBlend
 import app.rawboy.camera.capture.CameraController
 import app.rawboy.camera.capture.ExposureProgram
 import app.rawboy.camera.capture.InfoReadout
@@ -774,8 +775,15 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         syncManual()
     }
 
-    /** The double exposure's blend for the next pair: Mix (the mean) and Lighten (the brighter), in turn. */
-    fun cycleDoubleExposureBlend() = change { it.copy(doubleExposureBlend = it.doubleExposureBlend.next()) }
+    /** FX's double exposure row: off (null), or on with this blend (Mix, the mean; Lighten, the brighter). */
+    fun setDoubleExposure(blend: DoubleExposureBlend?) {
+        if (blend == null) {
+            setDoubleMode(false)
+            return
+        }
+        change { it.copy(doubleExposureBlend = blend) }
+        setDoubleMode(true)
+    }
 
     /** Lets go of the double exposure's held first shot (the capsule's ✕): the next press takes a new first shot. */
     fun discardDoubleExposure() {

@@ -1647,8 +1647,6 @@ let ukrainian: [String: String] = [
         "%s год %s хв",
     "%s min":
         "%s хв",
-    "Double":
-        "Подвійна",
     "Mix":
         "Змішати",
     "Lighten":
@@ -1665,8 +1663,8 @@ let ukrainian: [String: String] = [
         "Подвійній експозиції потрібен об’єктив із RAW",
     "First shot taken: frame the second":
         "Перший кадр знято: скомпонуйте другий",
-    "Switches the blend":
-        "Перемикає накладання",
-    "Double exposure (the two squares beside Film and B&W in the film tray) lays PHOTO's next two shots in one photo: the first stays faint over the picture while you frame the second. Its capsule picks Mix or Lighten; ✕ starts over.":
-        "Подвійна експозиція (два квадрати поруч із Плівкою та Ч/Б у панелі плівок) накладає два наступні кадри ФОТО в одне фото: перший лишається напівпрозорим поверх зображення, поки ви компонуєте другий. Її капсула вибирає Змішати або Світліше; ✕ починає спочатку.",
+    "Opens the film effects":
+        "Відкриває ефекти плівки",
+    "FX › Double exposure (Mix or Lighten) lays PHOTO's next two shots in one photo: the first stays faint over the picture while you frame the second. A capsule by the film name shows it; ✕ starts over.":
+        "FX › Подвійна експозиція (Змішати або Світліше) накладає два наступні кадри ФОТО в одне фото: перший лишається напівпрозорим поверх зображення, поки ви компонуєте другий. Капсула біля назви плівки показує її; ✕ починає спочатку.",
 ]

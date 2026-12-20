@@ -299,10 +299,8 @@ fun CameraScreen(
     val shown = settings.effectiveFor(street)
     // LONG mode (long exposures), the third choice of the mode switch: never in Easy or Street mode.
     val longMode = longModeSet && !videoMode && !easy && !street
-    // Double exposure (two shots on one picture), a PHOTO switch beside Film and B&W: never in Easy or Street mode.
+    // Double exposure (two shots on one picture), set in FX while in PHOTO: never in Easy or Street mode.
     val doubleMode = doubleModeSet && !videoMode && !easy && !street
-    // Its switch: in photo and LONG (turning it on there goes back to PHOTO), never in video.
-    val doubleAvailable = !videoMode && !easy && !street && recordingMs == null
     val longStack = settings.longExposureStack.forMemory(DeviceMemory.heavyFeatures)
     val showZoomPills = shown.zoomMode == ZoomMode.ZOOM && (zoomPresets.size > 1 || displayZoom > 1.05f)
     val showLensPills = shown.zoomMode == ZoomMode.LENS_SWITCH && lenses.size > 1
@@ -486,7 +484,7 @@ fun CameraScreen(
             DoubleExposurePill(
                 blend = settings.doubleExposureBlend,
                 held = doubleFirstHeld,
-                onBlend = vm::cycleDoubleExposureBlend,
+                onOpen = { fxOpen = true },
                 onDiscard = vm::discardDoubleExposure,
             )
         }
@@ -503,6 +501,7 @@ fun CameraScreen(
             FxButton(
                 leak = settings.randomLightLeak,
                 frame = settings.photoFrame != PhotoFrame.NONE,
+                double = doubleMode,
                 open = fxOpen,
                 onClick = { fxOpen = !fxOpen },
             )
@@ -1113,7 +1112,7 @@ fun CameraScreen(
                         exit = slideOutVertically(tween(160)) { it } + fadeOut(tween(120)),
                         modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
                     ) {
-                        EffectsPanel(settings, vm, onClose = { fxOpen = false })
+                        EffectsPanel(settings, vm, double = doubleMode, onClose = { fxOpen = false })
                     }
                     // Non-blocking bottom-docked stock tray: keeps the upper viewfinder live while auditioning stocks.
                     AnimatedVisibility(
@@ -1136,7 +1135,6 @@ fun CameraScreen(
                                 {
                                     FilmToggle(settings.film, toggleFilm)
                                     if (Edition.monoLooks.isNotEmpty()) MonoToggle(settings.monoMode, toggleMono)
-                                    if (doubleAvailable) DoubleExposureToggle(doubleMode, vm::setDoubleMode)
                                 }
                             } else null,
                             sliders = if (!landscape) {
@@ -1313,7 +1311,6 @@ fun CameraScreen(
                                 Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     FilmToggle(settings.film, toggleFilm)
                                     if (Edition.monoLooks.isNotEmpty()) MonoToggle(settings.monoMode, toggleMono)
-                                    if (doubleAvailable) DoubleExposureToggle(doubleMode, vm::setDoubleMode)
                                     if (!videoMode && recordingMs == null) fxButton()
                                 }
                                 if (longMode) Box(Modifier.padding(top = 6.dp)) { longPill() }
@@ -2115,26 +2112,6 @@ private fun FilmToggle(on: Boolean, onChange: (Boolean) -> Unit, modifier: Modif
         contentAlignment = Alignment.Center,
     ) {
         Icon(FilmIcon, contentDescription = null, tint = if (on) Color.Black else Color.White, modifier = Modifier.size(22.dp))
-    }
-}
-
-/**
- * Double exposure's switch beside Film and B&W (two sheets, filled while on): PHOTO's next two presses make one picture,
- * the first held faintly over the viewfinder. Turning it on leaves LONG. Mirrors the iPhone's DoubleExposureToggle.
- */
-@Composable
-private fun DoubleExposureToggle(on: Boolean, onChange: (Boolean) -> Unit) {
-    Box(
-        Modifier
-            .size(36.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(if (on) Color.White else Color(0xFF2A2A2A))
-            // A switch for TalkBack (checkable, on/off), named on the node that takes the tap.
-            .semantics { contentDescription = tr("Double exposure") }
-            .toggleable(value = on, role = Role.Switch, onValueChange = onChange),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(LayersIcon, contentDescription = null, tint = if (on) Color.Black else Color.White, modifier = Modifier.size(20.dp))
     }
 }
 
@@ -3852,11 +3829,12 @@ private fun LongExposurePill(stack: LongExposureStack, seconds: Int, open: Boole
 private const val DOUBLE_GHOST_ALPHA = 0.5f
 
 /**
- * Double exposure's capsule beside the stock's name (while the PHOTO switch is on): the blend ("Mix" or "Lighten", a tap switches) and, once the first
- * shot is held, "1/2" and a ✕ that lets it go so the next press takes a new first shot.
+ * The double exposure's status beside the stock's name while it is on (FX): the blend ("Mix" or "Lighten"; a tap opens
+ * FX, where it is picked) and, once the first shot is held, "1/2" and a ✕ that lets it go so the next press takes a new
+ * first shot.
  */
 @Composable
-private fun DoubleExposurePill(blend: DoubleExposureBlend, held: Boolean, onBlend: () -> Unit, onDiscard: () -> Unit) {
+private fun DoubleExposurePill(blend: DoubleExposureBlend, held: Boolean, onOpen: () -> Unit, onDiscard: () -> Unit) {
     val accent = MaterialTheme.colorScheme.primary
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(
@@ -3864,7 +3842,7 @@ private fun DoubleExposurePill(blend: DoubleExposureBlend, held: Boolean, onBlen
                 .heightIn(min = 36.dp)
                 .clip(RoundedCornerShape(18.dp))
                 .background(Color(0xFF2A2A2A))
-                .clickable(role = Role.Button, onClick = onBlend)
+                .clickable(role = Role.Button, onClickLabel = tr("Opens the film effects"), onClick = onOpen)
                 .semantics {
                     contentDescription = tr("Double exposure")
                     stateDescription = if (held) {
@@ -4000,11 +3978,11 @@ private fun LongExposurePanel(
 }
 
 /**
- * FX by the shutter (as the iPhone's): opens [EffectsPanel]. Two dots under the letters light up for the light leak and
- * the frame.
+ * FX by the shutter (as the iPhone's): opens [EffectsPanel]. Dots under the letters light up for the light leak, the
+ * frame and the double exposure.
  */
 @Composable
-private fun FxButton(leak: Boolean, frame: Boolean, open: Boolean, onClick: () -> Unit) {
+private fun FxButton(leak: Boolean, frame: Boolean, double: Boolean, open: Boolean, onClick: () -> Unit) {
     val accent = MaterialTheme.colorScheme.primary
     Box(
         Modifier
@@ -4016,6 +3994,7 @@ private fun FxButton(leak: Boolean, frame: Boolean, open: Boolean, onClick: () -
                 stateDescription = listOfNotNull(
                     if (leak) tr("Light leak") else null,
                     if (frame) tr("Frames") else null,
+                    if (double) tr("Double exposure") else null,
                 ).joinToString(", ").ifEmpty { tr("Off") }
             },
         contentAlignment = Alignment.Center,
@@ -4031,7 +4010,7 @@ private fun FxButton(leak: Boolean, frame: Boolean, open: Boolean, onClick: () -
         ) {
             Text("FX", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold), color = Color.White)
             Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                for (on in listOf(leak, frame)) {
+                for (on in listOf(leak, frame, double)) {
                     Box(Modifier.size(4.dp).clip(CircleShape).background(if (on) accent else Color.White.copy(alpha = 0.25f)))
                 }
             }
@@ -4041,10 +4020,11 @@ private fun FxButton(leak: Boolean, frame: Boolean, open: Boolean, onClick: () -
 
 /**
  * The FX panel (the iPhone's): the random light leak and how often it comes, sprocket holes on the short sides too, and
- * the frame (tapping the selected one turns frames off). The same settings as Settings › Look and Frames.
+ * the frame (tapping the selected one turns frames off), the same settings as Settings › Look and Frames; and the double
+ * exposure (Off, Mix, Lighten: PHOTO's next two presses make one picture), never remembered.
  */
 @Composable
-private fun EffectsPanel(settings: CameraSettings, vm: CameraViewModel, onClose: () -> Unit) {
+private fun EffectsPanel(settings: CameraSettings, vm: CameraViewModel, double: Boolean, onClose: () -> Unit) {
     val leak = settings.randomLightLeak
     BottomPanel(tr("Effects"), onClose) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -4082,6 +4062,15 @@ private fun EffectsPanel(settings: CameraSettings, vm: CameraViewModel, onClose:
             for (f in PhotoFrame.entries.filter { it != PhotoFrame.NONE }) {
                 val selected = settings.photoFrame == f
                 PanelChip(tr(f.label), selected, onClick = { vm.setPhotoFrame(if (selected) PhotoFrame.NONE else f) })
+            }
+        }
+        HorizontalDivider(color = Color(0xFF333338))
+        // Double exposure: the first press holds a shot, faint over the picture; the second lays its own over it.
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(tr("Double exposure"), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+            PanelChip(tr("Off"), selected = !double, onClick = { vm.setDoubleExposure(null) })
+            for (b in DoubleExposureBlend.entries) {
+                PanelChip(tr(b.label), selected = double && settings.doubleExposureBlend == b, onClick = { vm.setDoubleExposure(b) })
             }
         }
     }

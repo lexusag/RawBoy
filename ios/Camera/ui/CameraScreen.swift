@@ -511,7 +511,7 @@ struct CameraScreen: View {
             let fill = tall ? Color.cameraSurface : Color(white: 0.16)
             HStack(spacing: 8) {
                 stockName(pill: tall, paired: fill)
-                DoubleExposurePill(vm: vm, fill: fill)
+                DoubleExposurePill(vm: vm, fill: fill, onOpen: toggleFx)
             }
             .frame(maxWidth: .infinity)
             .overlay(alignment: .bottom) { stockAbout.offset(y: 8).allowsHitTesting(false) }
@@ -1244,20 +1244,11 @@ struct CameraScreen: View {
                 .accessibilityValue(vm.settings.monoMode ? tr("On") : tr("Off"))
                 .accessibilityIdentifier("cam.mono")
             }
-            if !vm.videoMode {
-                // Double exposure: a PHOTO switch beside Film and B&W; its blend and ✕ sit under PHOTO in the mode column.
-                ScreenChip(title: tr("Double"), systemImage: "square.on.square", selected: vm.doubleExposureMode) {
-                    vm.setDoubleExposureMode(!vm.doubleExposureMode)
-                }
-                .accessibilityLabel(tr("Double exposure"))
-                .accessibilityValue(vm.doubleExposureMode ? tr("On") : tr("Off"))
-                .accessibilityIdentifier("cam.double")
-            }
             if fxAvailable {
-                ScreenChip(title: FxText.chip(leak: vm.settings.randomLightLeak, frame: vm.settings.photoFrame), selected: fxShown,
+                ScreenChip(title: FxText.chip(leak: vm.settings.randomLightLeak, frame: vm.settings.photoFrame, double: vm.doubleExposureMode), selected: fxShown,
                            action: toggleFx)
                     .accessibilityLabel(tr("Film effects"))
-                    .accessibilityValue(FxText.value(leak: vm.settings.randomLightLeak, frame: vm.settings.photoFrame))
+                    .accessibilityValue(FxText.value(leak: vm.settings.randomLightLeak, frame: vm.settings.photoFrame, double: vm.doubleExposureMode))
                     .accessibilityIdentifier("cam.fx")
             }
         }
@@ -1277,6 +1268,8 @@ struct CameraScreen: View {
             onRate: vm.setRandomLightLeakRate,
             onShortSides: vm.setShortSideSprockets,
             onFrame: vm.tapPhotoFrame,
+            double: vm.doubleExposureMode ? vm.settings.doubleExposureBlend : nil,
+            onDouble: vm.setDoubleExposure,
             onClose: { withAnimation(.easeOut(duration: 0.16)) { fxOpen = false } }
         )
     }
@@ -1295,8 +1288,6 @@ struct CameraScreen: View {
             onFilm: { on in changeList { vm.setFilm(on) } },
             mono: Edition.monoLooks.isEmpty ? nil : vm.settings.monoMode,
             onMono: { on in changeList { vm.setMono(on) } },
-            double: vm.videoMode ? nil : vm.doubleExposureMode,
-            onDouble: { on in vm.setDoubleExposureMode(on) },
             filter: vm.settings.filter,
             onFilter: vm.setFilter,
             warmth: vm.settings.warmth,
@@ -1786,7 +1777,7 @@ struct CameraScreen: View {
     /** Portrait's FX button: its place stays while the screen is in video mode, the button itself doesn't. */
     @ViewBuilder private var fxButton: some View {
         if vm.settings.showEffectsButton {
-            FxButton(leak: vm.settings.randomLightLeak, frame: vm.settings.photoFrame, open: fxShown, action: toggleFx)
+            FxButton(leak: vm.settings.randomLightLeak, frame: vm.settings.photoFrame, double: vm.doubleExposureMode, open: fxShown, action: toggleFx)
                 .accessibilityIdentifier("cam.fx")
                 .hidden(when: vm.videoMode || vm.recordingSeconds != nil)
         }
@@ -2135,12 +2126,12 @@ struct CameraScreen: View {
     }
 
     /**
-     Sideways, with Double exposure on, a capsule under PHOTO says its blend (a tap switches it) and, once the first shot is held, "1/2"; a ✕ under it
+     Sideways, with the double exposure on (FX), a capsule under PHOTO says its blend (a tap opens FX) and, once the first shot is held, "1/2"; a ✕ under it
      lets the first shot go.
      */
     @ViewBuilder private func doubleCapsule(height: CGFloat) -> some View {
         let blend = vm.settings.doubleExposureBlend
-        Button(action: vm.cycleDoubleExposureBlend) {
+        Button(action: toggleFx) {
             Text(vm.doubleFirstHeld ? "\(tr(blend.titleKey)) · 1/2" : tr(blend.titleKey))
                 .monospacedDigit()
                 .lineLimit(1)
@@ -2156,8 +2147,7 @@ struct CameraScreen: View {
         .buttonStyle(.plain)
         .accessibilityLabel(tr("Double exposure"))
         .accessibilityValue(vm.doubleFirstHeld ? tr("%s, first shot taken", tr(blend.titleKey)) : tr(blend.titleKey))
-        .accessibilityHint(tr("Switches the blend"))
-        .accessibilityAddTraits(.isSelected)
+        .accessibilityHint(tr("Opens the film effects"))
         .accessibilityIdentifier("cam.double.blend")
         if vm.doubleFirstHeld {
             Button(action: vm.discardDoubleExposure) {
@@ -2609,9 +2599,6 @@ private struct StockTray: View {
     /** nil = no B&W toggle. */
     let mono: Bool?
     let onMono: (Bool) -> Void
-    /** nil = no Double exposure toggle (video). */
-    let double: Bool?
-    let onDouble: (Bool) -> Void
     let filter: BwFilter
     let onFilter: (BwFilter) -> Void
     let warmth: Float
@@ -2635,7 +2622,6 @@ private struct StockTray: View {
             HStack(spacing: 8) {
                 FilmToggle(on: film, onChange: onFilm)
                 if let mono { MonoToggle(on: mono, compact: true, onChange: onMono) }
-                if let double { DoubleExposureToggle(on: double, onChange: onDouble) }
                 if !filterableSections.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 6) {

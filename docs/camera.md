@@ -636,11 +636,11 @@ With RawBoy Camera set as the default camera, double-pressing the power button c
 
 ## Double exposure (Android and iOS, 2026-12-20)
 
-A switch in PHOTO, not a mode of its own: the two-sheets button beside **Film** and **B&W** (in the stock tray when upright; sideways under the stock button on Android and in the chip row under the lenses on the iPhone). Never remembered: the camera starts with it off; not in Easy or Street mode on Android, not in video. Turning it on from LONG goes back to PHOTO; VIDEO and LONG turn it off.
+A row in **FX** (the FX button by the shutter, the FX chip sideways on the iPhone), not a mode of its own: **Double exposure: Off · Mix · Lighten**. It works in PHOTO; picking Mix or Lighten from LONG goes back to PHOTO, and VIDEO or LONG turn it off. Never remembered: the camera starts with it off; not in Easy or Street mode on Android. On the iPhone it goes with the FX button, so hiding that button in Settings hides it too. The FX button shows an amber dot while it is on.
 
 - The first shutter press takes a raw and keeps it in memory; nothing is saved yet. The viewfinder as it was at that moment stays over the live picture at half strength, so the second subject can be placed against the first.
 - The second press takes another raw, lays both over each other in the raw data (`long_exposure.h`: Android through `LongExposureNative`, iOS through `LongExposureStacker` and `MergedDngWriter`) and saves one DNG, with the first shot's date, lens data and orientation, developed with the chosen look like any shot.
-- While it is on, a capsule by the stock's name (sideways: under Film and B&W on Android, under PHOTO in the mode column on the iPhone) shows the blend and whether the first shot is held (**Mix · 1/2**). A tap switches the blend; ✕ drops the first shot.
+- While it is on, a capsule by the stock's name (sideways: under Film and B&W on Android, under PHOTO in the mode column on the iPhone) shows the blend and whether the first shot is held (**Mix · 1/2**). A tap opens FX; ✕ drops the first shot.
   - **Mix**: the mean of the two, each at half strength, as two exposures on one frame of film at −1 EV each. Less noise than one shot.
   - **Lighten**: the brighter of the two at each point, for a figure against a bright sky or lights over a scene.
 - Switching lens or turning it off drops the first shot. The frames aren't lined up: a double exposure is meant to differ.

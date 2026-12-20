@@ -3809,10 +3809,15 @@ final class CameraViewModel: ObservableObject {
         doubleGhost = nil
     }
 
-    /** DOUBLE's blend for the next pair: Mix (the mean) and Lighten (the brighter), in turn. */
-    func cycleDoubleExposureBlend() {
-        settings.doubleExposureBlend = settings.doubleExposureBlend.next
+    /** FX's double exposure row: off (nil), or on with this blend (Mix, the mean; Lighten, the brighter). */
+    func setDoubleExposure(_ blend: DoubleExposureBlend?) {
+        guard let blend else {
+            setDoubleExposureMode(false)
+            return
+        }
+        settings.doubleExposureBlend = blend
         CameraSettingsStore.save(settings)
+        setDoubleExposureMode(true)
     }
 
     /**
