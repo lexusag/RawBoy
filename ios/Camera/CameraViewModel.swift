@@ -5443,29 +5443,32 @@ final class CameraViewModel: ObservableObject {
                                                 dateStampStyle: s.dateStampStyle,
                                                 pentax645: pentax645,
                                                 monochromeImprint: s.monoMode)
-                    let previewMaxLongSide = s.rawPreview.maxLongSide
-                    var previewSettings = export
-                    previewSettings.jpegQuality = CameraSettings.rawPreviewQuality
-                    previewSettings.maxLongSide = previewMaxLongSide
+                    // One shader and one set of photo settings for every RAW / JPEG choice: a RAW+JPEG pair's photo is
+                    // the JPEG-only photo, look included (ShotFiles).
+                    let files = ShotFiles.plan(export: export, keepDng: s.keepDng, rawWithJpeg: s.rawWithJpeg,
+                                               previewOn: s.rawPreview != .none, previewMaxLongSide: s.rawPreview.maxLongSide,
+                                               previewQuality: CameraSettings.rawPreviewQuality)
 
                     let exportStart = Date()
                     var jpegURL: URL?
                     var previewData: Data?
                     let dngOrientation = img.lens.orientation
-                    if s.saveJpeg {
-                        let file = try Exporter().export(img, sourceName: shot.name, params: shader, settings: export,
-                                                         naming: Self.jpegNaming, gpu: gpu)
-                        jpegURL = file
-                        if s.embedDngPreview {
-                            let jpegSmallerThanPreview = s.maxLongSide != nil && previewMaxLongSide != nil && previewMaxLongSide! > s.maxLongSide!
-                            if jpegSmallerThanPreview {
-                                previewData = try Exporter().exportJpegData(img, params: shader, settings: previewSettings, gpu: gpu, dngOrientation: dngOrientation)
-                            } else {
-                                previewData = Self.makePreviewJpeg(from: file, maxLongSide: previewMaxLongSide, quality: CameraSettings.rawPreviewQuality, dngOrientation: dngOrientation)
+                    if let photoSettings = files.photo {
+                        jpegURL = try Exporter().export(img, sourceName: shot.name, params: shader, settings: photoSettings,
+                                                        naming: Self.jpegNaming, gpu: gpu)
+                    }
+                    if let previewSettings = files.previewSettings {
+                        switch files.preview {
+                        case .fromPhoto:
+                            if let jpegURL {
+                                previewData = Self.makePreviewJpeg(from: jpegURL, maxLongSide: previewSettings.maxLongSide,
+                                                                   quality: previewSettings.jpegQuality, dngOrientation: dngOrientation)
                             }
+                        case .ownRender:
+                            previewData = try Exporter().exportJpegData(img, params: shader, settings: previewSettings, gpu: gpu, dngOrientation: dngOrientation)
+                        case .none:
+                            break
                         }
-                    } else if s.embedDngPreview {
-                        previewData = try Exporter().exportJpegData(img, params: shader, settings: previewSettings, gpu: gpu, dngOrientation: dngOrientation)
                     }
                     let developMs = Int(Date().timeIntervalSince(exportStart) * 1000)
                     Self.log.notice("\(shot.name, privacy: .public): decode \(decodeMs) ms, analysis \(analysisMs) ms, develop + JPEG \(developMs) ms")

@@ -159,7 +159,8 @@ correctly); **Settings › Mirror selfies** (Android; iOS: *Mirror front camera*
   appear as a single entry with a `RAW+JPG` / `RAW+HEIC` badge. On launch, the shutter thumbnail loads the latest saved
   shot automatically and also updates after video recording. On **iOS**, PhotoKit reads the `RawBoy Camera` and
   `RawBoy Camera RAW` albums (with an in-session preview fallback if only add-only Photos access was granted); a
-  one-asset RAW+JPEG pair (below) is one entry, and Share RAW hands out its DNG. On
+  one-asset RAW+JPEG pair (below) is one entry, shown (grid, pager, shutter thumbnail) from its own JPEG, never Photos'
+  render of the DNG, and Share RAW hands out its DNG. On
   **Android**, MediaStore Scoped Storage reads the app's own shots with no `READ_MEDIA_IMAGES` permission, supports
   session-only review over the lock screen, and includes one-tap **Edit** (into RawBoy Pro when installed) and
   **Photos** (external viewer) actions.

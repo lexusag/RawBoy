@@ -38,6 +38,15 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     /** In-session pictures kept (add-only Photos access): about 24 x 12 MB at 2048 px. */
     private static let maxSessionImages = 24
     private let imageManager = PHCachingImageManager()
+    /** RAW+JPEG pictures being read from their JPEG resource, by the (negative) id handed out for them. */
+    private var pairRequests: [PHImageRequestID: Task<Void, Never>] = [:]
+    private var nextPairRequest: PHImageRequestID = -1
+    /** Decoded RAW+JPEG grid thumbnails by asset and size: reading the JPEG resource costs more than Photos' cache. */
+    private let pairPictures: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.countLimit = 120
+        return cache
+    }()
     private var observerRegistered = false
     private var refreshTask: Task<Void, Never>?
     private var debounceTask: Task<Void, Never>?
@@ -147,7 +156,12 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
             self.items = fetched.groups
         }
         guard let newest = fetched.groups.first, let asset = fetched.assets[newest.primary.id] else { return nil }
-        return await Self.requestSingleThumbnail(for: asset, targetSize: CGSize(width: 160, height: 160))
+        let size = CGSize(width: 160, height: 160)
+        if newest.primary.rawAlternate != nil,
+           let picture = await Task.detached(priority: .utility, operation: { await Self.pairPicture(of: asset, targetSize: size, fill: true, network: false) }).value {
+            return picture
+        }
+        return await Self.requestSingleThumbnail(for: asset, targetSize: size)
     }
 
     /**
@@ -213,18 +227,10 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
             completion(sessionImages[item.primary.id])
             return PHInvalidImageRequestID
         }
-        let opts = PHImageRequestOptions()
-        opts.deliveryMode = .opportunistic
-        opts.resizeMode = .fast
-        opts.isNetworkAccessAllowed = true
-        return imageManager.requestImage(
-            for: asset,
-            targetSize: targetSize,
-            contentMode: .aspectFill,
-            options: opts
-        ) { image, _ in
-            DispatchQueue.main.async { completion(image) }
+        if item.primary.rawAlternate != nil {
+            return requestPairPicture(asset, targetSize: targetSize, fill: true, completion: completion)
         }
+        return requestPhotosImage(asset, targetSize: targetSize, fill: true, completion: completion)
     }
 
     /** Requests a full-resolution (or screen-fitted) image for the single-photo pager. */
@@ -238,24 +244,68 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
             completion(sessionImages[item.primary.id])
             return PHInvalidImageRequestID
         }
+        if item.primary.rawAlternate != nil {
+            return requestPairPicture(asset, targetSize: targetSize, fill: false, completion: completion)
+        }
+        return requestPhotosImage(asset, targetSize: targetSize, fill: false, completion: completion)
+    }
+
+    func cancelImageRequest(_ id: PHImageRequestID) {
+        if let task = pairRequests.removeValue(forKey: id) {
+            task.cancel()
+        } else if id != PHInvalidImageRequestID {
+            imageManager.cancelImageRequest(id)
+        }
+    }
+
+    /** Photos' own picture of [asset] (a JPEG-only, HEIC, DNG-only asset or a video's frame). */
+    private func requestPhotosImage(_ asset: PHAsset, targetSize: CGSize, fill: Bool,
+                                    completion: @escaping (UIImage?) -> Void) -> PHImageRequestID {
         let opts = PHImageRequestOptions()
         opts.deliveryMode = .opportunistic
-        opts.resizeMode = .exact
+        opts.resizeMode = fill ? .fast : .exact
         opts.isNetworkAccessAllowed = true
         return imageManager.requestImage(
             for: asset,
             targetSize: targetSize,
-            contentMode: .aspectFit,
+            contentMode: fill ? .aspectFill : .aspectFit,
             options: opts
         ) { image, _ in
             DispatchQueue.main.async { completion(image) }
         }
     }
 
-    func cancelImageRequest(_ id: PHImageRequestID) {
-        if id != PHInvalidImageRequestID {
-            imageManager.cancelImageRequest(id)
+    /**
+     * A RAW+JPEG pair's picture, decoded from its own .photo resource (the developed JPEG with the look). Not through
+     * PHImageManager: for an asset with a RAW alternate it can hand back Photos' render of the DNG, which is flat. Falls
+     * back to Photos' picture when the JPEG can't be read. The returned id (negative, so it never meets PHImageManager's)
+     * cancels it through `cancelImageRequest`.
+     */
+    private func requestPairPicture(_ asset: PHAsset, targetSize: CGSize, fill: Bool,
+                                    completion: @escaping (UIImage?) -> Void) -> PHImageRequestID {
+        let key = "\(asset.localIdentifier)|\(Int(targetSize.width))x\(Int(targetSize.height))|\(fill)" as NSString
+        if let cached = pairPictures.object(forKey: key) {
+            completion(cached)
+            return PHInvalidImageRequestID
         }
+        let id = nextPairRequest
+        nextPairRequest = nextPairRequest == Int32.min ? -1 : nextPairRequest - 1
+        pairRequests[id] = Task { [weak self] in
+            // Off the main actor (resource lookup and decode are slow); a cancelled cell cancels the read too.
+            let read = Task.detached(priority: .userInitiated) {
+                await Self.pairPicture(of: asset, targetSize: targetSize, fill: fill)
+            }
+            let image = await withTaskCancellationHandler { await read.value } onCancel: { read.cancel() }
+            guard let self, !Task.isCancelled, self.pairRequests.removeValue(forKey: id) != nil else { return }
+            if let image {
+                // Thumbnails only: a full-screen picture is ~15 MB, and the pager keeps its own.
+                if fill { self.pairPictures.setObject(image, forKey: key) }
+                completion(image)
+            } else {
+                _ = self.requestPhotosImage(asset, targetSize: targetSize, fill: fill, completion: completion)
+            }
+        }
+        return id
     }
 
     /** Loads an AVPlayerItem for inline video playback. */
@@ -386,11 +436,11 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
                     known = cached
                 } else {
                     let resources = PHAssetResource.assetResources(for: asset)
-                    let preferredResource = resources.first(where: { $0.type == .photo || $0.type == .video || $0.type == .alternatePhoto }) ?? resources.first
-                    // A photo with a RAW alternate: RawBoy's one-asset RAW+JPEG (or the system camera's).
-                    let alternate = resources.first(where: { $0.type == .alternatePhoto && $0.originalFilename.lowercased().hasSuffix(".dng") })
-                    known = AssetNames(main: preferredResource?.originalFilename ?? asset.localIdentifier,
-                                       rawAlternate: preferredResource?.type == .photo ? alternate?.originalFilename : nil)
+                    // The picture is the .photo resource whatever the list's order; a DNG alternate beside it makes the
+                    // asset a RAW+JPEG pair (RawBoy's one-asset pair, or the system camera's).
+                    let picked = GalleryResources.pick(resources.map(Self.galleryResource))
+                    known = AssetNames(main: picked.main.map { resources[$0].originalFilename } ?? asset.localIdentifier,
+                                       rawAlternate: picked.rawAlternate.map { resources[$0].originalFilename })
                 }
                 names[asset.localIdentifier] = known
                 let filename = known.main
@@ -415,6 +465,101 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         collect(from: rawAlbumName, assumeRaw: true)
         let groups = GalleryPairing.pair(entries, jpegSuffix: jpegSuffix)
         return (groups, assets, names)
+    }
+
+    /** A PhotoKit resource as GalleryResources reads it. */
+    nonisolated static func galleryResource(_ resource: PHAssetResource) -> GalleryResource {
+        let kind: GalleryResourceKind
+        switch resource.type {
+        case .photo: kind = .photo
+        case .video: kind = .video
+        case .fullSizePhoto: kind = .fullSizePhoto
+        case .alternatePhoto: kind = .alternatePhoto
+        default: kind = .other
+        }
+        return GalleryResource(kind: kind, filename: resource.originalFilename)
+    }
+
+    /**
+     * [asset]'s .photo resource (a RAW+JPEG pair's developed JPEG) decoded at [targetSize], upright; nil when the asset
+     * has no .photo resource or it can't be read. [network]: may fetch it from iCloud.
+     */
+    nonisolated static func pairPicture(of asset: PHAsset, targetSize: CGSize, fill: Bool, network: Bool = true) async -> UIImage? {
+        let resources = PHAssetResource.assetResources(for: asset)
+        guard let main = GalleryResources.pick(resources.map(galleryResource)).main, resources[main].type == .photo,
+              let data = await resourceData(resources[main], network: network), !Task.isCancelled else { return nil }
+        return downsample(data, targetSize: targetSize, fill: fill)
+    }
+
+    /** ImageIO's thumbnail of encoded [data], covering ([fill]) or fitting [targetSize], with its EXIF turn applied. */
+    nonisolated static func downsample(_ data: Data, targetSize: CGSize, fill: Bool) -> UIImage? {
+        guard let src = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+              let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any] else { return nil }
+        let width = (props[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue ?? 0
+        let height = (props[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue ?? 0
+        let orientation = (props[kCGImagePropertyOrientation] as? NSNumber)?.intValue ?? 1
+        let longSide = GalleryResources.decodeLongSide(width: width, height: height, orientation: orientation,
+                                                       target: targetSize, fill: fill)
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: longSide,
+        ]
+        guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, options as CFDictionary) else { return nil }
+        return UIImage(cgImage: cg)
+    }
+
+    /** All of [resource]'s bytes, or nil on failure or cancellation (which cancels the PhotoKit request). */
+    private nonisolated static func resourceData(_ resource: PHAssetResource, network: Bool) async -> Data? {
+        let request = ResourceRequest()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Data?, Never>) in
+                let opts = PHAssetResourceRequestOptions()
+                opts.isNetworkAccessAllowed = network
+                let id = PHAssetResourceManager.default().requestData(for: resource, options: opts) { chunk in
+                    request.append(chunk)
+                } completionHandler: { error in
+                    continuation.resume(returning: error == nil ? request.data() : nil)
+                }
+                request.started(id)
+            }
+        } onCancel: {
+            request.cancel()
+        }
+    }
+
+    /** One PhotoKit data request: its bytes as they arrive and its id, for cancelling from any thread. */
+    private final class ResourceRequest: @unchecked Sendable {
+        private let lock = NSLock()
+        private var bytes = Data()
+        private var id: PHAssetResourceDataRequestID?
+        private var cancelled = false
+
+        func append(_ chunk: Data) {
+            lock.lock(); bytes.append(chunk); lock.unlock()
+        }
+
+        func data() -> Data {
+            lock.lock(); defer { lock.unlock() }
+            return bytes
+        }
+
+        func started(_ requestId: PHAssetResourceDataRequestID) {
+            lock.lock()
+            id = requestId
+            let cancelNow = cancelled
+            lock.unlock()
+            if cancelNow { PHAssetResourceManager.default().cancelDataRequest(requestId) }
+        }
+
+        func cancel() {
+            lock.lock()
+            cancelled = true
+            let requestId = id
+            lock.unlock()
+            if let requestId { PHAssetResourceManager.default().cancelDataRequest(requestId) }
+        }
     }
 
     private nonisolated static func requestSingleThumbnail(for asset: PHAsset, targetSize: CGSize) async -> UIImage? {
@@ -443,10 +588,10 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     /** Writes [asset]'s original file into [dir]; [raw]: its RAW alternate (the DNG of a one-asset RAW+JPEG). */
     private nonisolated static func exportAsset(_ asset: PHAsset, fallbackName: String, raw: Bool = false, into dir: URL) async -> URL? {
         let resources = PHAssetResource.assetResources(for: asset)
-        let wanted = raw ? resources.first(where: { $0.type == .alternatePhoto }) : nil
-        guard let resource = wanted ?? resources.first(where: { $0.type == .photo || $0.type == .video || $0.type == .fullSizePhoto }) ?? resources.first else {
-            return nil
-        }
+        let picked = GalleryResources.pick(resources.map(galleryResource))
+        let wanted = raw ? (picked.rawAlternate ?? resources.firstIndex(where: { $0.type == .alternatePhoto })) : nil
+        guard let index = wanted ?? picked.main else { return nil }
+        let resource = resources[index]
         let name = resource.originalFilename.isEmpty ? fallbackName : resource.originalFilename
         let target = dir.appendingPathComponent(name)
         try? FileManager.default.removeItem(at: target)
