@@ -30,6 +30,7 @@ struct TimelapseGalleryGrid: View {
                     ForEach(items, id: \.id) { item in
                         TimelapseTile(manifest: item)
                             .onTapGesture { onOpen(item) }
+                            .hapticOnHold()
                             .contextMenu {
                                 Button(role: .destructive) { deleting = item } label: {
                                     Label(tr("Delete"), systemImage: "trash")

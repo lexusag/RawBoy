@@ -1134,6 +1134,7 @@ struct CameraScreen: View {
             vm.toggleHighlightProtection()
         }
         .buttonStyle(.plain)
+        .hapticOnHold()
         .accessibilityLabel("\(tr("Highlight protection")) \(setting.spokenLabel(resolvedEv: vm.drAutoEv))")
         .accessibilityHint(tr("Double tap to switch DR off or on. Hold for more choices"))
         .accessibilityIdentifier("cam.drquick")
@@ -1190,7 +1191,10 @@ struct CameraScreen: View {
                             .disabled(vm.recordingSeconds != nil)
                             .padding(.bottom, panel || landscape ? 0 : 16)
                     } else {
-                        Color.clear.frame(height: 8)
+                        // One lens only (the selfie camera): no selector, but the pills below still need the selector's
+                        // row, or they sit lower and clip at the bottom.
+                        Color.clear.frame(height: drQuickShown || (doubleChipShown && !landscape)
+                                          ? 52 + (panel || landscape ? 0 : 16) : 8)
                     }
                     }
                     .frame(maxWidth: .infinity)

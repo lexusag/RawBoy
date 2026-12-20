@@ -1,5 +1,17 @@
 import SwiftUI
 
+extension View {
+    /**
+     A medium tap when a press-and-hold has lasted long enough for its menu to open, as the focus lock gives. The
+     system menus (Menu with a primary action, contextMenu) give no feedback of their own; the gesture runs beside them.
+     */
+    func hapticOnHold() -> some View {
+        simultaneousGesture(LongPressGesture(minimumDuration: 0.4).onEnded { _ in
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        })
+    }
+}
+
 /**
  The double exposure's chip: beside the lens row (portrait, on its right, the quick DR pill's mirror) and in landscape's
  chip row after FX. Off it is a quiet outlined icon; on it is amber with the blend ("Mix" or "Lighten"), and "1/2" once
@@ -51,6 +63,7 @@ struct DoubleExposureChip: View {
             vm.setDoubleExposure(on ? nil : blend)
         }
         .buttonStyle(.plain)
+        .hapticOnHold()
         // Not while a shot merges, the lens switches or the camera isn't ready: the mode change would be ignored.
         .disabled(vm.isMerging || vm.switchingLens || vm.status != .ready)
         .accessibilityLabel(tr("Double exposure"))
