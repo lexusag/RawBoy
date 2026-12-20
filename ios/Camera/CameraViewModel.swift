@@ -333,6 +333,9 @@ final class CameraViewModel: ObservableObject {
     var stabilityAdvice: StabilityAdvice { StabilityAdvisor.advice(for: stabilityState) }
     /** Frames the next shot will merge, nil when it is a single photo: the top bar's "RAW ×N" and "Hold still". */
     var plannedBurstFrames: Int? {
+        #if DEBUG
+        if probing, let frames = probeFrames { return frames }
+        #endif
         guard status == .ready, bayerBurstActive else { return nil }
         // DR's tail frames count too (the same choice the shutter makes, see DrBurstPlan).
         let tail = settings.burstHighlightBracket ? BurstCapturePlan.highlightBracketTailOffsets.count
@@ -2470,6 +2473,8 @@ final class CameraViewModel: ObservableObject {
     #if DEBUG
     /** The Simulator stands in for a camera (probe): the manual dials can be dragged there. */
     private var probing = false
+    /** Probe: the frames the next shot would merge (RAWBOY_PROBE ring4 / ring8 / ringdr). */
+    private var probeFrames: Int?
     /**
      * States for screenshots in the Simulator, which has no camera (RAWBOY_PROBE, CameraScreen.probe): the camera taken
      * as ready, the video frame's shape, EV off zero, ISO and shutter by hand. The grid marks the picture's edges.
@@ -2496,6 +2501,14 @@ final class CameraViewModel: ObservableObject {
         // The top bar's status next to the flash.
         recordingSeconds = what.contains("rec") ? 754 : nil
         unsaved = what.contains("unsaved") ? 2 : 0
+        probeFrames = what.contains("ring4") ? 4 : what.contains("ring8") ? 8 : what.contains("ringdr") ? 10 : nil
+        if what.contains("capture") {
+            var progress = StackProgress.start(total: 8)
+            progress.advance(captured: 3, elapsedSeconds: 1.2)
+            stackProgress = progress
+        }
+        doubleExposureMode = what.contains("double") || what.contains("doubleheld")
+        doubleFirstHeld = what.contains("doubleheld")
     }
     #endif
 
