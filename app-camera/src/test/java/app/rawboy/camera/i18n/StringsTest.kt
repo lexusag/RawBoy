@@ -45,4 +45,26 @@ class StringsTest {
             assertEquals(english, Regex("%s").findAll(english).count(), Regex("%s").findAll(ukrainian).count())
         }
     }
+
+    @Test
+    fun doubleExposureAndBurstTranslationsPresent() {
+        Strings.choose(AppLanguage.UKRAINIAN)
+        for (key in listOf(
+            "Mix", "Lighten", "Screen", "Darken",
+            "Blends both shots evenly",
+            "Keeps the brighter pixel",
+            "Brightens softly, no blown highlights",
+            "Keeps the darker pixel",
+            "Turn off",
+            "Hold for more choices",
+            "Burst merge",
+            "Burst frames",
+            "%s frames",
+            "merges %s",
+            "%s of %s frames",
+            "Merging frames",
+        )) {
+            assertEquals(false, tr(key) == key)
+        }
+    }
 }

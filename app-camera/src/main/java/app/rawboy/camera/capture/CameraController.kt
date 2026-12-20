@@ -2852,6 +2852,7 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
         }
         try {
             onSubmitted()
+            _burstStatus.value = BurstStatus(d.count, frames, merging = !highlightBracket)
             var bracketAdded = 0
             if (highlightBracket) {
                 val refNs = d.reference.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 0L
@@ -2863,6 +2864,7 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
                     )
                 }
             }
+            _burstStatus.value = BurstStatus(d.count + bracketAdded, frames, merging = true)
             // The native merge reports nothing while it runs: ease towards the end over the time it usually takes.
             val merged = coroutineScope {
                 val easing = launch(Dispatchers.Default) {
@@ -2901,6 +2903,7 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
             )
         } finally {
             _burstProgress.value = null
+            _burstStatus.value = null
             BurstNative.destroy(d.handle)
             handler.post { rawRingPaused = false }
         }
@@ -2995,6 +2998,7 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
         }
         val started = System.nanoTime()
         _burstProgress.value = 0f
+        _burstStatus.value = BurstStatus(0, frames, merging = false)
         handler.post {
             pendingBurst = done
             burstSink = sink@{ img ->
@@ -3012,6 +3016,7 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
                     pair(img.timestamp)
                     // Frames are merged as they arrive; the last tenth is the final pass and the DNG write.
                     _burstProgress.value = (stamps.size.toFloat() / frames * BURST_PROGRESS_FRAMES).coerceAtMost(BURST_PROGRESS_FRAMES)
+                    _burstStatus.value = BurstStatus(stamps.size, frames, merging = false)
                 }
                 checkDone()
             }
@@ -3044,6 +3049,7 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
             withTimeoutOrNull(BURST_TIMEOUT_MS + frames * BURST_FRAME_TIMEOUT_MS) { done.await() }
         } catch (e: CancellationException) {
             _burstProgress.value = null
+            _burstStatus.value = null
             handler.post {
                 burstSink = null
                 if (pendingBurst === done) pendingBurst = null
@@ -3063,11 +3069,13 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
         val (h, reference) = state.await()
         if (h == 0L) {
             _burstProgress.value = null
+            _burstStatus.value = null
             throw IOException("Burst: no frames")
         }
         try {
             if (reference == null) throw IOException("Burst: no result for the first frame")
             _burstProgress.value = BURST_PROGRESS_FRAMES
+            _burstStatus.value = BurstStatus(stamps.size, frames, merging = true)
             val merged = withContext(Dispatchers.Default) { BurstNative.finish(h, width, height) }
             _burstProgress.value = 0.97f
             val levels = outputLevelsOverride(h)
@@ -3089,6 +3097,7 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
         } finally {
             BurstNative.destroy(h)
             _burstProgress.value = null
+            _burstStatus.value = null
         }
     }
 
@@ -3104,9 +3113,16 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
         BurstNative.setColor(handle, cfa, n)
     }
 
+    /** Live status of a running burst merge: frames captured out of [total], and whether it is in the final merge/write step. */
+    data class BurstStatus(val captured: Int, val total: Int, val merging: Boolean)
+
     /** Progress of a running [burstDng] (frames in, then the final merge), 0..1; null when none runs. */
     private val _burstProgress = MutableStateFlow<Float?>(null)
     val burstProgress = _burstProgress.asStateFlow()
+
+    /** Frame count status of a running [burstDng] or [zslBurstDng]; null when none runs. */
+    private val _burstStatus = MutableStateFlow<BurstStatus?>(null)
+    val burstStatus = _burstStatus.asStateFlow()
 
     /** Progress of a running [longExposureDng], 0..1; null when none runs. */
     private val _longExposureProgress = MutableStateFlow<Float?>(null)
@@ -3254,45 +3270,41 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
             val secondRaw = captured.rawBuffer ?: throw IOException("Double exposure: no raw")
             val width = first.width
             val height = first.height
-            val second = withContext(Dispatchers.Default) {
+            val (firstRaw, secondSamples) = withContext(Dispatchers.Default) {
                 val a = cfaRaw(first.characteristics, first.result, first.width, first.height, first.buffer, first.exifOrientation)
                 val b = cfaRaw(inf.characteristics, captured.result, captured.width, captured.height, secondRaw, exifOrientation)
                 if (a == null || b == null) throw IOException("Double exposure needs Bayer raws")
-                if (CfaFit.same(a, b) && first.camera == cameraKey(inf)) {
-                    secondRaw
+                val fitted = if (CfaFit.same(a, b) && first.camera == cameraKey(inf)) {
+                    b.samples
                 } else {
                     val t0 = System.nanoTime()
-                    val fitted = CfaFit.fit(b, a)
-                    Log.d(
-                        TAG,
-                        "double exposure: second shot ${captured.width}x${captured.height} (${cameraKey(inf)}, o$exifOrientation) " +
-                            "laid on ${first.width}x${first.height} (${first.camera}, o${first.exifOrientation}) in " +
-                            "${(System.nanoTime() - t0) / 1_000_000} ms",
-                    )
-                    ByteBuffer.allocateDirect(fitted.size * 2).order(ByteOrder.nativeOrder()).apply {
-                        asShortBuffer().put(fitted)
+                    CfaFit.fit(b, a).also {
+                        Log.d(
+                            TAG,
+                            "double exposure: second shot ${captured.width}x${captured.height} (${cameraKey(inf)}, o$exifOrientation) " +
+                                "laid on ${first.width}x${first.height} (${first.camera}, o${first.exifOrientation}) in " +
+                                "${(System.nanoTime() - t0) / 1_000_000} ms",
+                        )
                     }
                 }
+                a to fitted
             }
-            val handle = LongExposureNative.create(width, height, blend.lighten)
-            try {
-                val stacked = withContext(Dispatchers.Default) {
-                    LongExposureNative.addFrame(handle, first.buffer.duplicate().apply { position(0) }, width, height, width * 2)
-                    LongExposureNative.addFrame(handle, second.duplicate().apply { position(0) }, width, height, width * 2)
-                    LongExposureNative.finish(handle, width, height)
+            val stacked = withContext(Dispatchers.Default) {
+                val blended = blend.heldBlend.blendRaw(firstRaw.samples, secondSamples, width, height, firstRaw.black, firstRaw.white)
+                if (blended.size != width * height) throw IOException("Double exposure: nothing blended")
+                ByteBuffer.allocateDirect(blended.size * 2).order(ByteOrder.nativeOrder()).apply {
+                    asShortBuffer().put(blended)
                 }
-                val description = "RawBoy double-exposure=${blend.logName} frames=2 $note".trim()
-                writeDngBuffer(first.characteristics, first.result, width, height, stacked, first.exifOrientation, location, description, out)
-                val secondEv = program?.capturedEv(captured.result) ?: appliedCompensationEv(ambient)
-                Log.d(TAG, "double exposure: ${blend.logName}, first ${first.compensationEv} EV, second $secondEv EV")
-                // Both raws are each a normal photo's exposure: the develop takes out what they got on average.
-                return Still(
-                    first.result, null, effectiveFrames = blend.effectiveFrames,
-                    compensationEv = (first.compensationEv + secondEv) / 2f, description = description,
-                )
-            } finally {
-                LongExposureNative.destroy(handle)
             }
+            val description = "RawBoy double-exposure=${blend.logName} frames=2 $note".trim()
+            writeDngBuffer(first.characteristics, first.result, width, height, stacked, first.exifOrientation, location, description, out)
+            val secondEv = program?.capturedEv(captured.result) ?: appliedCompensationEv(ambient)
+            Log.d(TAG, "double exposure: ${blend.logName}, first ${first.compensationEv} EV, second $secondEv EV")
+            // Both raws are each a normal photo's exposure: the develop takes out what they got on average.
+            return Still(
+                first.result, null, effectiveFrames = blend.effectiveFrames,
+                compensationEv = (first.compensationEv + secondEv) / 2f, description = description,
+            )
         } finally {
             discardDoubleFirst()
         }

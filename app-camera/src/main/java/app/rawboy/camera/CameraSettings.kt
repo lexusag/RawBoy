@@ -115,8 +115,10 @@ data class CameraSettings(
     val zoomMode: ZoomMode = ZoomMode.ZOOM,
     /** A level line over the viewfinder that turns yellow when the phone is straight. Off by default. */
     val showLevel: Boolean = false,
-    /** Whether each shot (without flash) takes [BURST_FRAMES] raws and merges them into one: see [BurstMode]. */
+    /** Whether each shot (without flash) takes [burstFrameCount] raws and merges them into one: see [BurstMode]. */
     val burstMode: BurstMode = BurstMode.AUTO,
+    /** Number of RAW frames to merge when [burstMode] merges (4 or 8, [BURST_FRAME_COUNTS]). */
+    val burstFrameCount: Int = BURST_FRAMES,
     /** Seconds the shutter waits before shooting, so the phone can settle on a tripod: 0 (off), 2, 5 or 10 ([SELF_TIMERS]). */
     val selfTimer: Int = 0,
     /**
@@ -126,7 +128,7 @@ data class CameraSettings(
     val longExposure: Int = DEFAULT_LONG_EXPOSURE,
     /** How a long exposure's frames are stacked: the mean (smooth water), the brightest (trails), or a mean without passers-by. */
     val longExposureStack: app.rawboy.camera.capture.LongExposureStack = app.rawboy.camera.capture.LongExposureStack.WATER,
-    /** How the double exposure lays its two shots over each other: the mean (Mix) or the brighter one (Lighten). */
+    /** How the double exposure lays its two shots over each other: Mix (default), Lighten, Screen, or Darken. */
     val doubleExposureBlend: app.rawboy.camera.capture.DoubleExposureBlend = app.rawboy.camera.capture.DoubleExposureBlend.MIX,
     /** Play the camera shutter click on each shot. Where the law requires it, Android plays it regardless (ShutterSound). */
     val shutterSound: Boolean = false,
@@ -401,8 +403,8 @@ data class CameraSettings(
     /** The long side to save at, or null for full size. */
     val maxLongSide: Int? get() = if (smallExport) SMALL_LONG_SIDE else null
 
-    /** Raws per shot: [BURST_FRAMES] when the mode merges (for AUTO: when [lowLight]), else 1. */
-    fun burstFrames(lowLight: Boolean): Int = if (burstMode.merges(lowLight)) BURST_FRAMES else 1
+    /** Raws per shot: [burstFrameCount] (4 or 8) when the mode merges (for AUTO: when [lowLight]), else 1. */
+    fun burstFrames(lowLight: Boolean): Int = if (burstMode.merges(lowLight)) burstFrameCount else 1
 
     /** The self-timer is experimental: it does nothing (and its button hides) unless [experimental] is on. */
     val activeSelfTimer: Int get() = if (experimental) selfTimer else 0
@@ -585,8 +587,11 @@ data class CameraSettings(
         const val SMALL_LONG_SIDE = 3000
         /** Light sharpening after the downscale to [SMALL_LONG_SIDE] (luma unsharp mask, `band_ops.h`); full size gets none. */
         const val SMALL_SHARPEN = 0.5f
-        /** Raws merged per shot with [BurstMode]: noise about 1/sqrt of it where nothing moves (~2.8x less). */
+        /** Default raws merged per shot with [BurstMode]: noise about 1/sqrt of it where nothing moves (~2.8x less). */
         const val BURST_FRAMES = 8
+
+        /** Allowed frame counts for RAW burst merge (`4` or `8`, matching iOS). */
+        val BURST_FRAME_COUNTS = listOf(4, 8)
         /** Film + B&W: added to the Contrast slider's value (owner's choice, 2026-10-31: punchier than plain B&W). */
         const val FILM_MONO_CONTRAST = 20f
 
@@ -659,13 +664,13 @@ object CameraSettingsStore {
                 ?.let { runCatching { ZoomMode.valueOf(it) }.getOrNull() }
                 ?: d.zoomMode,
             burstMode = runCatching { BurstMode.valueOf(p.getString("burstMode", null)!!) }.getOrDefault(d.burstMode),
+            burstFrameCount = p.getInt("burstFrameCount", d.burstFrameCount).takeIf { it in CameraSettings.BURST_FRAME_COUNTS } ?: d.burstFrameCount,
             selfTimer = p.getInt("selfTimer", d.selfTimer).takeIf { it in CameraSettings.SELF_TIMERS } ?: d.selfTimer,
             longExposure = p.getInt("longExposure", d.longExposure).takeIf { it in CameraSettings.LONG_EXPOSURES } ?: d.longExposure,
             // Before the stack choice, a Boolean: lighten (trails) or the mean.
             longExposureStack = app.rawboy.camera.capture.LongExposureStack.of(
                 p.getString("longExposureStack", null), p.getBoolean("longExposureLighten", false),
             ),
-            doubleExposureBlend = app.rawboy.camera.capture.DoubleExposureBlend.of(p.getString("doubleExposureBlend", null)),
             shutterSound = p.getBoolean("shutterSound", d.shutterSound),
             geotag = p.getBoolean("geotag", d.geotag),
             hdrGainMap = p.getBoolean("hdrGainMap", d.hdrGainMap),
@@ -761,6 +766,7 @@ object CameraSettingsStore {
             warmth = p.getFloat("warmth", d.warmth).coerceIn(-100f, 100f),
             film = p.getBoolean("film", d.film),
             filmLookId = p.getString("filmLook", d.filmLookId) ?: d.filmLookId,
+            doubleExposureBlend = app.rawboy.camera.capture.DoubleExposureBlend.of(p.getString("doubleExposureBlend", null)),
             front = p.getBoolean("front", d.front),
             lens = p.getString("lens", d.lens) ?: d.lens,
         )
@@ -826,6 +832,7 @@ object CameraSettingsStore {
             .putBoolean("showZoomControl", s.showZoomControl)
             .putString("zoomMode", s.zoomMode.name)
             .putString("burstMode", s.burstMode.name)
+            .putInt("burstFrameCount", s.burstFrameCount)
             .putInt("selfTimer", s.selfTimer)
             .putInt("longExposure", s.longExposure)
             .putString("longExposureStack", s.longExposureStack.name)

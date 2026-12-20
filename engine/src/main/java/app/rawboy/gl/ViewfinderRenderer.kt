@@ -123,7 +123,7 @@ class ViewfinderRenderer(
     /**
      * A double exposure's first shot, held while the second is framed: [image] is the viewfinder's 512 px linear copy at
      * its shutter (RGB half floats, row 0 = top, the units of pass 1). Each frame it is blended into pass 1's linear frame
-     * as the merge lays the two raws ([lighten]: the brighter of the two, else their mean), before the copies and the
+     * as the merge lays the two raws ([HeldBlend]: Mix, Lighten, Screen, or Darken), before the copies and the
      * develop, so the viewfinder's tone, film look and auto exposure see the merged picture as the photo's develop will.
      * [uvMap] places it: the held point under live point (u, v) is `(m[0] + u * m[2] + v * m[4], m[1] + u * m[3] + v * m[5])`
      * (fractions, y down); outside 0..1 the live frame stays as it is. [imageId] changes only with [image] (a new texture).
@@ -131,7 +131,7 @@ class ViewfinderRenderer(
     class HeldFrame(
         val image: PreviewImage,
         val imageId: Int,
-        val lighten: Boolean,
+        val blend: HeldBlend,
         val uvMap: FloatArray,
     )
 
@@ -1076,9 +1076,9 @@ class ViewfinderRenderer(
      * active), and [tail] box-filtered to ~64 px and scattered by [BloomTail]'s kernel (only when bloom is active).
      */
     /**
-     * Blends [heldFrame] (if any) into pass 1's linear frame with the GPU's blending: the mean (constant alpha
-     * 1/2) or the maximum, as the merge does with the raws. One draw of a 512 px texture; nothing at all while unset, and
-     * its texture goes as soon as it is.
+     * Blends [heldFrame] (if any) into pass 1's linear frame with the GPU's blending: Mix (mean), Lighten (max),
+     * Screen (`a + (1 - a) * b`), or Darken (min), matching [HeldBlend] used by the raw merge. One draw of a 512 px
+     * texture; nothing at all while unset, and its texture goes as soon as it is.
      */
     private fun blendHeld() {
         val held = heldFrame
@@ -1101,16 +1101,28 @@ class ViewfinderRenderer(
         val program = heldBlend ?: HeldBlendProgram().also { heldBlend = it }
         linear.bindForDrawing()
         GLES30.glEnable(GLES30.GL_BLEND)
-        if (held.lighten) {
-            // MAX ignores the factors; the alpha keeps the frame's own.
-            GLES30.glBlendEquationSeparate(GLES30.GL_MAX, GLES30.GL_FUNC_ADD)
-            GLES30.glBlendFuncSeparate(GLES30.GL_ONE, GLES30.GL_ONE, GLES30.GL_ZERO, GLES30.GL_ONE)
-        } else {
-            GLES30.glBlendEquation(GLES30.GL_FUNC_ADD)
-            GLES30.glBlendColor(0f, 0f, 0f, 0.5f)
-            GLES30.glBlendFuncSeparate(GLES30.GL_CONSTANT_ALPHA, GLES30.GL_ONE_MINUS_CONSTANT_ALPHA, GLES30.GL_ZERO, GLES30.GL_ONE)
+        // The alpha keeps the frame's own; min/max ignore the factors.
+        when (held.blend) {
+            HeldBlend.MIX -> {
+                GLES30.glBlendEquation(GLES30.GL_FUNC_ADD)
+                GLES30.glBlendColor(0f, 0f, 0f, 0.5f)
+                GLES30.glBlendFuncSeparate(GLES30.GL_CONSTANT_ALPHA, GLES30.GL_ONE_MINUS_CONSTANT_ALPHA, GLES30.GL_ZERO, GLES30.GL_ONE)
+            }
+            HeldBlend.LIGHTEN -> {
+                GLES30.glBlendEquationSeparate(GLES30.GL_MAX, GLES30.GL_FUNC_ADD)
+                GLES30.glBlendFuncSeparate(GLES30.GL_ONE, GLES30.GL_ONE, GLES30.GL_ZERO, GLES30.GL_ONE)
+            }
+            HeldBlend.SCREEN -> {
+                // 1 - (1 - a)(1 - b) = a + (1 - a) * b; HeldBlendProgram clamps source `a` to 0..1.
+                GLES30.glBlendEquation(GLES30.GL_FUNC_ADD)
+                GLES30.glBlendFuncSeparate(GLES30.GL_ONE, GLES30.GL_ONE_MINUS_SRC_COLOR, GLES30.GL_ZERO, GLES30.GL_ONE)
+            }
+            HeldBlend.DARKEN -> {
+                GLES30.glBlendEquationSeparate(GLES30.GL_MIN, GLES30.GL_FUNC_ADD)
+                GLES30.glBlendFuncSeparate(GLES30.GL_ONE, GLES30.GL_ONE, GLES30.GL_ZERO, GLES30.GL_ONE)
+            }
         }
-        program.draw(quad!!, heldTexture, held.uvMap)
+        program.draw(quad!!, heldTexture, held.uvMap, clampToUnit = held.blend == HeldBlend.SCREEN)
         GLES30.glBlendEquation(GLES30.GL_FUNC_ADD)
         GLES30.glDisable(GLES30.GL_BLEND)
         heldBlended = true
@@ -1862,8 +1874,9 @@ void main() {
         private val uOrigin = GLES30.glGetUniformLocation(id, "uOrigin")
         private val uAlongX = GLES30.glGetUniformLocation(id, "uAlongX")
         private val uAlongY = GLES30.glGetUniformLocation(id, "uAlongY")
+        private val uClamp = GLES30.glGetUniformLocation(id, "uClamp")
 
-        fun draw(quad: FullscreenQuad, texture: Int, m: FloatArray) {
+        fun draw(quad: FullscreenQuad, texture: Int, m: FloatArray, clampToUnit: Boolean) {
             GLES30.glUseProgram(id)
             GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texture)
@@ -1871,23 +1884,28 @@ void main() {
             GLES30.glUniform2f(uOrigin, m[0], m[1])
             GLES30.glUniform2f(uAlongX, m[2], m[3])
             GLES30.glUniform2f(uAlongY, m[4], m[5])
+            GLES30.glUniform1i(uClamp, if (clampToUnit) 1 else 0)
             quad.draw()
         }
 
         companion object {
             const val FRAGMENT = """#version 300 es
 precision highp float;
+precision highp int;
 uniform sampler2D uSource;
 uniform vec2 uOrigin;
 uniform vec2 uAlongX;
 uniform vec2 uAlongY;
+uniform int uClamp;
 in vec2 vUp;
 out vec4 fragColor;
 void main() {
     vec2 p = uOrigin + vUp.x * uAlongX + vUp.y * uAlongY;
     // Outside the held frame (the phone was turned between the shots): the live frame stays.
     if (p.x < 0.0 || p.x > 1.0 || p.y < 0.0 || p.y > 1.0) discard;
-    fragColor = vec4(max(texture(uSource, p).rgb, 0.0), 1.0);
+    vec3 rgb = max(texture(uSource, p).rgb, 0.0);
+    if (uClamp != 0) rgb = min(rgb, 1.0);
+    fragColor = vec4(rgb, 1.0);
 }
 """
         }

@@ -456,6 +456,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private val _hiRes = MutableStateFlow(false)
     val hiRes = _hiRes.asStateFlow()
 
+    /** The active lens shoots JPEG only (no RAW to merge or blend). */
+    private val _jpegLens = MutableStateFlow(false)
+    val jpegLens = _jpegLens.asStateFlow()
+
     /** The active lens has a hardware depth output (`DEPTH16`): Settings offers [DepthSource.SENSOR] only then. */
     private val _hardwareDepthAvailable = MutableStateFlow(false)
     val hardwareDepthAvailable = _hardwareDepthAvailable.asStateFlow()
@@ -614,7 +618,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     /**
      * What the viewfinder blends into the live picture while the second shot is framed: the held first shot, laid as the
-     * merge will lay it (Mix, the mean; Lighten, the brighter), so the viewfinder shows the photo to come. Null otherwise.
+     * merge will lay it (Mix, Lighten, Screen, or Darken), so the viewfinder shows the photo to come. Null otherwise.
      */
     val doublePreview = _doublePreview.asStateFlow()
 
@@ -632,10 +636,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val settings = current
         val now = DoubleExposurePreview.View(f.fullWidth, f.fullHeight, deviceDegrees, flip = f.mirror && !settings.mirrorSelfie)
         val map = DoubleExposurePreview.uvMap(held.view, now)
-        val lighten = settings.doubleExposureBlend.lighten
+        val blend = settings.doubleExposureBlend.heldBlend
         val last = _doublePreview.value
-        if (last != null && last.imageId == held.id && last.lighten == lighten && last.uvMap.contentEquals(map)) return
-        _doublePreview.value = ViewfinderRenderer.HeldFrame(held.image, held.id, lighten, map)
+        if (last != null && last.imageId == held.id && last.blend == blend && last.uvMap.contentEquals(map)) return
+        _doublePreview.value = ViewfinderRenderer.HeldFrame(held.image, held.id, blend, map)
     }
 
     /** The double exposure holds a first shot: the next shutter press takes the second. */
@@ -793,9 +797,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     /**
      * Double exposure off or on (a PHOTO switch): two shots laid over each other in one photo. The first press holds a raw and
-     * blends it into the viewfinder as the merge will (Mix or Lighten), the second takes its own and saves both as one.
-     * Leaves video and LONG mode; flash, burst merges and ISO/shutter by hand wait while it is on. Leaving it lets go of a
-     * held first shot.
+     * blends it into the viewfinder as the merge will (Mix, Lighten, Screen, or Darken), the second takes its own and saves
+     * both as one. Leaves video and LONG mode; flash, burst merges and ISO/shutter by hand wait while it is on. Leaving it
+     * lets go of a held first shot.
      */
     fun setDoubleMode(on: Boolean) {
         if (_recordingMs.value != null || _longExposing.value || selfTimerJob != null || doubleBusy) return
@@ -808,7 +812,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         syncManual()
     }
 
-    /** FX's double exposure row: off (null), or on with this blend (Mix, the mean; Lighten, the brighter). */
+    /** Double exposure off (null), or on with [blend] (Mix, Lighten, Screen, or Darken). */
     fun setDoubleExposure(blend: DoubleExposureBlend?) {
         if (blend == null) {
             setDoubleMode(false)
@@ -2718,6 +2722,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         _torchAvailable.value = controller.hasTorch(inf)
         if (!_torchAvailable.value) setVideoTorch(false)
         _hiRes.value = inf.hiRes
+        _jpegLens.value = !inf.raw
         _hardwareDepthAvailable.value = inf.hasHardwareDepth
         _dualPixelAvailable.value = controller.dualPixelUsable(inf)
         _canSnapFocus.value = inf.canFocus
@@ -3675,6 +3680,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         change { it.copy(showLevel = on) }
     }
     fun setBurstMode(mode: BurstMode) = change { it.copy(burstMode = mode) }
+    fun setBurstFrameCount(count: Int) {
+        if (_merging.value || count !in CameraSettings.BURST_FRAME_COUNTS) return
+        change { it.copy(burstFrameCount = count) }
+    }
     fun cycleSelfTimer() = change {
         val t = CameraSettings.SELF_TIMERS
         it.copy(selfTimer = t[(t.indexOf(it.selfTimer) + 1) % t.size])
@@ -4009,6 +4018,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     /** Progress of the burst being merged, 0..1; null when none. */
     val burstProgress = controller.burstProgress
+    val burstStatus = controller.burstStatus
 
     private fun cancelSelfTimer() {
         selfTimerJob?.cancel()
