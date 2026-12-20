@@ -134,4 +134,18 @@ final class FilmLeaksTests: XCTestCase {
         XCTAssertEqual(z.w, l.w / 2, accuracy: 1e-6)
         XCTAssertEqual(z.h, l.h / 2, accuracy: 1e-6)
     }
+
+    func testFitToCropMatchesFitToZoomAndTakesOffCentreCrops() {
+        let l = FilmLeaks.random(type: .edge, aspect: 1.333, seed: 0.3)
+        let z = FilmLeaks.fitToZoom(l, zoom: 2)
+        let c = FilmLeaks.fitToCrop(l, left: 0.25, top: 0.25, right: 0.75, bottom: 0.75)
+        XCTAssertEqual(z.cx, c.cx, accuracy: 1e-6)
+        XCTAssertEqual(z.cy, c.cy, accuracy: 1e-6)
+        XCTAssertEqual(z.w, c.w, accuracy: 1e-6)
+        XCTAssertEqual(z.h, c.h, accuracy: 1e-6)
+        let wide = FilmLeaks.fitToCrop(l, left: 0, top: 0.125, right: 1, bottom: 0.875)
+        XCTAssertEqual(wide.cx, l.cx, accuracy: 1e-6)
+        XCTAssertEqual(wide.cy, 0.125 + 0.75 * l.cy, accuracy: 1e-6)
+        XCTAssertEqual(wide.h, l.h * 0.75, accuracy: 1e-6)
+    }
 }

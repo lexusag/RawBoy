@@ -368,6 +368,17 @@ object FilmLeaks {
         return l.copy(cx = 0.5f + (l.cx - 0.5f) / zoom, cy = 0.5f + (l.cy - 0.5f) / zoom, w = l.w / zoom, h = l.h / zoom)
     }
 
+    /**
+     * Moves a leak drawn for a whole frame into the crop [left]..[right] x [top]..[bottom] (fractions of the frame), so a
+     * cropped photo shows it as drawn; generalises [fitToZoom] to any centre or off-centre crop.
+     */
+    fun fitToCrop(l: FilmLeak, left: Float, top: Float, right: Float, bottom: Float): FilmLeak {
+        val w = right - left
+        val h = bottom - top
+        if (w >= 0.999f && h >= 0.999f) return l
+        return l.copy(cx = left + l.cx * w, cy = top + l.cy * h, w = l.w * w, h = l.h * h)
+    }
+
     fun newVariation(l: FilmLeak, seed: Float): FilmLeak = l.copy(seed = seed)
 
     fun sideMove(l: FilmLeak, turn: Int): FilmLeak {

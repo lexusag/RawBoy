@@ -124,6 +124,13 @@ private struct PhotoSettingsPage: View {
                     row("Short-side sprockets", "Also on the short edges; off keeps them on the long edges",
                         Binding(get: { vm.settings.shortSideSprockets }, set: vm.setShortSideSprockets))
                 }
+                captioned("Crops the saved JPEG; the viewfinder shades what is cut off. The DNG keeps the whole sensor") {
+                    Picker(tr("Photo shape"), selection: Binding(get: { vm.settings.frameAspect }, set: vm.setFrameAspect)) {
+                        ForEach(FrameAspect.allCases, id: \.self) { a in
+                            Text(tr(a.label)).tag(a)
+                        }
+                    }
+                }
                 NavigationLink {
                     FramesSettingsView(vm: vm)
                 } label: {

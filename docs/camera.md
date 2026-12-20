@@ -336,6 +336,18 @@ correctly); **Settings › Mirror selfies** (Android; iOS: *Mirror front camera*
   constant-quality mode (`HeicSupport`, logged as `HEIC encoder:`); no HDR gain map in HEIC. The DNG's embedded preview
   stays JPEG.
 
+## Photo shape (Android and iOS, 2026-12-20)
+
+**Full** (the sensor's own shape, 4:3 on most phones), **1:1**, **4:5**, **3:2**, **16:9**, **2.39:1** or **65:24**
+(panoramic). The developed JPEG/HEIC is cropped to it, centred, after any digital zoom; the shape keeps the way the phone
+is held (the long side stays the long side: 16:9 held upright is 9:16, 4:5 held sideways is 5:4). The viewfinder shades
+what falls outside (as video's 16:9 shade), so what you frame is what you get and the photo needs no crop later for a
+square or tall post. Frames and the date stamp sit on the cropped picture; a random light leak is drawn for the cropped
+shape. The DNG keeps the whole sensor. Android: a button beside RAW in the top bar shows the shape (amber when it crops;
+"Full 4:3" otherwise) and opens the list with a note per shape; also **Settings › Photo › Photo shape**. iOS:
+**Settings › Photo shape** (no top-bar button yet). Not in video. On a selfie camera whose raw is wider than its preview
+(Pixel 9 Pro, 1.40:1 raw, 4:3 preview) a wide shape keeps a little more width than the shade shows.
+
 ## Settings and Help (Android, 2026-12-13)
 
 Settings opens on a short list, as on the iPhone (design page 16): **Photo** (Look strength, Grain, Random light leak,

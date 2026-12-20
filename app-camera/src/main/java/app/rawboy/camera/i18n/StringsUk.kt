@@ -156,6 +156,28 @@ internal val UKRAINIAN: Map<String, String> = mapOf(
         "Лише RAW, зберігається в Pictures/%s/RAW",
     "%s random out of every %s shots" to
         "%s випадкових з кожних %s знімків",
+    "Photo shape" to
+        "Формат кадру",
+    "Full %s" to
+        "Увесь %s",
+    "Full" to
+        "Увесь",
+    "The whole sensor, no crop" to
+        "Уся матриця, без обрізання",
+    "Square, as 6×6 film" to
+        "Квадрат, як плівка 6×6",
+    "Tall posts; 4×5 large format" to
+        "Вертикальні дописи; великий формат 4×5",
+    "35 mm film" to
+        "Плівка 35 мм",
+    "Wide screens and stories" to
+        "Широкі екрани та сторіз",
+    "Cinema widescreen" to
+        "Широкоекранне кіно",
+    "Panoramic, as 65:24 film" to
+        "Панорама, як плівка 65:24",
+    "Crops the saved JPEG; the viewfinder shades what is cut off. The DNG keeps the whole sensor" to
+        "Обрізає збережений JPEG; видошукач затіняє відрізане. DNG зберігає всю матрицю",
     "Frames" to
         "Рамки",
     "Film border, shoot info or date stamp" to

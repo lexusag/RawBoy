@@ -21,6 +21,7 @@ import app.rawboy.export.FilmFrameColor
 import app.rawboy.export.Pentax645Field
 import app.rawboy.export.PhotoFrame
 import app.rawboy.export.TimeStampFormat
+import app.rawboy.lens.FrameAspect
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -143,6 +144,11 @@ data class CameraSettings(
     val photoFrame: PhotoFrame = PhotoFrame.NONE,
     /** Last enabled frame / stamp option, restored when toggling frames back on from the top bar. */
     val lastPhotoFrame: PhotoFrame = PhotoFrame.PENTAX_645,
+    /**
+     * The photo's shape: the developed JPEG/HEIC is cropped to it (centred, after any digital zoom) and the viewfinder
+     * shades what falls outside; the DNG keeps the whole sensor. [FrameAspect.FULL] (no crop) by default.
+     */
+    val frameAspect: FrameAspect = FrameAspect.FULL,
     /** Date order for [PhotoFrame.DATE_STAMP] and [Pentax645Field.DATE]: `DD MM 'YY` by default. */
     val dateStampFormat: DateStampFormat = DateStampFormat.DMY,
     /** Visual style for [PhotoFrame.DATE_STAMP]: `Classic` (yellow-orange Digital-7) or `Red LED`. */
@@ -669,6 +675,7 @@ object CameraSettingsStore {
                     ?.let { runCatching { PhotoFrame.valueOf(it) }.getOrNull() }
                     ?.takeIf { it != PhotoFrame.NONE }
                     ?: if (p.getBoolean("dateStamp", false)) PhotoFrame.DATE_STAMP else d.lastPhotoFrame),
+            frameAspect = FrameAspect.byId(p.getString("frameAspect", d.frameAspect.id)),
             dateStampFormat = runCatching { DateStampFormat.valueOf(p.getString("dateStampFormat", null)!!) }.getOrDefault(d.dateStampFormat),
             dateStampStyle = runCatching { DateStampStyle.valueOf(p.getString("dateStampStyle", null)!!) }.getOrDefault(d.dateStampStyle),
             timeStampFormat = runCatching { TimeStampFormat.valueOf(p.getString("timeStampFormat", null)!!) }.getOrDefault(d.timeStampFormat),
@@ -823,6 +830,7 @@ object CameraSettingsStore {
             .putString("photoFrame", s.photoFrame.name)
             .putString("lastPhotoFrame", (if (s.photoFrame != PhotoFrame.NONE) s.photoFrame else s.lastPhotoFrame).name)
             .putBoolean("dateStamp", s.photoFrame == PhotoFrame.DATE_STAMP)
+            .putString("frameAspect", s.frameAspect.id)
             .putString("dateStampFormat", s.dateStampFormat.name)
             .putString("dateStampStyle", s.dateStampStyle.name)
             .putString("timeStampFormat", s.timeStampFormat.name)

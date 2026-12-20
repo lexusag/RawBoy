@@ -176,4 +176,19 @@ class FilmLeaksTest {
         assertEquals(l.w / 2, z.w, 1e-6f)
         assertEquals(l.h / 2, z.h, 1e-6f)
     }
+
+    @Test
+    fun fitToCropMatchesFitToZoomAndTakesOffCentreCrops() {
+        val l = FilmLeaks.random(type = FilmLeakType.EDGE, aspect = 1.333f, seed = 0.3)
+        val z = FilmLeaks.fitToZoom(l, 2f)
+        val c = FilmLeaks.fitToCrop(l, 0.25f, 0.25f, 0.75f, 0.75f)
+        assertEquals(z.cx, c.cx, 1e-6f)
+        assertEquals(z.cy, c.cy, 1e-6f)
+        assertEquals(z.w, c.w, 1e-6f)
+        assertEquals(z.h, c.h, 1e-6f)
+        val wide = FilmLeaks.fitToCrop(l, 0f, 0.125f, 1f, 0.875f)
+        assertEquals(l.cx, wide.cx, 1e-6f)
+        assertEquals(0.125f + 0.75f * l.cy, wide.cy, 1e-6f)
+        assertEquals(l.h * 0.75f, wide.h, 1e-6f)
+    }
 }
