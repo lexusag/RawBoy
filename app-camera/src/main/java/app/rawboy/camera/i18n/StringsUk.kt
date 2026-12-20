@@ -278,6 +278,12 @@ internal val UKRAINIAN: Map<String, String> = mapOf(
         "Також зберігати JPEG",
     "Save a developed JPEG alongside each DNG" to
         "Зберігати проявлений JPEG поруч із кожним DNG",
+    "Stack RAW + JPEG" to
+        "Стос RAW + JPEG",
+    "One photo in Google Photos: the JPEG with the look in front, the DNG behind it" to
+        "Одне фото в Google Фото: JPEG з виглядом спереду, DNG за ним",
+    "Saved to Pictures/%s, stacked with the JPEG" to
+        "Зберігається в Pictures/%s у стосі з JPEG",
     "Embedded preview" to
         "Вбудоване прев’ю",
     "3000 px processed JPEG (quality 85) inside the DNG" to

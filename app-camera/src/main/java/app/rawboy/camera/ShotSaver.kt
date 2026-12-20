@@ -817,7 +817,11 @@ internal object ShotSaver {
         if (s.saveJpeg) {
             val saved = withContext(developDispatcher) {
                 val exportStart = System.nanoTime()
-                Exporter(app).exportFile(p.image, shot.dng, shot.name, p.shader, p.export, CameraViewModel.JPEG_NAMING, exportGpu(shot)) {}
+                // Stacked: the cover takes the DNG's own stem (with its counter), so the pair always matches.
+                val stackStem = if (s.stacked && shot.temporary == null) StackedNames.stemOf(shot.name) else null
+                val sourceName = if (stackStem != null) "$stackStem.dng" else shot.name
+                val naming = if (stackStem != null) StackedNames.COVER_NAMING else CameraViewModel.JPEG_NAMING
+                Exporter(app).exportFile(p.image, shot.dng, sourceName, p.shader, p.export, naming, exportGpu(shot)) {}
                     .also {
                         val took = ms(exportStart)
                         Log.d(TAG, "${shot.name}: develop + JPEG $took ms")

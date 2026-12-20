@@ -62,6 +62,29 @@ class GalleryPairingTest {
     }
 
     @Test
+    fun pairsStackedNamesIncludingCounters() {
+        assertEquals("img_1", GalleryPairing.stem("IMG_1.RAW-01.COVER.jpg"))
+        assertEquals("img_1", GalleryPairing.stem("IMG_1.RAW-02.ORIGINAL.dng"))
+        assertEquals("img_1-001", GalleryPairing.stem("IMG_1-001.RAW-01.COVER.heic"))
+        assertEquals("img_1-001", GalleryPairing.stem("IMG_1-001.RAW-02.ORIGINAL.dng"))
+        val entries = listOf(
+            GalleryRawEntry("1", "IMG_1.RAW-01.COVER.jpg", 10L, isRaw = false, isVideo = false, extension = "jpg"),
+            GalleryRawEntry("2", "IMG_1.RAW-02.ORIGINAL.dng", 10L, isRaw = true, isVideo = false, extension = "dng"),
+            GalleryRawEntry("3", "IMG_1-001.RAW-02.ORIGINAL.dng", 11L, isRaw = true, isVideo = false, extension = "dng"),
+            GalleryRawEntry("4", "IMG_1-001.RAW-01.COVER.jpg", 11L, isRaw = false, isVideo = false, extension = "jpg"),
+            // An older, unstacked pair of the same second stays its own item.
+            GalleryRawEntry("5", "IMG_2-camera.jpg", 5L, isRaw = false, isVideo = false, extension = "jpg"),
+            GalleryRawEntry("6", "IMG_2.dng", 5L, isRaw = true, isVideo = false, extension = "dng"),
+        )
+        val paired = GalleryPairing.pair(entries)
+        assertEquals(3, paired.size)
+        assertEquals(listOf("4", "3"), paired[0].allIds)
+        assertEquals(listOf("1", "2"), paired[1].allIds)
+        assertEquals(listOf("5", "6"), paired[2].allIds)
+        paired.forEach { assertEquals(GalleryMediaKind.RAW_PLUS_PHOTO, it.kind) }
+    }
+
+    @Test
     fun formatsVideoDurations() {
         assertEquals("0:00", GalleryPairing.formatDuration(0.0))
         assertEquals("0:05", GalleryPairing.formatDuration(5.2))

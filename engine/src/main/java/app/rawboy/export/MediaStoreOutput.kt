@@ -13,8 +13,12 @@ import java.util.Locale
 /**
  * Where exports go and how they are named: Pictures/<folder>/<original>-<suffix>.<ext>
  * (<original>.<ext> with an empty suffix). [folder] may contain subfolders ("RawBoy Camera/RAW").
+ *
+ * A non-empty [tag] replaces the suffix and goes after a conflict counter, as written, with no hyphen:
+ * "<original>[-001]<tag>.<ext>". RawBoy Camera's stacked RAW + JPEG names use it (".RAW-01.COVER"), so a counter
+ * never splits the tag that galleries read.
  */
-data class OutputNaming(val folder: String = "RawBoy", val suffix: String = "rawboy") {
+data class OutputNaming(val folder: String = "RawBoy", val suffix: String = "rawboy", val tag: String = "") {
     val relativePath: String get() = Environment.DIRECTORY_PICTURES + "/" + folder + "/"
 }
 
@@ -26,6 +30,10 @@ object MediaStoreOutput {
     private const val MAX_COUNTER = 999
 
     fun fileName(baseName: String, extension: String, counter: Int, naming: OutputNaming = OutputNaming()): String {
+        if (naming.tag.isNotEmpty()) {
+            val stem = if (counter == 0) baseName else String.format(Locale.ROOT, "%s-%03d", baseName, counter)
+            return "$stem${naming.tag}.$extension"
+        }
         val stem = if (naming.suffix.isEmpty()) baseName else "$baseName-${naming.suffix}"
         return if (counter == 0) "$stem.$extension" else String.format(Locale.ROOT, "%s-%03d.%s", stem, counter, extension)
     }

@@ -69,6 +69,11 @@ data class CameraSettings(
     val keepDng: Boolean = false,
     /** When [keepDng] is on, also save a standalone developed JPEG alongside the DNG. */
     val rawWithJpeg: Boolean = false,
+    /**
+     * With [rawWithJpeg]: name the pair `<stem>.RAW-01.COVER.jpg` + `<stem>.RAW-02.ORIGINAL.dng` and keep both in
+     * Pictures/<Edition.FOLDER> ([StackedNames]), so Google Photos can stack them with the developed JPEG on top.
+     */
+    val stackRawJpeg: Boolean = false,
     /** Embedded processed JPEG preview written into saved DNGs (3000 px @ Q85 by default, 12 MP @ Q85, or Pure RAW). */
     val rawPreview: RawPreview = RawPreview.P3000,
     /** Save the kept raw as a lossy JPEG XL DNG (a fraction of the size) instead of an uncompressed one. */
@@ -521,6 +526,9 @@ data class CameraSettings(
     /** Save a standalone developed JPEG (always on when RAW is off; optional when RAW is on). */
     val saveJpeg: Boolean get() = !keepDng || rawWithJpeg
 
+    /** The kept DNG and the JPEG are saved under [StackedNames]. */
+    val stacked: Boolean get() = keepDng && rawWithJpeg && stackRawJpeg
+
     /** Embed a processed JPEG preview inside the saved DNG. */
     val embedDngPreview: Boolean get() = keepDng && rawPreview != RawPreview.NONE
 
@@ -633,6 +641,7 @@ object CameraSettingsStore {
             saveHeic = p.getBoolean("saveHeic", d.saveHeic),
             keepDng = p.getBoolean("keepDng", d.keepDng),
             rawWithJpeg = p.getBoolean("rawWithJpeg", d.rawWithJpeg),
+            stackRawJpeg = p.getBoolean("stackRawJpeg", d.stackRawJpeg),
             rawPreview = runCatching { RawPreview.valueOf(p.getString("rawPreview", null)!!) }.getOrDefault(d.rawPreview),
             lossyDng = p.getBoolean("lossyDng", d.lossyDng),
             lossyDngWhenCharging = p.getBoolean("lossyDngWhenCharging", d.lossyDngWhenCharging),
@@ -801,6 +810,7 @@ object CameraSettingsStore {
             .putBoolean("saveHeic", s.saveHeic)
             .putBoolean("keepDng", s.keepDng)
             .putBoolean("rawWithJpeg", s.rawWithJpeg)
+            .putBoolean("stackRawJpeg", s.stackRawJpeg)
             .putString("rawPreview", s.rawPreview.name)
             .putBoolean("lossyDng", s.lossyDng)
             .putBoolean("lossyDngWhenCharging", s.lossyDngWhenCharging)
