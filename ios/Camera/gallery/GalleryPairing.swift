@@ -36,6 +36,11 @@ struct GalleryRawEntry: Equatable, Sendable {
     let isVideo: Bool
     let fileExtension: String
     let durationSeconds: Double
+    /**
+     * File name of the DNG kept inside this same Photos asset as its RAW alternate (a RAW+JPEG pair saved as one
+     * asset), else nil. Such an entry is a whole pair by itself.
+     */
+    let rawAlternate: String?
 
     init(
         id: String,
@@ -44,7 +49,8 @@ struct GalleryRawEntry: Equatable, Sendable {
         isRaw: Bool,
         isVideo: Bool,
         fileExtension: String,
-        durationSeconds: Double = 0
+        durationSeconds: Double = 0,
+        rawAlternate: String? = nil
     ) {
         self.id = id
         self.displayName = displayName
@@ -53,6 +59,7 @@ struct GalleryRawEntry: Equatable, Sendable {
         self.isVideo = isVideo
         self.fileExtension = fileExtension
         self.durationSeconds = durationSeconds
+        self.rawAlternate = rawAlternate
     }
 }
 
@@ -64,6 +71,9 @@ struct GalleryItemGroup: Identifiable, Equatable, Sendable {
     let dateAddedSeconds: Double
 
     var id: String { primary.id }
+
+    /** Whether the RAW is a resource of the primary asset itself (one-asset RAW+JPEG), not an asset of its own. */
+    var rawInsidePrimary: Bool { kind == .rawPlusPhoto && raw?.id == primary.id }
 
     /** Every underlying asset ID belonging to this item (both JPEG and DNG when paired). */
     var allIds: [String] {
@@ -105,7 +115,10 @@ enum GalleryPairing {
         return (name, "")
     }
 
-    /** Pairs developed photos with matching DNGs and returns all items sorted newest-first. */
+    /**
+     * Pairs developed photos with matching DNGs and returns all items sorted newest-first. A photo that carries its DNG
+     * as a RAW alternate (`rawAlternate`) is a pair on its own.
+     */
     static func pair(_ entries: [GalleryRawEntry], jpegSuffix: String = "camera") -> [GalleryItemGroup] {
         var result: [GalleryItemGroup] = []
         result.reserveCapacity(entries.count)
@@ -119,7 +132,12 @@ enum GalleryPairing {
         }
 
         for entry in entries {
-            if entry.isVideo {
+            if !entry.isVideo, !entry.isRaw, let alternate = entry.rawAlternate {
+                // One asset holding both: its DNG shares the asset's id, so sharing the RAW reads its alternate resource.
+                let raw = GalleryRawEntry(id: entry.id, displayName: alternate, dateAddedSeconds: entry.dateAddedSeconds,
+                                          isRaw: true, isVideo: false, fileExtension: (alternate as NSString).pathExtension.lowercased())
+                result.append(GalleryItemGroup(primary: entry, raw: raw, kind: .rawPlusPhoto, dateAddedSeconds: entry.dateAddedSeconds))
+            } else if entry.isVideo {
                 result.append(GalleryItemGroup(primary: entry, raw: nil, kind: .video, dateAddedSeconds: entry.dateAddedSeconds))
             } else if entry.isRaw {
                 let key = stem(of: entry.displayName, jpegSuffix: jpegSuffix)

@@ -341,20 +341,70 @@ final class PhotoSaver {
         var errors: [Error] = []
         // What the shot keeps is in `ready`: the DNG when it keeps one, else the JPEG.
         var kept = !s.keepDng && jpegFile != nil
+        var raw: URL?
         if s.keepDng {
             // The DNG with the developed preview, else the original as it was captured.
-            let raw = stage(outcome.dng ?? shot.file)
+            raw = stage(outcome.dng ?? shot.file)
             if raw != nil {
                 kept = true
                 // The developed DNG (same name) is in `ready` now: the captured raw goes before the save to Photos, so a
                 // kill in between can't rescue it on the next start as a second copy of the shot.
                 if outcome.dng != nil { try? FileManager.default.removeItem(at: shot.file) }
             }
-            if let raw, let e = await savePhotos(raw, preview: forGallery ?? small, staged: true) { errors.append(e) }
         }
+        if let raw, let jpegFile {
+            // RAW + JPEG: one asset, so the look survives Edit in Photos. Only a refused pair goes on as two files.
+            switch await savePair(photo: jpegFile, raw: raw, preview: forGallery ?? small) {
+            case .saved:
+                return kept
+            case .failed(let e):
+                failed(shot.name, e)
+                return kept
+            case .refused:
+                break
+            }
+        }
+        if let raw, let e = await savePhotos(raw, preview: forGallery ?? small, staged: true) { errors.append(e) }
         if let jpegFile, let e = await savePhotos(jpegFile, preview: forGallery ?? small, staged: true) { errors.append(e) }
         if let first = errors.first { failed(shot.name, first) }
         return kept
+    }
+
+    enum PairOutcome {
+        /** Photos has both files as one asset. */
+        case saved
+        /** Photos refused this pair: save the files one by one (their busy marks stay for those saves). */
+        case refused
+        /** No access or no space: the files would meet it too; both stay in `ready` for Retry. */
+        case failed(Error)
+    }
+
+    /**
+     * Puts a staged developed photo and its staged DNG into Photos as one asset: the photo is what Photos shows and
+     * keeps through Edit → Cancel / Revert, the DNG its RAW alternate. Takes over both busy marks from `stage`; on
+     * `.refused` it hands them on to the one-by-one saves that follow.
+     */
+    private func savePair(photo: URL, raw: URL, preview: UIImage?) async -> PairOutcome {
+        do {
+            let id = try await PhotoLibraryOutput.savePair(photo: photo, raw: raw,
+                                                           albums: [CameraViewModel.jpegNaming.folder, CameraViewModel.rawNaming.folder])
+            unmarkBusy(photo.path)
+            unmarkBusy(raw.path)
+            refreshUnsaved()
+            let ext = photo.pathExtension.lowercased()
+            gallery.recordSaved(id: id, displayName: photo.lastPathComponent, preview: preview, isRaw: false, isVideo: false,
+                                fileExtension: ext.isEmpty ? "jpg" : ext, rawAlternate: raw.lastPathComponent)
+            return .saved
+        } catch {
+            Self.log.error("photos pair \(photo.lastPathComponent, privacy: .public) + \(raw.lastPathComponent, privacy: .public): \(error.localizedDescription, privacy: .public)")
+            if error is PhotoLibraryOutput.Failure || UnsavedStore.stopsRetry(error) {
+                unmarkBusy(photo.path)
+                unmarkBusy(raw.path)
+                refreshUnsaved()
+                return .failed(error)
+            }
+            return .refused
+        }
     }
 
     /**
@@ -429,14 +479,33 @@ final class PhotoSaver {
         Task {
             var saved = 0
             var failure: Error?
-            for file in files {
-                if let e = await savePhotos(file, preview: nil) {
-                    failure = e
-                    // No access or no space: the rest meet it too. A file Photos rejects doesn't hold the others back.
-                    if e is PhotoLibraryOutput.Failure || UnsavedStore.stopsRetry(e) { break }
-                    continue
+            retry: for group in UnsavedStore.retryGroups(files, jpegSuffix: Edition.jpegSuffix) {
+                if group.count == 2 {
+                    // A shot's photo and DNG go back in as one asset, as the first save would have put them.
+                    for file in group { markBusy(file.path) }
+                    switch await savePair(photo: group[0], raw: group[1], preview: nil) {
+                    case .saved:
+                        saved += 2
+                        continue retry
+                    case .failed(let e):
+                        failure = e
+                        break retry
+                    case .refused:
+                        break  // one by one below, with the marks taken here
+                    }
                 }
-                saved += 1
+                // No access or no space: the rest meet it too. A file Photos rejects doesn't hold the others back. A
+                // refused pair's second file still gets its try: it holds a busy mark only its own save ends.
+                var stop = false
+                for file in group {
+                    if let e = await savePhotos(file, preview: nil, staged: group.count == 2) {
+                        failure = e
+                        if e is PhotoLibraryOutput.Failure || UnsavedStore.stopsRetry(e) { stop = true }
+                        continue
+                    }
+                    saved += 1
+                }
+                if stop { break retry }
             }
             retrying = false
             task.end()

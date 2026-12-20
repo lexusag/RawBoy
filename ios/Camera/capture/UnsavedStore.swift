@@ -162,6 +162,36 @@ enum UnsavedStore {
         return e.domain == NSCocoaErrorDomain && e.code == NSFileWriteOutOfSpaceError
     }
 
+    /**
+     * Groups Retry's files: a developed photo and the DNG of the same shot (`IMG_x-<jpegSuffix>.jpg` + `IMG_x.dng`)
+     * become `[photo, dng]`, saved as one Photos asset; every other file is a group of its own. Order follows [files].
+     */
+    static func retryGroups(_ files: [URL], jpegSuffix: String) -> [[URL]] {
+        var rawByStem: [String: URL] = [:]
+        for file in files where kind(of: file) == .raw {
+            let key = GalleryPairing.stem(of: file.lastPathComponent, jpegSuffix: jpegSuffix)
+            if rawByStem[key] == nil { rawByStem[key] = file }
+        }
+        var paired: Set<URL> = []
+        var pairOf: [URL: URL] = [:]
+        for file in files where kind(of: file) == .photo {
+            let key = GalleryPairing.stem(of: file.lastPathComponent, jpegSuffix: jpegSuffix)
+            if let raw = rawByStem[key], !paired.contains(raw) {
+                paired.insert(raw)
+                pairOf[file] = raw
+            }
+        }
+        var groups: [[URL]] = []
+        for file in files {
+            if let raw = pairOf[file] {
+                groups.append([file, raw])
+            } else if !paired.contains(file) {
+                groups.append([file])
+            }
+        }
+        return groups
+    }
+
     static func files(in folder: URL) -> [URL] {
         let all = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
         return all.filter { !$0.lastPathComponent.hasPrefix(".") }.sorted { $0.lastPathComponent < $1.lastPathComponent }
