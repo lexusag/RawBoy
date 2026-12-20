@@ -2987,7 +2987,9 @@ private fun SettingsContent(settings: CameraSettings, vm: CameraViewModel, recor
             SettingsSection("RAW")
             SettingSwitch(
                 title = "Keep raw (DNG)",
-                subtitle = if (settings.rawWithJpeg) {
+                subtitle = if (settings.stacked) {
+                    tr("Saved to Pictures/%s, stacked with the JPEG", Edition.FOLDER)
+                } else if (settings.rawWithJpeg) {
                     tr("Saved to Pictures/%s/RAW (with JPEG)", Edition.FOLDER)
                 } else {
                     tr("RAW only, saved to Pictures/%s/RAW", Edition.FOLDER)
@@ -3003,6 +3005,15 @@ private fun SettingsContent(settings: CameraSettings, vm: CameraViewModel, recor
                     onChange = vm::setRawWithJpeg,
                     indent = true,
                 )
+                if (settings.rawWithJpeg) {
+                    SettingSwitch(
+                        title = "Stack RAW + JPEG",
+                        subtitle = "One photo in Google Photos: the JPEG with the look in front, the DNG behind it",
+                        checked = settings.stackRawJpeg,
+                        onChange = vm::setStackRawJpeg,
+                        indent = true,
+                    )
+                }
                 SettingChoice(
                     title = "Embedded preview",
                     subtitle = when (settings.rawPreview) {

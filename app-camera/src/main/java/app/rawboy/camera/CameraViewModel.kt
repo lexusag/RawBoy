@@ -3623,6 +3623,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     fun setSaveHeic(on: Boolean) = change { it.copy(saveHeic = on) }
     fun setKeepDng(keep: Boolean) = change { it.copy(keepDng = keep) }
     fun setRawWithJpeg(on: Boolean) = change { it.copy(rawWithJpeg = on) }
+    fun setStackRawJpeg(on: Boolean) = change { it.copy(stackRawJpeg = on) }
     fun setRawPreview(preview: RawPreview) = change { it.copy(rawPreview = preview) }
     fun setLossyDng(on: Boolean) = change { it.copy(lossyDng = on) }
     fun setLossyDngWhenCharging(on: Boolean) = change { it.copy(lossyDngWhenCharging = on) }
@@ -4316,7 +4317,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 Shot(shotId, Uri.fromFile(file), "$baseName.jpg", file, settings.copy(keepDng = false), platform = platform, viewfinderKey = null, iso = isoOf(result.result), exposureNs = exposureNs, postRawBoost = postRawBoost, meter = meter, compensationEv = result.compensationEv, description = result.description, frameNumber = frameNumber, cameraId = cameraId, digitalZoom = shotZoom)
             } else if (settings.keepDng) {
                 val (uri, name) = withContext(Dispatchers.IO) {
-                    MediaStoreOutput.create(resolver, baseName, "dng", DNG_MIME, RAW_NAMING)
+                    MediaStoreOutput.create(resolver, baseName, "dng", DNG_MIME, if (settings.stacked) StackedNames.ORIGINAL_NAMING else RAW_NAMING)
                 }
                 val dngStart = System.nanoTime()
                 val dngPending = settings.embedDngPreview

@@ -1,5 +1,6 @@
 package app.rawboy.camera.gallery
 
+import app.rawboy.camera.StackedNames
 import java.util.Locale
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -54,10 +55,13 @@ object GalleryPairing {
 
     /**
      * Extracts the shared capture stem from a camera filename so `IMG_…-camera.jpg` and `IMG_….dng`
-     * (including conflict counters like `IMG_…-camera-001.jpg` and `IMG_…-001.dng`) map to the same key.
+     * (including conflict counters like `IMG_…-camera-001.jpg` and `IMG_…-001.dng`) map to the same key, as do the
+     * stacked names of [StackedNames].
      */
     fun stem(displayName: String, jpegSuffix: String = "camera"): String {
         val file = displayName.substringAfterLast('/').substringAfterLast('\\')
+        // Stacked pairs (`IMG_….RAW-01.COVER.jpg` + `IMG_….RAW-02.ORIGINAL.dng`) share everything before the tag.
+        StackedNames.stemOf(file)?.let { return it.lowercase(Locale.ROOT) }
         val withoutExt = file.substringBeforeLast('.', missingDelimiterValue = file)
         val counterMatch = COUNTER_SUFFIX.find(withoutExt)
         val counter = counterMatch?.value.orEmpty()

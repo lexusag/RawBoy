@@ -337,6 +337,27 @@ correctly); **Settings › Mirror selfies** (Android; iOS: *Mirror front camera*
   constant-quality mode (`HeicSupport`, logged as `HEIC encoder:`); no HDR gain map in HEIC. The DNG's embedded preview
   stays JPEG.
 
+## RAW + JPEG in galleries and Lightroom (Android, 2026-12-20)
+
+The look lives in the JPEG (and in the preview inside the DNG); the DNG itself carries no look, so a gallery or
+editor that develops the raw shows its own flat render.
+
+- **Stack RAW + JPEG** (Settings › RAW, with Keep raw and Also save JPEG on; off by default): both files go into
+  `Pictures/RawBoy Camera` as `IMG_….RAW-01.COVER.jpg` (or `.heic`) and `IMG_….RAW-02.ORIGINAL.dng`, the names Pixel
+  Camera gives its RAW + JPEG pairs. A counter, when a name is taken, goes before the tag (`IMG_…-001.RAW-02…`) and
+  the JPEG takes the DNG's stem, so the two always match. The in-app gallery pairs these and the old names. Off, the
+  DNG goes to `RAW/` as before. Not yet checked on a phone: whether Google Photos stacks a third-party app's pair by
+  these names and shows the JPEG in front.
+- **A camera profile in the DNG for Lightroom** (experiment, not in the app): `tools/dng_profile/profile_fit.py` fits
+  a DNG profile (ProfileToneCurve + an HSV ProfileLookTableData, sRGB-encoded value axis, DefaultBlackRender None) to
+  a LUT look over AgX, at the shot's exposure; `profile_embed.py` writes it into a copy of a DNG. Modelled on the DNG
+  SDK's reference render: colours land within ΔE2000 0.1 median, 0.3-1 at the 90th percentile and 0.3-3.5 at the
+  99th with a 90 × 30 × 32 table (about 1 MB per DNG; 36 × 8 × 16 is 3-16% of colours over ΔE 2). Greys can't take
+  the look's tint (a saturation scale can't colour a grey): ΔE 0 for mono looks, 2.7 for Yellow Portrait 400, 6 for
+  Green Vivid Slide 50, 19 for Movie Green. Film mode (the default) isn't modelled, nor grain, bloom or halation;
+  Lightroom's own process version, its ForwardMatrix colours and what Reset does are unchecked (test DNGs in the
+  project files' `android-dng-profile/`).
+
 ## Photo shape (Android and iOS, 2026-12-20)
 
 **Full** (the sensor's own shape, 4:3 on most phones), **1:1**, **4:5**, **3:2**, **16:9**, **2.39:1** or **65:24**
@@ -873,7 +894,7 @@ focus ring and loupe follow the picture.
 | **Photo** | Film: Look strength, Grain. Effects: Effects button on main screen, Random light leak (with Frequency and Short-side sprockets while on), Frames. Shooting: Instant capture |
 | **Video** | Resolution (1080p / 4K, where offered), Video quality, Frame rate, Video stabilization (with Saved files and Horizon lock under Enhanced); the active format, such as `1080p · 30 fps · HEVC 10-bit` (Debug builds: capture tier, camera format, fake heat) |
 | **Viewfinder** | Grid, Level, Histogram, Smudged lens warning (iOS 26); Zoom mode, Track subject after tap, QR codes; Tripod |
-| **Saving** | Save as HEIC, JPEG or HEIC quality, Smaller photos; Keep raw (DNG), Raw format, Also save JPEG and Embedded preview (with Keep raw on); Geotag |
+| **Saving** | Save as HEIC, JPEG or HEIC quality, Smaller photos; Keep raw (DNG), Raw format, Also save JPEG, Stack RAW + JPEG (Android) and Embedded preview (with Keep raw on); Geotag |
 | **General** | Interface language, Shutter sound, Keep screen on, Stay awake on the charger, Remember camera & settings, Show cameras without RAW, Reset settings |
 | **Help** | The help topics |
 | **About** | Credits, Open-source licences, Tuning (collect and share tuning data) |
