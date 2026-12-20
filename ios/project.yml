@@ -272,6 +272,7 @@ targets:
       - path: Camera/capture/NightPlan.swift
       # Camera's CoreMotion stability advisor and multi-frame capture progress (pure Foundation).
       - path: Camera/capture/StabilityAdvisor.swift
+      - path: Camera/capture/ShakeMeter.swift
       # Camera's gyro-based burst motion metering and blur filter (pure Foundation).
       - path: Camera/capture/BurstMotion.swift
       - path: Camera/capture/StackProgress.swift
@@ -514,6 +515,7 @@ targets:
       - path: Camera/capture/NightPlan.swift
       # Camera's CoreMotion stability advisor and multi-frame capture progress (pure Foundation).
       - path: Camera/capture/StabilityAdvisor.swift
+      - path: Camera/capture/ShakeMeter.swift
       # Camera's gyro-based burst motion metering and blur filter (pure Foundation).
       - path: Camera/capture/BurstMotion.swift
       - path: Camera/capture/StackProgress.swift

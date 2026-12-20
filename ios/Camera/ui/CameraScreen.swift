@@ -1942,17 +1942,28 @@ struct CameraScreen: View {
                 } else if let progress {
                     // Multi-frame capture: radial progress ring; tap again while capturing to stop early & keep frames.
                     ZStack {
-                        Circle().stroke(Color.white.opacity(0.28), lineWidth: 4)
-                        Circle()
-                            .trim(from: 0, to: CGFloat(progress.fraction))
-                            .stroke(Color.cameraAccent, style: StrokeStyle(lineWidth: 4, lineCap: .round))
-                            .rotationEffect(.degrees(-90))
-                            .animation(.linear(duration: 0.15), value: progress.fraction)
+                        ShakeJitter(level: progress.canStopEarly ? vm.shakeLevel : 0, reduceMotion: reduceMotion) {
+                            ZStack {
+                                Circle().stroke(Color.cameraAccent.opacity(0.28), lineWidth: 4)
+                                Circle()
+                                    .trim(from: 0, to: CGFloat(progress.fraction))
+                                    .stroke(Color.cameraAccent, style: StrokeStyle(lineWidth: 4, lineCap: .round))
+                                    .rotationEffect(.degrees(-90))
+                                    .animation(.linear(duration: 0.15), value: progress.fraction)
+                            }
+                        }
                         if progress.canStopEarly {
                             RoundedRectangle(cornerRadius: 8).fill(Color.white).padding(24)
                         } else {
                             ProgressView().tint(.white)
                         }
+                    }
+                } else if vm.mergeArmed, ready {
+                    // The next shot merges frames: an amber ring round the white disc. It opens into three arcs that
+                    // jitter with the shake and close when the hand is steady (the shake reference, no text).
+                    ZStack {
+                        Circle().fill(Color.white).padding(8)
+                        ShakeRing(level: vm.shakeLevel, reduceMotion: reduceMotion)
                     }
                 } else {
                     Circle().fill(ready ? Color.white : .gray).padding(8)
@@ -2989,5 +3000,55 @@ private struct NameMotion: ViewModifier, Animatable {
         content
             .visualEffect { view, proxy in view.offset(x: proxy.size.width * shift) }
             .opacity(Double(opacity))
+    }
+}
+
+
+/**
+ * The merge ring: amber, a closed circle while the phone is steady. As it shakes (`ShakeMeter`) the ring opens into
+ * three arcs that drift apart and jitter; with Reduce Motion it stays one circle and fades to half instead.
+ */
+struct ShakeRing: View {
+    let level: Double
+    let reduceMotion: Bool
+
+    var body: some View {
+        if reduceMotion {
+            Circle().stroke(Color.cameraAccent.opacity(1 - 0.5 * level), lineWidth: 4)
+        } else if level == 0 {
+            Circle().stroke(Color.cameraAccent, lineWidth: 4)
+        } else {
+            TimelineView(.animation) { timeline in
+                let a = ShakeMeter.arcs(level: level, time: timeline.date.timeIntervalSinceReferenceDate)
+                ZStack {
+                    ForEach(0..<3, id: \.self) { i in
+                        let start = Double(i) * 120 + a.gapDegrees / 2
+                        Circle()
+                            .trim(from: start / 360, to: (start + 120 - a.gapDegrees) / 360)
+                            .stroke(Color.cameraAccent, style: StrokeStyle(lineWidth: 4, lineCap: .round))
+                            .rotationEffect(.degrees(-90))
+                            .offset(x: a.offsets[i].x, y: a.offsets[i].y)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Shakes its content like `ShakeRing`'s arcs, as one piece: the progress ring while frames are captured. */
+struct ShakeJitter<Content: View>: View {
+    let level: Double
+    let reduceMotion: Bool
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        if reduceMotion || level == 0 {
+            content().opacity(reduceMotion ? 1 - 0.5 * level : 1)
+        } else {
+            TimelineView(.animation) { timeline in
+                let a = ShakeMeter.arcs(level: level, time: timeline.date.timeIntervalSinceReferenceDate)
+                content().offset(x: a.offsets[0].x, y: a.offsets[0].y)
+            }
+        }
     }
 }
