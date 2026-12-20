@@ -1,36 +1,55 @@
 package app.rawboy.camera.capture
 
+import app.rawboy.gl.HeldBlend
 import kotlin.math.min
 
 /**
  * How the double exposure lays its two shots over each other ([CameraController.captureDoubleFirst], then the second shot's
- * `captureDng(doubleExposure = …)`). Both raws are folded through the long exposure stack (`long_exposure.h`), never
- * aligned: the two pictures are meant to be different. iOS has the same two (`ios/Camera/capture/DoubleExposure.swift`).
+ * `captureDng(doubleExposure = …)`). Both raws are blended in linear light through the shared [HeldBlend] implementation
+ * also used by the live viewfinder preview (`ViewfinderRenderer.HeldFrame`), never aligned: the two pictures are meant
+ * to be different. Mirrors iOS `ios/Camera/capture/DoubleExposure.swift`.
  */
 enum class DoubleExposureBlend(
-    /** `LongExposureNative.create`'s `lighten`: false = the mean of the two raws, true = the brighter sample. */
-    val lighten: Boolean,
-    /** The blend's name on the capsule (English; the UI translates it). */
+    /** Shared linear-light blend mode used by both the final raw merge and the live viewfinder preview. */
+    val heldBlend: HeldBlend,
+    /** The blend's short name on the chip, capsule and menu (English; the UI translates it). */
     val label: String,
+    /** One-line explanation shown under the blend's name in the mode picker menu (English; the UI translates it). */
+    val subtitle: String,
 ) {
     /**
      * The mean of the two raws: each shot gives half the light, as two exposures at -1 EV on one frame of film. Bright
      * parts of either picture show through the other.
      */
-    MIX(lighten = false, label = "Mix"),
+    MIX(heldBlend = HeldBlend.MIX, label = "Mix", subtitle = "Blends both shots evenly"),
 
     /**
      * The brighter of the two at every photosite: a dark silhouette against a bright sky fills with the second picture,
      * and the sky stays as it was.
      */
-    LIGHTEN(lighten = true, label = "Lighten"),
+    LIGHTEN(heldBlend = HeldBlend.LIGHTEN, label = "Lighten", subtitle = "Keeps the brighter pixel"),
+
+    /**
+     * Soft linear-light brightening without clipping: `1 - (1 - a)(1 - b)` (white = 1). Good for lights and silhouettes
+     * without blowing out highlights.
+     */
+    SCREEN(heldBlend = HeldBlend.SCREEN, label = "Screen", subtitle = "Brightens softly, no blown highlights"),
+
+    /**
+     * The darker of the two at every photosite: `min(a, b)`. Good for bright backgrounds such as sky.
+     */
+    DARKEN(heldBlend = HeldBlend.DARKEN, label = "Darken", subtitle = "Keeps the darker pixel"),
     ;
 
-    /** The other blend: the capsule's tap cycles them. */
+    /** Next blend in order: Mix → Lighten → Screen → Darken → Mix. */
     fun next(): DoubleExposureBlend = entries[(ordinal + 1) % entries.size]
 
-    /** Frames the result is worth for noise (as a burst merge's effective frames): the mean of two halves the noise's variance. */
-    val effectiveFrames: Float get() = if (lighten) 1f else 2f
+    /**
+     * Frames the result is worth for noise (as a burst merge's effective frames): the mean of two halves the noise's
+     * variance, and Screen is close to their sum below the highlights (`a + b - ab`), which gains the same. Lighten
+     * and Darken keep one shot's sample at each point.
+     */
+    val effectiveFrames: Float get() = if (this == MIX || this == SCREEN) 2f else 1f
 
     /** For the DNG's description and the log. */
     val logName: String get() = name.lowercase()

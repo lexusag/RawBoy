@@ -1,34 +1,40 @@
 package app.rawboy.camera.capture
 
+import app.rawboy.gl.HeldBlend
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DoubleExposureTest {
     @Test
-    fun mixIsTheMeanAndLightenTheMaximum() {
-        assertFalse(DoubleExposureBlend.MIX.lighten)
-        assertTrue(DoubleExposureBlend.LIGHTEN.lighten)
+    fun blendModesMapToMatchingHeldBlend() {
+        assertEquals(HeldBlend.MIX, DoubleExposureBlend.MIX.heldBlend)
+        assertEquals(HeldBlend.LIGHTEN, DoubleExposureBlend.LIGHTEN.heldBlend)
+        assertEquals(HeldBlend.SCREEN, DoubleExposureBlend.SCREEN.heldBlend)
+        assertEquals(HeldBlend.DARKEN, DoubleExposureBlend.DARKEN.heldBlend)
     }
 
     @Test
-    fun theCapsuleCyclesBothBlends() {
+    fun cyclingWalksAllFourBlendsAndWraps() {
         assertEquals(DoubleExposureBlend.LIGHTEN, DoubleExposureBlend.MIX.next())
-        assertEquals(DoubleExposureBlend.MIX, DoubleExposureBlend.LIGHTEN.next())
+        assertEquals(DoubleExposureBlend.SCREEN, DoubleExposureBlend.LIGHTEN.next())
+        assertEquals(DoubleExposureBlend.DARKEN, DoubleExposureBlend.SCREEN.next())
+        assertEquals(DoubleExposureBlend.MIX, DoubleExposureBlend.DARKEN.next())
     }
 
     @Test
     fun storedNamesComeBackAndUnknownOnesAreMix() {
         for (b in DoubleExposureBlend.entries) assertEquals(b, DoubleExposureBlend.of(b.name))
         assertEquals(DoubleExposureBlend.MIX, DoubleExposureBlend.of(null))
-        assertEquals(DoubleExposureBlend.MIX, DoubleExposureBlend.of("SCREEN"))
+        assertEquals(DoubleExposureBlend.MIX, DoubleExposureBlend.of("ADDITIVE"))
     }
 
     @Test
-    fun onlyTheMeanLowersNoise() {
+    fun mixAndScreenCountAsTwoFramesForNoise() {
         assertEquals(2f, DoubleExposureBlend.MIX.effectiveFrames)
+        assertEquals(2f, DoubleExposureBlend.SCREEN.effectiveFrames)
         assertEquals(1f, DoubleExposureBlend.LIGHTEN.effectiveFrames)
+        assertEquals(1f, DoubleExposureBlend.DARKEN.effectiveFrames)
     }
 
     private fun held(m: FloatArray, u: Float, v: Float): Pair<Float, Float> = DoubleExposurePreview.apply(m, u, v)

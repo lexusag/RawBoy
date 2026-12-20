@@ -99,10 +99,12 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -116,8 +118,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -255,6 +259,7 @@ fun CameraScreen(
     val longExposing by vm.longExposing.collectAsStateWithLifecycle()
     val longProgress by vm.longExposureProgress.collectAsStateWithLifecycle()
     val mergeProgress by vm.burstProgress.collectAsStateWithLifecycle()
+    val burstStatus by vm.burstStatus.collectAsStateWithLifecycle()
     val lastShot by vm.lastShot.collectAsStateWithLifecycle()
     val sessionOnlyGallery by vm.sessionOnlyGallery.collectAsStateWithLifecycle()
     val sessionGalleryUris by vm.sessionGalleryUris.collectAsStateWithLifecycle()
@@ -275,6 +280,7 @@ fun CameraScreen(
     val screenFlashCamera by vm.screenFlashCamera.collectAsStateWithLifecycle()
     val screenFlashLit by vm.screenFlashLit.collectAsStateWithLifecycle()
     val hiRes by vm.hiRes.collectAsStateWithLifecycle()
+    val jpegLens by vm.jpegLens.collectAsStateWithLifecycle()
     val lowLight by vm.lowLight.collectAsStateWithLifecycle()
     val qrCode by vm.qrCode.collectAsStateWithLifecycle()
     val videoMode by vm.videoMode.collectAsStateWithLifecycle()
@@ -452,7 +458,7 @@ fun CameraScreen(
                 // Frames are in the FX panel by the shutter. Portrait (depth map) and burst merge need hundreds of MB: hidden under 6 GB (DeviceMemory).
                 if (DeviceMemory.heavyFeatures) {
                     PortraitButton(settings.portraitActive, vm::togglePortrait)
-                    BurstButton(settings.burstMode, lowLight, hiRes, flashAvailable && settings.flash != FlashMode.OFF) { vm.setBurstMode(settings.burstMode.next()) }
+                    BurstButton(settings.burstMode, settings.burstFrameCount, lowLight, hiRes, flashAvailable && settings.flash != FlashMode.OFF) { vm.setBurstMode(settings.burstMode.next()) }
                 }
                 // LONG and double exposures shoot without the flash (it waits for Photo mode).
                 if (flashAvailable && !longMode && !doubleMode) FlashButton(settings.flash, screenFlashCamera, vm::cycleFlash)
@@ -483,11 +489,11 @@ fun CameraScreen(
             longMode -> CaptureMode.LONG
             else -> CaptureMode.PHOTO
         }
+        // Stays while it is on, even on a lens it can't use (the shutter says so), so it can always be turned off.
+        val doubleChipShown = !easy && !street && !videoMode && recordingMs == null && (doubleMode || (!jpegLens && !hiRes))
         val doublePill = @Composable {
             DoubleExposurePill(
                 blend = settings.doubleExposureBlend,
-                held = doubleFirstHeld,
-                onOpen = { fxOpen = true },
                 onDiscard = vm::discardDoubleExposure,
             )
         }
@@ -504,7 +510,6 @@ fun CameraScreen(
             FxButton(
                 leak = settings.randomLightLeak,
                 frame = settings.photoFrame != PhotoFrame.NONE,
-                double = doubleMode,
                 open = fxOpen,
                 onClick = { fxOpen = !fxOpen },
             )
@@ -533,8 +538,13 @@ fun CameraScreen(
         }
         val modeSwitchEnabled = recordingMs == null && !longExposing && selfTimerLeft == null
         // The next shot (or the one running) merges frames: the same conditions as CameraViewModel.shootNow's burst.
-        val mergeArmed = !videoMode && !longModeSet && !longExposing && !hiRes && !screenFlashCamera &&
-            (merging || (settings.flash == FlashMode.OFF && settings.burstFrames(lowLight) > 1))
+        val plannedBurstFrames = if (
+            status == CameraStatus.READY && !videoMode && !longMode && !longExposing && !doubleMode &&
+            !hiRes && !jpegLens && (!flashAvailable || shown.flash == FlashMode.OFF)
+        ) {
+            shown.burstFrames(lowLight).takeIf { it > 1 }
+        } else null
+        val mergeArmed = (merging && !longExposing) || plannedBurstFrames != null
         val shutterButton = @Composable {
             Shutter(
                 enabled = videoSaving == null && (selfTimerLeft != null || (status == CameraStatus.OPENING && !videoMode) || (status == CameraStatus.READY && (!merging || longExposing))),
@@ -544,6 +554,9 @@ fun CameraScreen(
                 stopLabel = stopLabel,
                 queued = shutterQueued,
                 merge = mergeArmed,
+                plannedFrames = plannedBurstFrames,
+                burstProgress = mergeProgress,
+                burstStatus = burstStatus,
                 onClick = vm::shutter,
                 modifier = Modifier.graphicsLayer {
                     scaleX = shutterScale.value
@@ -965,15 +978,35 @@ fun CameraScreen(
                                 .padding(horizontal = 7.dp, vertical = 3.dp),
                         )
                     }
-                    // A narrow column in the bottom right corner, beside the lens selector.
-                    if (shown.zoomMode == ZoomMode.ZOOM && shown.showZoomControl && !stockTrayOpen && !manualOpen) {
-                        ZoomControl(
-                            zoom = displayZoom,
-                            onZoom = { vm.setZoom(it, commitLensSwitch = true) },
+                    // A narrow column in the bottom right corner, beside the lens selector; double exposure's chip mirrors it on the right.
+                    val zoomControlShown = shown.zoomMode == ZoomMode.ZOOM && shown.showZoomControl && !stockTrayOpen && !manualOpen
+                    val portraitDoubleChip = doubleChipShown && !landscape && !stockTrayOpen && !manualOpen && !longPanelOpen && !fxOpen
+                    if (zoomControlShown || portraitDoubleChip) {
+                        Column(
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
-                                .padding(end = 8.dp, bottom = 16.dp),
-                        )
+                                .padding(end = if (zoomControlShown) 8.dp else 16.dp, bottom = 16.dp),
+                            horizontalAlignment = Alignment.End,
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            if (portraitDoubleChip) {
+                                DoubleExposureChip(
+                                    on = doubleMode,
+                                    blend = settings.doubleExposureBlend,
+                                    held = doubleFirstHeld,
+                                    enabled = !merging && status == CameraStatus.READY,
+                                    compact = false,
+                                    onToggle = { vm.setDoubleExposure(if (doubleMode) null else settings.doubleExposureBlend) },
+                                    onSelect = vm::setDoubleExposure,
+                                )
+                            }
+                            if (zoomControlShown) {
+                                ZoomControl(
+                                    zoom = displayZoom,
+                                    onZoom = { vm.setZoom(it, commitLensSwitch = true) },
+                                )
+                            }
+                        }
                     }
                     // Above the lens selector, out of the way of the focus ring and the top badges.
                     if (!stockTrayOpen && !manualOpen) {
@@ -1111,7 +1144,7 @@ fun CameraScreen(
                         exit = slideOutVertically(tween(160)) { it } + fadeOut(tween(120)),
                         modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
                     ) {
-                        EffectsPanel(settings, vm, double = doubleMode, onClose = { fxOpen = false })
+                        EffectsPanel(settings, vm, onClose = { fxOpen = false })
                     }
                     // Non-blocking bottom-docked stock tray: keeps the upper viewfinder live while auditioning stocks.
                     AnimatedVisibility(
@@ -1307,13 +1340,28 @@ fun CameraScreen(
                                     alignEnd = true,
                                     onClick = { stockTrayOpen = !stockTrayOpen },
                                 )
-                                Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(
+                                    Modifier.padding(top = 4.dp).horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
                                     FilmToggle(settings.film, toggleFilm)
                                     if (Edition.monoLooks.isNotEmpty()) MonoToggle(settings.monoMode, toggleMono)
                                     if (!videoMode && recordingMs == null) fxButton()
+                                    if (doubleChipShown) {
+                                        DoubleExposureChip(
+                                            on = doubleMode,
+                                            blend = settings.doubleExposureBlend,
+                                            held = doubleFirstHeld,
+                                            enabled = !merging && status == CameraStatus.READY,
+                                            compact = true,
+                                            onToggle = { vm.setDoubleExposure(if (doubleMode) null else settings.doubleExposureBlend) },
+                                            onSelect = vm::setDoubleExposure,
+                                        )
+                                    }
                                 }
                                 if (longMode) Box(Modifier.padding(top = 6.dp)) { longPill() }
-                                if (doubleMode) Box(Modifier.padding(top = 6.dp)) { doublePill() }
+                                if (doubleMode && doubleFirstHeld) Box(Modifier.padding(top = 6.dp)) { doublePill() }
                             }
                         },
                         vm = vm,
@@ -1321,9 +1369,10 @@ fun CameraScreen(
                 } else {
                     // A clean screen (design page 01): the stock's name under the picture (a tap opens the stock tray
                     // with Film, B&W and Warmth or the filter), the manual controls' button at its right.
-                    if (longMode || doubleMode) {
-                        // LONG mode (as the iPhone): the preset and length beside the stock's name; double exposure: its
-                        // blend and the held first shot. ISO and shutter by hand wait in both, so no manual button.
+                    val doubleHeldPill = doubleMode && doubleFirstHeld
+                    if (longMode || doubleHeldPill) {
+                        // LONG mode (as the iPhone): the preset and length beside the stock's name; double exposure:
+                        // once the first shot is held, its blend · 1/2 capsule and discard button.
                         Row(
                             Modifier.fillMaxWidth().padding(horizontal = 16.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
@@ -1849,32 +1898,118 @@ private fun Shutter(
     busy: Boolean = false,
     size: Dp = 76.dp,
     merge: Boolean = false,
+    plannedFrames: Int? = null,
+    burstProgress: Float? = null,
+    burstStatus: app.rawboy.camera.capture.CameraController.BurstStatus? = null,
 ) {
     val stopping = stopLabel != null
+    val activeBurst = burstStatus.takeIf { !video && !stopping }
     // The shot will merge frames: an amber ring round the white disc.
-    val mergeRing = merge && !video && !stopping
-    val ring = if (queued || mergeRing) MaterialTheme.colorScheme.primary else if (enabled) Color.White else Color.Gray
+    val mergeRing = merge && !video && !stopping && activeBurst == null
+    val accent = MaterialTheme.colorScheme.primary
+    val ring = if (queued || mergeRing) accent else if (enabled) Color.White else Color.Gray
     // Video: a red dot; while recording, shooting a long exposure, or counting down a timer, a stop square.
     val fill = if (!video) { if (queued) ring else if (enabled) Color.White else Color.Gray } else if (enabled) Color(0xFFE53935) else Color.Gray
     val shape = if (stopping) RoundedCornerShape(8.dp) else CircleShape
+    val countBadge = when {
+        video || stopping -> null
+        activeBurst != null && !activeBurst.merging -> "${activeBurst.captured}/${activeBurst.total}"
+        activeBurst == null && mergeRing && plannedFrames != null -> "×$plannedFrames"
+        else -> null
+    }
+    val spokenState = when {
+        activeBurst != null -> tr("%s of %s frames", activeBurst.captured, activeBurst.total)
+        countBadge != null && plannedFrames != null -> tr("merges %s", tr("%s frames", plannedFrames))
+        else -> null
+    }
     Box(modifier.size(size), contentAlignment = Alignment.Center) {
-        Box(
-            Modifier
-                .size(size)
-                .border(BorderStroke(4.dp, ring), CircleShape)
-                .padding(if (stopping) size * (20f / 76f) else 8.dp)
-                .clip(shape)
-                .background(fill)
-                .clickable(
-                    enabled = enabled,
-                    onClickLabel = stopLabel ?: if (video) tr("Start recording") else tr("Take a photo"),
-                    role = Role.Button,
-                    onClick = onClick,
-                )
-                .semantics { contentDescription = stopLabel ?: if (video) tr("Record") else tr("Shutter") },
-        )
+        if (activeBurst != null) {
+            val fraction = (burstProgress ?: if (activeBurst.total > 0) activeBurst.captured.toFloat() / activeBurst.total else 0f).coerceIn(0f, 1f)
+            Box(
+                Modifier
+                    .size(size)
+                    .clickable(
+                        enabled = false,
+                        role = Role.Button,
+                        onClick = {},
+                    )
+                    .semantics {
+                        contentDescription = tr("Merging frames")
+                        if (spokenState != null) stateDescription = spokenState
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Canvas(Modifier.fillMaxSize()) {
+                    val strokePx = 4.dp.toPx()
+                    val inset = strokePx / 2f
+                    val arcSize = Size(this.size.width - strokePx, this.size.height - strokePx)
+                    drawArc(
+                        color = accent.copy(alpha = 0.28f),
+                        startAngle = 0f,
+                        sweepAngle = 360f,
+                        useCenter = false,
+                        topLeft = Offset(inset, inset),
+                        size = arcSize,
+                        style = Stroke(width = strokePx),
+                    )
+                    drawArc(
+                        color = accent,
+                        startAngle = -90f,
+                        sweepAngle = 360f * fraction,
+                        useCenter = false,
+                        topLeft = Offset(inset, inset),
+                        size = arcSize,
+                        style = Stroke(width = strokePx, cap = StrokeCap.Round),
+                    )
+                }
+                CircularProgressIndicator(Modifier.size(size * 0.36f), color = Color.White, strokeWidth = 2.5.dp)
+            }
+        } else {
+            Box(
+                Modifier
+                    .size(size)
+                    .border(BorderStroke(4.dp, ring), CircleShape)
+                    .padding(if (stopping) size * (20f / 76f) else 8.dp)
+                    .clip(shape)
+                    .background(fill)
+                    .clickable(
+                        enabled = enabled,
+                        onClickLabel = stopLabel ?: if (video) tr("Start recording") else tr("Take a photo"),
+                        role = Role.Button,
+                        onClick = onClick,
+                    )
+                    .semantics {
+                        contentDescription = stopLabel ?: if (video) tr("Record") else tr("Shutter")
+                        if (spokenState != null) stateDescription = spokenState
+                    },
+            )
+        }
         // After Stop: the file is being finished; a spinning ring says the app is working, not frozen.
-        if (busy) CircularProgressIndicator(Modifier.size(size), color = MaterialTheme.colorScheme.primary, strokeWidth = 4.dp)
+        if (busy) CircularProgressIndicator(Modifier.size(size), color = accent, strokeWidth = 4.dp)
+        // How many frames the shot merges: "×8" / "×4" before it, "3/8" while it is taken. A number, so it isn't colour alone.
+        if (countBadge != null) {
+            Text(
+                countBadge,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontSize = 13.sp,
+                    lineHeight = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFeatureSettings = "tnum",
+                ),
+                color = Color.Black,
+                maxLines = 1,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .offset(x = 3.dp, y = 12.dp)
+                    .defaultMinSize(minWidth = 28.dp, minHeight = 28.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(accent)
+                    .border(2.dp, Color.Black, RoundedCornerShape(14.dp))
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                    .wrapContentSize(Alignment.Center)
+                    .clearAndSetSemantics { },
+            )
+        }
     }
 }
 
@@ -2742,19 +2877,33 @@ private fun SettingsContent(settings: CameraSettings, vm: CameraViewModel, recor
             if (DeviceMemory.heavyFeatures) SettingsSection("Capture")
             if (DeviceMemory.heavyFeatures) {
                 SettingChoice(
-                    title = tr("Merge %s frames", CameraSettings.BURST_FRAMES),
-                    subtitle = "Less noise; hold still. Auto: low light only. Not with flash",
-                    options = listOf(BurstMode.ON, BurstMode.AUTO, BurstMode.OFF),
+                    title = tr("Burst merge"),
+                    subtitle = when (settings.burstMode) {
+                        BurstMode.OFF -> tr("Uses a single RAW frame for every shot")
+                        BurstMode.AUTO -> tr("Merges RAW frames in low light; single frame in good light")
+                        BurstMode.ON -> tr("Always merges RAW frames for cleaner shadows (flash off)")
+                    },
+                    options = listOf(BurstMode.OFF, BurstMode.AUTO, BurstMode.ON),
                     selected = settings.burstMode,
-                    label = { it.name.lowercase().replaceFirstChar { c -> c.uppercase() } },
+                    label = { tr(it.name.lowercase().replaceFirstChar { c -> c.uppercase() }) },
                     onSelect = vm::setBurstMode,
                 )
+                if (settings.burstMode != BurstMode.OFF) {
+                    SettingChoice(
+                        title = tr("Burst frames"),
+                        subtitle = tr("4 is faster; 8 gives cleaner shadows"),
+                        options = CameraSettings.BURST_FRAME_COUNTS,
+                        selected = settings.burstFrameCount,
+                        label = { tr("%s frames", it) },
+                        onSelect = vm::setBurstFrameCount,
+                    )
+                }
             }
             if (vm.rawViewfinderAvailable && DeviceMemory.heavyFeatures) {
                 SettingSwitch(
                     title = "Continuous RAW ring buffer",
                     subtitle = if (settings.burstMode == BurstMode.OFF) {
-                        "Turn on Merge frames above to use zero-shutter-lag stacking"
+                        "Turn on Burst merge above to use zero-shutter-lag stacking"
                     } else {
                         "Zero-shutter-lag frame stacking; uses ~200 MB more RAM and more battery"
                     },
@@ -3835,7 +3984,7 @@ private fun FrameButton(frame: PhotoFrame, onClick: () -> Unit) {
  * small "A".
  */
 @Composable
-private fun BurstButton(mode: BurstMode, lowLight: Boolean, hiRes: Boolean, flash: Boolean, onClick: () -> Unit) {
+private fun BurstButton(mode: BurstMode, frameCount: Int, lowLight: Boolean, hiRes: Boolean, flash: Boolean, onClick: () -> Unit) {
     val active = !hiRes && !flash && mode.merges(lowLight)
     val state = when {
         hiRes -> tr("Inactive (full sensor resolution)")
@@ -3847,7 +3996,7 @@ private fun BurstButton(mode: BurstMode, lowLight: Boolean, hiRes: Boolean, flas
     val tint = if (active) MaterialTheme.colorScheme.primary else LocalContentColor.current.copy(alpha = 0.6f)
     IconButton(onClick = onClick, modifier = Modifier.semantics { stateDescription = state }) {
         Box {
-            Icon(BurstIcon, contentDescription = tr("Merge %s frames", CameraSettings.BURST_FRAMES), tint = tint)
+            Icon(BurstIcon, contentDescription = tr("Merge %s frames", frameCount), tint = tint)
             if (mode == BurstMode.AUTO) {
                 Text(
                     "A",
@@ -3923,12 +4072,132 @@ private fun LongExposurePill(stack: LongExposureStack, seconds: Int, open: Boole
 
 
 /**
- * The double exposure's status beside the stock's name while it is on (FX): the blend ("Mix" or "Lighten"; a tap opens
- * FX, where it is picked) and, once the first shot is held, "1/2" and a ✕ that lets it go so the next press takes a new
- * first shot.
+ * The double exposure's chip (port of iOS `DoubleExposureChip`): beside the lens row in portrait (bottom-end of the
+ * viewfinder) and in landscape's chip row after FX. Off it is a quiet icon; on it is amber with the blend ("Mix",
+ * "Lighten", "Screen", or "Darken"), and "1/2" once the first shot is held. A tap switches it on (the last blend) or
+ * off; a press-and-hold gives haptic feedback and opens a menu to pick a blend (with subtitles) or turn it off.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun DoubleExposureChip(
+    on: Boolean,
+    blend: DoubleExposureBlend,
+    held: Boolean,
+    enabled: Boolean,
+    compact: Boolean,
+    onToggle: () -> Unit,
+    onSelect: (DoubleExposureBlend?) -> Unit,
+) {
+    var menuOpen by remember { mutableStateOf(false) }
+    val haptics = LocalHapticFeedback.current
+    val view = LocalView.current
+    val accent = MaterialTheme.colorScheme.primary
+    val text = if (on) (if (held) "1/2" else tr(blend.label)) else null
+    val fg = if (on) accent else Color.White.copy(alpha = 0.7f)
+    val bg = if (compact) Color(0xE6292929) else Color(0xA6000000)
+    val spokenValue = when {
+        !on -> tr("Off")
+        held -> tr("%s, first shot taken", tr(blend.label))
+        else -> tr(blend.label)
+    }
+    Box(Modifier.alpha(if (enabled) 1f else 0.4f)) {
+        Row(
+            modifier = Modifier
+                .defaultMinSize(minWidth = if (compact) 36.dp else 44.dp, minHeight = if (compact) 36.dp else 44.dp)
+                .clip(RoundedCornerShape(if (compact) 18.dp else 22.dp))
+                .background(bg)
+                .combinedClickable(
+                    enabled = enabled,
+                    role = Role.Button,
+                    onClickLabel = tr("Double exposure"),
+                    onLongClickLabel = tr("Hold for more choices"),
+                    onClick = {
+                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        onToggle()
+                    },
+                    onLongClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        menuOpen = true
+                    },
+                )
+                .semantics {
+                    contentDescription = tr("Double exposure")
+                    stateDescription = spokenValue
+                    selected = on
+                }
+                .padding(horizontal = if (compact) 10.dp else 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+        ) {
+            Icon(
+                LayersIcon,
+                contentDescription = null,
+                tint = fg,
+                modifier = Modifier.size(if (compact) 14.dp else 16.dp),
+            )
+            if (text != null) {
+                Text(
+                    text,
+                    style = (if (compact) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge).copy(
+                        fontWeight = FontWeight.SemiBold,
+                        fontFeatureSettings = "tnum",
+                    ),
+                    color = fg,
+                    maxLines = 1,
+                )
+            }
+        }
+        DropdownMenu(
+            expanded = menuOpen,
+            onDismissRequest = { menuOpen = false },
+        ) {
+            for (b in DoubleExposureBlend.entries) {
+                val active = on && b == blend
+                DropdownMenuItem(
+                    text = {
+                        Column {
+                            Text(
+                                tr(b.label),
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                            )
+                            Text(
+                                tr(b.subtitle),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    },
+                    trailingIcon = if (active) {
+                        { Icon(Icons.Filled.Check, contentDescription = null, tint = accent) }
+                    } else null,
+                    onClick = {
+                        menuOpen = false
+                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        onSelect(b)
+                    },
+                )
+            }
+            if (on) {
+                HorizontalDivider()
+                DropdownMenuItem(
+                    text = { Text(tr("Turn off"), color = MaterialTheme.colorScheme.error) },
+                    onClick = {
+                        menuOpen = false
+                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        onSelect(null)
+                    },
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Beside the stock's name once the double exposure's first shot is held: "Mix · 1/2" (what the chip's blend is) and a ✕
+ * that lets the shot go, so the next press takes a new first shot. Port of iOS `DoubleExposurePill`.
  */
 @Composable
-private fun DoubleExposurePill(blend: DoubleExposureBlend, held: Boolean, onOpen: () -> Unit, onDiscard: () -> Unit) {
+private fun DoubleExposurePill(blend: DoubleExposureBlend, onDiscard: () -> Unit) {
     val accent = MaterialTheme.colorScheme.primary
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(
@@ -3936,14 +4205,9 @@ private fun DoubleExposurePill(blend: DoubleExposureBlend, held: Boolean, onOpen
                 .heightIn(min = 36.dp)
                 .clip(RoundedCornerShape(18.dp))
                 .background(Color(0xFF2A2A2A))
-                .clickable(role = Role.Button, onClickLabel = tr("Opens the film effects"), onClick = onOpen)
-                .semantics {
+                .clearAndSetSemantics {
                     contentDescription = tr("Double exposure")
-                    stateDescription = if (held) {
-                        tr("%s, first shot taken", tr(blend.label))
-                    } else {
-                        tr(blend.label)
-                    }
+                    stateDescription = tr("%s, first shot taken", tr(blend.label))
                 }
                 .padding(start = 10.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -3951,24 +4215,25 @@ private fun DoubleExposurePill(blend: DoubleExposureBlend, held: Boolean, onOpen
             Icon(LayersIcon, contentDescription = null, tint = accent, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(6.dp))
             Text(
-                if (held) tr(blend.label) + " · 1/2" else tr(blend.label),
-                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                tr(blend.label) + " · 1/2",
+                style = MaterialTheme.typography.labelLarge.copy(
+                    fontWeight = FontWeight.SemiBold,
+                    fontFeatureSettings = "tnum",
+                ),
                 color = accent,
                 maxLines = 1,
             )
         }
-        if (held) {
-            Box(
-                Modifier
-                    .size(36.dp)
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(Color(0xFF2A2A2A))
-                    .clickable(role = Role.Button, onClick = onDiscard)
-                    .semantics { contentDescription = tr("Discard the first shot") },
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(CloseIcon, contentDescription = null, tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(18.dp))
-            }
+        Box(
+            Modifier
+                .size(36.dp)
+                .clip(RoundedCornerShape(18.dp))
+                .background(Color(0xFF2A2A2A))
+                .clickable(role = Role.Button, onClick = onDiscard)
+                .semantics { contentDescription = tr("Discard the first shot") },
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(CloseIcon, contentDescription = null, tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(18.dp))
         }
     }
 }
@@ -4072,11 +4337,11 @@ private fun LongExposurePanel(
 }
 
 /**
- * FX by the shutter (as the iPhone's): opens [EffectsPanel]. Dots under the letters light up for the light leak, the
- * frame and the double exposure.
+ * FX by the shutter (as the iPhone's): opens [EffectsPanel]. Dots under the letters light up for the light leak and the
+ * frame.
  */
 @Composable
-private fun FxButton(leak: Boolean, frame: Boolean, double: Boolean, open: Boolean, onClick: () -> Unit) {
+private fun FxButton(leak: Boolean, frame: Boolean, open: Boolean, onClick: () -> Unit) {
     val accent = MaterialTheme.colorScheme.primary
     Box(
         Modifier
@@ -4088,7 +4353,6 @@ private fun FxButton(leak: Boolean, frame: Boolean, double: Boolean, open: Boole
                 stateDescription = listOfNotNull(
                     if (leak) tr("Light leak") else null,
                     if (frame) tr("Frames") else null,
-                    if (double) tr("Double exposure") else null,
                 ).joinToString(", ").ifEmpty { tr("Off") }
             },
         contentAlignment = Alignment.Center,
@@ -4104,7 +4368,7 @@ private fun FxButton(leak: Boolean, frame: Boolean, double: Boolean, open: Boole
         ) {
             Text("FX", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold), color = Color.White)
             Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                for (on in listOf(leak, frame, double)) {
+                for (on in listOf(leak, frame)) {
                     Box(Modifier.size(4.dp).clip(CircleShape).background(if (on) accent else Color.White.copy(alpha = 0.25f)))
                 }
             }
@@ -4114,11 +4378,10 @@ private fun FxButton(leak: Boolean, frame: Boolean, double: Boolean, open: Boole
 
 /**
  * The FX panel (the iPhone's): the random light leak and how often it comes, sprocket holes on the short sides too, and
- * the frame (tapping the selected one turns frames off), the same settings as Settings › Look and Frames; and the double
- * exposure (Off, Mix, Lighten: PHOTO's next two presses make one picture), never remembered.
+ * the frame (tapping the selected one turns frames off), the same settings as Settings › Look and Frames.
  */
 @Composable
-private fun EffectsPanel(settings: CameraSettings, vm: CameraViewModel, double: Boolean, onClose: () -> Unit) {
+private fun EffectsPanel(settings: CameraSettings, vm: CameraViewModel, onClose: () -> Unit) {
     val leak = settings.randomLightLeak
     BottomPanel(tr("Effects"), onClose) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -4156,15 +4419,6 @@ private fun EffectsPanel(settings: CameraSettings, vm: CameraViewModel, double: 
             for (f in PhotoFrame.entries.filter { it != PhotoFrame.NONE }) {
                 val selected = settings.photoFrame == f
                 PanelChip(tr(f.label), selected, onClick = { vm.setPhotoFrame(if (selected) PhotoFrame.NONE else f) })
-            }
-        }
-        HorizontalDivider(color = Color(0xFF333338))
-        // Double exposure: the first press holds a shot, faint over the picture; the second lays its own over it.
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(tr("Double exposure"), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-            PanelChip(tr("Off"), selected = !double, onClick = { vm.setDoubleExposure(null) })
-            for (b in DoubleExposureBlend.entries) {
-                PanelChip(tr(b.label), selected = double && settings.doubleExposureBlend == b, onClick = { vm.setDoubleExposure(b) })
             }
         }
     }

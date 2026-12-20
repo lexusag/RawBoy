@@ -510,4 +510,17 @@ class CameraSettingsTest {
         )
         assertEquals(d, changed.resetToDefaults())
     }
+
+    @Test
+    fun burstFrameCountDefaultsToEightAndAppliesWhenMerging() {
+        val d = CameraSettings()
+        assertEquals(listOf(4, 8), CameraSettings.BURST_FRAME_COUNTS)
+        assertEquals(8, d.burstFrameCount)
+        assertEquals(1, d.copy(burstMode = BurstMode.OFF, burstFrameCount = 4).burstFrames(lowLight = true))
+        assertEquals(1, d.copy(burstMode = BurstMode.AUTO, burstFrameCount = 4).burstFrames(lowLight = false))
+        assertEquals(4, d.copy(burstMode = BurstMode.AUTO, burstFrameCount = 4).burstFrames(lowLight = true))
+        assertEquals(4, d.copy(burstMode = BurstMode.ON, burstFrameCount = 4).burstFrames(lowLight = false))
+        assertEquals(8, d.copy(burstMode = BurstMode.ON, burstFrameCount = 8).burstFrames(lowLight = false))
+        assertEquals(8, d.copy(burstFrameCount = 4).resetToDefaults().burstFrameCount)
+    }
 }
