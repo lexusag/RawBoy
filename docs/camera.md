@@ -643,7 +643,7 @@ With RawBoy Camera set as the default camera, double-pressing the power button c
 - A capsule by the stock's name (sideways: under Film and B&W on Android, the DOUBLE capsule on iOS) shows the blend and whether the first shot is held (**Mix · 1/2**). A tap switches the blend; ✕ drops the first shot.
   - **Mix**: the mean of the two, each at half strength, as two exposures on one frame of film at −1 EV each. Less noise than one shot.
   - **Lighten**: the brighter of the two at each point, for a figure against a bright sky or lights over a scene.
-- Switching lens, leaving DOUBLE or the app going away drops the first shot. The frames aren't lined up: a double exposure is meant to differ.
+- Switching lens or leaving DOUBLE drops the first shot. The frames aren't lined up: a double exposure is meant to differ.
 - No flash, burst merge or full sensor resolution in DOUBLE. On Android the manual ISO/shutter button gives way to the capsule; on iOS ISO and shutter by hand and locked exposure stay in force. iOS shoots both frames as 12 MP Bayer raws (ProRAW is already demosaiced), as LONG's Sky preset does, and turns ProRAW back on afterwards.
 - Not tried on a phone yet: the ghost's alignment with the live picture (zoom, sideways), the merged shot's exposure and white balance, and iOS's one-frame Bayer capture.
 
