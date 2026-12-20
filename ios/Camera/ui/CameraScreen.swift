@@ -11,9 +11,31 @@ private extension View {
         frame(width: cameraHitSize, height: cameraHitSize).contentShape(Rectangle())
     }
 
+    /**
+     A swipe down on a panel puts it away (the manual panel's rule for every panel over the picture): clearly more
+     down than sideways, at least 40 pt, so a horizontal scroll or a slider inside keeps its own drag. Not for panels
+     that scroll vertically.
+     */
+    func swipeDownToClose(_ close: @escaping () -> Void) -> some View {
+        simultaneousGesture(DragGesture(minimumDistance: 20).onEnded { drag in
+            let t = drag.translation
+            if t.height > 40, t.height > abs(t.width) * 1.5 { close() }
+        })
+    }
+
     /** Gone from the screen, touch and VoiceOver, its place kept. */
     func hidden(when gone: Bool) -> some View {
         opacity(gone ? 0 : 1).allowsHitTesting(!gone).accessibilityHidden(gone)
+    }
+}
+
+/** `swipeDownToClose`, switched off where the panel scrolls vertically. */
+private struct FxSwipe: ViewModifier {
+    let on: Bool
+    let close: () -> Void
+
+    func body(content: Content) -> some View {
+        if on { content.swipeDownToClose(close) } else { content }
     }
 }
 
@@ -550,6 +572,7 @@ struct CameraScreen: View {
                 }
                 .padding(.horizontal, 8)
                 .frame(height: cameraHitSize)
+                .swipeDownToClose { if nightMenu { withAnimation(.easeOut(duration: 0.16)) { nightMenu = false } } }
                 .accessibilityAction(.escape) { nightMenu = false }
             } else {
                 stockName(pill: tall)
@@ -584,6 +607,7 @@ struct CameraScreen: View {
             }
             .padding(.horizontal, 8)
             .frame(height: cameraHitSize)
+            .swipeDownToClose(closeLongMenu)
             .accessibilityAction(.escape, closeLongMenu)
         }
     }
@@ -596,6 +620,7 @@ struct CameraScreen: View {
             let x = mirrored ? capsule.maxX + 8 + size.width / 2 : capsule.minX - 8 - size.width / 2
             let y = min(max(capsule.midY, size.height / 2 + 8), geo.size.height - size.height / 2 - 8)
             LongExposureCard(vm: vm, close: closeLongMenu)
+                .swipeDownToClose(closeLongMenu)
                 .position(x: x, y: y)
         }
         .opacity(1 - vm.idleStage.dim)
@@ -1160,11 +1185,15 @@ struct CameraScreen: View {
             Group {
             if stockTrayOpen {
                 if vm.recordingSeconds == nil {
-                    stockTray.padding(.bottom, bottomInset).transition(.move(edge: .bottom).combined(with: .opacity))
+                    stockTray.padding(.bottom, bottomInset)
+                        .swipeDownToClose { withAnimation(.easeOut(duration: 0.16)) { stockTrayOpen = false } }
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             } else if fxShown {
                 VStack(spacing: 8) {
                     effectsPanel
+                        // Sideways the settings scroll vertically: the Done button closes there.
+                        .modifier(FxSwipe(on: !landscape) { withAnimation(.easeOut(duration: 0.16)) { fxOpen = false } })
                         .frame(maxWidth: landscape ? Self.panelWidthSideways : .infinity)
                         .clipShape(RoundedRectangle(cornerRadius: landscape ? 12 : 0))
                     if landscape { sidewaysChips }
@@ -1214,10 +1243,7 @@ struct CameraScreen: View {
                             .contentShape(Rectangle())
                             .onTapGesture {}
                             // A swipe down on the panel puts it away; over the picture it stays EV's.
-                            .simultaneousGesture(DragGesture(minimumDistance: 20).onEnded { drag in
-                                let t = drag.translation
-                                if t.height > 40, t.height > abs(t.width) * 1.5 { closePanel() }
-                            })
+                            .swipeDownToClose(closePanel)
                             .frame(maxWidth: landscape ? Self.panelWidthSideways : .infinity)
                             // Sideways the panel lies on the picture; beside it the picture still takes taps
                             // and swipes.
