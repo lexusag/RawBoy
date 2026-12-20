@@ -79,6 +79,20 @@ final class VideoEditorTests: XCTestCase {
         XCTAssertEqual(saved.resolved(from: folder), p)
     }
 
+    func testAutomaticSizeFollowsThePictureInEvenPixels() throws {
+        let size = VideoProject.automaticSize(forPicture: 4001, 3001)
+        XCTAssertEqual(size?.width, 4000)
+        XCTAssertEqual(size?.height, 3000)
+        XCTAssertNil(VideoProject.automaticSize(forPicture: 0, 0))
+        XCTAssertTrue(VideoProject().automaticSize)
+        var p = VideoProject()
+        p.automaticSize = false
+        XCTAssertFalse(try VideoProject.decode(p.encoded()).automaticSize)
+        // Files from before the setting existed are automatic.
+        XCTAssertTrue(try VideoProject.decode(Data(#"{"width":1280}"#.utf8)).automaticSize)
+        XCTAssertTrue(VideoFrameSize.presets.contains { $0.width == 1280 && $0.height == 720 })
+    }
+
     func testRoundTripAndForwardCompatibleDecoding() throws {
         var p = project([2])
         p.clips[0].grade.kind = .film

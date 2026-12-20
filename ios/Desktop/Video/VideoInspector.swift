@@ -181,12 +181,14 @@ struct VideoInspector: View {
     private var sequenceSections: some View {
         Text(model.title).font(.headline)
         section("Sequence") {
-            Picker("Size", selection: Binding(
-                get: { VideoFrameSize.presets.first { $0.width == model.project.width && $0.height == model.project.height } },
-                set: { if let s = $0 { model.setFrameSize(s) } })) {
-                if !VideoFrameSize.presets.contains(where: { $0.width == model.project.width && $0.height == model.project.height }) {
-                    Text("\(model.project.width) × \(model.project.height) (first clip)").tag(VideoFrameSize?.none)
-                }
+            Picker("Size", selection: Binding<VideoFrameSize?>(
+                get: {
+                    model.project.automaticSize ? nil : VideoFrameSize.presets.first {
+                        $0.width == model.project.width && $0.height == model.project.height
+                    }
+                },
+                set: { if let s = $0 { model.setFrameSize(s) } else { model.setAutomaticSize() } })) {
+                Text("Automatic, first clip (\(model.project.width) × \(model.project.height))").tag(VideoFrameSize?.none)
                 ForEach(VideoFrameSize.presets, id: \.self) { Text($0.label).tag(Optional($0)) }
             }
             Picker("Frame rate", selection: Binding(get: { model.project.fps }, set: { model.setFps($0) })) {
