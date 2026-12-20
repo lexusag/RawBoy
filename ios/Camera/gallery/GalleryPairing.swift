@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 /** Filter tabs in the internal gallery grid. */
@@ -214,6 +215,60 @@ enum GalleryPairing {
         let s = total % 60
         if h > 0 { return String(format: "%d:%02d:%02d", h, m, s) }
         return String(format: "%d:%02d", m, s)
+    }
+}
+
+/** The kind of one file (resource) inside a Photos asset, without Photos: PHAssetResourceType's few cases that matter. */
+enum GalleryResourceKind: Equatable, Sendable {
+    case photo
+    case video
+    case fullSizePhoto
+    case alternatePhoto
+    case other
+}
+
+/** One resource of a Photos asset, as the gallery sees it. */
+struct GalleryResource: Equatable, Sendable {
+    let kind: GalleryResourceKind
+    let filename: String
+}
+
+/**
+ * Which resource of a Photos asset is its picture, and which is a RAW+JPEG pair's DNG. PhotoKit's resource list has no
+ * promised order: a one-asset pair can list its DNG (`.alternatePhoto`) first, and taking the first entry then made the
+ * gallery treat the DNG as the photo. Here the picture is the `.photo` resource, then `.video`, never the alternate.
+ */
+enum GalleryResources {
+    /** Indices into [resources]: the asset's picture (nil: none) and its RAW alternate (only beside a `.photo`). */
+    static func pick(_ resources: [GalleryResource]) -> (main: Int?, rawAlternate: Int?) {
+        let main = resources.firstIndex { $0.kind == .photo }
+            ?? resources.firstIndex { $0.kind == .video }
+            ?? resources.firstIndex { $0.kind == .fullSizePhoto }
+            ?? resources.firstIndex { $0.kind != .alternatePhoto }
+            ?? (resources.isEmpty ? nil : 0)
+        guard let main, resources[main].kind == .photo else { return (main, nil) }
+        let raw = resources.firstIndex { $0.kind == .alternatePhoto && isRawName($0.filename) }
+        return (main, raw)
+    }
+
+    /**
+     * The long side (pixels) to decode a picture of [width] x [height] at (EXIF [orientation] 5-8 turns it) so it covers
+     * ([fill]) or fits [target]; never more than the picture's own long side.
+     */
+    static func decodeLongSide(width: Int, height: Int, orientation: Int, target: CGSize, fill: Bool) -> Int {
+        let turned = (5...8).contains(orientation)
+        let w = Double(turned ? height : width)
+        let h = Double(turned ? width : height)
+        guard w > 0, h > 0, target.width > 0, target.height > 0 else { return max(width, height) }
+        let sx = Double(target.width) / w
+        let sy = Double(target.height) / h
+        let scale = min(1, fill ? max(sx, sy) : min(sx, sy))
+        return max(1, Int((max(w, h) * scale).rounded(.up)))
+    }
+
+    /** RawBoy's RAW alternates are DNGs. */
+    static func isRawName(_ filename: String) -> Bool {
+        (filename as NSString).pathExtension.lowercased() == "dng"
     }
 }
 

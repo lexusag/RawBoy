@@ -1,3 +1,4 @@
+import CoreGraphics
 import XCTest
 
 final class GalleryPairingTests: XCTestCase {
@@ -91,5 +92,70 @@ final class GalleryPairingTests: XCTestCase {
         XCTAssertEqual(GalleryGestures.classifyVerticalSwipe(dx: 2, dy: 30, velocityY: 100), .none)
         XCTAssertEqual(GalleryGestures.dragDownScale(0), 1, accuracy: 1e-4)
         XCTAssertEqual(GalleryGestures.dragDownBackdropAlpha(-20), 1, accuracy: 1e-4)
+    }
+
+    // MARK: - Which resource of an asset is its picture
+
+    private func res(_ kind: GalleryResourceKind, _ name: String) -> GalleryResource {
+        GalleryResource(kind: kind, filename: name)
+    }
+
+    func testPairPicksTheJpegWhateverTheResourceOrder() {
+        let jpegFirst = [res(.photo, "IMG_1-camera.jpg"), res(.alternatePhoto, "IMG_1.dng")]
+        let dngFirst = [res(.alternatePhoto, "IMG_1.dng"), res(.photo, "IMG_1-camera.jpg")]
+        let picked1 = GalleryResources.pick(jpegFirst)
+        XCTAssertEqual(picked1.main, 0)
+        XCTAssertEqual(picked1.rawAlternate, 1)
+        let picked2 = GalleryResources.pick(dngFirst)
+        XCTAssertEqual(picked2.main, 1, "the DNG alternate listed first must not become the picture")
+        XCTAssertEqual(picked2.rawAlternate, 0)
+        XCTAssertEqual(dngFirst[picked2.main!].filename, "IMG_1-camera.jpg")
+    }
+
+    func testPairPicksThePhotoOverOtherResourcesListedFirst() {
+        let list = [res(.other, "adjustments.plist"), res(.fullSizePhoto, "FullSizeRender.jpg"),
+                    res(.alternatePhoto, "IMG_1.dng"), res(.photo, "IMG_1-camera.heic")]
+        let picked = GalleryResources.pick(list)
+        XCTAssertEqual(picked.main, 3)
+        XCTAssertEqual(picked.rawAlternate, 2)
+    }
+
+    func testAlternateIsOnlyARawBesideAPhoto() {
+        // A non-DNG alternate is no RAW.
+        XCTAssertNil(GalleryResources.pick([res(.alternatePhoto, "IMG_1.heic"), res(.photo, "IMG_1.jpg")]).rawAlternate)
+        // A video with an alternate is no RAW+JPEG pair.
+        let video = GalleryResources.pick([res(.alternatePhoto, "IMG_1.dng"), res(.video, "VID_1.mov")])
+        XCTAssertEqual(video.main, 1)
+        XCTAssertNil(video.rawAlternate)
+        // An asset that holds only the alternate still shows something, but isn't a pair.
+        let lone = GalleryResources.pick([res(.alternatePhoto, "IMG_1.dng")])
+        XCTAssertEqual(lone.main, 0)
+        XCTAssertNil(lone.rawAlternate)
+        XCTAssertEqual(GalleryResources.pick([]).main, nil)
+    }
+
+    func testSingleFilesUnchanged() {
+        let jpeg = GalleryResources.pick([res(.photo, "IMG_1-camera.jpg")])
+        XCTAssertEqual(jpeg.main, 0)
+        XCTAssertNil(jpeg.rawAlternate)
+        let dng = GalleryResources.pick([res(.photo, "IMG_1.dng")])
+        XCTAssertEqual(dng.main, 0)
+        XCTAssertNil(dng.rawAlternate)
+        let video = GalleryResources.pick([res(.video, "VID_1-camera.mov")])
+        XCTAssertEqual(video.main, 0)
+    }
+
+    func testDecodeLongSideCoversOrFitsTheTarget() {
+        // 4000 x 3000 into a 480 px square: covering needs the short side at 480, fitting the long side.
+        XCTAssertEqual(GalleryResources.decodeLongSide(width: 4000, height: 3000, orientation: 1,
+                                                       target: CGSize(width: 480, height: 480), fill: true), 640)
+        XCTAssertEqual(GalleryResources.decodeLongSide(width: 4000, height: 3000, orientation: 1,
+                                                       target: CGSize(width: 480, height: 480), fill: false), 480)
+        // Portrait by EXIF (6): into a tall screen it fits by height.
+        XCTAssertEqual(GalleryResources.decodeLongSide(width: 4000, height: 3000, orientation: 6,
+                                                       target: CGSize(width: 1000, height: 2000), fill: false), 1334)
+        // Never above the picture's own size.
+        XCTAssertEqual(GalleryResources.decodeLongSide(width: 4000, height: 3000, orientation: 1,
+                                                       target: CGSize(width: 9000, height: 9000), fill: false), 4000)
     }
 }
