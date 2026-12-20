@@ -16,7 +16,7 @@ final class DoubleExposureTests: XCTestCase {
         XCTAssertEqual(DoubleExposureBlend.darken.next, .mix)
         XCTAssertEqual(DoubleExposureBlend.mix.effectiveFrames, 2)
         XCTAssertEqual(DoubleExposureBlend.lighten.effectiveFrames, 1)
-        XCTAssertEqual(DoubleExposureBlend.screen.effectiveFrames, 1)
+        XCTAssertEqual(DoubleExposureBlend.screen.effectiveFrames, 2)
         XCTAssertEqual(DoubleExposureBlend.darken.effectiveFrames, 1)
     }
 
@@ -60,14 +60,16 @@ final class DoubleExposureTests: XCTestCase {
         XCTAssertEqual(HeldBlend.lighten.apply(0.2, 0.8), 0.8, accuracy: 1e-6)
         XCTAssertEqual(HeldBlend.lighten.apply(0.9, 0.3), 0.9, accuracy: 1e-6)
 
-        // Screen: 1 - (1 - a)(1 - b) in linear light, clamped to 0...1
+        // Screen: 1 - (1 - a)(1 - b) in linear light, inputs capped at 1
         XCTAssertEqual(HeldBlend.screen.apply(0, 0), 0, accuracy: 1e-6)
         XCTAssertEqual(HeldBlend.screen.apply(0.5, 0.5), 0.75, accuracy: 1e-6)
         XCTAssertEqual(HeldBlend.screen.apply(0.2, 0.5), 0.6, accuracy: 1e-6)
         XCTAssertEqual(HeldBlend.screen.apply(0.25, 0.6), 0.7, accuracy: 1e-6)
         XCTAssertEqual(HeldBlend.screen.apply(1, 0.4), 1, accuracy: 1e-6)
         XCTAssertEqual(HeldBlend.screen.apply(0.4, 1), 1, accuracy: 1e-6)
-        XCTAssertEqual(HeldBlend.screen.apply(-0.2, 0.5), 0.5, accuracy: 1e-6)
+        // Below black stays linear (noise around black averages out instead of lifting the shadows).
+        XCTAssertEqual(HeldBlend.screen.apply(-0.2, 0.5), 0.4, accuracy: 1e-6)
+        XCTAssertEqual(HeldBlend.screen.apply(-0.01, 0), -0.01, accuracy: 1e-6)
         XCTAssertEqual(HeldBlend.screen.apply(1.5, 0.3), 1, accuracy: 1e-6)
 
         // Darken: min(a, b)

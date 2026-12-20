@@ -19,7 +19,7 @@ enum DoubleExposureBlend: String, CaseIterable, Equatable, Sendable {
      */
     case lighten
     /**
-     * Soft linear-light brightening without clipping: `1 - (1 - a)(1 - b)` over `0...1`. Good for lights and
+     * Soft linear-light brightening without clipping: `1 - (1 - a)(1 - b)` (white = 1). Good for lights and
      * silhouettes without blowing out highlights.
      */
     case screen
@@ -65,8 +65,12 @@ enum DoubleExposureBlend: String, CaseIterable, Equatable, Sendable {
         return all[(idx + 1) % all.count]
     }
 
-    /** Frames the result is worth for noise (as a merge's effective frames): the mean of two halves the noise's variance. */
-    var effectiveFrames: Float { self == .mix ? 2 : 1 }
+    /**
+     * Frames the result is worth for noise (as a merge's effective frames): the mean of two halves the noise's variance,
+     * and Screen is close to their sum below the highlights (`a + b - ab`), which gains the same. Lighten and Darken keep
+     * one shot's sample at each point.
+     */
+    var effectiveFrames: Float { self == .mix || self == .screen ? 2 : 1 }
 
     /** UserDefaults key for the remembered blend mode. */
     static let defaultsKey = "camera.doubleExposureBlend"

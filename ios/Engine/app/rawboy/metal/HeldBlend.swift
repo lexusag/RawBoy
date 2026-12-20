@@ -10,14 +10,16 @@ public enum HeldBlend: Int, CaseIterable, Equatable, Sendable {
     case mix = 0
     /** Per-pixel maximum: `max(a, b)`. */
     case lighten = 1
-    /** Soft linear-light brightening without clipping: `1 - (1 - a)(1 - b)` over `0...1`. */
+    /** Soft linear-light brightening without clipping: `1 - (1 - a)(1 - b)`, i.e. `a + b - ab`, white at 1. */
     case screen = 2
     /** Per-pixel minimum: `min(a, b)`. */
     case darken = 3
 
     /**
-     * Combines two linear-light samples `a` and `b` (normalized `0...1`, sensor black to white).
-     * `screen` clamps both inputs to `0...1` so values outside the sensor range never invert or clip below black.
+     * Combines two linear-light samples `a` and `b` (normalized: 0 = sensor black, 1 = white).
+     * `screen` caps both inputs at 1 (past white `1 - a` would turn negative and invert the other shot), but keeps
+     * samples below black: `a + b - ab` is linear in each, so the noise around black still averages out. Clipping it
+     * at 0 would lift and tint the deepest shadows, as clipped noise does elsewhere.
      */
     @inline(__always)
     public func apply(_ a: Float, _ b: Float) -> Float {
@@ -27,8 +29,8 @@ public enum HeldBlend: Int, CaseIterable, Equatable, Sendable {
         case .lighten:
             return max(a, b)
         case .screen:
-            let ca = min(max(a, 0), 1)
-            let cb = min(max(b, 0), 1)
+            let ca = min(a, 1)
+            let cb = min(b, 1)
             return 1 - (1 - ca) * (1 - cb)
         case .darken:
             return min(a, b)
