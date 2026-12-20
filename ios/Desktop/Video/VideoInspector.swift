@@ -20,7 +20,13 @@ struct VideoInspector: View {
 
     @ViewBuilder
     private func clipSections(_ clip: VideoClip) -> some View {
-        Text(clip.name).font(.headline).lineLimit(2)
+        HStack(alignment: .firstTextBaseline) {
+            Text(clip.name).font(.headline).lineLimit(2)
+            Spacer(minLength: 8)
+            Button("Done") { model.selected = nil }
+                .controlSize(.small)
+                .help("Deselect the clip and show the sequence settings (Esc, or click an empty part of the timeline)")
+        }
         if clip.isPhoto {
             section("Photo") {
                 slider("Shown for", clipBinding("photo-length", clip.sourceOut - clip.sourceIn) { c, v in c.sourceOut = c.sourceIn + v },
@@ -166,7 +172,7 @@ struct VideoInspector: View {
             Button("Whole File") { model.editSelected { $0.sourceIn = 0; $0.sourceOut = $0.sourceDuration } }.controlSize(.small)
         }
         }
-        Button("Show Sequence Settings") { model.selected = nil }.controlSize(.small)
+        Button("Done: Show Sequence Settings") { model.selected = nil }.controlSize(.small)
     }
 
     // MARK: Sequence

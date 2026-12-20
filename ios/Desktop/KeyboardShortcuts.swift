@@ -218,6 +218,10 @@ final class KeyboardShortcuts {
         case .delete, .forwardDelete:
             guard video.selected != nil else { return event }
             video.deleteSelected()
+        // Esc deselects the clip and returns to the sequence settings.
+        case .escape:
+            guard video.selected != nil else { return event }
+            video.selected = nil
         default: return event
         }
         return nil
