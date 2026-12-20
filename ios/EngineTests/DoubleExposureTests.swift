@@ -73,10 +73,74 @@ final class DoubleExposureTests: XCTestCase {
         XCTAssertEqual(image.height, 64)
     }
 
-    func testRawsOfDifferentSizesAreRefused() throws {
+    func testARawOfAnotherSizeIsFittedOntoTheFirst() throws {
         try XCTSkipUnless(RawImage.hasDngSdk, "built without Adobe DNG SDK")
         let (first, _, _, _) = pair()
         let (other, _, _, _) = pair(width: 32, height: 32)
-        XCTAssertThrowsError(try DoubleExposure.merge(first: first, second: other, blend: .mix))
+        let merged = try DoubleExposure.merge(first: first, second: other, blend: .mix)
+        let out = try MergedDngWriter.extractStage1(from: merged)
+        XCTAssertEqual(out.width, 64)
+        XCTAssertEqual(out.height, 48)
+    }
+
+    // MARK: CfaFit (another lens's raw onto the first's grid)
+
+    private func raw(_ w: Int, _ h: Int, orientation: Int = 1, black: Float = 64, white: Float = 1023,
+                     neutral: [Float] = [0.5, 1, 0.6], value: (Int, Int) -> Float) -> CfaRaw {
+        var s = [UInt16](repeating: 0, count: w * h)
+        for y in 0..<h { for x in 0..<w { s[y * w + x] = UInt16(black + value(x, y) * (white - black)) } }
+        return CfaRaw(width: w, height: h, samples: s, cfa: [0, 1, 1, 2], black: [black, black, black, black],
+                      white: white, neutral: neutral, orientation: orientation)
+    }
+
+    func testOrientationsGoUprightAndBack() {
+        for o in 1...8 {
+            let (x, y) = CfaFit.toUpright(o, 0.2, 0.7)
+            let (u, v) = CfaFit.fromUpright(o, x, y)
+            XCTAssertEqual(u, 0.2, accuracy: 1e-6, "orientation \(o)")
+            XCTAssertEqual(v, 0.7, accuracy: 1e-6, "orientation \(o)")
+        }
+    }
+
+    func testARawOnItselfStaysAsItIs() {
+        let a = raw(64, 48) { x, _ in Float(x) / 64 * 0.8 }
+        let out = CfaFit.fit(a, onto: a)
+        for y in 4..<44 { for x in 4..<60 {
+            XCTAssertEqual(Float(out[y * 64 + x]), Float(a.samples[y * 64 + x]), accuracy: 1.5)
+        } }
+    }
+
+    func testLevelsAndGreyMoveFromOneCameraToTheOther() {
+        let src = raw(40, 30, black: 256, white: 4095, neutral: [0.4, 1, 0.7]) { x, y in
+            let c = [[0, 1], [1, 2]][y & 1][x & 1]
+            return 0.3 * [0.4, 1, 0.7][c]
+        }
+        let dst = raw(40, 30, black: 64, white: 1023, neutral: [0.6, 1, 0.5]) { _, _ in 0 }
+        let out = CfaFit.fit(src, onto: dst)
+        let r = (Float(out[10 * 40 + 10]) - 64) / (1023 - 64)
+        let g = (Float(out[10 * 40 + 11]) - 64) / (1023 - 64)
+        let b = (Float(out[11 * 40 + 11]) - 64) / (1023 - 64)
+        XCTAssertEqual(g, 0.3, accuracy: 0.01)
+        XCTAssertEqual(r / g, 0.6, accuracy: 0.03)
+        XCTAssertEqual(b / g, 0.5, accuracy: 0.03)
+    }
+
+    func testClippedHighlightsStayClipped() {
+        let src = raw(40, 30, neutral: [0.4, 1, 0.7]) { _, _ in 1 }
+        let dst = raw(40, 30, neutral: [0.6, 1, 0.5]) { _, _ in 0 }
+        let out = CfaFit.fit(src, onto: dst)
+        XCTAssertEqual(out[10 * 40 + 10], 1023)
+        XCTAssertEqual(out[11 * 40 + 11], 1023)
+    }
+
+    func testATurnedRawLandsWhereItShowedUpright() {
+        // Upright, both show a bright top half. The source is stored turned (6): its sensor x runs down the upright picture.
+        let src = raw(48, 64, orientation: 6) { x, _ in x < 24 ? 0.8 : 0.1 }
+        let dst = raw(64, 48) { _, _ in 0 }
+        let out = CfaFit.fit(src, onto: dst)
+        let top = (Float(out[6 * 64 + 32]) - 64) / (1023 - 64)
+        let bottom = (Float(out[40 * 64 + 32]) - 64) / (1023 - 64)
+        XCTAssertGreaterThan(top, 0.5)
+        XCTAssertLessThan(bottom, 0.3)
     }
 }

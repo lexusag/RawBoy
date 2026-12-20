@@ -30,11 +30,4 @@ class DoubleExposureTest {
         assertEquals(2f, DoubleExposureBlend.MIX.effectiveFrames)
         assertEquals(1f, DoubleExposureBlend.LIGHTEN.effectiveFrames)
     }
-
-    @Test
-    fun aSecondShotNeedsTheSameCameraAndRawSize() {
-        assertTrue(doubleExposureMatches("0", 4080, 3072, "0", 4080, 3072))
-        assertFalse(doubleExposureMatches("0", 4080, 3072, "0/5", 4080, 3072))
-        assertFalse(doubleExposureMatches("0", 4080, 3072, "0", 8160, 6144))
-    }
 }

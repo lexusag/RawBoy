@@ -1657,14 +1657,12 @@ let ukrainian: [String: String] = [
         "%s, перший кадр знято",
     "Discard the first shot":
         "Скасувати перший кадр",
-    "Another lens: the double exposure starts over":
-        "Інший об’єктив: подвійна експозиція починається спочатку",
     "Double exposure needs a lens with RAW":
         "Подвійній експозиції потрібен об’єктив із RAW",
     "First shot taken: frame the second":
         "Перший кадр знято: скомпонуйте другий",
     "Opens the film effects":
         "Відкриває ефекти плівки",
-    "FX › Double exposure (Mix or Lighten) lays PHOTO's next two shots in one photo: the first stays faint over the picture while you frame the second. A capsule by the film name shows it; ✕ starts over.":
-        "FX › Подвійна експозиція (Змішати або Світліше) накладає два наступні кадри ФОТО в одне фото: перший лишається напівпрозорим поверх зображення, поки ви компонуєте другий. Капсула біля назви плівки показує її; ✕ починає спочатку.",
+    "FX › Double exposure (Mix or Lighten) lays PHOTO's next two shots in one photo: the first stays faint over the picture while you frame the second, with any lens. A capsule by the film name shows it; ✕ starts over.":
+        "FX › Подвійна експозиція (Змішати або Світліше) накладає два наступні кадри ФОТО в одне фото: перший лишається напівпрозорим поверх зображення, поки ви компонуєте другий, будь-яким об’єктивом. Капсула біля назви плівки показує її; ✕ починає спочатку.",
 ]

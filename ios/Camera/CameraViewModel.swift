@@ -3855,7 +3855,7 @@ final class CameraViewModel: ObservableObject {
 
     /**
      DOUBLE mode's shutter: the first press takes a Bayer raw and holds it (nothing is saved), the second takes another
-     with the first's rotation and saves the two laid over each other as one photo. A lens change in between starts over.
+     with the phone's rotation now (from whichever lens) and saves the two laid over each other as one photo.
      */
     private func shootDouble(_ s: CameraSettings, degrees: Int, gps: [String: Any]?, name: String, meter: MeterArea,
                              mayHaveFace: Bool, frameNumber: Int, spotMetered: Bool, shotZoom: Float,
@@ -3865,11 +3865,8 @@ final class CameraViewModel: ObservableObject {
             message = tr("Double exposure needs a lens with RAW")
             return
         }
+        // The second shot may come from another lens: DoubleExposure.merge lays it onto the first's raw as composed.
         let lens = DoubleExposure.lensId(front: s.front, lens: s.lens)
-        if let held = doubleFirst, held.lens != lens {
-            discardDoubleExposure()
-            message = tr("Another lens: the double exposure starts over")
-        }
         let manual = manualExposure
         doubleBusy = true
         guard let first = doubleFirst else {
@@ -3906,7 +3903,7 @@ final class CameraViewModel: ObservableObject {
             defer { doubleBusy = false }
             do {
                 let second = try await controller.captureBayerFrame(
-                    shutterSound: s.shutterSound, deviceDegrees: first.deviceDegrees, gps: gps, exposureEv: s.exposureEv,
+                    shutterSound: s.shutterSound, deviceDegrees: degrees, gps: gps, exposureEv: s.exposureEv,
                     onShutter: { [weak self] in Task { @MainActor in self?.shutterCount += 1 } })
                 let firstDng = first.dng
                 let secondDng = second.dng

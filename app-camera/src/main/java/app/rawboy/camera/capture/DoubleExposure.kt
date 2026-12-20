@@ -39,15 +39,3 @@ enum class DoubleExposureBlend(
     }
 }
 
-/**
- * Whether a held first shot can take a second: the same camera (open id and physical lens) and the same raw size. A
- * lens switch in between ends the double exposure instead (CameraViewModel discards the first shot on a switch).
- */
-fun doubleExposureMatches(
-    firstCamera: String,
-    firstWidth: Int,
-    firstHeight: Int,
-    secondCamera: String,
-    secondWidth: Int,
-    secondHeight: Int,
-): Boolean = firstCamera == secondCamera && firstWidth == secondWidth && firstHeight == secondHeight

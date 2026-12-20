@@ -279,6 +279,7 @@ targets:
       - path: Camera/capture/LongExposurePreset.swift
       # DOUBLE mode's blends and raw merge (engine stack + DNG writer).
       - path: Camera/capture/DoubleExposure.swift
+      - path: Camera/capture/CfaFit.swift
       # Camera's exposure-only lock (pure Foundation).
       - path: Camera/capture/AeLock.swift
       # Camera's info readout and lock chip rules (pure).
@@ -524,6 +525,7 @@ targets:
       - path: Camera/capture/LongExposurePreset.swift
       # DOUBLE mode's blends and raw merge (engine stack + DNG writer).
       - path: Camera/capture/DoubleExposure.swift
+      - path: Camera/capture/CfaFit.swift
       # Camera's exposure-only lock (pure Foundation).
       - path: Camera/capture/AeLock.swift
       # Camera's info readout and lock chip rules (pure).

@@ -3088,11 +3088,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private fun switchTo(lens: CameraController.Info) {
         info = lens
         publishLensCapabilities(lens)
-        // A double exposure's two raws must come from one lens: a switch starts it over.
-        if (controller.doubleFirstHeld.value) {
-            discardDoubleExposure()
-            _message.value = tr("Another lens: the double exposure starts over")
-        }
+        // A held double exposure stays: the second shot may come from this lens (CfaFit lays it onto the first's raw).
         if (!lens.raw) _message.value = tr(NON_RAW_LENS_NOTE, lens.label)
         // A new lens must converge AE fresh; a lock comes back once it has (relockIfSettled).
         val relock = _exposureLocked.value || relockFrames != null
