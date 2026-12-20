@@ -81,12 +81,14 @@ header (which shows progress and status when collapsed), and all folders can be 
 - **Preview**: the camera's own JPEG is used when the raw has one; otherwise (DNGs, phones) a 1024 or 2048 px render, or none.
 - **Files at once**: Auto (default: a third of the cores, one on phones and machines under 8 GB) or 1 to 4 files in parallel, each in its own worker. A 50 MP photo needs up to 1 GB.
 - **Settings in file name** (off by default): adds the settings to the name, e.g. `DSC001-small-high.dng`, `DSC001-micro4000-good.dng`,
-  `DSC001-lossless.dng`; for DNG sources it replaces `-packed`.
+  `DSC001-lossless.dng`; it replaces `-packed`.
 - **When done** (off by default): *Pop-up* shows a message when every file is packed (count, sizes, failures). When the
   tab is in the background, a system notification too, if the browser allows notifications for the page (it asks when
   the option is turned on; Android Chrome shows only the pop-up).
-- Output: a folder (Chrome, Edge) or the browser's downloads. Names are the source's with `.dng`; DNG sources get
-  `-packed`. Originals are never changed.
+- Output: a folder (Chrome, Edge) or the browser's downloads. Names are the source's with `-packed.dng` (so a packed
+  file never shares a raw's stem, which would make an XMP sidecar next to the raw apply to it). Originals are never changed.
+- The DNG also carries the lens's focal and aperture range, the camera's and lens's serial numbers and the GPS time and
+  date stamps, when the raw has them. A DNG source's own JPEG preview is reused when it is big enough.
 
 ## Standard and Advanced
 
@@ -97,3 +99,19 @@ values once; changing an advanced row never changes another row. The *After pack
 the packed file.
 
 Settings are remembered in the browser (localStorage).
+
+## RawBoy Desktop's Packer
+
+The Mac app's Packer (⇧⌘P, [desktop.md](desktop.md)) is the same C++ (`dng_pack.cpp`) with a few things the browser can't do:
+
+- **Safe output.** The output's name is reserved (created exclusively) when a file starts, so parallel files never pick the
+  same name; the DNG is streamed to a hidden `.NAME.dng.partial` beside it and swapped in when finished. A failed or
+  stopped file leaves nothing. The output gets the source's creation and modification dates.
+- **Sidecars.** *Copy sidecars* (on by default) copies the source's `NAME.xmp` or `NAME.EXT.xmp` (any letter case) next to
+  the DNG as `OUTPUTNAME.xmp`, never over a file.
+- **Folders.** Into a chosen folder, the folders the files came from are kept under it (files added by themselves go to its root).
+- **Cloud files.** Online-only placeholders are listed as failed ("Online only: download it first") without being read.
+- **Stop** cancels the files being packed (the SDK polls a cancel flag; partial files are removed, the files go back to waiting).
+  Each row shows its progress; the run bar shows the megabytes saved and the time left; the Dock icon shows the files left;
+  a system notification says when a run ends while the Packer is in the background.
+- Files can be added during a run and join its queue.

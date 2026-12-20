@@ -264,7 +264,7 @@ struct FxPanel: View {
                     } label: {
                         Label("New random", systemImage: "dice")
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.rawboyPrimary)
                     .controlSize(.small)
                     .help("Generate a new random pattern with the same settings")
                     Spacer()

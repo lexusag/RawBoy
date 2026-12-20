@@ -14,6 +14,8 @@ public enum Packer {
     public struct PackError: LocalizedError {
         public let message: String
         public var errorDescription: String? { message }
+        /** The pack was stopped on request (the native error "cancelled"). */
+        public var isCancelled: Bool { message == "cancelled" }
     }
 
     /** Whether this build of the native library can pack (it needs the Adobe DNG SDK). */
@@ -90,33 +92,66 @@ public enum Packer {
     }
 
     /**
-     * Packs the file at [url] into [destination] (which must not exist: an existing file is never overwritten) with
-     * [settings], the encoder using [threads] threads. Blocks for seconds: call it off the main thread. The input is
-     * memory-mapped, the result written whole. Returns what the file was and what was written.
+     * Stops a pack from another thread: `cancel()` makes the native call give up at its next check (within a fraction of
+     * a second; the SDK polls while it works) with the error "cancelled". One token per pack; it can't be reused.
      */
-    public static func pack(_ url: URL, to destination: URL, settings: PackSettings, threads: Int) throws -> PackInfo {
+    public final class CancelToken: @unchecked Sendable {
+        fileprivate let flag: UnsafeMutablePointer<Int32>
+
+        public init() {
+            flag = .allocate(capacity: 1)
+            flag.initialize(to: 0)
+        }
+
+        deinit { flag.deallocate() }
+
+        /** A plain aligned store the native side reads without a lock: a stale read only delays the stop by one check. */
+        public func cancel() { flag.pointee = 1 }
+
+        public var isCancelled: Bool { flag.pointee != 0 }
+    }
+
+    /** Hands the native progress callback to a Swift closure. */
+    private final class ProgressBox: @unchecked Sendable {
+        let handler: @Sendable (Double) -> Void
+        init(_ handler: @escaping @Sendable (Double) -> Void) { self.handler = handler }
+    }
+
+    private static let reportProgress: @convention(c) (Double, UnsafeMutableRawPointer?) -> Void = { fraction, context in
+        guard let context else { return }
+        Unmanaged<ProgressBox>.fromOpaque(context).takeUnretainedValue().handler(fraction)
+    }
+
+    /**
+     * Packs the file at [url] into the file at [destination] (created or truncated; the caller owns it: a failed or
+     * cancelled pack leaves a partial file there to remove), with [settings], the encoder using [threads] threads. The DNG
+     * is streamed to disk as it is made. Blocks for seconds: call it off the main thread. The input is memory-mapped.
+     * [onProgress] gets 0...1 from any thread; [cancel] stops it (a PackError whose `isCancelled` is true). Returns what
+     * the file was and what was written.
+     */
+    public static func pack(_ url: URL, to destination: URL, settings: PackSettings, threads: Int, cancel: CancelToken,
+                            onProgress: @escaping @Sendable (Double) -> Void) throws -> PackInfo {
         let data = try Data(contentsOf: url, options: .alwaysMapped)
-        var options = RBPackOptions(mode: Int32(modeIndex(settings.format)), distance: settings.quality.distance,
-                                    effort: Int32(settings.speed.effort), maxSize: Int32(settings.maxSize),
-                                    previewSize: Int32(settings.preview.pixels), lensCorrections: settings.lensCorrections,
-                                    keepGps: settings.keepGps, threads: Int32(threads))
+        let box = ProgressBox(onProgress)
+        let path = destination.path
         // The SDK and LibRaw recurse deeply: a thread of its own with a big stack (the cooperative pool's is 512 KB).
-        let result = RawImage.onLargeStack { () -> Result<(Data, PackInfo), PackError> in
-            var out: UnsafeMutablePointer<UInt8>?
-            var outSize = 0
+        let result = RawImage.onLargeStack { () -> Result<PackInfo, PackError> in
+            var options = RBPackOptions(mode: Int32(modeIndex(settings.format)), distance: settings.quality.distance,
+                                        effort: Int32(settings.speed.effort), maxSize: Int32(settings.maxSize),
+                                        previewSize: Int32(settings.preview.pixels), lensCorrections: settings.lensCorrections,
+                                        keepGps: settings.keepGps, threads: Int32(threads), cancel: UnsafePointer(cancel.flag),
+                                        progress: reportProgress, progressContext: Unmanaged.passUnretained(box).toOpaque())
             var c = RBPackInfo()
             var error = [CChar](repeating: 0, count: 512)
             let ok = data.withUnsafeBytes { raw in
-                rb_pack(raw.bindMemory(to: UInt8.self).baseAddress, raw.count, &options, encodePreview, nil, &out, &outSize, &c,
-                        &error, error.count)
+                rb_pack_to_file(raw.bindMemory(to: UInt8.self).baseAddress, raw.count, &options, encodePreview, nil, path, &c,
+                                &error, error.count)
             }
-            guard ok, let out else { return .failure(PackError(message: String(cString: error))) }
-            // Handed on without a copy; the deallocator frees the C buffer.
-            return .success((Data(bytesNoCopy: out, count: outSize, deallocator: .custom { p, _ in rb_pack_free(p.assumingMemoryBound(to: UInt8.self)) }), info(c)))
+            // box and cancel are kept alive to here: the native call has returned and calls nothing back.
+            withExtendedLifetime((box, cancel)) {}
+            return ok ? .success(info(c)) : .failure(PackError(message: String(cString: error)))
         }
-        let (dng, packed) = try result.get()
-        try dng.write(to: destination, options: .withoutOverwriting)
-        return packed
+        return try result.get()
     }
 
     private static func modeIndex(_ f: PackFormat) -> Int {
