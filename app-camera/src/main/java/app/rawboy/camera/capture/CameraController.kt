@@ -2059,14 +2059,14 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
         location: Location? = null,
         /** A long exposure instead of a burst ([longExposureDng]); ignored with flash or at maximum resolution. */
         longExposure: LongExposure? = null,
+        /** Why the shot is a burst or not (mode, light), for the debug note; the frames actually merged are added here. */
+        note: String = "",
         /**
          * DOUBLE mode's second shot: one still laid over the held first one ([captureDoubleFirst]) as this blend says,
          * written as one DNG with the first shot's metadata and orientation ([doubleExposureDng]); ignored with flash or
          * at maximum resolution.
          */
         doubleExposure: DoubleExposureBlend? = null,
-        /** Why the shot is a burst or not (mode, light), for the debug note; the frames actually merged are added here. */
-        note: String = "",
         /** Street mode fast single-frame capture (fast FPS ceiling, HAL ZSL, optional shutter floor & 3-frame ZSL ring). */
         streetMode: Boolean = false,
         /** Street mode minimum shutter speed floor ([StreetShutter.AUTO] leaves AE in charge). */
