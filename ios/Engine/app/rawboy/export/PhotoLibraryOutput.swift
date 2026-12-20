@@ -23,6 +23,53 @@ public enum PhotoLibraryOutput {
                             keepOnFailure: Bool = false) async throws -> String? {
         var saved = false
         defer { if saved || !keepOnFailure { try? FileManager.default.removeItem(at: file) } }
+        let fullAccess = try await requestAccess()
+        // The album is a nicety: a failure to make it doesn't cost the photo, which still lands in the library.
+        let album = fullAccess ? await albumNamed(naming.folder) : nil
+        var createdId: String?
+        try await PHPhotoLibrary.shared().performChanges {
+            let request = PHAssetCreationRequest.forAsset()
+            request.addResource(with: video ? .video : .photo, fileURL: file, options: resourceOptions(file))
+            createdId = request.placeholderForCreatedAsset?.localIdentifier
+            add(request, to: [album])
+        }
+        saved = true
+        return createdId
+    }
+
+    /**
+     * Saves a developed photo and its raw as **one** Photos asset, the way the system camera keeps RAW+JPEG: [photo]
+     * is the asset's picture (what Photos shows, and what Edit → Cancel / Revert go back to) and [raw] its alternate
+     * (Photos' "Use RAW as Original" in Edit; shared with the photo as a pair). Two separate assets lose the look:
+     * Photos renders a DNG with its own RAW develop once it is edited. The asset joins every album in [albums] that
+     * can be made. Both files are deleted once Photos has them and kept on failure, so the caller can fall back to
+     * saving them one by one (Photos refuses some pairs) or retry later.
+     */
+    @discardableResult
+    public static func savePair(photo: URL, raw: URL, albums names: [String]) async throws -> String? {
+        let fullAccess = try await requestAccess()
+        var targets: [PHAssetCollection?] = []
+        if fullAccess {
+            for name in names {
+                let album = await albumNamed(name)
+                targets.append(album)
+            }
+        }
+        var createdId: String?
+        try await PHPhotoLibrary.shared().performChanges {
+            let request = PHAssetCreationRequest.forAsset()
+            request.addResource(with: .photo, fileURL: photo, options: resourceOptions(photo))
+            request.addResource(with: .alternatePhoto, fileURL: raw, options: resourceOptions(raw))
+            createdId = request.placeholderForCreatedAsset?.localIdentifier
+            add(request, to: targets)
+        }
+        try? FileManager.default.removeItem(at: photo)
+        try? FileManager.default.removeItem(at: raw)
+        return createdId
+    }
+
+    /** Asks for Photos access when not asked yet; true with full (or limited) access, false with add-only. */
+    private static func requestAccess() async throws -> Bool {
         var status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
         if status == .notDetermined { status = await PHPhotoLibrary.requestAuthorization(for: .readWrite) }
         let fullAccess = status == .authorized || status == .limited
@@ -31,22 +78,22 @@ public enum PhotoLibraryOutput {
             if addOnly == .notDetermined { addOnly = await PHPhotoLibrary.requestAuthorization(for: .addOnly) }
             guard addOnly == .authorized else { throw Failure(message: "RawBoy may not add photos (Settings › Privacy › Photos)") }
         }
-        // The album is a nicety: a failure to make it doesn't cost the photo, which still lands in the library.
-        let album = fullAccess ? await albumNamed(naming.folder) : nil
-        var createdId: String?
-        try await PHPhotoLibrary.shared().performChanges {
-            let options = PHAssetResourceCreationOptions()
-            options.originalFilename = file.lastPathComponent
-            let request = PHAssetCreationRequest.forAsset()
-            request.addResource(with: video ? .video : .photo, fileURL: file, options: options)
-            createdId = request.placeholderForCreatedAsset?.localIdentifier
-            if let album, let placeholder = request.placeholderForCreatedAsset,
-               let change = PHAssetCollectionChangeRequest(for: album) {
-                change.addAssets([placeholder] as NSArray)
-            }
+        return fullAccess
+    }
+
+    /** Keeps the file's own name in Photos. */
+    private static func resourceOptions(_ file: URL) -> PHAssetResourceCreationOptions {
+        let options = PHAssetResourceCreationOptions()
+        options.originalFilename = file.lastPathComponent
+        return options
+    }
+
+    /** Inside a change block: puts the new asset into each album that could be made. */
+    private static func add(_ request: PHAssetCreationRequest, to targets: [PHAssetCollection?]) {
+        guard let placeholder = request.placeholderForCreatedAsset else { return }
+        for case let album? in targets {
+            PHAssetCollectionChangeRequest(for: album)?.addAssets([placeholder] as NSArray)
         }
-        saved = true
-        return createdId
     }
 
     /** Photos refused an export, and the file was moved to [folder] (in the app's Documents, shown in Files) instead. */

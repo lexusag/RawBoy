@@ -169,4 +169,13 @@ final class UnsavedStoreTests: XCTestCase {
     func testFreeSpaceIsReported() {
         XCTAssertGreaterThan(UnsavedStore.freeBytes(), 0)
     }
+
+    func testRetryPairsAShotsPhotoWithItsDng() {
+        let dir = URL(fileURLWithPath: "/tmp/ready", isDirectory: true)
+        let files = ["IMG_1-camera.jpg", "IMG_1.dng", "IMG_2-camera.heic", "IMG_3.dng", "IMG_4-camera-001.jpg", "IMG_4-001.dng",
+                     "VID_5-camera.mp4"].map { dir.appendingPathComponent($0) }
+        let groups = UnsavedStore.retryGroups(files, jpegSuffix: "camera").map { $0.map(\.lastPathComponent) }
+        XCTAssertEqual(groups, [["IMG_1-camera.jpg", "IMG_1.dng"], ["IMG_2-camera.heic"], ["IMG_3.dng"],
+                                ["IMG_4-camera-001.jpg", "IMG_4-001.dng"], ["VID_5-camera.mp4"]])
+    }
 }

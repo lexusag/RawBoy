@@ -54,6 +54,27 @@ final class GalleryPairingTests: XCTestCase {
         XCTAssertEqual(GalleryPairing.badge(for: paired[3]), "RAW+HEIC")
     }
 
+    func testOneAssetRawPlusJpegIsAPairByItself() {
+        let entries = [
+            GalleryRawEntry(id: "1", displayName: "IMG_1-camera.jpg", dateAddedSeconds: 10, isRaw: false, isVideo: false, fileExtension: "jpg",
+                            rawAlternate: "IMG_1.dng"),
+            GalleryRawEntry(id: "2", displayName: "IMG_2-camera.jpg", dateAddedSeconds: 20, isRaw: false, isVideo: false, fileExtension: "jpg"),
+        ]
+        let paired = GalleryPairing.pair(entries)
+        XCTAssertEqual(paired.count, 2)
+        XCTAssertEqual(paired[1].kind, .rawPlusPhoto)
+        XCTAssertEqual(GalleryPairing.badge(for: paired[1]), "RAW+JPG")
+        XCTAssertEqual(paired[1].raw?.id, "1")
+        XCTAssertEqual(paired[1].raw?.displayName, "IMG_1.dng")
+        XCTAssertEqual(paired[1].raw?.isRaw, true)
+        XCTAssertTrue(paired[1].rawInsidePrimary)
+        // One asset: deleting the item deletes it once.
+        XCTAssertEqual(paired[1].allIds, ["1"])
+        XCTAssertEqual(paired[0].kind, .photo)
+        XCTAssertFalse(paired[0].rawInsidePrimary)
+        XCTAssertEqual(GalleryPairing.filter(paired, by: .raw).count, 1)
+    }
+
     func testFormatsVideoDurations() {
         XCTAssertEqual(GalleryPairing.formatDuration(0), "0:00")
         XCTAssertEqual(GalleryPairing.formatDuration(5.2), "0:05")

@@ -45,8 +45,14 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     private var scanGeneration = 0
     /** True while the library changed (or a shot was saved) with nobody looking: refresh on becoming visible. */
     private var stale = false
-    /** Original file name per asset: `PHAssetResource.assetResources` is slow, and names never change. */
-    private var filenameCache: [String: String] = [:]
+    /** Original file names per asset: `PHAssetResource.assetResources` is slow, and names never change. */
+    private var filenameCache: [String: AssetNames] = [:]
+
+    /** An asset's file name, and its RAW alternate's when it holds a RAW+JPEG pair. */
+    struct AssetNames: Sendable {
+        let main: String
+        let rawAlternate: String?
+    }
 
     /** Set by the gallery screen. While false, saves and library changes only mark the list stale. */
     var isVisible = false {
@@ -154,7 +160,8 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         preview: UIImage?,
         isRaw: Bool,
         isVideo: Bool,
-        fileExtension: String
+        fileExtension: String,
+        rawAlternate: String? = nil
     ) {
         updateAccessAndRegister()
         if hasLibraryReadAccess {
@@ -177,7 +184,8 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
             dateAddedSeconds: Date().timeIntervalSince1970,
             isRaw: isRaw,
             isVideo: isVideo,
-            fileExtension: fileExtension
+            fileExtension: fileExtension,
+            rawAlternate: rawAlternate
         )
         let rawList = sessionItems.flatMap { group -> [GalleryRawEntry] in
             if let r = group.raw, r.id != group.primary.id { return [group.primary, r] }
@@ -281,7 +289,8 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
             let dir = Self.shareDirectory.appendingPathComponent("\(index)", isDirectory: true)
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             let entry = (preferRaw ? item.raw : nil) ?? item.primary
-            if let asset = assetsById[entry.id], let url = await Self.exportAsset(asset, fallbackName: entry.displayName, into: dir) {
+            if let asset = assetsById[entry.id],
+               let url = await Self.exportAsset(asset, fallbackName: entry.displayName, raw: entry.isRaw && item.rawInsidePrimary, into: dir) {
                 urls.append(url)
             } else if let img = sessionImages[item.primary.id], let data = img.jpegData(compressionQuality: 0.95) {
                 // The in-session picture is a JPEG whatever the entry is (add-only access: a raw's entry has a .dng name).
@@ -353,11 +362,11 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         albumName: String,
         rawAlbumName: String,
         jpegSuffix: String,
-        knownNames: [String: String]
-    ) -> (groups: [GalleryItemGroup], assets: [String: PHAsset], names: [String: String]) {
+        knownNames: [String: AssetNames]
+    ) -> (groups: [GalleryItemGroup], assets: [String: PHAsset], names: [String: AssetNames]) {
         var entries: [GalleryRawEntry] = []
         var assets: [String: PHAsset] = [:]
-        var names: [String: String] = [:]
+        var names: [String: AssetNames] = [:]
 
         func collect(from title: String, assumeRaw: Bool) {
             let albumOpts = PHFetchOptions()
@@ -372,15 +381,19 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
                 if Task.isCancelled { stop.pointee = true; return }
                 if assets[asset.localIdentifier] != nil { return }
                 assets[asset.localIdentifier] = asset
-                let filename: String
-                if let known = knownNames[asset.localIdentifier] {
-                    filename = known
+                let known: AssetNames
+                if let cached = knownNames[asset.localIdentifier] {
+                    known = cached
                 } else {
                     let resources = PHAssetResource.assetResources(for: asset)
                     let preferredResource = resources.first(where: { $0.type == .photo || $0.type == .video || $0.type == .alternatePhoto }) ?? resources.first
-                    filename = preferredResource?.originalFilename ?? asset.localIdentifier
+                    // A photo with a RAW alternate: RawBoy's one-asset RAW+JPEG (or the system camera's).
+                    let alternate = resources.first(where: { $0.type == .alternatePhoto && $0.originalFilename.lowercased().hasSuffix(".dng") })
+                    known = AssetNames(main: preferredResource?.originalFilename ?? asset.localIdentifier,
+                                       rawAlternate: preferredResource?.type == .photo ? alternate?.originalFilename : nil)
                 }
-                names[asset.localIdentifier] = filename
+                names[asset.localIdentifier] = known
+                let filename = known.main
                 let ext = (filename as NSString).pathExtension.lowercased()
                 let isVideo = asset.mediaType == .video
                 let isRaw = !isVideo && (assumeRaw || ext == "dng")
@@ -392,7 +405,8 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
                     isRaw: isRaw,
                     isVideo: isVideo,
                     fileExtension: ext.isEmpty ? (isVideo ? "mov" : (isRaw ? "dng" : "jpg")) : ext,
-                    durationSeconds: isVideo ? asset.duration : 0
+                    durationSeconds: isVideo ? asset.duration : 0,
+                    rawAlternate: isVideo || isRaw ? nil : known.rawAlternate
                 ))
             }
         }
@@ -426,9 +440,11 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         }
     }
 
-    private nonisolated static func exportAsset(_ asset: PHAsset, fallbackName: String, into dir: URL) async -> URL? {
+    /** Writes [asset]'s original file into [dir]; [raw]: its RAW alternate (the DNG of a one-asset RAW+JPEG). */
+    private nonisolated static func exportAsset(_ asset: PHAsset, fallbackName: String, raw: Bool = false, into dir: URL) async -> URL? {
         let resources = PHAssetResource.assetResources(for: asset)
-        guard let resource = resources.first(where: { $0.type == .photo || $0.type == .video || $0.type == .fullSizePhoto }) ?? resources.first else {
+        let wanted = raw ? resources.first(where: { $0.type == .alternatePhoto }) : nil
+        guard let resource = wanted ?? resources.first(where: { $0.type == .photo || $0.type == .video || $0.type == .fullSizePhoto }) ?? resources.first else {
             return nil
         }
         let name = resource.originalFilename.isEmpty ? fallbackName : resource.originalFilename
@@ -534,16 +550,18 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     }
 
     private nonisolated static func formatFileSize(primary: PHAsset, raw: PHAsset?) -> String? {
-        func bytes(of asset: PHAsset) -> Int64? {
-            guard let res = PHAssetResource.assetResources(for: asset).first,
-                  let size = res.value(forKey: "fileSize") as? Int64, size > 0 else { return nil }
+        func bytes(of asset: PHAsset, alternate: Bool = false) -> Int64? {
+            let resources = PHAssetResource.assetResources(for: asset)
+            let res = alternate ? resources.first(where: { $0.type == .alternatePhoto })
+                : resources.first(where: { $0.type != .alternatePhoto }) ?? resources.first
+            guard let res, let size = res.value(forKey: "fileSize") as? Int64, size > 0 else { return nil }
             return size
         }
         let formatter = ByteCountFormatter()
         formatter.countStyle = .file
         guard let primaryBytes = bytes(of: primary) else { return nil }
         let primaryText = formatter.string(fromByteCount: primaryBytes)
-        if let raw, raw.localIdentifier != primary.localIdentifier, let rawBytes = bytes(of: raw) {
+        if let raw, let rawBytes = bytes(of: raw, alternate: raw.localIdentifier == primary.localIdentifier) {
             return "\(primaryText) + \(formatter.string(fromByteCount: rawBytes)) RAW"
         }
         return primaryText
