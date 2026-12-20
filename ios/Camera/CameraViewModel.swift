@@ -3398,6 +3398,7 @@ final class CameraViewModel: ObservableObject {
     }
 
     func setShortSideSprockets(_ on: Bool) { change { $0.shortSideSprockets = on } }
+    func setFrameAspect(_ aspect: FrameAspect) { change { $0.frameAspect = aspect } }
     func setShowEffectsButton(_ on: Bool) { change { $0.showEffectsButton = on } }
     /** The FX panel's frame chips: a tap selects that frame, a tap on the selected one turns the frame off. */
     func tapPhotoFrame(_ frame: PhotoFrame) { setPhotoFrame(settings.photoFrame == frame ? .none : frame) }
@@ -5377,9 +5378,9 @@ final class CameraViewModel: ObservableObject {
                     if !displaySource && !shot.byHand { params.shadows = max(params.shadows, Self.backlightShadows(a.stats)) }
                     // DR: the tone curve that goes with the level the camera really applied (not the one asked for).
                     if !displaySource && s.drCurve { params = DrCurve.apply(params, drEv: max(shot.drEv, shot.drCurveEv)) }
-                    // Apply digital zoom crop to the developed JPEG/preview while keeping the saved DNG full-sensor.
-                    if shot.digitalZoom > 1.001 {
-                        let crop = ZoomPolicy.cropRect(digitalZoom: shot.digitalZoom)
+                    // The JPEG's crop: digital zoom's centre crop, then the chosen photo shape inside it (the DNG stays whole).
+                    let crop = FrameAspect.cropRect(s.frameAspect, width: img.width, height: img.height, digitalZoom: shot.digitalZoom)
+                    if crop.left > 0 || crop.top > 0 || crop.right < 1 || crop.bottom < 1 {
                         params.cropLeft = crop.left
                         params.cropTop = crop.top
                         params.cropRight = crop.right
@@ -5388,10 +5389,11 @@ final class CameraViewModel: ObservableObject {
                     // Random light leak: one generated leak on saved JPEGs/previews, as on Android (the DNG raw stays clean).
                     if s.randomLightLeak, CameraSettingsStore.nextLightLeak(rate: s.randomLightLeakRate) {
                         let aspect = Float(a.base.width) / Float(max(a.base.height, 1))
+                            * (crop.right - crop.left) / max(crop.bottom - crop.top, 1e-3)
                         let leak = FilmLeaks.randomForCamera(aspect: aspect, seed: FilmLeaks.newSeed(),
                                                              shortSideSprockets: s.shortSideSprockets)
-                        // Drawn for the whole frame; digital zoom crops the JPEG, so move it into the crop.
-                        params.filmLeaks = [FilmLeaks.fitToZoom(leak, zoom: shot.digitalZoom)]
+                        // Drawn for the cropped picture's shape, then laid into the crop, so edge leaks stay on its edges.
+                        params.filmLeaks = [FilmLeaks.fitToCrop(leak, left: crop.left, top: crop.top, right: crop.right, bottom: crop.bottom)]
                     }
                     let shader = ShaderParams.from(params, asShot: a.defaults, lut: lut,
                                                    lens: LensTransform(info: img.lens, params: params), base: a.base,

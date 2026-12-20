@@ -444,6 +444,20 @@ public enum FilmLeaks {
         return c
     }
 
+    /// Moves a leak drawn for a whole frame into the crop `left`...`right` x `top`...`bottom` (fractions of the frame), so a
+    /// cropped photo shows it as drawn; generalises `fitToZoom` to any crop.
+    public static func fitToCrop(_ l: FilmLeak, left: Float, top: Float, right: Float, bottom: Float) -> FilmLeak {
+        let w = right - left
+        let h = bottom - top
+        guard w < 0.999 || h < 0.999 else { return l }
+        var c = l
+        c.cx = left + l.cx * w
+        c.cy = top + l.cy * h
+        c.w = l.w * w
+        c.h = l.h * h
+        return c
+    }
+
     public static func newVariation(_ l: FilmLeak, seed: Float) -> FilmLeak {
         var copy = l
         copy.seed = seed

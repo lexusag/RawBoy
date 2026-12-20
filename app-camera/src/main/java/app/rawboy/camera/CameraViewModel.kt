@@ -3696,6 +3696,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun setShortSideSprockets(on: Boolean) = change { it.copy(shortSideSprockets = on) }
+    fun setFrameAspect(aspect: app.rawboy.lens.FrameAspect) = change { it.copy(frameAspect = aspect) }
     fun setPhotoFrame(frame: PhotoFrame) = change {
         it.copy(
             photoFrame = frame,

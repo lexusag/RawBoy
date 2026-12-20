@@ -8,6 +8,7 @@ import app.rawboy.camera.i18n.tr
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import app.rawboy.lens.FrameAspect
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material.icons.filled.ArrowDropDown
@@ -122,6 +123,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Settings
@@ -438,6 +440,7 @@ fun CameraScreen(
                 // RAW, Frames, the flash and the way back to Settings (where Easy mode is switched off).
                 if (!videoMode) {
                     RawButton(settings.keepDng) { vm.setKeepDng(!settings.keepDng) }
+                    AspectButton(settings.frameAspect, uprightAspect, vm::setFrameAspect)
                     FrameButton(settings.photoFrame) { vm.togglePhotoFrame() }
                     if (flashAvailable) FlashButton(settings.flash, screenFlashCamera, vm::cycleFlash)
                 } else if (torchAvailable) {
@@ -445,6 +448,7 @@ fun CameraScreen(
                 }
             } else if (!videoMode) {
                 RawButton(settings.keepDng) { vm.setKeepDng(!settings.keepDng) }
+                AspectButton(settings.frameAspect, uprightAspect, vm::setFrameAspect)
                 // Frames are in the FX panel by the shutter. Portrait (depth map) and burst merge need hundreds of MB: hidden under 6 GB (DeviceMemory).
                 if (DeviceMemory.heavyFeatures) {
                     PortraitButton(settings.portraitActive, vm::togglePortrait)
@@ -671,7 +675,9 @@ fun CameraScreen(
                         screenScaleCap = if (recordingScreenFps > 0) 0.5f else 1f,
                     )
                     // Shade what a 16:9 clip will crop off only when the camera streams 4:3 without motion data.
-                    if (videoMode && !video16x9Stream && !shown.videoMotionData) VideoFrameMask(if (turns % 2 == 1) 16f / 9f else 9f / 16f)
+                    if (videoMode && !video16x9Stream && !shown.videoMotionData) FrameShade(if (turns % 2 == 1) 16f / 9f else 9f / 16f)
+                    // Photos: shade what the chosen frame shape (1:1, 16:9...) crops off the saved JPEG.
+                    if (!videoMode && shown.frameAspect != FrameAspect.FULL) FrameShade(FrameAspect.shown(shown.frameAspect, pictureAspect))
                     // Enhanced records the whole 4:3 frame: a thin line shows the steadied 16:9 video's frame.
                     if (videoMode && shown.videoMotionData) VideoFrameGuide(if (turns % 2 == 1) 16f / 9f else 9f / 16f)
                     // Taps, swipes, the focus handle, ring and loupe work in the upright picture's coordinates, turned with it.
@@ -1974,9 +1980,12 @@ private fun VideoFrameGuide(target: Float) {
     }
 }
 
-/** Dims the parts of the viewfinder outside the video's [target] aspect (width / height as the window shows it). */
+/**
+ * Dims the parts of the viewfinder outside [target] (width / height as the window shows it): a 16:9 clip's frame, or the
+ * photo's chosen [FrameAspect].
+ */
 @Composable
-private fun VideoFrameMask(target: Float) {
+private fun FrameShade(target: Float) {
     androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
         val shade = Color.Black.copy(alpha = 0.55f)
         val a = size.width / size.height
@@ -2693,6 +2702,15 @@ private fun SettingsContent(settings: CameraSettings, vm: CameraViewModel, recor
                     indent = true,
                 )
             }
+            SettingChoice(
+                title = "Photo shape",
+                subtitle = "Crops the saved JPEG; the viewfinder shades what is cut off. The DNG keeps the whole sensor",
+                options = FrameAspect.entries,
+                selected = settings.frameAspect,
+                label = { if (it == FrameAspect.FULL) "Full" else it.label },
+                onSelect = vm::setFrameAspect,
+                scrollable = true,
+            )
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -3714,6 +3732,77 @@ private fun PortraitButton(on: Boolean, onClick: () -> Unit) {
     IconButton(onClick = onClick, modifier = Modifier.semantics { stateDescription = if (on) tr("On") else tr("Off") }) {
         Icon(Icons.Filled.Person, contentDescription = tr("Portrait"), tint = tint)
     }
+}
+
+/**
+ * The photo's shape (Full, 1:1, 4:5, 3:2, 16:9...): its name in the bar, amber when it crops; a tap opens the list. The
+ * viewfinder shades what the shape crops off.
+ */
+@Composable
+private fun AspectButton(aspect: FrameAspect, uprightAspect: Float, onSelect: (FrameAspect) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    val active = aspect != FrameAspect.FULL
+    val tint = if (active) MaterialTheme.colorScheme.primary else LocalContentColor.current.copy(alpha = 0.6f)
+    Box {
+        TextButton(
+            onClick = { open = true },
+            contentPadding = PaddingValues(horizontal = 6.dp),
+            modifier = Modifier
+                .heightIn(min = 48.dp)
+                .semantics { stateDescription = aspectLabel(aspect, uprightAspect) },
+        ) {
+            Text(
+                aspectLabel(aspect, uprightAspect),
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                color = tint,
+                modifier = Modifier.semantics { contentDescription = tr("Photo shape") },
+            )
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            FrameAspect.entries.forEach { a ->
+                DropdownMenuItem(
+                    text = {
+                        Column {
+                            Text(aspectLabel(a, uprightAspect), fontWeight = if (a == aspect) FontWeight.SemiBold else FontWeight.Normal)
+                            Text(
+                                tr(aspectNote(a)),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    },
+                    trailingIcon = if (a == aspect) ({ Icon(Icons.Filled.Check, contentDescription = tr("Selected")) }) else null,
+                    onClick = {
+                        open = false
+                        onSelect(a)
+                    },
+                )
+            }
+        }
+    }
+}
+
+/** The button's and menu's name for [aspect]; Full shows the sensor's own shape when it is a common one. */
+private fun aspectLabel(aspect: FrameAspect, uprightAspect: Float): String {
+    if (aspect != FrameAspect.FULL) return aspect.label
+    val long = if (uprightAspect >= 1f) uprightAspect else 1f / uprightAspect
+    return when {
+        kotlin.math.abs(long - 4f / 3f) < 0.02f -> tr("Full %s", "4:3")
+        kotlin.math.abs(long - 3f / 2f) < 0.02f -> tr("Full %s", "3:2")
+        kotlin.math.abs(long - 16f / 9f) < 0.03f -> tr("Full %s", "16:9")
+        else -> tr("Full")
+    }
+}
+
+/** What each shape is for, under its name in the menu. */
+private fun aspectNote(aspect: FrameAspect): String = when (aspect) {
+    FrameAspect.FULL -> "The whole sensor, no crop"
+    FrameAspect.SQUARE -> "Square, as 6×6 film"
+    FrameAspect.FOUR_FIVE -> "Tall posts; 4×5 large format"
+    FrameAspect.THREE_TWO -> "35 mm film"
+    FrameAspect.SIXTEEN_NINE -> "Wide screens and stories"
+    FrameAspect.CINEMA -> "Cinema widescreen"
+    FrameAspect.XPAN -> "Panoramic, as 65:24 film"
 }
 
 /** Enable or disable photo frames (restoring the last chosen frame, or Pentax 645 by default). */

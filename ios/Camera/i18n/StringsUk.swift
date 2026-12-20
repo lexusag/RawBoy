@@ -162,6 +162,12 @@ let ukrainian: [String: String] = [
         "Лише RAW, зберігається в Pictures/%s/RAW",
     "%s random out of every %s shots":
         "%s випадкових з кожних %s знімків",
+    "Photo shape":
+        "Формат кадру",
+    "Full":
+        "Увесь",
+    "Crops the saved JPEG; the viewfinder shades what is cut off. The DNG keeps the whole sensor":
+        "Обрізає збережений JPEG; видошукач затіняє відрізане. DNG зберігає всю матрицю",
     "Frames":
         "Рамки",
     "Film border, shoot info or date stamp":

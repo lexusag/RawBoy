@@ -57,7 +57,7 @@ import app.rawboy.film.FilmData
 import app.rawboy.film.FilmStocks
 import app.rawboy.gl.ShaderParams
 import app.rawboy.lens.LensTransform
-import app.rawboy.lens.ZoomPolicy
+import app.rawboy.lens.FrameAspect
 import app.rawboy.lut.LutData
 import app.rawboy.lut.LutLoader
 import app.rawboy.raw.DngJxlNative
@@ -695,9 +695,15 @@ internal object ShotSaver {
             // High ISO: more denoise than the auto develop's table, up to the coarse stage (denoise > 65).
             val denoise = if (displaySource) looked.denoise else maxOf(looked.denoise, highIsoDenoise(a.stats.iso * noiseScale))
             val noise = img.measureNoise()
-            val aspect = a.base.width.toFloat() / a.base.height.coerceAtLeast(1)
+            // The JPEG's crop: the digital zoom's centre crop, then the chosen frame shape inside it (the DNG stays whole).
+            val crop = FrameAspect.cropEdges(s.frameAspect, img.width, img.height, shot.digitalZoom)
+            val cropped = crop.left > 0f || crop.top > 0f || crop.right < 1f || crop.bottom < 1f
+            val aspect = a.base.width.toFloat() / a.base.height.coerceAtLeast(1) *
+                (crop.right - crop.left) / (crop.bottom - crop.top).coerceAtLeast(1e-3f)
             val filmLeaks = if (s.randomLightLeak && CameraSettingsStore.nextLightLeak(app, s.randomLightLeakRate)) {
-                listOf(FilmLeaks.fitToZoom(FilmLeaks.randomForCamera(aspect = aspect, seed = FilmLeaks.newSeed(), shortSideSprockets = s.shortSideSprockets), shot.digitalZoom))
+                // Drawn for the cropped picture's shape, then laid into the crop, so edge leaks stay on its edges.
+                val leak = FilmLeaks.randomForCamera(aspect = aspect, seed = FilmLeaks.newSeed(), shortSideSprockets = s.shortSideSprockets)
+                listOf(FilmLeaks.fitToCrop(leak, crop.left, crop.top, crop.right, crop.bottom))
             } else {
                 emptyList()
             }
@@ -707,8 +713,7 @@ internal object ShotSaver {
                 shadows = maxOf(looked.shadows, ShotDevelop.backlightShadows(a.stats)),
                 filmLeaks = filmLeaks,
             )
-            val params = if (shot.digitalZoom > 1.001f) {
-                val crop = ZoomPolicy.cropEdges(shot.digitalZoom)
+            val params = if (cropped) {
                 baseParams.copy(cropLeft = crop.left, cropTop = crop.top, cropRight = crop.right, cropBottom = crop.bottom)
             } else {
                 baseParams

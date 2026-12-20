@@ -1357,6 +1357,10 @@ struct CameraScreen: View {
                         // Asleep, the last frame stays.
                         Viewfinder(renderer: vm.renderer,
                                    paused: showSettings || showGallery || vm.interrupted || vm.idleStage == .asleep)
+                        // Photos: shade what the chosen photo shape (1:1, 16:9...) crops off the saved JPEG.
+                        if !vm.videoMode && vm.settings.frameAspect != .full {
+                            FrameShade(aspect: vm.settings.frameAspect)
+                        }
                         // DOUBLE: the held first shot is blended into the picture itself (ViewfinderRenderer.heldFrame).
                         GeometryReader { geo in
                           ZStack(alignment: .topLeading) {
@@ -3116,5 +3120,33 @@ private struct NameMotion: ViewModifier, Animatable {
         content
             .visualEffect { view, proxy in view.offset(x: proxy.size.width * shift) }
             .opacity(Double(opacity))
+    }
+}
+
+/// Dims the parts of the upright viewfinder outside the photo's chosen shape (as Android's `FrameShade`): the shape keeps
+/// the picture's own orientation, centred.
+private struct FrameShade: View {
+    let aspect: FrameAspect
+
+    var body: some View {
+        GeometryReader { geo in
+            let w = geo.size.width
+            let h = geo.size.height
+            let target = CGFloat(FrameAspect.shown(aspect, frameAspect: Float(w / max(h, 1))))
+            Path { p in
+                if w / max(h, 1) > target {
+                    let bar = (w - h * target) / 2
+                    p.addRect(CGRect(x: 0, y: 0, width: bar, height: h))
+                    p.addRect(CGRect(x: w - bar, y: 0, width: bar, height: h))
+                } else {
+                    let bar = (h - w / target) / 2
+                    p.addRect(CGRect(x: 0, y: 0, width: w, height: bar))
+                    p.addRect(CGRect(x: 0, y: h - bar, width: w, height: bar))
+                }
+            }
+            .fill(Color.black.opacity(0.55))
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }

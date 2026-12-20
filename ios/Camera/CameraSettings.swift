@@ -180,6 +180,9 @@ struct CameraSettings: Equatable {
     var photoFrame = PhotoFrame.none
     /** Last enabled frame / stamp option, restored when toggling frames back on from the top bar. */
     var lastPhotoFrame = PhotoFrame.pentax645
+    /// The photo's shape: the developed JPEG is cropped to it (centred, after any digital zoom) and the viewfinder shades
+    /// what falls outside; the DNG keeps the whole sensor. As Android's `frameAspect`.
+    var frameAspect = FrameAspect.full
     /** Date order for PhotoFrame.dateStamp and Pentax645Field.date: DD MM 'YY by default. */
     var dateStampFormat = DateStampFormat.dmy
     /** Visual style for PhotoFrame.dateStamp: Classic (yellow-orange Digital-7) or Red LED. */
@@ -527,6 +530,7 @@ enum CameraSettingsStore {
         s.filter = BwFilter.fromKey(d.string(forKey: "camera.filter")) ?? def.filter
         s.randomLightLeak = d.object(forKey: "camera.randomLightLeak") as? Bool ?? def.randomLightLeak
         s.photoFrame = savedFrame
+        s.frameAspect = d.string(forKey: "camera.frameAspect").flatMap(FrameAspect.init(rawValue:)) ?? def.frameAspect
         s.lookId = d.string(forKey: "camera.look") ?? def.lookId
         s.strength = min(max(d.object(forKey: "camera.strength") as? Float ?? def.strength, 0), 100)
         // Exposure replaced Brightness (-100...100 = -3...+3 EV) on 2026-11-28.
@@ -586,6 +590,7 @@ enum CameraSettingsStore {
         d.set(s.showLevel, forKey: "camera.showLevel")
         d.set(s.geotag, forKey: "camera.geotag")
         d.set(s.photoFrame.rawValue, forKey: "camera.photoFrame")
+        d.set(s.frameAspect.rawValue, forKey: "camera.frameAspect")
         d.set((s.photoFrame != .none ? s.photoFrame : s.lastPhotoFrame).rawValue, forKey: "camera.lastPhotoFrame")
         d.set(s.photoFrame == .dateStamp, forKey: "camera.dateStamp")
         d.set(s.dateStampFormat.rawValue, forKey: "camera.dateStampFormat")
