@@ -532,8 +532,6 @@ fun CameraScreen(
         // The next shot (or the one running) merges frames: the same conditions as CameraViewModel.shootNow's burst.
         val mergeArmed = !videoMode && !longModeSet && !longExposing && !hiRes && !screenFlashCamera &&
             (merging || (settings.flash == FlashMode.OFF && settings.burstFrames(lowLight) > 1))
-        val shakeLevel = rememberShakeLevel(mergeArmed)
-        val reduceMotion = rememberReduceMotion()
         val shutterButton = @Composable {
             Shutter(
                 enabled = videoSaving == null && (selfTimerLeft != null || (status == CameraStatus.OPENING && !videoMode) || (status == CameraStatus.READY && (!merging || longExposing))),
@@ -543,8 +541,6 @@ fun CameraScreen(
                 stopLabel = stopLabel,
                 queued = shutterQueued,
                 merge = mergeArmed,
-                shake = shakeLevel,
-                reduceMotion = reduceMotion,
                 onClick = vm::shutter,
                 modifier = Modifier.graphicsLayer {
                     scaleX = shutterScale.value
@@ -1858,24 +1854,22 @@ private fun Shutter(
     busy: Boolean = false,
     size: Dp = 76.dp,
     merge: Boolean = false,
-    shake: Float = 0f,
-    reduceMotion: Boolean = false,
 ) {
     val stopping = stopLabel != null
-    // The shot will merge frames: an amber ring round the white disc, opening with the shake (ShakeRing).
+    // The shot will merge frames: an amber ring round the white disc.
     val mergeRing = merge && !video && !stopping
     val ring = if (queued || mergeRing) MaterialTheme.colorScheme.primary else if (enabled) Color.White else Color.Gray
     // Video: a red dot; while recording, shooting a long exposure, or counting down a timer, a stop square.
-    val fill = if (!video) ring else if (enabled) Color(0xFFE53935) else Color.Gray
+    val fill = if (!video) { if (queued) ring else if (enabled) Color.White else Color.Gray } else if (enabled) Color(0xFFE53935) else Color.Gray
     val shape = if (stopping) RoundedCornerShape(8.dp) else CircleShape
     Box(modifier.size(size), contentAlignment = Alignment.Center) {
         Box(
             Modifier
                 .size(size)
-                .then(if (mergeRing) Modifier else Modifier.border(BorderStroke(4.dp, ring), CircleShape))
+                .border(BorderStroke(4.dp, ring), CircleShape)
                 .padding(if (stopping) size * (20f / 76f) else 8.dp)
                 .clip(shape)
-                .background(if (mergeRing && enabled) Color.White else fill)
+                .background(fill)
                 .clickable(
                     enabled = enabled,
                     onClickLabel = stopLabel ?: if (video) tr("Start recording") else tr("Take a photo"),
@@ -1884,9 +1878,6 @@ private fun Shutter(
                 )
                 .semantics { contentDescription = stopLabel ?: if (video) tr("Record") else tr("Shutter") },
         )
-        if (mergeRing) {
-            ShakeRing(ring.copy(alpha = if (enabled) 1f else 0.5f), shake, reduceMotion, size)
-        }
         // After Stop: the file is being finished; a spinning ring says the app is working, not frozen.
         if (busy) CircularProgressIndicator(Modifier.size(size), color = MaterialTheme.colorScheme.primary, strokeWidth = 4.dp)
     }
