@@ -117,6 +117,7 @@ object StreamingZipWriter {
 
                         var blockLeft = blockLen
                         while (blockLeft > 0) {
+                            if (Thread.currentThread().isInterrupted) throw java.io.InterruptedIOException("Transfer stopped")
                             val n = src.read(buf, 0, minOf(buf.size, blockLeft))
                             if (n <= 0) throw java.io.EOFException("Short read on ${p.entry.name}")
                             crc.update(buf, 0, n)

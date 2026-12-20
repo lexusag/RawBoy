@@ -40,7 +40,7 @@ struct ShotFiles: Equatable {
             preview = .none
         } else if !savesPhoto {
             preview = .ownRender
-        } else if let photoSide = export.maxLongSide, let previewSide = previewMaxLongSide, previewSide > photoSide {
+        } else if let photoSide = export.maxLongSide, previewMaxLongSide.map({ $0 > photoSide }) ?? true {
             preview = .ownRender  // a small photo would make a soft preview
         } else {
             preview = .fromPhoto

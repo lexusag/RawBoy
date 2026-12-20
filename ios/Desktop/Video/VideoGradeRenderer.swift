@@ -157,6 +157,7 @@ final class VideoGradeRenderer: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         guard let cache else { return done(Failure(message: "No texture cache")) }
+        CVMetalTextureCacheFlush(cache, 0)
         var cvDst: CVMetalTexture?
         let outW = CVPixelBufferGetWidth(destination), outH = CVPixelBufferGetHeight(destination)
         CVMetalTextureCacheCreateTextureFromImage(nil, cache, destination, nil, .bgra8Unorm, outW, outH, 0, &cvDst)

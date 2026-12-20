@@ -196,7 +196,10 @@ final class VideoGradeInstruction: NSObject, AVVideoCompositionInstructionProtoc
         self.timeRange = timeRange
         self.layers = layers
         var ids: [NSValue] = []
-        for l in layers where !ids.contains(NSNumber(value: l.trackID)) { ids.append(NSNumber(value: l.trackID)) }
+        for l in layers where !l.missing && l.trackID != kCMPersistentTrackID_Invalid {
+            let id = NSNumber(value: l.trackID)
+            if !ids.contains(id) { ids.append(id) }
+        }
         self.requiredSourceTrackIDs = ids
         self.transition = transition
         self.transitionStart = transitionStart

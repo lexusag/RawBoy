@@ -662,13 +662,13 @@ async function chooseRawFolder() {
     if (takes.length === 0) return status(`No .rbraw files in ${dir.name} or its folders: choose a VID_… folder, or the folder that holds the takes.`);
     const sel = $<HTMLSelectElement>('takes');
     sel.innerHTML = '';
-    for (const t of takes) sel.add(new Option(t.name, t.name));
+    takes.forEach((t, i) => sel.add(new Option(t.name, String(i))));
     $('takeRow').hidden = takes.length < 2;
     takeList = takes;
     $('batch').hidden = !fastOk || takes.length < 2;
     $('batch').textContent = `Export all ${takes.length} takes…`;
     sel.onchange = () => {
-      const t = takes.find((x) => x.name === sel.value);
+      const t = takes[Number(sel.value)];
       if (t) openTakeEntry(t).catch((e: Error) => status(`Could not open ${t.name}: ${e.message}`));
     };
     await openTakeEntry(takes[0]);

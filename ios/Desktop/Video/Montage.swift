@@ -581,6 +581,7 @@ enum MontagePlanner {
     static func project(_ plan: MontagePlan, items: [MontageItem], paths: [String], music: String?, fps: Int,
                         clipSound: Bool = false) -> VideoProject {
         var p = VideoProject()
+        p.automaticSize = false
         p.width = Int(plan.width)
         p.height = Int(plan.height)
         p.fps = fps

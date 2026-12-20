@@ -757,7 +757,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     fun hasAudioPermission() = audioGranted
 
     fun setVideoMode(on: Boolean) {
-        if (_recordingMs.value != null || _longExposing.value || selfTimerJob != null) return
+        if (_recordingMs.value != null || _longExposing.value || selfTimerJob != null || doubleBusy) return
         _videoMode.value = on
         if (on) {
             _longMode.value = false
@@ -821,6 +821,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     /** Lets go of the double exposure's held first shot (the capsule's ✕): the next press takes a new first shot. */
     fun discardDoubleExposure() {
+        if (doubleBusy) return
         controller.discardDoubleFirst()
         doubleHeld = null
         refreshDoublePreview()
@@ -3753,11 +3754,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
      * running: a self-timer, subject tracking, the histogram and level, and video's motion data.
      */
     fun setEasy(on: Boolean) {
-        if (_recordingMs.value != null || _longExposing.value) return
+        if (_recordingMs.value != null || _longExposing.value || doubleBusy) return
         val prev = current
         if (on) {
             _streetSession.value = false
             setExposureLock(false)
+            discardDoubleExposure()
         }
         change { it.copy(easy = on, street = if (on) false else it.street) }
         val next = current
@@ -3779,9 +3781,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     /** Persistent Street mode toggle in Settings (mutually exclusive with Easy mode). */
     fun setStreet(on: Boolean) {
-        if (_recordingMs.value != null || _longExposing.value) return
+        if (_recordingMs.value != null || _longExposing.value || doubleBusy) return
         val prev = current
         val wasActive = isStreetActive
+        if (on) discardDoubleExposure()
         if (!on) _streetSession.value = false
         change { it.copy(street = on, easy = if (on) false else it.easy) }
         val nowActive = isStreetActive
@@ -4221,8 +4224,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         ShotSaver.scope.launch {
             try {
                 controller.captureDoubleFirst(orientation, settings.exposureEv) { onShutter(shutterStartMs = shutterStartMs) }
-                doubleHeld = ghost
-                refreshDoublePreview()
+                if (doubleModeOn()) {
+                    doubleHeld = ghost
+                    refreshDoublePreview()
+                } else {
+                    controller.discardDoubleFirst()
+                }
             } catch (e: Throwable) {
                 Log.w(TAG, "double exposure first shot", e)
                 controller.discardDoubleFirst()

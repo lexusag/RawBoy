@@ -524,6 +524,10 @@ kernel void leLkApplyKernel(
     float u = (float(gid.x) - cx) / s;
     float v = (float(gid.y) - cy) / s;
     float z = 1.0 + state[14] * u + state[15] * v;
+    if (z < 0.2) {
+        outTex.write(input.read(gid), gid);
+        return;
+    }
     float xn = ((1.0 + state[8]) * u + state[9] * v + state[10]) / z;
     float yn = (state[11] * u + (1.0 + state[12]) * v + state[13]) / z;
     float px = clamp(cx + s * xn, 0.0, float(w - 1));

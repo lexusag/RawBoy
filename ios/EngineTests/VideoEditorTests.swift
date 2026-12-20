@@ -551,4 +551,24 @@ final class VideoEditorTests: XCTestCase {
         XCTAssertEqual(MontageBeats.detect([[Float](repeating: 0, count: 100)], sampleRate: 48000).bpm, 120, accuracy: 1e-6)
         XCTAssertEqual(MontageBeats.steady(bpm: 120, duration: 2).beats, [0, 0.5, 1, 1.5])
     }
+
+    func testTrimBoundsAtHighSpeedStayInRange() {
+        var p = project([0.1])
+        p.fps = 30
+        p.clips[0].speed = 4  // minimumClip * speed = 0.133s > sourceDuration (0.1s)
+        p.trimStart(0, to: 0.05)
+        XCTAssertGreaterThanOrEqual(p.clips[0].sourceIn, 0)
+        p.trimEnd(0, to: 0.05)
+        XCTAssertLessThanOrEqual(p.clips[0].sourceOut, p.clips[0].sourceDuration)
+    }
+
+    func testMontageProjectSetsAutomaticSizeFalse() {
+        let items = photos(1, 4000, 3000)
+        let grid = MontageBeats.steady(bpm: 120, duration: 60)
+        let plan = MontagePlanner.plan(items, grid: grid, pace: .medium, style: .cuts, width: 1080, height: 1920, seed: 1)
+        let p = MontagePlanner.project(plan, items: items, paths: ["/p/a.jpg"], music: nil, fps: 30)
+        XCTAssertFalse(p.automaticSize)
+        XCTAssertEqual(p.width, 1080)
+        XCTAssertEqual(p.height, 1920)
+    }
 }

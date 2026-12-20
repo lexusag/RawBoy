@@ -7,12 +7,16 @@ object WifiShareRules {
      * title, so duplicates (the same name in two folders) get ` (2)`, ` (3)`… and a blank name becomes `item`.
      */
     fun titles(displayNames: List<String>): List<String> {
-        val seen = HashMap<String, Int>()
+        val used = HashSet<String>(displayNames.size)
         return displayNames.map { raw ->
             val base = raw.substringBeforeLast('.', raw).trim().ifEmpty { "item" }
-            val n = (seen[base] ?: 0) + 1
-            seen[base] = n
-            if (n == 1) base else "$base ($n)"
+            var title = base
+            var n = 1
+            while (!used.add(title)) {
+                n++
+                title = "$base ($n)"
+            }
+            title
         }
     }
 

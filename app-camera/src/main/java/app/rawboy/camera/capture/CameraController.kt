@@ -3446,6 +3446,7 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
         } else {
             runCatching { s.stopRepeating() }
         }
+        var sinkError: Throwable? = null
         handler.post {
             if (longExposureStop) {
                 closed = true
@@ -3456,12 +3457,23 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
             onLongExposureStop = { handler.post { checkDone() } }
             burstSink = sink@{ img ->
                 if (closed) return@sink
-                if (handle == 0L) handle = createStack(inf, width, height, spec)
-                val plane = img.planes[0]
-                arrived = LongExposureNative.addFrame(handle, plane.buffer, width, height, plane.rowStride)
-                _longExposureProgress.value = ((System.nanoTime() - startNs).toFloat() / totalNs).coerceIn(0f, 1f)
-                submitMore()
-                checkDone()
+                try {
+                    if (handle == 0L) handle = createStack(inf, width, height, spec)
+                    val plane = img.planes[0]
+                    arrived = LongExposureNative.addFrame(handle, plane.buffer, width, height, plane.rowStride)
+                    _longExposureProgress.value = ((System.nanoTime() - startNs).toFloat() / totalNs).coerceIn(0f, 1f)
+                    submitMore()
+                    checkDone()
+                } catch (t: Throwable) {
+                    Log.w(TAG, "long exposure frame failed", t)
+                    sinkError = t
+                    closed = true
+                    if (handle != 0L) {
+                        LongExposureNative.destroy(handle)
+                        handle = 0L
+                    }
+                    done.complete(Unit)
+                }
             }
             startNs = System.nanoTime()
             submitMore()
@@ -3501,6 +3513,7 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
         longExposureStop = false
         onExposed()
         if (h == 0L) {
+            sinkError?.let { throw IOException(it.message ?: it.javaClass.simpleName, it) }
             if (stopped) throw CancellationException("Long exposure stopped")
             throw IOException("Long exposure: no frames")
         }

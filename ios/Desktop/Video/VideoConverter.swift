@@ -63,11 +63,19 @@ enum VideoConverter {
         let errors = Pipe()
         process.standardError = errors
         process.standardOutput = FileHandle.nullDevice
+        let readErrors = Task.detached(priority: .utility) {
+            errors.fileHandleForReading.readDataToEndOfFile()
+        }
         let status: Int32 = try await withCheckedThrowingContinuation { continuation in
             process.terminationHandler = { continuation.resume(returning: $0.terminationStatus) }
-            do { try process.run() } catch { continuation.resume(throwing: error) }
+            do {
+                try process.run()
+            } catch {
+                try? errors.fileHandleForWriting.close()
+                continuation.resume(throwing: error)
+            }
         }
-        let message = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        let message = String(decoding: await readErrors.value, as: UTF8.self)
         guard status == 0 else {
             try? fm.removeItem(at: part)
             let line = message.split(separator: "\n").last.map(String.init) ?? "ffmpeg stopped (\(status))"

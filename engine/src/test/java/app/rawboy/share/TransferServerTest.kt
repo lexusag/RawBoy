@@ -232,6 +232,47 @@ class TransferServerTest {
         assertFalse(TransferRules.idleExpired(1000, 0, 1, 500))
     }
 
+    @Test fun stopAbortsInFlightDownload() {
+        val started = java.util.concurrent.CountDownLatch(1)
+        val slow = object : ShareFile {
+            override val name = "slow.bin"
+            override val length = 10_000_000L
+            override fun open(offset: Long): InputStream = object : InputStream() {
+                override fun read(): Int = read(ByteArray(1), 0, 1)
+                override fun read(b: ByteArray, off: Int, len: Int): Int {
+                    started.countDown()
+                    Thread.sleep(50)
+                    return minOf(len, 1024)
+                }
+            }
+        }
+        val s = TransferServer("k3x9", { listOf(ShareTake("SLOW", "test", listOf(slow))) })
+        val p = s.start(0, bindHost = "127.0.0.1")
+        val done = java.util.concurrent.CountDownLatch(1)
+        var received = 0L
+        val client = Thread {
+            try {
+                val c = URL("http://127.0.0.1:$p/k3x9/f/SLOW/slow.bin").openConnection() as HttpURLConnection
+                c.inputStream.use { inp ->
+                    val buf = ByteArray(4096)
+                    while (true) {
+                        val n = inp.read(buf)
+                        if (n <= 0) break
+                        received += n
+                    }
+                }
+            } catch (_: java.io.IOException) {
+            } finally {
+                done.countDown()
+            }
+        }.apply { isDaemon = true; start() }
+        assertTrue(started.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        s.stop()
+        assertTrue("client should finish promptly after stop()", done.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        assertTrue("download should be cut short (received $received)", received < slow.length)
+        client.join(1000)
+    }
+
     private fun readZipEntries(bytes: ByteArray): Map<String, ByteArray> {
         val out = LinkedHashMap<String, ByteArray>()
         ZipInputStream(ByteArrayInputStream(bytes)).use { zis ->

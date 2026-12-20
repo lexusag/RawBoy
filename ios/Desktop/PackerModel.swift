@@ -118,8 +118,16 @@ final class PackerModel: ObservableObject {
                 // The group is the chosen folder's name, plus the subfolder a file lies in.
                 let base = url.resolvingSymlinksInPath().path
                 out += found.map { f in
-                    let dir = f.resolvingSymlinksInPath().deletingLastPathComponent().path
-                    return (f, url.lastPathComponent + String(dir.dropFirst(base.count)))
+                    let dir = f.deletingLastPathComponent().resolvingSymlinksInPath().path
+                    let rel: String
+                    if dir == base {
+                        rel = ""
+                    } else if dir.hasPrefix(base + "/") {
+                        rel = String(dir.dropFirst(base.count))
+                    } else {
+                        rel = ""
+                    }
+                    return (f, url.lastPathComponent + rel)
                 }
             } else if isRaw(url) {
                 out.append((url, nil))
@@ -134,8 +142,8 @@ final class PackerModel: ObservableObject {
      * (reading one would download it).
      */
     func add(_ urls: [URL]) {
-        let known = Set(items.map(\.id))
-        let fresh = Self.rawFiles(in: urls).filter { !known.contains($0.0.path) }
+        var known = Set(items.map(\.id))
+        let fresh = Self.rawFiles(in: urls).filter { known.insert($0.0.path).inserted }
         if fresh.isEmpty { return }
         if !running { finished = nil }
         Task {
@@ -145,8 +153,8 @@ final class PackerModel: ObservableObject {
                     CloudStatus.isOnlineOnly(file.0) ? (true, nil) : (false, CaptureDate.read(file.0))
                 }
             }.value
-            let now = Set(items.map(\.id))
-            for ((url, folder), entry) in zip(fresh, listed) where !now.contains(url.path) {
+            var now = Set(items.map(\.id))
+            for ((url, folder), entry) in zip(fresh, listed) where now.insert(url.path).inserted {
                 var item = PackItem(url: url, folder: folder)
                 item.size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0
                 item.date = entry.date

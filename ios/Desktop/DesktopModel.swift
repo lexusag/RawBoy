@@ -450,7 +450,9 @@ final class DesktopModel: ObservableObject {
     /** The video files among [urls] (folders searched, hidden files skipped), in name order within a folder. */
     static func videoFiles(in urls: [URL]) -> [URL] {
         func isVideo(_ u: URL) -> Bool {
-            UTType(filenameExtension: u.pathExtension.lowercased())?.conforms(to: .movie) == true
+            let ext = u.pathExtension.lowercased()
+            if ext == "rbraw" || VideoConverter.isForeign(u) { return true }
+            return UTType(filenameExtension: ext)?.conforms(to: .movie) == true
         }
         var out: [URL] = []
         for url in urls {
