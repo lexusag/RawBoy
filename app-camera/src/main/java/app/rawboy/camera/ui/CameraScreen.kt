@@ -47,6 +47,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.addPathNodes
 import app.rawboy.camera.capture.FlashMode
 import app.rawboy.camera.capture.InfoReadout
+import app.rawboy.camera.capture.DoubleExposureBlend
 import app.rawboy.camera.capture.LongExposureStack
 import app.rawboy.camera.capture.ManualExposure
 import app.rawboy.camera.capture.ManualControl
@@ -276,6 +277,9 @@ fun CameraScreen(
     val qrCode by vm.qrCode.collectAsStateWithLifecycle()
     val videoMode by vm.videoMode.collectAsStateWithLifecycle()
     val longModeSet by vm.longMode.collectAsStateWithLifecycle()
+    val doubleModeSet by vm.doubleMode.collectAsStateWithLifecycle()
+    val doubleGhost by vm.doubleGhost.collectAsStateWithLifecycle()
+    val doubleFirstHeld by vm.doubleFirstHeld.collectAsStateWithLifecycle()
     val torchAvailable by vm.torchAvailable.collectAsStateWithLifecycle()
     val videoTorch by vm.videoTorch.collectAsStateWithLifecycle()
     val recordingMs by vm.recordingMs.collectAsStateWithLifecycle()
@@ -295,6 +299,8 @@ fun CameraScreen(
     val shown = settings.effectiveFor(street)
     // LONG mode (long exposures), the third choice of the mode switch: never in Easy or Street mode.
     val longMode = longModeSet && !videoMode && !easy && !street
+    // DOUBLE mode (two shots on one picture), beside LONG: never in Easy or Street mode either.
+    val doubleMode = doubleModeSet && !videoMode && !easy && !street
     val longStack = settings.longExposureStack.forMemory(DeviceMemory.heavyFeatures)
     val showZoomPills = shown.zoomMode == ZoomMode.ZOOM && (zoomPresets.size > 1 || displayZoom > 1.05f)
     val showLensPills = shown.zoomMode == ZoomMode.LENS_SWITCH && lenses.size > 1
@@ -445,8 +451,8 @@ fun CameraScreen(
                     PortraitButton(settings.portraitActive, vm::togglePortrait)
                     BurstButton(settings.burstMode, lowLight, hiRes, flashAvailable && settings.flash != FlashMode.OFF) { vm.setBurstMode(settings.burstMode.next()) }
                 }
-                // LONG mode shoots without the flash (it waits for Photo mode).
-                if (flashAvailable && !longMode) FlashButton(settings.flash, screenFlashCamera, vm::cycleFlash)
+                // LONG and DOUBLE mode shoot without the flash (it waits for Photo mode).
+                if (flashAvailable && !longMode && !doubleMode) FlashButton(settings.flash, screenFlashCamera, vm::cycleFlash)
             } else if (torchAvailable) {
                 // Video: the flash LED held on while filming (also mid-recording); off again on leaving video mode.
                 TorchButton(videoTorch, vm::toggleVideoTorch)
@@ -464,15 +470,25 @@ fun CameraScreen(
         }
         val selectMode = { mode: CaptureMode ->
             when (mode) {
-                CaptureMode.PHOTO -> { vm.setVideoMode(false); vm.setLongMode(false) }
+                CaptureMode.PHOTO -> { vm.setVideoMode(false); vm.setLongMode(false); vm.setDoubleMode(false) }
                 CaptureMode.LONG -> vm.setLongMode(true)
+                CaptureMode.DOUBLE -> vm.setDoubleMode(true)
                 CaptureMode.VIDEO -> vm.setVideoMode(true)
             }
         }
         val captureMode = when {
             videoMode -> CaptureMode.VIDEO
             longMode -> CaptureMode.LONG
+            doubleMode -> CaptureMode.DOUBLE
             else -> CaptureMode.PHOTO
+        }
+        val doublePill = @Composable {
+            DoubleExposurePill(
+                blend = settings.doubleExposureBlend,
+                held = doubleFirstHeld,
+                onBlend = vm::cycleDoubleExposureBlend,
+                onDiscard = vm::discardDoubleExposure,
+            )
         }
         val longPill = @Composable {
             LongExposurePill(
@@ -652,6 +668,16 @@ fun CameraScreen(
                         maxFps = if (recordingScreenFps > 0) recordingScreenFps else if (heat.previewFps24) 24 else 0,
                         screenScaleCap = if (recordingScreenFps > 0) 0.5f else 1f,
                     )
+                    // DOUBLE mode: the held first shot, faint over the live picture, so the second can be framed against it.
+                    if (doubleMode && doubleFirstHeld) doubleGhost?.let { ghost ->
+                        Image(
+                            ghost.asImageBitmap(),
+                            contentDescription = null,
+                            contentScale = ContentScale.FillBounds,
+                            alpha = DOUBLE_GHOST_ALPHA,
+                            modifier = Modifier.matchParentSize().turned(turns),
+                        )
+                    }
                     // Shade what a 16:9 clip will crop off only when the camera streams 4:3 without motion data.
                     if (videoMode && !video16x9Stream && !shown.videoMotionData) VideoFrameMask(if (turns % 2 == 1) 16f / 9f else 9f / 16f)
                     // Enhanced records the whole 4:3 frame: a thin line shows the steadied 16:9 video's frame.
@@ -1289,6 +1315,7 @@ fun CameraScreen(
                                     if (!videoMode && recordingMs == null) fxButton()
                                 }
                                 if (longMode) Box(Modifier.padding(top = 6.dp)) { longPill() }
+                                if (doubleMode) Box(Modifier.padding(top = 6.dp)) { doublePill() }
                             }
                         },
                         vm = vm,
@@ -1296,9 +1323,9 @@ fun CameraScreen(
                 } else {
                     // A clean screen (design page 01): the stock's name under the picture (a tap opens the stock tray
                     // with Film, B&W and Warmth or the filter), the manual controls' button at its right.
-                    if (longMode) {
-                        // LONG mode (as the iPhone): the preset and length beside the stock's name; ISO and shutter
-                        // by hand wait, so no manual button.
+                    if (longMode || doubleMode) {
+                        // LONG mode (as the iPhone): the preset and length beside the stock's name; DOUBLE mode: its
+                        // blend and the held first shot. ISO and shutter by hand wait in both, so no manual button.
                         Row(
                             Modifier.fillMaxWidth().padding(horizontal = 16.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
@@ -1311,7 +1338,7 @@ fun CameraScreen(
                                 onClick = { stockTrayOpen = !stockTrayOpen },
                                 modifier = Modifier.weight(1f, fill = false),
                             )
-                            longPill()
+                            if (longMode) longPill() else doublePill()
                         }
                     } else {
                     Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp), contentAlignment = Alignment.Center) {
@@ -1970,17 +1997,17 @@ private fun VideoFrameMask(target: Float) {
     }
 }
 
-/** What the shutter takes: a photo, a long exposure (LONG, as on the iPhone) or a video. */
-private enum class CaptureMode(val label: String) { PHOTO("PHOTO"), LONG("LONG"), VIDEO("VIDEO") }
+/** What the shutter takes: a photo, a long exposure (LONG, as on the iPhone), two shots on one picture (DOUBLE) or a video. */
+private enum class CaptureMode(val label: String) { PHOTO("PHOTO"), LONG("LONG"), DOUBLE("DOUBLE"), VIDEO("VIDEO") }
 
 /**
- * Photo / Long / Video pill under the viewfinder, by the shutter (as Google Camera has it): the active one is filled.
- * Vertical in landscape, where the shutter has its own column. Locked while recording. [showLong] false (Easy mode):
- * Photo and Video only.
+ * Photo / Long / Double / Video pill under the viewfinder, by the shutter (as Google Camera has it): the active one is
+ * filled. Vertical in landscape, where the shutter has its own column. Locked while recording. [showLong] false (Easy
+ * mode): Photo and Video only.
  */
 @Composable
 private fun ModeSwitch(mode: CaptureMode, showLong: Boolean, enabled: Boolean, vertical: Boolean = false, onSelect: (CaptureMode) -> Unit) {
-    val modes = CaptureMode.entries.filter { showLong || it != CaptureMode.LONG }
+    val modes = CaptureMode.entries.filter { showLong || (it != CaptureMode.LONG && it != CaptureMode.DOUBLE) }
     val item = @Composable { m: CaptureMode ->
         val selected = m == mode
         Text(
@@ -1992,7 +2019,8 @@ private fun ModeSwitch(mode: CaptureMode, showLong: Boolean, enabled: Boolean, v
                 .background(if (selected) MaterialTheme.colorScheme.primary else Color.Transparent)
                 .clickable(enabled = enabled && !selected) { onSelect(m) }
                 .semantics { stateDescription = if (selected) tr("Selected") else tr("Not selected") }
-                .padding(horizontal = if (showLong) 12.dp else 14.dp, vertical = 8.dp),
+                // Four modes share the row with the timer: a little tighter.
+                .padding(horizontal = if (showLong) 10.dp else 14.dp, vertical = 8.dp),
         )
     }
     val mod = Modifier.clip(RoundedCornerShape(20.dp)).background(Color(0xFF2A2A2A)).padding(3.dp)
@@ -3799,6 +3827,59 @@ private fun LongExposurePill(stack: LongExposureStack, seconds: Int, open: Boole
     }
 }
 
+/** How strongly DOUBLE mode's ghost (the held first shot) shows over the live picture. */
+private const val DOUBLE_GHOST_ALPHA = 0.5f
+
+/**
+ * DOUBLE mode's capsule beside the stock's name: the blend ("Mix" or "Lighten", a tap switches) and, once the first
+ * shot is held, "1/2" and a ✕ that lets it go so the next press takes a new first shot.
+ */
+@Composable
+private fun DoubleExposurePill(blend: DoubleExposureBlend, held: Boolean, onBlend: () -> Unit, onDiscard: () -> Unit) {
+    val accent = MaterialTheme.colorScheme.primary
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(
+            Modifier
+                .heightIn(min = 36.dp)
+                .clip(RoundedCornerShape(18.dp))
+                .background(Color(0xFF2A2A2A))
+                .clickable(role = Role.Button, onClick = onBlend)
+                .semantics {
+                    contentDescription = tr("Double exposure")
+                    stateDescription = if (held) {
+                        tr("%s, first shot taken", tr(blend.label))
+                    } else {
+                        tr(blend.label)
+                    }
+                }
+                .padding(start = 10.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(LayersIcon, contentDescription = null, tint = accent, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text(
+                if (held) tr(blend.label) + " · 1/2" else tr(blend.label),
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                color = accent,
+                maxLines = 1,
+            )
+        }
+        if (held) {
+            Box(
+                Modifier
+                    .size(36.dp)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(Color(0xFF2A2A2A))
+                    .clickable(role = Role.Button, onClick = onDiscard)
+                    .semantics { contentDescription = tr("Discard the first shot") },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(CloseIcon, contentDescription = null, tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(18.dp))
+            }
+        }
+    }
+}
+
 /** A choice chip of the LONG and FX panels: filled with the accent while selected, dimmed while [enabled] is false. */
 @Composable
 private fun PanelChip(label: String, selected: Boolean, onClick: () -> Unit, enabled: Boolean = true) {
@@ -4101,6 +4182,22 @@ private val HourglassIcon: ImageVector by lazy {
         "Hourglass",
         "M6,2v6h0.01L6,8.01 10,12l-4,4 0.01,0.01H6V22h12v-5.99h-0.01L18,16l-4,-4 4,-3.99 -0.01,-0.01H18V2H6z" +
             "M16,16.5V20H8v-3.5l4,-4 4,4zM12,11.5l-4,-4V4h8v3.5l-4,4z",
+    )
+}
+
+/** Material "layers" icon (Apache 2.0): two sheets over each other, DOUBLE mode's capsule. */
+private val LayersIcon: ImageVector by lazy {
+    icon(
+        "Layers",
+        "M11.99,18.54l-7.37,-5.73L3,14.07l9,7 9,-7 -1.63,-1.27 -7.38,5.74zM12,16l7.36,-5.73L21,9l-9,-7 -9,7 1.63,1.27L12,16z",
+    )
+}
+
+/** Material "close" icon (Apache 2.0). */
+private val CloseIcon: ImageVector by lazy {
+    icon(
+        "Close",
+        "M19,6.41L17.59,5 12,10.59 6.41,5 5,6.41 10.59,12 5,17.59 6.41,19 12,13.41 17.59,19 19,17.59 13.41,12z",
     )
 }
 

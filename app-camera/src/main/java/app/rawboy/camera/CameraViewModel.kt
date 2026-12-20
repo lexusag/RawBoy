@@ -242,7 +242,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val hardwareDepth = e.saveDepth && e.depthSource != DepthSource.AI
         return platform.preview.rawViewfinder && e.zslBurst && !_videoMode.value &&
             e.burstMode.merges(lowLightNow) && e.flash == FlashMode.OFF && !e.maxRes &&
-            !(longModeOn() && e.longExposure > 0) && !hardwareDepth
+            !(longModeOn() && e.longExposure > 0) && !doubleModeOn() && !hardwareDepth
     }
 
     /** Lightweight 3-frame continuous RAW ring buffer for 0 ms shutter lag in Street mode. */
@@ -589,6 +589,28 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     /** LONG mode applies now: not in Easy or Street mode, which have no long exposures. */
     private fun longModeOn(): Boolean = _longMode.value && !_videoMode.value && !isStreetActive && !_settings.value.easy
 
+    private val _doubleMode = MutableStateFlow(false)
+
+    /** The DOUBLE mode beside Photo, Long and Video (two shots on one picture); never remembered, off at launch. */
+    val doubleMode = _doubleMode.asStateFlow()
+
+    /** DOUBLE mode applies now: not in Easy or Street mode, which have no double exposures. */
+    private fun doubleModeOn(): Boolean = _doubleMode.value && !_videoMode.value && !isStreetActive && !_settings.value.easy
+
+    private val _doubleGhost = MutableStateFlow<Bitmap?>(null)
+
+    /**
+     * DOUBLE mode's first shot as the viewfinder showed it (upright, [DOUBLE_GHOST_SIZE] px), laid faintly over the
+     * picture while the second is framed; null when no first shot is held (or the viewfinder had no frame to copy).
+     */
+    val doubleGhost = _doubleGhost.asStateFlow()
+
+    /** DOUBLE mode holds a first shot: the next shutter press takes the second. */
+    val doubleFirstHeld = controller.doubleFirstHeld
+
+    /** One of DOUBLE mode's two shots is being taken: the shutter waits for it, and the mode can't change meanwhile. */
+    private var doubleBusy = false
+
     private val _videoSink = MutableStateFlow<VideoSink?>(null)
 
     /** The encoder's surface while recording; the viewfinder draws into it. */
@@ -704,7 +726,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     fun setVideoMode(on: Boolean) {
         if (_recordingMs.value != null || _longExposing.value || selfTimerJob != null) return
         _videoMode.value = on
-        if (on) _longMode.value = false
+        if (on) {
+            _longMode.value = false
+            _doubleMode.value = false
+            discardDoubleExposure()
+        }
         if (!on) setVideoTorch(false)
         if (current.flatVideo) setExposureLock(false) // flat video changes exposure compensation
         controller.setExposureBias(exposureBias(current))
@@ -720,12 +746,41 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
      * hand wait while it is on (both are held for when it's off again).
      */
     fun setLongMode(on: Boolean) {
-        if (_recordingMs.value != null || _longExposing.value || selfTimerJob != null) return
+        if (_recordingMs.value != null || _longExposing.value || selfTimerJob != null || doubleBusy) return
         if (on && _videoMode.value) setVideoMode(false)
+        if (on && _doubleMode.value) {
+            _doubleMode.value = false
+            discardDoubleExposure()
+        }
         if (_longMode.value == on) return
         _longMode.value = on
         syncRawRing()
         syncManual()
+    }
+
+    /**
+     * Photo (false) or DOUBLE (true): two shots laid over each other in one photo. The first press holds a raw and
+     * shows it faintly over the viewfinder, the second takes its own and saves both as one. Leaves video and LONG mode;
+     * flash, burst merges and ISO/shutter by hand wait while it is on. Leaving it lets go of a held first shot.
+     */
+    fun setDoubleMode(on: Boolean) {
+        if (_recordingMs.value != null || _longExposing.value || selfTimerJob != null || doubleBusy) return
+        if (on && _videoMode.value) setVideoMode(false)
+        if (on && _longMode.value) setLongMode(false)
+        if (!on) discardDoubleExposure()
+        if (_doubleMode.value == on) return
+        _doubleMode.value = on
+        syncRawRing()
+        syncManual()
+    }
+
+    /** DOUBLE mode's blend for the next pair: Mix (the mean) and Lighten (the brighter), in turn. */
+    fun cycleDoubleExposureBlend() = change { it.copy(doubleExposureBlend = it.doubleExposureBlend.next()) }
+
+    /** Lets go of DOUBLE mode's held first shot (the capsule's ✕): the next press takes a new first shot. */
+    fun discardDoubleExposure() {
+        controller.discardDoubleFirst()
+        _doubleGhost.value = null
     }
 
     // ---- Video session capabilities, 4K, 10-bit, 24/30 fps, thermal watch ----
@@ -961,7 +1016,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val inf = info ?: return false
         val s = _settings.value
         if (_videoMode.value) return controller.rawVideoSession && !isStreetActive && !s.easy
-        if (longModeOn()) return false
+        if (longModeOn() || doubleModeOn()) return false
         val flashOn = s.flash != FlashMode.OFF && (inf.hasFlash || _screenFlashCamera.value)
         return !isStreetActive && !s.easy && inf.raw && !flashOn
     }
@@ -3025,6 +3080,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private fun switchTo(lens: CameraController.Info) {
         info = lens
         publishLensCapabilities(lens)
+        // A double exposure's two raws must come from one lens: a switch starts it over.
+        if (controller.doubleFirstHeld.value) {
+            discardDoubleExposure()
+            _message.value = tr("Another lens: the double exposure starts over")
+        }
         if (!lens.raw) _message.value = tr(NON_RAW_LENS_NOTE, lens.label)
         // A new lens must converge AE fresh; a lock comes back once it has (relockIfSettled).
         val relock = _exposureLocked.value || relockFrames != null
@@ -3962,20 +4022,34 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val shutterStartMs = SystemClock.elapsedRealtime()
         val street = isStreetActive
         val settings = current
-        val perRequestHiRes = shotMaxRes(settings) && info?.hiRes != true && controller.supportsPerRequestMaxRes && info?.maxResSize != null
-        val hiRes = info?.hiRes == true || perRequestHiRes
         // A lens without RAW (Settings › Cameras without RAW): one JPEG frame exposed by AE, nothing raw-only.
         val jpegLens = info?.raw == false
-        // LONG mode: no flash (it waits, as on the iPhone).
+        // DOUBLE mode: the first press holds a raw, the second lays its own over it (single stills: no flash, merge,
+        // long exposure or maximum resolution).
+        val doubleOn = doubleModeOn()
+        if (doubleOn) {
+            if (doubleBusy) return
+            if (jpegLens || info?.hiRes == true) {
+                _message.value = tr("Double exposure needs a lens with RAW at its normal size")
+                return
+            }
+            if (!controller.doubleFirstHeld.value) {
+                shootDoubleFirst(settings, shutterStartMs)
+                return
+            }
+        }
+        val perRequestHiRes = !doubleOn && shotMaxRes(settings) && info?.hiRes != true && controller.supportsPerRequestMaxRes && info?.maxResSize != null
+        val hiRes = info?.hiRes == true || perRequestHiRes
+        // LONG and DOUBLE mode: no flash (it waits, as on the iPhone).
         val longOn = longModeOn()
-        val flash = settings.flash.takeIf { info?.hasFlash == true && !longOn } ?: FlashMode.OFF
+        val flash = settings.flash.takeIf { info?.hasFlash == true && !longOn && !doubleOn } ?: FlashMode.OFF
         // The selfie camera: the screen's frame is the light, the shot itself is an ordinary one exposed by AE.
-        val screenFlash = settings.flash != FlashMode.OFF && _screenFlashCamera.value && !longOn
+        val screenFlash = settings.flash != FlashMode.OFF && _screenFlashCamera.value && !longOn && !doubleOn
         // Flash and maximum-resolution shots are single frames (CameraController.captureDng).
         // ISO and shutter by hand: a fresh still at them (no long exposure, no ring buffer frames, no calibration).
         val manual = activeManual()
         val longExposure = settings.longExposureSpec(longOn, sceneKey(), platform.preview.level, neutralFloor(controller.frames.value), _tripod.value).takeIf { !hiRes && !screenFlash && flash == FlashMode.OFF && !jpegLens && manual == null }
-        val burstFrames = if (hiRes || screenFlash || longExposure != null || jpegLens) 1 else settings.burstFrames(lowLight.value)
+        val burstFrames = if (hiRes || screenFlash || longExposure != null || jpegLens || doubleOn) 1 else settings.burstFrames(lowLight.value)
         // A long exposure holds the shutter like a merging burst does (the stack and its DNG write).
         val burst = (burstFrames > 1 || longExposure != null) && flash == FlashMode.OFF
         val preferRing = !jpegLens && manual == null && if (street) {
@@ -4003,7 +4077,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         // A ZSL ring shot comes from TEMPLATE_PREVIEW frames, not TEMPLATE_STILL_CAPTURE, so don't calibrate previewScale from it.
         // A shot at Exposure != 0 is exposed by hand away from the metered exposure the viewfinder shows: no calibration.
         // A JPEG lens's photo is the phone's render taken back to light, not a raw: it doesn't calibrate either.
-        val viewfinderKey = if (!jpegLens && flash == FlashMode.OFF && !screenFlash && longExposure == null && !preferRing && _frame.value?.raw != true &&
+        val viewfinderKey = if (!jpegLens && !doubleOn && flash == FlashMode.OFF && !screenFlash && longExposure == null && !preferRing && _frame.value?.raw != true &&
             settings.exposureEv == 0f && manual == null) live?.let { calibrationKey(it, settings.previewScale(hiRes)) } else null
         val mayHaveFace = info?.hasFaceDetection != true || controller.frames.value?.faces?.isNotEmpty() != false
         controller.frames.value?.let { f ->
@@ -4023,6 +4097,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 TuningData.saveViewfinder(app, shotId, l.base.base, note)
             }
         }
+        if (doubleOn) doubleBusy = true
         activeCaptures++
         _capturing.value = activeCaptures
         if (burst) {
@@ -4048,6 +4123,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     shotId, settings, hiRes, viewfinderKey, flash, burstFrames, preferRing, screenFlash,
                     mergeNote, longExposure, streetMode = street, streetShutter = streetShutter, shutterStartMs = shutterStartMs,
                     manual = manual?.let { CameraController.Program(it.exposure, it.meteredGain) },
+                    doubleExposure = if (doubleOn) settings.doubleExposureBlend else null,
                 ).copy(mayHaveFace = mayHaveFace, pureRawThumbnail = pureRawThumb, lockedExposureEv = lockedEv, manualWhite = _manualWhite.value)
                 ShotSaver.enqueue(app, shot)
             } catch (e: Throwable) {
@@ -4059,10 +4135,48 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             } finally {
                 _screenFlashLit.value = false
                 _longExposing.value = false
+                // The controller let go of the first shot, saved or not: the next press starts a new pair.
+                if (doubleOn) {
+                    doubleBusy = false
+                    _doubleGhost.value = null
+                }
                 if (burst) {
                     _merging.value = false
                     ShotSaver.endMerge()
                 }
+                activeCaptures--
+                captureEndedAt = SystemClock.uptimeMillis()
+                if (activeCaptures == 0) {
+                    if (!resumed) stopCamera() else if (restartAfterCapture) restartCamera()
+                    if (covered) applyCovered()
+                }
+                _capturing.value = activeCaptures
+            }
+        }
+    }
+
+    /**
+     * DOUBLE mode's first press: one raw is taken and held by the controller, nothing is saved, and the viewfinder's
+     * picture at the shutter is kept as the ghost laid over the viewfinder while the second shot is framed.
+     */
+    private fun shootDoubleFirst(settings: CameraSettings, shutterStartMs: Long) {
+        val ghost = live?.let { viewfinderThumbnail(it.base.base, it.auto.exposure, maxSide = DOUBLE_GHOST_SIZE) }
+        val orientation = controller.exifOrientation(deviceDegrees, settings.mirrorSelfie)
+        doubleBusy = true
+        activeCaptures++
+        _capturing.value = activeCaptures
+        ShotSaver.scope.launch {
+            try {
+                controller.captureDoubleFirst(orientation, settings.exposureEv) { onShutter(shutterStartMs = shutterStartMs) }
+                _doubleGhost.value = ghost
+            } catch (e: Throwable) {
+                Log.w(TAG, "double exposure first shot", e)
+                controller.discardDoubleFirst()
+                if (e !is CancellationException) {
+                    _message.value = tr("Capture failed: %s", e.message ?: e.javaClass.simpleName)
+                }
+            } finally {
+                doubleBusy = false
                 activeCaptures--
                 captureEndedAt = SystemClock.uptimeMillis()
                 if (activeCaptures == 0) {
@@ -4108,6 +4222,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         streetShutter: StreetShutter = StreetShutter.AUTO,
         shutterStartMs: Long = 0L,
         manual: CameraController.Program? = null,
+        doubleExposure: app.rawboy.camera.capture.DoubleExposureBlend? = null,
     ): Shot {
         val resolver = app.contentResolver
         val baseName = "IMG_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.ROOT).format(Date())
@@ -4160,7 +4275,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                                 orientation, it, flash, settings.flashGuide(hiRes), burstFrames, preferRing, fix,
                                 longExposure, mergeNote, streetMode = streetMode, streetShutter = streetShutter,
                                 exposureEv = settings.exposureEv, manual = manual, highlightBracket = settings.burstHighlightBracket,
-                                useMaxRes = hiRes && info?.hiRes != true,
+                                useMaxRes = hiRes && info?.hiRes != true, doubleExposure = doubleExposure,
                                 onExposed = { exposed.complete(Unit); _longExposing.value = false },
                             ) { onShutter(screenFlash, exposed, shutterStartMs) }
                         }
@@ -4186,7 +4301,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                                 orientation, it, flash, settings.flashGuide(hiRes), burstFrames, preferRing, fix,
                                 longExposure, mergeNote, streetMode = streetMode, streetShutter = streetShutter,
                                 exposureEv = settings.exposureEv, manual = manual, highlightBracket = settings.burstHighlightBracket,
-                                useMaxRes = hiRes && info?.hiRes != true,
+                                useMaxRes = hiRes && info?.hiRes != true, doubleExposure = doubleExposure,
                                 onExposed = { exposed.complete(Unit); _longExposing.value = false },
                             ) { onShutter(screenFlash, exposed, shutterStartMs) }
                         }
@@ -4251,14 +4366,14 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     /**
-     * Builds a tiny (~160 px) sRGB thumbnail from the live 512 px linear Rec.2020 viewfinder frame in <1 ms,
+     * Builds a small ([maxSide], ~160 px by default; DOUBLE mode's ghost 512) sRGB copy of the live 512 px linear Rec.2020 viewfinder frame in <1 ms,
      * so Pure RAW shots still update the shutter thumbnail without decoding the DNG.
      */
-    private fun viewfinderThumbnail(preview: app.rawboy.gl.PreviewImage, exposureEv: Float): android.graphics.Bitmap? = runCatching {
+    private fun viewfinderThumbnail(preview: app.rawboy.gl.PreviewImage, exposureEv: Float, maxSide: Int = 160): android.graphics.Bitmap? = runCatching {
         val srcW = preview.width
         val srcH = preview.height
         if (srcW <= 0 || srcH <= 0) return null
-        val step = (maxOf(srcW, srcH) / 160).coerceAtLeast(1)
+        val step = (maxOf(srcW, srcH) / maxSide).coerceAtLeast(1)
         val dstW = (srcW + step - 1) / step
         val dstH = (srcH + step - 1) / step
         val gain = 2f.pow(exposureEv)
@@ -4345,6 +4460,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
         /** Screen flash: how long the frame is lit before the shot (screen at full brightness, AE caught up), and after the request. */
         private const val SCREEN_FLASH_SETTLE_MS = 450L
+
+        /** Long side of DOUBLE mode's ghost (the first shot over the viewfinder): the live 512 px copy as it is. */
+        private const val DOUBLE_GHOST_SIZE = 512
         private const val SCREEN_FLASH_HOLD_MS = 250L
         /** FlashProfile.screenFlashUntilExposed: at most this much longer for the still's result (a stuck capture). */
         private const val SCREEN_FLASH_MAX_WAIT_MS = 2000L
