@@ -80,6 +80,8 @@ struct VideoEditBar: View {
 
     var body: some View {
         HStack(spacing: 8) {
+            Button { model.newProject() } label: { Label("New", systemImage: "doc") }
+                .help("Start a new empty project (⌘N); asks first if there are unsaved changes")
             Button { model.addClipsPanel() } label: { Label("Add", systemImage: "plus") }
                 .help("Add clips, photos, RAW takes or sound files")
             Button { model.addSoundPanel() } label: { Label("Sound", systemImage: "music.note") }
@@ -170,6 +172,10 @@ struct VideoTimelineStrip: View {
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .contentShape(Rectangle())
+                // Empty timeline: deselect (clips and the ruler take their own taps first).
+                .onTapGesture { model.selected = nil }
             }
         }
         .overlay(alignment: .bottomTrailing) {

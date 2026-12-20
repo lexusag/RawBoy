@@ -216,7 +216,7 @@ struct DesktopCommands: Commands {
         ViewerPhotoCommands(app: model.browse, title: "Browse", enabled: browseMode)
         CommandMenu("Video") {
             // Single keys (Space, S, Q, W, ⌫) come through the key monitor (KeyboardShortcuts.handleVideo).
-            Button("New Project") { video.newProject() }.disabled(!videoReady)
+            Button("New Project") { video.newProject() }.keyboardShortcut("n").disabled(!videoReady)
             Button("Open Project…") { video.openPanel() }.disabled(!videoReady)
             Button("Save Project") { video.save() }.keyboardShortcut("s").disabled(!videoReady || video.project.clips.isEmpty)
             Button("Save Project As…") { video.saveAs() }.keyboardShortcut("s", modifiers: [.command, .shift])

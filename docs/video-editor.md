@@ -34,6 +34,7 @@ page; the web Video page stays for grading flat clips quickly on a phone.
 | Q / W | Trim the clip's start / end to the playhead |
 | G | Save the frame under the playhead as a picture (TIFF, PNG or JPEG) |
 | ⌫ | Delete the selected clip |
+| Esc | Deselect the clip (also: click an empty part of the timeline, or Done in the clip panel) |
 | ⌘C / ⌘V | Copy / paste a clip's grade (the clip keeps its own source format) |
 | ⌘Z / ⇧⌘Z | Undo / redo (slider drags are one step) |
 | ⌘S / ⇧⌘S | Save the project / save as |
