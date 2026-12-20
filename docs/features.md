@@ -223,7 +223,13 @@ Web "Browser" tab = culling; Desktop's counterpart is Browse mode, which hosts R
 | Group by folder, shoot order | 1.8.17 | ✓ | ✓ 1.17.4 | n/a | n/a | |
 | Sort by shoot date / name, collapse a folder, remove a folder | 1.9.0 | ✓ | ✓ unreleased | n/a | n/a | Collapse state lasts while the window is open, as on the web |
 | **Jump to top, persistent Clear finished, done pop-up** | 1.8.12 / 1.8.16 | ✓ | ◐ | n/a | n/a | Desktop has Clear and a result line, no jump to top |
-| Raw details in the list | 1.8.15 | ✓ | ✓ 1.17.4 | n/a | n/a | |
+| Raw details in the list | 1.8.15 | ✓ | ✓ 1.17.4 | n/a | n/a | Desktop: in the row's tooltip |
+| Output names never share a raw's stem (`-packed`), XMP sidecars copied, source dates kept | unreleased | ✓ name | ✓ unreleased | n/a | n/a | Web: names only (the browser can't read sidecars) |
+| Safe writing: name reserved, DNG written to a hidden `.partial` and swapped in, streamed to disk | unreleased | — | ✓ unreleased | n/a | n/a | Desktop |
+| Stop cancels files being packed, per-file progress, time left, Dock badge, notification | unreleased | — | ✓ unreleased | n/a | n/a | Desktop |
+| Output folder keeps the source folders; cloud placeholders skipped; files can join a run | unreleased | — | ✓ unreleased | n/a | n/a | Desktop |
+| Lens range, serial numbers and GPS time kept in the DNG; a DNG's own preview reused | unreleased | ✓ | ✓ unreleased | n/a | n/a | Shared C++ |
+| Selection, context menu, Quick Look, Retry, Pack Again, keys | unreleased | — | ✓ unreleased | n/a | n/a | Desktop |
 
 ## RawBoy Montage (web only, prototype)
 

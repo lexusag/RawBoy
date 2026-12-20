@@ -123,12 +123,31 @@ public struct PackSettings: Codable, Equatable, Sendable {
     public var keepGps = true
     /** Add the settings to the file name (DSC001-small-high.dng). */
     public var nameSuffix = false
+    /** Copy the source's XMP sidecar (NAME.xmp or NAME.EXT.xmp) next to the output as OUTPUTSTEM.xmp, never over a file. */
+    public var copySidecars = true
     /** Show the advanced rows (format, quality, effort, preview, parallel files). */
     public var advanced = false
     /** Files packed in parallel; 0 = chosen from the cores and memory. */
     public var filesAtOnce = 0
 
     public init() {}
+
+    /** Settings saved by an older build lack newer keys: each missing one keeps its default. */
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = PackSettings()
+        format = try c.decodeIfPresent(PackFormat.self, forKey: .format) ?? d.format
+        quality = try c.decodeIfPresent(PackQuality.self, forKey: .quality) ?? d.quality
+        speed = try c.decodeIfPresent(PackSpeed.self, forKey: .speed) ?? d.speed
+        maxSize = try c.decodeIfPresent(Int.self, forKey: .maxSize) ?? d.maxSize
+        preview = try c.decodeIfPresent(PackPreview.self, forKey: .preview) ?? d.preview
+        lensCorrections = try c.decodeIfPresent(Bool.self, forKey: .lensCorrections) ?? d.lensCorrections
+        keepGps = try c.decodeIfPresent(Bool.self, forKey: .keepGps) ?? d.keepGps
+        nameSuffix = try c.decodeIfPresent(Bool.self, forKey: .nameSuffix) ?? d.nameSuffix
+        copySidecars = try c.decodeIfPresent(Bool.self, forKey: .copySidecars) ?? d.copySidecars
+        advanced = try c.decodeIfPresent(Bool.self, forKey: .advanced) ?? d.advanced
+        filesAtOnce = try c.decodeIfPresent(Int.self, forKey: .filesAtOnce) ?? d.filesAtOnce
+    }
 
     public static let maxSizes = [2048, 3000, 4000, 6000]
     public static let maxFilesAtOnce = 4
@@ -286,7 +305,7 @@ public enum PackerInfo {
     private static func t(_ text: String) -> Span { Span(text: text, bold: false) }
 
     /** Size of the output against the camera's raw, measured at each quality (A7 III, GFX 50R, E-PL9). */
-    private static let smallSize: [PackQuality: String] = [.archive: "40–65%", .high: "25–50%", .good: "10–25%", .compact: "5–15%"]
+    public static let smallSize: [PackQuality: String] = [.archive: "40–65%", .high: "25–50%", .good: "10–25%", .compact: "5–15%"]
     private static let qualityText: [PackQuality: String] = [
         .archive: "measurably different from the camera raw only in pixel peeping at extreme edits",
         .high: "looks the same as the camera raw on correctly exposed photos",
@@ -296,6 +315,29 @@ public enum PackerInfo {
 
     private static func plural(_ n: Int, _ one: String, _ many: String? = nil) -> String {
         "\(n) \(n == 1 ? one : (many ?? one + "s"))"
+    }
+
+    /**
+     * One bold line for the top of the settings: the format, the expected size against the camera raw and what is lost
+     * ("Small raw: 25–50% of the raw, nothing you can see is lost").
+     */
+    public static func headline(_ s: PackSettings) -> String {
+        switch s.format {
+        case .small:
+            let lost: String
+            switch s.quality {
+            case .archive, .high: lost = "no visible loss"
+            case .good: lost = "a little noise detail lost"
+            case .compact: lost = "some detail lost"
+            }
+            return "Small raw: \(smallSize[s.quality] ?? "") of the raw's size, \(lost)"
+        case .micro:
+            return "Micro: \(s.maxSize <= 3000 ? "5–15%" : "8–20%") of the raw's size, resized to \(s.maxSize) px, raw data gone"
+        case .losslessJpeg:
+            return "Lossless: 70–100% of the raw's size, nothing lost"
+        case .losslessJxl:
+            return "Lossless JPEG XL: 40–100% of the raw's size, nothing lost, slow"
+        }
     }
 
     /**
@@ -419,15 +461,15 @@ public enum PackerInfo {
     // MARK: Names and the run's message
 
     /**
-     * The output's file name: the source's name with .dng; DNG sources get "-packed" so nothing is overwritten. With a
-     * suffix (the settings) that replaces "-packed": the name already differs from the source's.
+     * The output's file name: the source's name with "-packed" and .dng, so it never shares the source's stem (a DNG
+     * source would be overwritten; a raw's XMP sidecar would be picked up by the packed file). With a suffix (the
+     * settings) that replaces "-packed": the name already differs from the source's.
      */
     public static func outputName(_ source: String, counter: Int = 0, suffix: String = "") -> String {
         let ns = source as NSString
         let ext = ns.pathExtension
         let base = ext.isEmpty ? source : ns.deletingPathExtension
-        let isDng = ext.lowercased() == "dng"
-        let tag = !suffix.isEmpty ? "-\(suffix)" : isDng ? "-packed" : ""
+        let tag = !suffix.isEmpty ? "-\(suffix)" : "-packed"
         return "\(base)\(tag)\(counter > 0 ? "-\(counter)" : "").dng"
     }
 

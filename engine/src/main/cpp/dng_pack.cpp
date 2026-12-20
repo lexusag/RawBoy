@@ -7,6 +7,7 @@
 
 #include "camera_lens_data.h"
 #include "dng_preview_embed.h"
+#include "exif_reader.h"
 #include "libraw_parallel.h"
 #include "rawboy.h"
 
@@ -16,12 +17,14 @@
 #include <emscripten/threading.h>
 #endif
 
+#include "dng_abort_sniffer.h"
 #include "dng_area_task.h"
 #include "dng_auto_ptr.h"
 #include "dng_camera_profile.h"
 #include "dng_color_space.h"
 #include "dng_exceptions.h"
 #include "dng_exif.h"
+#include "dng_file_stream.h"
 #include "dng_host.h"
 #include "dng_image_writer.h"
 #include "dng_info.h"
@@ -35,8 +38,10 @@
 #include "dng_render.h"
 #include "dng_simple_image.h"
 #include "dng_stream.h"
+#include "dng_tag_values.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -80,6 +85,93 @@ const AdobeHints* adobeHintsFor(const std::string& camera) {
         if (camera == h.camera) return &h;
     return nullptr;
 }
+
+// ---- Cancellation and progress ----
+
+/**
+ * The SDK's abort sniffer: polls PackOptions::cancelled (from every thread that sniffs) and throws the SDK's own
+ * "user cancelled" error, and turns the SDK's nested task progress into one number for PackOptions::progress while
+ * the negative is written (the part that takes the time). Steps outside the SDK report milestones through report().
+ */
+class PackSniffer : public dng_abort_sniffer {
+public:
+    explicit PackSniffer(const PackOptions& o) : options_(o) {}
+
+    bool ThreadSafe() const override { return true; }
+
+    void Sniff() override { checkCancelled(); }
+
+    void checkCancelled() const {
+        if (options_.cancelled && options_.cancelled()) throw dng_exception(dng_error_user_canceled);
+    }
+
+    /** Progress as a milestone; never goes back. */
+    void report(double fraction) {
+        if (!options_.progress) return;
+        std::lock_guard<std::mutex> g(lock_);
+        emit(fraction);
+    }
+
+    /** From now on the SDK's task progress maps into [from, to]. */
+    void trackTasks(double from, double to) {
+        std::lock_guard<std::mutex> g(lock_);
+        tracking_ = true;
+        from_ = from;
+        to_ = to;
+        stack_.assign(1, Frame{0.0, 1.0, 0.0});
+    }
+
+    void StartTask(const char*, real64 fract) override {
+        std::lock_guard<std::mutex> g(lock_);
+        if (!tracking_ || stack_.empty()) return;
+        const Frame& parent = stack_.back();
+        const double f = std::clamp<double>(fract, 0.0, 1.0);
+        stack_.push_back(Frame{parent.base + parent.at * parent.span, parent.span * f, 0.0});
+        pending_.push_back(f);
+    }
+
+    void EndTask() override {
+        std::lock_guard<std::mutex> g(lock_);
+        if (!tracking_ || stack_.size() < 2) return;
+        stack_.pop_back();
+        const double f = pending_.empty() ? 0.0 : pending_.back();
+        if (!pending_.empty()) pending_.pop_back();
+        stack_.back().at = std::min(1.0, stack_.back().at + f);
+        update();
+    }
+
+    void UpdateProgress(real64 fract) override {
+        std::lock_guard<std::mutex> g(lock_);
+        if (!tracking_ || stack_.empty()) return;
+        stack_.back().at = std::clamp<double>(fract, 0.0, 1.0);
+        update();
+    }
+
+private:
+    struct Frame {
+        double base, span, at;
+    };
+
+    void update() {
+        const Frame& t = stack_.back();
+        emit(from_ + (to_ - from_) * std::clamp(t.base + t.at * t.span, 0.0, 1.0));
+    }
+
+    // Callers hold lock_. At most one call per percent.
+    void emit(double fraction) {
+        fraction = std::clamp(fraction, 0.0, 1.0);
+        if (fraction < last_ + 0.01 && fraction < 1.0) return;
+        last_ = std::max(last_, fraction);
+        options_.progress(last_);
+    }
+
+    const PackOptions& options_;
+    std::mutex lock_;
+    bool tracking_ = false;
+    double from_ = 0, to_ = 1, last_ = -1;
+    std::vector<Frame> stack_;
+    std::vector<double> pending_;
+};
 
 // ---- Host: options, threads ----
 
@@ -286,6 +378,38 @@ bool appendRenderedPreview(dng_host& host, dng_negative& negative, int maxSide, 
     return previews.Count() > 0;
 }
 
+/**
+ * A DNG source's own sRGB JPEG preview (the smallest one of at least [minSide] px on the long side), kept as the output's
+ * preview so no demosaiced copy has to be built just to render one. False (nothing appended) when the file has none that
+ * can be taken as it is.
+ */
+bool reuseDngPreview(dng_host& host, const dng_info& dinfo, const uint8_t* data, size_t size, int minSide,
+                     dng_preview_list& previews) {
+    try {
+        const dng_ifd* best = nullptr;
+        uint32 bestSide = 0;
+        for (uint32 i = 0; i < dinfo.IFDCount(); ++i) {
+            const dng_ifd& ifd = *dinfo.fIFD[i];
+            if (ifd.fNewSubFileType != sfPreviewImage || ifd.fCompression != ccJPEG) continue;
+            if (ifd.fPhotometricInterpretation != piYCbCr && ifd.fPhotometricInterpretation != piRGB) continue;
+            if (ifd.fPreviewInfo.fColorSpace != previewColorSpace_sRGB) continue;
+            if (ifd.TilesPerImage() != 1) continue;
+            const uint64 offset = ifd.fTileOffset[0];
+            const uint64 length = ifd.fTileByteCount[0];
+            if (length < 4 || offset + length > size || data[offset] != 0xFF || data[offset + 1] != 0xD8) continue;
+            const uint32 side = std::max(ifd.fImageWidth, ifd.fImageLength);
+            if (side < static_cast<uint32>(minSide) || (best && side >= bestSide)) continue;
+            best = &ifd;
+            bestSide = side;
+        }
+        if (!best) return false;
+        appendJpegPreview(host, data + best->fTileOffset[0], best->fTileByteCount[0], previews, false);
+        return previews.Count() > 0;
+    } catch (...) {
+        return false;
+    }
+}
+
 // ---- EXIF ----
 
 void setRational(dng_urational& r, double v, uint32 den) {
@@ -331,7 +455,30 @@ void fillExif(dng_exif& exif, const PhotoMetadata& m, bool keepGps) {
             exif.fGPSAltitudeRef = m.gpsBelowSeaLevel ? 1 : 0;
             exif.fGPSAltitude.Set_real64(std::fabs(m.gpsAltitude), 100);
         }
+        if (std::isfinite(m.gpsTimeStamp[0]) && std::isfinite(m.gpsTimeStamp[1]) && std::isfinite(m.gpsTimeStamp[2])) {
+            for (int i = 0; i < 3; ++i) exif.fGPSTimeStamp[i].Set_real64(std::max(0.0, m.gpsTimeStamp[i]), 100);
+        }
+        if (!m.gpsDateStamp.empty()) exif.fGPSDateStamp.Set(m.gpsDateStamp.c_str());
     }
+}
+
+/**
+ * What LibRaw knows beyond PhotoMetadata: the lens specification (LensInfo), the body's and the lens's serial numbers.
+ * Only values the file has are written.
+ */
+void fillExifFromLibRaw(dng_exif& exif, const libraw_data_t& d) {
+    const libraw_lensinfo_t& l = d.lens;
+    if (l.MinFocal > 0 && l.MaxFocal > 0) {
+        exif.fLensInfo[0].Set_real64(l.MinFocal, 10);
+        exif.fLensInfo[1].Set_real64(l.MaxFocal, 10);
+        // 0/0 = unknown, as in EXIF.
+        if (l.MaxAp4MinFocal > 0) exif.fLensInfo[2].Set_real64(l.MaxAp4MinFocal, 10);
+        if (l.MaxAp4MaxFocal > 0) exif.fLensInfo[3].Set_real64(l.MaxAp4MaxFocal, 10);
+    }
+    const char* body = d.shootinginfo.BodySerial[0] ? d.shootinginfo.BodySerial : d.shootinginfo.InternalBodySerial;
+    if (body[0]) exif.fCameraSerialNumber.Set(body);
+    const char* lens = l.LensSerial[0] ? l.LensSerial : l.InternalLensSerial;
+    if (lens[0]) exif.fLensSerialNumber.Set(lens);
 }
 
 void stripGps(dng_exif& exif) {
@@ -619,7 +766,10 @@ dng_negative* negativeFromLibRaw(dng_host& host, RawBoyLibRaw& raw, const uint8_
 
     PhotoMetadata meta;
     readLibRawMetadata(d, meta);
+    // LibRaw doesn't keep the GPS time and date stamps; TIFF-based raws have them in their GPS IFD (a no-op otherwise).
+    if (meta.hasGps) readGpsStamps(data, size, meta);
     fillExif(*neg->GetExif(), meta, opt.keepGps);
+    fillExifFromLibRaw(*neg->GetExif(), d);
 
     if (opt.lensCorrections) {
         CameraLensData lens;
@@ -723,12 +873,19 @@ bool inspectForPacking(const uint8_t* data, size_t size, PackInfo& info, std::st
     return true;
 }
 
-bool packDng(const uint8_t* data, size_t size, const PackOptions& options, const PreviewEncoder& encodePreview,
-             std::vector<uint8_t>& out, PackInfo& info, std::string& error) {
+namespace {
+
+// The result goes to [path] when it is given, else to [out].
+bool packCore(const uint8_t* data, size_t size, const PackOptions& options, const PreviewEncoder& encodePreview,
+              const std::string* path, std::vector<uint8_t>* out, PackInfo& info, std::string& error) {
     const auto t0 = std::chrono::steady_clock::now();
-    if (!inspectForPacking(data, size, info, error)) return false;
+    PackSniffer sniffer(options);
     try {
+        sniffer.checkCancelled();
+        if (!inspectForPacking(data, size, info, error)) return false;
+        sniffer.report(0.02);
         PackHost host(options);
+        if (options.cancelled || options.progress) host.SetSniffer(&sniffer);
         host.SetSaveDNGVersion(dngVersion_SaveDefault);
         host.SetSaveLinearDNG(false);
         host.SetKeepOriginalFile(false);
@@ -761,6 +918,10 @@ bool packDng(const uint8_t* data, size_t size, const PackOptions& options, const
             }
             if (!options.keepGps) stripGps(*negative->GetExif());
             info.lensWritten = !info.lensData.empty();
+            // The DNG's own JPEG preview, when it has one big enough: no Stage 3 to build just for a rendered one.
+            if (options.previewSize > 0 && reuseDngPreview(host, dinfo, data, size, options.previewSize, previews)) {
+                info.preview = "camera";
+            }
         } else {
             auto raw = std::make_unique<RawBoyLibRaw>();
             int rc = raw->openBuffer(data, size);
@@ -774,6 +935,8 @@ bool packDng(const uint8_t* data, size_t size, const PackOptions& options, const
             }
             negative.Reset(negativeFromLibRaw(host, *raw, data, size, options, info, previews));
         }
+        sniffer.checkCancelled();
+        sniffer.report(0.15);
 
         // What the source allows: lossy raw needs a 2x2 mosaic; anything else is saved demosaiced at full size.
         PackMode mode = options.mode;
@@ -784,6 +947,8 @@ bool packDng(const uint8_t* data, size_t size, const PackOptions& options, const
 
         negative->SynchronizeMetadata();
         negative->BuildStage2Image(host);
+        sniffer.checkCancelled();
+        sniffer.report(0.3);
         // The demosaiced image (300 MB for 50 MP) only for a rendered preview and the linear (proxy) outputs.
         const bool renderPreview = options.previewSize > 0 && previews.Count() == 0 && encodePreview;
         const bool linearOut = mode == PackMode::Micro || (mode == PackMode::SmallRaw && !negative->NeedLossyCompressMosaicJXL(host));
@@ -791,6 +956,10 @@ bool packDng(const uint8_t* data, size_t size, const PackOptions& options, const
         if (renderPreview && appendRenderedPreview(host, *negative, options.previewSize, encodePreview, previews)) {
             info.preview = "rendered";
         }
+
+        sniffer.checkCancelled();
+        sniffer.report(0.5);
+        sniffer.trackTasks(0.5, 0.98);
 
         dng_image_writer writer;
         if (mode == PackMode::Micro) {
@@ -809,21 +978,37 @@ bool packDng(const uint8_t* data, size_t size, const PackOptions& options, const
         }
         info.modeUsed = mode;
 
-        dng_memory_stream stream(host.Allocator());
-        stream.SetLittleEndian();
-        writer.WriteDNG(host, stream, *negative.Get(), previews.Count() ? &previews : nullptr, dngVersion_SaveDefault,
-                        false);
-        stream.Flush();
-        out.resize(static_cast<size_t>(stream.Length()));
-        stream.SetReadPosition(0);
-        stream.Get(out.data(), static_cast<uint32>(out.size()));
+        sniffer.checkCancelled();
+        if (path) {
+            dng_file_stream stream(path->c_str(), true);
+            stream.SetLittleEndian();
+            writer.WriteDNG(host, stream, *negative.Get(), previews.Count() ? &previews : nullptr,
+                            dngVersion_SaveDefault, false);
+            stream.Flush();
+        } else {
+            dng_memory_stream stream(host.Allocator());
+            stream.SetLittleEndian();
+            writer.WriteDNG(host, stream, *negative.Get(), previews.Count() ? &previews : nullptr,
+                            dngVersion_SaveDefault, false);
+            stream.Flush();
+            out->resize(static_cast<size_t>(stream.Length()));
+            stream.SetReadPosition(0);
+            stream.Get(out->data(), static_cast<uint32>(out->size()));
+        }
         const dng_rect crop = negative->DefaultCropArea();
         info.outWidth = crop.W();
         info.outHeight = crop.H();
         info.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        sniffer.report(1.0);
         return true;
     } catch (const dng_exception& e) {
-        error = e.ErrorCode() == dng_error_memory ? "out of memory" : "DNG SDK error " + std::to_string(e.ErrorCode());
+        switch (e.ErrorCode()) {
+            case dng_error_user_canceled: error = "cancelled"; break;
+            case dng_error_memory: error = "out of memory"; break;
+            case dng_error_open_file: error = "can't create the output file"; break;
+            case dng_error_write_file: error = "can't write the output file (is the disk full?)"; break;
+            default: error = "DNG SDK error " + std::to_string(e.ErrorCode());
+        }
     } catch (const std::bad_alloc&) {
         error = "out of memory";
     } catch (const std::exception& e) {
@@ -832,6 +1017,18 @@ bool packDng(const uint8_t* data, size_t size, const PackOptions& options, const
         error = "unknown error";
     }
     return false;
+}
+
+}  // namespace
+
+bool packDng(const uint8_t* data, size_t size, const PackOptions& options, const PreviewEncoder& encodePreview,
+             std::vector<uint8_t>& out, PackInfo& info, std::string& error) {
+    return packCore(data, size, options, encodePreview, nullptr, &out, info, error);
+}
+
+bool packDngToFile(const uint8_t* data, size_t size, const PackOptions& options, const PreviewEncoder& encodePreview,
+                   const std::string& path, PackInfo& info, std::string& error) {
+    return packCore(data, size, options, encodePreview, &path, nullptr, info, error);
 }
 
 }  // namespace rawboy

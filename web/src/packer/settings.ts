@@ -345,14 +345,14 @@ export function settingsSuffix(s: Pick<PackSettings, 'format' | 'quality' | 'max
 }
 
 /**
- * The output's file name: the source's name with .dng; DNG sources get "-packed" so nothing is overwritten. With a
- * suffix (the settings) that replaces "-packed": the name already differs from the source's.
+ * The output's file name: the source's name with "-packed" and .dng, so it never shares the source's stem (a DNG source
+ * would be overwritten; a raw's XMP sidecar would be picked up by the packed file). With a suffix (the settings) that
+ * replaces "-packed": the name already differs from the source's.
  */
 export function outputName(source: string, counter = 0, suffix = ''): string {
   const dot = source.lastIndexOf('.');
   const base = dot > 0 ? source.slice(0, dot) : source;
-  const isDng = dot > 0 && source.slice(dot + 1).toLowerCase() === 'dng';
-  const tag = suffix ? `-${suffix}` : isDng ? '-packed' : '';
+  const tag = suffix ? `-${suffix}` : '-packed';
   return `${base}${tag}${counter ? `-${counter}` : ''}.dng`;
 }
 

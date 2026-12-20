@@ -27,6 +27,10 @@ struct PackOptions {
     bool lensCorrections = true;
     bool keepGps = true;
     int threads = 4;
+    /** Polled between and inside the steps (from any thread: keep it thread-safe); true stops packing with the error "cancelled". Optional. */
+    std::function<bool()> cancelled;
+    /** Overall progress 0..1, a best effort (from any thread), never going back. Optional. */
+    std::function<void(double)> progress;
 };
 
 /** What a file is, and what packing it does: for the UI's summary (inspect) and the result (pack). */
@@ -60,5 +64,12 @@ bool inspectForPacking(const uint8_t* data, size_t size, PackInfo& info, std::st
 /** Packs [data] (a camera raw or a DNG) into a DNG in [out]. */
 bool packDng(const uint8_t* data, size_t size, const PackOptions& options, const PreviewEncoder& encodePreview,
              std::vector<uint8_t>& out, PackInfo& info, std::string& error);
+
+/**
+ * Packs [data] into a DNG written to the file at [path] (created or truncated; the caller removes it on failure),
+ * streaming it to disk instead of holding the whole result in memory (the Mac app's path).
+ */
+bool packDngToFile(const uint8_t* data, size_t size, const PackOptions& options, const PreviewEncoder& encodePreview,
+                   const std::string& path, PackInfo& info, std::string& error);
 
 }  // namespace rawboy

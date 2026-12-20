@@ -56,11 +56,15 @@ final class PackerTests: XCTestCase {
                 s.maxSize = 2048
                 let dest = out.appendingPathComponent("\(source.deletingPathExtension().lastPathComponent).\(tag).dng")
                 let t = Date()
-                let packed = try Packer.pack(source, to: dest, settings: s, threads: 4)
+                let packed = try Packer.pack(source, to: dest, settings: s, threads: 4, cancel: Packer.CancelToken()) { _ in }
                 let ms = Int(Date().timeIntervalSince(t) * 1000)
                 let size = (try FileManager.default.attributesOfItem(atPath: dest.path)[.size] as? Int) ?? 0
-                // Never overwrites.
-                XCTAssertThrowsError(try Packer.pack(source, to: dest, settings: s, threads: 4))
+                // A token cancelled before the call stops it at once (the caller removes the partial file).
+                let stopped = Packer.CancelToken()
+                stopped.cancel()
+                XCTAssertThrowsError(try Packer.pack(source, to: out.appendingPathComponent("cancelled.dng"), settings: s, threads: 4, cancel: stopped) { _ in }) {
+                    XCTAssertEqual(($0 as? Packer.PackError)?.isCancelled, true)
+                }
                 // Read back by RawBoy's decoder: the same picture (exact for the bit-exact formats, close for the lossy ones).
                 let back = try RawImage.open(url: dest)
                 let mean = Self.mean(back.createPreview(maxDimension: 256))

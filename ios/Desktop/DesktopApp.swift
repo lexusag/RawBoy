@@ -42,7 +42,13 @@ struct RawBoyDesktopApp: App {
 /** DESIGN.md's tokens, the ones the Mac window needs beyond the editor's own colours. */
 enum DesktopTheme {
     /** safelight-amber */
-    static let amber = Color(red: 0xE8 / 255, green: 0xA3 / 255, blue: 0x3D / 255)
+    static let amber = RawBoyColors.amber
+    /** Amber Ink #1a1206: text on amber (`PrimaryButtonStyle`) */
+    static let amberInk = RawBoyColors.amberInk
+    /** done / success #6fcf73 */
+    static let ok = RawBoyColors.ok
+    /** failed / error #ff6b6b */
+    static let danger = RawBoyColors.danger
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
@@ -159,8 +165,8 @@ struct DesktopCommands: Commands {
 
     var body: some Commands {
         CommandGroup(replacing: .newItem) {
-            Button(proMode ? "Open…" : browseMode ? "Open Folder…" : videoMode ? "Add Clips…" : "Add Photos…") {
-                if proMode { model.openPanel() } else if browseMode { model.browse.openFolderPanel() }
+            Button(PackerModel.isFrontmost ? "Add Files to Pack…" : proMode ? "Open…" : browseMode ? "Open Folder…" : videoMode ? "Add Clips…" : "Add Photos…") {
+                if PackerModel.isFrontmost { PackerModel.shared.addFilesPanel() } else if proMode { model.openPanel() } else if browseMode { model.browse.openFolderPanel() }
                 else if videoMode { video.addClipsPanel() } else { model.addPhotosPanel() }
             }
             .keyboardShortcut("o")

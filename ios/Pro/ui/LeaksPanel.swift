@@ -199,7 +199,7 @@ struct LeaksPanel: View {
                         actions.onRandomRoll(shortSideSprockets)
                     }
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.rawboyPrimary)
                 .controlSize(.small)
                 .disabled(!canRoll)
                 .help("Roll a random film leak")

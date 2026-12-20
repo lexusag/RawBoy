@@ -49,6 +49,41 @@ void fill(RBPackInfo& o, const rawboy::PackInfo& i) {
     o.seconds = i.seconds;
 }
 
+rawboy::PackOptions convert(const RBPackOptions& options) {
+    rawboy::PackOptions o;
+    switch (options.mode) {
+        case RB_PACK_LOSSLESS_JPEG: o.mode = rawboy::PackMode::LosslessJpeg; break;
+        case RB_PACK_LOSSLESS_JXL: o.mode = rawboy::PackMode::LosslessJxl; break;
+        case RB_PACK_MICRO: o.mode = rawboy::PackMode::Micro; break;
+        default: o.mode = rawboy::PackMode::SmallRaw; break;
+    }
+    o.distance = options.distance;
+    o.effort = options.effort;
+    o.maxSize = options.maxSize;
+    o.previewSize = options.previewSize;
+    o.lensCorrections = options.lensCorrections;
+    o.keepGps = options.keepGps;
+    o.threads = options.threads > 0 ? options.threads : 4;
+    if (const volatile int* cancel = options.cancel) o.cancelled = [cancel] { return *cancel != 0; };
+    if (auto progress = options.progress) {
+        void* ctx = options.progressContext;
+        o.progress = [progress, ctx](double fraction) { progress(fraction, ctx); };
+    }
+    return o;
+}
+
+rawboy::PreviewEncoder previewEncoder(RBPreviewEncoder encoder, void* context) {
+    return [encoder, context](const uint8_t* rgb, int w, int h, std::vector<uint8_t>& jpeg) {
+        if (!encoder) return false;
+        uint8_t* bytes = nullptr;
+        size_t n = 0;
+        if (!encoder(rgb, w, h, &bytes, &n, context) || !bytes) return false;
+        jpeg.assign(bytes, bytes + n);
+        std::free(bytes);
+        return true;
+    };
+}
+
 }  // namespace
 
 extern "C" {
@@ -82,29 +117,8 @@ bool rb_pack(const uint8_t* data, size_t size, const RBPackOptions* options, RBP
         return false;
     }
     try {
-        rawboy::PackOptions o;
-        switch (options->mode) {
-            case RB_PACK_LOSSLESS_JPEG: o.mode = rawboy::PackMode::LosslessJpeg; break;
-            case RB_PACK_LOSSLESS_JXL: o.mode = rawboy::PackMode::LosslessJxl; break;
-            case RB_PACK_MICRO: o.mode = rawboy::PackMode::Micro; break;
-            default: o.mode = rawboy::PackMode::SmallRaw; break;
-        }
-        o.distance = options->distance;
-        o.effort = options->effort;
-        o.maxSize = options->maxSize;
-        o.previewSize = options->previewSize;
-        o.lensCorrections = options->lensCorrections;
-        o.keepGps = options->keepGps;
-        o.threads = options->threads > 0 ? options->threads : 4;
-        rawboy::PreviewEncoder preview = [encoder, context](const uint8_t* rgb, int w, int h, std::vector<uint8_t>& jpeg) {
-            if (!encoder) return false;
-            uint8_t* bytes = nullptr;
-            size_t n = 0;
-            if (!encoder(rgb, w, h, &bytes, &n, context) || !bytes) return false;
-            jpeg.assign(bytes, bytes + n);
-            std::free(bytes);
-            return true;
-        };
+        const rawboy::PackOptions o = convert(*options);
+        const rawboy::PreviewEncoder preview = previewEncoder(encoder, context);
         std::vector<uint8_t> dng;
         rawboy::PackInfo i;
         std::string reason;
@@ -120,6 +134,31 @@ bool rb_pack(const uint8_t* data, size_t size, const RBPackOptions* options, RBP
         std::memcpy(buffer, dng.data(), dng.size());
         *out = buffer;
         *outSize = dng.size();
+        if (info) fill(*info, i);
+        return true;
+    } catch (const std::bad_alloc&) {
+        setError(error, errorSize, "Not enough memory to pack this file");
+    } catch (const std::exception& e) {
+        setError(error, errorSize, e.what());
+    }
+    return false;
+}
+
+bool rb_pack_to_file(const uint8_t* data, size_t size, const RBPackOptions* options, RBPreviewEncoder encoder,
+                     void* context, const char* path, RBPackInfo* info, char* error, size_t errorSize) {
+    if (!data || size == 0 || !options || !path || !*path) {
+        setError(error, errorSize, "nothing to pack");
+        return false;
+    }
+    try {
+        const rawboy::PackOptions o = convert(*options);
+        const rawboy::PreviewEncoder preview = previewEncoder(encoder, context);
+        rawboy::PackInfo i;
+        std::string reason;
+        if (!rawboy::packDngToFile(data, size, o, preview, path, i, reason)) {
+            setError(error, errorSize, reason);
+            return false;
+        }
         if (info) fill(*info, i);
         return true;
     } catch (const std::bad_alloc&) {

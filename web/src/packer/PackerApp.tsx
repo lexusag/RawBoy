@@ -359,7 +359,7 @@ export function PackerApp() {
 
           <Row
             label="Add settings to file name"
-            hint={settings.nameSuffix ? `Example: DSC001-${settingsSuffix(settings)}.dng` : 'Off: DSC001.ARW becomes DSC001.dng.'}
+            hint={settings.nameSuffix ? `Example: DSC001-${settingsSuffix(settings)}.dng` : 'Off: DSC001.ARW becomes DSC001-packed.dng.'}
           >
             <Segmented<boolean>
               value={settings.nameSuffix}
