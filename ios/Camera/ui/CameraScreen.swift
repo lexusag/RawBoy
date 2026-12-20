@@ -1110,6 +1110,7 @@ struct CameraScreen: View {
             UISelectionFeedbackGenerator().selectionChanged()
             vm.toggleHighlightProtection()
         }
+        .buttonStyle(.plain)
         .accessibilityLabel("\(tr("Highlight protection")) \(setting.spokenLabel(resolvedEv: vm.drAutoEv))")
         .accessibilityHint(tr("Double tap to switch DR off or on. Hold for more choices"))
         .accessibilityIdentifier("cam.drquick")
