@@ -511,11 +511,15 @@ struct CameraScreen: View {
      */
     @ViewBuilder private func nameSlot(tall: Bool) -> some View {
         if vm.doubleExposureMode {
-            // DOUBLE: the name and the blend's capsule (with the held first shot's ✕) side by side.
+            // DOUBLE: the name, and once the first shot is held its "Mix · 1/2" capsule with a ✕ beside it.
             let fill = tall ? Color.cameraSurface : Color(white: 0.16)
             HStack(spacing: 8) {
-                stockName(pill: tall, paired: fill)
-                DoubleExposurePill(vm: vm, fill: fill, onOpen: toggleFx)
+                if vm.doubleFirstHeld {
+                    stockName(pill: tall, paired: fill)
+                    DoubleExposurePill(vm: vm, fill: fill)
+                } else {
+                    stockName(pill: tall)
+                }
             }
             .frame(maxWidth: .infinity)
             .overlay(alignment: .bottom) { stockAbout.offset(y: 8).allowsHitTesting(false) }
@@ -1094,6 +1098,9 @@ struct CameraScreen: View {
     /** The quick DR switch: photo only, not while recording, and not on a lens that shoots JPEG only (DR is bypassed there). */
     private var drQuickShown: Bool { !vm.videoMode && vm.recordingSeconds == nil && !vm.isJpegOnly }
 
+    /** The double exposure's chip: photo only, not while recording, and not on a lens that shoots JPEG only (no raw to blend). */
+    private var doubleChipShown: Bool { !vm.videoMode && vm.recordingSeconds == nil && !vm.isJpegOnly }
+
     /**
      * Tap = DR off, or back to the last mode it was on (Auto the first time); hold = the four choices, in step with the
      * manual panel's DR chips (both read `settings.highlightProtection`).
@@ -1191,6 +1198,12 @@ struct CameraScreen: View {
                     .overlay(alignment: .leading) {
                         if drQuickShown { drQuickPill.padding(.leading, 16).padding(.bottom, panel || landscape ? 0 : 16) }
                     }
+                    // The double exposure's chip mirrors it on the right (landscape: it is in the chip row).
+                    .overlay(alignment: .trailing) {
+                        if doubleChipShown && !landscape {
+                            DoubleExposureChip(vm: vm).padding(.trailing, 16).padding(.bottom, panel ? 0 : 16)
+                        }
+                    }
                     if panel {
                         ManualPanel(vm: vm, selected: $manual)
                             // A tap between the values must not reach the viewfinder and move the focus.
@@ -1250,12 +1263,13 @@ struct CameraScreen: View {
                 .accessibilityIdentifier("cam.mono")
             }
             if fxAvailable {
-                ScreenChip(title: FxText.chip(leak: vm.settings.randomLightLeak, frame: vm.settings.photoFrame, double: vm.doubleExposureMode), selected: fxShown,
+                ScreenChip(title: FxText.chip(leak: vm.settings.randomLightLeak, frame: vm.settings.photoFrame), selected: fxShown,
                            action: toggleFx)
                     .accessibilityLabel(tr("Film effects"))
-                    .accessibilityValue(FxText.value(leak: vm.settings.randomLightLeak, frame: vm.settings.photoFrame, double: vm.doubleExposureMode))
+                    .accessibilityValue(FxText.value(leak: vm.settings.randomLightLeak, frame: vm.settings.photoFrame))
                     .accessibilityIdentifier("cam.fx")
             }
+            if doubleChipShown { DoubleExposureChip(vm: vm, compact: true) }
         }
         .padding(.horizontal, 16)
         .frame(height: 24)
@@ -1273,8 +1287,6 @@ struct CameraScreen: View {
             onRate: vm.setRandomLightLeakRate,
             onShortSides: vm.setShortSideSprockets,
             onFrame: vm.tapPhotoFrame,
-            double: vm.doubleExposureMode ? vm.settings.doubleExposureBlend : nil,
-            onDouble: vm.setDoubleExposure,
             onClose: { withAnimation(.easeOut(duration: 0.16)) { fxOpen = false } }
         )
     }
@@ -1782,7 +1794,7 @@ struct CameraScreen: View {
     /** Portrait's FX button: its place stays while the screen is in video mode, the button itself doesn't. */
     @ViewBuilder private var fxButton: some View {
         if vm.settings.showEffectsButton {
-            FxButton(leak: vm.settings.randomLightLeak, frame: vm.settings.photoFrame, double: vm.doubleExposureMode, open: fxShown, action: toggleFx)
+            FxButton(leak: vm.settings.randomLightLeak, frame: vm.settings.photoFrame, open: fxShown, action: toggleFx)
                 .accessibilityIdentifier("cam.fx")
                 .hidden(when: vm.videoMode || vm.recordingSeconds != nil)
         }
@@ -1941,6 +1953,13 @@ struct CameraScreen: View {
         .frame(width: 56, height: 56)
     }
 
+    /** The shutter's count badge: "×N" while the next shot merges N frames, "3/8" while they are taken, else nil. */
+    private func shutterCount(progress: StackProgress?, ready: Bool) -> String? {
+        if let progress { return progress.canStopEarly ? "\(progress.captured)/\(progress.total)" : nil }
+        guard !vm.videoMode, ready, vm.mergeArmed, let n = vm.plannedBurstFrames else { return nil }
+        return "×\(n)"
+    }
+
     private var shutterButton: some View {
         let ready = vm.status == .ready && !vm.switchingLens
         let progress = vm.stackProgress
@@ -1974,7 +1993,7 @@ struct CameraScreen: View {
                             .trim(from: 0, to: CGFloat(progress.fraction))
                             .stroke(Color.cameraAccent, style: StrokeStyle(lineWidth: 4, lineCap: .round))
                             .rotationEffect(.degrees(-90))
-                            .animation(.linear(duration: 0.15), value: progress.fraction)
+                            .animation(reduceMotion ? nil : .linear(duration: 0.15), value: progress.fraction)
                         if progress.canStopEarly {
                             RoundedRectangle(cornerRadius: 8).fill(Color.white).padding(24)
                         } else {
@@ -2008,10 +2027,27 @@ struct CameraScreen: View {
                     .accessibilityLabel(tr("The phone is hot"))
             }
         }
+        // How many frames the shot merges: "×8" before it, "3/8" while it is taken. A number, so it isn't colour alone.
+        .overlay(alignment: .bottomTrailing) {
+            if let text = shutterCount(progress: progress, ready: ready) {
+                Text(text)
+                    .font(.system(size: 13, weight: .bold).monospacedDigit())
+                    .foregroundStyle(Color.black)
+                    .lineLimit(1)
+                    .padding(.horizontal, 8)
+                    .frame(minWidth: 28, minHeight: 28)
+                    .background(Capsule().fill(Color.cameraAccent))
+                    .overlay(Capsule().stroke(Color.black, lineWidth: 2))
+                    .offset(x: 3, y: 12)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
         .disabled(!shutterEnabled)
         .scaleEffect(shutterScale)
         .accessibilityLabel(accessibilityLabelText)
-        .accessibilityValue(progress.map { tr("%s of %s frames", $0.captured, $0.total) } ?? "")
+        .accessibilityValue(progress.map { tr("%s of %s frames", $0.captured, $0.total) }
+            ?? (shutterCount(progress: nil, ready: ready) != nil ? vm.plannedBurstFrames.map { tr("merges %s", trFrames($0)) } ?? "" : ""))
         .accessibilityIdentifier("cam.shutter")
     }
 
@@ -2137,13 +2173,13 @@ struct CameraScreen: View {
     }
 
     /**
-     Sideways, with the double exposure on (FX), a capsule under PHOTO says its blend (a tap opens FX) and, once the first shot is held, "1/2"; a ✕ under it
-     lets the first shot go.
+     Sideways, once the double exposure's first shot is held, a capsule under PHOTO says "Mix · 1/2" and a ✕ under it lets
+     the first shot go (the chip in the chip row switches the mode on and off).
      */
     @ViewBuilder private func doubleCapsule(height: CGFloat) -> some View {
         let blend = vm.settings.doubleExposureBlend
-        Button(action: toggleFx) {
-            Text(vm.doubleFirstHeld ? "\(tr(blend.titleKey)) · 1/2" : tr(blend.titleKey))
+        if vm.doubleFirstHeld {
+            Text("\(tr(blend.titleKey)) · 1/2")
                 .monospacedDigit()
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
@@ -2153,14 +2189,10 @@ struct CameraScreen: View {
                 .padding(.vertical, 8)
                 .background(Capsule().fill(Color(white: 0.2)))
                 .frame(minWidth: cameraHitSize, minHeight: height)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(tr("Double exposure"))
-        .accessibilityValue(vm.doubleFirstHeld ? tr("%s, first shot taken", tr(blend.titleKey)) : tr(blend.titleKey))
-        .accessibilityHint(tr("Opens the film effects"))
-        .accessibilityIdentifier("cam.double.blend")
-        if vm.doubleFirstHeld {
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(tr("Double exposure"))
+                .accessibilityValue(tr("%s, first shot taken", tr(blend.titleKey)))
+                .accessibilityIdentifier("cam.double.blend")
             Button(action: vm.discardDoubleExposure) {
                 Image(systemName: "xmark").font(.caption.weight(.bold))
                     .foregroundStyle(.white.opacity(0.85))
