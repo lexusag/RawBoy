@@ -1,10 +1,10 @@
-package app.rawboy.video
+package app.rawboy.share
 
-import app.rawboy.video.transfer.ShareFile
-import app.rawboy.video.transfer.ShareTake
-import app.rawboy.video.transfer.StreamingZipWriter
-import app.rawboy.video.transfer.TransferRules
-import app.rawboy.video.transfer.TransferServer
+import app.rawboy.share.ShareFile
+import app.rawboy.share.ShareTake
+import app.rawboy.share.StreamingZipWriter
+import app.rawboy.share.TransferRules
+import app.rawboy.share.TransferServer
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse

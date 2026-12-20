@@ -341,7 +341,7 @@ baselines, zero PII), `summary.json`, `verdict.txt`, `probe.log`, and optional `
 ## 6i. Send to PC (2026-12-14, updated 2026-12-15)
 
 **Clips › Send to PC** copies RAW takes to a computer over Wi-Fi with no cable, cloud or extra copy on the phone.
-The phone runs a small read-only HTTP server (`transfer/TransferServer.kt`, plain `ServerSocket`, no new network
+The phone runs a small read-only HTTP server (`engine/.../share/TransferServer.kt` (moved from `transfer/` on 2026-12-20, shared with Camera), plain `ServerSocket`, no new network
 library) for as long as the Send to PC screen is open. The screen shows a short address like
 `192.168.1.20:8765/k3x9` (with a **Copy** button to copy `http://192.168.1.20:8765/k3x9` as text) and a QR code;
 opening it in any browser on the same Wi-Fi (or on the phone's hotspot, with the PC joined to it) lists every RAW

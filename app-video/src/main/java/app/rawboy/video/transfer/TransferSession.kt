@@ -4,6 +4,10 @@ import android.content.Context
 import android.net.wifi.WifiManager
 import android.os.PowerManager
 import android.util.Log
+import app.rawboy.share.ShareFile
+import app.rawboy.share.ShareTake
+import app.rawboy.share.TransferRules
+import app.rawboy.share.TransferServer
 import app.rawboy.video.capture.SsdStore
 import app.rawboy.video.capture.TakeSummary
 import app.rawboy.video.playback.StabilizedMp4Exporter

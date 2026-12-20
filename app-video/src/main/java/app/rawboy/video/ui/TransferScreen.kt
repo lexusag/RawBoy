@@ -43,8 +43,8 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import app.rawboy.video.transfer.TransferPage
-import app.rawboy.video.transfer.TransferRules
+import app.rawboy.share.TransferPage
+import app.rawboy.share.TransferRules
 import app.rawboy.video.transfer.TransferSession
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType

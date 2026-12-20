@@ -1184,4 +1184,30 @@ internal val UKRAINIAN: Map<String, String> = mapOf(
         "Подвійній експозиції потрібен об’єктив із RAW у звичайному розмірі",
     "FX › Double exposure (Mix or Lighten) lays PHOTO's next two shots over each other in one photo, as two exposures on one frame of film. The first press takes the first shot and keeps it, blended into the picture as the photo will be (Mix or Lighten), so you can frame the second against the result; the second press takes the second and saves both as one photo (one DNG and its JPEG). The capsule beside the stock name shows the blend (a tap opens FX): Mix gives each shot half the light (bright parts of either show through the other), Lighten keeps the brighter of the two everywhere (a dark silhouette against the sky fills with the second picture). It shows 1/2 while the first shot waits; ✕ lets it go. The second shot may come from another lens (or the selfie camera): it is laid over the first as the viewfinder showed it. Turning it off starts over. Nothing is lined up: hold the phone where you want the pictures to meet. No flash, burst merge, ISO or shutter by hand, or full sensor resolution while it is on." to
         "FX › Подвійна експозиція (Змішати або Світліше) накладає два наступні кадри ФОТО в одне фото, як дві експозиції на одному кадрі плівки. Перше натискання знімає перший кадр і тримає його, накладеним на зображення так, як буде на фото (Змішати або Світліше), щоб скомпонувати другий, бачачи результат; друге натискання знімає другий і зберігає обидва як одне фото (один DNG і його JPEG). Капсула біля назви плівки показує накладання (дотик відкриває FX): Змішати дає кожному кадру половину світла (світлі частини одного проступають крізь інший), Світліше лишає світліший із двох у кожній точці (темний силует на тлі неба заповнюється другим зображенням). Поки перший кадр чекає, видно 1/2; ✕ скасовує його. Другий кадр можна зняти іншим об’єктивом (або фронтальною камерою): він лягає на перший так, як показував видошукач. Вимкнення починає спочатку. Нічого не вирівнюється: тримайте телефон там, де мають зустрітися зображення. Без спалаху, злиття серії, ручних ISO та витримки й повної роздільності сенсора, поки вона увімкнена.",
+    "Wi-Fi" to
+        "Wi-Fi",
+    "Stop" to
+        "Зупинити",
+    "Copy" to
+        "Копіювати",
+    "Starting…" to
+        "Запуск…",
+    "Share over Wi-Fi" to
+        "Надіслати через Wi-Fi",
+    "Sharing over Wi-Fi" to
+        "Надсилання через Wi-Fi",
+    "Sending %s" to
+        "Надсилається %s",
+    "Sent so far: %s" to
+        "Надіслано: %s",
+    "Could not start sharing: %s" to
+        "Не вдалося почати надсилання: %s",
+    "Stopped sharing after 10 minutes without use." to
+        "Надсилання зупинено після 10 хвилин без використання.",
+    "Not on a local network. Join the same Wi-Fi as the other device, or turn on the phone's hotspot and join it from there." to
+        "Немає локальної мережі. Підключіться до тієї ж Wi-Fi, що й інший пристрій, або ввімкніть точку доступу на телефоні й підключіться до неї.",
+    "Scan the code with the other device's camera, or open this address in its browser (same Wi-Fi, or the phone's hotspot):" to
+        "Скануйте код камерою іншого пристрою або відкрийте цю адресу в його браузері (та сама Wi-Fi чи точка доступу телефону):",
+    "The screen stays awake while this screen is open. Sharing stops when you leave it, or after 10 minutes without use. Files are sent from where they are: nothing is copied, moved or deleted. Anyone on the same network who has the address can download them, so use a network you trust." to
+        "Екран не гасне, поки цей екран відкрито. Надсилання зупиняється, коли ви його залишаєте, або після 10 хвилин без використання. Файли надсилаються звідти, де вони є: нічого не копіюється, не переміщується й не видаляється. Кожен у цій мережі, хто має адресу, може їх завантажити, тож користуйтеся довіреною мережею.",
 )

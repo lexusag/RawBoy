@@ -1,17 +1,47 @@
-package app.rawboy.video.transfer
+package app.rawboy.share
 
 import java.util.Locale
 
 /** The page a browser shows: the takes, ZIP downloads (one take or all), and one download link per file. Plain HTML, no scripts, works offline. */
 object TransferPage {
-    fun index(takes: List<ShareTake>): String {
+    /** What differs between the apps: the page title, the word for one entry, and the closing paragraph (HTML). */
+    data class Text(
+        val title: String,
+        val noun: String,
+        val nounPlural: String,
+        val empty: String,
+        val footer: String,
+    ) {
+        companion object {
+            val VIDEO = Text(
+                title = "RawBoy Video takes",
+                noun = "take",
+                nounPlural = "takes",
+                empty = "No RAW takes on the phone yet.",
+                footer = """Download a take's <b>.zip</b> (uncompressed, streams at full Wi-Fi speed) or its <b>.rbraw</b> and <b>.wav</b>
+separately (keep the names). Open them with Open RAW take… on RawBoy Video's web page to play and export, or unpack them
+to CinemaDNG with tools/rbraw/unpack_cdng.py. This page only reads: nothing on the phone is changed or deleted. Stop sharing
+on the phone when you are done.""",
+            )
+            val CAMERA = Text(
+                title = "RawBoy Camera shots",
+                noun = "shot",
+                nounPlural = "shots",
+                empty = "Nothing selected.",
+                footer = "Download a shot's <b>.zip</b> (uncompressed, streams at full Wi-Fi speed) or its files separately. " +
+                    "This page only reads: nothing on the phone is changed or deleted. Stop sharing on the phone when you are done.",
+            )
+        }
+    }
+
+    fun index(takes: List<ShareTake>, text: Text = Text.VIDEO): String {
         val total = takes.sumOf { t -> t.files.sumOf { it.length } }
         val allZip = if (takes.isNotEmpty()) {
             "<a class=all href=\"${TransferServer.ALL_ZIP_NAME}\" download=\"${TransferServer.ALL_ZIP_DOWNLOAD_NAME}\">" +
                 "Download all (.zip)<span>${size(total)}</span></a>"
         } else ""
         val rows = if (takes.isEmpty()) {
-            "<p class=note>No RAW takes on the phone yet.</p>"
+            "<p class=note>${esc(text.empty)}</p>"
         } else {
             takes.joinToString("\n") { t ->
                 val takeTotal = t.files.sumOf { it.length }
@@ -27,7 +57,7 @@ object TransferPage {
         }
         return """<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>RawBoy Video takes</title>
+<title>${esc(text.title)}</title>
 <style>
 body{margin:0;background:#121212;color:#ececec;font:15px/1.45 system-ui,sans-serif;padding:24px;max-width:760px}
 h1{font-size:20px;margin:0 0 4px}h2{font-size:16px;margin:0;font-family:ui-monospace,monospace}
@@ -42,13 +72,10 @@ a.all{background:#e8a33d;color:#121212;border-color:#e8a33d;font-family:system-u
 a.all span{color:#3a280a;font-weight:500}a.all:hover{filter:brightness(1.08)}
 a.zip{font-family:system-ui,sans-serif;font-weight:600;border-color:#5a4320}
 </style></head><body>
-<div class=top><div><h1>RawBoy Video takes</h1>
-<p class=meta>${takes.size} take${if (takes.size == 1) "" else "s"} · ${size(total)}. Download a ZIP or individual files.</p></div>$allZip</div>
+<div class=top><div><h1>${esc(text.title)}</h1>
+<p class=meta>${takes.size} ${if (takes.size == 1) text.noun else text.nounPlural} · ${size(total)}. Download a ZIP or individual files.</p></div>$allZip</div>
 $rows
-<p class=foot>Download a take's <b>.zip</b> (uncompressed, streams at full Wi-Fi speed) or its <b>.rbraw</b> and <b>.wav</b>
-separately (keep the names). Open them with Open RAW take… on RawBoy Video's web page to play and export, or unpack them
-to CinemaDNG with tools/rbraw/unpack_cdng.py. This page only reads: nothing on the phone is changed or deleted. Stop sharing
-on the phone when you are done.</p>
+<p class=foot>${text.footer}</p>
 </body></html>"""
     }
 

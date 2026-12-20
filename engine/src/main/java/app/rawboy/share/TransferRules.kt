@@ -1,4 +1,4 @@
-package app.rawboy.video.transfer
+package app.rawboy.share
 
 import java.security.SecureRandom
 
