@@ -39,6 +39,7 @@ import app.rawboy.auto.looks.Look
 import app.rawboy.auto.looks.Looks
 import app.rawboy.camera.depth.DualPixelCalibrations
 import app.rawboy.camera.capture.DoubleExposureBlend
+import app.rawboy.camera.capture.DoubleExposurePreview
 import app.rawboy.camera.capture.CameraController
 import app.rawboy.camera.capture.ExposureProgram
 import app.rawboy.camera.capture.InfoReadout
@@ -598,13 +599,44 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     /** Double exposure applies now: not in Easy or Street mode, which have no double exposures. */
     private fun doubleModeOn(): Boolean = _doubleMode.value && !_videoMode.value && !isStreetActive && !_settings.value.easy
 
-    private val _doubleGhost = MutableStateFlow<Bitmap?>(null)
+    /**
+     * The double exposure's first shot as the viewfinder saw it: its 512 px linear copy at the shutter (the units of the
+     * viewfinder's pass 1) and how it was framed ([DoubleExposurePreview.View]); null when no first shot is held (or the
+     * viewfinder had no frame to copy).
+     */
+    private class DoubleHeld(val image: PreviewImage, val id: Int, val view: DoubleExposurePreview.View)
+
+    @Volatile
+    private var doubleHeld: DoubleHeld? = null
+    private var doubleHeldIds = 0
+
+    private val _doublePreview = MutableStateFlow<ViewfinderRenderer.HeldFrame?>(null)
 
     /**
-     * The double exposure's first shot as the viewfinder showed it (upright, [DOUBLE_GHOST_SIZE] px), laid faintly over the
-     * picture while the second is framed; null when no first shot is held (or the viewfinder had no frame to copy).
+     * What the viewfinder blends into the live picture while the second shot is framed: the held first shot, laid as the
+     * merge will lay it (Mix, the mean; Lighten, the brighter), so the viewfinder shows the photo to come. Null otherwise.
      */
-    val doubleGhost = _doubleGhost.asStateFlow()
+    val doublePreview = _doublePreview.asStateFlow()
+
+    /**
+     * Brings [doublePreview] up to date: the held shot, the blend, and where it sits for the phone's rotation and lens now.
+     * Called when any of them may have changed (a held or dropped shot, the blend, each live copy for the rotation).
+     */
+    private fun refreshDoublePreview() {
+        val held = doubleHeld
+        val f = _frame.value
+        if (held == null || f == null || !doubleModeOn() || !controller.doubleFirstHeld.value) {
+            _doublePreview.value = null
+            return
+        }
+        val settings = current
+        val now = DoubleExposurePreview.View(f.fullWidth, f.fullHeight, deviceDegrees, flip = f.mirror && !settings.mirrorSelfie)
+        val map = DoubleExposurePreview.uvMap(held.view, now)
+        val lighten = settings.doubleExposureBlend.lighten
+        val last = _doublePreview.value
+        if (last != null && last.imageId == held.id && last.lighten == lighten && last.uvMap.contentEquals(map)) return
+        _doublePreview.value = ViewfinderRenderer.HeldFrame(held.image, held.id, lighten, map)
+    }
 
     /** The double exposure holds a first shot: the next shutter press takes the second. */
     val doubleFirstHeld = controller.doubleFirstHeld
@@ -761,8 +793,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     /**
      * Double exposure off or on (a PHOTO switch): two shots laid over each other in one photo. The first press holds a raw and
-     * shows it faintly over the viewfinder, the second takes its own and saves both as one. Leaves video and LONG mode;
-     * flash, burst merges and ISO/shutter by hand wait while it is on. Leaving it lets go of a held first shot.
+     * blends it into the viewfinder as the merge will (Mix or Lighten), the second takes its own and saves both as one.
+     * Leaves video and LONG mode; flash, burst merges and ISO/shutter by hand wait while it is on. Leaving it lets go of a
+     * held first shot.
      */
     fun setDoubleMode(on: Boolean) {
         if (_recordingMs.value != null || _longExposing.value || selfTimerJob != null || doubleBusy) return
@@ -783,12 +816,14 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
         change { it.copy(doubleExposureBlend = blend) }
         setDoubleMode(true)
+        refreshDoublePreview()
     }
 
     /** Lets go of the double exposure's held first shot (the capsule's ✕): the next press takes a new first shot. */
     fun discardDoubleExposure() {
         controller.discardDoubleFirst()
-        _doubleGhost.value = null
+        doubleHeld = null
+        refreshDoublePreview()
     }
 
     // ---- Video session capabilities, 4K, 10-bit, 24/30 fps, thermal watch ----
@@ -2148,11 +2183,14 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     /**
      * The latest analysed viewfinder frame; [scale] and [neutralFloor]: the gain it was drawn with and its frame's
      * neutral floor; [shadowLift]: the backlight lift the live develop adds (eased; 0 where the preview has its own);
-     * [captureEv]: the AE compensation [auto] took back out of the frame (see [LiveExposure]).
+     * [captureEv]: the AE compensation [auto] took back out of the frame (see [LiveExposure]). [blended]: the copy has the
+     * double exposure's held first shot blended in ([doublePreview]): metered as the merge will be, but not the scene alone,
+     * so it calibrates nothing.
      */
     private class Live(
         val base: ViewfinderBase, val stats: SceneStats, val defaults: DevelopParams, val auto: DevelopParams,
         val scale: Float = 1f, val neutralFloor: Float = 1f, val shadowLift: Float = 0f, val captureEv: Float = 0f,
+        val blended: Boolean = false,
     )
 
     /** The viewfinder's gain hasn't been set from a frame of the lens started last ([ViewfinderGain]). */
@@ -3112,7 +3150,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
      * A small copy of the viewfinder frame shot at [frameNs] (GL thread): analyse it unless the last one is still
      * running.
      */
-    fun onViewfinderBase(width: Int, height: Int, rgba: FloatArray, frameNs: Long) {
+    fun onViewfinderBase(width: Int, height: Int, rgba: FloatArray, frameNs: Long, blended: Boolean = false) {
         if (_recordingMs.value != null || liveJob?.isActive == true) return
         val f = _frame.value ?: return
         // The ISP's post-raw digital gain isn't in the raw: take it back out, and add what the still will gain
@@ -3216,11 +3254,13 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             val lift = if (platform.preview.liftsShadows || _videoMode.value) 0f else ShotDevelop.backlightShadows(stats)
             val lastLift = live?.shadowLift
             val easedLift = if (lastLift == null) lift else lastLift + (lift - lastLift).coerceIn(-SHADOW_LIFT_STEP, SHADOW_LIFT_STEP)
-            live = Live(base, stats, defaults, eased, f.scale, neutralFloor(state), easedLift, captureEv)
-            if (activeCaptures == 0 && SystemClock.uptimeMillis() - captureEndedAt > SCENE_KEY_SETTLE_MS && f.scale > 0f) sceneKeyHeld = stats.key / f.scale
+            live = Live(base, stats, defaults, eased, f.scale, neutralFloor(state), easedLift, captureEv, blended)
+            if (!blended && activeCaptures == 0 && SystemClock.uptimeMillis() - captureEndedAt > SCENE_KEY_SETTLE_MS && f.scale > 0f) sceneKeyHeld = stats.key / f.scale
             publish()
             withContext(Dispatchers.Main) {
-                meterRawIfUncalibrated()
+                // Follows the phone's rotation and the lens while the double exposure's first shot is held.
+                refreshDoublePreview()
+                if (!blended) meterRawIfUncalibrated()
                 relockIfSettled()
             }
         }
@@ -4082,7 +4122,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         // A shot at Exposure != 0 is exposed by hand away from the metered exposure the viewfinder shows: no calibration.
         // A JPEG lens's photo is the phone's render taken back to light, not a raw: it doesn't calibrate either.
         val viewfinderKey = if (!jpegLens && !doubleOn && flash == FlashMode.OFF && !screenFlash && longExposure == null && !preferRing && _frame.value?.raw != true &&
-            settings.exposureEv == 0f && manual == null) live?.let { calibrationKey(it, settings.previewScale(hiRes)) } else null
+            settings.exposureEv == 0f && manual == null) live?.takeIf { !it.blended }?.let { calibrationKey(it, settings.previewScale(hiRes)) } else null
         val mayHaveFace = info?.hasFaceDetection != true || controller.frames.value?.faces?.isNotEmpty() != false
         controller.frames.value?.let { f ->
             Log.d(TAG, "shutter ${settings.lensKey(hiRes)}: preview ISO ${f.iso.toInt()}, ${f.exposureNs / 1000} µs, boost ${f.postRawBoost}, " +
@@ -4142,7 +4182,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 // The controller let go of the first shot, saved or not: the next press starts a new pair.
                 if (doubleOn) {
                     doubleBusy = false
-                    _doubleGhost.value = null
+                    doubleHeld = null
+                    refreshDoublePreview()
                 }
                 if (burst) {
                     _merging.value = false
@@ -4161,10 +4202,16 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     /**
      * The double exposure's first press: one raw is taken and held by the controller, nothing is saved, and the viewfinder's
-     * picture at the shutter is kept as the ghost laid over the viewfinder while the second shot is framed.
+     * linear copy at the shutter is kept and blended into the viewfinder ([doublePreview]) while the second shot is framed.
      */
     private fun shootDoubleFirst(settings: CameraSettings, shutterStartMs: Long) {
-        val ghost = live?.let { viewfinderThumbnail(it.base.base, it.auto.exposure, maxSide = DOUBLE_GHOST_SIZE) }
+        // A copy that still has the last pair's first shot in it (read back just before that one ended) isn't the scene.
+        val ghost = live?.takeIf { !it.blended }?.base?.base?.let { image ->
+            DoubleHeld(
+                image, ++doubleHeldIds,
+                DoubleExposurePreview.View(image.fullWidth, image.fullHeight, deviceDegrees, flip = _frame.value?.mirror == true && !settings.mirrorSelfie),
+            )
+        }
         val orientation = controller.exifOrientation(deviceDegrees, settings.mirrorSelfie)
         doubleBusy = true
         activeCaptures++
@@ -4172,7 +4219,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         ShotSaver.scope.launch {
             try {
                 controller.captureDoubleFirst(orientation, settings.exposureEv) { onShutter(shutterStartMs = shutterStartMs) }
-                _doubleGhost.value = ghost
+                doubleHeld = ghost
+                refreshDoublePreview()
             } catch (e: Throwable) {
                 Log.w(TAG, "double exposure first shot", e)
                 controller.discardDoubleFirst()
@@ -4370,7 +4418,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     /**
-     * Builds a small ([maxSide], ~160 px by default; the double exposure's ghost 512) sRGB copy of the live 512 px linear Rec.2020 viewfinder frame in <1 ms,
+     * Builds a small ([maxSide], ~160 px by default) sRGB copy of the live 512 px linear Rec.2020 viewfinder frame in <1 ms,
      * so Pure RAW shots still update the shutter thumbnail without decoding the DNG.
      */
     private fun viewfinderThumbnail(preview: app.rawboy.gl.PreviewImage, exposureEv: Float, maxSide: Int = 160): android.graphics.Bitmap? = runCatching {
@@ -4465,8 +4513,6 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         /** Screen flash: how long the frame is lit before the shot (screen at full brightness, AE caught up), and after the request. */
         private const val SCREEN_FLASH_SETTLE_MS = 450L
 
-        /** Long side of the double exposure's ghost (the first shot over the viewfinder): the live 512 px copy as it is. */
-        private const val DOUBLE_GHOST_SIZE = 512
         private const val SCREEN_FLASH_HOLD_MS = 250L
         /** FlashProfile.screenFlashUntilExposed: at most this much longer for the still's result (a stuck capture). */
         private const val SCREEN_FLASH_MAX_WAIT_MS = 2000L

@@ -278,7 +278,6 @@ fun CameraScreen(
     val videoMode by vm.videoMode.collectAsStateWithLifecycle()
     val longModeSet by vm.longMode.collectAsStateWithLifecycle()
     val doubleModeSet by vm.doubleMode.collectAsStateWithLifecycle()
-    val doubleGhost by vm.doubleGhost.collectAsStateWithLifecycle()
     val doubleFirstHeld by vm.doubleFirstHeld.collectAsStateWithLifecycle()
     val torchAvailable by vm.torchAvailable.collectAsStateWithLifecycle()
     val videoTorch by vm.videoTorch.collectAsStateWithLifecycle()
@@ -671,16 +670,6 @@ fun CameraScreen(
                         maxFps = if (recordingScreenFps > 0) recordingScreenFps else if (heat.previewFps24) 24 else 0,
                         screenScaleCap = if (recordingScreenFps > 0) 0.5f else 1f,
                     )
-                    // Double exposure: the held first shot, faint over the live picture, so the second can be framed against it.
-                    if (doubleMode && doubleFirstHeld) doubleGhost?.let { ghost ->
-                        Image(
-                            ghost.asImageBitmap(),
-                            contentDescription = null,
-                            contentScale = ContentScale.FillBounds,
-                            alpha = DOUBLE_GHOST_ALPHA,
-                            modifier = Modifier.matchParentSize().turned(turns),
-                        )
-                    }
                     // Shade what a 16:9 clip will crop off only when the camera streams 4:3 without motion data.
                     if (videoMode && !video16x9Stream && !shown.videoMotionData) VideoFrameMask(if (turns % 2 == 1) 16f / 9f else 9f / 16f)
                     // Enhanced records the whole 4:3 frame: a thin line shows the steadied 16:9 video's frame.
@@ -3832,8 +3821,6 @@ private fun LongExposurePill(stack: LongExposureStack, seconds: Int, open: Boole
     }
 }
 
-/** How strongly the double exposure's ghost (the held first shot) shows over the live picture. */
-private const val DOUBLE_GHOST_ALPHA = 0.5f
 
 /**
  * The double exposure's status beside the stock's name while it is on (FX): the blend ("Mix" or "Lighten"; a tap opens
@@ -4683,6 +4670,8 @@ private fun LiveViewfinder(
 ) {
     val frame by vm.frame.collectAsStateWithLifecycle()
     val params by vm.shaderParams.collectAsStateWithLifecycle()
+    // The double exposure's first shot, blended into the live picture as the merge will lay it (Mix or Lighten).
+    val heldFrame by vm.doublePreview.collectAsStateWithLifecycle()
     Viewfinder(
         frame = frame,
         params = params,
@@ -4704,6 +4693,7 @@ private fun LiveViewfinder(
         holdQuality = holdQuality,
         maxFps = maxFps,
         screenScaleCap = screenScaleCap,
+        heldFrame = heldFrame,
         onQualityChange = vm::onViewfinderQuality,
     )
 }

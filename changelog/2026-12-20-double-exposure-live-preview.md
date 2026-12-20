@@ -1,0 +1,6 @@
+**Camera: double exposure shows the merge in the viewfinder (Android, iOS, 2026-12-20)**
+
+- After the first shot the viewfinder no longer lays a half-transparent copy over the picture: it shows the photo to come. The first shot's viewfinder copy is blended into every live frame before the develop, as the merge lays the two raws (Mix: the mean, Lighten: the brighter at each point), so the look, film and auto exposure see the merged picture. Switching Mix and Lighten changes it at once; ✕ or leaving the mode drops it.
+- Turning the phone between the shots turns and crops the held frame as the merge does, and a selfie saved true over a back-camera shot is mirrored back.
+- Costs one draw of a 512 px texture per frame on the GPU while a first shot is held, nothing otherwise. Copies with the first shot blended in don't calibrate the viewfinder or meter a new lens.
+- Code: Android `ViewfinderRenderer.HeldFrame`/`blendHeld`, `DoubleExposurePreview` (`DoubleExposure.kt`), `CameraViewModel.refreshDoublePreview`; iOS `ViewfinderRenderer.HeldFrame`/`blendHeld`, `heldBlendFragment` (`Helpers.metal`), `DoubleExposurePreview` (`DoubleExposure.swift`), `CameraViewModel.refreshDoublePreview`; Tests: `DoubleExposureTest`, `DoubleExposureTests`, `ViewfinderTests.testHeldFrameBlendsAsTheMerge`.

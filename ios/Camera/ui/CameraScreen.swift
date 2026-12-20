@@ -1357,14 +1357,7 @@ struct CameraScreen: View {
                         // Asleep, the last frame stays.
                         Viewfinder(renderer: vm.renderer,
                                    paused: showSettings || showGallery || vm.interrupted || vm.idleStage == .asleep)
-                        // DOUBLE: the held first shot, faint over the live picture, so the second can be framed against it.
-                        if vm.doubleExposureMode, vm.doubleFirstHeld, let ghost = vm.doubleGhost {
-                            Image(decorative: ghost, scale: 1)
-                                .resizable()
-                                .opacity(DoubleExposurePill.ghostOpacity)
-                                .allowsHitTesting(false)
-                                .accessibilityHidden(true)
-                        }
+                        // DOUBLE: the held first shot is blended into the picture itself (ViewfinderRenderer.heldFrame).
                         GeometryReader { geo in
                           ZStack(alignment: .topLeading) {
                             Color.clear.contentShape(Rectangle())

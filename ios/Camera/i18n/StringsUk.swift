@@ -1663,6 +1663,6 @@ let ukrainian: [String: String] = [
         "Перший кадр знято: скомпонуйте другий",
     "Opens the film effects":
         "Відкриває ефекти плівки",
-    "FX › Double exposure (Mix or Lighten) lays PHOTO's next two shots in one photo: the first stays faint over the picture while you frame the second, with any lens. A capsule by the film name shows it; ✕ starts over.":
-        "FX › Подвійна експозиція (Змішати або Світліше) накладає два наступні кадри ФОТО в одне фото: перший лишається напівпрозорим поверх зображення, поки ви компонуєте другий, будь-яким об’єктивом. Капсула біля назви плівки показує її; ✕ починає спочатку.",
+    "FX › Double exposure (Mix or Lighten) lays PHOTO's next two shots in one photo: the first is blended into the picture as the photo will be while you frame the second, with any lens. A capsule by the film name shows it; ✕ starts over.":
+        "FX › Подвійна експозиція (Змішати або Світліше) накладає два наступні кадри ФОТО в одне фото: перший накладається на зображення так, як буде на фото, поки ви компонуєте другий, будь-яким об’єктивом. Капсула біля назви плівки показує її; ✕ починає спочатку.",
 ]
