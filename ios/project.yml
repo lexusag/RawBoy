@@ -487,6 +487,8 @@ targets:
       - path: Desktop/EngineRealPreview.swift
       # Pro's filmstrip pick for batch exports (pure).
       - path: Desktop/FilmstripSelection.swift
+      # Auto → Pro start develop with the Viewer's turn (pure).
+      - path: Desktop/AutoToPro.swift
       # Video mode's project model and export maths (pure).
       - path: Desktop/Video/VideoProject.swift
       - path: Desktop/Video/VideoExportSettings.swift
