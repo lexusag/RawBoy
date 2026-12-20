@@ -10,8 +10,9 @@ class StackedNamesTest {
     fun namesThePairLikePixelCamera() {
         assertEquals("IMG_1.RAW-02.ORIGINAL.dng", MediaStoreOutput.fileName("IMG_1", "dng", 0, StackedNames.ORIGINAL_NAMING))
         assertEquals("IMG_1.RAW-01.COVER.jpg", MediaStoreOutput.fileName("IMG_1", "jpg", 0, StackedNames.COVER_NAMING))
-        assertEquals("Pictures/${Edition.FOLDER}/", StackedNames.ORIGINAL_NAMING.relativePath)
-        assertEquals(StackedNames.ORIGINAL_NAMING.relativePath, StackedNames.COVER_NAMING.relativePath)
+        // Both in the JPEG's folder, not RAW/ (Environment's constants are stubs in JVM tests, so compare folders).
+        assertEquals(Edition.FOLDER, StackedNames.ORIGINAL_NAMING.folder)
+        assertEquals(StackedNames.ORIGINAL_NAMING.folder, StackedNames.COVER_NAMING.folder)
     }
 
     @Test
