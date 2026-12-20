@@ -461,7 +461,15 @@ final class DesktopModel: ObservableObject {
             if isDirectory.boolValue {
                 let files = FileManager.default.enumerator(at: url, includingPropertiesForKeys: nil,
                                                            options: [.skipsHiddenFiles, .skipsPackageDescendants])
-                out += (files?.compactMap { $0 as? URL } ?? []).filter(isVideo).sorted { $0.path < $1.path }
+                let found = (files?.compactMap { $0 as? URL } ?? []).filter(isVideo)
+                // A converted take's `-flat.mov` and a foreign file's proxy are found beside their sources, which
+                // are added (and converted again, reusing them): taking both would add each clip twice.
+                let made = Set(found.compactMap { u -> String? in
+                    if u.pathExtension.lowercased() == "rbraw" { return RawTakeConverter.outputURL(for: u).standardizedFileURL.path }
+                    if VideoConverter.isForeign(u) { return VideoConverter.localProxyURL(for: u).standardizedFileURL.path }
+                    return nil
+                })
+                out += found.filter { !made.contains($0.standardizedFileURL.path) }.sorted { $0.path < $1.path }
             } else if isVideo(url) {
                 out.append(url)
             }

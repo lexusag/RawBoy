@@ -340,6 +340,9 @@ jobs:
 
       - name: Build the native libraries (macOS slice)
         if: steps.native.outputs.cache-hit != 'true'
+        env:
+          # The same arm64-only slice as ci.yml's desktop job, which shares this cache key (the Desktop app is arm64 only).
+          MACOS_ARCHS: arm64
         run: ios/native/build.sh macos
 
       # RawBoy Viewer's libraries (ios/project.yml's viewer-package block, switched by ios/viewer-source.sh).

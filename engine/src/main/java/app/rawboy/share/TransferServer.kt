@@ -92,8 +92,10 @@ class TransferServer(
         Thread({
             while (!s.isClosed) {
                 val c = try { s.accept() } catch (_: java.io.IOException) { break }
+                // Tracked from here, so stop() also closes a connection still waiting in the pool's queue.
+                clients.add(c)
                 runCatching { pool.execute { runCatching { serve(c) } } }
-                    .onFailure { runCatching { c.close() } }
+                    .onFailure { clients.remove(c); runCatching { c.close() } }
             }
         }, "RawBoy-transfer-accept").apply { isDaemon = true }.start()
         return s.localPort
@@ -103,12 +105,15 @@ class TransferServer(
         runCatching { server?.close() }
         server = null
         pool.shutdownNow()
-        for (c in clients) runCatching { c.close() }
-        clients.clear()
+        // Blocking socket writes ignore interrupts: closing the sockets ends downloads in flight. Each is removed
+        // as it is closed, so one added meanwhile isn't dropped unclosed.
+        for (c in clients) {
+            clients.remove(c)
+            runCatching { c.close() }
+        }
     }
 
     private fun serve(socket: Socket) {
-        clients.add(socket)
         try {
             socket.use { sock ->
                 serveOpen(sock)

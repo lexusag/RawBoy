@@ -23,18 +23,24 @@ enum VideoConverter {
 
     static func isForeign(_ url: URL) -> Bool { foreign.contains(url.pathExtension.lowercased()) }
 
-    /** Where [source]'s proxy goes. */
+    /** Where [source]'s proxy goes when its folder is writable: `RawBoy Proxies/<name> (proxy).mov` beside it. */
+    static func localProxyURL(for source: URL) -> URL {
+        source.deletingLastPathComponent().appendingPathComponent("RawBoy Proxies", isDirectory: true)
+            .appendingPathComponent(source.deletingPathExtension().lastPathComponent + " (proxy).mov")
+    }
+
+    /** Where [source]'s proxy goes: [localProxyURL] when its folder can be written, else the caches. */
     static func proxyURL(for source: URL) -> URL {
-        let name = source.deletingPathExtension().lastPathComponent + " (proxy).mov"
-        let folder = source.deletingLastPathComponent().appendingPathComponent("RawBoy Proxies", isDirectory: true)
+        let local = localProxyURL(for: source)
+        let folder = local.deletingLastPathComponent()
         if (try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)) != nil,
            FileManager.default.isWritableFile(atPath: folder.path) {
-            return folder.appendingPathComponent(name)
+            return local
         }
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("RawBoy Desktop/Proxies", isDirectory: true)
         try? FileManager.default.createDirectory(at: caches, withIntermediateDirectories: true)
-        return caches.appendingPathComponent(name)
+        return caches.appendingPathComponent(local.lastPathComponent)
     }
 
     /**

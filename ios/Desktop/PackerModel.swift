@@ -119,14 +119,8 @@ final class PackerModel: ObservableObject {
                 let base = url.resolvingSymlinksInPath().path
                 out += found.map { f in
                     let dir = f.deletingLastPathComponent().resolvingSymlinksInPath().path
-                    let rel: String
-                    if dir == base {
-                        rel = ""
-                    } else if dir.hasPrefix(base + "/") {
-                        rel = String(dir.dropFirst(base.count))
-                    } else {
-                        rel = ""
-                    }
+                    // A file whose folder lies outside the chosen one (a symlink) goes in the chosen folder's group.
+                    let rel = dir.hasPrefix(base + "/") ? String(dir.dropFirst(base.count)) : ""
                     return (f, url.lastPathComponent + rel)
                 }
             } else if isRaw(url) {

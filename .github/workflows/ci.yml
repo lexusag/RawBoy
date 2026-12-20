@@ -280,7 +280,8 @@ jobs:
         if: steps.native.outputs.cache-hit != 'true'
         env:
           DNG_SDK_URL: ${{ vars.DNG_SDK_URL }}
-          # Single-arch for the arm64 runner: halves compile work and allows ccache hits (ccache rejects dual -arch).
+          # Single-arch (the Desktop app is arm64 only): halves compile work and allows ccache hits. release.yml shares
+          # this cache key and sets the same.
           MACOS_ARCHS: arm64
           # CMake (>= 3.17) reads these launchers from the environment, also for the fetched dependencies.
           CMAKE_C_COMPILER_LAUNCHER: ccache
