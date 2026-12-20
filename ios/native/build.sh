@@ -23,9 +23,11 @@ build() {  # build <sdk>
     dir=build/$sdk
     # libjxl's bundled dependencies declare CMake < 3.5 policies, which CMake 4 refuses by default.
     if [ "$sdk" = macosx ]; then
-        # The macOS slice is universal (the Viewer is too); the DNG SDK keeps its iPhone platform define (POSIX, no Carbon).
+        # The macOS slice is universal by default (the Viewer is too); ci.yml and release.yml set MACOS_ARCHS=arm64
+        # (they share one cache, and the Desktop app is arm64 only) so ccache gets hits on single-arch compiles.
+        # The DNG SDK keeps its iPhone platform define (POSIX, no Carbon).
         cmake -S . -B "$dir" -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_OSX_SYSROOT=macosx -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" \
+            -DCMAKE_OSX_SYSROOT=macosx -DCMAKE_OSX_ARCHITECTURES="${MACOS_ARCHS:-arm64;x86_64}" \
             -DCMAKE_OSX_DEPLOYMENT_TARGET=$MACOS_DEPLOYMENT_TARGET -DCMAKE_POLICY_VERSION_MINIMUM=3.5 > /dev/null
     else
         cmake -S . -B "$dir" -DCMAKE_BUILD_TYPE=Release \

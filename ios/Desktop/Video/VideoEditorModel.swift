@@ -471,9 +471,8 @@ final class VideoEditorModel: ObservableObject {
             guard !added.isEmpty else { return }
             let wasEmpty = project.clips.isEmpty
             edit { p in
-                // The first clips set the sequence: their picture size (even pixels) and nearest frame rate.
-                if wasEmpty, let f = first, let size = VideoProject.automaticSize(forPicture: f.width, f.height) {
-                    p.automaticSize = true
+                // The first clips set the sequence when Automatic is selected: their picture size (even pixels) and nearest frame rate.
+                if wasEmpty, p.automaticSize, let f = first, let size = VideoProject.automaticSize(forPicture: f.width, f.height) {
                     p.width = size.width
                     p.height = size.height
                     if f.fps > 0 { p.fps = VideoProject.frameRates.min { abs(Double($0) - f.fps) < abs(Double($1) - f.fps) } ?? 30 }
@@ -606,7 +605,11 @@ final class VideoEditorModel: ObservableObject {
             let plan = MontagePlanner.plan(items, grid: grid, pace: pace, style: style, width: Double(size.width),
                                            height: Double(size.height), seed: seed)
             let p = MontagePlanner.project(plan, items: items, paths: paths, music: music?.path, fps: fps, clipSound: clipSound)
+            rebuildTask?.cancel()
+            rebuildTask = nil
             player.replaceCurrentItem(with: nil)
+            currentTime = 0
+            coalesceKey = nil
             project = p
             projectURL = nil
             selected = nil
@@ -626,7 +629,11 @@ final class VideoEditorModel: ObservableObject {
 
     func newProject() {
         guard confirmDiscard() else { return }
+        rebuildTask?.cancel()
+        rebuildTask = nil
         player.replaceCurrentItem(with: nil)
+        currentTime = 0
+        coalesceKey = nil
         project = VideoProject()
         projectURL = nil
         selected = nil
@@ -650,6 +657,11 @@ final class VideoEditorModel: ObservableObject {
     func open(_ url: URL) {
         do {
             let p = try VideoProject.decode(Data(contentsOf: url)).resolved(from: url.deletingLastPathComponent())
+            rebuildTask?.cancel()
+            rebuildTask = nil
+            player.replaceCurrentItem(with: nil)
+            currentTime = 0
+            coalesceKey = nil
             project = p
             projectURL = url
             selected = p.clips.first?.id
@@ -657,6 +669,7 @@ final class VideoEditorModel: ObservableObject {
             undoStack.removeAll()
             redoStack.removeAll()
             updateUndoState()
+            built = nil
             builtStructure = nil
             scheduleRebuild()
         } catch {
@@ -780,8 +793,10 @@ final class VideoEditorModel: ObservableObject {
 
     private func rebuild() async {
         let missing = await openAll()
+        guard !Task.isCancelled else { return }
         if !missing.isEmpty { message = "Missing or unreadable: " + missing.joined(separator: ", ") }
         await preloadLuts()
+        guard !Task.isCancelled else { return }
         guard !project.clips.isEmpty else {
             player.replaceCurrentItem(with: nil)
             built = nil

@@ -697,9 +697,11 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     private nonisolated static func formatFileSize(primary: PHAsset, raw: PHAsset?) -> String? {
         func bytes(of asset: PHAsset, alternate: Bool = false) -> Int64? {
             let resources = PHAssetResource.assetResources(for: asset)
-            let res = alternate ? resources.first(where: { $0.type == .alternatePhoto })
-                : resources.first(where: { $0.type != .alternatePhoto }) ?? resources.first
-            guard let res, let size = res.value(forKey: "fileSize") as? Int64, size > 0 else { return nil }
+            let picked = GalleryResources.pick(resources.map(galleryResource))
+            let index = alternate
+                ? (picked.rawAlternate ?? resources.firstIndex(where: { $0.type == .alternatePhoto }))
+                : picked.main
+            guard let index, let size = resources[index].value(forKey: "fileSize") as? Int64, size > 0 else { return nil }
             return size
         }
         let formatter = ByteCountFormatter()

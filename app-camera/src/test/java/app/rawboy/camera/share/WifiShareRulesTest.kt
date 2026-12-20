@@ -10,6 +10,10 @@ class WifiShareRulesTest {
             listOf("IMG_1", "IMG_1 (2)", "VID_2", "item"),
             WifiShareRules.titles(listOf("IMG_1.jpg", "IMG_1.dng", "VID_2.mp4", " .jpg")),
         )
+        assertEquals(
+            listOf("IMG", "IMG (2)", "IMG (2) (2)"),
+            WifiShareRules.titles(listOf("IMG.jpg", "IMG.jpg", "IMG (2).jpg")),
+        )
     }
 
     @Test

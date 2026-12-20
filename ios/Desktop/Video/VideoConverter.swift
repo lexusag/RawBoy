@@ -23,18 +23,24 @@ enum VideoConverter {
 
     static func isForeign(_ url: URL) -> Bool { foreign.contains(url.pathExtension.lowercased()) }
 
-    /** Where [source]'s proxy goes. */
+    /** Where [source]'s proxy goes when its folder is writable: `RawBoy Proxies/<name> (proxy).mov` beside it. */
+    static func localProxyURL(for source: URL) -> URL {
+        source.deletingLastPathComponent().appendingPathComponent("RawBoy Proxies", isDirectory: true)
+            .appendingPathComponent(source.deletingPathExtension().lastPathComponent + " (proxy).mov")
+    }
+
+    /** Where [source]'s proxy goes: [localProxyURL] when its folder can be written, else the caches. */
     static func proxyURL(for source: URL) -> URL {
-        let name = source.deletingPathExtension().lastPathComponent + " (proxy).mov"
-        let folder = source.deletingLastPathComponent().appendingPathComponent("RawBoy Proxies", isDirectory: true)
+        let local = localProxyURL(for: source)
+        let folder = local.deletingLastPathComponent()
         if (try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)) != nil,
            FileManager.default.isWritableFile(atPath: folder.path) {
-            return folder.appendingPathComponent(name)
+            return local
         }
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("RawBoy Desktop/Proxies", isDirectory: true)
         try? FileManager.default.createDirectory(at: caches, withIntermediateDirectories: true)
-        return caches.appendingPathComponent(name)
+        return caches.appendingPathComponent(local.lastPathComponent)
     }
 
     /**
@@ -63,11 +69,19 @@ enum VideoConverter {
         let errors = Pipe()
         process.standardError = errors
         process.standardOutput = FileHandle.nullDevice
+        let readErrors = Task.detached(priority: .utility) {
+            errors.fileHandleForReading.readDataToEndOfFile()
+        }
         let status: Int32 = try await withCheckedThrowingContinuation { continuation in
             process.terminationHandler = { continuation.resume(returning: $0.terminationStatus) }
-            do { try process.run() } catch { continuation.resume(throwing: error) }
+            do {
+                try process.run()
+            } catch {
+                try? errors.fileHandleForWriting.close()
+                continuation.resume(throwing: error)
+            }
         }
-        let message = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        let message = String(decoding: await readErrors.value, as: UTF8.self)
         guard status == 0 else {
             try? fm.removeItem(at: part)
             let line = message.split(separator: "\n").last.map(String.init) ?? "ffmpeg stopped (\(status))"

@@ -143,7 +143,7 @@ final class VideoExporter: @unchecked Sendable {
             group.enter()
             let queue = DispatchQueue(label: "RawBoy-video-export-v")
             if multiPass {
-                pumpPasses(videoIn, videoOut, queue: queue, passes: passes, done: { group.leave() }) { sample, pass in
+                pumpPasses(videoIn, videoOut, reader: reader, queue: queue, passes: passes, done: { group.leave() }) { sample, pass in
                     let t = CMSampleBufferGetPresentationTimeStamp(sample).seconds - start
                     if t.isFinite { onProgress(min(1, max(0, t / duration)), pass) }
                 }
@@ -184,8 +184,9 @@ final class VideoExporter: @unchecked Sendable {
      * again); each is read and appended, then marked finished; no description means done. An encoder that can't do more
      * than one pass describes just the first.
      */
-    private func pumpPasses(_ input: AVAssetWriterInput, _ output: AVAssetReaderOutput, queue: DispatchQueue, passes: Flag,
-                            done: @escaping () -> Void, onSample: @escaping (CMSampleBuffer, Int) -> Void) {
+    private func pumpPasses(_ input: AVAssetWriterInput, _ output: AVAssetReaderOutput, reader: AVAssetReader,
+                            queue: DispatchQueue, passes: Flag, done: @escaping () -> Void,
+                            onSample: @escaping (CMSampleBuffer, Int) -> Void) {
         let left = Flag()
         func finish() {
             guard !left.value else { return }
@@ -196,6 +197,7 @@ final class VideoExporter: @unchecked Sendable {
         }
         input.respondToEachPassDescription(on: queue) { [self] in
             guard !left.value else { return }
+            if isCancelled || reader.status != .reading { return finish() }
             guard let description = input.currentPassDescription else { return finish() }
             passes.count += 1
             let pass = passes.count
@@ -210,6 +212,7 @@ final class VideoExporter: @unchecked Sendable {
                     }
                     guard let sample = output.copyNextSampleBuffer() else {
                         ended.value = true
+                        if reader.status == .failed { return finish() }
                         input.markCurrentPassAsFinished()
                         return
                     }

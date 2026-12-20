@@ -214,11 +214,21 @@ class WifiShareSession(private val context: Context) {
 
     private fun openAt(uri: Uri, offset: Long): InputStream {
         val afd = context.contentResolver.openAssetFileDescriptor(uri, "r") ?: throw java.io.FileNotFoundException(uri.toString())
-        val stream = afd.createInputStream()
-        // MediaStore files are plain files: seek by channel (an asset's data may start past 0, hence startOffset).
-        if (offset > 0 && stream is FileInputStream) stream.channel.position(afd.startOffset + offset)
-        else if (offset > 0) stream.skip(offset)
-        return stream
+        val stream = try {
+            afd.createInputStream()
+        } catch (t: Throwable) {
+            runCatching { afd.close() }
+            throw t
+        }
+        try {
+            // MediaStore files are plain files: seek by channel (an asset's data may start past 0, hence startOffset).
+            if (offset > 0 && stream is FileInputStream) stream.channel.position(afd.startOffset + offset)
+            else if (offset > 0) stream.skip(offset)
+            return stream
+        } catch (t: Throwable) {
+            runCatching { stream.close() }
+            throw t
+        }
     }
 
     private fun subtitle(item: GalleryItemGroup): String {

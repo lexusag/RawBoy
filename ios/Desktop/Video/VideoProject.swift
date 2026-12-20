@@ -478,7 +478,8 @@ struct VideoProject: Codable, Equatable, Sendable {
     mutating func trimStart(_ index: Int, to sourceTime: Double) {
         guard clips.indices.contains(index) else { return }
         let c = clips[index]
-        clips[index].sourceIn = min(max(sourceTime, 0), c.sourceOut - minimumClip * c.speed)
+        let hi = max(0, c.sourceOut - minimumClip * c.speed)
+        clips[index].sourceIn = min(max(sourceTime, 0), hi)
     }
 
     /** Moves clip [index]'s end to source time [sourceTime], keeping at least a frame. */
@@ -486,7 +487,8 @@ struct VideoProject: Codable, Equatable, Sendable {
         guard clips.indices.contains(index) else { return }
         let c = clips[index]
         let limit = c.sourceDuration > 0 ? c.sourceDuration : .greatestFiniteMagnitude
-        clips[index].sourceOut = max(min(sourceTime, limit), c.sourceIn + minimumClip * c.speed)
+        let lo = min(limit, c.sourceIn + minimumClip * c.speed)
+        clips[index].sourceOut = max(min(sourceTime, limit), lo)
     }
 
     /** Moves the clip at [from] to position [to] (clamped). */

@@ -159,6 +159,7 @@ private:
 
     // Callers hold lock_. At most one call per percent.
     void emit(double fraction) {
+        if (!options_.progress) return;
         fraction = std::clamp(fraction, 0.0, 1.0);
         if (fraction < last_ + 0.01 && fraction < 1.0) return;
         last_ = std::max(last_, fraction);
@@ -396,7 +397,7 @@ bool reuseDngPreview(dng_host& host, const dng_info& dinfo, const uint8_t* data,
             if (ifd.TilesPerImage() != 1) continue;
             const uint64 offset = ifd.fTileOffset[0];
             const uint64 length = ifd.fTileByteCount[0];
-            if (length < 4 || offset + length > size || data[offset] != 0xFF || data[offset + 1] != 0xD8) continue;
+            if (length < 4 || offset > size || length > size - offset || data[offset] != 0xFF || data[offset + 1] != 0xD8) continue;
             const uint32 side = std::max(ifd.fImageWidth, ifd.fImageLength);
             if (side < static_cast<uint32>(minSide) || (best && side >= bestSide)) continue;
             best = &ifd;

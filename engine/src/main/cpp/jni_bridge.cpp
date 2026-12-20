@@ -610,7 +610,12 @@ JNIEXPORT jlong JNICALL Java_app_rawboy_raw_LongExposureNative_create(JNIEnv* en
         throwJava(env, "java/lang/IllegalArgumentException", "invalid long exposure geometry");
         return 0;
     }
-    return reinterpret_cast<jlong>(new rawboy::LongExposure(width, height, lighten));
+    try {
+        return reinterpret_cast<jlong>(new rawboy::LongExposure(width, height, lighten));
+    } catch (const std::bad_alloc&) {
+        throwJava(env, "java/lang/OutOfMemoryError", "Not enough memory for the long exposure");
+    }
+    return 0;
 }
 
 // The extended stack: mode = rawboy::LongExposureMode (0 Average, 1 Lighten, 2 SigmaClip, 3 Triple), black4 = the
@@ -639,6 +644,10 @@ JNIEXPORT jlong JNICALL Java_app_rawboy_raw_LongExposureNative_createStack(JNIEn
 // Folds one RAW_SENSOR plane (direct buffer, rowStride bytes per row) in; returns the frame count.
 JNIEXPORT jint JNICALL Java_app_rawboy_raw_LongExposureNative_addFrame(JNIEnv* env, jclass, jlong handle, jobject plane,
                                                                       jint width, jint height, jint rowStride) {
+    if (!handle) {
+        throwJava(env, "java/lang/IllegalStateException", "invalid long exposure handle");
+        return -1;
+    }
     const auto* data = static_cast<const uint8_t*>(env->GetDirectBufferAddress(plane));
     if (!data || rowStride < width * 2 ||
         env->GetDirectBufferCapacity(plane) < static_cast<jlong>(rowStride) * (height - 1) + width * 2) {
@@ -651,6 +660,10 @@ JNIEXPORT jint JNICALL Java_app_rawboy_raw_LongExposureNative_addFrame(JNIEnv* e
 // The stacked 16-bit samples as a direct buffer, valid until destroy.
 JNIEXPORT jobject JNICALL Java_app_rawboy_raw_LongExposureNative_finish(JNIEnv* env, jclass, jlong handle, jint width,
                                                                        jint height) {
+    if (!handle) {
+        throwJava(env, "java/lang/IllegalStateException", "invalid long exposure handle");
+        return nullptr;
+    }
     const uint16_t* out = longOf(handle)->finish();
     if (!out) {
         throwJava(env, "java/lang/IllegalStateException", "no frames");

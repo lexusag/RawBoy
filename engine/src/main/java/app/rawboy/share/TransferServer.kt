@@ -10,6 +10,7 @@ import java.net.URLDecoder
 import java.net.URLEncoder
 import java.security.MessageDigest
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -65,6 +66,7 @@ class TransferServer(
     private val pool = Executors.newFixedThreadPool(MAX_CONNECTIONS) { r ->
         Thread(r, "RawBoy-transfer").apply { isDaemon = true }
     }
+    private val clients = ConcurrentHashMap.newKeySet<Socket>()
     private val active = AtomicInteger(0)
     private val sentTotal = AtomicLong(0)
 
@@ -90,8 +92,10 @@ class TransferServer(
         Thread({
             while (!s.isClosed) {
                 val c = try { s.accept() } catch (_: java.io.IOException) { break }
+                // Tracked from here, so stop() also closes a connection still waiting in the pool's queue.
+                clients.add(c)
                 runCatching { pool.execute { runCatching { serve(c) } } }
-                    .onFailure { runCatching { c.close() } }
+                    .onFailure { clients.remove(c); runCatching { c.close() } }
             }
         }, "RawBoy-transfer-accept").apply { isDaemon = true }.start()
         return s.localPort
@@ -101,16 +105,32 @@ class TransferServer(
         runCatching { server?.close() }
         server = null
         pool.shutdownNow()
+        // Blocking socket writes ignore interrupts: closing the sockets ends downloads in flight. Each is removed
+        // as it is closed, so one added meanwhile isn't dropped unclosed.
+        for (c in clients) {
+            clients.remove(c)
+            runCatching { c.close() }
+        }
     }
 
-    private fun serve(socket: Socket) = socket.use { sock ->
+    private fun serve(socket: Socket) {
+        try {
+            socket.use { sock ->
+                serveOpen(sock)
+            }
+        } finally {
+            clients.remove(socket)
+        }
+    }
+
+    private fun serveOpen(sock: Socket) {
         sock.soTimeout = READ_TIMEOUT_MS
         sock.tcpNoDelay = true
         val input = sock.getInputStream().buffered(8192)
         val out = sock.getOutputStream()
-        val req = try { readRequest(input) } catch (_: SocketTimeoutException) { return@use } ?: return@use
+        val req = try { readRequest(input) } catch (_: SocketTimeoutException) { return } ?: return
         if (req.method != "GET" && req.method != "HEAD") {
-            return@use respond(out, 405, "Method Not Allowed", "text/plain", "Read-only.\n", head = false, extra = "Allow: GET, HEAD\r\n")
+            return respond(out, 405, "Method Not Allowed", "text/plain", "Read-only.\n", head = false, extra = "Allow: GET, HEAD\r\n")
         }
         val head = req.method == "HEAD"
         val rawPath = req.path.substringBefore('?')
@@ -120,8 +140,8 @@ class TransferServer(
         if (parts.isEmpty() || !tokenMatches(parts[0])) {
             // A 4-character token can be guessed, so wrong guesses are rationed (the connection is just dropped past
             // the limit) and never count as activity: guessing cannot keep sharing alive.
-            if (!missAllowed(System.currentTimeMillis())) return@use
-            return@use respond(out, 404, "Not Found", "text/plain", "Not found.\n", head)
+            if (!missAllowed(System.currentTimeMillis())) return
+            return respond(out, 404, "Not Found", "text/plain", "Not found.\n", head)
         }
         listener.onRequest()
         when {
@@ -230,6 +250,7 @@ class TransferServer(
             file.open(start).use { src ->
                 val buf = ByteArray(BUFFER)
                 while (sent < length) {
+                    if (Thread.currentThread().isInterrupted) break
                     val n = src.read(buf, 0, minOf(buf.size.toLong(), length - sent).toInt())
                     if (n <= 0) break
                     out.write(buf, 0, n)

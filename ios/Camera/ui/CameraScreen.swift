@@ -3134,7 +3134,8 @@ private struct FrameShade: View {
             let h = geo.size.height
             let target = CGFloat(FrameAspect.shown(aspect, frameAspect: Float(w / max(h, 1))))
             Path { p in
-                if w / max(h, 1) > target {
+                guard w > 0, h > 0, target > 0 else { return }
+                if w / h > target {
                     let bar = (w - h * target) / 2
                     p.addRect(CGRect(x: 0, y: 0, width: bar, height: h))
                     p.addRect(CGRect(x: w - bar, y: 0, width: bar, height: h))

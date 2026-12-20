@@ -42,6 +42,11 @@ final class ShotFilesTests: XCTestCase {
         XCTAssertEqual(small.preview, .ownRender)
         XCTAssertEqual(small.photo?.maxLongSide, 3000)
 
+        let fullPreview = ShotFiles.plan(export: export(3000), keepDng: true, rawWithJpeg: true, previewOn: true,
+                                         previewMaxLongSide: nil, previewQuality: 85)
+        XCTAssertEqual(fullPreview.preview, .ownRender)
+        XCTAssertNil(fullPreview.previewSettings?.maxLongSide)
+
         let noPreview = ShotFiles.plan(export: export(nil), keepDng: true, rawWithJpeg: true, previewOn: false,
                                        previewMaxLongSide: nil, previewQuality: 85)
         XCTAssertEqual(noPreview.preview, .none)

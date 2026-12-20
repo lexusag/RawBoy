@@ -152,7 +152,7 @@ public enum RawTakeConverter {
         writer.startSession(atSourceTime: .zero)
         if let soundReader, !soundReader.startReading() { soundIn?.markAsFinished() }
 
-        let failed = Box<String?>(nil)
+        let failed = LockedBox<String?>(nil)
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             let group = DispatchGroup()
             group.enter()
@@ -235,10 +235,21 @@ public enum RawTakeConverter {
         progress(1)
     }
 
-    /** A value the writer callbacks share (they may not capture a mutable var). */
+    /** A value the writer callbacks share on one serial queue (they may not capture a mutable var). */
     private final class Box<T>: @unchecked Sendable {
         var value: T
         init(_ value: T) { self.value = value }
+    }
+
+    /** A value shared across the video and sound writer queues. */
+    private final class LockedBox<T>: @unchecked Sendable {
+        private let lock = NSLock()
+        private var storage: T
+        init(_ value: T) { self.storage = value }
+        var value: T {
+            get { lock.withLock { storage } }
+            set { lock.withLock { storage = newValue } }
+        }
     }
 
     /** One take being developed: its reader, scratch planes and the colour maths fixed for the take. */

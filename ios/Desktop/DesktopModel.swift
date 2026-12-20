@@ -450,7 +450,9 @@ final class DesktopModel: ObservableObject {
     /** The video files among [urls] (folders searched, hidden files skipped), in name order within a folder. */
     static func videoFiles(in urls: [URL]) -> [URL] {
         func isVideo(_ u: URL) -> Bool {
-            UTType(filenameExtension: u.pathExtension.lowercased())?.conforms(to: .movie) == true
+            let ext = u.pathExtension.lowercased()
+            if ext == "rbraw" || VideoConverter.isForeign(u) { return true }
+            return UTType(filenameExtension: ext)?.conforms(to: .movie) == true
         }
         var out: [URL] = []
         for url in urls {
@@ -459,7 +461,15 @@ final class DesktopModel: ObservableObject {
             if isDirectory.boolValue {
                 let files = FileManager.default.enumerator(at: url, includingPropertiesForKeys: nil,
                                                            options: [.skipsHiddenFiles, .skipsPackageDescendants])
-                out += (files?.compactMap { $0 as? URL } ?? []).filter(isVideo).sorted { $0.path < $1.path }
+                let found = (files?.compactMap { $0 as? URL } ?? []).filter(isVideo)
+                // A converted take's `-flat.mov` and a foreign file's proxy are found beside their sources, which
+                // are added (and converted again, reusing them): taking both would add each clip twice.
+                let made = Set(found.compactMap { u -> String? in
+                    if u.pathExtension.lowercased() == "rbraw" { return RawTakeConverter.outputURL(for: u).standardizedFileURL.path }
+                    if VideoConverter.isForeign(u) { return VideoConverter.localProxyURL(for: u).standardizedFileURL.path }
+                    return nil
+                })
+                out += found.filter { !made.contains($0.standardizedFileURL.path) }.sorted { $0.path < $1.path }
             } else if isVideo(url) {
                 out.append(url)
             }
