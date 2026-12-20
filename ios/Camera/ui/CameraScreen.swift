@@ -304,7 +304,7 @@ struct CameraScreen: View {
 
     #if DEBUG
     /**
-     * RAWBOY_PROBE=video,ev,manual,ruler,film,tray,panel,fx,frame,iso,shutter,wb,rec,unsaved,nostab,pill: the Simulator's screenshots of states a camera
+     * RAWBOY_PROBE=video,ev,manual,ruler,film,tray,panel,fx,frame,iso,shutter,wb,rec,unsaved,nostab,pill,notice: the Simulator's screenshots of states a camera
      * would make. `panel` opens the manual panel, on the value named (EV without one).
      */
     private func probe() async {
@@ -312,6 +312,10 @@ struct CameraScreen: View {
         let what = Set(text.split(separator: ",").map(String.init))
         try? await Task.sleep(nanoseconds: 2_000_000_000)
         vm.probe(what)
+        if what.contains("notice") {
+            vm.warn("The phone is warm. Shots may take longer.", about: .thermal)
+            vm.warn("Low storage: about 300 MB left.", about: .storage)
+        }
         stockTrayOpen = what.contains("tray")
         panelOpen = what.contains("panel")
         fxOpen = what.contains("fx")
