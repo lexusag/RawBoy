@@ -634,6 +634,19 @@ With RawBoy Camera set as the default camera, double-pressing the power button c
   - **Instant capture (ZSL):** lightweight 3-frame continuous RAW ring buffer (~65 MB RAM) on phones that support RAW streaming (`PreviewProfile.rawViewfinder`), with `CONTROL_ENABLE_ZSL = true` on other phones, plus shoot-priority `ShotSaver` pacing so rapid bursts don't contend with LibRaw decode (flushed immediately on pause/lock).
   - **Tap viewfinder to shoot** (optional): tap anywhere on the frame to take a photo immediately.
 
+## Double exposure (Android and iOS, 2026-12-20)
+
+**DOUBLE** sits in the mode switch after **LONG** (never remembered: the camera starts in PHOTO; not in Easy or Street mode on Android).
+
+- The first shutter press takes a raw and keeps it in memory; nothing is saved yet. The viewfinder as it was at that moment stays over the live picture at half strength, so the second subject can be placed against the first.
+- The second press takes another raw, lays both over each other in the raw data (`long_exposure.h`: Android through `LongExposureNative`, iOS through `LongExposureStacker` and `MergedDngWriter`) and saves one DNG, with the first shot's date, lens data and orientation, developed with the chosen look like any shot.
+- A capsule by the stock's name (sideways: under Film and B&W on Android, the DOUBLE capsule on iOS) shows the blend and whether the first shot is held (**Mix · 1/2**). A tap switches the blend; ✕ drops the first shot.
+  - **Mix**: the mean of the two, each at half strength, as two exposures on one frame of film at −1 EV each. Less noise than one shot.
+  - **Lighten**: the brighter of the two at each point, for a figure against a bright sky or lights over a scene.
+- Switching lens, leaving DOUBLE or the app going away drops the first shot. The frames aren't lined up: a double exposure is meant to differ.
+- No flash, burst merge or full sensor resolution in DOUBLE. On Android the manual ISO/shutter button gives way to the capsule; on iOS ISO and shutter by hand and locked exposure stay in force. iOS shoots both frames as 12 MP Bayer raws (ProRAW is already demosaiced), as LONG's Sky preset does, and turns ProRAW back on afterwards.
+- Not tried on a phone yet: the ghost's alignment with the live picture (zoom, sideways), the merged shot's exposure and white balance, and iOS's one-frame Bayer capture.
+
 ## Self-timer and long exposure
 
 On **Android** the self-timer is behind **Settings › Experimental › Self-timer** (off by default): a Timer button left of the mode switch under the viewfinder (hidden in video mode). Long exposure is the **LONG** mode, beside **PHOTO** and **VIDEO** (2026-12-19, out of Experimental, laid out like the iPhone's).
