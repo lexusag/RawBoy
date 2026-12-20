@@ -176,14 +176,13 @@ final class DesktopModel: ObservableObject {
 
     /**
      * A photo in Auto's batch that Pro hasn't edited yet (no `rawboy:Develop` in its sidecar) opens in Pro as Auto shows it
-     * (look or preset, adjustments), so fixing blemishes there doesn't start from the bare as-shot develop. Once Pro has saved
+     * (look or preset, adjustments) plus the Viewer's saved turn, so fixing blemishes there doesn't start from the bare as-shot develop. Once Pro has saved
      * edits, its sidecar wins. nil otherwise.
      */
     private func autoDevelopForPro(_ url: URL) -> DevelopParams? {
         guard let params = auto.photo(url.path)?.params else { return nil }
-        let text = PhotoSidecar(photo: url).readText()
-        if let text, XmpSidecar.readDevelop(text) != nil { return nil }
-        return params
+        return AutoToPro.initial(auto: params, sidecarText: PhotoSidecar(photo: url).readText(),
+                                 fileOrientation: SidecarEdits.fileOrientation(url))
     }
 
     /** ← → in Pro: the previous or next photo in the filmstrip. */
