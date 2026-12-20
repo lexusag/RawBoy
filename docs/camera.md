@@ -375,7 +375,7 @@ shape. The DNG keeps the whole sensor. Android: a button beside RAW in the top b
 ## Settings and Help (Android, 2026-12-13)
 
 Settings opens on a short list, as on the iPhone (design page 16): **Photo** (Look strength, Grain, Random light leak,
-Frames, Merge frames, Continuous RAW ring buffer), **Video**, **Viewfinder** (Viewfinder from RAW, Grid, Level, Histogram,
+Frames, Burst merge and Burst frames (4 or 8), Continuous RAW ring buffer), **Video**, **Viewfinder** (Viewfinder from RAW, Grid, Level, Histogram,
 Zoom mode, Track subject, QR codes, Tripod), **Saving** (HEIC, quality, Smaller photos, full sensor size, HDR gain map,
 Mirror selfies, RAW and its preview, Geotag), **General** (Language, Shutter sound, Stay awake on the charger, Remember
 camera & settings, Cameras without RAW, Easy mode, Street mode, Opening the camera, Reset, the phone profile and device

@@ -489,7 +489,8 @@ fun CameraScreen(
             longMode -> CaptureMode.LONG
             else -> CaptureMode.PHOTO
         }
-        val doubleChipShown = !easy && !street && !videoMode && recordingMs == null && !jpegLens && !hiRes
+        // Stays while it is on, even on a lens it can't use (the shutter says so), so it can always be turned off.
+        val doubleChipShown = !easy && !street && !videoMode && recordingMs == null && (doubleMode || (!jpegLens && !hiRes))
         val doublePill = @Composable {
             DoubleExposurePill(
                 blend = settings.doubleExposureBlend,
@@ -539,7 +540,7 @@ fun CameraScreen(
         // The next shot (or the one running) merges frames: the same conditions as CameraViewModel.shootNow's burst.
         val plannedBurstFrames = if (
             status == CameraStatus.READY && !videoMode && !longMode && !longExposing && !doubleMode &&
-            !hiRes && !jpegLens && !screenFlashCamera && (!flashAvailable || shown.flash == FlashMode.OFF)
+            !hiRes && !jpegLens && (!flashAvailable || shown.flash == FlashMode.OFF)
         ) {
             shown.burstFrames(lowLight).takeIf { it > 1 }
         } else null

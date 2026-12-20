@@ -3028,28 +3028,43 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
                 else -> bracketRequest ?: request
             }
         }
-        s.captureBurst(burstRequests, object : CameraCaptureSession.CaptureCallback() {
-            override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, r: TotalCaptureResult) {
-                val lr = lensResult(r)
-                lr.get(CaptureResult.SENSOR_TIMESTAMP)?.let { stamp ->
-                    results[stamp] = lr
-                    if (handle != 0L) pair(stamp)
+        // A throw before the final try (session closed mid-burst) must not leave the shutter showing a burst forever.
+        fun clearStatus() {
+            _burstProgress.value = null
+            _burstStatus.value = null
+        }
+        try {
+            s.captureBurst(burstRequests, object : CameraCaptureSession.CaptureCallback() {
+                override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, r: TotalCaptureResult) {
+                    val lr = lensResult(r)
+                    lr.get(CaptureResult.SENSOR_TIMESTAMP)?.let { stamp ->
+                        results[stamp] = lr
+                        if (handle != 0L) pair(stamp)
+                    }
+                    checkDone()
                 }
-                checkDone()
-            }
 
-            override fun onCaptureFailed(session: CameraCaptureSession, request: CaptureRequest, failure: CaptureFailure) {
-                failed++
-                checkDone()
+                override fun onCaptureFailed(session: CameraCaptureSession, request: CaptureRequest, failure: CaptureFailure) {
+                    failed++
+                    checkDone()
+                }
+            }, handler)
+        } catch (t: Throwable) {
+            clearStatus()
+            handler.post {
+                burstSink = null
+                if (pendingBurst === done) pendingBurst = null
+                closed = true
+                if (handle != 0L) BurstNative.destroy(handle)
             }
-        }, handler)
+            throw t
+        }
         onSubmitted()
         try {
             // A frame takes at most 1/15 s plus readout; allow plenty, then go on with what arrived.
             withTimeoutOrNull(BURST_TIMEOUT_MS + frames * BURST_FRAME_TIMEOUT_MS) { done.await() }
         } catch (e: CancellationException) {
-            _burstProgress.value = null
-            _burstStatus.value = null
+            clearStatus()
             handler.post {
                 burstSink = null
                 if (pendingBurst === done) pendingBurst = null
@@ -3066,10 +3081,14 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
             closed = true
             state.complete(handle to stamps.firstOrNull()?.let { results[it] })
         }) state.completeExceptionally(IOException("Camera closed"))
-        val (h, reference) = state.await()
+        val (h, reference) = try {
+            state.await()
+        } catch (t: Throwable) {
+            clearStatus()
+            throw t
+        }
         if (h == 0L) {
-            _burstProgress.value = null
-            _burstStatus.value = null
+            clearStatus()
             throw IOException("Burst: no frames")
         }
         try {
