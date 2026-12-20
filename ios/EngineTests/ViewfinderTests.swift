@@ -51,7 +51,7 @@ final class ViewfinderTests: XCTestCase {
         let got = expectation(description: "base")
         var base: PreviewImage?
         var baseTime = CMTime.invalid
-        renderer.onBase = { b, t in
+        renderer.onBase = { b, t, _ in
             base = b
             baseTime = t
             got.fulfill()
@@ -80,6 +80,61 @@ final class ViewfinderTests: XCTestCase {
         XCTAssertEqual(mean, expected * Double(scale), accuracy: expected * Double(scale) * 0.02)
     }
 
+    /** DOUBLE mode's held first shot is blended into pass 1 as the merge lays the raws: the mean, or the brighter. */
+    func testHeldFrameBlendsAsTheMerge() throws {
+        var buffer: CVPixelBuffer?
+        CVPixelBufferCreate(nil, 64, 48, kCVPixelFormatType_32BGRA,
+                            [kCVPixelBufferMetalCompatibilityKey: true, kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary,
+                            &buffer)
+        let pb = try XCTUnwrap(buffer)
+        CVPixelBufferLockBaseAddress(pb, [])
+        memset(CVPixelBufferGetBaseAddress(pb)!, 80, CVPixelBufferGetBytesPerRow(pb) * 48)
+        CVPixelBufferUnlockBaseAddress(pb, [])
+
+        let renderer = ViewfinderRenderer()
+        renderer.baseInterval = 0
+        renderer.frame = ViewfinderRenderer.Frame(fullWidth: 4032, fullHeight: 3024, scale: 1)
+        let view = MTKView(frame: CGRect(x: 0, y: 0, width: 100, height: 100))
+        renderer.attach(view)
+        view.isPaused = true
+        /** The next base copy's mean green and whether it says it is blended. */
+        func base() -> (Float, Bool) {
+            let got = expectation(description: "base")
+            var result: (Float, Bool) = (0, false)
+            renderer.onBase = { b, _, blended in
+                var sum: Float = 0
+                for i in 0..<(b.width * b.height) { sum += Float(Float16(bitPattern: b.pixels[i * 3 + 1])) }
+                result = (sum / Float(b.width * b.height), blended)
+                got.fulfill()
+            }
+            renderer.enqueue(pb, time: .invalid)
+            renderer.draw(in: view)
+            wait(for: [got], timeout: 10)
+            renderer.onBase = nil
+            return result
+        }
+        let (live, liveBlended) = base()
+        XCTAssertFalse(liveBlended)
+        XCTAssertGreaterThan(live, 0)
+        let held = live * 3
+        let image = PreviewImage(width: 8, height: 6, pixels: [UInt16](repeating: Float16(held).bitPattern, count: 8 * 6 * 3),
+                                 fullWidth: 4032, fullHeight: 3024)
+        let identity: [Float] = [0, 0, 1, 0, 0, 1]
+        renderer.heldFrame = .init(image: image, imageId: 1, lighten: false, uvMap: identity)
+        let (mix, mixBlended) = base()
+        XCTAssertTrue(mixBlended)
+        XCTAssertEqual(mix, (live + held) / 2, accuracy: held * 0.01)
+        renderer.heldFrame = .init(image: image, imageId: 1, lighten: true, uvMap: identity)
+        XCTAssertEqual(base().0, held, accuracy: held * 0.01)
+        // Held frame pushed half off the live picture (the phone turned between the shots): that half stays live.
+        renderer.heldFrame = .init(image: image, imageId: 1, lighten: true, uvMap: [0.5, 0, 1, 0, 0, 1])
+        XCTAssertEqual(base().0, (live + held) / 2, accuracy: held * 0.03)
+        renderer.heldFrame = nil
+        let (after, afterBlended) = base()
+        XCTAssertFalse(afterBlended)
+        XCTAssertEqual(after, live, accuracy: live * 0.01)
+    }
+
     func testPausedSkipsRenderAndPausesView() throws {
         var buffer: CVPixelBuffer?
         CVPixelBufferCreate(nil, 16, 16, kCVPixelFormatType_32BGRA,
@@ -90,7 +145,7 @@ final class ViewfinderTests: XCTestCase {
         let renderer = ViewfinderRenderer()
         renderer.frame = ViewfinderRenderer.Frame(fullWidth: 4032, fullHeight: 3024, scale: 1)
         var baseCalls = 0
-        renderer.onBase = { _, _ in baseCalls += 1 }
+        renderer.onBase = { _, _, _ in baseCalls += 1 }
 
         let view = MTKView(frame: CGRect(x: 0, y: 0, width: 100, height: 100))
         renderer.attach(view)
@@ -175,7 +230,7 @@ final class ViewfinderTests: XCTestCase {
         var outTime = CMTime.invalid
         var outFormat: OSType = 0
 
-        renderer.onBase = { b, t in
+        renderer.onBase = { b, t, _ in
             base = b
             baseTime = t
             gotBase.fulfill()

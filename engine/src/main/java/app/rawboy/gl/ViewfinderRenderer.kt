@@ -41,9 +41,10 @@ class ViewfinderRenderer(
      * A ~512 px linear RGBA float copy of the current frame (row 0 = top), on the GL thread;
      * hand it off quickly. The array is not reused. [frameNs]: the camera frame's timestamp (SurfaceTexture's, or the
      * raw frame's when [Frame.raw] — the capture result's SENSOR_TIMESTAMP on Camera2), so the copy can be matched with
-     * its own metadata.
+     * its own metadata. [blended]: the copy has [heldFrame] blended in (the double exposure's preview), so it isn't
+     * the scene alone.
      */
-    private val onBase: (width: Int, height: Int, rgba: FloatArray, frameNs: Long) -> Unit,
+    private val onBase: (width: Int, height: Int, rgba: FloatArray, frameNs: Long, blended: Boolean) -> Unit,
     /** Runs a lightweight action on the GL thread without triggering a draw/swap (GLSurfaceView.queueEvent). */
     private val queueGlEvent: ((() -> Unit) -> Unit)? = null,
 ) : GLSurfaceView.Renderer {
@@ -118,6 +119,25 @@ class ViewfinderRenderer(
 
     @Volatile
     var loupe: Loupe? = null
+
+    /**
+     * A double exposure's first shot, held while the second is framed: [image] is the viewfinder's 512 px linear copy at
+     * its shutter (RGB half floats, row 0 = top, the units of pass 1). Each frame it is blended into pass 1's linear frame
+     * as the merge lays the two raws ([lighten]: the brighter of the two, else their mean), before the copies and the
+     * develop, so the viewfinder's tone, film look and auto exposure see the merged picture as the photo's develop will.
+     * [uvMap] places it: the held point under live point (u, v) is `(m[0] + u * m[2] + v * m[4], m[1] + u * m[3] + v * m[5])`
+     * (fractions, y down); outside 0..1 the live frame stays as it is. [imageId] changes only with [image] (a new texture).
+     */
+    class HeldFrame(
+        val image: PreviewImage,
+        val imageId: Int,
+        val lighten: Boolean,
+        val uvMap: FloatArray,
+    )
+
+    /** The double exposure's held first shot, blended into every frame while set; null costs nothing. */
+    @Volatile
+    var heldFrame: HeldFrame? = null
 
     /**
      * Digital zoom, 1 = the whole frame: pass 1 samples the centre 1/[zoom] of the camera frame, so the whole viewfinder
@@ -312,6 +332,12 @@ class ViewfinderRenderer(
     private var tailScatter: PassProgram? = null
     private var lumaProgram: LumaProgram? = null
     private var develop: DevelopProgram? = null
+    private var heldBlend: HeldBlendProgram? = null
+    /** [heldFrame]'s texture and the [HeldFrame.imageId] it holds (GL thread); 0 = none. */
+    private var heldTexture = 0
+    private var heldTextureId = Int.MIN_VALUE
+    /** This frame's pass 1 has [heldFrame] blended in (for the base readback). */
+    private var heldBlended = false
     private var quad: FullscreenQuad? = null
     private var lutTexture: LutTexture? = null
     private var filmTextures: FilmTextures? = null
@@ -391,6 +417,9 @@ class ViewfinderRenderer(
         turn = null
         flatVideo = null
         develop = null
+        heldBlend = null
+        heldTexture = 0
+        heldTextureId = Int.MIN_VALUE
         // The context is new: the old EGL surface (and the program state it shared) is gone with it.
         // Only an encoder context of its own outlives it (and is let go here); a surface in the old context went with it.
         encoder?.takeIf { it.ownContext }?.discard()
@@ -604,6 +633,7 @@ class ViewfinderRenderer(
             st.timestamp
         }
         drops.frame(frameNs, videoSink != null)
+        blendHeld()
 
         // The whole-image copies, from this frame: built from a readback instead, they lagged the image by
         // a few hundred ms and bright lights left a trailing glow when the camera moved.
@@ -1032,7 +1062,9 @@ class ViewfinderRenderer(
     }
 
     /** A readback in flight: its pixel buffer, fence and size. */
-    private class PendingRead(val buffer: Int, val fence: Long, val width: Int, val height: Int, val started: Long, val frameNs: Long)
+    private class PendingRead(
+        val buffer: Int, val fence: Long, val width: Int, val height: Int, val started: Long, val frameNs: Long, val blended: Boolean,
+    )
 
     private var pending: PendingRead? = null
     private var pixelBuffer = 0
@@ -1043,6 +1075,47 @@ class ViewfinderRenderer(
      * ~512 px base (trilinear, from mipmaps), [halo] the same highlight-boosted (only when bloom or film halation is
      * active), and [tail] box-filtered to ~64 px and scattered by [BloomTail]'s kernel (only when bloom is active).
      */
+    /**
+     * Blends [heldFrame] (if any) into pass 1's linear frame with the GPU's blending: the mean (constant alpha
+     * 1/2) or the maximum, as the merge does with the raws. One draw of a 512 px texture; nothing at all while unset, and
+     * its texture goes as soon as it is.
+     */
+    private fun blendHeld() {
+        val held = heldFrame
+        heldBlended = false
+        if (held == null) {
+            if (heldTexture != 0) {
+                GLES30.glDeleteTextures(1, intArrayOf(heldTexture), 0)
+                heldTexture = 0
+                heldTextureId = Int.MIN_VALUE
+            }
+            return
+        }
+        if (heldTexture == 0) heldTexture = GlUtil.createTexture(GLES30.GL_LINEAR)
+        if (heldTextureId != held.imageId) {
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, heldTexture)
+            // A view of its own: the copy's buffer is shared with the live analysis, whose position it mustn't move.
+            GlUtil.uploadHalfRgb(held.image.width, held.image.height, held.image.pixels.duplicate())
+            heldTextureId = held.imageId
+        }
+        val program = heldBlend ?: HeldBlendProgram().also { heldBlend = it }
+        linear.bindForDrawing()
+        GLES30.glEnable(GLES30.GL_BLEND)
+        if (held.lighten) {
+            // MAX ignores the factors; the alpha keeps the frame's own.
+            GLES30.glBlendEquationSeparate(GLES30.GL_MAX, GLES30.GL_FUNC_ADD)
+            GLES30.glBlendFuncSeparate(GLES30.GL_ONE, GLES30.GL_ONE, GLES30.GL_ZERO, GLES30.GL_ONE)
+        } else {
+            GLES30.glBlendEquation(GLES30.GL_FUNC_ADD)
+            GLES30.glBlendColor(0f, 0f, 0f, 0.5f)
+            GLES30.glBlendFuncSeparate(GLES30.GL_CONSTANT_ALPHA, GLES30.GL_ONE_MINUS_CONSTANT_ALPHA, GLES30.GL_ZERO, GLES30.GL_ONE)
+        }
+        program.draw(quad!!, heldTexture, held.uvMap)
+        GLES30.glBlendEquation(GLES30.GL_FUNC_ADD)
+        GLES30.glDisable(GLES30.GL_BLEND)
+        heldBlended = true
+    }
+
     private fun makeCopies(sw: Int, sh: Int, tw: Int, th: Int, needHalo: Boolean, needTail: Boolean) {
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, linear.texture)
         GLES30.glGenerateMipmap(GLES30.GL_TEXTURE_2D)
@@ -1103,7 +1176,7 @@ class ViewfinderRenderer(
             GLES30.glDeleteSync(fence)
             return
         }
-        pending = PendingRead(pixelBuffer, fence, sw, sh, SystemClock.uptimeMillis(), frameNs)
+        pending = PendingRead(pixelBuffer, fence, sw, sh, SystemClock.uptimeMillis(), frameNs, heldBlended)
     }
 
     /**
@@ -1200,7 +1273,7 @@ class ViewfinderRenderer(
         GLES30.glUnmapBuffer(GLES30.GL_PIXEL_PACK_BUFFER)
         GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, 0)
         stats.readback(SystemClock.uptimeMillis() - read.started)
-        if (rgba != null) onBase(read.width, read.height, rgba, read.frameNs)
+        if (rgba != null) onBase(read.width, read.height, rgba, read.frameNs, read.blended)
     }
 
     private val stats = FrameStats()
@@ -1782,6 +1855,44 @@ void main() {
      * Copies the upright pass-2 picture onto the window turned clockwise by `turns` quarter turns. Window and texture
      * coordinates both have y up here (the develop drew with flipY, so the picture's top is the texture's top).
      */
+    /** [heldFrame]'s texture laid over the linear frame through its uv map; the blend state does the mixing. */
+    private class HeldBlendProgram {
+        private val id = GlUtil.createProgram(LinearizeProgram.VERTEX, FRAGMENT)
+        private val uSource = GLES30.glGetUniformLocation(id, "uSource")
+        private val uOrigin = GLES30.glGetUniformLocation(id, "uOrigin")
+        private val uAlongX = GLES30.glGetUniformLocation(id, "uAlongX")
+        private val uAlongY = GLES30.glGetUniformLocation(id, "uAlongY")
+
+        fun draw(quad: FullscreenQuad, texture: Int, m: FloatArray) {
+            GLES30.glUseProgram(id)
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texture)
+            GLES30.glUniform1i(uSource, 0)
+            GLES30.glUniform2f(uOrigin, m[0], m[1])
+            GLES30.glUniform2f(uAlongX, m[2], m[3])
+            GLES30.glUniform2f(uAlongY, m[4], m[5])
+            quad.draw()
+        }
+
+        companion object {
+            const val FRAGMENT = """#version 300 es
+precision highp float;
+uniform sampler2D uSource;
+uniform vec2 uOrigin;
+uniform vec2 uAlongX;
+uniform vec2 uAlongY;
+in vec2 vUp;
+out vec4 fragColor;
+void main() {
+    vec2 p = uOrigin + vUp.x * uAlongX + vUp.y * uAlongY;
+    // Outside the held frame (the phone was turned between the shots): the live frame stays.
+    if (p.x < 0.0 || p.x > 1.0 || p.y < 0.0 || p.y > 1.0) discard;
+    fragColor = vec4(max(texture(uSource, p).rgb, 0.0), 1.0);
+}
+"""
+        }
+    }
+
     private class TurnProgram {
         private val id = GlUtil.createProgram(LinearizeProgram.VERTEX, FRAGMENT)
         private val uSource = GLES30.glGetUniformLocation(id, "uSource")

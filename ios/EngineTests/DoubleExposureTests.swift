@@ -25,6 +25,45 @@ final class DoubleExposureTests: XCTestCase {
         XCTAssertNotEqual(DoubleExposure.lensId(front: false, lens: "W"), DoubleExposure.lensId(front: false, lens: "UW"))
     }
 
+    private func assertPoint(_ x: Float, _ y: Float, _ p: (Float, Float), line: UInt = #line) {
+        XCTAssertEqual(p.0, x, accuracy: 1e-4, line: line)
+        XCTAssertEqual(p.1, y, accuracy: 1e-4, line: line)
+    }
+
+    /** The viewfinder's DOUBLE preview: the same cases as Android's `DoubleExposureTest`. */
+    func testPreviewInPlaceWhenFramedAlike() {
+        let v = DoubleExposurePreview.View(width: 3000, height: 4000, deviceDegrees: 0, flip: false)
+        assertPoint(0.3, 0.8, DoubleExposurePreview.apply(DoubleExposurePreview.uvMap(first: v, now: v), 0.3, 0.8))
+        // Another lens of the same aspect fills the same frame.
+        let other = DoubleExposurePreview.View(width: 1500, height: 2000, deviceDegrees: 0, flip: false)
+        assertPoint(0.3, 0.8, DoubleExposurePreview.apply(DoubleExposurePreview.uvMap(first: v, now: other), 0.3, 0.8))
+        let side = DoubleExposurePreview.View(width: 3000, height: 4000, deviceDegrees: 90, flip: false)
+        assertPoint(0.25, 0.6, DoubleExposurePreview.apply(DoubleExposurePreview.uvMap(first: side, now: side), 0.25, 0.6))
+    }
+
+    func testPreviewMirrorsASelfieSavedTrueBack() {
+        let back = DoubleExposurePreview.View(width: 3000, height: 4000, deviceDegrees: 0, flip: false)
+        let selfie = DoubleExposurePreview.View(width: 3000, height: 4000, deviceDegrees: 0, flip: true)
+        assertPoint(0.8, 0.3, DoubleExposurePreview.apply(DoubleExposurePreview.uvMap(first: back, now: selfie), 0.2, 0.3))
+        assertPoint(0.2, 0.3, DoubleExposurePreview.apply(DoubleExposurePreview.uvMap(first: selfie, now: selfie), 0.2, 0.3))
+    }
+
+    func testPreviewTurnsAndCropsWhenThePhoneTurnedBetweenShots() {
+        let m = DoubleExposurePreview.uvMap(
+            first: .init(width: 1000, height: 1000, deviceDegrees: 0, flip: false),
+            now: .init(width: 1000, height: 1000, deviceDegrees: 90, flip: false))
+        assertPoint(1, 0, DoubleExposurePreview.apply(m, 0, 0))
+        assertPoint(1, 1, DoubleExposurePreview.apply(m, 1, 0))
+        assertPoint(0.5, 0.5, DoubleExposurePreview.apply(m, 0.5, 0.5))
+        let m2 = DoubleExposurePreview.uvMap(
+            first: .init(width: 3000, height: 4000, deviceDegrees: 0, flip: false),
+            now: .init(width: 3000, height: 4000, deviceDegrees: 90, flip: false))
+        assertPoint(0.5, 0.5, DoubleExposurePreview.apply(m2, 0.5, 0.5))
+        XCTAssertGreaterThan(DoubleExposurePreview.apply(m2, 0.5, 0).0, 1)
+        XCTAssertLessThan(DoubleExposurePreview.apply(m2, 0.5, 1).0, 0)
+        assertPoint(0.5, 1, DoubleExposurePreview.apply(m2, 1, 0.5))
+    }
+
     /** Two synthetic raws: a bright left half on the first, a bright right half on the second. */
     private func pair(width: Int = 64, height: Int = 48) -> (Data, Data, [UInt16], [UInt16]) {
         var a = [UInt16](repeating: 600, count: width * height)

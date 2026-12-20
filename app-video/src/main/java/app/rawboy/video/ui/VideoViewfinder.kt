@@ -37,7 +37,7 @@ fun VideoViewfinder(
         ViewfinderRenderer(
             onSurfaceTexture = { stCallback.value(it) },
             requestRender = { view[0]?.requestRender() },
-            onBase = { _, _, _, _ -> },
+            onBase = { _, _, _, _, _ -> },
             queueGlEvent = { action -> view[0]?.queueEvent(action) },
         ).apply {
             pauseAnalysis = true

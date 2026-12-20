@@ -131,6 +131,9 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
     private let encodeYuv10LumaPipeline: MTLRenderPipelineState
     private let encodeYuv10ChromaPipeline: MTLRenderPipelineState
     private let blitFitPipeline: MTLRenderPipelineState
+    /** DOUBLE mode's held first shot over the linear frame: half each (blend constant), or the brighter. */
+    private let heldMixPipeline: MTLRenderPipelineState
+    private let heldLightenPipeline: MTLRenderPipelineState
     private let mipSampler: MTLSamplerState
 
     /** Camera-driven serial queue for video mode so recording never drops frames on main-thread UI stalls. */
@@ -280,12 +283,46 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
      * A ~512 px linear copy of the current frame (RGB half floats, row 0 = top) with the full size it stands for, and
      * the presentation time `enqueue` got with that frame (invalid if none), so the consumer can look up what the camera
      * reported for that very frame; called on a Metal completion thread. Hand it off quickly. Nil disables readbacks.
+     * The flag says the copy has [heldFrame] blended in (DOUBLE mode's preview), so it isn't the scene alone.
      */
-    public var onBase: ((PreviewImage, CMTime) -> Void)? {
+    public var onBase: ((PreviewImage, CMTime, Bool) -> Void)? {
         get { lock.withLock { onBaseValue } }
         set { lock.withLock { onBaseValue = newValue } }
     }
-    private var onBaseValue: ((PreviewImage, CMTime) -> Void)?
+    private var onBaseValue: ((PreviewImage, CMTime, Bool) -> Void)?
+
+    /**
+     * DOUBLE mode's first shot, held while the second is framed: [image] is the viewfinder's 512 px linear copy at its
+     * shutter (RGB half floats, row 0 = top, pass 1's units). Each frame it is blended into pass 1's linear frame as the
+     * merge lays the two raws ([lighten]: the brighter of the two, else their mean), before the copies and the develop,
+     * so the viewfinder's tone, film look and auto exposure see the merged picture as the photo's develop will. [uvMap]
+     * places it: the held point under live point (u, v) is (m[0] + u m[2] + v m[4], m[1] + u m[3] + v m[5]) (fractions,
+     * y down); outside 0...1 the live frame stays. [imageId] changes only with [image] (a new texture). Android has the
+     * same (`ViewfinderRenderer.HeldFrame`).
+     */
+    public struct HeldFrame: Sendable {
+        public let image: PreviewImage
+        public let imageId: Int
+        public let lighten: Bool
+        public let uvMap: [Float]
+
+        public init(image: PreviewImage, imageId: Int, lighten: Bool, uvMap: [Float]) {
+            self.image = image
+            self.imageId = imageId
+            self.lighten = lighten
+            self.uvMap = uvMap
+        }
+    }
+
+    /** DOUBLE mode's held first shot, blended into every frame while set; nil costs nothing and lets its texture go. */
+    public var heldFrame: HeldFrame? {
+        get { lock.withLock { heldFrameValue } }
+        set { lock.withLock { heldFrameValue = newValue; needsDrawValue = true } }
+    }
+    private var heldFrameValue: HeldFrame?
+    /** [heldFrame]'s texture and the image id it holds (under `texturesLock`). */
+    private var heldTexture: MTLTexture?
+    private var heldTextureId = Int.min
 
     public var frame: Frame? {
         get { lock.withLock { frameValue } }
@@ -422,6 +459,24 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
         encodeYuv10LumaPipeline = pipeline("encodeYuv10LumaFragment", .r16Unorm)
         encodeYuv10ChromaPipeline = pipeline("encodeYuv10ChromaFragment", .rg16Unorm)
         blitFitPipeline = pipeline("blitFitFragment", MetalContext.previewPixelFormat, vertex: "blitFitVertex")
+        func heldPipeline(lighten: Bool) -> MTLRenderPipelineState {
+            let d = MTLRenderPipelineDescriptor()
+            d.vertexFunction = context.library.makeFunction(name: "passVertex")
+            d.fragmentFunction = context.library.makeFunction(name: "heldBlendFragment")
+            let c = d.colorAttachments[0]!
+            c.pixelFormat = .rgba16Float
+            c.isBlendingEnabled = true
+            // The alpha keeps the frame's own; max ignores the factors.
+            c.rgbBlendOperation = lighten ? .max : .add
+            c.sourceRGBBlendFactor = lighten ? .one : .blendAlpha
+            c.destinationRGBBlendFactor = lighten ? .one : .oneMinusBlendAlpha
+            c.alphaBlendOperation = .add
+            c.sourceAlphaBlendFactor = .zero
+            c.destinationAlphaBlendFactor = .one
+            return try! context.device.makeRenderPipelineState(descriptor: d)
+        }
+        heldMixPipeline = heldPipeline(lighten: false)
+        heldLightenPipeline = heldPipeline(lighten: true)
         let s = MTLSamplerDescriptor()
         s.minFilter = .linear
         s.magFilter = .linear
@@ -1136,6 +1191,8 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
             }
         }
 
+        let blended = blendHeld(commands, into: linear)
+
         // The whole-image copies, from this frame: built from a readback instead, they lagged the image by
         // a few hundred ms and bright lights left a trailing glow when the camera moved.
         let baseScale = Float(Self.baseMaxDimension) / Float(max(w, h))
@@ -1193,13 +1250,74 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
                     for i in 0..<(sw * sh) {
                         for c in 0..<3 { rgb[i * 3 + c] = rgba[i * 4 + c] & 0x8000 != 0 ? 0 : rgba[i * 4 + c] }
                     }
-                    onBase(PreviewImage(width: sw, height: sh, pixels: rgb, fullWidth: full.0, fullHeight: full.1), time)
+                    onBase(PreviewImage(width: sw, height: sh, pixels: rgb, fullWidth: full.0, fullHeight: full.1), time, blended)
                 }
             }
         }
     }
 
+    /**
+     * Blends [heldFrame] (if any) into pass 1's [linear] frame with the pipeline's blending: the mean (blend constant 1/2)
+     * or the maximum, as the merge does with the raws. One draw of a 512 px texture; nothing while unset, and its texture
+     * goes as soon as it is. True when it blended.
+     */
+    private func blendHeld(_ commands: MTLCommandBuffer, into linear: MTLTexture) -> Bool {
+        guard let held = lock.withLock({ heldFrameValue }) else {
+            texturesLock.withLock {
+                heldTexture = nil
+                heldTextureId = .min
+            }
+            return false
+        }
+        guard let texture = makeHeldTexture(for: held) else { return false }
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = linear
+        pass.colorAttachments[0].loadAction = .load
+        pass.colorAttachments[0].storeAction = .store
+        guard let e = commands.makeRenderCommandEncoder(descriptor: pass) else { return false }
+        e.setRenderPipelineState(held.lighten ? heldLightenPipeline : heldMixPipeline)
+        if !held.lighten { e.setBlendColor(red: 0, green: 0, blue: 0, alpha: 0.5) }
+        e.setFragmentTexture(texture, index: 0)
+        e.setFragmentSamplerState(mipSampler, index: 0)
+        let m = held.uvMap.count >= 6 ? held.uvMap : [0, 0, 1, 0, 0, 1]
+        var map = HeldMap(origin: SIMD2(m[0], m[1]), alongX: SIMD2(m[2], m[3]), alongY: SIMD2(m[4], m[5]))
+        e.setFragmentBytes(&map, length: MemoryLayout<HeldMap>.stride, index: 0)
+        e.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+        e.endEncoding()
+        return true
+    }
+
+    /** [held]'s image as a half-float texture, made again only when its image changes. */
+    private func makeHeldTexture(for held: HeldFrame) -> MTLTexture? {
+        texturesLock.withLock {
+            if let t = heldTexture, heldTextureId == held.imageId { return t }
+            let image = held.image
+            let w = image.width, h = image.height
+            guard w > 0, h > 0, image.pixels.count >= w * h * 3 else { return nil }
+            var rgba = [UInt16](repeating: 0x3C00, count: w * h * 4) // alpha 1.0 in half floats
+            for i in 0..<(w * h) {
+                rgba[i * 4] = image.pixels[i * 3]
+                rgba[i * 4 + 1] = image.pixels[i * 3 + 1]
+                rgba[i * 4 + 2] = image.pixels[i * 3 + 2]
+            }
+            let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: w, height: h, mipmapped: false)
+            d.usage = [.shaderRead]
+            d.storageMode = .shared
+            guard let t = ctx.device.makeTexture(descriptor: d) else { return nil }
+            t.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0, withBytes: rgba, bytesPerRow: w * 8)
+            heldTexture = t
+            heldTextureId = held.imageId
+            return t
+        }
+    }
+
     // MARK: - Uniform structs (matching Helpers.metal layout exactly)
+
+    private struct HeldMap {
+        var origin: SIMD2<Float>
+        var alongX: SIMD2<Float>
+        var alongY: SIMD2<Float>
+    }
 
     private struct LinearizeParams {
         /** Plain sRGB (or, displayP3, P3) -> Rec.2020 primaries (columns, each padded to 16 bytes as in MSL's float3x3). */

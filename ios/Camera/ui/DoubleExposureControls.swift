@@ -79,9 +79,6 @@ struct DoubleExposureChip: View {
  go, so the next press takes a new first shot.
  */
 struct DoubleExposurePill: View {
-    /** How strongly the held first shot shows over the live picture. */
-    static let ghostOpacity = 0.5
-
     @ObservedObject var vm: CameraViewModel
     let fill: Color
 

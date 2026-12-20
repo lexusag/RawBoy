@@ -229,15 +229,23 @@ final class CameraViewModel: ObservableObject {
         }
     }
     /**
-     DOUBLE mode (beside LONG): two shots laid over each other in one photo. The first press holds a Bayer raw and shows
-     it faintly over the viewfinder (`doubleGhost`), the second takes its own and saves both as one (`DoubleExposure`).
+     DOUBLE mode (beside LONG): two shots laid over each other in one photo. The first press holds a Bayer raw and blends
+     it into the viewfinder as the merge will (`refreshDoublePreview`), the second takes its own and saves both as one
+     (`DoubleExposure`).
      Starts off on launch.
      */
     @Published private(set) var doubleExposureMode = false
     /** DOUBLE mode holds a first shot: the next shutter press takes the second. */
     @Published private(set) var doubleFirstHeld = false
     /** The held first shot as the viewfinder showed it (upright, 512 px), laid faintly over the picture; nil without one. */
-    @Published private(set) var doubleGhost: CGImage?
+    /**
+     DOUBLE mode's first shot as the viewfinder saw it: its 512 px linear copy at the shutter (pass 1's units) and how it
+     was framed; nil when none is held (or the viewfinder had no copy).
+     */
+    private var doubleHeld: (image: PreviewImage, id: Int, view: DoubleExposurePreview.View)?
+    private var doubleHeldIds = 0
+    /** What the viewfinder was last given to blend (`renderer.heldFrame`). */
+    private var doublePreviewShown: ViewfinderRenderer.HeldFrame?
     /** DOUBLE mode's held first shot (its DNG and what the saved photo needs from it). */
     private var doubleFirst: DoubleExposureFirst?
     /** One of DOUBLE mode's two shots is being taken: the shutter waits for it, and the mode can't change meanwhile. */
@@ -695,6 +703,9 @@ final class CameraViewModel: ObservableObject {
         let auto: DevelopParams
         /// The AE compensation `auto` took back out of the frame (see `easedExposure`).
         var captureEv: Float = 0
+        /// The copy has DOUBLE mode's held first shot blended in (`refreshDoublePreview`): metered as the merge will be,
+        /// but not the scene alone, so it calibrates nothing.
+        var blended = false
     }
     private var live: Live?
     /** DR Auto's pick from the live frames (see `DrAuto`); reset with the live copy and when DR is not Auto. */
@@ -849,8 +860,8 @@ final class CameraViewModel: ObservableObject {
         subject.onResult = { [weak self] generation, event in
             Task { @MainActor in self?.subjectTracked(generation, event) }
         }
-        renderer.onBase = { [weak self] base, time in
-            Task { @MainActor in self?.onViewfinderBase(base, time: time) }
+        renderer.onBase = { [weak self] base, time, blended in
+            Task { @MainActor in self?.onViewfinderBase(base, time: time, blended: blended) }
         }
         // An older iPhone's GPU can't draw the full develop at 30 fps: the viewfinder drops its colour denoise first.
         renderer.onQualityChange = { [weak self] _ in
@@ -2039,7 +2050,7 @@ final class CameraViewModel: ObservableObject {
      * A small copy of the viewfinder frame presented at `time`: analyse it in photo mode; track WB / optional histogram
      * in video mode.
      */
-    private func onViewfinderBase(_ base: PreviewImage, time: CMTime) {
+    private func onViewfinderBase(_ base: PreviewImage, time: CMTime, blended: Bool = false) {
         // The QR detector reports only codes it sees: these few frames a second let a code that left the view go.
         qrSeen(nil)
         guard status == .ready else { return }
@@ -2183,8 +2194,11 @@ final class CameraViewModel: ObservableObject {
                     eased.highlights = last.highlights
                     eased.contrast = last.contrast
                 }
-                self.live = Live(base: base, stats: stats, defaults: defaults, auto: eased, captureEv: captureEv)
+                self.live = Live(base: base, stats: stats, defaults: defaults, auto: eased, captureEv: captureEv,
+                                 blended: blended)
                 self.updateDrAuto(stats: stats, scale: scale, captureEv: captureEv, lowLight: nextLowLight)
+                // Follows the phone's rotation and the lens while DOUBLE mode's first shot is held.
+                self.refreshDoublePreview()
                 self.publish()
             }
         }
@@ -2578,7 +2592,8 @@ final class CameraViewModel: ObservableObject {
         if let l = live {
             var auto = l.auto
             auto.exposure = m.liveEv
-            live = Live(base: l.base, stats: l.stats, defaults: l.defaults, auto: auto, captureEv: l.captureEv)
+            live = Live(base: l.base, stats: l.stats, defaults: l.defaults, auto: auto, captureEv: l.captureEv,
+                        blended: l.blended)
         }
         publish()
     }
@@ -3821,7 +3836,31 @@ final class CameraViewModel: ObservableObject {
     func discardDoubleExposure() {
         doubleFirst = nil
         doubleFirstHeld = false
-        doubleGhost = nil
+        doubleHeld = nil
+        refreshDoublePreview()
+    }
+
+    /**
+     Brings the viewfinder's DOUBLE preview up to date: while a first shot is held it is blended into the live picture as the
+     merge will lay it (Mix, the mean; Lighten, the brighter), turned and placed for the phone's rotation and lens now
+     (`DoubleExposurePreview`), so the viewfinder shows the photo to come. Called when any of that may have changed.
+     */
+    private func refreshDoublePreview() {
+        guard let held = doubleHeld, doubleExposureMode, doubleFirstHeld, let f = renderer.frame else {
+            if doublePreviewShown != nil {
+                doublePreviewShown = nil
+                renderer.heldFrame = nil
+            }
+            return
+        }
+        let now = DoubleExposurePreview.View(width: f.fullWidth, height: f.fullHeight, deviceDegrees: currentDeviceDegrees(),
+                                             flip: f.mirror && !settings.mirrorFront)
+        let map = DoubleExposurePreview.uvMap(first: held.view, now: now)
+        let lighten = settings.doubleExposureBlend == .lighten
+        if let last = doublePreviewShown, last.imageId == held.id, last.lighten == lighten, last.uvMap == map { return }
+        let frame = ViewfinderRenderer.HeldFrame(image: held.image, imageId: held.id, lighten: lighten, uvMap: map)
+        doublePreviewShown = frame
+        renderer.heldFrame = frame
     }
 
     /** FX's double exposure row: off (nil), or on with this blend (Mix, the mean; Lighten, the brighter). */
@@ -3833,6 +3872,7 @@ final class CameraViewModel: ObservableObject {
         settings.doubleExposureBlend = blend
         CameraSettingsStore.save(settings)
         setDoubleExposureMode(true)
+        refreshDoublePreview()
     }
 
     /**
@@ -3852,8 +3892,16 @@ final class CameraViewModel: ObservableObject {
         let manual = manualExposure
         doubleBusy = true
         guard let first = doubleFirst else {
-            // The first shot: the viewfinder's picture now is the ghost.
-            let ghost = live.flatMap { Self.ghostImage($0.base, exposure: $0.auto.exposure) }
+            // The first shot: the viewfinder's linear copy now is what the preview blends in (not one that still has the
+            // last pair's first shot in it).
+            let frame = renderer.frame
+            let ghost = live.flatMap { l -> (image: PreviewImage, id: Int, view: DoubleExposurePreview.View)? in
+                guard !l.blended else { return nil }
+                doubleHeldIds += 1
+                return (l.base, doubleHeldIds, DoubleExposurePreview.View(
+                    width: l.base.fullWidth, height: l.base.fullHeight, deviceDegrees: degrees,
+                    flip: (frame?.mirror ?? false) && !s.mirrorFront))
+            }
             Task {
                 defer { doubleBusy = false }
                 do {
@@ -3865,8 +3913,9 @@ final class CameraViewModel: ObservableObject {
                     doubleFirst = DoubleExposureFirst(
                         dng: r.dng, lens: lens, deviceDegrees: degrees, iso: r.iso,
                         exposureSeconds: r.exposureSeconds, compensationEv: r.compensationEv)
-                    doubleGhost = ghost
+                    doubleHeld = ghost
                     doubleFirstHeld = true
+                    refreshDoublePreview()
                     UIAccessibility.post(notification: .announcement, argument: tr("First shot taken: frame the second"))
                 } catch {
                     Self.log.error("double exposure first shot: \(error.localizedDescription, privacy: .public)")
@@ -3918,35 +3967,6 @@ final class CameraViewModel: ObservableObject {
                 pending -= 1
             }
         }
-    }
-
-    /**
-     The viewfinder's 512 px linear Rec.2020 copy as an sRGB picture for DOUBLE mode's ghost: the live develop's
-     exposure, a soft roll-off and the sRGB curve, which is near enough to what the viewfinder showed.
-     */
-    nonisolated private static func ghostImage(_ base: PreviewImage, exposure: Float) -> CGImage? {
-        let w = base.width, h = base.height
-        guard w > 0, h > 0, base.pixels.count >= w * h * 3 else { return nil }
-        let gain = exp2f(exposure)
-        var rgba = [UInt8](repeating: 255, count: w * h * 4)
-        func encode(_ v: Float) -> UInt8 {
-            let c = max(v, 0)
-            return UInt8(min(255, max(0, (255 * powf(c / (1 + c), 1 / 2.2)).rounded())))
-        }
-        for i in 0..<(w * h) {
-            let r2020 = Float(Float16(bitPattern: base.pixels[i * 3])) * gain
-            let g2020 = Float(Float16(bitPattern: base.pixels[i * 3 + 1])) * gain
-            let b2020 = Float(Float16(bitPattern: base.pixels[i * 3 + 2])) * gain
-            // Linear Rec.2020 to linear sRGB.
-            rgba[i * 4] = encode(1.6605 * r2020 - 0.5876 * g2020 - 0.0728 * b2020)
-            rgba[i * 4 + 1] = encode(-0.1246 * r2020 + 1.1329 * g2020 - 0.0083 * b2020)
-            rgba[i * 4 + 2] = encode(-0.0182 * r2020 - 0.1006 * g2020 + 1.1187 * b2020)
-        }
-        guard let provider = CGDataProvider(data: Data(rgba) as CFData) else { return nil }
-        return CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4,
-                       space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                       bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
-                       provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
     }
 
     func setLongExposurePreset(_ preset: LongExposurePreset) {
@@ -4426,7 +4446,7 @@ final class CameraViewModel: ObservableObject {
                                                             jpegOnly: jpegLens, manualExposure: manual != nil,
                                                             autoEv: drAutoEv)
         let viewfinderKey = flash == .off && s.exposureEv == 0 && effectiveDrEv == 0 && manual == nil && !jpegLens
-            ? live?.stats.key : nil
+            && live?.blended != true ? live?.stats.key : nil
         // ProRAW through a manual exposure (Exposure != 0, ISO and shutter by hand, AE LOCK) is taken at .speed: its raw
         // isn't at the balanced captures' brightness previewScale knows, so it is matched to the viewfinder per shot.
         let matchKey: Float? = recording == .proRaw && flash == .off && !jpegLens

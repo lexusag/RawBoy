@@ -53,13 +53,15 @@ data class ViewfinderEglConfig(
  * on the new view's surface. [paused]: stops viewfinder rendering while covered (e.g. Settings open) when not recording.
  * [holdQuality]: pauses the GPU quality governor while the GPU is shared with off-screen work (e.g. a shot developing).
  * [maxFps]: at most this many frames a second on the screen (0 = all; see [ViewfinderRenderer.maxScreenFps]).
+ * [heldFrame]: the double exposure's held first shot, blended into the live picture (see [ViewfinderRenderer.heldFrame]).
+ * [onBase]'s last argument says the copy has it blended in.
  */
 @Composable
 fun Viewfinder(
     frame: ViewfinderRenderer.Frame?,
     params: ShaderParams?,
     onSurfaceTexture: (SurfaceTexture) -> Unit,
-    onBase: (width: Int, height: Int, rgba: FloatArray, frameNs: Long) -> Unit,
+    onBase: (width: Int, height: Int, rgba: FloatArray, frameNs: Long, blended: Boolean) -> Unit,
     modifier: Modifier = Modifier,
     loupe: ViewfinderRenderer.Loupe? = null,
     onLuma: ((width: Int, height: Int, luma: ByteArray) -> Unit)? = null,
@@ -77,6 +79,7 @@ fun Viewfinder(
     holdQuality: Boolean = false,
     maxFps: Int = 0,
     screenScaleCap: Float = 1f,
+    heldFrame: ViewfinderRenderer.HeldFrame? = null,
     onQualityChange: ((ViewfinderQuality.Level) -> Unit)? = null,
 ) {
     key(eglConfig) {
@@ -90,7 +93,7 @@ fun Viewfinder(
             ViewfinderRenderer(
                 onSurfaceTexture = { surfaceCallback.value(it) },
                 requestRender = { view[0]?.requestRender() },
-                onBase = { w, h, rgba, ns -> baseCallback.value(w, h, rgba, ns) },
+                onBase = { w, h, rgba, ns, blended -> baseCallback.value(w, h, rgba, ns, blended) },
                 queueGlEvent = { action -> view[0]?.queueEvent(action) },
             ).apply {
                 onSurfaceReady = { ms, hits, misses ->
@@ -177,6 +180,10 @@ fun Viewfinder(
         }
         LaunchedEffect(fastMono) {
             renderer.fastMono = fastMono
+            if (!paused || videoSink != null) view[0]?.requestRender()
+        }
+        LaunchedEffect(heldFrame) {
+            renderer.heldFrame = heldFrame
             if (!paused || videoSink != null) view[0]?.requestRender()
         }
         LaunchedEffect(loupe) {
