@@ -506,7 +506,18 @@ struct CameraScreen: View {
      the presets, then the durations, in their place. Always as high as the name alone, so the picture doesn't move.
      */
     @ViewBuilder private func nameSlot(tall: Bool) -> some View {
-        if !vm.longExposureMode {
+        if vm.doubleExposureMode {
+            // DOUBLE: the name and the blend's capsule (with the held first shot's ✕) side by side.
+            let fill = tall ? Color.cameraSurface : Color(white: 0.16)
+            HStack(spacing: 8) {
+                stockName(pill: tall, paired: fill)
+                DoubleExposurePill(vm: vm, fill: fill)
+            }
+            .frame(maxWidth: .infinity)
+            .overlay(alignment: .bottom) { stockAbout.offset(y: 8).allowsHitTesting(false) }
+            .padding(.horizontal, 8)
+            .frame(height: cameraHitSize)
+        } else if !vm.longExposureMode {
             if vm.nightCapsuleVisible {
                 // Over the tall picture the capsules need a darker backing.
                 let fill = tall ? Color.cameraSurface : Color(white: 0.16)
@@ -813,7 +824,8 @@ struct CameraScreen: View {
     }
 
     @ViewBuilder private var flashButton: some View {
-        if !vm.videoMode && vm.flashAvailable {
+        // DOUBLE's shots are Bayer frames without the flash.
+        if !vm.videoMode && !vm.doubleExposureMode && vm.flashAvailable {
             Button(action: vm.toggleFlash) {
                 Image(systemName: vm.settings.flash == .on ? "bolt.fill" : "bolt.slash")
                     .barHitArea()
@@ -1296,6 +1308,14 @@ struct CameraScreen: View {
                         // Asleep, the last frame stays.
                         Viewfinder(renderer: vm.renderer,
                                    paused: showSettings || showGallery || vm.interrupted || vm.idleStage == .asleep)
+                        // DOUBLE: the held first shot, faint over the live picture, so the second can be framed against it.
+                        if vm.doubleExposureMode, vm.doubleFirstHeld, let ghost = vm.doubleGhost {
+                            Image(decorative: ghost, scale: 1)
+                                .resizable()
+                                .opacity(DoubleExposurePill.ghostOpacity)
+                                .allowsHitTesting(false)
+                                .accessibilityHidden(true)
+                        }
                         GeometryReader { geo in
                           ZStack(alignment: .topLeading) {
                             Color.clear.contentShape(Rectangle())
@@ -1994,13 +2014,13 @@ struct CameraScreen: View {
         }
     }
 
-    /** PHOTO / LONG / VIDEO / TIMELAPSE by the shutter: the active side sits in a capsule. Not while recording or merging. */
+    /** PHOTO / LONG / DOUBLE / VIDEO / TIMELAPSE by the shutter: the active side sits in a capsule. Not while recording or merging. */
     private func modeSwitch(vertical: Bool, itemHeight: CGFloat = cameraHitSize) -> some View {
         let locked = vm.recordingSeconds != nil || vm.isMerging
         return Group {
             if vertical {
                 VStack(spacing: 0) {
-                    modeItem("PHOTO", active: !vm.videoMode && !vm.longExposureMode, id: "photo", accent: NoticeColors.lock, height: itemHeight) {
+                    modeItem("PHOTO", active: !vm.videoMode && !vm.longExposureMode && !vm.doubleExposureMode, id: "photo", accent: NoticeColors.lock, height: itemHeight) {
                         vm.setVideoMode(false)
                     }
                     if vm.longExposureMode {
@@ -2008,6 +2028,13 @@ struct CameraScreen: View {
                     } else {
                         modeItem("LONG", active: false, id: "long", accent: NoticeColors.lock, height: itemHeight) {
                             vm.setLongExposureMode(true)
+                        }
+                    }
+                    if vm.doubleExposureMode {
+                        doubleCapsule(height: itemHeight)
+                    } else {
+                        modeItem("DOUBLE", active: false, id: "double", accent: NoticeColors.lock, height: itemHeight) {
+                            vm.setDoubleExposureMode(true)
                         }
                     }
                     modeItem("VIDEO", active: vm.videoMode && !vm.timelapseMode, id: "video", accent: NoticeColors.lock, height: itemHeight) {
@@ -2020,17 +2047,21 @@ struct CameraScreen: View {
             } else {
                 // Four names don't fit between the gallery and the flip button: the strip scrolls and the active mode
                 // stays in the middle, as the system camera's does.
-                let activeId = vm.timelapseMode ? "timelapse" : vm.longExposureMode ? "long" : vm.videoMode ? "video" : "photo"
+                let activeId = vm.timelapseMode ? "timelapse" : vm.longExposureMode ? "long"
+                    : vm.doubleExposureMode ? "double" : vm.videoMode ? "video" : "photo"
                 GeometryReader { geo in
                 ScrollViewReader { proxy in
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 4) {
-                            modeItem("PHOTO", active: !vm.videoMode && !vm.longExposureMode, id: "photo") {
+                            modeItem("PHOTO", active: !vm.videoMode && !vm.longExposureMode && !vm.doubleExposureMode, id: "photo") {
                                 vm.setVideoMode(false)
                             }.id("photo")
                             modeItem("LONG", active: vm.longExposureMode, id: "long") {
                                 vm.setLongExposureMode(true)
                             }.id("long")
+                            modeItem("DOUBLE", active: vm.doubleExposureMode, id: "double") {
+                                vm.setDoubleExposureMode(true)
+                            }.id("double")
                             modeItem("VIDEO", active: vm.videoMode && !vm.timelapseMode, id: "video") {
                                 vm.setVideoMode(true)
                             }.id("video")
@@ -2099,6 +2130,44 @@ struct CameraScreen: View {
         .accessibilityHint(tr("Opens presets and durations"))
         .accessibilityAddTraits(.isSelected)
         .accessibilityIdentifier("cam.mode.long")
+    }
+
+    /**
+     Sideways the chosen DOUBLE says its blend (a tap switches it) and, once the first shot is held, "1/2"; a ✕ under it
+     lets the first shot go.
+     */
+    @ViewBuilder private func doubleCapsule(height: CGFloat) -> some View {
+        let blend = vm.settings.doubleExposureBlend
+        Button(action: vm.cycleDoubleExposureBlend) {
+            Text(vm.doubleFirstHeld ? "\(tr(blend.titleKey)) · 1/2" : "\(tr("DOUBLE")) · \(tr(blend.titleKey))")
+                .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(NoticeColors.lock)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 8)
+                .background(Capsule().fill(Color(white: 0.2)))
+                .frame(minWidth: cameraHitSize, minHeight: height)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(tr("Double exposure"))
+        .accessibilityValue(vm.doubleFirstHeld ? tr("%s, first shot taken", tr(blend.titleKey)) : tr(blend.titleKey))
+        .accessibilityHint(tr("Switches the blend"))
+        .accessibilityAddTraits(.isSelected)
+        .accessibilityIdentifier("cam.mode.double")
+        if vm.doubleFirstHeld {
+            Button(action: vm.discardDoubleExposure) {
+                Image(systemName: "xmark").font(.caption.weight(.bold))
+                    .foregroundStyle(.white.opacity(0.85))
+                    .frame(width: cameraHitSize, height: height)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(tr("Discard the first shot"))
+            .accessibilityIdentifier("cam.double.discard")
+        }
     }
 
     private var switchButton: some View {

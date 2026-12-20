@@ -290,6 +290,49 @@ struct LongExposurePlan: Equatable, Sendable {
     }
 
     /**
+     * One frame exposed as a photo is (DOUBLE mode's shots, `CameraController.captureBayerFrame`): the metered exposure
+     * moved by `exposureEv` along `ExposureProgram`'s line, or as metered with ISO and shutter by hand or AE locked. No
+     * alignment and no highlight tail.
+     */
+    static func single(
+        preset: LongExposurePreset,
+        meteredDurationNs: Int64,
+        meteredIso: Float,
+        exposureEv: Float = 0,
+        manualOrLocked: Bool = false,
+        limits: BurstExposureLimits
+    ) -> LongExposurePlan {
+        let metered = limits.clamp(durationNs: meteredDurationNs, iso: meteredIso)
+        var spec = BurstFrameSpec(exposureNs: metered.durationNs, iso: metered.iso, evOffset: 0)
+        if !manualOrLocked, exposureEv != 0, exposureEv.isFinite {
+            let isoMin = max(1, Int(limits.minIso.rounded(.up)))
+            let isoMax = max(isoMin, Int(limits.maxIso.rounded(.down)))
+            let prog = ExposureProgram.compute(
+                ev: exposureEv,
+                t0Ns: metered.durationNs,
+                iso0: metered.iso,
+                isoMin: isoMin,
+                isoMax: isoMax,
+                expMin: limits.minDurationNs,
+                expMax: limits.maxDurationNs,
+                maxStillNs: limits.maxStillNs
+            )
+            let clamped = limits.clamp(durationNs: prog.exposureNs, iso: Float(prog.iso))
+            spec = BurstFrameSpec(exposureNs: clamped.durationNs, iso: clamped.iso, evOffset: 0)
+        }
+        return LongExposurePlan(
+            preset: preset,
+            durationSeconds: LongExposurePreset.minDurationSeconds,
+            frameSpec: spec,
+            highlightTailSpecs: [],
+            targetFrames: 1,
+            chunkSize: 1,
+            alignMicroShake: false,
+            requestedHeadroomEv: 0
+        )
+    }
+
+    /**
      * Builds the next chunk of normal-exposure frames to capture, bounded by `chunkSize` and remaining target frames.
      * Returns empty when `capturedFrames >= targetFrames`.
      */

@@ -3999,6 +3999,7 @@ let gate = ChunkGate()
         gps: [String: Any]? = nil,
         exposureEv: Float = 0,
         drEv: Float = 0,
+        singleFrame: Bool = false,
         shouldStop: @escaping @Sendable () -> Bool = { false },
         onShutter: @escaping @Sendable () -> Void,
         onProgress: @escaping @Sendable (_ received: Int, _ total: Int) -> Void = { _, _ in },
@@ -4081,7 +4082,15 @@ let gate = ChunkGate()
                 let meteredGain = Double(meteredDurNs) / 1e9 * Double(meteredIso)
                 let manualOrLocked = (self.hand != nil || self.exposureLocked)
                 let maxBracket = self.photoOutput.maxBracketedCapturePhotoCount
-                let plan = LongExposurePlan.build(
+                // DOUBLE mode: one frame exposed as a photo is (`captureBayerFrame`).
+                let plan = singleFrame ? LongExposurePlan.single(
+                    preset: preset,
+                    meteredDurationNs: meteredDurNs,
+                    meteredIso: meteredIso,
+                    exposureEv: exposureEv,
+                    manualOrLocked: manualOrLocked,
+                    limits: limits
+                ) : LongExposurePlan.build(
                     preset: preset,
                     durationSeconds: durationSeconds,
                     maxBracketCount: maxBracket,
@@ -4304,6 +4313,34 @@ let gate = ChunkGate()
             lidar: setup.lidar,
             wasFallbackSingleShot: fellBackToSingle,
             wasCancelledEarly: wasCancelledEarly
+        )
+    }
+
+    /**
+     * One 12 MP Bayer RAW frame as a DNG, exposed as a photo is (Exposure's program, or as metered with ISO and shutter
+     * by hand or AE locked), whatever the lens's RAW setting: DOUBLE mode's shots, which the long exposure stack lays
+     * over each other (`DoubleExposure.merge`). Runs through `captureBayerLongExposure`'s setup (ProRAW off for the shot)
+     * with a one-frame plan.
+     */
+    func captureBayerFrame(
+        shutterSound: Bool,
+        deviceDegrees: Int = 0,
+        gps: [String: Any]? = nil,
+        exposureEv: Float = 0,
+        onShutter: @escaping @Sendable () -> Void
+    ) async throws -> BayerLongExposureResult {
+        try await captureBayerLongExposure(
+            preset: .sky,
+            durationSeconds: LongExposurePreset.minDurationSeconds,
+            alignMicroShake: false,
+            highlightBracket: false,
+            shutterSound: shutterSound,
+            deviceDegrees: deviceDegrees,
+            gps: gps,
+            exposureEv: exposureEv,
+            drEv: 0,
+            singleFrame: true,
+            onShutter: onShutter
         )
     }
 
